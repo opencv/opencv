@@ -773,12 +773,8 @@ void cv::fisheye::undistortPoints( InputArray distorted, OutputArray undistorted
         // (r^2 = a^2 + b^2)
         // x'^2 + y'^2 = theta_d^2 =>
         // theta_d = sqrt(x'^2 + y'^2)
+        // Note: theta_d is not really the incident angle and it does not require filtering at first.
         double theta_d = sqrt(pw[0]*pw[0] + pw[1]*pw[1]);
-
-        // the current camera model is only valid up to 180 FOV
-        // for larger FOV the loop below does not converge
-        // clip values so we still get plausible results for super fisheye images > 180 grad
-        theta_d = min(max(-CV_PI/2., theta_d), CV_PI/2.);
 
         bool converged = false;
         double theta = theta_d;
@@ -810,11 +806,19 @@ void cv::fisheye::undistortPoints( InputArray distorted, OutputArray undistorted
                 }
             }
 
-            // x' = (theta_d / r) * a, y' = (theta_d / r) * b =>
-            // a = x' * r / theta_d, b = y' * r / theta_d =>
-            // (theta = atan(r) => r = tan(theta), scale := r / theta_d = tan(theta) / theta_d)
-            // a = x' * scale, b = y' * scale
-            scale = std::tan(theta) / theta_d;
+            // Here we need to filter invalid solutions. The thetas should be within 90deg
+            if (theta <= -CV_PI/2. || theta >= CV_PI/2.)
+            {
+                converged = false;  // This will set the point to (-1000000.0, -1000000.0) later
+            }
+            else
+            {
+                // x' = (theta_d / r) * a, y' = (theta_d / r) * b =>
+                // a = x' * r / theta_d, b = y' * r / theta_d =>
+                // (theta = atan(r) => r = tan(theta), scale := r / theta_d = tan(theta) / theta_d)
+                // a = x' * scale, b = y' * scale
+                scale = std::tan(theta) / theta_d;
+            }
         }
         else
         {
