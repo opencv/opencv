@@ -4239,9 +4239,13 @@ namespace fisheye
     for details.
     @param map1 The first output map.
     @param map2 The second output map.
+    @param inputImageSize Input image size used to gate out-of-bounds map values. When non-empty,
+    coordinates below 0 become -inf and coordinates above the size become +inf. When empty, the
+    legacy w<=0 gating is used.
      */
     CV_EXPORTS_W void initUndistortRectifyMap(InputArray K, InputArray D, InputArray R, InputArray P,
-        const cv::Size& size, int m1type, OutputArray map1, OutputArray map2);
+        const cv::Size& size, int m1type, OutputArray map1, OutputArray map2,
+        const cv::Size& inputImageSize = Size());
 
     /** @brief Transforms an image to compensate for fisheye lens distortion.
 
