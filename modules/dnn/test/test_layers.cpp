@@ -42,6 +42,7 @@
 #include "test_precomp.hpp"
 #include <opencv2/core/ocl.hpp>
 #include <opencv2/core/fast_math.hpp>
+#include <opencv2/core/hal/intrin.hpp>  // CV_SIMD128
 #include <opencv2/core/parallel/parallel_backend.hpp>
 #include "npy_blob.hpp"
 #include <opencv2/dnn/shape_utils.hpp>
@@ -7244,5 +7245,47 @@ TEST(Layer_Test_ScatterND, IndexBoundsCheck)
         }
     }
 }
+
+#if CV_NEON && CV_SIMD128
+TEST(Layer_Test_InnerProductInt8, halfway_rounding)
+{
+    const int N = 15, K = 127;
+    Mat inp(1, K, CV_8S), weights(N, K, CV_8S), bias(1, N, CV_32S), mult(1, N, CV_32F, Scalar(0.5f));
+    randu(inp, -100, 100);
+    randu(weights, -127, 127);
+    std::vector<int> target(N);
+    for (int i = 0; i < N; i++)
+    {
+        target[i] = (i % 2 ? -1 : 1) * (4 * ((i / 2) % 2) + 1);  // 1, -1, 5, -5, ...: outputs +-0.5 and +-2.5
+        bias.at<int>(i) = target[i] - cvRound(weights.row(i).dot(inp));
+    }
+
+    LayerParams lp;
+    lp.name = "testInnerProductInt8";
+    lp.type = "InnerProductInt8";
+    lp.blobs = {weights, bias, mult};
+    lp.set("num_output", N);
+    lp.set("input_scale", 1.f);
+    lp.set("input_zeropoint", 0);
+    lp.set("scales", 1.f);
+    lp.set("zeropoints", 0);
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+
+    // One input row keeps a single stripe, so the grouping does not depend on the thread count.
+    std::vector<MatShape> inputShapes(1, shape(inp)), outputShapes, internals;
+    layer->getMemoryShapes(inputShapes, 1, outputShapes, internals);
+    std::vector<Mat> inputs(1, inp), outputs(1, Mat(outputShapes[0], CV_8S));
+    layer->finalize(inputs, outputs);
+    layer->forward(inputs, outputs, std::vector<Mat>());
+
+    const int grouped = N / 4 * 4;
+    for (int i = 0; i < N; i++)
+    {
+        const float v = target[i] * 0.5f;
+        const int expected = i < grouped ? (int)std::nearbyint(v) : (int)std::round(v);
+        EXPECT_EQ(expected, (int)outputs[0].at<int8_t>(i)) << "i = " << i;
+    }
+}
+#endif
 
 }} // namespace
