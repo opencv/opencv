@@ -2677,6 +2677,55 @@ TEST(SolvePnP, illConditionedEPnPWorldFrame)
     }
 }
 
+TEST(SolvePnP, illConditionedIPPEHomography)
+{
+    constexpr int pointCount = 20;
+    constexpr int columns = 5;
+    constexpr int rows = pointCount / columns;
+    constexpr double cameraFocalLength = 1000.0;
+    constexpr double cameraCenterX = 320.0;
+    constexpr double cameraCenterY = 240.0;
+    constexpr double objectDepth = 10.0;
+    // Losing the nullspace causes an error of about 3e-4.
+    constexpr double poseTolerance = 1e-5;
+    const Mat cameraMatrix = (Mat_<double>(3, 3) <<
+        cameraFocalLength, 0.0, cameraCenterX,
+        0.0, cameraFocalLength, cameraCenterY,
+        0.0, 0.0, 1.0);
+    const Mat expectedRvec = (Mat_<double>(3, 1) << 0.1, -0.2, 0.3);
+    const Mat expectedTvec = (Mat_<double>(3, 1) << 0.2, -0.1, objectDepth);
+    Matx33d expectedRotation;
+    cv::Rodrigues(expectedRvec, expectedRotation);
 
+    // The squared widths vanish next to the squared lengths in double precision.
+    for (double narrowWidth : {1e-8, 1e-9})
+    {
+        SCOPED_TRACE(cv::format("narrowWidth=%g", narrowWidth));
+        std::vector<Point3d> objectPoints;
+        for (int point = 0; point < pointCount; ++point)
+        {
+            const double x = -1.0 + 2.0 * (point % columns) / (columns - 1);
+            const double y = narrowWidth * (-1.0 + 2.0 * (point / columns) / (rows - 1));
+            objectPoints.emplace_back(x, y, 0.0);
+        }
+
+        std::vector<Point2d> imagePoints;
+        projectPoints(objectPoints, expectedRvec, expectedTvec, cameraMatrix,
+                      noArray(), imagePoints);
+
+        Mat estimatedRvec;
+        Mat estimatedTvec;
+        ASSERT_TRUE(solvePnP(objectPoints, imagePoints, cameraMatrix, noArray(),
+                             estimatedRvec, estimatedTvec, false, SOLVEPNP_IPPE));
+        ASSERT_TRUE(checkRange(estimatedRvec));
+        ASSERT_TRUE(checkRange(estimatedTvec));
+        Matx33d estimatedRotation;
+        cv::Rodrigues(estimatedRvec, estimatedRotation);
+        EXPECT_NEAR(angularDistance(estimatedRotation, expectedRotation), 0.0,
+                    poseTolerance);
+        EXPECT_NEAR(cv::norm(estimatedTvec - expectedTvec, NORM_INF), 0.0,
+                    poseTolerance);
+    }
+}
 
 }} // namespace
