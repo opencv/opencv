@@ -53,8 +53,7 @@
 // The SIMD GEMM kernels below reorder floating-point accumulation (and use FMA
 // where the ISA provides it), producing a result that is correct (<1e-9 vs a
 // long-double reference) but differs from the scalar reference in the last bits.
-// The multi-view camera-calibration solver is ill-conditioned - fisheye
-// ComputeHomography forms L^T*L, takes an SVD, then iterates (J^T*J)^-1 - so it
+// The multi-view camera-calibration solver is ill-conditioned, so it
 // amplifies that tiny deviation enough to flip its outcome on some build targets.
 // CI (PR #29472, RegisterCamerasTest) shows this only on the 32-bit x86 (Windows)
 // and macOS-x64 (Intel) jobs; Windows x64, macOS-ARM64 and all Linux targets pass.
