@@ -253,7 +253,7 @@ void cv::Sobel( InputArray _src, OutputArray _dst, int ddepth, int dx, int dy,
         ddepth = sdepth;
     int dtype = CV_MAKE_TYPE(ddepth, cn);
 
-    int ktype = std::max(CV_32F, std::max(ddepth, sdepth));
+    int ktype = sdepth == CV_64F || ddepth == CV_64F ? CV_64F : CV_32F;
 
     Mat kx, ky;
     getDerivKernels( kx, ky, dx, dy, ksize, false, ktype );
@@ -304,7 +304,7 @@ void cv::Scharr( InputArray _src, OutputArray _dst, int ddepth, int dx, int dy,
         ddepth = sdepth;
     int dtype = CV_MAKETYPE(ddepth, cn);
 
-    int ktype = std::max(CV_32F, std::max(ddepth, sdepth));
+    int ktype = sdepth == CV_64F || ddepth == CV_64F ? CV_64F : CV_32F;
 
     Mat kx, ky;
     getScharrKernels( kx, ky, dx, dy, false, ktype );
@@ -628,7 +628,6 @@ void cv::Laplacian( InputArray _src, OutputArray _dst, int ddepth, int ksize,
     const _InputArray src0 = _src.isUMat() ? _InputArray(srcUMat) : _InputArray(srcMat);
     _dst.create( src0.size(), CV_MAKETYPE(ddepth, cn) );
 
-    // the kernel is filled as float or double; std::max over depths picks CV_16F and up
     int ktype = sdepth == CV_64F || ddepth == CV_64F ? CV_64F : CV_32F;
     Mat kernel;
 
