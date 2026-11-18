@@ -1015,11 +1015,9 @@ public:
         }
     }
 
-    // Convs the im2col + GEMM path is used for. By default only those with at least 64 output channels,
-    // a reduction (Cin * kh * kw) of at least 256 and at least 1e8 multiply-adds: below that the NCHWc
-    // kernels (or MLAS 1x1) are faster, and a small GEMM on SME also slows down the NEON layers that run
-    // next by more than it saves (measured inside 22 CNNs on Apple M5). Forced mode takes every conv so
-    // tests cover small ones.
+    // Convs the im2col + GEMM path is used for. By default those with at least 32 output
+    // channels and either a reduction (Cin * kh * kw) of at least 256 or 1e8 multiply-adds;
+    // smaller ones stay on the NCHWc kernels (or MLAS 1x1). Forced mode takes every conv.
     bool conv2GemmSizeOk(Conv2GemmMode mode) const {
         if (mode != CONV2_GEMM_AUTO)
             return mode == CONV2_GEMM_FORCED;
@@ -1027,7 +1025,7 @@ public:
             return false;
         const int Cout = wshape0[0], K = wshape0[1] * wshape0[2] * wshape0[3];
         const double macs = (double)cs.outshape[0] * cs.outshape[2] * cs.outshape[3] * Cout * K;
-        return Cout >= 64 && K >= 256 && macs >= 1e8;
+        return Cout >= 32 && (K >= 256 || macs >= 1e8);
     }
 
     // im2col + GEMM conv path: FP32, 2D, not grouped, block size 8 (see conv2GemmMode()).
