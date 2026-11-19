@@ -2290,6 +2290,8 @@ when the flag #WARP_INVERSE_MAP is set. Otherwise, the transformation is first i
 with #invertAffineTransform and then put in the formula above instead of M. The function cannot
 operate in-place.
 
+Each channel is interpolated independently, including images with more than four channels.
+
 @param src input image.
 @param dst output image that has the size dsize and the same type as src .
 @param M \f$2\times 3\f$ transformation matrix.
@@ -2327,6 +2329,8 @@ The function warpPerspective transforms the source image using the specified mat
 
 when the flag #WARP_INVERSE_MAP is set. Otherwise, the transformation is first inverted with invert
 and then put in the formula above instead of M. The function cannot operate in-place.
+
+Each channel is interpolated independently, including images with more than four channels.
 
 @param src input image.
 @param dst output image that has the size dsize and the same type as src .
@@ -2378,6 +2382,8 @@ next pixel to its right is (1,0), and so on. For example, with #INTER_LINEAR the
 (0.5,0) lies halfway between the two leftmost top-row pixels and averages them.
 
 This function cannot operate in-place.
+
+Each channel is interpolated independently, including images with more than four channels.
 
 @param src Source image.
 @param dst Destination image. It has the same size as map1 and the same type as src .
