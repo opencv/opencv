@@ -2259,6 +2259,13 @@ TEST(Imgproc_warpPolar, inplace_size_change)
 
             EXPECT_EQ(0.0, cvtest::norm(expected, img, NORM_INF))
                 << "type=" << type << " interp=" << interp;
+
+            UMat uimg;
+            src.copyTo(uimg);
+            warpPolar(uimg, uimg, dstSize, center, maxRadius, interp);
+
+            EXPECT_LE(cvtest::norm(expected, uimg.getMat(ACCESS_READ), NORM_INF), 1.0)
+                << "UMat type=" << type << " interp=" << interp;
         }
     }
 }
