@@ -337,3 +337,7 @@ if(OPENCV_TEST_DNN_TFLITE)
     ocv_target_compile_definitions(opencv_perf_dnn PRIVATE "OPENCV_TEST_DNN_TFLITE=1")
   endif()
 endif()
+
+if(OPENCV_DNN_CUDA AND TARGET opencv_test_dnn)
+  ocv_target_compile_definitions(opencv_test_dnn PRIVATE "CV_CUDA4DNN=1")
+endif()
