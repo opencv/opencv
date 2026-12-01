@@ -29,6 +29,7 @@ public:
     {
         setParamsFrom(params);
         axis = params.get<int>("axis", 1);
+        skip_empty_list = params.get<bool>("skip_empty_list", false);
     }
 
     virtual bool supportBackend(int backendId) CV_OVERRIDE
@@ -61,19 +62,28 @@ public:
     }
 #endif
 
+    // SequenceInsert sets skip_empty_list: the 1-D empty list from SequenceEmpty
+    // is dropped when the first element has another rank.
+    bool skipFirst(const std::vector<MatShape>& inpShapes) const
+    {
+        return skip_empty_list && inpShapes.size() == 2 && inpShapes[0].total() == 0 &&
+               inpShapes[0].dims != inpShapes[1].dims;
+    }
+
     MatShape getOutShape(const std::vector<MatShape>& inpShapes) const
     {
         size_t ninputs = inpShapes.size();
         CV_Assert(ninputs == inputs.size());
 
-        const MatShape& inpShape0 = inpShapes[0];
+        const size_t first = skipFirst(inpShapes) ? 1 : 0;
+        const MatShape& inpShape0 = inpShapes[first];
         int inpDims = inpShape0.dims;
         int axis_ = normalize_axis(axis, inpDims);
         CV_Assert(0 <= axis_ && axis_ < inpDims);
         MatShape outShape = inpShape0;
         outShape[axis_] = 0;
 
-        for (size_t i = 0; i < ninputs; i++) {
+        for (size_t i = first; i < ninputs; i++) {
             const MatShape& inpShape_i = inpShapes[i];
             CV_Assert(inpShape_i.dims == inpDims);
             for (int j = 0; j < inpDims; j++) {
@@ -177,22 +187,23 @@ public:
 
         MatShape outShape = getOutShape(inpShapes);
         int outKind = outputs_arr.kind();
-        int axis_ = normalize_axis(axis, inpShapes[0].dims);
+        int axis_ = normalize_axis(axis, outShape.dims);
 
         CV_Assert(outKind == _InputArray::STD_VECTOR_MAT ||
                   outKind == _InputArray::STD_VECTOR_UMAT);
 
+        std::vector<Mat> inps;
+        inputs_arr.getMatVector(inps);
+        if (skipFirst(inpShapes))
+            inps.erase(inps.begin());
+
         if (outKind == _InputArray::STD_VECTOR_MAT) {
-            std::vector<Mat> inps;
-            inputs_arr.getMatVector(inps);
             std::vector<Mat>& outs = outputs_arr.getMatVecRef();
             outs.resize(1);
             outs[0].fit(outShape, inpType);
             runOp(inps, outs[0], axis_);
         } else {
             // [TODO] more efficient OpenCL implementation
-            std::vector<Mat> inps;
-            inputs_arr.getMatVector(inps);
             std::vector<UMat>& outs = outputs_arr.getUMatVecRef();
             outs.resize(1);
             outs[0].fit(outShape, inpType);
@@ -251,6 +262,9 @@ public:
         cv::concat(nchwInps, 1, nchwOut);
         transformLayout(nchwOut, out, DATA_LAYOUT_BLOCK, origLayout, C0);
     }
+
+private:
+    bool skip_empty_list;
 };
 
 Ptr<Concat2Layer> Concat2Layer::create(const LayerParams& params)
