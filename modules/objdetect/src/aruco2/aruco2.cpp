@@ -271,7 +271,8 @@ std::vector<FiducialMarker> MarkerDetector::detect(const cv::UMat &img, const st
     int num_polygons = 0;
     std::vector<int> cpu_valid_corners;
     cv::Mat mat_final_count = u_final_polygon_count.getMat(cv::ACCESS_READ);
-    num_polygons = mat_final_count.at<int>(0, 0);
+    // The kernel stops writing at MAX_EXPECTED_MARKERS, but the atomic counter keeps growing.
+    num_polygons = std::min(mat_final_count.at<int>(0, 0), MAX_EXPECTED_MARKERS);
     if (num_polygons > 0) {
         cv::Mat mat_valid_corners = u_valid_corners_out.getMat(cv::ACCESS_READ);
         cpu_valid_corners.resize(num_polygons * 8);
@@ -279,49 +280,38 @@ std::vector<FiducialMarker> MarkerDetector::detect(const cv::UMat &img, const st
                     num_polygons * 8 * sizeof(int));
     }
 
-    std::vector<FiducialMarker> candidateslocal;
+    //---------------------------------------------------------
+    // EXPORT CANDIDATES (only if requested by the caller)
+    //---------------------------------------------------------
+    // Candidates are an optional output only: identification below works directly
+    // on the GPU buffer (u_valid_corners_out). The GPU returns them in a
+    // non-deterministic order due to atomic operations, so they are sorted to give
+    // the caller a reproducible output. Corners are integers, so the comparison is
+    // exact and defines a strict weak ordering.
     if (candidatesOut != nullptr) {
         candidatesOut->clear();
-    } else {
-        candidatesOut = &candidateslocal;
-    }
-
-    const int *ptr_valid = cpu_valid_corners.data();
-    for (int i = 0; i < num_polygons; i++) {
-        FiducialMarker marker;
-        marker.corners.reserve(4);
-        // Read the points already sorted by the kernel
-        for (int j = 0; j < 4; j++) {
-            marker.corners.emplace_back(
-                cv::Point2f(ptr_valid[i * 8 + j * 2], ptr_valid[i * 8 + j * 2 + 1]));
+        candidatesOut->reserve(num_polygons);
+        const int *ptr_valid = cpu_valid_corners.data();
+        for (int i = 0; i < num_polygons; i++) {
+            FiducialMarker marker;
+            marker.corners.reserve(4);
+            // Read the points already sorted by the kernel
+            for (int j = 0; j < 4; j++) {
+                marker.corners.emplace_back(
+                    cv::Point2f((float)ptr_valid[i * 8 + j * 2], (float)ptr_valid[i * 8 + j * 2 + 1]));
+            }
+            marker.id = i; // Store original GPU index
+            candidatesOut->push_back(marker);
         }
-        marker.id = i; // Store original GPU index
-
-        candidatesOut->push_back(marker);
+        std::sort(candidatesOut->begin(), candidatesOut->end(),
+                  [](const FiducialMarker &a, const FiducialMarker &b) {
+                      for (int j = 0; j < 4; j++) {
+                          if (a.corners[j].y != b.corners[j].y) return a.corners[j].y < b.corners[j].y;
+                          if (a.corners[j].x != b.corners[j].x) return a.corners[j].x < b.corners[j].x;
+                      }
+                      return false;
+                  });
     }
-
-    //---------------------------------------------------------
-    // STABILIZE CANDIDATES ORDER (CPU)
-    //---------------------------------------------------------
-    // The GPU returns candidates in a non-deterministic order due to atomic
-    // operations. We sort them based on their centroid to ensure deterministic
-    // iterations.
-    std::sort(candidatesOut->begin(), candidatesOut->end(),
-              [](const FiducialMarker &a, const FiducialMarker &b) {
-                  float ca_x = 0, ca_y = 0;
-                  for (const auto &p : a.corners) {
-                      ca_x += p.x;
-                      ca_y += p.y;
-                  }
-                  float cb_x = 0, cb_y = 0;
-                  for (const auto &p : b.corners) {
-                      cb_x += p.x;
-                      cb_y += p.y;
-                  }
-                  if (std::abs(ca_y - cb_y) > 2.0f)
-                      return ca_y < cb_y;
-                  return ca_x < cb_x;
-              });
 
     //---------------------------------------------------------
     // EXTRACT MARKERS ID (GPU First Pass + CPU Fallback)
@@ -1363,6 +1353,10 @@ void getSolvePnpPoints(const FiducialMarker &marker, OutputArray objPoints, Outp
 
 bool detectGridBoard(InputArray image, cv::Size gridSize, DictionaryType dictionary,
             CV_OUT GridBoard &board_, InputArray _ids){
+
+    // Reset outputs so that results from a previous call are never kept (also on early return)
+    board_.markers.clear();
+    board_.detectedBoardCorners.clear();
 
     std::vector<int> ids;
     _ids.copyTo(ids);

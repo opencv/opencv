@@ -5,33 +5,11 @@
 #include "opencv2/core/hal/hal.hpp"
 #include "opencv2/imgproc.hpp"
 #include "aruco2_dictionary.hpp"
-#include "aruco2_predefined_dictionaries.hpp"
-#include "aruco2_predefined_dictionaries_apriltag.hpp"
+#include "opencv2/objdetect/aruco_dictionary.hpp"
 namespace cv {
 namespace aruco2 {
 
 using namespace std;
-
-
-template<typename T>
-inline bool readParameter(const std::string& name, T& parameter, const FileNode& node)
-{
-    if (!node.empty() && !node[name].empty()) {
-        node[name] >> parameter;
-        return true;
-    }
-    return false;
-}
-
-template<typename T>
-inline bool readWriteParameter(const std::string& name, T& parameter, const FileNode* readNode, FileStorage* writeStorage)
-{
-    if (readNode)
-        return readParameter(name, parameter, *readNode);
-    CV_Assert(writeStorage);
-    *writeStorage << name << parameter;
-    return true;
-}
 
 
 Dictionary::Dictionary(): markerSize(0), maxCorrectionBits(0) {}
@@ -65,60 +43,7 @@ Dictionary::Dictionary(const Mat &_bytesList, int _markerSize, int _maxcorr) {
         }
     }
 }
-size_t Dictionary::size()const{
-    return bits_id.size();
-}
-
-
-bool Dictionary::readDictionary(const cv::FileNode& fn) {
-    int nMarkers = 0, _markerSize = 0;
-    if (fn.empty() || !readParameter("nmarkers", nMarkers, fn) || !readParameter("markersize", _markerSize, fn))
-        return false;
-    Mat bytes(0, 0, CV_8UC1), marker(_markerSize, _markerSize, CV_8UC1);
-    std::string markerString;
-    for (int i = 0; i < nMarkers; i++) {
-        std::ostringstream ostr;
-        ostr << i;
-        if (!readParameter("marker_" + ostr.str(), markerString, fn))
-            return false;
-        for (int j = 0; j < (int) markerString.size(); j++)
-            marker.at<unsigned char>(j) = (markerString[j] == '0') ? 0 : 1;
-        bytes.push_back(Dictionary::getByteListFromBits(marker));
-    }
-    int _maxCorrectionBits = 0;
-    readParameter("maxCorrectionBits", _maxCorrectionBits, fn);
-    *this = Dictionary(bytes, _markerSize, _maxCorrectionBits);
-    return true;
-}
-
-void Dictionary::writeDictionary(FileStorage& fs, const String &name)
-{
-    CV_Assert(fs.isOpened());
-
-    if (!name.empty())
-        fs << name << "{";
-
-    fs << "nmarkers" << bytesList.rows;
-    fs << "markersize" << markerSize;
-    fs << "maxCorrectionBits" << maxCorrectionBits;
-    for (int i = 0; i < bytesList.rows; i++) {
-        Mat row = bytesList.row(i);;
-        Mat bitMarker = getBitsFromByteList(row, markerSize);
-        std::ostringstream ostr;
-        ostr << i;
-        string markerName = "marker_" + ostr.str();
-        string marker;
-        for (int j = 0; j < markerSize * markerSize; j++)
-            marker.push_back(bitMarker.at<uint8_t>(j) + '0');
-        fs << markerName << marker;
-    }
-
-    if (!name.empty())
-        fs << "}";
-}
-
-
-bool Dictionary::identify(const Mat &onlyBits, CV_OUT int &idx, CV_OUT int &rotation, double maxCorrectionRate) const {
+bool Dictionary::identify(const Mat &onlyBits, int &idx, int &rotation, double maxCorrectionRate) const {
     CV_Assert(onlyBits.rows == markerSize && onlyBits.cols == markerSize);
 
     int maxCorrectionRecalculed = int(double(maxCorrectionBits) * maxCorrectionRate);
@@ -176,29 +101,6 @@ bool Dictionary::identify(const Mat &onlyBits, CV_OUT int &idx, CV_OUT int &rota
         return false;
 
     }
-}
-
-
-int Dictionary::getDistanceToId(InputArray bits, int id, bool allRotations) const {
-
-    CV_Assert(id >= 0 && id < bytesList.rows);
-
-    unsigned int nRotations = 4;
-    if(!allRotations) nRotations = 1;
-
-    Mat candidateBytes = getByteListFromBits(bits.getMat());
-    int currentMinDistance = int(bits.total() * bits.total());
-    for(unsigned int r = 0; r < nRotations; r++) {
-        int currentHamming = cv::hal::normHamming(
-                bytesList.ptr(id) + r*candidateBytes.cols,
-                candidateBytes.ptr(),
-                candidateBytes.cols);
-
-        if(currentHamming < currentMinDistance) {
-            currentMinDistance = currentHamming;
-        }
-    }
-    return currentMinDistance;
 }
 
 
@@ -316,256 +218,66 @@ Mat Dictionary::getBitsFromByteList(const Mat &byteList, int markerSize, int rot
 }
 
 
+/**
+ * @brief Builds an aruco2 dictionary from the bit codes of the legacy cv::aruco module, so that the
+ * marker data is stored only once in the library.
+ *
+ * @param legacyType     equivalent cv::aruco predefined dictionary
+ * @param tau            minimum Hamming distance between any two codes of the dictionary
+ * @param canonicalApriltag if true, the 4 rotations of each code are cyclically shifted by 2, i.e.,
+ *                       rotated 180 degrees. The AprilTag codes of cv::aruco are rotated 180 degrees with
+ *                       respect to the canonical AprilTag orientation, which is the one used by aruco2.
+ */
+static Dictionary fromLegacyDictionary(aruco::PredefinedDictionaryType legacyType, int tau, bool canonicalApriltag = false) {
+    const aruco::Dictionary legacy = aruco::getPredefinedDictionary(legacyType);
+    Mat bytes = legacy.bytesList;
+    if (canonicalApriltag) {
+        const int nbytes = bytes.cols; // bytes per rotation (CV_8UC4: one channel per rotation)
+        Mat rotated(bytes.size(), bytes.type());
+        for (int m = 0; m < bytes.rows; m++) {
+            const uchar *src = bytes.ptr(m);
+            uchar *dst = rotated.ptr(m);
+            for (int r = 0; r < 4; r++)
+                std::memcpy(dst + r * nbytes, src + ((r + 2) % 4) * nbytes, nbytes);
+        }
+        bytes = rotated;
+    }
+    return Dictionary(bytes, legacy.markerSize, (tau - 1) / 2);
+}
+
 Dictionary getPredefinedDictionary(DictionaryType name) {
-    // DictionaryData constructors calls
-    //    moved out of globals so construted on first use, which allows lazy-loading of opencv dll
-
-
-    switch(name) {
-
-    case DICT_ARUCO_ORIGINAL:{
-        static const Dictionary DICT_ARUCO_DATA = Dictionary(Mat(1024, (5 * 5 + 7) / 8, CV_8UC4, (uchar*)DICT_ARUCO_BYTES), 5, (3/2)-1);
-        return Dictionary(DICT_ARUCO_DATA);
-    }break;
-
-    case DICT_4X4_50:{
-        static const Dictionary DICT_4X4_50_DATA = Dictionary(Mat(50, (4 * 4 + 7) / 8, CV_8UC4, (uchar*)DICT_4X4_1000_BYTES), 4, (4/2)-1);
-        return Dictionary(DICT_4X4_50_DATA);
-    }break;
-
-    case DICT_4X4_250:{
-        static const Dictionary DICT_4X4_250_DATA = Dictionary(Mat(250, (4 * 4 + 7) / 8, CV_8UC4, (uchar*)DICT_4X4_1000_BYTES), 4, (3/2)-1);
-        return Dictionary(DICT_4X4_250_DATA);
-    }break;
-    case DICT_4X4_1000:{
-        static const Dictionary DICT_4X4_1000_DATA = Dictionary(Mat(1000, (4 * 4 + 7) / 8, CV_8UC4, (uchar*)DICT_4X4_1000_BYTES), 4, (2/2)-1);
-        return Dictionary(DICT_4X4_1000_DATA);
-    }break;
-    case DICT_5X5_50:{
-        static const Dictionary DICT_5X5_50_DATA = Dictionary(Mat(50, (5 * 5 + 7) / 8, CV_8UC4, (uchar*)DICT_5X5_1000_BYTES), 5, (8/2)-1);
-        return Dictionary(DICT_5X5_50_DATA);
-    }break;
-    case DICT_5X5_100:{
-        static const Dictionary DICT_5X5_100_DATA = Dictionary(Mat(100, (5 * 5 + 7) / 8, CV_8UC4, (uchar*)DICT_5X5_1000_BYTES), 5, (7/2)-1);
-        return Dictionary(DICT_5X5_100_DATA);
-    }break;
-    case DICT_5X5_250:{
-        static const Dictionary DICT_5X5_250_DATA = Dictionary(Mat(250, (5 * 5 + 7) / 8, CV_8UC4, (uchar*)DICT_5X5_1000_BYTES), 5, (6/2)-1);
-        return Dictionary(DICT_5X5_250_DATA);
-    }break;
-    case DICT_5X5_1000:{
-        static const Dictionary DICT_5X5_1000_DATA = Dictionary(Mat(1000, (5 * 5 + 7) / 8, CV_8UC4, (uchar*)DICT_5X5_1000_BYTES), 5, (5/2)-1);
-        return Dictionary(DICT_5X5_1000_DATA);
-    }break;
-    case DICT_6X6_50:{
-        static const Dictionary DICT_6X6_50_DATA = Dictionary(Mat(50, (6 * 6 + 7) / 8, CV_8UC4, (uchar*)DICT_6X6_1000_BYTES), 6, (13/2)-1);
-        return Dictionary(DICT_6X6_50_DATA);
-    }break;
-    case DICT_6X6_100:{
-        static const Dictionary DICT_6X6_100_DATA = Dictionary(Mat(100, (6 * 6 + 7) / 8, CV_8UC4, (uchar*)DICT_6X6_1000_BYTES), 6, (12/2)-1);
-        return Dictionary(DICT_6X6_100_DATA);
-    }break;
-    case DICT_6X6_250:{
-        static const Dictionary DICT_6X6_250_DATA = Dictionary(Mat(250, (6 * 6 + 7) / 8, CV_8UC4, (uchar*)DICT_6X6_1000_BYTES), 6, (11/2)-1);
-        return Dictionary(DICT_6X6_250_DATA);
-    }break;
-    case DICT_6X6_1000:{
-        static const Dictionary DICT_6X6_1000_DATA = Dictionary(Mat(1000, (6 * 6 + 7) / 8, CV_8UC4, (uchar*)DICT_6X6_1000_BYTES), 6, (9/2)-1);
-        return Dictionary(DICT_6X6_1000_DATA);
-    }break;
-    case DICT_7X7_50:{
-        static const Dictionary DICT_7X7_50_DATA = Dictionary(Mat(50, (7 * 7 + 7) / 8, CV_8UC4, (uchar*)DICT_7X7_1000_BYTES), 7, (19/2)-1);
-        return Dictionary(DICT_7X7_50_DATA);
-    }break;
-    case DICT_7X7_100:{
-        static const Dictionary DICT_7X7_100_DATA = Dictionary(Mat(100, (7 * 7 + 7) / 8, CV_8UC4, (uchar*)DICT_7X7_1000_BYTES), 7, (18/2)-1);
-        return Dictionary(DICT_7X7_100_DATA);
-    }break;
-    case DICT_7X7_250:{
-        static const Dictionary DICT_7X7_250_DATA = Dictionary(Mat(250, (7 * 7 + 7) / 8, CV_8UC4, (uchar*)DICT_7X7_1000_BYTES), 7, (17/2)-1);
-        return Dictionary(DICT_7X7_250_DATA);
-    }break;
-    case DICT_7X7_1000:{
-        static const Dictionary DICT_7X7_1000_DATA = Dictionary(Mat(1000, (7 * 7 + 7) / 8, CV_8UC4, (uchar*)DICT_7X7_1000_BYTES), 7, (14/2)-1);
-        return Dictionary(DICT_7X7_1000_DATA);
-    }break;
-    case DICT_APRILTAG_16h5:{
-        static const Dictionary DICT_APRILTAG_16h5_DATA = Dictionary(Mat(30, (4 * 4 + 7) / 8, CV_8UC4, (uchar*)DICT_APRILTAG_16h5_BYTES), 4, (5/2)-1);
-        return Dictionary(DICT_APRILTAG_16h5_DATA);
-    }break;
-    case DICT_APRILTAG_25h9:{
-        static const Dictionary DICT_APRILTAG_25h9_DATA = Dictionary(Mat(35, (5 * 5 + 7) / 8, CV_8UC4, (uchar*)DICT_APRILTAG_25h9_BYTES), 5, (9/2)-1);
-        return Dictionary(DICT_APRILTAG_25h9_DATA);
-    }break;
-    case DICT_APRILTAG_36h10:{
-        static const Dictionary DICT_APRILTAG_36h10_DATA = Dictionary(Mat(2320, (6 * 6 + 7) / 8, CV_8UC4, (uchar*)DICT_APRILTAG_36h10_BYTES), 6, (10/2)-1);
-        return Dictionary(DICT_APRILTAG_36h10_DATA);
-    }break;
-    case DICT_APRILTAG_36h11:{
-        static const Dictionary DICT_APRILTAG_36h11_DATA = Dictionary(Mat(587, (6 * 6 + 7) / 8, CV_8UC4, (uchar*)DICT_APRILTAG_36h11_BYTES), 6, (11/2)-1);
-        return Dictionary(DICT_APRILTAG_36h11_DATA);
-    }break;
-    case DICT_ARUCO_MIP_36h12:{
-        static const Dictionary DICT_ARUCO_MIP_36h12_DATA = Dictionary(Mat(250, (6 * 6 + 7) / 8, CV_8UC4, (uchar*)DICT_ARUCO_MIP_36h12_BYTES), 6, (12/2)-1);
-        return Dictionary(DICT_ARUCO_MIP_36h12_DATA);
-    }break;
-    default:{
-        static const Dictionary DICT_4X4_100_DATA = Dictionary(Mat(100, (4 * 4 + 7) / 8, CV_8UC4, (uchar*)DICT_4X4_1000_BYTES), 4, (3/2)-1);
-        return Dictionary(DICT_4X4_100_DATA);
+    // Static dictionaries are constructed on first use, which allows lazy-loading of the OpenCV library.
+#define ARUCO2_PREDEFINED(NAME, TAU, CANONICAL) \
+    case NAME: { \
+        static const Dictionary NAME##_DATA = fromLegacyDictionary(aruco::NAME, TAU, CANONICAL); \
+        return Dictionary(NAME##_DATA); \
     }
+    switch (name) {
+    ARUCO2_PREDEFINED(DICT_4X4_50, 4, false)
+    ARUCO2_PREDEFINED(DICT_4X4_100, 3, false)
+    ARUCO2_PREDEFINED(DICT_4X4_250, 3, false)
+    ARUCO2_PREDEFINED(DICT_4X4_1000, 2, false)
+    ARUCO2_PREDEFINED(DICT_5X5_50, 8, false)
+    ARUCO2_PREDEFINED(DICT_5X5_100, 7, false)
+    ARUCO2_PREDEFINED(DICT_5X5_250, 6, false)
+    ARUCO2_PREDEFINED(DICT_5X5_1000, 5, false)
+    ARUCO2_PREDEFINED(DICT_6X6_50, 13, false)
+    ARUCO2_PREDEFINED(DICT_6X6_100, 12, false)
+    ARUCO2_PREDEFINED(DICT_6X6_250, 11, false)
+    ARUCO2_PREDEFINED(DICT_6X6_1000, 9, false)
+    ARUCO2_PREDEFINED(DICT_7X7_50, 19, false)
+    ARUCO2_PREDEFINED(DICT_7X7_100, 18, false)
+    ARUCO2_PREDEFINED(DICT_7X7_250, 17, false)
+    ARUCO2_PREDEFINED(DICT_7X7_1000, 14, false)
+    ARUCO2_PREDEFINED(DICT_ARUCO_ORIGINAL, 3, false)
+    ARUCO2_PREDEFINED(DICT_APRILTAG_16h5, 5, true)
+    ARUCO2_PREDEFINED(DICT_APRILTAG_25h9, 9, true)
+    ARUCO2_PREDEFINED(DICT_APRILTAG_36h10, 10, true)
+    ARUCO2_PREDEFINED(DICT_APRILTAG_36h11, 11, true)
+    ARUCO2_PREDEFINED(DICT_ARUCO_MIP_36h12, 12, false)
     }
-    //    return Dictionary(DICT_4X4_50_DATA);
-}
-
-
-Dictionary getPredefinedDictionary(int dictionary) {
-    return getPredefinedDictionary(DictionaryType(dictionary));
-}
-
-
-/**
- * @brief Generates a random marker Mat of size markerSize x markerSize
- */
-static Mat _generateRandomMarker(int markerSize, RNG &rng) {
-    Mat marker(markerSize, markerSize, CV_8UC1, Scalar::all(0));
-    for(int i = 0; i < markerSize; i++) {
-        for(int j = 0; j < markerSize; j++) {
-            unsigned char bit = (unsigned char) (rng.uniform(0,2));
-            marker.at<unsigned char>(i, j) = bit;
-        }
-    }
-    return marker;
-}
-
-/**
- * @brief Calculate selfDistance of the codification of a marker Mat. Self distance is the Hamming
- * distance of the marker to itself in the other rotations.
- * See S. Garrido-Jurado, R. Muñoz-Salinas, F. J. Madrid-Cuevas, and M. J. Marín-Jiménez. 2014.
- * "Automatic generation and detection of highly reliable fiducial markers under occlusion".
- * Pattern Recogn. 47, 6 (June 2014), 2280-2292. DOI=10.1016/j.patcog.2014.01.005
- */
-static int _getSelfDistance(const Mat &marker) {
-    Mat bytes = Dictionary::getByteListFromBits(marker);
-    int minHamming = (int)marker.total() + 1;
-    for(int r = 1; r < 4; r++) {
-        int currentHamming = cv::hal::normHamming(bytes.ptr(), bytes.ptr() + bytes.cols*r, bytes.cols);
-        if(currentHamming < minHamming) minHamming = currentHamming;
-    }
-    return minHamming;
-}
-
-
-Dictionary extendDictionary(int nMarkers, int markerSize, const Dictionary &baseDictionary, int randomSeed) {
-    CV_Assert(nMarkers > 0);
-    RNG rng((uint64)(randomSeed));
-
-    Dictionary out = Dictionary(Mat(), markerSize);
-    out.markerSize = markerSize;
-
-    // theoretical maximum intermarker distance
-    // See S. Garrido-Jurado, R. Muñoz-Salinas, F. J. Madrid-Cuevas, and M. J. Marín-Jiménez. 2014.
-    // "Automatic generation and detection of highly reliable fiducial markers under occlusion".
-    // Pattern Recogn. 47, 6 (June 2014), 2280-2292. DOI=10.1016/j.patcog.2014.01.005
-    int C = (int)std::floor(float(markerSize * markerSize) / 4.f);
-    int tau = 2 * (int)std::floor(float(C) * 4.f / 3.f);
-
-    // if baseDictionary is provided, calculate its intermarker distance
-    if(baseDictionary.bytesList.rows > 0) {
-        CV_Assert(baseDictionary.markerSize == markerSize);
-        out.bytesList = baseDictionary.bytesList.rowRange(0, min(nMarkers, baseDictionary.bytesList.rows)).clone();
-
-        int minDistance = markerSize * markerSize + 1;
-        for(int i = 0; i < out.bytesList.rows; i++) {
-            Mat markerBytes = out.bytesList.rowRange(i, i + 1);
-            Mat markerBits = Dictionary::getBitsFromByteList(markerBytes, markerSize);
-            minDistance = min(minDistance, _getSelfDistance(markerBits));
-            for(int j = i + 1; j < out.bytesList.rows; j++) {
-                minDistance = min(minDistance, out.getDistanceToId(markerBits, j));
-            }
-        }
-        tau = minDistance;
-    }
-
-    // current best option
-    int bestTau = 0;
-    Mat bestMarker;
-
-    // after these number of unproductive iterations, the best option is accepted
-    const int maxUnproductiveIterations = 5000;
-    int unproductiveIterations = 0;
-
-    while(out.bytesList.rows < nMarkers) {
-        Mat currentMarker = _generateRandomMarker(markerSize, rng);
-
-        int selfDistance = _getSelfDistance(currentMarker);
-        int minDistance = selfDistance;
-
-        // if self distance is better or equal than current best option, calculate distance
-        // to previous accepted markers
-        if(selfDistance >= bestTau) {
-            for(int i = 0; i < out.bytesList.rows; i++) {
-                int currentDistance = out.getDistanceToId(currentMarker, i);
-                minDistance = min(currentDistance, minDistance);
-                if(minDistance <= bestTau) {
-                    break;
-                }
-            }
-        }
-
-        // if distance is high enough, accept the marker
-        if(minDistance >= tau) {
-            unproductiveIterations = 0;
-            bestTau = 0;
-            Mat bytes = Dictionary::getByteListFromBits(currentMarker);
-            out.bytesList.push_back(bytes);
-        } else {
-            unproductiveIterations++;
-
-            // if distance is not enough, but is better than the current best option
-            if(minDistance > bestTau) {
-                bestTau = minDistance;
-                bestMarker = currentMarker;
-            }
-
-            // if number of unproductive iterarions has been reached, accept the current best option
-            if(unproductiveIterations == maxUnproductiveIterations) {
-                unproductiveIterations = 0;
-                tau = bestTau;
-                bestTau = 0;
-                Mat bytes = Dictionary::getByteListFromBits(bestMarker);
-                out.bytesList.push_back(bytes);
-            }
-        }
-    }
-
-    // update the maximum number of correction bits for the generated dictionary
-    out.maxCorrectionBits = (tau - 1) / 2;
-
-
-    //finally, recalculate bits_id
-    out.bits_id.clear();
-    // nbytes is the number of bytes for each rotation
-    int nbytes = out.bytesList.cols; // Since bytesList is CV_8UC4, cols == nbytes
-
-    for (int m = 0; m < out.bytesList.rows; m++) {
-        for (int r = 0; r < 4; r++) {
-            // skip nbytes for each rotation r
-            const uchar* bytesPtr = out.bytesList.ptr(m) + r * nbytes;
-            uint64_t val = 0;
-
-            // we can only pack into uint64_t if nbytes <= 8 (up to 8x8 bits)
-            if (nbytes <= 8) {
-                for (int j = 0; j < nbytes; j++) {
-                    val <<= 8;
-                    val |= bytesPtr[j];
-                }
-                // save the rotation in the map pointing to the marker ID and rotation
-                out.bits_id[val] = std::make_pair(m, r);
-            }
-        }
-    }
-
-    return out;
+#undef ARUCO2_PREDEFINED
+    CV_Error(Error::StsBadArg, "Unknown aruco2 dictionary type");
 }
 
 } // namespace aruco2

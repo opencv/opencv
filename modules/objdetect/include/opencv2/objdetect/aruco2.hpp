@@ -34,7 +34,20 @@ enum DictionaryType {
     DICT_7X7_250,           ///< 7x7 bits, minimum hamming distance between any two codes = 17, 250 codes
     DICT_7X7_1000,          ///< 7x7 bits, minimum hamming distance between any two codes = 14, 1000 codes
     DICT_ARUCO_ORIGINAL,    ///< 6x6 bits, minimum hamming distance between any two codes = 3, 1024 codes
-    /** @brief AprilTag dictionaries. See @cite wang2016iros for details. */
+    /** @brief AprilTag dictionaries. See @cite wang2016iros for details.
+     *
+     * @note aruco2 uses the canonical AprilTag orientation, as defined by the reference
+     * AprilTag implementation (https://github.com/AprilRobotics/apriltag-imgs). This differs
+     * from the legacy cv::aruco module, whose AprilTag dictionaries are rotated 180 degrees
+     * with respect to the canonical tags. As a consequence:
+     * - Images produced by getFiducialMarkerImage() are identical to the reference AprilTag
+     *   images, whereas cv::aruco::generateImageMarker() produces them rotated 180 degrees.
+     * - For a canonical tag, corners[0] is its top-left corner (see FiducialMarker), whereas
+     *   cv::aruco reports the opposite corner first. Pose estimates obtained with cv::aruco for
+     *   AprilTag markers are therefore rotated 180 degrees about the marker normal.
+     *
+     * The marker IDs are the same in both modules.
+     */
     DICT_APRILTAG_16h5,     ///< 4x4 bits, minimum hamming distance between any two codes = 5, 30 codes
     DICT_APRILTAG_25h9,     ///< 5x5 bits, minimum hamming distance between any two codes = 9, 35 codes
     DICT_APRILTAG_36h10,    ///< 6x6 bits, minimum hamming distance between any two codes = 10, 2320 codes

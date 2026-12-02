@@ -63,6 +63,7 @@
 #include <vector>
 #include <cassert>
 #include <cstdint>
+#include <limits>
 #include <algorithm>
 #include <cstring>
 /**
@@ -102,6 +103,8 @@ struct Homographer{
 /* KeyPoints Filter. Delete kpoints with low response and duplicated. */
 void kfilter(std::vector<cv::KeyPoint> &kpoints)
 {
+    if (kpoints.empty())
+        return;
     float minResp = kpoints[0].response;
     float maxResp = kpoints[0].response;
     for (auto &p:kpoints){
@@ -918,7 +921,14 @@ std::vector<FractalMarker>  FractalMarkerDetector::detect(const cv::Mat &img){
     if(candidates.size()>0){
         ////////////////////////////////////////////
         //finally subpixel corner refinement
-        int halfwsize= int(4*float(bwimage.cols)/float(bwimage.cols) +0.5) ;
+        // Window size from the shortest marker side (same rule as MarkerDetector, which uses
+        // the average). The minimum is used because outer and inner (small, close together)
+        // markers are refined at once, and a large window could reach neighbouring corners.
+        float minLen = std::numeric_limits<float>::max();
+        for (const auto &m : candidates)
+            for (int i = 0; i < 4; i++)
+                minLen = std::min(minLen, float(cv::norm(m.second[i] - m.second[(i + 1) % 4])));
+        int halfwsize = std::min(int(3 * std::max(1.f, minLen / 34.f)), 9);
         std::vector<cv::Point2f> Corners;
         for (const auto &m:candidates)
             Corners.insert(Corners.end(), m.second.begin(),m.second.end());
@@ -992,30 +1002,19 @@ int FractalMarkerDetector:: getMarkerId(const cv::Mat &bits, int &nrotations, co
 }
 
 float FractalMarkerDetector::getSubpixelValue(const cv::Mat &im_grey,const cv::Point2f &p){
-
-    float intpartX;
-    float decpartX=std::modf(p.x,&intpartX);
-    float intpartY;
-    float decpartY=std::modf(p.y,&intpartY);
-
-    cv::Point tl;
-
-    if (decpartX>0.5) {
-        if (decpartY>0.5) tl=cv::Point(intpartX,intpartY);
-        else tl=cv::Point(intpartX,intpartY-1);
-    }
-    else{
-        if (decpartY>0.5) tl=cv::Point(intpartX-1,intpartY);
-        else tl=cv::Point(intpartX-1,intpartY-1);
-    }
-    if(tl.x<0) tl.x=0;
-    if(tl.y<0) tl.y=0;
-    if(tl.x>=im_grey.cols)tl.x=im_grey.cols-1;
-    if(tl.y>=im_grey.cols)tl.y=im_grey.rows-1;
-    return (1.f-decpartY)*(1.-decpartX)*float(im_grey.at<uchar>(tl.y,tl.x))+
-           decpartX*(1-decpartY)*float(im_grey.at<uchar>(tl.y,tl.x+1))+
-           (1-decpartX)*decpartY*float(im_grey.at<uchar>(tl.y+1,tl.x))+
-           decpartX*decpartY*float(im_grey.at<uchar>(tl.y+1,tl.x+1));
+    // Bilinear interpolation, same as MarkerDetector::getSubpixelValue().
+    const int ix = cvFloor(p.x);
+    const int iy = cvFloor(p.y);
+    // The 2x2 patch (ix..ix+1, iy..iy+1) must lie inside the image
+    if (ix < 0 || iy < 0 || ix >= im_grey.cols - 1 || iy >= im_grey.rows - 1)
+        return 0.0f;
+    const float dx = p.x - ix;
+    const float dy = p.y - iy;
+    const uchar* ptr = im_grey.ptr<uchar>(iy) + ix;
+    const size_t step = im_grey.step;
+    const float top = ptr[0]    + dx * (float(ptr[1])        - float(ptr[0]));
+    const float bot = ptr[step] + dx * (float(ptr[step + 1]) - float(ptr[step]));
+    return top + dy * (bot - top);
 }
 
 
