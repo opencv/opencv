@@ -68,11 +68,11 @@ class objdetect_aruco2_test(NewOpenCVTests):
     def test_grid_board_detection(self):
         dict_type = cv.aruco2.DICT_ARUCO_MIP_36h12
         grid_size = (3, 2)
-        board_img = cv.aruco2.getGridBoardImage(grid_size, dict_type, bitSize=20)
+        board_img = cv.aruco2.getFiducialGridBoardImage(grid_size, dict_type, bitSize=20)
         self.assertIsNotNone(board_img)
         canvas = np.ones((board_img.shape[0]+100, board_img.shape[1]+100), dtype=np.uint8) * 255
         canvas[50:50+board_img.shape[0], 50:50+board_img.shape[1]] = board_img
-        found, board = cv.aruco2.detectGridBoard(canvas, grid_size, dict_type)
+        found, board = cv.aruco2.detectFiducialGridBoard(canvas, grid_size, dict_type)
         self.assertTrue(found)
         self.assertEqual(board.gridSize, grid_size)
         self.assertEqual(board.dictionary, dict_type)
@@ -107,22 +107,22 @@ class objdetect_aruco2_test(NewOpenCVTests):
     def test_draw_grid_board(self):
         dict_type = cv.aruco2.DICT_ARUCO_MIP_36h12
         grid_size = (3, 2)
-        board_img = cv.aruco2.getGridBoardImage(grid_size, dict_type, bitSize=20)
+        board_img = cv.aruco2.getFiducialGridBoardImage(grid_size, dict_type, bitSize=20)
         canvas = np.ones((board_img.shape[0]+100, board_img.shape[1]+100), dtype=np.uint8) * 255
         canvas[50:50+board_img.shape[0], 50:50+board_img.shape[1]] = board_img
-        found, board = cv.aruco2.detectGridBoard(canvas, grid_size, dict_type)
+        found, board = cv.aruco2.detectFiducialGridBoard(canvas, grid_size, dict_type)
         self.assertTrue(found)
         color_canvas = cv.cvtColor(canvas, cv.COLOR_GRAY2BGR)
-        result = cv.aruco2.drawGridBoard(color_canvas, board)
+        result = cv.aruco2.drawFiducialGridBoard(color_canvas, board)
         self.assertIsNotNone(result)
 
     def test_get_solve_pnp_points_grid_board(self):
         dict_type = cv.aruco2.DICT_ARUCO_MIP_36h12
         grid_size = (3, 2)
-        board_img = cv.aruco2.getGridBoardImage(grid_size, dict_type, bitSize=20)
+        board_img = cv.aruco2.getFiducialGridBoardImage(grid_size, dict_type, bitSize=20)
         canvas = np.ones((board_img.shape[0]+100, board_img.shape[1]+100), dtype=np.uint8) * 255
         canvas[50:50+board_img.shape[0], 50:50+board_img.shape[1]] = board_img
-        found, board = cv.aruco2.detectGridBoard(canvas, grid_size, dict_type)
+        found, board = cv.aruco2.detectFiducialGridBoard(canvas, grid_size, dict_type)
         self.assertTrue(found)
         obj_pts, img_pts = cv.aruco2.getSolvePnpPoints(board, markerSize=0.05)
         # 3x2 board → (3+1)×(2+1) = 12 intersection corners

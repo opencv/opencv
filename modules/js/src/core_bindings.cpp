@@ -98,7 +98,7 @@ using namespace cv::mcc;
 using namespace cv::aruco2;
 typedef aruco2::DetectionParameters aruco2_DetectionParameters;
 typedef aruco2::FiducialMarker aruco2_FiducialMarker;
-typedef aruco2::GridBoard aruco2_GridBoard;
+typedef aruco2::FiducialGridBoard aruco2_FiducialGridBoard;
 typedef aruco2::Diamond aruco2_Diamond;
 typedef aruco2::FractalMarker aruco2_FractalMarker;
 typedef aruco2::DictionaryType aruco2_DictionaryType;

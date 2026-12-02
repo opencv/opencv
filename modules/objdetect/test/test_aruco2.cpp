@@ -229,7 +229,7 @@ TEST(Objdetect_Aruco2, BoardGeneration) {
     Size gridSize(4, 3);
     DictionaryType dictionary = DICT_ARUCO_MIP_36h12;
     Mat img;
-    getGridBoardImage(img, gridSize, dictionary, 20);
+    getFiducialGridBoardImage(img, gridSize, dictionary, 20);
 
     ASSERT_FALSE(img.empty());
     ASSERT_EQ(img.type(), CV_8UC1);
@@ -247,14 +247,14 @@ TEST(Objdetect_Aruco2, BoardDetection) {
     Size gridSize(3, 2);
     DictionaryType dictionary = DICT_ARUCO_MIP_36h12;
     Mat boardImg;
-    getGridBoardImage(boardImg, gridSize, dictionary, 20);
+    getFiducialGridBoardImage(boardImg, gridSize, dictionary, 20);
 
     Mat canvas(boardImg.rows + 100, boardImg.cols + 100, CV_8UC1, Scalar(255));
     Rect roi(50, 50, boardImg.cols, boardImg.rows);
     boardImg.copyTo(canvas(roi));
 
-    GridBoard board;
-    bool found = detectGridBoard(canvas, gridSize, dictionary, board);
+    FiducialGridBoard board;
+    bool found = detectFiducialGridBoard(canvas, gridSize, dictionary, board);
 
     ASSERT_TRUE(found);
     EXPECT_EQ(board.gridSize, gridSize);
@@ -275,7 +275,7 @@ TEST(Objdetect_Aruco2, BoardRotation) {
     Size gridSize(3, 2);
     DictionaryType dictionary = DICT_ARUCO_MIP_36h12;
     Mat boardImg;
-    getGridBoardImage(boardImg, gridSize, dictionary, 20);
+    getFiducialGridBoardImage(boardImg, gridSize, dictionary, 20);
 
     Mat canvas(800, 800, CV_8UC1, Scalar(255));
     Rect roi((canvas.cols - boardImg.cols) / 2, (canvas.rows - boardImg.rows) / 2, boardImg.cols, boardImg.rows);
@@ -288,8 +288,8 @@ TEST(Objdetect_Aruco2, BoardRotation) {
         Mat rotated;
         warpAffine(canvas, rotated, rot, canvas.size(), INTER_LINEAR, BORDER_CONSTANT, Scalar(255));
 
-        GridBoard board;
-        bool found = detectGridBoard(rotated, gridSize, dictionary, board);
+        FiducialGridBoard board;
+        bool found = detectFiducialGridBoard(rotated, gridSize, dictionary, board);
 
         ASSERT_TRUE(found) << "Failed for angle " << angle;
         EXPECT_EQ(board.markers.size(), 6u) << "Failed for angle " << angle;

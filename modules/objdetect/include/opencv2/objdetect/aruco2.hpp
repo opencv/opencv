@@ -58,7 +58,7 @@ enum DictionaryType {
     DICT_ARUCO_MIP_36h12
 };
 
-/** @brief Detection parameters for detectFiducialMarkers() and detectGridBoard().
+/** @brief Detection parameters for detectFiducialMarkers() and detectFiducialGridBoard().
  *
  * All parameters have defaults that work well for standard printed markers under normal lighting.
  * Tune only when detection fails or produces false positives in your specific setup.
@@ -299,19 +299,19 @@ CV_EXPORTS_W void getSolvePnpPoints(const cv::aruco2::FiducialMarker &marker, Ou
  * partially occluded).  Use getSolvePnpPoints() to obtain the corresponding object and image
  * point arrays for solvePnP().
  *
- * @sa detectGridBoard, getSolvePnpPoints(const GridBoard, OutputArray, OutputArray)
+ * @sa detectFiducialGridBoard, getSolvePnpPoints(const FiducialGridBoard, OutputArray, OutputArray)
  * @snippet samples/cpp/tutorial_code/objdetect/aruco2/aruco2_boards.cpp detect_board
  */
-struct CV_EXPORTS_W_SIMPLE GridBoard {
-    CV_WRAP GridBoard() {}
+struct CV_EXPORTS_W_SIMPLE FiducialGridBoard {
+    CV_WRAP FiducialGridBoard() {}
     CV_PROP_RW cv::Size gridSize;              ///< board dimensions: width × height in markers
     CV_PROP_RW cv::aruco2::DictionaryType dictionary;            ///< dictionary used for all markers on the board
     CV_PROP_RW std::vector<cv::aruco2::FiducialMarker> markers;    ///< detected markers (subset of the full board)
 private:
     std::vector<std::pair<int,cv::Point2f>> detectedBoardCorners;
-    friend bool detectGridBoard(InputArray image, cv::Size gridSize, cv::aruco2::DictionaryType dictionary, cv::aruco2::GridBoard &board, InputArray ids);
-    friend void getSolvePnpPoints(const cv::aruco2::GridBoard& board, OutputArray objPoints, OutputArray imgPoints, float markerSize);
-    friend void drawGridBoard(InputOutputArray image, const cv::aruco2::GridBoard &board, Scalar color, bool drawMarkerIds);
+    friend bool detectFiducialGridBoard(InputArray image, cv::Size gridSize, cv::aruco2::DictionaryType dictionary, cv::aruco2::FiducialGridBoard &board, InputArray ids);
+    friend void getSolvePnpPoints(const cv::aruco2::FiducialGridBoard& board, OutputArray objPoints, OutputArray imgPoints, float markerSize);
+    friend void drawFiducialGridBoard(InputOutputArray image, const cv::aruco2::FiducialGridBoard &board, Scalar color, bool drawMarkerIds);
 };
 
 
@@ -325,10 +325,10 @@ private:
  *                     if empty, ids 0…(cols*rows−1) are used
  *
  * Markers are laid out in row-major order with no gap between them.
- * Pass the same `boardSize`, `dictionary`, and `ids` to detectGridBoard() for detection.
+ * Pass the same `boardSize`, `dictionary`, and `ids` to detectFiducialGridBoard() for detection.
  * @snippet samples/cpp/tutorial_code/objdetect/aruco2/aruco2_boards.cpp create_board
  */
-CV_EXPORTS_W void getGridBoardImage(OutputArray img, Size boardSize, cv::aruco2::DictionaryType dictionary,
+CV_EXPORTS_W void getFiducialGridBoardImage(OutputArray img, Size boardSize, cv::aruco2::DictionaryType dictionary,
                                 int bitSize = 25, InputArray ids = noArray());
 
 
@@ -337,7 +337,7 @@ CV_EXPORTS_W void getGridBoardImage(OutputArray img, Size boardSize, cv::aruco2:
  * @param image        input image (grayscale or BGR)
  * @param gridSize     board layout as columns × rows (e.g. `cv::Size(4, 3)` for a 4×3 grid)
  * @param dictionary   dictionary used to print the board
- * @param board        output GridBoard populated with the detected markers
+ * @param board        output FiducialGridBoard populated with the detected markers
  * @param ids          optional custom marker id list in row-major order;
  *                     if empty, ids 0…(cols*rows−1) are assumed
  * @return             true if at least one board marker was detected
@@ -345,17 +345,17 @@ CV_EXPORTS_W void getGridBoardImage(OutputArray img, Size boardSize, cv::aruco2:
  *
  * In Python the return value and output parameter are combined:
  * @code{.py}
- * found, board = cv.aruco2.detectGridBoard(image, (4, 3), cv.aruco2.DICT_ARUCO_MIP_36h12)
+ * found, board = cv.aruco2.detectFiducialGridBoard(image, (4, 3), cv.aruco2.DICT_ARUCO_MIP_36h12)
  * @endcode
  * @snippet samples/cpp/tutorial_code/objdetect/aruco2/aruco2_boards.cpp detect_board
  */
-CV_EXPORTS_W bool detectGridBoard(InputArray image, cv::Size gridSize, cv::aruco2::DictionaryType dictionary,
-                         CV_OUT cv::aruco2::GridBoard &board, InputArray ids = noArray());
+CV_EXPORTS_W bool detectFiducialGridBoard(InputArray image, cv::Size gridSize, cv::aruco2::DictionaryType dictionary,
+                         CV_OUT cv::aruco2::FiducialGridBoard &board, InputArray ids = noArray());
 
 /** @brief Draw detected board corners and optionally marker ids onto an image.
  *
  * @param image          input/output image (1 or 3 channels); modified in place
- * @param board          board returned by detectGridBoard()
+ * @param board          board returned by detectFiducialGridBoard()
  * @param color          color used to draw corner markers and text (default: green)
  * @param drawMarkerIds  if true, draws the id of each detected marker at its centroid
  *
@@ -363,13 +363,13 @@ CV_EXPORTS_W bool detectGridBoard(InputArray image, cv::Size gridSize, cv::aruco
  * Useful for verifying that the board detection and corner assignment are correct.
  * @snippet samples/cpp/tutorial_code/objdetect/aruco2/aruco2_boards.cpp draw_board
  */
-CV_EXPORTS_W void drawGridBoard(InputOutputArray image, const cv::aruco2::GridBoard &board,
+CV_EXPORTS_W void drawFiducialGridBoard(InputOutputArray image, const cv::aruco2::FiducialGridBoard &board,
                                Scalar color = Scalar(0, 255, 0),bool drawMarkerIds=false);
 
 
 /** @brief Compute object and image points for a detected board to pass to pose estimation.
  *
- * @param board      a detected board returned by detectGridBoard()
+ * @param board      a detected board returned by detectFiducialGridBoard()
  * @param objPoints  output array of corresponding 3-D object points in board coordinates (CV_32FC3).
  *                   The board origin is at the top-left marker corner; X points right, Y points
  *                   down, Z=0.
@@ -383,7 +383,7 @@ CV_EXPORTS_W void drawGridBoard(InputOutputArray image, const cv::aruco2::GridBo
  * @sa getSolvePnpPoints(const FiducialMarker &, OutputArray, OutputArray)
  * @snippet samples/cpp/tutorial_code/objdetect/aruco2/aruco2_pose.cpp pose_board
  */
-CV_EXPORTS_W void getSolvePnpPoints(const cv::aruco2::GridBoard &board, OutputArray objPoints, OutputArray imgPoints, float markerSize = 1.f);
+CV_EXPORTS_W void getSolvePnpPoints(const cv::aruco2::FiducialGridBoard &board, OutputArray objPoints, OutputArray imgPoints, float markerSize = 1.f);
 
 /** @brief A detected ChArUco2-style diamond marker.
  *
@@ -469,7 +469,7 @@ CV_EXPORTS_W void drawDiamonds(InputOutputArray image, const std::vector<cv::aru
  *                    by this value.  Default 1.f returns unit-size points.
  *
  * @sa getSolvePnpPoints(const FiducialMarker &, OutputArray, OutputArray),
- *     getSolvePnpPoints(const GridBoard&, OutputArray, OutputArray)
+ *     getSolvePnpPoints(const FiducialGridBoard&, OutputArray, OutputArray)
  * @snippet samples/cpp/tutorial_code/objdetect/aruco2/aruco2_diamonds.cpp pose_diamond
  */
 CV_EXPORTS_W void getSolvePnpPoints(const cv::aruco2::Diamond &diamond, OutputArray objPoints, OutputArray imgPoints, float markerSize = 1.f);
@@ -577,7 +577,7 @@ CV_EXPORTS_W void drawFractals(InputOutputArray image, const std::vector<cv::aru
  *                    @p markerSize / 2.  Default 1.f returns normalised-space points.
  *
  * @sa getSolvePnpPoints(const FiducialMarker &, OutputArray, OutputArray, float),
- *     getSolvePnpPoints(const GridBoard &, OutputArray, OutputArray, float),
+ *     getSolvePnpPoints(const FiducialGridBoard &, OutputArray, OutputArray, float),
  *     getSolvePnpPoints(const Diamond &, OutputArray, OutputArray, float)
  * @snippet samples/cpp/tutorial_code/objdetect/aruco2/aruco2_pose.cpp pose_fractal
  */

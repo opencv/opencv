@@ -32,7 +32,7 @@ Key benefits of `aruco2`:
 - **Modern API**: Simplified functions that return easy-to-use objects.
 - **Multi-dictionary support**: Detect markers from different families (e.g., ArUco and AprilTag) simultaneously.
 
-The Java API for `aruco2` is generated automatically from the C++ API, as for the rest of OpenCV. Functions of the `cv::aruco2` namespace are static methods of the `org.opencv.objdetect.Objdetect` class with an `aruco2_` prefix, which keeps them apart from the legacy `aruco` API (as the `fisheye_` prefix does, e.g. `Geometry.fisheye_projectPoints()`), e.g. `Objdetect.aruco2_detectFiducialMarkers()`, and so are the enum values (e.g. `Objdetect.aruco2_DICT_ARUCO_MIP_36h12`). The structures are classes of the same package with the same prefix (`aruco2_FiducialMarker`, `aruco2_DetectionParameters`, `aruco2_GridBoard`, `aruco2_Diamond`, `aruco2_FractalMarker`), and `std::vector` results are returned as `java.util.List`.
+The Java API for `aruco2` is generated automatically from the C++ API, as for the rest of OpenCV. Functions of the `cv::aruco2` namespace are static methods of the `org.opencv.objdetect.Objdetect` class with an `aruco2_` prefix, which keeps them apart from the legacy `aruco` API (as the `fisheye_` prefix does, e.g. `Geometry.fisheye_projectPoints()`), e.g. `Objdetect.aruco2_detectFiducialMarkers()`, and so are the enum values (e.g. `Objdetect.aruco2_DICT_ARUCO_MIP_36h12`). The structures are classes of the same package with the same prefix (`aruco2_FiducialMarker`, `aruco2_DetectionParameters`, `aruco2_FiducialGridBoard`, `aruco2_Diamond`, `aruco2_FractalMarker`), and `std::vector` results are returned as `java.util.List`.
 
 Prerequisites
 -------------
@@ -107,11 +107,11 @@ Key parameters include:
 Grid Board Detection
 --------------------
 
-`aruco2` also supports grid boards for more robust pose estimation. Generate a board image with `getGridBoardImage()`, then detect it with `detectGridBoard()`.
+`aruco2` also supports grid boards for more robust pose estimation. Generate a board image with `getFiducialGridBoardImage()`, then detect it with `detectFiducialGridBoard()`.
 
 @snippet java/tutorial_code/objdetect/aruco2/Aruco2Detection.java grid_board
 
-`detectGridBoard()` returns a `boolean` indicating whether any board marker was found. The `aruco2_GridBoard` object is populated with the detected markers and can be accessed via `get_markers()`.
+`detectFiducialGridBoard()` returns a `boolean` indicating whether any board marker was found. The `aruco2_FiducialGridBoard` object is populated with the detected markers and can be accessed via `get_markers()`.
 
 For pose estimation, use `Objdetect.aruco2_getSolvePnpPoints(board, objPoints, imgPoints, markerSize)` to obtain 3D-2D correspondences suitable for `Calib3d.solvePnP()`.
 

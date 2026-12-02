@@ -9,7 +9,7 @@ int main()
 {
     //! [create_board]
     Mat boardImage;
-    aruco2::getGridBoardImage(boardImage, Size(9, 5), aruco2::DICT_ARUCO_MIP_36h12);
+    aruco2::getFiducialGridBoardImage(boardImage, Size(9, 5), aruco2::DICT_ARUCO_MIP_36h12);
     imwrite("board.png", boardImage);
     //! [create_board]
 
@@ -21,8 +21,8 @@ int main()
 
     //! [detect_board]
     Mat image = scene.clone();
-    aruco2::GridBoard board;
-    bool found = aruco2::detectGridBoard(image, Size(9, 5), aruco2::DICT_ARUCO_MIP_36h12, board);
+    aruco2::FiducialGridBoard board;
+    bool found = aruco2::detectFiducialGridBoard(image, Size(9, 5), aruco2::DICT_ARUCO_MIP_36h12, board);
 
     if (found) {
         std::cout << "Detected " << board.markers.size() << " markers on the board." << std::endl;
@@ -32,7 +32,7 @@ int main()
     //! [draw_board]
     Mat colorImage;
     cvtColor(image, colorImage, COLOR_GRAY2BGR);
-    aruco2::drawGridBoard(colorImage, board);
+    aruco2::drawFiducialGridBoard(colorImage, board);
     imshow("Detected Board", colorImage);
     waitKey(0);
     //! [draw_board]

@@ -32,7 +32,7 @@ The calibration process involves three main steps:
 
 ### Detection Example
 
-When an ArUco2 board is detected, the `detectGridBoard()` function identifies all visible markers and their corners. The following image shows a board detected in a cluttered scene:
+When an ArUco2 board is detected, the `detectFiducialGridBoard()` function identifies all visible markers and their corners. The following image shows a board detected in a cluttered scene:
 
 ![Detected ArUco2 Board](calib_detection.jpg)
 

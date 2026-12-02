@@ -161,12 +161,12 @@ Key parameters include:
 Grid Board Detection
 --------------------
 
-`aruco2` also supports grid boards for more robust pose estimation. Generate a board image with `cv.aruco2_getGridBoardImage()`, then detect it with `cv.aruco2_detectGridBoard()`.
+`aruco2` also supports grid boards for more robust pose estimation. Generate a board image with `cv.aruco2_getFiducialGridBoardImage()`, then detect it with `cv.aruco2_detectFiducialGridBoard()`.
 
 @code{.js}
 let boardImg = new cv.Mat();
 let gridSize = new cv.Size(3, 2);
-cv.aruco2_getGridBoardImage(boardImg, gridSize, DICT, 20);
+cv.aruco2_getFiducialGridBoardImage(boardImg, gridSize, DICT, 20);
 
 let boardScene = new cv.Mat(boardImg.rows + 100, boardImg.cols + 100, cv.CV_8UC1);
 boardScene.setTo(new cv.Scalar(255));
@@ -175,8 +175,8 @@ let sub = boardScene.roi(roi);
 boardImg.copyTo(sub);
 sub.delete();
 
-let board = new cv.aruco2_GridBoard();
-let found = cv.aruco2_detectGridBoard(boardScene, gridSize, DICT, board);
+let board = new cv.aruco2_FiducialGridBoard();
+let found = cv.aruco2_detectFiducialGridBoard(boardScene, gridSize, DICT, board);
 
 if (found) {
     console.log("Board detected with", board.markers.size(), "markers");
@@ -184,11 +184,11 @@ if (found) {
 
 let colorScene = new cv.Mat();
 cv.cvtColor(boardScene, colorScene, cv.COLOR_GRAY2BGR);
-cv.aruco2_drawGridBoard(colorScene, board);
+cv.aruco2_drawFiducialGridBoard(colorScene, board);
 
 boardImg.delete(); boardScene.delete(); board.delete(); colorScene.delete();
 @endcode
 
-`cv.aruco2_detectGridBoard()` returns a boolean indicating whether any board marker was found. The `cv.aruco2_GridBoard` object is populated with the detected markers and can be accessed via `board.markers`.
+`cv.aruco2_detectFiducialGridBoard()` returns a boolean indicating whether any board marker was found. The `cv.aruco2_FiducialGridBoard` object is populated with the detected markers and can be accessed via `board.markers`.
 
 For pose estimation, use `cv.aruco2_getSolvePnpPoints1(board, objPoints, imgPoints)` to obtain 3D-2D correspondences suitable for `cv.solvePnP()`.

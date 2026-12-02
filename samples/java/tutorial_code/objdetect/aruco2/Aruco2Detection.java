@@ -1,7 +1,7 @@
 import org.opencv.core.*;
 import org.opencv.imgproc.Imgproc;
 import org.opencv.objdetect.Objdetect;
-import org.opencv.objdetect.aruco2_GridBoard;
+import org.opencv.objdetect.aruco2_FiducialGridBoard;
 import org.opencv.objdetect.aruco2_DetectionParameters;
 import org.opencv.objdetect.aruco2_FiducialMarker;
 import org.opencv.objdetect.aruco2_Diamond;
@@ -63,13 +63,13 @@ class Aruco2DetectionRun {
         //! [grid_board]
         Mat boardImg = new Mat();
         Size gridSize = new Size(3, 2);
-        Objdetect.aruco2_getGridBoardImage(boardImg, gridSize, Objdetect.aruco2_DICT_ARUCO_MIP_36h12, 20);
+        Objdetect.aruco2_getFiducialGridBoardImage(boardImg, gridSize, Objdetect.aruco2_DICT_ARUCO_MIP_36h12, 20);
 
         Mat boardScene = new Mat(boardImg.rows() + 100, boardImg.cols() + 100, CvType.CV_8UC1, new Scalar(255));
         boardImg.copyTo(boardScene.submat(50, 50 + boardImg.rows(), 50, 50 + boardImg.cols()));
 
-        aruco2_GridBoard board = new aruco2_GridBoard();
-        boolean found = Objdetect.aruco2_detectGridBoard(boardScene, gridSize, Objdetect.aruco2_DICT_ARUCO_MIP_36h12, board);
+        aruco2_FiducialGridBoard board = new aruco2_FiducialGridBoard();
+        boolean found = Objdetect.aruco2_detectFiducialGridBoard(boardScene, gridSize, Objdetect.aruco2_DICT_ARUCO_MIP_36h12, board);
         //! [grid_board]
 
         if (found) {

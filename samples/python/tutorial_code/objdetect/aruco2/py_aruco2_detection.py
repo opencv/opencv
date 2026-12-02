@@ -82,16 +82,16 @@ def grid_board_tutorial():
     # Create a 4x3 grid board
     grid_size = (4, 3)
     dictionary = cv.aruco2.DICT_ARUCO_MIP_36h12
-    board_img = cv.aruco2.getGridBoardImage(grid_size, dictionary, bitSize=25)
+    board_img = cv.aruco2.getFiducialGridBoardImage(grid_size, dictionary, bitSize=25)
     cv.imwrite("board.png", board_img)
 
     # Detect board in an image
     img = cv.imread("board_photo.jpg")
-    found, board = cv.aruco2.detectGridBoard(img, grid_size, dictionary)
+    found, board = cv.aruco2.detectFiducialGridBoard(img, grid_size, dictionary)
 
     if found:
         # Draw detected board
-        cv.aruco2.drawGridBoard(img, board, drawMarkerIds=True)
+        cv.aruco2.drawFiducialGridBoard(img, board, drawMarkerIds=True)
         
         # Estimate board pose
         marker_size = 0.03  # physical size of each marker in meters

@@ -270,11 +270,11 @@ QUnit.test('ArUco2 drawFiducialMarkers', function (assert) {
     markers.delete();
 });
 
-QUnit.test('ArUco2 GridBoard generate and detect', function (assert) {
+QUnit.test('ArUco2 FiducialGridBoard generate and detect', function (assert) {
     let DICT = cv.aruco2_DictionaryType.DICT_ARUCO_MIP_36h12;
     let img = new cv.Mat();
     let gridSize = new cv.Size(3, 2);
-    cv.aruco2_getGridBoardImage(img, gridSize, DICT, 20);
+    cv.aruco2_getFiducialGridBoardImage(img, gridSize, DICT, 20);
     assert.ok(!img.empty());
 
     let canvas = new cv.Mat(img.rows + 100, img.cols + 100, cv.CV_8UC1);
@@ -284,8 +284,8 @@ QUnit.test('ArUco2 GridBoard generate and detect', function (assert) {
     img.copyTo(sub);
     sub.delete();
 
-    let board = new cv.aruco2_GridBoard();
-    let found = cv.aruco2_detectGridBoard(canvas, gridSize, DICT, board);
+    let board = new cv.aruco2_FiducialGridBoard();
+    let found = cv.aruco2_detectFiducialGridBoard(canvas, gridSize, DICT, board);
     assert.ok(found);
     assert.equal(board.markers.size(), 6);
     assert.equal(board.gridSize.width, 3);
@@ -293,7 +293,7 @@ QUnit.test('ArUco2 GridBoard generate and detect', function (assert) {
 
     let colorCanvas = new cv.Mat();
     cv.cvtColor(canvas, colorCanvas, cv.COLOR_GRAY2BGR);
-    cv.aruco2_drawGridBoard(colorCanvas, board);
+    cv.aruco2_drawFiducialGridBoard(colorCanvas, board);
     assert.ok(!colorCanvas.empty());
 
     let objPts = new cv.Mat();

@@ -1482,8 +1482,8 @@ void getSolvePnpPoints(const FiducialMarker &marker, OutputArray objPoints, Outp
 
 
 
-bool detectGridBoard(InputArray image, cv::Size gridSize, DictionaryType dictionary,
-            CV_OUT GridBoard &board_, InputArray _ids){
+bool detectFiducialGridBoard(InputArray image, cv::Size gridSize, DictionaryType dictionary,
+            CV_OUT FiducialGridBoard &board_, InputArray _ids){
 
     // Reset outputs so that results from a previous call are never kept (also on early return)
     board_.markers.clear();
@@ -1658,7 +1658,7 @@ bool detectGridBoard(InputArray image, cv::Size gridSize, DictionaryType diction
 }
 
 
-void getGridBoardImage(OutputArray img, Size bSize, DictionaryType dictionary,
+void getFiducialGridBoardImage(OutputArray img, Size bSize, DictionaryType dictionary,
                         int bitSize , InputArray _ids  ){
     std::vector<int> ids;
     _ids.copyTo(ids);
@@ -1715,7 +1715,7 @@ void getGridBoardImage(OutputArray img, Size bSize, DictionaryType dictionary,
     outImage.copyTo(img);
 
 }
-  void drawGridBoard(InputOutputArray image, const GridBoard &board,
+  void drawFiducialGridBoard(InputOutputArray image, const FiducialGridBoard &board,
                        Scalar color,bool drawMarkerIds ){
       for(size_t i=0;i<board.detectedBoardCorners.size();i++){
           //draw a circle for each detected corner
@@ -1742,7 +1742,7 @@ void getGridBoardImage(OutputArray img, Size bSize, DictionaryType dictionary,
 
   }
 
-  void getSolvePnpPoints(const GridBoard &board, OutputArray objPoints, OutputArray imgPoints, float markerSize  ){
+  void getSolvePnpPoints(const FiducialGridBoard &board, OutputArray objPoints, OutputArray imgPoints, float markerSize  ){
 
     std::vector<cv::Point3f> objectPoints;
     std::vector<cv::Point2f> imagePoints;
@@ -1762,7 +1762,7 @@ void getGridBoardImage(OutputArray img, Size bSize, DictionaryType dictionary,
   }
 
   void getDiamondImage(OutputArray img,const DictionaryType &dictionary, const cv::Vec4i &ids,int bitSize){
-        getGridBoardImage(img,cv::Size(2,2),dictionary,bitSize,ids);
+        getFiducialGridBoardImage(img,cv::Size(2,2),dictionary,bitSize,ids);
   }
 
    std::vector<Diamond> detectDiamonds(InputArray image, DictionaryType dictionary  ){

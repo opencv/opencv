@@ -26,7 +26,7 @@ Benefits of ArUco2 Boards
 Board Creation
 --------------
 
-You can generate a board image ready for printing using `cv::aruco2::getGridBoardImage()`.
+You can generate a board image ready for printing using `cv::aruco2::getFiducialGridBoardImage()`.
 
 @snippet samples/cpp/tutorial_code/objdetect/aruco2/aruco2_boards.cpp create_board
 
@@ -40,11 +40,11 @@ The parameters are:
 Board Detection
 ---------------
 
-Detecting an ArUco2 board is handled by the `cv::aruco2::detectGridBoard()` function.
+Detecting an ArUco2 board is handled by the `cv::aruco2::detectFiducialGridBoard()` function.
 
 @snippet samples/cpp/tutorial_code/objdetect/aruco2/aruco2_boards.cpp detect_board
 
-The `cv::aruco2::GridBoard` structure populated by the function contains:
+The `cv::aruco2::FiducialGridBoard` structure populated by the function contains:
 - `gridSize`: The dimensions of the board.
 - `dictionary`: The dictionary used.
 - `markers`: A `std::vector<FiducialMarker>` containing only the markers that were successfully detected in the current frame.
@@ -52,7 +52,7 @@ The `cv::aruco2::GridBoard` structure populated by the function contains:
 Drawing Detected Boards
 -----------------------
 
-To visualize the board detection, use the `cv::aruco2::drawGridBoard()` function. It draws a circle and the ID for each detected board corner.
+To visualize the board detection, use the `cv::aruco2::drawFiducialGridBoard()` function. It draws a circle and the ID for each detected board corner.
 
 @snippet samples/cpp/tutorial_code/objdetect/aruco2/aruco2_boards.cpp draw_board
 
