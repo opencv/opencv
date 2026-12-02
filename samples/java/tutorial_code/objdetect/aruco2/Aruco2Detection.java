@@ -1,11 +1,11 @@
 import org.opencv.core.*;
 import org.opencv.imgproc.Imgproc;
-import org.opencv.objdetect.Aruco2;
-import org.opencv.objdetect.Aruco2_GridBoard;
-import org.opencv.objdetect.DetectionParameters;
-import org.opencv.objdetect.FiducialMarker;
-import org.opencv.objdetect.Diamond;
-import org.opencv.objdetect.FractalMarker;
+import org.opencv.objdetect.Objdetect;
+import org.opencv.objdetect.aruco2_GridBoard;
+import org.opencv.objdetect.aruco2_DetectionParameters;
+import org.opencv.objdetect.aruco2_FiducialMarker;
+import org.opencv.objdetect.aruco2_Diamond;
+import org.opencv.objdetect.aruco2_FractalMarker;
 
 import java.util.List;
 
@@ -13,7 +13,7 @@ class Aruco2DetectionRun {
     public void run() {
         //! [generate_marker]
         Mat markerImg = new Mat();
-        Aruco2.getFiducialMarkerImage(markerImg, Aruco2.DICT_ARUCO_MIP_36h12, 42, 20, true);
+        Objdetect.aruco2_getFiducialMarkerImage(markerImg, Objdetect.aruco2_DICT_ARUCO_MIP_36h12, 42, 20, true);
         //! [generate_marker]
 
         System.out.println("Generated marker size: " + markerImg.cols() + "x" + markerImg.rows());
@@ -23,11 +23,11 @@ class Aruco2DetectionRun {
         markerImg.copyTo(scene.submat(50, 50 + markerImg.rows(), 50, 50 + markerImg.cols()));
 
         //! [detect_single]
-        List<FiducialMarker> markers = Aruco2.detectFiducialMarkers(scene, Aruco2.DICT_ARUCO_MIP_36h12);
+        List<aruco2_FiducialMarker> markers = Objdetect.aruco2_detectFiducialMarkers(scene, Objdetect.aruco2_DICT_ARUCO_MIP_36h12);
         //! [detect_single]
 
         System.out.println("Detected " + markers.size() + " marker(s)");
-        for (FiducialMarker m : markers) {
+        for (aruco2_FiducialMarker m : markers) {
             System.out.println("  Marker ID: " + m.get_id() + " (Dict: " + m.get_dictionary() + ")");
         }
 
@@ -36,25 +36,25 @@ class Aruco2DetectionRun {
         Imgproc.cvtColor(scene, colorScene, Imgproc.COLOR_GRAY2BGR);
 
         //! [draw_markers]
-        Aruco2.drawFiducialMarkers(colorScene, markers);
+        Objdetect.aruco2_drawFiducialMarkers(colorScene, markers);
         //! [draw_markers]
 
         // Multi-dictionary detection
         //! [multi_dictionary]
-        MatOfInt dictionaries = new MatOfInt(Aruco2.DICT_ARUCO_MIP_36h12, Aruco2.DICT_APRILTAG_36h11);
-        List<FiducialMarker> multiMarkers = Aruco2.detectFiducialMarkers(scene, dictionaries, new DetectionParameters());
+        MatOfInt dictionaries = new MatOfInt(Objdetect.aruco2_DICT_ARUCO_MIP_36h12, Objdetect.aruco2_DICT_APRILTAG_36h11);
+        List<aruco2_FiducialMarker> multiMarkers = Objdetect.aruco2_detectFiducialMarkers(scene, dictionaries, new aruco2_DetectionParameters());
         //! [multi_dictionary]
 
         System.out.println("Multi-dictionary detection found " + multiMarkers.size() + " marker(s)");
 
         // Detection parameters
         //! [params]
-        DetectionParameters params = new DetectionParameters();
+        aruco2_DetectionParameters params = new aruco2_DetectionParameters();
         params.set_boxFilterSize(15);
         params.set_thres(3);
         params.set_errorCorrectionRate(0.0);
 
-        List<FiducialMarker> paramsMarkers = Aruco2.detectFiducialMarkers(scene, Aruco2.DICT_ARUCO_MIP_36h12, params);
+        List<aruco2_FiducialMarker> paramsMarkers = Objdetect.aruco2_detectFiducialMarkers(scene, Objdetect.aruco2_DICT_ARUCO_MIP_36h12, params);
         //! [params]
 
         System.out.println("Custom parameters detection found " + paramsMarkers.size() + " marker(s)");
@@ -63,27 +63,27 @@ class Aruco2DetectionRun {
         //! [grid_board]
         Mat boardImg = new Mat();
         Size gridSize = new Size(3, 2);
-        Aruco2.getGridBoardImage(boardImg, gridSize, Aruco2.DICT_ARUCO_MIP_36h12, 20);
+        Objdetect.aruco2_getGridBoardImage(boardImg, gridSize, Objdetect.aruco2_DICT_ARUCO_MIP_36h12, 20);
 
         Mat boardScene = new Mat(boardImg.rows() + 100, boardImg.cols() + 100, CvType.CV_8UC1, new Scalar(255));
         boardImg.copyTo(boardScene.submat(50, 50 + boardImg.rows(), 50, 50 + boardImg.cols()));
 
-        Aruco2_GridBoard board = new Aruco2_GridBoard();
-        boolean found = Aruco2.detectGridBoard(boardScene, gridSize, Aruco2.DICT_ARUCO_MIP_36h12, board);
+        aruco2_GridBoard board = new aruco2_GridBoard();
+        boolean found = Objdetect.aruco2_detectGridBoard(boardScene, gridSize, Objdetect.aruco2_DICT_ARUCO_MIP_36h12, board);
         //! [grid_board]
 
         if (found) {
             System.out.println("Board detected with " + board.get_markers().size() + " markers");
         }
 
-        // Diamond detection
+        // aruco2_Diamond detection
         //! [diamonds]
         Mat diamondImg = new Mat();
         int[] diamondIds = {0, 1, 2, 3};
-        Aruco2.getDiamondImage(diamondImg, Aruco2.DICT_ARUCO_MIP_36h12, diamondIds, 20);
+        Objdetect.aruco2_getDiamondImage(diamondImg, Objdetect.aruco2_DICT_ARUCO_MIP_36h12, diamondIds, 20);
 
-        List<Diamond> diamonds = Aruco2.detectDiamonds(diamondImg, Aruco2.DICT_ARUCO_MIP_36h12);
-        Aruco2.drawDiamonds(diamondImg, diamonds, new Scalar(255, 0, 0), true);
+        List<aruco2_Diamond> diamonds = Objdetect.aruco2_detectDiamonds(diamondImg, Objdetect.aruco2_DICT_ARUCO_MIP_36h12);
+        Objdetect.aruco2_drawDiamonds(diamondImg, diamonds, new Scalar(255, 0, 0), true);
         //! [diamonds]
 
         System.out.println("Detected " + diamonds.size() + " diamond(s)");
@@ -91,10 +91,10 @@ class Aruco2DetectionRun {
         // Fractal detection
         //! [fractals]
         Mat fractalImg = new Mat();
-        Aruco2.getFractalMarkerImage(fractalImg, Aruco2.FRACTAL_2L_6, 20);
+        Objdetect.aruco2_getFractalMarkerImage(fractalImg, Objdetect.aruco2_FRACTAL_2L_6, 20);
 
-        List<FractalMarker> fractals = Aruco2.detectFractals(fractalImg, Aruco2.FRACTAL_2L_6);
-        Aruco2.drawFractals(fractalImg, fractals, new Scalar(255, 0, 0), true);
+        List<aruco2_FractalMarker> fractals = Objdetect.aruco2_detectFractals(fractalImg, Objdetect.aruco2_FRACTAL_2L_6);
+        Objdetect.aruco2_drawFractals(fractalImg, fractals, new Scalar(255, 0, 0), true);
         //! [fractals]
 
         System.out.println("Detected " + fractals.size() + " fractal(s)");
