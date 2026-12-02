@@ -146,7 +146,7 @@ HoughLinesStandard( InputArray src, OutputArray lines, int type,
     int numrho = cvRound(((max_rho - min_rho) + 1) / rho);
 
 #if defined HAVE_IPP && IPP_VERSION_X100 >= 810 && !IPP_DISABLE_HOUGH
-    if (type == CV_32FC2 && CV_IPP_CHECK_COND)
+    if (type == CV_32FC2 && threshold > 0 && CV_IPP_CHECK_COND)
     {
         IppiSize srcSize = { width, height };
         IppPointPolar delta = { rho, theta };
@@ -184,31 +184,82 @@ HoughLinesStandard( InputArray src, OutputArray lines, int type,
                      irho, tabSin, tabCos);
 
     // stage 1. fill accumulator
-    if (use_edgeval) {
-        for( i = 0; i < height; i++ )
-            for( j = 0; j < width; j++ )
-            {
-                if( image[i * step + j] != 0 )
-                    for(int n = 0; n < numangle; n++ )
-                    {
-                        int r = cvRound( j * tabCos[n] + i * tabSin[n] );
-                        r += (numrho - 1) / 2;
-                        accum[(n + 1) * (numrho + 2) + r + 1] += image[i * step + j];
-                     }
-             }
+    // Use the serial implementation for small numangle values to avoid parallel overhead.
+    constexpr int kParallelAngleThreshold = 100;
+    if (numangle < kParallelAngleThreshold) {
+        if (use_edgeval) {
+            for( i = 0; i < height; i++ )
+                for( j = 0; j < width; j++ )
+                {
+                    if( image[i * step + j] != 0 )
+                        for(int n = 0; n < numangle; n++ )
+                        {
+                            int r = cvRound( j * tabCos[n] + i * tabSin[n] );
+                            r += (numrho - 1) / 2;
+                            accum[(n + 1) * (numrho + 2) + r + 1] += image[i * step + j];
+                        }
+                }
+        } else {
+            for( i = 0; i < height; i++ )
+                for( j = 0; j < width; j++ )
+                {
+                    if( image[i * step + j] != 0 )
+                        for(int n = 0; n < numangle; n++ )
+                        {
+                            int r = cvRound( j * tabCos[n] + i * tabSin[n] );
+                            r += (numrho - 1) / 2;
+                            accum[(n + 1) * (numrho + 2) + r + 1]++;
+                        }
+                }
+        }
     } else {
-        for( i = 0; i < height; i++ )
-            for( j = 0; j < width; j++ )
-            {
-                if( image[i * step + j] != 0 )
-                    for(int n = 0; n < numangle; n++ )
-                    {
-                        int r = cvRound( j * tabCos[n] + i * tabSin[n] );
-                        r += (numrho - 1) / 2;
-                        accum[(n + 1) * (numrho + 2) + r + 1]++;
-                    }
+        // Extract the coordinates of all edge points
+        std::vector<int> x_coords, y_coords, edge_vals;
+        size_t estimated_edges = (size_t)width * (size_t)height / 10;
+        x_coords.reserve(estimated_edges);
+        y_coords.reserve(estimated_edges);
+        if (use_edgeval) {
+            edge_vals.reserve(estimated_edges);
+        }
+
+        for (int y = 0; y < height; y++) {
+            const uchar* row_ptr = image + y * step;
+            for (int x = 0; x < width; x++) {
+                int val = row_ptr[x];
+                if (val != 0) {
+                    x_coords.push_back(x);
+                    y_coords.push_back(y);
+                    if (use_edgeval) edge_vals.push_back(val);
+                }
             }
-     }
+        }
+        int num_edges = (int)x_coords.size();
+
+        // Perform multi-threaded segmentation according to the numangle
+        // Since accum is divided into blocks according to angles, the accum areas written by different threads will not overlap
+        auto process_hough_by_angle = [&](const cv::Range& range) {
+            for (int n = range.start; n < range.end; n++) {
+                float cos_n = tabCos[n];
+                float sin_n = tabSin[n];
+
+                int* accum_n = accum + (n + 1) * (numrho + 2) + 1 + (numrho - 1) / 2;
+
+                if (use_edgeval) {
+                    for (int k = 0; k < num_edges; k++) {
+                        int r = cvRound(x_coords[k] * cos_n + y_coords[k] * sin_n);
+                        accum_n[r] += edge_vals[k];
+                    }
+                } else {
+                    for (int k = 0; k < num_edges; k++) {
+                        int r = cvRound(x_coords[k] * cos_n + y_coords[k] * sin_n);
+                        accum_n[r]++;
+                    }
+                }
+            }
+        };
+
+        cv::parallel_for_(cv::Range(0, numangle), process_hough_by_angle);
+    }
 
     // stage 2. find local maximums
     findLocalMaximums( numrho, numangle, threshold, accum, _sort_buf );
@@ -308,13 +359,13 @@ HoughLinesSDiv( InputArray image, OutputArray lines, int type,
     lst.push_back(hough_index(threshold, -1.f, 0.f));
 
     // Precalculate sin table
-    std::vector<float> _sinTable( 5 * tn * stn );
+    AutoBuffer<float> _sinTable( 5 * tn * stn );
     float* sinTable = &_sinTable[0];
 
     for( index = 0; index < 5 * tn * stn; index++ )
         sinTable[index] = (float)cos( stheta * index * 0.2f );
 
-    std::vector<uchar> _caccum(rn * tn, (uchar)0);
+    AutoBuffer<uchar> _caccum(rn * tn, (uchar)0);
     uchar* caccum = &_caccum[0];
 
     // Counting all feature pixels
@@ -322,7 +373,7 @@ HoughLinesSDiv( InputArray image, OutputArray lines, int type,
         for( col = 0; col < w; col++ )
             fn += _POINT( row, col ) != 0;
 
-    std::vector<int> _x(fn), _y(fn);
+    AutoBuffer<int> _x(fn), _y(fn);
     int* x = &_x[0], *y = &_y[0];
 
     // Full Hough Transform (it's accumulator update part)
@@ -394,7 +445,7 @@ HoughLinesSDiv( InputArray image, OutputArray lines, int type,
         return;
     }
 
-    std::vector<uchar> _buffer(srn * stn + 2);
+    AutoBuffer<uchar> _buffer(srn * stn + 2);
     uchar* buffer = &_buffer[0];
     uchar* mcaccum = buffer + 1;
 
@@ -505,7 +556,7 @@ HoughLinesProbabilistic( Mat& image,
     int numrho = cvRound(((width + height) * 2 + 1) / rho);
 
 #if defined HAVE_IPP && IPP_VERSION_X100 >= 810 && !IPP_DISABLE_HOUGH
-    CV_IPP_CHECK()
+    if (threshold > 0 && CV_IPP_CHECK_COND)
     {
         IppiSize srcSize = { width, height };
         IppPointPolar delta = { rho, theta };
@@ -535,7 +586,7 @@ HoughLinesProbabilistic( Mat& image,
 
     Mat accum = Mat::zeros( numangle, numrho, CV_32SC1 );
     Mat mask( height, width, CV_8UC1 );
-    std::vector<float> trigtab(numangle*2);
+    AutoBuffer<float> trigtab(numangle*2);
 
     for( int n = 0; n < numangle; n++ )
     {
@@ -747,7 +798,7 @@ static bool ocl_makePointsList(InputArray _src, OutputArray _pointsList, InputOu
     ocl::Device dev = ocl::Device::getDefault();
 
     const int pixPerWI = 16;
-    int workgroup_size = min((int) dev.maxWorkGroupSize(), (src.cols + pixPerWI - 1)/pixPerWI);
+    int workgroup_size = std::min((int) dev.maxWorkGroupSize(), (src.cols + pixPerWI - 1)/pixPerWI);
     ocl::Kernel pointListKernel("make_point_list", ocl::imgproc::hough_lines_oclsrc,
                                 format("-D MAKE_POINTS_LIST -D GROUP_SIZE=%d -D LOCAL_SIZE=%d", workgroup_size, src.cols));
     if (pointListKernel.empty())
@@ -770,7 +821,7 @@ static bool ocl_fillAccum(InputArray _pointsList, OutputArray _accum, int total_
     ocl::Device dev = ocl::Device::getDefault();
 
     float irho = (float) (1 / rho);
-    int workgroup_size = min((int) dev.maxWorkGroupSize(), total_points);
+    int workgroup_size = std::min((int) dev.maxWorkGroupSize(), total_points);
 
     ocl::Kernel fillAccumKernel;
     size_t localThreads[2];
@@ -845,7 +896,7 @@ static bool ocl_HoughLines(InputArray _src, OutputArray _lines, double rho, doub
     if (getLinesKernel.empty())
         return false;
 
-    int linesMax = threshold > 0 ? min(total_points*numangle/threshold, OCL_MAX_LINES) : OCL_MAX_LINES;
+    int linesMax = threshold > 0 ? std::min(total_points*numangle/threshold, OCL_MAX_LINES) : OCL_MAX_LINES;
     UMat lines(linesMax, 1, CV_32FC2);
 
     getLinesKernel.args(ocl::KernelArg::ReadOnly(accum), ocl::KernelArg::WriteOnlyNoSize(lines),
@@ -855,7 +906,7 @@ static bool ocl_HoughLines(InputArray _src, OutputArray _lines, double rho, doub
     if (!getLinesKernel.run(2, globalThreads, NULL, false))
         return false;
 
-    int total_lines = min(counters.getMat(ACCESS_READ).at<int>(0, 1), linesMax);
+    int total_lines = std::min(counters.getMat(ACCESS_READ).at<int>(0, 1), linesMax);
     if (total_lines > 0)
         _lines.assign(lines.rowRange(Range(0, total_lines)));
     else
@@ -898,7 +949,7 @@ static bool ocl_HoughLinesP(InputArray _src, OutputArray _lines, double rho, dou
     if (getLinesKernel.empty())
         return false;
 
-    int linesMax = threshold > 0 ? min(total_points*numangle/threshold, OCL_MAX_LINES) : OCL_MAX_LINES;
+    int linesMax = threshold > 0 ? std::min(total_points*numangle/threshold, OCL_MAX_LINES) : OCL_MAX_LINES;
     UMat lines(linesMax, 1, CV_32SC4);
 
     getLinesKernel.args(ocl::KernelArg::ReadOnly(accum), ocl::KernelArg::ReadOnly(src),
@@ -909,7 +960,7 @@ static bool ocl_HoughLinesP(InputArray _src, OutputArray _lines, double rho, dou
     if (!getLinesKernel.run(2, globalThreads, NULL, false))
         return false;
 
-    int total_lines = min(counters.getMat(ACCESS_READ).at<int>(0, 1), linesMax);
+    int total_lines = std::min(counters.getMat(ACCESS_READ).at<int>(0, 1), linesMax);
     if (total_lines > 0)
         _lines.assign(lines.rowRange(Range(0, total_lines)));
     else
@@ -925,6 +976,17 @@ void HoughLines( InputArray _image, OutputArray lines,
                  double srn, double stn, double min_theta, double max_theta, bool use_edgeval )
 {
     CV_INSTRUMENT_REGION();
+
+    CV_Check(rho, std::isfinite((float)rho) && (float)rho > 0, "rho must be positive and finite");
+    CV_Check(theta, std::isfinite((float)theta) && (float)theta > 0, "theta must be positive and finite");
+    CV_CheckGE(threshold, 0, "threshold must be non-negative");
+    CV_CheckGE(max_theta, min_theta, "max_theta must be greater than min_theta");
+
+    if (_image.empty())
+    {
+        lines.release();
+        return;
+    }
 
     int type = CV_32FC2;
     if (lines.fixedType())
@@ -948,6 +1010,18 @@ void HoughLinesP(InputArray _image, OutputArray _lines,
                  double minLineLength, double maxGap )
 {
     CV_INSTRUMENT_REGION();
+
+    CV_Check(rho, std::isfinite((float)rho) && (float)rho > 0, "rho must be positive and finite");
+    CV_Check(theta, std::isfinite((float)theta) && (float)theta > 0, "theta must be positive and finite");
+    CV_CheckGE(threshold, 0, "threshold must be non-negative");
+    CV_Check(minLineLength, std::isfinite(minLineLength) && minLineLength >= 0, "minLineLength out of range");
+    CV_Check(maxGap, std::isfinite(maxGap) && maxGap >= 0, "maxGap out of range");
+
+    if (_image.empty())
+    {
+        _lines.release();
+        return;
+    }
 
     CV_OCL_RUN(_image.isUMat() && _lines.isUMat(),
                ocl_HoughLinesP(_image, _lines, rho, theta, threshold, minLineLength, maxGap));
@@ -1284,8 +1358,8 @@ public:
         std::vector<int> centersLocal;
         bool singleThread = (boundaries == Range(1, accum.rows - 1));
 
-        startRow = max(1, startRow);
-        endRow = min(arows - 1, endRow);
+        startRow = std::max(1, startRow);
+        endRow = std::min(arows - 1, endRow);
 
         //Find possible circle centers
         for(int y = startRow; y < endRow; ++y )
@@ -1654,7 +1728,7 @@ static void HoughCirclesGradient(InputArray _image, OutputArray _circles,
 {
     CV_Assert(kernelSize == -1 || kernelSize == 3 || kernelSize == 5 || kernelSize == 7);
 
-    dp = max(dp, 1.f);
+    dp = std::max(dp, 1.f);
     float idp = 1.f/dp;
 
     Mat edges, dx, dy;
@@ -2283,7 +2357,8 @@ static void HoughCircles( InputArray _image, OutputArray _circles,
 
     CV_Assert(!_image.empty() && _image.type() == CV_8UC1 && (_image.isMat() || _image.isUMat()));
 
-    if( dp <= 0 || minDist <= 0 || param1 <= 0)
+    // written as !(x > 0), so that NaN is rejected as well
+    if( !(dp > 0) || !(minDist > 0) || !(param1 > 0) )
         CV_Error( Error::StsOutOfRange, "dp, min_dist and canny_threshold must be all positive numbers" );
 
     switch( method )
@@ -2293,7 +2368,7 @@ static void HoughCircles( InputArray _image, OutputArray _circles,
         int cannyThresh = cvRound(param1), accThresh = cvRound(param2), kernelSize = cvRound(param3);
         minRadius = std::max(0, minRadius);
 
-        if( param2 <= 0 )
+        if( !(param2 > 0) )
             CV_Error( Error::StsOutOfRange, "acc_threshold must be a positive number" );
 
         if(maxCircles < 0)
@@ -2320,7 +2395,7 @@ static void HoughCircles( InputArray _image, OutputArray _circles,
         break;
     case HOUGH_GRADIENT_ALT:
         {
-            if( param2 >= 1 )
+            if( !(param2 < 1) )
                 CV_Error( Error::StsOutOfRange, "when using HOUGH_GRADIENT_ALT method, param2 parameter must be smaller than 1.0" );
 
             std::vector<EstimatedCircle> circles;
@@ -2331,19 +2406,23 @@ static void HoughCircles( InputArray _image, OutputArray _circles,
 
             if( type == CV_32FC4 )
             {
-                std::vector<Vec4f> cw(ncircles);
+                AutoBuffer<Vec4f> cw(ncircles);
                 for( i = 0; i < ncircles; i++ )
                     cw[i] = GetCircle4f(circles[i]);
                 if (ncircles > 0)
                     Mat(1, (int)ncircles, cv::traits::Type<Vec4f>::value, &cw[0]).copyTo(_circles);
+                else
+                    _circles.release();
             }
             else if( type == CV_32FC3 )
             {
-                std::vector<Vec3f> cwow(ncircles);
+                AutoBuffer<Vec3f> cwow(ncircles);
                 for( i = 0; i < ncircles; i++ )
                     cwow[i] = GetCircle(circles[i]);
                 if (ncircles > 0)
                     Mat(1, (int)ncircles, cv::traits::Type<Vec3f>::value, &cwow[0]).copyTo(_circles);
+                else
+                    _circles.release();
             }
             else
                 CV_Error(Error::StsError, "Internal error");

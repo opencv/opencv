@@ -15,6 +15,23 @@ CV__DNN_INLINE_NS_BEGIN
 using std::vector;
 using std::string;
 
+// Concatenates the Q, K and V biases; a missing one becomes zeros, since the Attention layer
+// always needs the full bias. Returns false if a present bias does not match its projection.
+static bool concatQKVBias(const Mat (&b)[3], const int (&n)[3], Mat& bias_qkv)
+{
+    const int total = n[0] + n[1] + n[2];
+    bias_qkv = Mat(1, &total, CV_32F, Scalar(0));
+    float* dst = bias_qkv.ptr<float>();
+    for (int i = 0; i < 3; dst += n[i++]) {
+        if (b[i].empty())
+            continue;
+        if (b[i].type() != CV_32F || b[i].total() != (size_t)n[i] || !b[i].isContinuous())
+            return false;
+        std::memcpy(dst, b[i].ptr<float>(), n[i] * sizeof(float));
+    }
+    return true;
+}
+
 struct ModelFusionAttention
 {
     ModelFusionAttention(Net::Impl* netimpl_) : netimpl(netimpl_) {}
@@ -32,35 +49,35 @@ struct ModelFusionAttention
         return it->second[0];
     }
 
-    bool isReshape(const vector<Ptr<Layer>>& prog, int idx) const
+    bool isReshape(const vector<Ptr<LayerInfo>>& prog, int idx) const
     {
         if (idx < 0 || idx >= (int)prog.size() || !prog[idx])
             return false;
         return dynamic_cast<Reshape2Layer*>(prog[idx].get()) != nullptr;
     }
 
-    bool isTranspose(const vector<Ptr<Layer>>& prog, int idx) const
+    bool isTranspose(const vector<Ptr<LayerInfo>>& prog, int idx) const
     {
         if (idx < 0 || idx >= (int)prog.size() || !prog[idx])
             return false;
         return dynamic_cast<TransposeLayer*>(prog[idx].get()) != nullptr;
     }
 
-    bool isSoftmax(const vector<Ptr<Layer>>& prog, int idx) const
+    bool isSoftmax(const vector<Ptr<LayerInfo>>& prog, int idx) const
     {
         if (idx < 0 || idx >= (int)prog.size() || !prog[idx])
             return false;
         return prog[idx]->type == "Softmax";
     }
 
-    bool isMatMul(const vector<Ptr<Layer>>& prog, int idx) const
+    bool isMatMul(const vector<Ptr<LayerInfo>>& prog, int idx) const
     {
         if (idx < 0 || idx >= (int)prog.size() || !prog[idx])
             return false;
         return dynamic_cast<MatMulLayer*>(prog[idx].get()) != nullptr;
     }
 
-    static bool isProjCandidate(const Ptr<Layer>& l)
+    static bool isProjCandidate(const Ptr<LayerInfo>& l)
     {
         if (l->blobs.empty() || l->inputs.size() != 1) return false;
         if (dynamic_cast<MatMulLayer*>(l.get()))
@@ -74,7 +91,7 @@ struct ModelFusionAttention
 
     // Returns the projection weight in [K, N] (input_hidden, output_hidden)
     // layout, transposing if the source is a Gemm with trans_b.
-    static Mat getProjWeight(const Ptr<Layer>& l)
+    static Mat getProjWeight(const Ptr<LayerInfo>& l)
     {
         const Mat& W = l->blobs[0];
         GemmLayer* g = dynamic_cast<GemmLayer*>(l.get());
@@ -86,7 +103,7 @@ struct ModelFusionAttention
         return W;
     }
 
-    bool isScalarBinOp(const vector<Ptr<Layer>>& prog, int idx,
+    bool isScalarBinOp(const vector<Ptr<LayerInfo>>& prog, int idx,
                        NaryEltwiseLayer::OPERATION op, float* val) const
     {
         if (idx < 0 || idx >= (int)prog.size() || !prog[idx])
@@ -109,18 +126,18 @@ struct ModelFusionAttention
         return false;
     }
 
-    bool isScalarMul(const vector<Ptr<Layer>>& prog, int idx, float* val) const
+    bool isScalarMul(const vector<Ptr<LayerInfo>>& prog, int idx, float* val) const
     {
         return isScalarBinOp(prog, idx, NaryEltwiseLayer::OPERATION::PROD, val);
     }
 
-    bool isScalarDiv(const vector<Ptr<Layer>>& prog, int idx, float* val) const
+    bool isScalarDiv(const vector<Ptr<LayerInfo>>& prog, int idx, float* val) const
     {
         return isScalarBinOp(prog, idx, NaryEltwiseLayer::OPERATION::DIV, val);
     }
 
     // True if `arg` is produced by the dynamic scale chain Sqrt<-Cast<-Div(1,.)<-Sqrt<-Cast<-Slice<-Shape; visited ops are appended to `chain_ops`.
-    bool isRuntimeQKScaleChain(const vector<Ptr<Layer>>& prog, Arg arg,
+    bool isRuntimeQKScaleChain(const vector<Ptr<LayerInfo>>& prog, Arg arg,
                                 std::set<int>& chain_ops) const
     {
         const std::vector<std::string> expected = {
@@ -133,7 +150,7 @@ struct ModelFusionAttention
             if (it == producer_.end()) return false;
             int idx = it->second;
             if (idx < 0 || idx >= (int)prog.size() || !prog[idx]) return false;
-            const Ptr<Layer>& l = prog[idx];
+            const Ptr<LayerInfo>& l = prog[idx];
             if (want == "NaryEltwise") {
                 NaryEltwiseLayer* elt = dynamic_cast<NaryEltwiseLayer*>(l.get());
                 if (!elt || elt->op != NaryEltwiseLayer::OPERATION::DIV) return false;
@@ -169,9 +186,9 @@ struct ModelFusionAttention
         return true;
     }
 
-    // Accept Add op with exactly two inputs; identify the non-constant runtime
+    // Accept Add op with exactly two inputs; given score_arg, identify the other
     // input (the mask tensor). Returns false if the Add doesn't match.
-    bool isMaskAdd(const vector<Ptr<Layer>>& prog, int idx, Arg* out_mask) const
+    bool isMaskAdd(const vector<Ptr<LayerInfo>>& prog, int idx, Arg score_arg, Arg* out_mask) const
     {
         if (idx < 0 || idx >= (int)prog.size() || !prog[idx])
             return false;
@@ -180,13 +197,18 @@ struct ModelFusionAttention
             return false;
         const auto& inputs = prog[idx]->inputs;
         if (inputs.size() != 2) return false;
-        *out_mask = inputs[1];
+        if (inputs[0].idx == score_arg.idx)
+            *out_mask = inputs[1];
+        else if (inputs[1].idx == score_arg.idx)
+            *out_mask = inputs[0];
+        else
+            return false;
         return true;
     }
 
     // Extract a scalar integer from a const-valued arg, possibly wrapped in an
     // Unsqueeze of a scalar const. Returns -1 if extraction fails.
-    int extractConstInt(const vector<Ptr<Layer>>& prog, Arg a) const
+    int extractConstInt(const vector<Ptr<LayerInfo>>& prog, Arg a) const
     {
         auto readScalar = [&](Arg x) -> int {
             if (!netimpl->isConstArg(x)) return -1;
@@ -207,7 +229,143 @@ struct ModelFusionAttention
         return -1;
     }
 
-    void collectShapeChain(const vector<Ptr<Layer>>& prog, int concat_idx,
+    bool readConstScalar(Arg a, int& v) const
+    {
+        if (!netimpl->isConstArg(a)) return false;
+        Mat t = netimpl->argTensor(a);
+        if (t.total() != 1) return false;
+        if (t.type() == CV_64S) v = (int)t.at<int64_t>(0);
+        else if (t.type() == CV_32S) v = t.at<int32_t>(0);
+        else return false;
+        return true;
+    }
+
+    int producerOf(Arg a) const
+    {
+        auto it = producer_.find(a.idx);
+        return it == producer_.end() ? -1 : it->second;
+    }
+
+    // A Reshape target entry as factor * product of input dims (negative dims count from the end),
+    // or inferred when factor is -1.
+    struct DimExpr
+    {
+        int factor = 1;
+        vector<int> dims;
+
+        bool operator==(const DimExpr& e) const { return factor == e.factor && dims == e.dims; }
+        vector<int> encode() const
+        {
+            vector<int> v{factor};
+            v.insert(v.end(), dims.begin(), dims.end());
+            return v;
+        }
+    };
+
+    // Multiplies into `e` a scalar built from constants and Shape(t) dims through Gather, Mul,
+    // Unsqueeze, Squeeze and Cast, where t is one of `sources`.
+    bool evalDims(const vector<Ptr<LayerInfo>>& prog, Arg a, const vector<Arg>& sources,
+                  DimExpr& e) const
+    {
+        int v = 0;
+        if (readConstScalar(a, v)) {
+            if (v < 0) return false;
+            e.factor *= v;
+            return true;
+        }
+        int p = producerOf(a);
+        if (p < 0 || p >= (int)prog.size() || !prog[p] || prog[p]->inputs.empty()) return false;
+        const Ptr<LayerInfo>& op = prog[p];
+        LayerInfo* l = op.get();
+        const bool passes_value = op->type == "Unsqueeze" || dynamic_cast<SqueezeLayer*>(l) ||
+                                  dynamic_cast<CastLayer*>(l);
+        if (passes_value)
+            return evalDims(prog, op->inputs[0], sources, e);
+        if (NaryEltwiseLayer* mul = dynamic_cast<NaryEltwiseLayer*>(l)) {
+            return mul->op == NaryEltwiseLayer::OPERATION::PROD && op->inputs.size() == 2 &&
+                   evalDims(prog, op->inputs[0], sources, e) &&
+                   evalDims(prog, op->inputs[1], sources, e);
+        }
+        Gather2Layer* gather = dynamic_cast<Gather2Layer*>(l);
+        int index = 0;
+        if (!gather || gather->axis != 0 || op->inputs.size() != 2 ||
+            !readConstScalar(op->inputs[1], index))
+            return false;
+        int s = producerOf(op->inputs[0]);
+        ShapeLayer* shape = s >= 0 && prog[s] ? dynamic_cast<ShapeLayer*>(prog[s].get()) : nullptr;
+        if (!shape || prog[s]->inputs.empty()) return false;
+        const int src = prog[s]->inputs[0].idx;
+        if (std::none_of(sources.begin(), sources.end(), [&](Arg x) { return x.idx == src; }))
+            return false;
+        if (index >= 0 && shape->start >= 0)
+            e.dims.push_back(shape->start + index);
+        else if (index < 0 && shape->start == 0 && shape->end == INT_MAX)
+            e.dims.push_back(index);
+        else
+            return false;
+        return true;
+    }
+
+    // Reads how a QKV Reshape groups the tokens: its first two target entries are the batch and
+    // sequence length the attention runs over. False if either is not a recognised expression.
+    bool readGrouping(const vector<Ptr<LayerInfo>>& prog, int reshape_idx, Arg input,
+                      DimExpr grouping[2]) const
+    {
+        const auto& rinputs = prog[reshape_idx]->inputs;
+        if (rinputs.size() < 2) return false;
+        Arg target = rinputs[1];
+        Mat t;
+        int c = -1;
+        if (netimpl->isConstArg(target)) {
+            t = netimpl->argTensor(target);
+            if (t.total() < 2 || (t.type() != CV_64S && t.type() != CV_32S)) return false;
+        } else {
+            c = producerOf(target);
+            if (c < 0 || !prog[c] || !dynamic_cast<Concat2Layer*>(prog[c].get()) ||
+                prog[c]->inputs.size() < 2)
+                return false;
+        }
+        const vector<Arg> sources = {input, rinputs[0]};
+        for (int i = 0; i < 2; i++) {
+            DimExpr& e = grouping[i];
+            e = DimExpr();
+            int v = 0;
+            bool is_const = true;
+            if (!t.empty())
+                v = t.type() == CV_64S ? (int)t.ptr<int64_t>()[i] : t.ptr<int32_t>()[i];
+            else
+                is_const = readConstScalar(prog[c]->inputs[i], v);
+            if (!is_const) {
+                if (!evalDims(prog, prog[c]->inputs[i], sources, e)) return false;
+            } else if (v == -1) {
+                e.factor = -1;  // ONNX Reshape: -1 is inferred, 0 copies the input dim
+            } else if (v == 0) {
+                e.dims.push_back(i);
+            } else if (v > 0) {
+                e.factor = v;
+            } else {
+                return false;
+            }
+        }
+        return grouping[0].factor != -1 || grouping[1].factor != -1;
+    }
+
+    // Records the token grouping for the fused layer; false (do not fuse) unless Q, K and V agree.
+    bool readQKVGrouping(const vector<Ptr<LayerInfo>>& prog, const int reshape_idx[3], Arg input,
+                         LayerParams& params) const
+    {
+        DimExpr g[3][2];
+        for (int k = 0; k < 3; k++)
+            if (!readGrouping(prog, reshape_idx[k], input, g[k])) return false;
+        for (int k = 1; k < 3; k++)
+            if (!(g[k][0] == g[0][0]) || !(g[k][1] == g[0][1])) return false;
+        vector<int> batch = g[0][0].encode(), seq = g[0][1].encode();
+        params.set("qkv_batch", DictValue::arrayInt(batch.data(), (int)batch.size()));
+        params.set("qkv_seq", DictValue::arrayInt(seq.data(), (int)seq.size()));
+        return true;
+    }
+
+    void collectShapeChain(const vector<Ptr<LayerInfo>>& prog, int concat_idx,
                            std::set<int>& chain) const
     {
         if (concat_idx < 0 || concat_idx >= (int)prog.size() || !prog[concat_idx])
@@ -238,7 +396,7 @@ struct ModelFusionAttention
     }
 
     template <class Pred>
-    int findMatchingConsumer(const vector<Ptr<Layer>>& prog, Arg out,
+    int findMatchingConsumer(const vector<Ptr<LayerInfo>>& prog, Arg out,
                              Pred pred, std::set<int>* extra_shape_ops) const
     {
         auto it = consumers_.find(out.idx);
@@ -258,7 +416,7 @@ struct ModelFusionAttention
         return matched;
     }
 
-    int followProjChain(const vector<Ptr<Layer>>& prog,
+    int followProjChain(const vector<Ptr<LayerInfo>>& prog,
                         int proj_matmul_idx,
                         int* out_reshape_idx,
                         int* out_num_heads,
@@ -268,7 +426,7 @@ struct ModelFusionAttention
         if (proj_matmul_idx < 0) return -1;
         Arg proj_out = prog[proj_matmul_idx]->outputs[0];
         int reshape_idx = findMatchingConsumer(prog, proj_out,
-            [](Layer* L){ return dynamic_cast<Reshape2Layer*>(L) != nullptr; },
+            [](LayerInfo* L){ return dynamic_cast<Reshape2Layer*>(L) != nullptr; },
             extra_ops_to_remove);
         if (!isReshape(prog, reshape_idx)) return -1;
 
@@ -309,9 +467,524 @@ struct ModelFusionAttention
         return transpose_idx;
     }
 
+    // Combined-QKV attention: QKV proj -> Reshape ->
+    // Transpose -> 3 Gathers -> QK^T -> Softmax(no mask) -> *V.
+    bool tryFuseCombinedQKV(const vector<Ptr<LayerInfo>>& prog, int qkv_matmul_idx,
+                            std::set<int>& removed_ops,
+                            vector<std::pair<int, Ptr<LayerInfo>>>& replacements)
+    {
+        if (qkv_matmul_idx < 0 || qkv_matmul_idx >= (int)prog.size() || !prog[qkv_matmul_idx])
+            return false;
+        if (removed_ops.count(qkv_matmul_idx)) return false;
+        if (!isProjCandidate(prog[qkv_matmul_idx])) return false;
+
+        Mat W = getProjWeight(prog[qkv_matmul_idx]);
+        if (W.dims != 2 || W.size[1] % 3 != 0) return false;
+        const int input_hidden = W.size[0];
+        const int proj_hidden  = W.size[1] / 3;
+        const int total_hidden = W.size[1];
+
+        Arg cur = prog[qkv_matmul_idx]->outputs[0];
+
+        // Optional bias: separate Add op or Gemm's blobs[1].
+        int add_idx = -1;
+        Mat bias_mat;
+        bool has_bias = false;
+        if (prog[qkv_matmul_idx]->blobs.size() >= 2) {
+            bias_mat = prog[qkv_matmul_idx]->blobs[1];
+            has_bias = bias_mat.total() == (size_t)total_hidden && bias_mat.type() == CV_32F;
+            if (!has_bias) return false;
+        }
+        int next = singleConsumer(cur);
+        if (!has_bias && next >= 0 && next < (int)prog.size() && prog[next]) {
+            NaryEltwiseLayer* e = dynamic_cast<NaryEltwiseLayer*>(prog[next].get());
+            if (e && e->op == NaryEltwiseLayer::OPERATION::ADD &&
+                prog[next]->inputs.size() == 2)
+            {
+                Mat b_candidate;
+                for (Arg in : prog[next]->inputs) {
+                    if (netimpl->isConstArg(in)) {
+                        Mat t = netimpl->argTensor(in);
+                        if (t.type() == CV_32F && (int)t.total() == total_hidden)
+                            b_candidate = t;
+                    }
+                }
+                if (!b_candidate.empty()) {
+                    add_idx = next;
+                    bias_mat = b_candidate;
+                    has_bias = true;
+                    cur = prog[add_idx]->outputs[0];
+                    next = singleConsumer(cur);
+                }
+            }
+        }
+
+        if (!isReshape(prog, next)) return false;
+        const int reshape_idx = next;
+        const auto& rinputs = prog[reshape_idx]->inputs;
+        if (rinputs.size() < 2) return false;
+
+        std::set<int> extra_ops;
+        int num_heads = -1, head_dim = -1;
+        Arg shape_arg = rinputs[1];
+        if (netimpl->isConstArg(shape_arg)) {
+            Mat sh = netimpl->argTensor(shape_arg);
+            if (sh.total() != 5) return false;
+            const int64_t* sd = sh.ptr<int64_t>();
+            if ((int)sd[2] != 3) return false;
+            num_heads = (int)sd[3];
+            head_dim  = (int)sd[4];
+        } else {
+            auto it = producer_.find(shape_arg.idx);
+            if (it == producer_.end()) return false;
+            int concat_idx = it->second;
+            if (concat_idx < 0 || concat_idx >= (int)prog.size() || !prog[concat_idx])
+                return false;
+            if (!dynamic_cast<Concat2Layer*>(prog[concat_idx].get())) return false;
+            const auto& cinputs = prog[concat_idx]->inputs;
+            if (cinputs.size() != 5) return false;
+            if (extractConstInt(prog, cinputs[2]) != 3) return false;
+            num_heads = extractConstInt(prog, cinputs[3]);
+            head_dim  = extractConstInt(prog, cinputs[4]);
+            if (num_heads <= 0 || head_dim <= 0) return false;
+            collectShapeChain(prog, concat_idx, extra_ops);
+        }
+        if (num_heads * head_dim != proj_hidden) return false;
+
+        // Transpose must bring "3" to front; only perm[0]==2 is required.
+        Arg reshape_out = prog[reshape_idx]->outputs[0];
+        int transpose_idx = singleConsumer(reshape_out);
+        if (!isTranspose(prog, transpose_idx)) return false;
+        TransposeLayer* tr = dynamic_cast<TransposeLayer*>(prog[transpose_idx].get());
+        if (!tr || tr->perm.size() != 5 || tr->perm[0] != 2) return false;
+
+        Arg tr_out = prog[transpose_idx]->outputs[0];
+        auto cit = consumers_.find(tr_out.idx);
+        if (cit == consumers_.end() || cit->second.size() != 3) return false;
+
+        int gather_for_idx[3] = { -1, -1, -1 };  // [Q,K,V] = [0,1,2]
+        for (int c : cit->second) {
+            if (c < 0 || c >= (int)prog.size() || !prog[c]) return false;
+            Gather2Layer* g = dynamic_cast<Gather2Layer*>(prog[c].get());
+            if (!g || g->axis != 0 || prog[c]->inputs.size() < 2) return false;
+            Arg idx_arg = prog[c]->inputs[1];
+            if (!netimpl->isConstArg(idx_arg)) return false;
+            Mat t = netimpl->argTensor(idx_arg);
+            if (t.total() != 1) return false;
+            int v;
+            if      (t.type() == CV_64S) v = (int)t.at<int64_t>(0);
+            else if (t.type() == CV_32S) v = (int)t.at<int32_t>(0);
+            else return false;
+            if (v < 0 || v > 2 || gather_for_idx[v] != -1) return false;
+            gather_for_idx[v] = c;
+        }
+        const int q_gather = gather_for_idx[0];
+        const int k_gather = gather_for_idx[1];
+        const int v_gather = gather_for_idx[2];
+        if (q_gather < 0 || k_gather < 0 || v_gather < 0) return false;
+
+        Arg q_out = prog[q_gather]->outputs[0];
+        Arg k_out = prog[k_gather]->outputs[0];
+        Arg v_out = prog[v_gather]->outputs[0];
+
+        int q_mul_idx = singleConsumer(q_out);
+        float q_scale = 1.f;
+        if (!isScalarMul(prog, q_mul_idx, &q_scale)) return false;
+        if (q_scale == 0.f) return false;
+        int qk_matmul_idx = singleConsumer(prog[q_mul_idx]->outputs[0]);
+        if (!isMatMul(prog, qk_matmul_idx)) return false;
+
+        int k_trans_idx = singleConsumer(k_out);
+        if (!isTranspose(prog, k_trans_idx)) return false;
+        Arg k_trans_out = prog[k_trans_idx]->outputs[0];
+        bool k_connected = false;
+        for (Arg in : prog[qk_matmul_idx]->inputs)
+            if (in.idx == k_trans_out.idx) { k_connected = true; break; }
+        if (!k_connected) return false;
+
+        int softmax_idx = singleConsumer(prog[qk_matmul_idx]->outputs[0]);
+        if (!isSoftmax(prog, softmax_idx)) return false;
+        int av_matmul_idx = singleConsumer(prog[softmax_idx]->outputs[0]);
+        if (!isMatMul(prog, av_matmul_idx)) return false;
+        bool v_connected = false;
+        for (Arg in : prog[av_matmul_idx]->inputs)
+            if (in.idx == v_out.idx) { v_connected = true; break; }
+        if (!v_connected) return false;
+
+        int out_trans_idx = singleConsumer(prog[av_matmul_idx]->outputs[0]);
+        if (!isTranspose(prog, out_trans_idx)) return false;
+        int out_reshape_idx = findMatchingConsumer(prog, prog[out_trans_idx]->outputs[0],
+            [](LayerInfo* L){ return dynamic_cast<Reshape2Layer*>(L) != nullptr; },
+            &extra_ops);
+        if (!isReshape(prog, out_reshape_idx)) return false;
+
+        const auto& or_inputs = prog[out_reshape_idx]->inputs;
+        if (or_inputs.size() >= 2 && !netimpl->isConstArg(or_inputs[1])) {
+            auto it = producer_.find(or_inputs[1].idx);
+            if (it != producer_.end())
+                collectShapeChain(prog, it->second, extra_ops);
+        }
+
+        // W is already laid out as [Q|K|V] along the output dim.
+        Mat W_qkv = W.clone();
+        Mat bias_qkv = has_bias ? bias_mat.reshape(1, 1, &total_hidden).clone()
+                                : Mat(1, &total_hidden, CV_32F, Scalar(0));
+
+        // Attention `scale` is the pre-softmax divisor; Q was multiplied by
+        // q_scale, so scale = 1/q_scale.
+        const float param_scale = 1.0f / q_scale;
+
+        LayerParams attn_params;
+        attn_params.name = prog[qkv_matmul_idx]->name + "_fused_attention";
+        attn_params.type = "Attention";
+        attn_params.set("num_heads", num_heads);
+        int qkv_sizes[3] = { proj_hidden, proj_hidden, proj_hidden };
+        attn_params.set("qkv_hidden_sizes", DictValue::arrayInt(qkv_sizes, 3));
+        attn_params.set("scale", param_scale);
+        attn_params.set("output_ndims", 3);
+        attn_params.blobs.push_back(W_qkv);
+        attn_params.blobs.push_back(bias_qkv);
+        Arg shared_input = prog[qkv_matmul_idx]->inputs[0];
+        const int qkv_reshapes[3] = {reshape_idx, reshape_idx, reshape_idx};
+        if (!readQKVGrouping(prog, qkv_reshapes, shared_input, attn_params)) return false;
+
+        Ptr<LayerInfo> attn_layer = LayerFactory::createLayerInstance(attn_params.type, attn_params);
+        CV_Assert(attn_layer);
+        attn_layer->inputs  = { shared_input };
+        attn_layer->outputs = prog[out_reshape_idx]->outputs;
+        attn_layer->netimpl = netimpl;
+
+        std::set<int> to_remove = {
+            qkv_matmul_idx, reshape_idx, transpose_idx,
+            q_gather, k_gather, v_gather,
+            q_mul_idx, k_trans_idx,
+            qk_matmul_idx, softmax_idx,
+            av_matmul_idx, out_trans_idx, out_reshape_idx
+        };
+        if (add_idx >= 0) to_remove.insert(add_idx);
+        for (int op : extra_ops) to_remove.insert(op);
+
+        (void)input_hidden;  // input_hidden currently unused; kept for symmetry with existing path.
+
+        std::set<int> attn_out_args;
+        for (const Arg& o : attn_layer->outputs) attn_out_args.insert(o.idx);
+        if (!removalIsSelfContained(prog, to_remove, attn_out_args))
+            return false;
+
+        for (int op : to_remove) removed_ops.insert(op);
+        const int insert_pos = *std::min_element(to_remove.begin(), to_remove.end());
+        replacements.push_back({insert_pos, attn_layer});
+        return true;
+    }
+
+    // CLIP-branch trace: arg -> [Transpose3D(K^T)] -> Reshape3D -> Transpose ->
+    // Reshape4D -> [Mul(Q scale)] -> [Add(bias)] -> proj_MatMul.
+    int traceClipBranch(const vector<Ptr<LayerInfo>>& prog, Arg arg,
+                        bool is_q_branch, bool is_k_branch,
+                        Mat& out_W, Mat& out_bias, int& out_num_heads,
+                        float& out_q_scale, int& out_r4d_idx,
+                        std::set<int>& ops_consumed) const
+    {
+        Arg cur = arg;
+
+        auto stepProducer = [&](Arg a) -> int {
+            auto it = producer_.find(a.idx);
+            return it == producer_.end() ? -1 : it->second;
+        };
+
+        // K side: peel the (B*H,S,D) -> (B*H,D,S) transpose-3D first.
+        if (is_k_branch) {
+            int idx = stepProducer(cur);
+            if (idx < 0 || !prog[idx]) return -1;
+            TransposeLayer* tr = dynamic_cast<TransposeLayer*>(prog[idx].get());
+            if (!tr || tr->perm.size() != 3) return -1;
+            if (tr->perm[0] != 0 || tr->perm[1] != 2 || tr->perm[2] != 1) return -1;
+            ops_consumed.insert(idx);
+            cur = prog[idx]->inputs[0];
+        }
+
+        // (B,H,S,D) -> (B*H,S,D); shape may be dynamic, validated downstream.
+        int r3d_idx = stepProducer(cur);
+        if (!isReshape(prog, r3d_idx)) return -1;
+        ops_consumed.insert(r3d_idx);
+        if (prog[r3d_idx]->inputs.size() < 2) return -1;
+        Arg shape_arg_r3d = prog[r3d_idx]->inputs[1];
+        if (!netimpl->isConstArg(shape_arg_r3d)) {
+            int sh_idx = stepProducer(shape_arg_r3d);
+            if (sh_idx >= 0)
+                collectShapeChain(prog, sh_idx, ops_consumed);
+        }
+        cur = prog[r3d_idx]->inputs[0];
+
+        int t4d_idx = stepProducer(cur);
+        if (!isTranspose(prog, t4d_idx)) return -1;
+        TransposeLayer* tr4 = dynamic_cast<TransposeLayer*>(prog[t4d_idx].get());
+        if (!tr4 || tr4->perm.size() != 4) return -1;
+        if (tr4->perm[0] != 0 || tr4->perm[1] != 2 ||
+            tr4->perm[2] != 1 || tr4->perm[3] != 3) return -1;
+        ops_consumed.insert(t4d_idx);
+        cur = prog[t4d_idx]->inputs[0];
+
+        // (B,S,H*D) -> (B,S,H,D); num_heads is the third shape entry.
+        int r4d_idx = stepProducer(cur);
+        if (!isReshape(prog, r4d_idx)) return -1;
+        if (prog[r4d_idx]->inputs.size() < 2) return -1;
+        Arg shape_arg_r4d = prog[r4d_idx]->inputs[1];
+        int num_heads = -1;
+        if (netimpl->isConstArg(shape_arg_r4d)) {
+            Mat shape_mat = netimpl->argTensor(shape_arg_r4d);
+            if (shape_mat.total() != 4) return -1;
+            if (shape_mat.type() == CV_64S)
+                num_heads = static_cast<int>(shape_mat.ptr<int64_t>()[2]);
+            else if (shape_mat.type() == CV_32S)
+                num_heads = static_cast<int>(shape_mat.ptr<int32_t>()[2]);
+            else return -1;
+        } else {
+            int concat_idx = stepProducer(shape_arg_r4d);
+            if (concat_idx < 0 || !prog[concat_idx]) return -1;
+            if (!dynamic_cast<Concat2Layer*>(prog[concat_idx].get())) return -1;
+            const auto& cinputs = prog[concat_idx]->inputs;
+            if (cinputs.size() != 4) return -1;
+            num_heads = extractConstInt(prog, cinputs[2]);
+            if (num_heads <= 0) return -1;
+            collectShapeChain(prog, concat_idx, ops_consumed);
+        }
+        if (num_heads <= 0) return -1;
+        out_num_heads = num_heads;
+        out_r4d_idx = r4d_idx;
+        ops_consumed.insert(r4d_idx);
+        cur = prog[r4d_idx]->inputs[0];
+
+        out_q_scale = 1.0f;
+        if (is_q_branch) {
+            int mul_idx = stepProducer(cur);
+            if (mul_idx < 0 || !prog[mul_idx]) return -1;
+            NaryEltwiseLayer* mul =
+                dynamic_cast<NaryEltwiseLayer*>(prog[mul_idx].get());
+            if (!mul || mul->op != NaryEltwiseLayer::OPERATION::PROD) return -1;
+            if (prog[mul_idx]->inputs.size() != 2) return -1;
+            Arg runtime_arg;
+            bool got_scale = false, got_runtime = false;
+            for (Arg in : prog[mul_idx]->inputs) {
+                if (netimpl->isConstArg(in)) {
+                    Mat t = netimpl->argTensor(in);
+                    if (t.total() != 1) return -1;
+                    if      (t.type() == CV_32F) out_q_scale = t.at<float>(0);
+                    else if (t.type() == CV_64F) out_q_scale = (float)t.at<double>(0);
+                    else return -1;
+                    got_scale = true;
+                } else {
+                    runtime_arg = in;
+                    got_runtime = true;
+                }
+            }
+            if (!got_scale || !got_runtime) return -1;
+            ops_consumed.insert(mul_idx);
+            cur = runtime_arg;
+        }
+
+        int next_idx = stepProducer(cur);
+        if (next_idx < 0 || !prog[next_idx]) return -1;
+
+        out_bias = Mat();
+        int mm_idx = -1;
+        if (dynamic_cast<NaryEltwiseLayer*>(prog[next_idx].get())) {
+            NaryEltwiseLayer* add =
+                dynamic_cast<NaryEltwiseLayer*>(prog[next_idx].get());
+            if (!add || add->op != NaryEltwiseLayer::OPERATION::ADD) return -1;
+            if (prog[next_idx]->inputs.size() != 2) return -1;
+            Arg bias_arg;
+            Arg matmul_out_arg;
+            bool got_bias = false, got_runtime2 = false;
+            for (Arg in : prog[next_idx]->inputs) {
+                if (netimpl->isConstArg(in)) {
+                    bias_arg = in;
+                    got_bias = true;
+                } else {
+                    matmul_out_arg = in;
+                    got_runtime2 = true;
+                }
+            }
+            if (!got_bias || !got_runtime2) return -1;
+            out_bias = netimpl->argTensor(bias_arg).clone();
+            ops_consumed.insert(next_idx);
+            mm_idx = stepProducer(matmul_out_arg);
+        } else {
+            mm_idx = next_idx;
+        }
+
+        if (mm_idx < 0 || !prog[mm_idx]) return -1;
+        if (!dynamic_cast<MatMulLayer*>(prog[mm_idx].get())) return -1;
+        if (prog[mm_idx]->blobs.empty()) return -1;
+        if (prog[mm_idx]->inputs.size() != 1) return -1;
+        out_W = prog[mm_idx]->blobs[0].clone();
+        // Folded MatMul carries bias as a second blob (real_ndims_C >= 1).
+        if (out_bias.empty() && prog[mm_idx]->blobs.size() >= 2)
+            out_bias = prog[mm_idx]->blobs.back().clone();
+        return mm_idx;
+    }
+
+    // 3 separate q/k/v projections, Q scaled, K^T at
+    // the QK^T matmul, output reshaped+transposed back to (B,S,H*D).
+    bool tryFuseClipAttention(const vector<Ptr<LayerInfo>>& prog, int softmax_idx,
+                              std::set<int>& removed_ops,
+                              vector<std::pair<int, Ptr<LayerInfo>>>& replacements)
+    {
+        if (softmax_idx < 0 || softmax_idx >= (int)prog.size() || !prog[softmax_idx])
+            return false;
+        if (removed_ops.count(softmax_idx)) return false;
+        SoftmaxLayer* sm = dynamic_cast<SoftmaxLayer*>(prog[softmax_idx].get());
+        if (!sm || sm->logSoftMax) return false;
+        if (prog[softmax_idx]->inputs.size() != 1) return false;
+
+        Arg sm_in = prog[softmax_idx]->inputs[0];
+        auto it = producer_.find(sm_in.idx);
+        if (it == producer_.end()) return false;
+        int qk_matmul_idx = it->second;
+        if (qk_matmul_idx < 0 || !prog[qk_matmul_idx]) return false;
+        if (!dynamic_cast<MatMulLayer*>(prog[qk_matmul_idx].get())) return false;
+        if (!prog[qk_matmul_idx]->blobs.empty()) return false;
+        if (prog[qk_matmul_idx]->inputs.size() != 2) return false;
+        Arg q_arg = prog[qk_matmul_idx]->inputs[0];
+        Arg k_arg = prog[qk_matmul_idx]->inputs[1];
+
+        Arg sm_out = prog[softmax_idx]->outputs[0];
+        int av_matmul_idx = singleConsumer(sm_out);
+        if (av_matmul_idx < 0 || !prog[av_matmul_idx]) return false;
+        if (!dynamic_cast<MatMulLayer*>(prog[av_matmul_idx].get())) return false;
+        if (!prog[av_matmul_idx]->blobs.empty()) return false;
+        if (prog[av_matmul_idx]->inputs.size() != 2) return false;
+        Arg v_arg;
+        bool got_v = false;
+        for (Arg in : prog[av_matmul_idx]->inputs) {
+            if (in.idx == sm_out.idx) continue;
+            v_arg = in; got_v = true;
+        }
+        if (!got_v) return false;
+
+        std::set<int> consumed;
+        Mat Wq, Wk, Wv, bq, bk, bv;
+        int nh_q = 0, nh_k = 0, nh_v = 0;
+        int r4d[3] = {-1, -1, -1};
+        float q_scale = 1.f;
+        float dummy = 1.f;
+        int q_mm_idx = traceClipBranch(prog, q_arg, /*is_q=*/true, /*is_k=*/false,
+                                       Wq, bq, nh_q, q_scale, r4d[0], consumed);
+        if (q_mm_idx < 0) return false;
+        int k_mm_idx = traceClipBranch(prog, k_arg, /*is_q=*/false, /*is_k=*/true,
+                                       Wk, bk, nh_k, dummy, r4d[1], consumed);
+        if (k_mm_idx < 0) return false;
+        int v_mm_idx = traceClipBranch(prog, v_arg, /*is_q=*/false, /*is_k=*/false,
+                                       Wv, bv, nh_v, dummy, r4d[2], consumed);
+        if (v_mm_idx < 0) return false;
+
+        if (q_mm_idx == k_mm_idx || k_mm_idx == v_mm_idx || q_mm_idx == v_mm_idx)
+            return false;
+        if (nh_q != nh_k || nh_k != nh_v) return false;
+        const int num_heads = nh_q;
+        if (q_scale == 0.f) return false;
+
+        // All three projections share the same input.
+        Arg shared_input = prog[q_mm_idx]->inputs[0];
+        if (prog[k_mm_idx]->inputs[0].idx != shared_input.idx) return false;
+        if (prog[v_mm_idx]->inputs[0].idx != shared_input.idx) return false;
+
+        if (Wq.dims != 2 || Wk.dims != 2 || Wv.dims != 2) return false;
+        if (Wq.size[0] != Wk.size[0] || Wk.size[0] != Wv.size[0]) return false;
+        const int q_hidden = Wq.size[1];
+        const int k_hidden = Wk.size[1];
+        const int v_hidden = Wv.size[1];
+        if (q_hidden != k_hidden || k_hidden != v_hidden) return false;
+        if (q_hidden % num_heads != 0) return false;
+
+        // Output chain: Reshape4D -> Transpose([0,2,1,3]) -> Reshape3D, the
+        // boundary of the fused block.
+        Arg av_out = prog[av_matmul_idx]->outputs[0];
+        int out_r4d = singleConsumer(av_out);
+        if (!isReshape(prog, out_r4d)) return false;
+        Arg out_r4d_out = prog[out_r4d]->outputs[0];
+        int out_t4d = singleConsumer(out_r4d_out);
+        if (!isTranspose(prog, out_t4d)) return false;
+        TransposeLayer* out_tr =
+            dynamic_cast<TransposeLayer*>(prog[out_t4d].get());
+        if (!out_tr || out_tr->perm.size() != 4) return false;
+        if (out_tr->perm[0] != 0 || out_tr->perm[1] != 2 ||
+            out_tr->perm[2] != 1 || out_tr->perm[3] != 3) return false;
+        Arg out_t4d_out = prog[out_t4d]->outputs[0];
+        int out_r3d = singleConsumer(out_t4d_out);
+        if (!isReshape(prog, out_r3d)) return false;
+
+        // Combined [Q|K|V] weight along the output dim.
+        Mat W_qkv;
+        cv::hconcat(std::vector<Mat>{Wq, Wk, Wv}, W_qkv);
+        Mat bias_qkv;
+        if (!concatQKVBias({bq, bk, bv}, {q_hidden, k_hidden, v_hidden}, bias_qkv))
+            return false;
+
+        // scale (pre-softmax divisor) = 1/q_scale, since Q was pre-multiplied.
+        const float param_scale = 1.f / q_scale;
+
+        LayerParams attn_params;
+        attn_params.name = prog[q_mm_idx]->name + "_fused_attention";
+        attn_params.type = "Attention";
+        attn_params.set("num_heads", num_heads);
+        int qkv_sizes[3] = { q_hidden, k_hidden, v_hidden };
+        attn_params.set("qkv_hidden_sizes", DictValue::arrayInt(qkv_sizes, 3));
+        attn_params.set("scale", param_scale);
+        attn_params.set("output_ndims", 3);
+        attn_params.blobs.push_back(W_qkv);
+        attn_params.blobs.push_back(bias_qkv);
+        if (!readQKVGrouping(prog, r4d, shared_input, attn_params)) return false;
+
+        Ptr<LayerInfo> attn_layer =
+            LayerFactory::createLayerInstance(attn_params.type, attn_params);
+        if (!attn_layer) return false;
+        attn_layer->inputs  = { shared_input };
+        attn_layer->outputs = prog[out_r3d]->outputs;
+        attn_layer->netimpl = netimpl;
+
+        std::set<int> to_remove = {
+            q_mm_idx, k_mm_idx, v_mm_idx,
+            qk_matmul_idx, softmax_idx, av_matmul_idx,
+            out_r4d, out_t4d, out_r3d
+        };
+        for (int op : consumed) to_remove.insert(op);
+
+        std::set<int> attn_out_args;
+        for (const Arg& o : attn_layer->outputs) attn_out_args.insert(o.idx);
+        if (!removalIsSelfContained(prog, to_remove, attn_out_args))
+            return false;
+
+        for (int op : to_remove) removed_ops.insert(op);
+        int insert_pos = *std::min_element(to_remove.begin(), to_remove.end());
+        replacements.push_back({insert_pos, attn_layer});
+        return true;
+    }
+
+    // A removal set is self-contained if each removed op's output is re-produced by the
+    // replacement layer or consumed only by other removed ops. A graph output, or an output
+    // still feeding a surviving op, would otherwise lose its producer.
+    bool removalIsSelfContained(const vector<Ptr<LayerInfo>>& prog,
+                                const std::set<int>& to_remove,
+                                const std::set<int>& produced_out_args) const
+    {
+        for (int op_idx : to_remove) {
+            if (op_idx < 0 || op_idx >= (int)prog.size() || !prog[op_idx]) continue;
+            for (const Arg& out : prog[op_idx]->outputs) {
+                if (produced_out_args.count(out.idx)) continue;
+                if (graph_outputs_.count(out.idx)) return false;
+                auto cit = consumers_.find(out.idx);
+                if (cit == consumers_.end()) continue;
+                for (int c : cit->second)
+                    if (!to_remove.count(c)) return false;
+            }
+        }
+        return true;
+    }
+
     bool fuseGraph(Ptr<Graph>& graph)
     {
-        const vector<Ptr<Layer>>& prog = graph->prog();
+        const vector<Ptr<LayerInfo>>& prog = graph->prog();
         size_t nops = prog.size();
 
         producer_.clear();
@@ -324,18 +997,33 @@ struct ModelFusionAttention
                 consumers_[inp.idx].push_back((int)i);
         }
 
+        // A graph output is exported, not consumed by any op, so it never enters consumers_;
+        // track it separately so a removed op cannot silently drop an exported arg.
+        graph_outputs_.clear();
+        for (Arg out : graph->outputs())
+            graph_outputs_.insert(out.idx);
+
+        bool modified = false;
+        std::set<int> removed_ops;
+
+        // Pass 1: combined-QKV blocks.
+        for (size_t i = 0; i < nops; i++) {
+            if (!prog[i] || removed_ops.count((int)i)) continue;
+            if (tryFuseCombinedQKV(prog, (int)i, removed_ops, attention_replacements_))
+                modified = true;
+        }
+
+        // Pass 2: the original 3-separate-projection path.
         std::map<int, vector<int>> qkv_candidates;
         for (size_t i = 0; i < nops; i++) {
-            if (!prog[i]) continue;
+            if (!prog[i] || removed_ops.count((int)i)) continue;
             if (!isProjCandidate(prog[i])) continue;
             Arg inp = prog[i]->inputs[0];
             qkv_candidates[inp.idx].push_back((int)i);
         }
 
-        bool modified = false;
-        std::set<int> removed_ops;
-
-        for (auto& [inp_idx, matmul_indices] : qkv_candidates) {
+        for (auto& candidate : qkv_candidates) {
+            auto matmul_indices = candidate.second;
             if (matmul_indices.size() < 3) continue;
 
             for (size_t qi = 0; qi + 2 < matmul_indices.size(); qi++)
@@ -371,8 +1059,6 @@ struct ModelFusionAttention
                 if (num_heads[0] != num_heads[1] || num_heads[1] != num_heads[2])
                     continue;
 
-                // K is identified by perm [0,2,3,1] (transposes head_dim to second-last);
-                // Q and V use perm [0,2,1,3].
                 int k_slot = -1;
                 vector<int> perm_k = {0, 2, 3, 1};
                 for (int k = 0; k < 3; k++)
@@ -385,7 +1071,7 @@ struct ModelFusionAttention
                 Arg k_tr_out = prog[transpose_idx[k_slot]]->outputs[0];
                 // Tolerate a Shape consumer alongside the Mul/MatMul: the runtime-scale chain (Shape->Slice->Cast->Sqrt...) branches off the Q/K transpose.
                 int k_next = findMatchingConsumer(prog, k_tr_out,
-                    [](Layer* L) {
+                    [](LayerInfo* L) {
                         return dynamic_cast<NaryEltwiseLayer*>(L) != nullptr ||
                                dynamic_cast<MatMulLayer*>(L) != nullptr;
                     },
@@ -439,7 +1125,7 @@ struct ModelFusionAttention
 
                     if (vit_style) {
                         int q_next = findMatchingConsumer(prog, q_tr_out,
-                            [](Layer* L) {
+                            [](LayerInfo* L) {
                                 return dynamic_cast<NaryEltwiseLayer*>(L) != nullptr ||
                                        dynamic_cast<MatMulLayer*>(L) != nullptr;
                             },
@@ -492,7 +1178,7 @@ struct ModelFusionAttention
                         cur_out = prog[qk_div_idx]->outputs[0];
                         cur_consumer = singleConsumer(cur_out);
                         Arg maybe_mask;
-                        if (isMaskAdd(prog, cur_consumer, &maybe_mask)) {
+                        if (isMaskAdd(prog, cur_consumer, cur_out, &maybe_mask)) {
                             qk_add_idx = cur_consumer;
                             mask_arg = maybe_mask;
                             has_mask = true;
@@ -520,7 +1206,7 @@ struct ModelFusionAttention
 
                     Arg out_tr_out = prog[out_transpose_idx]->outputs[0];
                     int out_reshape_idx = findMatchingConsumer(prog, out_tr_out,
-                        [](Layer* L){ return dynamic_cast<Reshape2Layer*>(L) != nullptr; },
+                        [](LayerInfo* L){ return dynamic_cast<Reshape2Layer*>(L) != nullptr; },
                         &extra_ops);
                     if (!isReshape(prog, out_reshape_idx)) continue;
 
@@ -536,34 +1222,21 @@ struct ModelFusionAttention
                     Mat Wq = getProjWeight(prog[indices[q_slot]]);
                     Mat Wk = getProjWeight(prog[indices[k_slot]]);
                     Mat Wv = getProjWeight(prog[indices[v_slot]]);
-                    int input_hidden = Wq.size[0];
                     int q_hidden = Wq.size[1];
                     int k_hidden = Wk.size[1];
                     int v_hidden = Wv.size[1];
-                    int total_hidden = q_hidden + k_hidden + v_hidden;
 
-                    int wshape[] = {input_hidden, total_hidden};
-                    Mat W_qkv(2, wshape, CV_32F);
-                    for (int r = 0; r < input_hidden; r++) {
-                        float* dst = W_qkv.ptr<float>(r);
-                        memcpy(dst, Wq.ptr<float>(r), q_hidden * sizeof(float));
-                        memcpy(dst + q_hidden, Wk.ptr<float>(r), k_hidden * sizeof(float));
-                        memcpy(dst + q_hidden + k_hidden, Wv.ptr<float>(r), v_hidden * sizeof(float));
-                    }
+                    Mat W_qkv;
+                    cv::hconcat(std::vector<Mat>{Wq, Wk, Wv}, W_qkv);
 
+                    auto projBias = [&](int slot) {
+                        const auto& b = prog[indices[slot]]->blobs;
+                        return b.size() >= 2 ? b[1] : Mat();
+                    };
                     Mat bias_qkv;
-                    bool has_bias = prog[indices[q_slot]]->blobs.size() >= 2;
-                    if (has_bias) {
-                        const Mat& bq = prog[indices[q_slot]]->blobs[1];
-                        const Mat& bk = prog[indices[k_slot]]->blobs[1];
-                        const Mat& bv = prog[indices[v_slot]]->blobs[1];
-                        int bias_total = (int)(bq.total() + bk.total() + bv.total());
-                        bias_qkv.create(1, &bias_total, CV_32F);
-                        float* dst = bias_qkv.ptr<float>();
-                        memcpy(dst, bq.ptr<float>(), bq.total() * sizeof(float));
-                        memcpy(dst + bq.total(), bk.ptr<float>(), bk.total() * sizeof(float));
-                        memcpy(dst + bq.total() + bk.total(), bv.ptr<float>(), bv.total() * sizeof(float));
-                    }
+                    if (!concatQKVBias({projBias(q_slot), projBias(k_slot), projBias(v_slot)},
+                                       {q_hidden, k_hidden, v_hidden}, bias_qkv))
+                        continue;
 
                     float param_scale;
                     if (runtime_qk_scale) {
@@ -591,10 +1264,12 @@ struct ModelFusionAttention
                     attn_params.set("output_ndims", 3);
 
                     attn_params.blobs.push_back(W_qkv);
-                    if (has_bias)
-                        attn_params.blobs.push_back(bias_qkv);
+                    attn_params.blobs.push_back(bias_qkv);
+                    Arg x = prog[indices[0]]->inputs[0];
+                    if (!readQKVGrouping(prog, reshape_idx, x, attn_params))
+                        continue;
 
-                    Ptr<Layer> attn_layer = LayerFactory::createLayerInstance(
+                    Ptr<LayerInfo> attn_layer = LayerFactory::createLayerInstance(
                         attn_params.type, attn_params);
                     CV_Assert(attn_layer);
 
@@ -636,6 +1311,11 @@ struct ModelFusionAttention
                         if (all_consumers_removed) to_remove.insert(op_idx);
                     }
 
+                    std::set<int> attn_out_args;
+                    for (const Arg& o : attn_layer->outputs) attn_out_args.insert(o.idx);
+                    if (!removalIsSelfContained(prog, to_remove, attn_out_args))
+                        continue;
+
                     for (int op : to_remove)
                         removed_ops.insert(op);
 
@@ -647,8 +1327,17 @@ struct ModelFusionAttention
             }
         }
 
+        // Pass 3: anchored on each Softmax.
+        for (size_t i = 0; i < nops; i++) {
+            if (!prog[i] || removed_ops.count((int)i)) continue;
+            if (prog[i]->type != "Softmax") continue;
+            if (tryFuseClipAttention(prog, (int)i, removed_ops,
+                                     attention_replacements_))
+                modified = true;
+        }
+
         if (modified) {
-            vector<Ptr<Layer>> newprog;
+            vector<Ptr<LayerInfo>> newprog;
             std::sort(attention_replacements_.begin(), attention_replacements_.end(),
                       [](auto& a, auto& b) { return a.first < b.first; });
 
@@ -674,7 +1363,8 @@ struct ModelFusionAttention
 private:
     std::map<int, int> producer_;
     std::map<int, vector<int>> consumers_;
-    vector<std::pair<int, Ptr<Layer>>> attention_replacements_;
+    std::set<int> graph_outputs_;
+    vector<std::pair<int, Ptr<LayerInfo>>> attention_replacements_;
 };
 
 void Net::Impl::fuseAttention()

@@ -3,7 +3,6 @@
 import sys, re, os.path, errno, fnmatch
 import json
 import logging
-import codecs
 from shutil import copyfile
 from pprint import pformat
 from string import Template
@@ -300,7 +299,8 @@ class ClassInfo(GeneralInfo):
             base_info = ClassInfo(('class {}'.format(base_class), '', [], [], None, None), [self.namespace])
             base_type_name = base_info.name
             if not base_type_name in type_dict:
-                base_type_name = re.sub(r"^.*:", "", decl[1].split(",")[0]).strip().replace(self.jname, "")
+                # Take the base's last name segment; don't strip this class's own name.
+                base_type_name = re.sub(r"^.*:", "", decl[1].split(",")[0]).strip()
             self.base = base_type_name
             self.addImports(self.base)
 
@@ -601,7 +601,7 @@ class JavaWrapperGenerator(object):
                 content = f.read()
                 if content == buf:
                     return
-        with codecs.open(path, "w", "utf-8") as f:
+        with open(path, "w", encoding="utf-8") as f:
             f.write(buf)
         updated_files += 1
 
@@ -1054,7 +1054,12 @@ class JavaWrapperGenerator(object):
                     name = prop_name + ";//"
 
             cvname = fi.fullNameCPP()
-            retval = self.fullTypeNameCPP(fi.ctype) + " _retval_ = " if ret else "return "
+            # A scoped enum ('enum class') has no implicit conversion to the JNI integer type,
+            # so the int it is mapped to has to be named explicitly.
+            enum_cast = ""
+            if fi.ctype in type_dict and "cast_from" in type_dict[fi.ctype]:
+                enum_cast = "(%s)" % cast_from(fi.ctype)
+            retval = self.fullTypeNameCPP(fi.ctype) + " _retval_ = " + enum_cast if ret else "return " + enum_cast
             if fi.ctype == "void":
                 retval = ""
             elif fi.ctype == "String":
@@ -1361,7 +1366,9 @@ def sanitize_java_documentation_string(doc, type):
         .replace("@param[in]", "@param") \
         .replace("@param[out]", "@param") \
         .replace("@ref", "REF:") \
+        .replace("@remarks", "<b>Remarks:</b>") \
         .replace("@returns", "@return") \
+        .replace("@retval", "<b>Returns:</b>") \
         .replace("@sa", "SEE:") \
         .replace("@see", "SEE:") \
         .replace("@snippet", "SNIPPET:") \

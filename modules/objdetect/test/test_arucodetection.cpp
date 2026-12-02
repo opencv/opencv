@@ -4,7 +4,7 @@
 
 #include "test_precomp.hpp"
 #include "opencv2/objdetect/aruco_detector.hpp"
-#include "opencv2/3d.hpp"
+#include "opencv2/geometry.hpp"
 
 namespace cv {
     namespace aruco {
@@ -213,12 +213,7 @@ static Mat projectMarker(const aruco::Dictionary &dictionary, int id, Mat camera
                     Scalar::all(borderValue));
 
     // copy only not-border pixels
-    for(int y = 0; y < aux.rows; y++) {
-        for(int x = 0; x < aux.cols; x++) {
-            if(aux.at<unsigned char>(y, x) == borderValue) continue;
-            img.at<unsigned char>(y, x) = aux.at<unsigned char>(y, x);
-        }
-    }
+    aux.copyTo(img, aux != borderValue);
 
     return img;
 }
@@ -1497,5 +1492,17 @@ INSTANTIATE_TEST_CASE_P(
             aruco::CORNER_REFINE_CONTOUR,
             aruco::CORNER_REFINE_APRILTAG
         ));
+
+TEST(ArucoDictionary, getByteListFromBits_invalid)
+{
+    Mat empty;
+    EXPECT_THROW(aruco::Dictionary::getByteListFromBits(empty), cv::Exception);
+
+    Mat nonSquare(3, 5, CV_8UC1, Scalar(0));
+    EXPECT_THROW(aruco::Dictionary::getByteListFromBits(nonSquare), cv::Exception);
+
+    Mat non8u(4, 4, CV_32F, Scalar(0));
+    EXPECT_THROW(aruco::Dictionary::getByteListFromBits(non8u), cv::Exception);
+}
 
 }} // namespace

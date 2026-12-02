@@ -125,6 +125,35 @@ TEST(Imgproc_FindContours, border)
     ASSERT_EQ(0, cvtest::norm(img, img_draw_contours, NORM_INF));
 }
 
+TEST(Imgproc_FindContours, empty_input)
+{
+    Mat empty;
+    std::vector<std::vector<Point> > contours(1, std::vector<Point>(1, Point(1, 2)));
+    std::vector<Vec4i> hierarchy(1, Vec4i(0, 0, 0, 0));
+
+    // General path (with hierarchy)
+    findContours(empty, contours, hierarchy, RETR_TREE, CHAIN_APPROX_SIMPLE);
+    EXPECT_TRUE(contours.empty());
+    EXPECT_TRUE(hierarchy.empty());
+
+    // Fast path (RETR_LIST without hierarchy -> findTRUContours)
+    contours.assign(1, std::vector<Point>(1, Point(1, 2)));
+    findContours(empty, contours, RETR_LIST, CHAIN_APPROX_SIMPLE, Point(3, 4));
+    EXPECT_TRUE(contours.empty());
+
+    // RETR_FLOODFILL with empty CV_32SC1
+    Mat empty32s(0, 0, CV_32SC1);
+    contours.assign(1, std::vector<Point>(1, Point(1, 2)));
+    hierarchy.assign(1, Vec4i(0, 0, 0, 0));
+    findContours(empty32s, contours, hierarchy, RETR_FLOODFILL, CHAIN_APPROX_SIMPLE);
+    EXPECT_TRUE(contours.empty());
+    EXPECT_TRUE(hierarchy.empty());
+
+    // Empty input still goes through type/mode validation
+    EXPECT_THROW(findContours(Mat(0, 0, CV_32FC1), contours, hierarchy, RETR_TREE, CHAIN_APPROX_SIMPLE), cv::Exception);
+    EXPECT_THROW(findContours(empty, contours, hierarchy, RETR_FLOODFILL, CHAIN_APPROX_SIMPLE), cv::Exception);
+}
+
 TEST(Imgproc_FindContours, regression_4363_shared_nbd)
 {
     // Create specific test image
@@ -208,20 +237,6 @@ TEST(Imgproc_DrawContours, regression_26264)
     ASSERT_EQ(0, cvtest::norm(img2, img3, NORM_INF));
 }
 
-TEST(Imgproc_PointPolygonTest, regression_10222)
-{
-    vector<Point> contour;
-    contour.push_back(Point(0, 0));
-    contour.push_back(Point(0, 100000));
-    contour.push_back(Point(100000, 100000));
-    contour.push_back(Point(100000, 50000));
-    contour.push_back(Point(100000, 0));
-
-    const Point2f point(40000, 40000);
-    const double result = cv::pointPolygonTest(contour, point, false);
-    EXPECT_GT(result, 0) << "Desired result: point is inside polygon - actual result: point is not inside polygon";
-}
-
 TEST(Imgproc_DrawContours, MatListOfMatIntScalarInt)
 {
     Mat gray0 = Mat::zeros(10, 10, CV_8U);
@@ -231,21 +246,6 @@ TEST(Imgproc_DrawContours, MatListOfMatIntScalarInt)
     drawContours(gray0, contours, -1, Scalar(0), FILLED);
     int nz = countNonZero(gray0);
     EXPECT_EQ(nz, 0);
-}
-
-TEST(Imgproc_Moments, degenerateContours)
-{
-    std::vector<cv::Point> c1;
-    c1.push_back(cv::Point(10,10));
-    cv::Moments m1 = cv::moments(c1, false);
-    EXPECT_EQ(m1.m00, 0);
-
-    std::vector<cv::Point> c2;
-    c2.push_back(cv::Point(0,0));
-    c2.push_back(cv::Point(5,5));
-    c2.push_back(cv::Point(10,10));
-    cv::Moments m2 = cv::moments(c2, false);
-    EXPECT_EQ(m2.m00, 0);
 }
 
 }} // namespace

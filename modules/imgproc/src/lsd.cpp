@@ -41,6 +41,7 @@
 
 #include "precomp.hpp"
 #include <vector>
+#include <cmath>
 
 /////////////////////////////////////////////////////////////////////////////////////////
 // Default LSD parameters
@@ -450,14 +451,14 @@ void LineSegmentDetectorImpl::flsd(std::vector<Vec4f>& lines,
     // Angle tolerance
     const double prec = CV_PI * ANG_TH / 180;
     const double p = ANG_TH / 180;
-    const double rho = QUANT / sin(prec);    // gradient magnitude threshold
+    const double rho = QUANT / std::sin(prec);    // gradient magnitude threshold
 
     if(SCALE != 1)
     {
         Mat gaussian_img;
         const double sigma = (SCALE < 1)?(SIGMA_SCALE / SCALE):(SIGMA_SCALE);
         const double sprec = 3;
-        const unsigned int h =  (unsigned int)(ceil(sigma * sqrt(2 * sprec * log(10.0))));
+        const unsigned int h =  (unsigned int)(ceil(sigma * std::sqrt(2 * sprec * std::log(10.0))));
         Size ksize(1 + 2 * h, 1 + 2 * h); // kernel size
         GaussianBlur(image, gaussian_img, ksize, sigma);
         // Scale image to needed size
@@ -642,8 +643,8 @@ void LineSegmentDetectorImpl::region_grow(const Point2i& s, std::vector<RegionPo
                     reg.push_back(region_point);
 
                     // Update region's angle
-                    sumdx += cos(float(angle));
-                    sumdy += sin(float(angle));
+                    sumdx += std::cos(float(angle));
+                    sumdy += std::sin(float(angle));
                     // reg_angle is used in the isAligned, so it needs to be updates?
                     reg_angle = fastAtan2(sumdy, sumdx) * DEG_TO_RADS;
                 }
@@ -674,8 +675,8 @@ void LineSegmentDetectorImpl::region2rect(const std::vector<RegionPoint>& reg,
     double theta = get_theta(reg, x, y, reg_angle, prec);
 
     // Find length and width
-    double dx = cos(theta);
-    double dy = sin(theta);
+    double dx = std::cos(theta);
+    double dy = std::sin(theta);
     double l_min = 0, l_max = 0, w_min = 0, w_max = 0;
 
     for(size_t i = 0; i < reg.size(); ++i)
@@ -734,7 +735,7 @@ double LineSegmentDetectorImpl::get_theta(const std::vector<RegionPoint>& reg, c
     CV_Assert(!(double_equal(Ixx, 0) && double_equal(Iyy, 0) && double_equal(Ixy, 0)));
 
     // Compute smallest eigenvalue
-    double lambda = 0.5 * (Ixx + Iyy - sqrt((Ixx - Iyy) * (Ixx - Iyy) + 4.0 * Ixy * Ixy));
+    double lambda = 0.5 * (Ixx + Iyy - std::sqrt((Ixx - Iyy) * (Ixx - Iyy) + 4.0 * Ixy * Ixy));
 
     // Compute angle
     double theta = (fabs(Ixx)>fabs(Iyy))?
@@ -777,7 +778,7 @@ bool LineSegmentDetectorImpl::refine(std::vector<RegionPoint>& reg, double reg_a
     CV_Assert(n > 0);
     double mean_angle = sum / double(n);
     // 2 * standard deviation
-    double tau = 2.0 * sqrt((s_sum - 2.0 * mean_angle * sum) / double(n) + mean_angle * mean_angle);
+    double tau = 2.0 * std::sqrt((s_sum - 2.0 * mean_angle * sum) / double(n) + mean_angle * mean_angle);
 
     // Try new region
     region_grow(Point(reg[0].x, reg[0].y), reg, reg_angle, tau);
@@ -977,7 +978,6 @@ double LineSegmentDetectorImpl::rect_nfa(const rect& rec) const
     double top_y = ordered_y[0].y, bottom_y = ordered_y[2].y;
 
     // Loop around all points in the region and count those that are aligned.
-    std::vector<cv::Point> points;
     double left_limit, right_limit;
     for(int y = (int) ceil(top_y); y <= (int) ceil(bottom_y); ++y)
     {
@@ -1017,8 +1017,8 @@ double LineSegmentDetectorImpl::nfa(const int& n, const int& k, const double& p)
 
     double log1term = log_gamma(double(n) + 1) - log_gamma(double(k) + 1)
                 - log_gamma(double(n-k) + 1)
-                + double(k) * log(p) + double(n-k) * log(1.0 - p);
-    double term = exp(log1term);
+                + double(k) * std::log(p) + double(n-k) * std::log(1.0 - p);
+    double term = std::exp(log1term);
 
     if(double_equal(term, 0))
     {

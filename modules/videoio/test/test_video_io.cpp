@@ -64,6 +64,9 @@ public:
             std::cout << "SKIP test: backend " << apiPref << " can't open the video: " << video_file << std::endl;
             return;
         }
+
+        EXPECT_EQ(static_cast<double>(CAP_PROP_UNKNOWN), cap.get(CV__CAP_PROP_LATEST));
+
         int n_frames = -1;
         EXPECT_NO_THROW(n_frames = (int)cap.get(CAP_PROP_FRAME_COUNT));
         if (n_frames > 0)
@@ -222,6 +225,9 @@ public:
             throw SkipTestException(cv::String("Backend ") +  cv::videoio_registry::getBackendName(apiPref) +
                     cv::String(" does not support CAP_PROP_POS_MSEC option"));
 
+        if (cvtest::skipUnstableTests && apiPref == CAP_MSMF && (ext == "h264" || ext == "h265" || ext == "mpg"))
+            throw SkipTestException("Unstable MSMF test");
+
         VideoCapture cap;
         EXPECT_NO_THROW(cap.open(video_file, apiPref));
         if (!cap.isOpened())
@@ -335,7 +341,10 @@ public:
 
         // Workaround for some gstreamer pipelines
         if (apiPref == CAP_GSTREAMER)
+        {
             expected_frame_count.start -= 1;
+            expected_frame_count.end += 1;
+        }
 
         ASSERT_LE(expected_frame_count.start, actual);
         ASSERT_GE(expected_frame_count.end, actual);
@@ -451,7 +460,7 @@ static Ext_Fourcc_PSNR synthetic_params[] = {
 
 Size all_sizes[] = {
     Size(640, 480),
-    Size(976, 768)
+    Size(656, 496)  // row step 1968 is not a multiple of 32: exercises the aligned-copy path in the FFmpeg writer
 };
 
 TEST_P(videoio_synthetic, write_read_position) { doTest(); }
@@ -525,6 +534,9 @@ TEST_P(Videoio_Writer, write_nothing)
     VideoWriter writer;
     EXPECT_NO_THROW(writer.open(video_file, apiPref, fourcc, fps, frame_size, true));
     ASSERT_TRUE(writer.isOpened());
+
+    EXPECT_EQ(static_cast<double>(cv::VIDEOWRITER_PROP_UNKNOWN), writer.get(CV__CAP_PROP_LATEST));
+
 #if 0  // no frames
     cv::Mat m(frame_size, CV_8UC3, Scalar::all(127));
     writer << m;
@@ -915,7 +927,7 @@ TEST_P(videowriter_acceleration, write)
         throw SkipTestException(cv::String("Backend is not available/disabled: ") + backend_name);
 #ifdef __linux__
     if (cvtest::skipUnstableTests && backend == CAP_GSTREAMER &&
-        (extension == "mkv") && (codecid == "MPEG"))
+        (extension == "mkv") && (codecid == "MPEG" || codecid == "H264"))
     {
         throw SkipTestException("Unstable GSTREAMER test");
     }
@@ -1236,6 +1248,50 @@ inline static std::string stream_capture_ffmpeg_name_printer(const testing::Test
 
 INSTANTIATE_TEST_CASE_P(videoio, stream_capture_ffmpeg, testing::Values("h264", "h265", "mjpg.avi"), stream_capture_ffmpeg_name_printer);
 
+TEST(Videoio, stream_capture_ffmpeg_read_exception)
+{
+    VideoCaptureAPIs apiPref = CAP_FFMPEG;
+    std::vector<VideoCaptureAPIs> supportedAPIs = videoio_registry::getStreamBufferedBackends();
+    if (!videoio_registry::hasBackend(apiPref))
+        throw SkipTestException(cv::String("Backend is not available/disabled: ") + cv::videoio_registry::getBackendName(apiPref));
+    if (std::find(supportedAPIs.begin(), supportedAPIs.end(), apiPref) == supportedAPIs.end())
+        throw SkipTestException(cv::String("Backend is not supported: ") + cv::videoio_registry::getBackendName(apiPref));
+
+    if (!videoio_registry::isBackendBuiltIn(apiPref))
+    {
+        int pluginABI, pluginAPI;
+        videoio_registry::getStreamBufferedBackendPluginVersion(apiPref, pluginABI, pluginAPI);
+        if (pluginABI < 1 || (pluginABI == 1 && pluginAPI < 2))
+            throw SkipTestException(format("Buffer capture supported since ABI/API = 1/2. %s plugin is %d/%d",
+                                           cv::videoio_registry::getBackendName(apiPref).c_str(), pluginABI, pluginAPI));
+    }
+
+    class ThrowingStream : public IStreamReader
+    {
+    public:
+        bool readCalled = false;
+
+        long long read(char*, long long) CV_OVERRIDE
+        {
+            readCalled = true;
+            CV_Error(Error::StsError, "stream read failed");
+        }
+
+        long long seek(long long, int) CV_OVERRIDE
+        {
+            return -1;
+        }
+    };
+
+    Ptr<ThrowingStream> stream = makePtr<ThrowingStream>();
+    VideoCapture cap;
+    bool opened = true;
+    EXPECT_NO_THROW(opened = cap.open(stream, apiPref, {}));
+    EXPECT_TRUE(stream->readCalled);
+    EXPECT_FALSE(opened);
+    EXPECT_FALSE(cap.isOpened());
+}
+
 // Seek by frame index must be accurate on non-integer frame rates.
 typedef testing::TestWithParam<VideoCaptureAPIs> PreciseSeekingTest;
 
@@ -1274,5 +1330,22 @@ TEST_P(PreciseSeekingTest, seek_nonInteger_fps_frame_accurate)
 VideoCaptureAPIs seekable_backeinds[] = {CAP_FFMPEG, CAP_MSMF, CAP_AVFOUNDATION};
 
 INSTANTIATE_TEST_CASE_P(videoio, PreciseSeekingTest, testing::ValuesIn(seekable_backeinds), safe_capture_name_printer);
+
+// Regression test for heap-buffer-overflow in mjpeg_buffer::put_bits (GitHub issue #29112).
+// When len == bits_free the old guard used strict '>' and skipped the resize, causing
+// an out-of-bounds write after '++m_pos' advanced past data.size().
+TEST(Videoio_MJPEG, put_bits_no_heap_overflow)
+{
+    const std::string filename = cv::tempfile(".avi");
+    cv::Mat frame(1, 1, CV_8UC1, cv::Scalar::all(255));
+    int fourcc = cv::VideoWriter::fourcc('M', 'J', 'P', 'G');
+    {
+        cv::VideoWriter writer;
+        ASSERT_NO_THROW(writer.open(filename, CAP_OPENCV_MJPEG, fourcc, 25.0, cv::Size(1, 1), false));
+        ASSERT_TRUE(writer.isOpened());
+        EXPECT_NO_THROW(writer.write(frame));
+    }
+    remove(filename.c_str());
+}
 
 } // namespace

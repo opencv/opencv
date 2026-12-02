@@ -306,10 +306,12 @@ inline int cv_abs(uchar x) { return x; }
 inline int cv_abs(schar x) { return std::abs(x); }
 inline int cv_abs(ushort x) { return x; }
 inline int cv_abs(short x) { return std::abs(x); }
-inline unsigned cv_abs(int x) { return (unsigned)std::abs(x); }
+// std::abs() is undefined at the lowest value of a signed type, since the magnitude is not
+// representable in it. Negate in the unsigned type, where it is.
+inline unsigned cv_abs(int x) { return x < 0 ? 0u - (unsigned)x : (unsigned)x; }
 inline unsigned cv_abs(unsigned x) { return x; }
 inline uint64 cv_abs(uint64 x) { return x; }
-inline uint64 cv_abs(int64 x) { return (uint64)std::abs(x); }
+inline uint64 cv_abs(int64 x) { return x < 0 ? 0ull - (uint64)x : (uint64)x; }
 inline float cv_abs(hfloat x) { return std::abs((float)x); }
 inline float cv_abs(bfloat x) { return std::abs((float)x); }
 inline int cv_absdiff(uchar x, uchar y) { return (int)std::abs((int)x - (int)y); }
@@ -319,10 +321,13 @@ inline int cv_absdiff(short x, short y) { return (int)std::abs((int)x - (int)y);
 inline unsigned cv_absdiff(int x, int y) { return (unsigned)std::max(x, y) - (unsigned)std::min(x, y); }
 inline unsigned cv_absdiff(unsigned x, unsigned y) { return std::max(x, y) - std::min(x, y); }
 inline uint64 cv_absdiff(uint64 x, uint64 y) { return std::max(x, y) - std::min(x, y); }
+inline uint64 cv_absdiff(int64 x, int64 y) { return (uint64)std::max(x, y) - (uint64)std::min(x, y); }
 inline float cv_absdiff(hfloat x, hfloat y) { return std::abs((float)x - (float)y); }
 inline float cv_absdiff(bfloat x, bfloat y) { return std::abs((float)x - (float)y); }
+inline float cv_absdiff(fp8_t x, fp8_t y) { return std::abs((float)x - (float)y); }
+inline float cv_absdiff(fp8a_t x, fp8a_t y) { return std::abs((float)x - (float)y); }
 
-template<typename _Tp, typename _AccTp> static inline
+template<typename _Tp, typename _AccTp> inline
 _AccTp normL2Sqr(const _Tp* a, int n)
 {
     _AccTp s = 0;
@@ -334,7 +339,7 @@ _AccTp normL2Sqr(const _Tp* a, int n)
     return s;
 }
 
-template<typename _Tp, typename _AccTp> static inline
+template<typename _Tp, typename _AccTp> inline
 _AccTp normL1(const _Tp* a, int n)
 {
     _AccTp s = 0;
@@ -343,7 +348,7 @@ _AccTp normL1(const _Tp* a, int n)
     return s;
 }
 
-template<typename _Tp, typename _AccTp> static inline
+template<typename _Tp, typename _AccTp> inline
 _AccTp normInf(const _Tp* a, int n)
 {
     _AccTp s = 0;
@@ -352,7 +357,7 @@ _AccTp normInf(const _Tp* a, int n)
     return s;
 }
 
-template<typename _Tp, typename _AccTp> static inline
+template<typename _Tp, typename _AccTp> inline
 _AccTp normL2Sqr(const _Tp* a, const _Tp* b, int n)
 {
     _AccTp s = 0;
@@ -364,7 +369,7 @@ _AccTp normL2Sqr(const _Tp* a, const _Tp* b, int n)
     return s;
 }
 
-template<typename _Tp, typename _AccTp> static inline
+template<typename _Tp, typename _AccTp> inline
 _AccTp normL1(const _Tp* a, const _Tp* b, int n)
 {
     _AccTp s = 0;
@@ -373,7 +378,7 @@ _AccTp normL1(const _Tp* a, const _Tp* b, int n)
     return s;
 }
 
-template<typename _Tp, typename _AccTp> static inline
+template<typename _Tp, typename _AccTp> inline
 _AccTp normInf(const _Tp* a, const _Tp* b, int n)
 {
     _AccTp s = 0;
@@ -395,7 +400,7 @@ CV_EXPORTS_W float cubeRoot(float val);
 
 cubeRoot with argument of `double` type calls `std::cbrt(double)`
 */
-static inline
+inline
 double cubeRoot(double val)
 {
     return std::cbrt(val);
@@ -440,8 +445,8 @@ CV_EXPORTS_W String getIppVersion();
 CV_EXPORTS_W bool useIPP_NotExact();
 CV_EXPORTS_W void setUseIPP_NotExact(bool flag);
 #ifndef DISABLE_OPENCV_3_COMPATIBILITY
-static inline bool useIPP_NE() { return useIPP_NotExact(); }
-static inline void setUseIPP_NE(bool flag) { setUseIPP_NotExact(flag); }
+inline bool useIPP_NE() { return useIPP_NotExact(); }
+inline void setUseIPP_NE(bool flag) { setUseIPP_NotExact(flag); }
 #endif
 
 } // ipp

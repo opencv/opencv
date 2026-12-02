@@ -109,6 +109,44 @@ TEST(Imgproc_Hist_Calc, badarg)
     EXPECT_NO_THROW(cv::calcBackProject(&img, 1, channels, hist, backProj, NULL, 1, true));
 }
 
+// A negative number of bins used to crash on 5.x: Mat::create did not reject a negative size, so the histogram
+// had no memory behind it and calcHist then wrote into it.
+TEST(Imgproc_Hist_Calc, regression_negative_hist_size)
+{
+    const int channels[] = {0, 1};
+    float range[] = {0, 256};
+    const float* ranges[] = {range, range};
+    Mat img = cv::Mat::zeros(16, 16, CV_8UC1);
+    const Mat images[] = {img, img};
+    Mat mask(16, 16, CV_8UC1, Scalar(255));
+    Mat hist;
+
+    const int bad1d[][1] = { {-1}, {-2}, {-5} };
+    for (size_t i = 0; i < sizeof(bad1d) / sizeof(bad1d[0]); i++)
+    {
+        SCOPED_TRACE(cv::format("1D, %d bins", bad1d[i][0]));
+        EXPECT_THROW(cv::calcHist(images, 1, channels, noArray(), hist, 1, bad1d[i], ranges, true), cv::Exception);
+        EXPECT_THROW(cv::calcHist(images, 1, channels, mask, hist, 1, bad1d[i], ranges, true), cv::Exception);
+    }
+    const int bad2d[][2] = { {-1, 8}, {8, -1}, {-3, -3} };
+    for (size_t i = 0; i < sizeof(bad2d) / sizeof(bad2d[0]); i++)
+    {
+        SCOPED_TRACE(cv::format("2D, %d x %d bins", bad2d[i][0], bad2d[i][1]));
+        EXPECT_THROW(cv::calcHist(images, 2, channels, noArray(), hist, 2, bad2d[i], ranges, true), cv::Exception);
+    }
+
+    // normal calls still work afterwards
+    const int good1d[] = {8};
+    const int good2d[] = {8, 8};
+    EXPECT_NO_THROW(cv::calcHist(images, 1, channels, noArray(), hist, 1, good1d, ranges, true));
+    EXPECT_EQ(8, (int)hist.total());
+    EXPECT_EQ(256, cvRound(cv::sum(hist)[0]));
+    EXPECT_NO_THROW(cv::calcHist(images, 2, channels, noArray(), hist, 2, good2d, ranges, true));
+    EXPECT_EQ(2, hist.dims);
+    EXPECT_EQ(64, (int)hist.total());
+    EXPECT_EQ(256, cvRound(cv::sum(hist)[0]));
+}
+
 TEST(Imgproc_Hist_Calc, IPP_ranges_with_equal_exponent_21595)
 {
     const int channels[] = { 0 };
@@ -140,6 +178,114 @@ TEST(Imgproc_Hist_Calc, IPP_ranges_with_nonequal_exponent_21595)
     ASSERT_EQ(histogram_u.at<float>(0), 0.f) << "not equal to zero, res: " << histogram_u.at<float>(0);
     ASSERT_EQ(histogram_u.at<float>(1), 2.f) << "0 not counts correctly, res: " << histogram_u.at<float>(1);
     ASSERT_EQ(histogram_u.at<float>(2), 4.f) << "1 not counts correctly, res: " << histogram_u.at<float>(2);
+}
+
+// Multi-threaded calcHist must match a row-by-row single-threaded baseline.
+// The non-contiguous ROI covers row splitting, the contiguous clone covers
+// column splitting; the 1D mask keeps IPP/HAL fast paths out of the way.
+typedef testing::TestWithParam< testing::tuple<int, int, Size> > Imgproc_Hist_Calc_Parallel;
+
+TEST_P(Imgproc_Hist_Calc_Parallel, consistency)
+{
+    int type = testing::get<0>(GetParam());
+    int dims = testing::get<1>(GetParam());
+    Size sz  = testing::get<2>(GetParam());
+
+    int cn = dims;
+
+    Mat buf(Size(sz.width + 1, sz.height), CV_MAKETYPE(type, cn));
+    randu(buf, Scalar::all(0), Scalar::all(256));
+    Mat src = buf(Rect(0, 0, sz.width, sz.height));
+
+    Mat mask;
+    if( dims == 1 )
+    {
+        mask.create(sz, CV_8UC1);
+        randu(mask, Scalar::all(0), Scalar::all(2));
+    }
+
+    std::vector<int> ch(dims), hs(dims);
+    std::vector<std::vector<float> > rv(dims);
+    std::vector<const float*> rp(dims);
+    for( int i = 0; i < dims; i++ )
+    {
+        ch[i] = i;
+        hs[i] = (dims == 1) ? 64 : (dims == 2) ? 8 : 4;
+        rv[i].assign(2, 0.f);
+        rv[i][1] = 256.f;
+        rp[i] = &rv[i][0];
+    }
+
+    // Row-by-row: every call stays below the parallel threshold.
+    Mat baseline;
+    for( int y = 0; y < src.rows; y++ )
+    {
+        Mat row = src.row(y);
+        Mat mask_row = (dims == 1) ? mask.row(y) : Mat();
+        bool acc = (y > 0);
+        calcHist(&row, 1, ch.data(), mask_row, baseline, dims, hs.data(), rp.data(), true, acc);
+    }
+
+    setNumThreads(8);
+    Mat parallel_result;
+    calcHist(&src, 1, ch.data(), mask, parallel_result, dims, hs.data(), rp.data(), true, false);
+
+    // Flattened to one row: column-split path.
+    Mat contiguous = src.clone();
+    Mat contiguous_result;
+    calcHist(&contiguous, 1, ch.data(), mask, contiguous_result, dims, hs.data(), rp.data(), true, false);
+    setNumThreads(-1);
+
+    EXPECT_EQ(0.0, cv::norm(baseline, parallel_result, NORM_INF))
+        << "row-split, type=" << type << " dims=" << dims << " size=" << sz;
+    EXPECT_EQ(0.0, cv::norm(baseline, contiguous_result, NORM_INF))
+        << "column-split, type=" << type << " dims=" << dims << " size=" << sz;
+}
+
+INSTANTIATE_TEST_CASE_P(/*nothing*/, Imgproc_Hist_Calc_Parallel,
+    testing::Combine(
+        testing::Values(CV_8U, CV_16U, CV_32F),
+        testing::Values(1, 2, 3),
+        testing::Values(Size(640, 480), Size(1920, 1080), Size(7, 13))
+    )
+);
+
+TEST(Imgproc_Hist_Calc, boundary_exclusion_1d_32f)
+{
+    float vals[] = { 0.f, 63.999f, 64.f, 255.999f, 256.f, -0.001f, 1000.f, -1000.f };
+    Mat src(1, 8, CV_32FC1, vals);
+
+    int channels[] = {0};
+    int histSize[] = {4};
+    float range[] = {0.f, 256.f};
+    const float* ranges[] = {range};
+
+    Mat hist;
+    calcHist(&src, 1, channels, Mat(), hist, 1, histSize, ranges);
+
+    EXPECT_EQ(2.f, hist.at<float>(0)) << hist.t();
+    EXPECT_EQ(1.f, hist.at<float>(1)) << hist.t();
+    EXPECT_EQ(0.f, hist.at<float>(2)) << hist.t();
+    EXPECT_EQ(1.f, hist.at<float>(3)) << hist.t();
+}
+
+TEST(Imgproc_Hist_Calc, boundary_exclusion_2d)
+{
+    // second and third pixels have one in-range and one out-of-range channel:
+    // the whole pixel must be excluded, not partially counted.
+    float vals[] = { 50.f, 50.f,  256.f, 50.f,  50.f, 256.f };
+    Mat src(1, 3, CV_32FC2, vals);
+
+    int channels[] = {0, 1};
+    int histSize[] = {4, 4};
+    float range[] = {0.f, 256.f};
+    const float* ranges[] = {range, range};
+
+    Mat hist;
+    calcHist(&src, 1, channels, Mat(), hist, 2, histSize, ranges);
+
+    EXPECT_EQ(1.0, cv::sum(hist)[0]);
+    EXPECT_EQ(1.f, hist.at<float>(0, 0));
 }
 
 ////////////////////////////////////////// equalizeHist() /////////////////////////////////////////
@@ -224,6 +370,92 @@ TEST(Imgproc_Hist_Compare, intersect_regression_24757)
     src1.at<float>(32 * 3,0) = -1.0f;        // work = 0.0          -1.0
 
     EXPECT_DOUBLE_EQ(compareHist(src1, src2, cv::HISTCMP_INTERSECT), 0.0);
+}
+
+typedef ::testing::TestWithParam<std::tuple<int, bool>> Imgproc_Hist_CompareSparseChiSquare;
+
+TEST_P(Imgproc_Hist_CompareSparseChiSquare, accuracy)
+{
+    const int dims = std::get<0>(GetParam());
+    const bool explicitZeros = std::get<1>(GetParam());
+    int sizes[] = {2, 2, 2};
+    const float histograms[][2][4] = {
+        {{1, 0, 0, 0}, {1, 2, 0, 0}}, // second histogram has an additional bin
+        {{1, 0, 0, 0}, {0, 3, 0, 0}}, // disjoint support
+        {{1, 2, 0, 0}, {3, 0, 4, 0}}, // partially overlapping support
+        {{0, 0, 0, 0}, {1, 3, 0, 0}}, // empty first histogram
+        {{0, 0, 0, 0}, {0, 0, 0, 0}}, // both empty
+        {{1, 2, 0, 0}, {1, 2, 0, 0}}, // identical histograms
+        {{0, 0, 0, 0}, {1e-20f, 0, 0, 0}} // denominator below the comparison threshold
+    };
+    const double expected[] = {4, 8, 14, 8, 0, 0, 0};
+
+    for (size_t i = 0; i < sizeof(expected) / sizeof(expected[0]); ++i)
+    {
+        SCOPED_TRACE(i);
+        Mat dense1(dims, sizes, CV_32F, Scalar(0));
+        Mat dense2(dims, sizes, CV_32F, Scalar(0));
+        for (int j = 0; j < 4; ++j)
+        {
+            dense1.ptr<float>()[j] = histograms[i][0][j];
+            dense2.ptr<float>()[j] = histograms[i][1][j];
+        }
+        SparseMat sparse1(dense1), sparse2(dense2);
+        if (explicitZeros)
+        {
+            for (int j = 0; j < 4; ++j)
+            {
+                const int idx[] = {0, j / 2, j % 2};
+                sparse1.ref<float>(idx + (3 - dims)) = histograms[i][0][j];
+                sparse2.ref<float>(idx + (3 - dims)) = histograms[i][1][j];
+            }
+        }
+
+        const size_t count1 = sparse1.nzcount(), count2 = sparse2.nzcount();
+
+        EXPECT_DOUBLE_EQ(expected[i], compareHist(dense1, dense2, HISTCMP_CHISQR_ALT));
+        EXPECT_DOUBLE_EQ(expected[i], compareHist(sparse1, sparse2, HISTCMP_CHISQR_ALT));
+        EXPECT_DOUBLE_EQ(expected[i], compareHist(sparse2, sparse1, HISTCMP_CHISQR_ALT));
+        EXPECT_DOUBLE_EQ(compareHist(dense1, dense2, HISTCMP_CHISQR),
+                         compareHist(sparse1, sparse2, HISTCMP_CHISQR));
+        EXPECT_DOUBLE_EQ(compareHist(dense2, dense1, HISTCMP_CHISQR),
+                         compareHist(sparse2, sparse1, HISTCMP_CHISQR));
+        EXPECT_EQ(count1, sparse1.nzcount());
+        EXPECT_EQ(count2, sparse2.nzcount());
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(Imgproc, Imgproc_Hist_CompareSparseChiSquare,
+                       testing::Combine(testing::Values(2, 3), testing::Bool()));
+
+// The numbers of tiles are used as divisors, so a tile grid with a zero in it used to end in a division by zero
+// and a crash. A negative size used to be rejected only by accident, when a matrix of negative size was created.
+TEST(Imgproc_CLAHE, regression_invalid_tile_grid)
+{
+    const Size grids[] = {Size(0, 0), Size(0, 8), Size(8, 0), Size(-1, -1), Size(-8, 8), Size(8, -8)};
+    const int types[] = {CV_8UC1, CV_16UC1};
+
+    for (size_t t = 0; t < sizeof(types) / sizeof(types[0]); t++)
+    {
+        Mat src(64, 64, types[t], Scalar(7)), dst;
+
+        for (size_t g = 0; g < sizeof(grids) / sizeof(grids[0]); g++)
+        {
+            SCOPED_TRACE(cv::format("type %d, grid %d x %d", types[t], grids[g].width, grids[g].height));
+
+            Ptr<CLAHE> created = cv::createCLAHE(2.0, grids[g]);
+            EXPECT_THROW(created->apply(src, dst), cv::Exception);
+
+            Ptr<CLAHE> changed = cv::createCLAHE(2.0, Size(8, 8));
+            changed->setTilesGridSize(grids[g]);
+            EXPECT_THROW(changed->apply(src, dst), cv::Exception);
+
+            // a valid grid works again
+            changed->setTilesGridSize(Size(8, 8));
+            EXPECT_NO_THROW(changed->apply(src, dst));
+            EXPECT_EQ(src.size(), dst.size());
+        }
+    }
 }
 
 }} // namespace

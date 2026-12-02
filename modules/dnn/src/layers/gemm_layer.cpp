@@ -4,11 +4,14 @@
 
 #include "../precomp.hpp"
 #include "layers_common.hpp"
+#include "../net_impl.hpp"
+#include "cpu_kernels/fusion_apply.hpp"
 // backends
 #include "../op_cuda.hpp"
 #ifdef HAVE_CUDA
 // #include "../cuda4dnn/primitives/matmul.hpp"
 #include "../cuda4dnn/primitives/inner_product.hpp"
+#include "fusion_cuda.hpp"
 using namespace cv::dnn::cuda4dnn;
 #endif
 #include "../op_cann.hpp"
@@ -17,6 +20,7 @@ using namespace cv::dnn::cuda4dnn;
 
 #include <opencv2/dnn/shape_utils.hpp>
 #include "cpu_kernels/fast_gemm.hpp"
+#include "cpu_kernels/mlas_gemm.hpp"
 
 namespace cv { namespace dnn {
 
@@ -50,8 +54,29 @@ bool constC(LayerGemmOpMode mode){
 
 // Y = alpha * A’ * B’ + beta * C
 class GemmLayerImpl CV_FINAL : public GemmLayer {
+    PreparedFusion fusion;
+
 public:
+    mutable int inpType = -1;
+
+    // A and B scale the product; C is the bias and would need beta, so it is refused.
+    static bool foldScaleOp(Layer* self, int slot, float scale)
+    {
+        if (slot != 0 && slot != 1)
+            return false;
+        static_cast<GemmLayerImpl*>(self)->alpha *= scale;
+        return true;
+    }
+
+    static bool absorbOp(Layer* self, const Ptr<AdjacencyGraph>& expr)
+    {
+        return static_cast<GemmLayerImpl*>(self)->fusion.take(expr);
+    }
+
     GemmLayerImpl(const LayerParams& params) {
+        registerFusionOpsOnce<GemmLayerImpl>({ nullptr, &GemmLayerImpl::absorbOp, false,
+                                               nullptr, nullptr,
+                                               &GemmLayerImpl::foldScaleOp });
         setParamsFrom(params);
 
         trans_a = params.get<bool>("transA", false);
@@ -66,14 +91,71 @@ public:
         have_bias =  params.get<bool>("have_bias", false);
 
         real_ndims_C = params.get<int>("real_ndims_C", -1);
+
+        for (Mat& blob : blobs) {
+            if (blob.type() == CV_16F || blob.type() == CV_16BF ||
+                blob.type() == CV_8F_E4M3FN || blob.type() == CV_8F_E4M3FNUZ) {
+                Mat widened;
+                blob.convertTo(widened, CV_32F);
+                blob = widened;
+            }
+        }
     }
 
+#ifdef HAVE_CUDA
+    // the fused math has a CUDA form to run after the GEMM; N is the GEMM's output width
+    bool cudaFusedActivation() const
+    {
+        return !blobs.empty() && cudaSupportsFusion(fusion, trans_b ? blobs[0].size[0] : blobs[0].size[1]);
+    }
+#endif
+
     virtual bool supportBackend(int backendId) CV_OVERRIDE {
+#ifdef HAVE_CUDA
+        if (fusion.expr && !(backendId == DNN_BACKEND_CUDA && cudaFusedActivation()))
+            return backendId == DNN_BACKEND_OPENCV;
+        if (backendId == DNN_BACKEND_CUDA) {
+            // inpType is set by getTypes() on the first forward; until then use the graph's arg type
+            int t = inpType;
+            Net::Impl* netimpl_ = getNetImpl(this);
+            if (t < 0 && netimpl_ && !inputs.empty())
+                t = netimpl_->argData(inputs[0]).type;
+            if (!const_B || trans_a || (t >= 0 && t != CV_32F))
+                return false;
+            // InnerProductOp computes A*B + C: no alpha/beta scaling, and C only as a constant length-N row
+            if (alpha != 1.f || inputs.size() > 1)
+                return false;
+            if (blobs.size() >= 2) {
+                const Mat& C = blobs[1];
+                const int N = trans_b ? blobs[0].size[0] : blobs[0].size[1];
+                if (beta != 1.f || C.dims < 1 || C.total() != (size_t)N || C.size[C.dims - 1] != N)
+                    return false;
+            }
+            return true;
+        }
+#else
+        if (fusion.expr)
+            return backendId == DNN_BACKEND_OPENCV;
+#endif
         return backendId == DNN_BACKEND_OPENCV ||
-               (backendId == DNN_BACKEND_CUDA && const_B && !trans_a) ||
                backendId == DNN_BACKEND_CANN ||
                backendId == DNN_BACKEND_INFERENCE_ENGINE_NGRAPH ||
                (backendId == DNN_BACKEND_VKCOM && haveVulkan() && !have_bias && !trans_a);
+    }
+
+    virtual void getTypes(const std::vector<MatType>& inputs,
+                          const int requiredOutputs,
+                          const int requiredInternals,
+                          std::vector<MatType>& outputs,
+                          std::vector<MatType>& internals) const CV_OVERRIDE
+    {
+        CV_Assert(inputs.size());
+        for (auto input : inputs)
+            CV_CheckType(input, input == CV_32F || input == CV_64F, "");
+
+        inpType = inputs[0];
+        outputs.assign(requiredOutputs, inputs[0]);
+        internals.assign(requiredInternals, inputs[0]);
     }
 
 
@@ -122,12 +204,19 @@ public:
         // Check whether A and B are two dimensional
         const auto shape_A = inputs[0];
         const auto shape_B =  constB(mode) ? shape(blobs[0]) : inputs[1];
-        CV_CheckGE(shape_A.size(), static_cast<size_t>(2), "DNN/Gemm: Tensor A must be n-dimensional (n >= 2)");
+        // flatten_a=false is only produced by the in-graph MatMul -> Gemm rewrite, and ONNX
+        // MatMul does accept a rank-1 A: it is promoted to (1, K) and the leading 1 is
+        // squeezed from the result again, so Y is (N,). Handle that as (1, K) here instead of
+        // rejecting it; a genuine ONNX Gemm (plain Gemm layer, flatten_a=true) still needs 2D.
+        const bool rank1_A = !flatten_a && shape_A.size() == 1;
+        CV_Check(shape_A.size(), rank1_A || shape_A.size() >= 2,
+                 "DNN/Gemm: Tensor A must be n-dimensional (n >= 2)");
         CV_CheckEQ(shape_B.size(), static_cast<size_t>(2), "DNN/Gemm: Tensor B must be two dimensional");
 
         // Check legal matrix multiplication
         size_t dims_A = shape_A.size();
-        int ma = shape_A[dims_A - 2], na = shape_A[dims_A - 1];
+        int ma = rank1_A ? 1 : shape_A[dims_A - 2];
+        int na = shape_A[dims_A - 1];
         int mb = shape_B[0], nb = shape_B[1];
         int M = trans_a ? na : ma;
         int N = trans_b ? mb : nb;
@@ -188,7 +277,8 @@ public:
         LayerGemmOpMode mode_ = getOpMode(inputs.size(), blobs.size());
         const auto shape_A = inputs[0];
         const auto shape_B = constB(mode_) ? shape(blobs[0]) : inputs[1];
-        int M = trans_a ? shape_A.back() : shape_A[shape_A.size() - 2];
+        int M = trans_a ? shape_A.back()
+                        : (shape_A.size() >= 2 ? shape_A[shape_A.size() - 2] : 1);
         int K = trans_a ? shape_A[shape_A.size() - 2] : shape_A.back();
         int N = trans_b ? shape_B[shape_B.size() - 2] : shape_B.back();
 
@@ -251,34 +341,78 @@ public:
         opt.init();
         std::vector<Mat> inputs;
         inputs_arr.getMatVector(inputs);
+
+        // CV_64F skips the float-only packed-B/MLAS caching below; see forwardDouble().
+        if (inputs[0].depth() == CV_64F)
+            return;
+
         LayerGemmOpMode mode = getOpMode(inputs.size(), blobs.size());
 
         // pack B if it is const
-        if (constB(mode)) {
-            fastGemmPackB(blobs[0], packed_B, trans_b, opt);
-
-            // Pre-pack B in the "thin" layout when the gemm shape has a
-            // small leading dim (M <= FAST_GEMM_THIN_MAX_M).
+        if (constB(mode) && blobs[0].data != last_packed_blob_data) {
+            packed_B.clear();
+            packed_B.shrink_to_fit();
             thin_packed_B.clear();
-            if (!trans_a && blobs[0].type() == CV_32F) {
+            thin_packed_B.shrink_to_fit();
+
+            bool mlas_packed = false;
+#ifdef HAVE_MLAS
+            packed_B_mlas.release();
+            packed_B_mlas_M = packed_B_mlas_N = packed_B_mlas_K = 0;
+            if (mlasAvailable() && !opt.use_rvv) {
                 std::vector<Mat> outputs;
                 outputs_arr.getMatVector(outputs);
-                if (!outputs.empty()) {
-                    const auto &Y = outputs[0];
-                    const auto shape_Y = shape(Y);
-                    const int N = shape_Y.back();
-                    const int K = trans_b ? blobs[0].size[1] : blobs[0].size[0];
-                    const int rows_thin = flatten_a ? shape_Y[shape_Y.size() - 2]
-                                                    : (int)(Y.total() / (size_t)N);
-                    if (fastGemmThinEligible(rows_thin, N, K)) {
-                        thin_packed_B.resize(fastGemmThinPackBSize(N, K));
-                        const size_t ldb_K = trans_b ? 1 : N;
-                        const size_t ldb_N = trans_b ? K : 1;
-                        fastGemmThinPackB(N, K, blobs[0].ptr<const float>(),
-                                          ldb_K, ldb_N, thin_packed_B.data());
+                const auto shape_A = shape(inputs[0]);
+                const auto shape_Y = shape(outputs[0]);
+                const int na = shape_A[shape_A.size() - 1];
+                const int N  = shape_Y[shape_Y.size() - 1];
+                // rank-1 A / (N,) Y of the MatMul rewrite: M == 1 (see getMemoryShapes())
+                const int ma = shape_A.size() >= 2 ? shape_A[shape_A.size() - 2] : 1;
+                const int M  = shape_Y.size() >= 2 ? shape_Y[shape_Y.size() - 2] : 1;
+                const int K  = trans_a ? ma : na;
+                const Mat& Bmat = blobs[0];
+                const int ldb = Bmat.size[Bmat.dims - 1];
+                const size_t packed_bytes = mlasSgemmPackBSize(trans_a, trans_b, N, K);
+                if (packed_bytes > 0 && packed_bytes <= static_cast<size_t>(INT_MAX)) {
+                    packed_B_mlas.create(1, static_cast<int>(packed_bytes), CV_8U);
+                    if (mlasSgemmPackB(trans_a, trans_b, N, K,
+                                       Bmat.ptr<const float>(), ldb,
+                                       packed_B_mlas.data)) {
+                        packed_B_mlas_M = M;
+                        packed_B_mlas_N = N;
+                        packed_B_mlas_K = K;
+                        mlas_packed = true;
+                    } else {
+                        packed_B_mlas.release();
                     }
                 }
             }
+#endif
+            if (!mlas_packed) {
+                fastGemmPackB(blobs[0], packed_B, trans_b, opt);
+
+                if (!trans_a && blobs[0].type() == CV_32F) {
+                    std::vector<Mat> outputs;
+                    outputs_arr.getMatVector(outputs);
+                    if (!outputs.empty()) {
+                        const auto &Y = outputs[0];
+                        const auto shape_Y = shape(Y);
+                        const int N = shape_Y.back();
+                        const int K = trans_b ? blobs[0].size[1] : blobs[0].size[0];
+                        const int rows_thin = flatten_a ? shape_Y[shape_Y.size() - 2]
+                                                        : (int)(Y.total() / (size_t)N);
+                        if (fastGemmThinEligible(rows_thin, N, K)) {
+                            thin_packed_B.resize(fastGemmThinPackBSize(N, K));
+                            const size_t ldb_K = trans_b ? 1 : N;
+                            const size_t ldb_N = trans_b ? K : 1;
+                            fastGemmThinPackB(N, K, blobs[0].ptr<const float>(),
+                                              ldb_K, ldb_N, thin_packed_B.data());
+                        }
+                    }
+                }
+            }
+
+            last_packed_blob_data = blobs[0].data;
         }
 
         if (constC(mode) && flatten_a) {
@@ -304,6 +438,16 @@ public:
         if (inputs_arr.depth() == CV_16F)
         {
             forward_fallback(inputs_arr, outputs_arr, internals_arr);
+            if (fusion.expr) {
+                std::vector<Mat> outs;
+                outputs_arr.getMatVector(outs);
+                if (!outs.empty()) {
+                    Mat y32;
+                    outs[0].convertTo(y32, CV_32F);
+                    fusion.run(y32);
+                    y32.convertTo(outs[0], outs[0].type());
+                }
+            }
             return;
         }
 
@@ -313,14 +457,23 @@ public:
 
         LayerGemmOpMode mode = getOpMode(inputs.size(), blobs.size());
 
+        if (inputs[0].depth() == CV_64F) {
+            forwardDouble(inputs, outputs, mode);
+            return;
+        }
+
         const auto &A = inputs[0];
         auto &Y = outputs[0];
 
         const auto shape_A = shape(A), shape_Y = shape(Y);
         size_t dims_A = shape_A.size();
-        int ma = shape_A[dims_A - 2], na = shape_A[dims_A - 1];
+        // rank-1 A / (N,) Y: the MatMul rewrite promotes A to (1, K) and squeezes the leading 1
+        // from the result, so the single row / single dimension stands for M == 1.
+        int ma = dims_A >= 2 ? shape_A[dims_A - 2] : 1;
+        int na = shape_A[dims_A - 1];
         size_t dims_Y = shape_Y.size();
-        int M = shape_Y[dims_Y - 2], N = shape_Y[dims_Y - 1];
+        int M = dims_Y >= 2 ? shape_Y[dims_Y - 2] : 1;
+        int N = shape_Y[dims_Y - 1];
         int K = trans_a ? ma : na;
 
         // In flatten_a=false mode the output keeps A's leading dims, so the
@@ -336,7 +489,18 @@ public:
                 }
                 int step = M * N;
                 CV_CheckEQ(broadcast_C.size(), static_cast<size_t>(step), "DNN/Gemm: C is not broadcast properly");
-                std::memcpy(ptr_y, broadcast_C.data(), step * sizeof(float));
+                const float* src = broadcast_C.data();
+                constexpr size_t PAR_THRESHOLD = 1u << 14;
+                if ((size_t)step < PAR_THRESHOLD) {
+                    std::memcpy(ptr_y, src, (size_t)step * sizeof(float));
+                } else {
+                    int nthreads = std::max(1, getNumThreads());
+                    parallel_for_(Range(0, nthreads), [=](const Range& r) {
+                        size_t st = (size_t)r.start * (size_t)step / (size_t)nthreads;
+                        size_t en = (size_t)r.end   * (size_t)step / (size_t)nthreads;
+                        std::memcpy(ptr_y + st, src + st, (en - st) * sizeof(float));
+                    }, nthreads);
+                }
             } else {
                 // ND output: tile the (1D / scalar) bias across all `rows`
                 // rows, scaled by beta. The rewriter restricts bias to scalar
@@ -345,22 +509,73 @@ public:
                 const float* c = C.ptr<const float>();
                 if (C.total() == 1) {
                     float val = beta * (*c);
-                    std::fill_n(ptr_y, (size_t)rows * (size_t)N, val);
+                    size_t total = (size_t)rows * (size_t)N;
+                    constexpr size_t PAR_THRESHOLD = 1u << 14;
+                    if (total < PAR_THRESHOLD) {
+                        std::fill_n(ptr_y, total, val);
+                    } else {
+                        int nthreads = std::max(1, getNumThreads());
+                        parallel_for_(Range(0, nthreads), [=](const Range& r) {
+                            size_t st = (size_t)r.start * total / (size_t)nthreads;
+                            size_t en = (size_t)r.end   * total / (size_t)nthreads;
+                            std::fill_n(ptr_y + st, en - st, val);
+                        }, nthreads);
+                    }
                 } else {
                     CV_CheckEQ((int)C.total(), N, "DNN/Gemm: bias must be scalar or length-N in flatten_a=false mode");
+                    // Compute first row, then broadcast.
                     for (int j = 0; j < N; j++) ptr_y[j] = beta * c[j];
-                    for (int i = 1; i < rows; i++) {
-                        std::memcpy(ptr_y + (size_t)i * N, ptr_y, (size_t)N * sizeof(float));
+                    if (rows > 1) {
+                        size_t row_bytes = (size_t)N * sizeof(float);
+                        constexpr int PAR_THRESHOLD_ROWS = 32;
+                        if (rows <= PAR_THRESHOLD_ROWS) {
+                            for (int i = 1; i < rows; i++) {
+                                std::memcpy(ptr_y + (size_t)i * N, ptr_y, row_bytes);
+                            }
+                        } else {
+                            int nthreads = std::max(1, getNumThreads());
+                            double nstripes = std::min((double)(rows - 1), (double)nthreads);
+                            parallel_for_(Range(1, rows), [=](const Range& r) {
+                                for (int i = r.start; i < r.end; i++) {
+                                    std::memcpy(ptr_y + (size_t)i * N, ptr_y, row_bytes);
+                                }
+                            }, nstripes);
+                        }
                     }
                 }
             }
         } else { // initialization
             float *ptr_y = Y.ptr<float>();
             size_t total = Y.total();
-            std::memset(ptr_y, 0, total * sizeof(float));
+            constexpr size_t PAR_THRESHOLD = 1u << 14;
+            if (total < PAR_THRESHOLD) {
+                std::memset(ptr_y, 0, total * sizeof(float));
+            } else {
+                int nthreads = std::max(1, getNumThreads());
+                parallel_for_(Range(0, nthreads), [=](const Range& r) {
+                    size_t st = (size_t)r.start * total / (size_t)nthreads;
+                    size_t en = (size_t)r.end   * total / (size_t)nthreads;
+                    std::memset(ptr_y + st, 0, (en - st) * sizeof(float));
+                }, nthreads);
+            }
         }
 
         if (constB(mode)) {
+#ifdef HAVE_MLAS
+            if (!opt.use_rvv && !packed_B_mlas.empty() &&
+                packed_B_mlas_N == N && packed_B_mlas_K == K)
+            {
+                if (mlasSgemmPacked(trans_a, trans_b, rows, N, K,
+                                    alpha,
+                                    A.ptr<const float>(), na,
+                                    packed_B_mlas.data,
+                                    1.f,
+                                    Y.ptr<float>(), N)) {
+                    fusion.run(Y);
+                    return;
+                }
+            }
+#endif
             CV_CheckGT(packed_B.size(), static_cast<size_t>(0), "DNN/Gemm: constant B is not pre-packed");
             if (!thin_packed_B.empty()) {
                 fastGemmThin(rows, N, K, alpha, A.ptr<const float>(), na, 1,
@@ -371,24 +586,107 @@ public:
         } else {
             fastGemmBatch(trans_a, trans_b, alpha, A, inputs[1], 1.f, Y, opt);
         }
+        fusion.run(Y);
+    }
+
+    // Double-precision analogue of broadcastCWtihBeta() above; not cached (see finalize()).
+    static void fillBroadcastCDouble(int M, int N, const Mat& C, double beta, Mat& dst)
+    {
+        CV_Assert(dst.rows == M && dst.cols == N);
+        double* out = dst.ptr<double>();
+        size_t total = (size_t)M * (size_t)N;
+
+        if (beta == 0 || C.empty()) {
+            std::fill_n(out, total, 0.0);
+            return;
+        }
+
+        const double* c = C.ptr<const double>();
+        const auto shape_C = shape(C);
+        int ndims_C = (int)shape_C.size();
+
+        if (ndims_C == 0 || (ndims_C == 1 && shape_C[0] == 1) ||
+            (ndims_C == 2 && shape_C[0] == 1 && shape_C[1] == 1)) {
+            // (), (1,), (1, 1): single scalar broadcast to every element.
+            std::fill_n(out, total, beta * c[0]);
+        } else if ((ndims_C == 1 && shape_C[0] == N) ||
+                   (ndims_C == 2 && shape_C[0] == 1 && shape_C[1] == N)) {
+            // (N,), (1, N): one row broadcast down every row.
+            for (int i = 0; i < M; i++)
+                for (int j = 0; j < N; j++)
+                    out[(size_t)i * N + j] = beta * c[j];
+        } else if (ndims_C == 2 && shape_C[0] == M && shape_C[1] == 1) {
+            // (M, 1): one value per row broadcast across every column.
+            for (int i = 0; i < M; i++)
+                std::fill_n(out + (size_t)i * N, N, beta * c[i]);
+        } else {
+            // (M, N): no broadcast, just scale.
+            CV_CheckEQ(shape_C[0], M, "DNN/Gemm: C is not broadcast properly");
+            CV_CheckEQ(shape_C[1], N, "DNN/Gemm: C is not broadcast properly");
+            for (size_t i = 0; i < total; i++)
+                out[i] = beta * c[i];
+        }
+    }
+
+    // CV_64F via cv::gemm, not the float-only fastGemm/MLAS kernels above.
+    void forwardDouble(const std::vector<Mat>& inputs, std::vector<Mat>& outputs, LayerGemmOpMode mode)
+    {
+        const Mat &A = inputs[0];
+        Mat &Y = outputs[0];
+        const Mat &B = constB(mode) ? blobs[0] : inputs[1];
+
+        CV_CheckTypeEQ(B.depth(), CV_64F, "DNN/Gemm: B must be CV_64F to match A");
+        CV_Assert(A.isContinuous() && Y.isContinuous());
+
+        const auto shape_A = shape(A), shape_Y = shape(Y);
+        size_t dims_A = shape_A.size();
+        int na = shape_A[dims_A - 1];
+        size_t dims_Y = shape_Y.size();
+        int N = shape_Y[dims_Y - 1];
+        const int rows = (int)(Y.total() / (size_t)N);
+
+        // 2D views onto existing data, no copy; trans_a/trans_b via cv::gemm's own flags.
+        Mat Aview = A.reshape(1, (int)(A.total() / (size_t)na));
+        Mat Yview = Y.reshape(1, rows);
+        const int flags = (trans_a ? GEMM_1_T : 0) | (trans_b ? GEMM_2_T : 0);
+
+        const bool haveC = constC(mode) || inputs.size() >= 3;
+        if (haveC) {
+            const Mat& C = (inputs.size() >= 3) ? inputs.back() : blobs.back();
+            CV_CheckTypeEQ(C.depth(), CV_64F, "DNN/Gemm: C must be CV_64F to match A");
+            fillBroadcastCDouble(rows, N, C, (double)beta, Yview);
+            cv::gemm(Aview, B, (double)alpha, Yview, 1.0, Yview, flags);
+        } else {
+            cv::gemm(Aview, B, (double)alpha, Mat(), 0.0, Yview, flags);
+        }
     }
 
 #ifdef HAVE_CUDA
     // Y = A * B + C. B should be guaranteed as two dimensional.
     Ptr<BackendNode> initCUDA(void *context_,
-                              const std::vector<Ptr<BackendWrapper>>& inputs,
-                              const std::vector<Ptr<BackendWrapper>>& outputs) CV_OVERRIDE {
+                              InputArrayOfArrays inputs_,
+                              InputArrayOfArrays outputs) CV_OVERRIDE {
         CV_CheckFalse(trans_a, "DNN/Gemm/Cuda: does not support transA");
         CV_CheckTrue(const_B, "DNN/Gemm/Cuda: input B (weight) is required to be constant");
         auto context = reinterpret_cast<csl::CSLContext*>(context_);
-        auto wrapper_A = inputs[0].dynamicCast<CUDABackendWrapper>();
+        std::vector<UMat> inputs;
+        inputs_.getUMatVector(inputs);
         auto B = blobs[0];
-        auto C = have_bias && const_C ? blobs[1] : Mat(); // in most cases C is constant
+        // with B constant, a second blob is the constant C; the graph rewrites do not set const_C
+        auto C = blobs.size() >= 2 ? blobs[1] : Mat();
 
         if (!trans_b)
-            cv::transpose(B, B);
-        auto flatten_start_axis = normalize_axis(1, wrapper_A->getRank());
-        return make_cuda_node<cuda4dnn::InnerProductOp>(preferableTarget, std::move(context->stream), std::move(context->cublas_handle), flatten_start_axis, B, C);
+        {
+            Mat Bt;
+            cv::transpose(B, Bt);
+            B = Bt;
+        }
+        // flatten_a=false keeps A's leading dims as rows, as forward() does: only the last axis is K
+        auto flatten_start_axis = flatten_a ? normalize_axis(1, inputs[0].dims) : inputs[0].dims - 1;
+        // the fused activation runs on the same stream, right after the GEMM
+        csl::Stream stream = context->stream;
+        Ptr<BackendNode> gemmNode = make_cuda_node<cuda4dnn::InnerProductOp>(preferableTarget, std::move(context->stream), std::move(context->cublas_handle), flatten_start_axis, B, C);
+        return makeFusedCudaNode(fusion, gemmNode, preferableTarget, stream, outputs.shape(0));
     }
 #endif // HAVE_CUDA
 
@@ -531,9 +829,16 @@ private:
     bool have_bias;
     std::vector<float> packed_B;
     std::vector<float> thin_packed_B;
+#ifdef HAVE_MLAS
+    cv::Mat packed_B_mlas;
+    int packed_B_mlas_M = 0;
+    int packed_B_mlas_N = 0;
+    int packed_B_mlas_K = 0;
+#endif
     std::vector<float> broadcast_C;
     int real_ndims_C;
     FastGemmOpt opt;
+    const uchar* last_packed_blob_data = nullptr;
 };
 
 Ptr<GemmLayer> GemmLayer::create(const LayerParams& params) {

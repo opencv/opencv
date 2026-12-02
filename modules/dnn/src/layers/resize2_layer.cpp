@@ -29,67 +29,61 @@ namespace cv { namespace dnn {
 
 namespace {
 
-enum class CoordTransMode {
-    HALF_PIXEL,
-    PYTORCH_HALF_PIXEL,
-    TF_HALF_PIXEL_FOR_NN,
-    TF_CROP_AND_RESIZE,
-    ASYMMETRIC
-};
-
-static inline CoordTransMode parseCoordTransMode(const String& s)
+// ONNX coordinate_transformation_mode as the cv::ResizeCoord that cv::resize takes as well.
+// tf_crop_and_resize has no ResizeCoord: it maps the ROI input rather than the whole axis, so the
+// layer keeps it as a separate flag (see isCropAndResize).
+static inline ResizeCoord parseCoordTransMode(const String& s)
 {
-    if (s == "half_pixel") return CoordTransMode::HALF_PIXEL;
-    if (s == "pytorch_half_pixel") return CoordTransMode::PYTORCH_HALF_PIXEL;
-    if (s == "tf_half_pixel_for_nn") return CoordTransMode::TF_HALF_PIXEL_FOR_NN;
-    if (s == "tf_crop_and_resize") return CoordTransMode::TF_CROP_AND_RESIZE;
-    return CoordTransMode::ASYMMETRIC;
+    if (s == "half_pixel") return ResizeCoord::HALF_PIXEL;
+    if (s == "pytorch_half_pixel") return ResizeCoord::PYTORCH_HALF_PIXEL;
+    if (s == "tf_half_pixel_for_nn") return ResizeCoord::TF_HALF_PIXEL_FOR_NN;
+    if (s == "half_pixel_symmetric") return ResizeCoord::HALF_PIXEL_SYMMETRIC;
+    if (s == "align_corners") return ResizeCoord::ALIGN_CORNERS;
+    return ResizeCoord::ASYMMETRIC;
 }
 
-enum class NearestMode {
-    FLOOR,
-    CEIL,
-    ROUND_PREFER_CEIL,
-    ROUND_PREFER_FLOOR
-};
-
-#if __cplusplus < 201703L
-template<typename T>
-static T clamp(T d, T min, T max)
+static inline bool isCropAndResize(const String& s)
 {
-    return std::min(std::max(d, min), max);
+    return s == "tf_crop_and_resize";
 }
-#else
-#define clamp std::clamp
-#endif
 
-static inline NearestMode parseNearestMode(const String& s)
+using std::clamp;
+
+static inline ResizeNearest parseNearestMode(const String& s)
 {
-    if (s == "floor") return NearestMode::FLOOR;
-    if (s == "ceil") return NearestMode::CEIL;
-    if (s == "round_prefer_ceil") return NearestMode::ROUND_PREFER_CEIL;
-    return NearestMode::ROUND_PREFER_FLOOR;
+    if (s == "floor") return ResizeNearest::FLOOR;
+    if (s == "ceil") return ResizeNearest::CEIL;
+    if (s == "round_prefer_ceil") return ResizeNearest::ROUND_PREFER_CEIL;
+    return ResizeNearest::ROUND_PREFER_FLOOR;
 }
 
 static constexpr int kResizeNumStripes = 16;
 
 inline float computeSrcGeneric(int dst, float scale, int limit, int len,
-                               CoordTransMode coordTransMode, bool /*halfPixelCenters*/,
+                               ResizeCoord coordMode, bool cropAndResize,
                                float start_coord = 0.0f, float end_coord = 1.0f)
 {
-    if (coordTransMode == CoordTransMode::TF_CROP_AND_RESIZE)
+    if (cropAndResize)
     {
         if (len > 1)
             return start_coord * (limit - 1) + dst * (end_coord - start_coord) * (limit - 1) / float(len - 1);
         else
             return 0.5f * (start_coord + end_coord) * (limit - 1);
     }
-    if (coordTransMode == CoordTransMode::PYTORCH_HALF_PIXEL)
+    if (coordMode == ResizeCoord::PYTORCH_HALF_PIXEL)
         return (len > 1) ? (dst + 0.5f)*scale - 0.5f : 0.f;
-    if (coordTransMode == CoordTransMode::HALF_PIXEL)
+    if (coordMode == ResizeCoord::HALF_PIXEL)
         return (dst + 0.5f)*scale - 0.5f;
-    if (coordTransMode == CoordTransMode::TF_HALF_PIXEL_FOR_NN)
+    if (coordMode == ResizeCoord::TF_HALF_PIXEL_FOR_NN)
         return (dst + 0.5f)*scale;
+    if (coordMode == ResizeCoord::HALF_PIXEL_SYMMETRIC)
+    {
+        // ONNX half_pixel_symmetric: offset = center*(1 - len_resized/(len_orig*x_scale)),
+        // with scale == 1/x_scale and limit == input length.
+        const float offset = limit*0.5f - len*scale*0.5f;
+        return offset + (dst + 0.5f)*scale - 0.5f;
+    }
+    // ASYMMETRIC, and ALIGN_CORNERS, whose scale updateOutSizeAndScale() set to (in-1)/(out-1)
     return dst*scale;
 }
 
@@ -100,18 +94,18 @@ static inline void buildNearestIndexMap(std::vector<int>& map,
                                         int len,
                                         float start_coord,
                                         float end_coord,
-                                        CoordTransMode coordTransMode,
-                                        NearestMode nearestMode,
-                                        bool halfPixelCenters)
+                                        ResizeCoord coordMode,
+                                        ResizeNearest nearestMode,
+                                        bool cropAndResize)
 {
     auto nearestIndex = [&](float src) {
         const int f = cvFloor(src);
         const float frac = src - f;
         const float eps = 1e-6f;
         int idx;
-        if (nearestMode == NearestMode::FLOOR) idx = cvFloor(src);
-        else if (nearestMode == NearestMode::CEIL)  idx = cvCeil(src);
-        else if (nearestMode == NearestMode::ROUND_PREFER_CEIL) {
+        if (nearestMode == ResizeNearest::FLOOR) idx = cvFloor(src);
+        else if (nearestMode == ResizeNearest::CEIL)  idx = cvCeil(src);
+        else if (nearestMode == ResizeNearest::ROUND_PREFER_CEIL) {
             idx = (abs(frac - 0.5f) <= eps) ? (f + 1) : cvRound(src);
         } else {
             idx = (abs(frac - 0.5f) <= eps) ? f : cvRound(src);
@@ -122,9 +116,9 @@ static inline void buildNearestIndexMap(std::vector<int>& map,
     map.resize(outLen);
     for (int i = 0; i < outLen; ++i)
     {
-        float src = computeSrcGeneric(i, scale, inLen - 1, len,
-                                      coordTransMode, halfPixelCenters, start_coord, end_coord);
-        if (coordTransMode == CoordTransMode::TF_CROP_AND_RESIZE) {
+        float src = computeSrcGeneric(i, scale, inLen, len,
+                                      coordMode, cropAndResize, start_coord, end_coord);
+        if (cropAndResize) {
             if (src < 0.f || src >= float(inLen)) {
                 map[i] = -1; // out of bounds
                 continue;
@@ -146,8 +140,7 @@ static inline void buildBilinearIndexAndLerp(std::vector<int>& i0,
                                              int len,
                                              float start_coord,
                                              float end_coord,
-                                             CoordTransMode coordTransMode,
-                                             bool halfPixelCenters,
+                                             ResizeCoord coordMode,
                                              bool tf_crop_and_resize_mode)
 {
     i0.resize(outLen);
@@ -158,26 +151,26 @@ static inline void buildBilinearIndexAndLerp(std::vector<int>& i0,
     for (int o = 0; o < outLen; ++o)
     {
         float src = computeSrcGeneric(o, scale, inLen, len,
-                                      coordTransMode, halfPixelCenters, start_coord, end_coord);
+                                      coordMode, tf_crop_and_resize_mode, start_coord, end_coord);
         if (tf_crop_and_resize_mode)
         {
-            int base = int(std::floor(src));
-            if (base < 0 || base >= inLen - 1) {
+            if (src < 0.f || src > float(inLen - 1)) {
                 outOfBounds[o] = 1;
                 i0[o] = 0;
                 i1[o] = 0;
                 frac[o] = 0.0f;
             } else {
+                int base = int(std::floor(src));
                 i0[o] = base;
-                i1[o] = base + 1;
+                i1[o] = std::min(base + 1, inLen - 1);
                 frac[o] = src - float(base);
             }
         }
         else
         {
-            src = std::min(std::max(src, 0.f), float(inLen - 1) - 1e-6f);
+            src = std::min(std::max(src, 0.f), std::max(0.f, float(inLen - 1) - 1e-6f));
             int base = int(std::floor(src));
-            i0[o] = base;
+            i0[o] = clamp(base, 0, inLen - 1);
             i1[o] = clamp(base + 1, 0, inLen - 1);
             frac[o] = src - float(base);
         }
@@ -201,8 +194,7 @@ static inline void buildCubicIndexAndWeights(std::vector<std::array<int,4>>& ids
                                              int len,
                                              float start_coord,
                                              float end_coord,
-                                             CoordTransMode coordTransMode,
-                                             bool halfPixelCenters,
+                                             ResizeCoord coordMode,
                                              bool tf_crop_and_resize_mode,
                                              bool excludeOutside,
                                              float cubicA)
@@ -214,7 +206,7 @@ static inline void buildCubicIndexAndWeights(std::vector<std::array<int,4>>& ids
     for (int o = 0; o < outLen; ++o)
     {
         float src = computeSrcGeneric(o, scale, inLen, len,
-                                      coordTransMode, halfPixelCenters, start_coord, end_coord);
+                                      coordMode, tf_crop_and_resize_mode, start_coord, end_coord);
         int i = int(std::floor(src));
         float d = src - i;
         float sw = 0.f;
@@ -271,9 +263,9 @@ template<typename T>
 void resizeNearest(const Mat &inp, Mat &out,
                    float scaleH, float scaleW,
                    int lenY, int lenX,
-                   NearestMode nearestMode,
-                   const String &coordTransMode,
-                   bool halfPixelCenters,
+                   ResizeNearest nearestMode,
+                   ResizeCoord coordMode,
+                   bool tf_crop_and_resize_mode,
                    float start_y = 0.0f, float end_y = 1.0f,
                    float start_x = 0.0f, float end_x = 1.0f,
                    float extrapolation_value = 0.0f)
@@ -282,16 +274,13 @@ void resizeNearest(const Mat &inp, Mat &out,
     int outH      = out.size[2], outW      = out.size[3];
     CV_Assert(inp.isContinuous() && out.isContinuous());
 
-    CoordTransMode coordMode = parseCoordTransMode(coordTransMode);
-    const bool tf_crop_and_resize_mode = (coordMode == CoordTransMode::TF_CROP_AND_RESIZE);
-
     std::vector<int> mapY(outH);
     buildNearestIndexMap(mapY, outH, inH, scaleH, lenY, start_y, end_y,
-                         coordMode, nearestMode, halfPixelCenters);
+                         coordMode, nearestMode, tf_crop_and_resize_mode);
 
     std::vector<int> mapX(outW);
     buildNearestIndexMap(mapX, outW, inW, scaleW, lenX, start_x, end_x,
-                         coordMode, nearestMode, halfPixelCenters);
+                         coordMode, nearestMode, tf_crop_and_resize_mode);
 
     if (inp.shape().layout == DATA_LAYOUT_BLOCK) {
         CV_Assert(inp.dims == 5 && out.dims == 5);
@@ -392,8 +381,8 @@ template<typename T>
 void resizeBilinear(const Mat &inp, Mat &out,
                     float scaleH, float scaleW,
                     int lenY, int lenX,
-                    const String &coordTransMode,
-                    bool halfPixelCenters,
+                    ResizeCoord coordMode,
+                    bool tf_crop_and_resize_mode,
                     float start_y = 0.0f, float end_y = 1.0f,
                     float start_x = 0.0f, float end_x = 1.0f,
                     float extrapolation_value = 0.0f)
@@ -402,22 +391,19 @@ void resizeBilinear(const Mat &inp, Mat &out,
     int outH      = out.size[2], outW = out.size[3];
     CV_Assert(inp.isContinuous() && out.isContinuous());
 
-    CoordTransMode coordMode = parseCoordTransMode(coordTransMode);
-    const bool tf_crop_and_resize_mode = (coordMode == CoordTransMode::TF_CROP_AND_RESIZE);
-
     std::vector<int>    x0(outW), x1(outW);
     std::vector<float> lx(outW);
     std::vector<uint8_t>  outOfBoundsX(outW);
     buildBilinearIndexAndLerp(x0, x1, lx, outOfBoundsX,
                               outW, inW, scaleW, lenX, start_x, end_x,
-                              coordMode, halfPixelCenters, tf_crop_and_resize_mode);
+                              coordMode, tf_crop_and_resize_mode);
 
     std::vector<int>    y0(outH), y1(outH);
     std::vector<float> ly(outH);
     std::vector<uint8_t>  outOfBoundsY(outH);
     buildBilinearIndexAndLerp(y0, y1, ly, outOfBoundsY,
                               outH, inH, scaleH, lenY, start_y, end_y,
-                              coordMode, halfPixelCenters, tf_crop_and_resize_mode);
+                              coordMode, tf_crop_and_resize_mode);
 
     if (inp.shape().layout == DATA_LAYOUT_BLOCK) {
         CV_Assert(inp.dims == 5 && out.dims == 5);
@@ -555,7 +541,7 @@ void resizeCubic(const Mat &inp, Mat &out,
                  float scaleH, float scaleW,
                  int lenY, int lenX,
                  float cubicA, bool excludeOutside,
-                 const String &coordTransMode, bool halfPixelCenters,
+                 ResizeCoord coordMode, bool tf_crop_and_resize_mode,
                  float start_y = 0.0f, float end_y = 1.0f,
                  float start_x = 0.0f, float end_x = 1.0f,
                  float extrapolation_value = 0.0f)
@@ -563,15 +549,12 @@ void resizeCubic(const Mat &inp, Mat &out,
     int inH = inp.size[2], inW = inp.size[3];
     int outH = out.size[2], outW = out.size[3];
 
-    CoordTransMode coordMode = parseCoordTransMode(coordTransMode);
-    const bool tf_crop_and_resize_mode = (coordMode == CoordTransMode::TF_CROP_AND_RESIZE);
-
     std::vector<std::array<int,4>> x_id(outW);
     std::vector<std::array<float,4>> x_w (outW);
     std::vector<uint8_t> outOfBoundsX(outW);
     buildCubicIndexAndWeights(x_id, x_w, outOfBoundsX,
                               outW, inW, scaleW, lenX, start_x, end_x,
-                              coordMode, halfPixelCenters, tf_crop_and_resize_mode,
+                              coordMode, tf_crop_and_resize_mode,
                               excludeOutside, cubicA);
 
     std::vector<std::array<int,4>> y_id(outH);
@@ -579,7 +562,7 @@ void resizeCubic(const Mat &inp, Mat &out,
     std::vector<uint8_t> outOfBoundsY(outH);
     buildCubicIndexAndWeights(y_id, y_w, outOfBoundsY,
                               outH, inH, scaleH, lenY, start_y, end_y,
-                              coordMode, halfPixelCenters, tf_crop_and_resize_mode,
+                              coordMode, tf_crop_and_resize_mode,
                               excludeOutside, cubicA);
 
     if (inp.shape().layout == DATA_LAYOUT_BLOCK) {
@@ -773,6 +756,119 @@ void resizeCubic(const Mat &inp, Mat &out,
         }
     }, nstripes);
 }
+
+// ---- ONNX antialias (PIL-style) resampling ----------------------------------
+static inline float aaTriangle(float x)
+{
+    x = std::abs(x);
+    return x < 1.f ? 1.f - x : 0.f;
+}
+
+static inline float aaCubic(float x, float a)
+{
+    x = std::abs(x);
+    if (x < 1.f) return ((a + 2.f)*x - (a + 3.f))*x*x + 1.f;
+    if (x < 2.f) return a*(((x - 5.f)*x + 8.f)*x - 4.f);
+    return 0.f;
+}
+
+// Per-output filter taps for one axis. After clamping out-of-bound samples to
+// the edge (exclude_outside == false), the contributing indices are contiguous,
+// so each output stores a start index 'lo', a 'cnt' and an offset into 'w'.
+struct AAWeights
+{
+    std::vector<int> lo, cnt, ofs;
+    std::vector<float> w;
+};
+
+static void buildAAWeights(AAWeights& p, int inS, int outS, float xscale,
+                           bool cubic, float cubicA, ResizeCoord coordMode, bool cropAndResize)
+{
+    const float scaleC = 1.f / xscale;                  // input/output direction
+    const float radius = cubic ? 2.f : 1.f;
+    const float support = scaleC >= 1.f ? radius*scaleC : radius;
+    const float inv = scaleC >= 1.f ? 1.f/scaleC : 1.f;
+
+    p.lo.resize(outS); p.cnt.resize(outS); p.ofs.resize(outS);
+    p.w.clear();
+    std::vector<float> tmp;
+    for (int y = 0; y < outS; y++)
+    {
+        const float center = computeSrcGeneric(y, scaleC, inS, outS, coordMode, cropAndResize);
+        const int xmin = (int)std::floor(center - support + 0.5f);
+        const int xmax = (int)std::floor(center + support + 0.5f);  // inclusive
+        const int lo = std::min(std::max(xmin, 0), inS - 1);
+        const int hi = std::min(std::max(xmax, 0), inS - 1);
+        const int cnt = hi - lo + 1;
+        tmp.assign(cnt, 0.f);
+        float tot = 0.f;
+        for (int x = xmin; x <= xmax; x++)
+        {
+            const float wt = cubic ? aaCubic((x - center)*inv, cubicA)
+                                   : aaTriangle((x - center)*inv);
+            const int idx = std::min(std::max(x, 0), inS - 1);
+            tmp[idx - lo] += wt;
+            tot += wt;
+        }
+        p.lo[y] = lo; p.cnt[y] = cnt; p.ofs[y] = (int)p.w.size();
+        for (int k = 0; k < cnt; k++)
+            p.w.push_back(tot != 0.f ? tmp[k] / tot : 0.f);
+    }
+}
+
+template<typename T>
+void resizeAntialias(const Mat& inp, Mat& out,
+                     float xscaleH, float xscaleW,
+                     bool cubic, float cubicA, ResizeCoord coordMode, bool cropAndResize)
+{
+    CV_Assert(inp.dims == 4 && out.dims == 4 && inp.isContinuous() && out.isContinuous());
+    const int N = inp.size[0], C = inp.size[1];
+    const int inH = inp.size[2], inW = inp.size[3];
+    const int outH = out.size[2], outW = out.size[3];
+
+    AAWeights px, py;
+    buildAAWeights(px, inW, outW, xscaleW, cubic, cubicA, coordMode, cropAndResize);
+    buildAAWeights(py, inH, outH, xscaleH, cubic, cubicA, coordMode, cropAndResize);
+
+    const int planes = N * C;
+    parallel_for_(Range(0, planes), [&](const Range& r) {
+        std::vector<float> buf((size_t)inH * outW);
+        for (int pl = r.start; pl < r.end; pl++)
+        {
+            const T* inPlane = inp.ptr<T>(0) + (size_t)pl * inH * inW;
+            T* outPlane = out.ptr<T>(0) + (size_t)pl * outH * outW;
+            // Horizontal pass: inp[inH x inW] -> buf[inH x outW].
+            for (int y = 0; y < inH; y++)
+            {
+                const T* inRow = inPlane + (size_t)y * inW;
+                float* bufRow = buf.data() + (size_t)y * outW;
+                for (int ox = 0; ox < outW; ox++)
+                {
+                    const float* w = px.w.data() + px.ofs[ox];
+                    const int lo = px.lo[ox], cnt = px.cnt[ox];
+                    float acc = 0.f;
+                    for (int k = 0; k < cnt; k++)
+                        acc += w[k] * (float)inRow[lo + k];
+                    bufRow[ox] = acc;
+                }
+            }
+            // Vertical pass: buf[inH x outW] -> out[outH x outW].
+            for (int oy = 0; oy < outH; oy++)
+            {
+                const float* w = py.w.data() + py.ofs[oy];
+                const int lo = py.lo[oy], cnt = py.cnt[oy];
+                T* outRow = outPlane + (size_t)oy * outW;
+                for (int ox = 0; ox < outW; ox++)
+                {
+                    float acc = 0.f;
+                    for (int k = 0; k < cnt; k++)
+                        acc += w[k] * buf[(size_t)(lo + k) * outW + ox];
+                    outRow[ox] = saturate_cast<T>(acc);
+                }
+            }
+        }
+    });
+}
 }
 
 class Resize2LayerImpl : public Resize2Layer
@@ -804,13 +900,43 @@ public:
         excludeOutside = params.get<bool>("exclude_outside", false);
         dynamicROI = params.get<bool>("dynamic_roi", false);
 
-        alignCorners = params.get<bool>("align_corners", false);
-        halfPixelCenters = params.get<bool>("half_pixel_centers", false);
-        coordTransMode = params.get<String>("coordinate_transformation_mode", "half_pixel");
+        const String coordTransMode = params.get<String>("coordinate_transformation_mode", "half_pixel");
         coordTransModeE = parseCoordTransMode(coordTransMode);
+        cropAndResize = isCropAndResize(coordTransMode);
+        // The importer sets align_corners from the mode as well; params built by hand may only
+        // name the mode.
+        alignCorners = params.get<bool>("align_corners", coordTransModeE == ResizeCoord::ALIGN_CORNERS);
+        halfPixelCenters = params.get<bool>("half_pixel_centers", false);
 
         if (interpolation == "opencv_linear")
             halfPixelCenters = true;
+
+        keepAspectPolicy = params.get<String>("keep_aspect_ratio_policy", "stretch");
+        antialias = params.get<int>("antialias", 0) != 0;
+        if (params.has("axes")) {
+            const DictValue& a = params.get("axes");
+            axesAttr.resize(a.size());
+            for (int i = 0; i < a.size(); i++)
+                axesAttr[i] = a.get<int>(i);
+        }
+    }
+
+    // Map the H (axis 2) and W (axis 3) entries within a 2- or 4-element
+    // sizes/scales vector, honoring the ONNX "axes" attribute order.
+    void spatialIndices(size_t nelems, int& hIdx, int& wIdx) const
+    {
+        if (nelems == 4) { hIdx = 2; wIdx = 3; }
+        else { hIdx = 0; wIdx = 1; }
+
+        if (axesAttr.size() == nelems) {
+            int foundH = -1, foundW = -1;
+            for (size_t k = 0; k < nelems; k++) {
+                int ax = axesAttr[k] < 0 ? axesAttr[k] + 4 : axesAttr[k];
+                if (ax == 2) foundH = (int)k;
+                else if (ax == 3) foundW = (int)k;
+            }
+            if (foundH >= 0 && foundW >= 0) { hIdx = foundH; wIdx = foundW; }
+        }
     }
 
     bool dynamicOutputShapes() const CV_OVERRIDE
@@ -868,22 +994,26 @@ public:
                                  : (sizes.size() == 4 || sizes.size() == 2)));
 
         MatShape outShape = inpShape;
+        const int inH = inpShape[2], inW = inpShape[3];
         if (!sizes.empty()) {
-            if (sizes.size() == 4) {
-                outShape[2] = sizes[2];
-                outShape[3] = sizes[3];
-            } else /* sizes.size() == 2 */ {
-                outShape[2] = sizes[0];
-                outShape[3] = sizes[1];
+            int hIdx, wIdx;
+            spatialIndices(sizes.size(), hIdx, wIdx);
+            int szH = sizes[hIdx], szW = sizes[wIdx];
+            if (keepAspectPolicy == "not_larger" || keepAspectPolicy == "not_smaller") {
+                float scH = float(szH) / inH, scW = float(szW) / inW;
+                float sc = keepAspectPolicy == "not_larger" ? std::min(scH, scW)
+                                                            : std::max(scH, scW);
+                outShape[2] = int(std::round(sc * inH));
+                outShape[3] = int(std::round(sc * inW));
+            } else {
+                outShape[2] = szH;
+                outShape[3] = szW;
             }
         } else {
-            if (scales.size() == 4) {
-                outShape[2] = cvFloor(inpShape[2] * scales[2]);
-                outShape[3] = cvFloor(inpShape[3] * scales[3]);
-            } else /* scales.size() == 2 */ {
-                outShape[2] = cvFloor(inpShape[2] * scales[0]);
-                outShape[3] = cvFloor(inpShape[3] * scales[1]);
-            }
+            int hIdx, wIdx;
+            spatialIndices(scales.size(), hIdx, wIdx);
+            outShape[2] = cvFloor(inH * scales[hIdx]);
+            outShape[3] = cvFloor(inW * scales[wIdx]);
         }
         return outShape;
     }
@@ -896,6 +1026,14 @@ public:
         size_t ninputs = inputs.size();
         CV_Assert(ninputs == 1 || ninputs == 2 || ninputs >= 4);
         outputs.resize(1, inputs[0]);
+
+        // Rank-3 (N,C,W): 1-D resize of the W axis; width baked into params, stays rank-3.
+        if (inputs[0].dims == 3) {
+            CV_CheckEQ(ninputs, (size_t)1, "1-D Resize2 expects sizes baked as width param");
+            outputs[0][2] = zoomFactorWidth > 0 ? cvFloor(inputs[0][2] * zoomFactorWidth) : outWidth0;
+            return outputs[0][2] == inputs[0][2];
+        }
+
         // New ONNX importer may provide "sizes" or "scales" via constant blobs
         // (blobs[0] = roi, blobs[1] = scales, blobs[2] = sizes, blobs[3] = axes).
         if (ninputs == 1 && !this->blobs.empty()) {
@@ -914,8 +1052,8 @@ public:
         }
 
         if (ninputs == 1) {
-            outputs[0][2] = zoomFactorHeight > 0 ? (int)(inputs[0][2] * zoomFactorHeight) : outHeight0;
-            outputs[0][3] = zoomFactorWidth > 0 ? (int)(inputs[0][3] * zoomFactorWidth) : outWidth0;
+            outputs[0][2] = zoomFactorHeight > 0 ? cvFloor(inputs[0][2] * zoomFactorHeight) : outHeight0;
+            outputs[0][3] = zoomFactorWidth > 0 ? cvFloor(inputs[0][3] * zoomFactorWidth) : outWidth0;
         } else if (ninputs == 2 && inputs[1].dims == 4) {
             outputs[0][2] = inputs[1][2];
             outputs[0][3] = inputs[1][3];
@@ -934,6 +1072,22 @@ public:
         }
         // We can work in-place (do nothing) if input shape == output shape.
         return (outputs[0][2] == inputs[0][2]) && (outputs[0][3] == inputs[0][3]);
+    }
+
+    // Only resizeNearest has a genuine CV_32S path; other modes reject it below.
+    void getTypes(const std::vector<MatType>& inputs,
+                  const int requiredOutputs,
+                  const int requiredInternals,
+                  std::vector<MatType>& outputs,
+                  std::vector<MatType>& internals) const CV_OVERRIDE
+    {
+        CV_Assert(inputs.size());
+        for (auto input : inputs)
+            CV_CheckType(input, input == CV_32F || input == CV_64F || input == CV_8S || input == CV_8U ||
+                                input == CV_64S || input == CV_32S, "");
+
+        outputs.assign(requiredOutputs, inputs[0]);
+        internals.assign(requiredInternals, inputs[0]);
     }
 
     virtual bool supportBackend(int backendId) CV_OVERRIDE
@@ -988,10 +1142,21 @@ public:
         MatShape inpShape = inp_.shape();
         MatShape outShape;
 
+        // Rank-3 (N,C,W): fold a unit H axis so the rank-4 kernels run, unfold on output.
+        const bool fold1d = (inp_.dims == 3);
+        MatShape outShape1d;
+        if (fold1d) {
+            int outW = zoomFactorWidth > 0 ? cvFloor(inpShape[2] * zoomFactorWidth) : outWidth0;
+            outShape1d = inpShape;
+            outShape1d[2] = outW;
+            inp_ = inp_.reshape(1, MatShape({inpShape[0], inpShape[1], 1, inpShape[2]}));
+            inpShape = inp_.shape();
+        }
+
         if (ninputs == 1) {
             outShape = inpShape;
-            outShape[2] = zoomFactorHeight > 0 ? (int)(inpShape[2] * zoomFactorHeight) : outHeight0;
-            outShape[3] = zoomFactorWidth > 0 ? (int)(inpShape[3] * zoomFactorWidth) : outWidth0;
+            outShape[2] = zoomFactorHeight > 0 ? cvFloor(inpShape[2] * zoomFactorHeight) : outHeight0;
+            outShape[3] = zoomFactorWidth > 0 ? cvFloor(inpShape[3] * zoomFactorWidth) : outWidth0;
         } else if (ninputs == 2 && inputs[0].dims == 4 && inputs[1].dims == 4) {
             outShape = inpShape;
             outShape[2] = inputs[1].size[2];
@@ -1011,12 +1176,25 @@ public:
         updateOutSizeAndScale(inpShape, outShape);
 
         // Read ROI if dynamicROI is enabled
-        if (dynamicROI && coordTransModeE == CoordTransMode::TF_CROP_AND_RESIZE && ninputs >= 2)
+        if (dynamicROI && cropAndResize && ninputs >= 2)
         {
             Mat roiTensor = inputs[1];
             std::vector<float> roi;
             tensorToFloatVec(roiTensor, roi);
-            if (roi.size() >= 4)
+            if (axesAttr.size() == 2 && roi.size() == 4)
+            {
+                // ROI given per "axes": [start_axes[0], start_axes[1], end_axes[0], end_axes[1]]
+                float start[4] = {0.f, 0.f, 0.f, 0.f};
+                float end[4]   = {1.f, 1.f, 1.f, 1.f};
+                for (int k = 0; k < 2; k++) {
+                    int ax = axesAttr[k] < 0 ? axesAttr[k] + 4 : axesAttr[k];
+                    start[ax] = roi[k];
+                    end[ax]   = roi[2 + k];
+                }
+                roi_start_y = start[2]; roi_start_x = start[3];
+                roi_end_y   = end[2];   roi_end_x   = end[3];
+            }
+            else if (roi.size() >= 4)
             {
                 if (roi.size() == 4) {
                     roi_start_y = roi[0];
@@ -1037,12 +1215,30 @@ public:
             }
         }
 
-        if (sizes.empty() && !scales.empty() && halfPixelCenters)
+        // Constant "scales" are folded into zoom_factor_* by the importer; resolve either
+        // source once so the step and the antialias filter use the same value.
+        float onnxScaleH = 0.f, onnxScaleW = 0.f;
+        if (!scales.empty())
         {
-            float sH = (scales.size() == 4) ? scales[2] : scales[0];
-            float sW = (scales.size() == 4) ? scales[3] : scales[1];
-            scaleHeight = 1.f / sH;
-            scaleWidth  = 1.f / sW;
+            int hIdx, wIdx;
+            spatialIndices(scales.size(), hIdx, wIdx);
+            onnxScaleH = scales[hIdx];
+            onnxScaleW = scales[wIdx];
+        }
+        else if (zoomFactorHeight > 0 && zoomFactorWidth > 0)
+        {
+            onnxScaleH = zoomFactorHeight;
+            onnxScaleW = zoomFactorWidth;
+        }
+
+        // The step is 1/scale, not in/out: they differ whenever in*scale is not integral.
+        // align_corners maps the output corners onto the input corners, so it keeps the
+        // shape-derived (in - 1) / (out - 1) set by updateOutSizeAndScale(); "sizes" and
+        // tf_crop_and_resize do not use the scale either.
+        if (sizes.empty() && !alignCorners && onnxScaleH > 0 && onnxScaleW > 0 && !cropAndResize)
+        {
+            scaleHeight = 1.f / onnxScaleH;
+            scaleWidth  = 1.f / onnxScaleW;
         }
 
         auto kind = outputs_arr.kind();
@@ -1050,8 +1246,8 @@ public:
         UMat uout_;
         if (kind == _InputArray::STD_VECTOR_MAT) {
             std::vector<Mat>& outputs = outputs_arr.getMatVecRef();
-            outputs[0].fit(outShape, inp_.type());
-            out_ = outputs[0];
+            outputs[0].fit(fold1d ? outShape1d : outShape, inp_.type());
+            out_ = fold1d ? outputs[0].reshape(1, outShape) : outputs[0];
 
             if (outShape == inpShape)
             {
@@ -1062,8 +1258,8 @@ public:
         else {
             CV_Assert(kind == _InputArray::STD_VECTOR_UMAT);
             std::vector<UMat>& u_outputs = outputs_arr.getUMatVecRef();
-            u_outputs[0].fit(outShape, inp_.type());
-            uout_ = u_outputs[0];
+            u_outputs[0].fit(fold1d ? outShape1d : outShape, inp_.type());
+            uout_ = fold1d ? u_outputs[0].reshape(1, outShape) : u_outputs[0];
             if (outShape == inpShape)
             {
                 inp_.copyTo(uout_);
@@ -1074,8 +1270,19 @@ public:
 
         int depth = inp_.type(), orig_depth = depth;
 
+        // Bilinear/cubic/antialias have no fixed-point CV_32S path yet.
+        if (depth == CV_32S && interpolation != "nearest") {
+            CV_Error(Error::StsNotImplemented,
+                     "Resize2: CV_32S is currently only supported with nearest-neighbor "
+                     "interpolation; bilinear/cubic/antialias would need a fixed-point "
+                     "implementation to preserve int32 precision");
+        }
+
         Mat inp, out;
-        if (depth != CV_32F && depth != CV_8S && depth != CV_8U && depth != CV_16F && depth != CV_16BF) {
+        // Nearest only copies values, so CV_64S can stay int64 instead of going through float.
+        const bool nearestInt64 = depth == CV_64S && interpolation == "nearest";
+        if (depth != CV_32F && depth != CV_8S && depth != CV_8U && depth != CV_16F && depth != CV_16BF &&
+            depth != CV_32S && !nearestInt64) {
             inp_.convertTo(inp, CV_32F);
             out.fit(outShape, CV_32F);
             depth = CV_32F;
@@ -1084,22 +1291,67 @@ public:
             out = out_;
         }
 
-        if(interpolation=="nearest"){
+        if (antialias && inp.dims == 4 &&
+            (interpolation == "bilinear" || interpolation == "opencv_linear" || interpolation == "cubic"))
+        {
+            const bool cubic = (interpolation == "cubic");
+            // Filter support, from the same scales; in/out only stands in for them with "sizes".
+            const float xsH = onnxScaleH > 0.f ? onnxScaleH : float(outShape[2]) / inpShape[2];
+            const float xsW = onnxScaleW > 0.f ? onnxScaleW : float(outShape[3]) / inpShape[3];
+            switch (depth) {
+            case CV_8S:  resizeAntialias<int8_t>(inp, out, xsH, xsW, cubic, cubicCoeffA, coordTransModeE, cropAndResize); break;
+            case CV_8U:  resizeAntialias<uint8_t>(inp, out, xsH, xsW, cubic, cubicCoeffA, coordTransModeE, cropAndResize); break;
+            case CV_16F: resizeAntialias<hfloat>(inp, out, xsH, xsW, cubic, cubicCoeffA, coordTransModeE, cropAndResize); break;
+            case CV_16BF: resizeAntialias<bfloat>(inp, out, xsH, xsW, cubic, cubicCoeffA, coordTransModeE, cropAndResize); break;
+            case CV_32F: resizeAntialias<float>(inp, out, xsH, xsW, cubic, cubicCoeffA, coordTransModeE, cropAndResize); break;
+            default: CV_Error(Error::StsUnsupportedFormat, "Unsupported depth");
+            }
+        }
+        else if ((interpolation == "nearest" || interpolation == "bilinear" || interpolation == "opencv_linear" || interpolation == "cubic") &&
+                 inp.dims == 4 && inp.shape().layout != DATA_LAYOUT_BLOCK &&
+                 !cropAndResize &&
+                 (!alignCorners || coordTransModeE == ResizeCoord::ASYMMETRIC ||
+                  coordTransModeE == ResizeCoord::ALIGN_CORNERS) &&
+                 (depth == CV_32F || (depth == CV_8U && interpolation == "nearest")))
+        {
+            // cv::resize treats inp's N,C dims as a batch; other kernels handle remaining cases.
+            ResizeParams params;
+            params.interpolation = (interpolation == "nearest") ? INTER_NEAREST
+                                  : (interpolation == "cubic") ? INTER_CUBIC : INTER_LINEAR;
+            params.coordMode = alignCorners ? ResizeCoord::ALIGN_CORNERS : coordTransModeE;
+            params.nearestMode = nearestModeE;
+            params.excludeOutside = excludeOutside;
+            params.cubicCoeffA = cubicCoeffA;
+
+            // The true scale, not out/in: ONNX steps by 1/scale. align_corners ignores it and
+            // uses (in-1)/(out-1), as the layer's own kernels do.
+            params.dsize = Size(out.size[3], out.size[2]);
+            params.fx = onnxScaleW > 0.f ? onnxScaleW : (double)out.size[3] / inp.size[3];
+            params.fy = onnxScaleH > 0.f ? onnxScaleH : (double)out.size[2] / inp.size[2];
+            resize(inp, out, params);
+        }
+        else if(interpolation=="nearest"){
             switch(depth){
             case CV_8S:
-                resizeNearest<int8_t>(inp,out,scaleHeight,scaleWidth,length_resized_y,length_resized_x,nearestModeE,coordTransMode,halfPixelCenters,roi_start_y,roi_end_y,roi_start_x,roi_end_x,extrapolation_value);
+                resizeNearest<int8_t>(inp,out,scaleHeight,scaleWidth,length_resized_y,length_resized_x,nearestModeE,coordTransModeE,cropAndResize,roi_start_y,roi_end_y,roi_start_x,roi_end_x,extrapolation_value);
                 break;
             case CV_8U:
-                resizeNearest<uint8_t>(inp,out,scaleHeight,scaleWidth,length_resized_y,length_resized_x,nearestModeE,coordTransMode,halfPixelCenters,roi_start_y,roi_end_y,roi_start_x,roi_end_x,extrapolation_value);
+                resizeNearest<uint8_t>(inp,out,scaleHeight,scaleWidth,length_resized_y,length_resized_x,nearestModeE,coordTransModeE,cropAndResize,roi_start_y,roi_end_y,roi_start_x,roi_end_x,extrapolation_value);
                 break;
             case CV_16F:
-                resizeNearest<hfloat>(inp,out,scaleHeight,scaleWidth,length_resized_y,length_resized_x,nearestModeE,coordTransMode,halfPixelCenters,roi_start_y,roi_end_y,roi_start_x,roi_end_x,extrapolation_value);
+                resizeNearest<hfloat>(inp,out,scaleHeight,scaleWidth,length_resized_y,length_resized_x,nearestModeE,coordTransModeE,cropAndResize,roi_start_y,roi_end_y,roi_start_x,roi_end_x,extrapolation_value);
                 break;
             case CV_16BF:
-                resizeNearest<bfloat>(inp,out,scaleHeight,scaleWidth,length_resized_y,length_resized_x,nearestModeE,coordTransMode,halfPixelCenters,roi_start_y,roi_end_y,roi_start_x,roi_end_x,extrapolation_value);
+                resizeNearest<bfloat>(inp,out,scaleHeight,scaleWidth,length_resized_y,length_resized_x,nearestModeE,coordTransModeE,cropAndResize,roi_start_y,roi_end_y,roi_start_x,roi_end_x,extrapolation_value);
                 break;
             case CV_32F:
-                resizeNearest<float>(inp,out,scaleHeight,scaleWidth,length_resized_y,length_resized_x,nearestModeE,coordTransMode,halfPixelCenters,roi_start_y,roi_end_y,roi_start_x,roi_end_x,extrapolation_value);
+                resizeNearest<float>(inp,out,scaleHeight,scaleWidth,length_resized_y,length_resized_x,nearestModeE,coordTransModeE,cropAndResize,roi_start_y,roi_end_y,roi_start_x,roi_end_x,extrapolation_value);
+                break;
+            case CV_32S:
+                resizeNearest<int32_t>(inp,out,scaleHeight,scaleWidth,length_resized_y,length_resized_x,nearestModeE,coordTransModeE,cropAndResize,roi_start_y,roi_end_y,roi_start_x,roi_end_x,extrapolation_value);
+                break;
+            case CV_64S:
+                resizeNearest<int64_t>(inp,out,scaleHeight,scaleWidth,length_resized_y,length_resized_x,nearestModeE,coordTransModeE,cropAndResize,roi_start_y,roi_end_y,roi_start_x,roi_end_x,extrapolation_value);
                 break;
             default: CV_Error(Error::StsUnsupportedFormat,"Unsupported depth");
             }
@@ -1107,19 +1359,19 @@ public:
         else if(interpolation=="bilinear"||interpolation=="opencv_linear"){
             switch(depth){
             case CV_8S:
-                resizeBilinear<int8_t>(inp,out,scaleHeight,scaleWidth,length_resized_y,length_resized_x,coordTransMode,halfPixelCenters,roi_start_y,roi_end_y,roi_start_x,roi_end_x,extrapolation_value);
+                resizeBilinear<int8_t>(inp,out,scaleHeight,scaleWidth,length_resized_y,length_resized_x,coordTransModeE,cropAndResize,roi_start_y,roi_end_y,roi_start_x,roi_end_x,extrapolation_value);
                 break;
             case CV_8U:
-                resizeBilinear<uint8_t>(inp,out,scaleHeight,scaleWidth,length_resized_y,length_resized_x,coordTransMode,halfPixelCenters,roi_start_y,roi_end_y,roi_start_x,roi_end_x,extrapolation_value);
+                resizeBilinear<uint8_t>(inp,out,scaleHeight,scaleWidth,length_resized_y,length_resized_x,coordTransModeE,cropAndResize,roi_start_y,roi_end_y,roi_start_x,roi_end_x,extrapolation_value);
                 break;
             case CV_16F:
-                resizeBilinear<hfloat>(inp,out,scaleHeight,scaleWidth,length_resized_y,length_resized_x,coordTransMode,halfPixelCenters,roi_start_y,roi_end_y,roi_start_x,roi_end_x,extrapolation_value);
+                resizeBilinear<hfloat>(inp,out,scaleHeight,scaleWidth,length_resized_y,length_resized_x,coordTransModeE,cropAndResize,roi_start_y,roi_end_y,roi_start_x,roi_end_x,extrapolation_value);
                 break;
             case CV_16BF:
-                resizeBilinear<bfloat>(inp,out,scaleHeight,scaleWidth,length_resized_y,length_resized_x,coordTransMode,halfPixelCenters,roi_start_y,roi_end_y,roi_start_x,roi_end_x,extrapolation_value);
+                resizeBilinear<bfloat>(inp,out,scaleHeight,scaleWidth,length_resized_y,length_resized_x,coordTransModeE,cropAndResize,roi_start_y,roi_end_y,roi_start_x,roi_end_x,extrapolation_value);
                 break;
             case CV_32F:
-                resizeBilinear<float>(inp,out,scaleHeight,scaleWidth,length_resized_y,length_resized_x,coordTransMode,halfPixelCenters,roi_start_y,roi_end_y,roi_start_x,roi_end_x,extrapolation_value);
+                resizeBilinear<float>(inp,out,scaleHeight,scaleWidth,length_resized_y,length_resized_x,coordTransModeE,cropAndResize,roi_start_y,roi_end_y,roi_start_x,roi_end_x,extrapolation_value);
                 break;
             default: CV_Error(Error::StsUnsupportedFormat,"Unsupported depth");
             }
@@ -1127,19 +1379,19 @@ public:
         else if(interpolation=="cubic"){
             switch (depth) {
             case CV_8S:
-                resizeCubic<int8_t>(inp,out,scaleHeight,scaleWidth,length_resized_y,length_resized_x,cubicCoeffA,excludeOutside,coordTransMode,halfPixelCenters,roi_start_y,roi_end_y,roi_start_x,roi_end_x,extrapolation_value);
+                resizeCubic<int8_t>(inp,out,scaleHeight,scaleWidth,length_resized_y,length_resized_x,cubicCoeffA,excludeOutside,coordTransModeE,cropAndResize,roi_start_y,roi_end_y,roi_start_x,roi_end_x,extrapolation_value);
                 break;
             case CV_8U:
-                resizeCubic<uint8_t>(inp,out,scaleHeight,scaleWidth,length_resized_y,length_resized_x,cubicCoeffA,excludeOutside,coordTransMode,halfPixelCenters,roi_start_y,roi_end_y,roi_start_x,roi_end_x,extrapolation_value);
+                resizeCubic<uint8_t>(inp,out,scaleHeight,scaleWidth,length_resized_y,length_resized_x,cubicCoeffA,excludeOutside,coordTransModeE,cropAndResize,roi_start_y,roi_end_y,roi_start_x,roi_end_x,extrapolation_value);
                 break;
             case CV_16F:
-                resizeCubic<hfloat>(inp,out,scaleHeight,scaleWidth,length_resized_y,length_resized_x,cubicCoeffA,excludeOutside,coordTransMode,halfPixelCenters,roi_start_y,roi_end_y,roi_start_x,roi_end_x,extrapolation_value);
+                resizeCubic<hfloat>(inp,out,scaleHeight,scaleWidth,length_resized_y,length_resized_x,cubicCoeffA,excludeOutside,coordTransModeE,cropAndResize,roi_start_y,roi_end_y,roi_start_x,roi_end_x,extrapolation_value);
                 break;
             case CV_16BF:
-                resizeCubic<bfloat>(inp,out,scaleHeight,scaleWidth,length_resized_y,length_resized_x,cubicCoeffA,excludeOutside,coordTransMode,halfPixelCenters,roi_start_y,roi_end_y,roi_start_x,roi_end_x,extrapolation_value);
+                resizeCubic<bfloat>(inp,out,scaleHeight,scaleWidth,length_resized_y,length_resized_x,cubicCoeffA,excludeOutside,coordTransModeE,cropAndResize,roi_start_y,roi_end_y,roi_start_x,roi_end_x,extrapolation_value);
                 break;
             case CV_32F:
-                resizeCubic<float>(inp,out,scaleHeight,scaleWidth,length_resized_y,length_resized_x,cubicCoeffA,excludeOutside,coordTransMode,halfPixelCenters,roi_start_y,roi_end_y,roi_start_x,roi_end_x,extrapolation_value);
+                resizeCubic<float>(inp,out,scaleHeight,scaleWidth,length_resized_y,length_resized_x,cubicCoeffA,excludeOutside,coordTransModeE,cropAndResize,roi_start_y,roi_end_y,roi_start_x,roi_end_x,extrapolation_value);
                 break;
             default:
                 CV_Error(Error::StsUnsupportedFormat, "Unsupported depth");
@@ -1304,13 +1556,16 @@ protected:
     bool alignCorners;
     bool dynamicROI;
     bool halfPixelCenters;
-    String coordTransMode;
-    CoordTransMode coordTransModeE;
-    NearestMode nearestModeE;  // ONNX "nearest_mode" attribute
+    ResizeCoord coordTransModeE;  // ONNX "coordinate_transformation_mode" attribute
+    bool cropAndResize;           // ... when it is "tf_crop_and_resize"
+    ResizeNearest nearestModeE;   // ONNX "nearest_mode" attribute
     bool excludeOutside; // ONNX attribute for cubic
     float cubicCoeffA;
     float roi_start_y, roi_end_y, roi_start_x, roi_end_x;
     float extrapolation_value; // Extrapolation value for tf_crop_and_resize mode
+    std::vector<int> axesAttr;  // ONNX "axes" attribute (subset of dims that sizes/scales refer to)
+    String keepAspectPolicy;    // ONNX "keep_aspect_ratio_policy": stretch|not_larger|not_smaller
+    bool antialias;             // ONNX "antialias" attribute (filter stretching when downsampling)
 };
 
 Ptr<Resize2Layer> Resize2Layer::create(const LayerParams& params)

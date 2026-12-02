@@ -11,6 +11,7 @@
 
 #include "../../precomp.hpp"
 #include "fast_gemm.hpp"
+#include "mlas_gemm.hpp"
 
 #define CV_CPU_OPTIMIZATION_DECLARATIONS_ONLY
 #include "fast_gemm_kernels.simd.hpp"
@@ -21,6 +22,11 @@
 namespace cv { namespace dnn {
 
 int fastGemmMC(const FastGemmOpt &opt) {
+#if CV_TRY_RVV && CV_RVV
+    if (opt.use_rvv) {
+        return opt_RVV::fastGemmMC();
+    } else
+#endif
 #if CV_TRY_NEON
     if (opt.use_neon) {
         return opt_NEON::fastGemmMC();
@@ -47,6 +53,11 @@ int fastGemmMC(const FastGemmOpt &opt) {
 }
 
 int fastGemmNC(const FastGemmOpt &opt) {
+#if CV_TRY_RVV && CV_RVV
+    if (opt.use_rvv) {
+        return opt_RVV::fastGemmNC();
+    } else
+#endif
 #if CV_TRY_NEON
     if (opt.use_neon) {
         return opt_NEON::fastGemmNC();
@@ -73,6 +84,11 @@ int fastGemmNC(const FastGemmOpt &opt) {
 }
 
 int fastGemmKC(const FastGemmOpt &opt) {
+#if CV_TRY_RVV && CV_RVV
+    if (opt.use_rvv) {
+        return opt_RVV::fastGemmKC();
+    } else
+#endif
 #if CV_TRY_NEON
     if (opt.use_neon) {
         return opt_NEON::fastGemmKC();
@@ -98,7 +114,45 @@ int fastGemmKC(const FastGemmOpt &opt) {
     }
 }
 
+int fastGemmNR(const FastGemmOpt &opt) {
+#if CV_TRY_RVV && CV_RVV
+    if (opt.use_rvv) {
+        return opt_RVV::fastGemmNR();
+    } else
+#endif
+#if CV_TRY_NEON
+    if (opt.use_neon) {
+        return opt_NEON::fastGemmNR();
+    } else
+#endif
+#if CV_TRY_AVX2
+    if (opt.use_avx2) {
+        return opt_AVX2::fastGemmNR();
+    } else
+#endif
+#if CV_TRY_AVX
+    if (opt.use_avx) {
+        return opt_AVX::fastGemmNR();
+    } else
+#endif
+#if CV_TRY_LASX
+    if (opt.use_lasx) {
+        return opt_LASX::fastGemmNR();
+    } else
+#endif
+    {
+        return cpu_baseline::fastGemmNR();
+    }
+}
+
+
+
 size_t fastGemmPackBSize(size_t N, size_t K, const FastGemmOpt &opt) {
+#if CV_TRY_RVV && CV_RVV
+    if (opt.use_rvv) {
+        return static_cast<size_t>(opt_RVV::fastGemmPackBSize(N, K));
+    } else
+#endif
 #if CV_TRY_NEON
     if (opt.use_neon) {
         return static_cast<size_t>(opt_NEON::fastGemmPackBSize(N, K));
@@ -138,6 +192,18 @@ void fastGemmPackB(const Mat &B, std::vector<float> &packed_B, bool trans, FastG
     const auto *b = B.ptr<const char>();
     int esz = B.elemSize();
 
+#if CV_TRY_RVV && CV_RVV
+    if (opt.use_rvv) {
+        size_t size_packed_B = opt_RVV::fastGemmPackBSize(N, K);
+        packed_B.resize(size_packed_B * batch);
+        auto *packed_b = (char*)packed_B.data();
+        for (int i = 0; i < batch; i++) {
+            opt_RVV::fastGemmPackBKernel(b, packed_b, N, K, ldb0, ldb1, esz);
+            b += (size_t)N * (size_t)K * (size_t)esz;
+            packed_b += size_packed_B * (size_t)esz;
+        }
+    } else
+#endif
 #if CV_TRY_NEON
     if (opt.use_neon) {
         size_t size_packed_B = opt_NEON::fastGemmPackBSize(N, K);
@@ -208,6 +274,11 @@ void fastGemmPackB(bool trans, size_t N, size_t K, const float *B, size_t ldb, f
     const auto &b = (const char *)B;
     auto *packed_b = (char *)packed_B;
 
+#if CV_TRY_RVV && CV_RVV
+    if (opt.use_rvv) {
+        opt_RVV::fastGemmPackBKernel(b, packed_b, N, K, ldb0, ldb1, sizeof(float));
+    } else
+#endif
 #if CV_TRY_NEON
     if (opt.use_neon) {
         opt_NEON::fastGemmPackBKernel(b, packed_b, N, K, ldb0, ldb1, sizeof(float));
@@ -247,6 +318,55 @@ static inline int fast_gemm_thin_lanes() {
 #endif
 }
 
+// AArch64: the NEON kernel in fast_gemm_kernels.simd.hpp, with B packed in 16-column strips.
+#define FAST_GEMM_THIN_NEON (CV_TRY_NEON && CV_NEON_AARCH64)
+
+#if FAST_GEMM_THIN_NEON
+static inline int fast_gemm_thin_strip_width() { return FAST_GEMM_THIN_NEON_W; }
+#else
+static inline int fast_gemm_thin_strip_width() { return fast_gemm_thin_lanes(); }
+#endif
+
+#if CV_SIMD_SCALABLE
+// Apply the alpha/beta epilogue to one accumulator row.
+static inline void fast_gemm_thin_store_row(float* c, v_float32 acc,
+                                            v_float32 v_alpha, float beta) {
+    if (beta == 0.f)
+        vx_store(c, v_mul(acc, v_alpha));
+    else if (beta == 1.f)
+        vx_store(c, v_fma(acc, v_alpha, vx_load(c)));
+    else
+        vx_store(c, v_fma(acc, v_alpha, v_mul(vx_load(c), vx_setall_f32(beta))));
+}
+
+// Multiply MR (1..4) rows of A by one packed-B strip. Sizeless vector types
+// cannot form the acc[] array the CV_SIMD path uses, so the accumulators are
+// named variables selected by the compile-time MR (the `if (MR > n)` branches
+// fold away) and stay in registers for the whole K loop. Accumulation remains
+// in increasing-k order, bit-exact with the previous scratch-buffer code.
+template<int MR>
+static inline void fast_gemm_thin_block(int K, const float* A, int lda0, int lda1,
+                                        const float* b_strip, int NR,
+                                        v_float32 v_alpha, float beta,
+                                        float* c_strip, int ldc) {
+    v_float32 c0 = vx_setzero_f32(), c1 = vx_setzero_f32();
+    v_float32 c2 = vx_setzero_f32(), c3 = vx_setzero_f32();
+    for (int k = 0; k < K; k++) {
+        v_float32 bv = vx_load(b_strip + k * NR);
+        const float* a = A + k * lda1;
+                     c0 = v_fma(bv, vx_setall_f32(a[0]),         c0);
+        if (MR > 1) c1 = v_fma(bv, vx_setall_f32(a[lda0]),       c1);
+        if (MR > 2) c2 = v_fma(bv, vx_setall_f32(a[2 * lda0]),   c2);
+        if (MR > 3) c3 = v_fma(bv, vx_setall_f32(a[3 * lda0]),   c3);
+    }
+                 fast_gemm_thin_store_row(c_strip,             c0, v_alpha, beta);
+    if (MR > 1)  fast_gemm_thin_store_row(c_strip + ldc,       c1, v_alpha, beta);
+    if (MR > 2)  fast_gemm_thin_store_row(c_strip + 2 * ldc,   c2, v_alpha, beta);
+    if (MR > 3)  fast_gemm_thin_store_row(c_strip + 3 * ldc,   c3, v_alpha, beta);
+}
+#endif // CV_SIMD_SCALABLE
+
+#if !FAST_GEMM_THIN_NEON
 static inline void fast_gemm_thin_strip(int M, int K, float alpha,
                                         const float* A, int lda0, int lda1,
                                         const float* b_strip,
@@ -282,37 +402,17 @@ static inline void fast_gemm_thin_strip(int M, int K, float alpha,
         }
     }
 #elif CV_SIMD_SCALABLE
-    // Scalable vector types (e.g. RVV) are sizeless and cannot form arrays;
-    // back the per-row accumulators with a scalar scratch buffer.
+    // Process the strip in register-resident row blocks; the common thin case
+    // M <= 4 (transformer token generation) is a single pass.
     const int NR = VTraits<v_float32>::vlanes();
-    float acc_buf[FAST_GEMM_THIN_MAX_M * VTraits<v_float32>::max_nlanes];
-    for (int m = 0; m < M; m++) vx_store(acc_buf + m * NR, vx_setzero_f32());
-
-    for (int k = 0; k < K; k++) {
-        v_float32 bv = vx_load(b_strip + k * NR);
-        for (int m = 0; m < M; m++) {
-            v_float32 am = vx_setall_f32(A[m * lda0 + k * lda1]);
-            v_float32 acc_m = vx_load(acc_buf + m * NR);
-            vx_store(acc_buf + m * NR, v_fma(bv, am, acc_m));
-        }
-    }
-
     const v_float32 v_alpha = vx_setall_f32(alpha);
-    if (beta == 0.f) {
-        for (int m = 0; m < M; m++)
-            vx_store(c_strip + m * ldc, v_mul(vx_load(acc_buf + m * NR), v_alpha));
-    } else if (beta == 1.f) {
-        for (int m = 0; m < M; m++) {
-            v_float32 cv = vx_load(c_strip + m * ldc);
-            vx_store(c_strip + m * ldc, v_fma(vx_load(acc_buf + m * NR), v_alpha, cv));
-        }
-    } else {
-        const v_float32 v_beta = vx_setall_f32(beta);
-        for (int m = 0; m < M; m++) {
-            v_float32 cv = vx_load(c_strip + m * ldc);
-            cv = v_mul(cv, v_beta);
-            vx_store(c_strip + m * ldc, v_fma(vx_load(acc_buf + m * NR), v_alpha, cv));
-        }
+    int m = 0;
+    for (; m + 4 <= M; m += 4)
+        fast_gemm_thin_block<4>(K, A + m * lda0, lda0, lda1, b_strip, NR, v_alpha, beta, c_strip + m * ldc, ldc);
+    switch (M - m) {
+        case 1: fast_gemm_thin_block<1>(K, A + m * lda0, lda0, lda1, b_strip, NR, v_alpha, beta, c_strip + m * ldc, ldc); break;
+        case 2: fast_gemm_thin_block<2>(K, A + m * lda0, lda0, lda1, b_strip, NR, v_alpha, beta, c_strip + m * ldc, ldc); break;
+        case 3: fast_gemm_thin_block<3>(K, A + m * lda0, lda0, lda1, b_strip, NR, v_alpha, beta, c_strip + m * ldc, ldc); break;
     }
 #else
     const int NR = FAST_GEMM_THIN_SCALAR_NR;
@@ -335,6 +435,9 @@ static inline void fast_gemm_thin_strip(int M, int K, float alpha,
     }
 #endif
 }
+#endif
+
+static constexpr int FAST_GEMM_THIN_TB_MAX_M = 4;
 
 bool fastGemmThinEligible(int M, int N, int K) {
     if (M <= 0 || N <= 0 || K <= 0) return false;
@@ -345,13 +448,13 @@ bool fastGemmThinEligible(int M, int N, int K) {
 }
 
 size_t fastGemmThinPackBSize(int N, int K) {
-    const int NR = fast_gemm_thin_lanes();
+    const int NR = fast_gemm_thin_strip_width();
     const int n_strips = (N + NR - 1) / NR;
     return (size_t)n_strips * (size_t)NR * (size_t)K;
 }
 
 void fastGemmThinPackB(int N, int K, const float* B, size_t ldb_K, size_t ldb_N, float* packed_B) {
-    const int NR = fast_gemm_thin_lanes();
+    const int NR = fast_gemm_thin_strip_width();
     const int n_strips = (N + NR - 1) / NR;
     for (int s = 0; s < n_strips; s++) {
         const int j0 = s * NR;
@@ -370,6 +473,9 @@ void fastGemmThin(int M, int N, int K, float alpha,
                   const float* A, int lda0, int lda1,
                   const float* packed_B, float beta,
                   float* C, int ldc, bool multi_thread) {
+#if FAST_GEMM_THIN_NEON
+    opt_NEON::fastGemmThinKernel(M, N, K, alpha, A, lda0, lda1, packed_B, 0, true, beta, C, ldc, multi_thread);
+#else
     const int NR = fast_gemm_thin_lanes();
     const int n_full_strips = N / NR;
     const int n_tail = N - n_full_strips * NR;
@@ -401,6 +507,7 @@ void fastGemmThin(int M, int N, int K, float alpha,
             }
         }
     }
+#endif
 }
 
 static void fast_gemm_thin(float alpha, float beta, int M, int N, int K,
@@ -411,12 +518,20 @@ static void fast_gemm_thin(float alpha, float beta, int M, int N, int K,
     const float* B = (const float*)b_;
     float* C = (float*)c_;
 
+#if FAST_GEMM_THIN_NEON
+    // AArch64: read B in place instead of packing all of it on every call.
+    if (M <= FAST_GEMM_THIN_MAX_M) {
+        opt_NEON::fastGemmThinKernel(M, N, K, alpha, A, lda0, lda1, B, ldb, false, beta, C, ldc, multi_thread);
+        return;
+    }
+#else
     if (fastGemmThinEligible(M, N, K)) {
         AutoBuffer<float> packed(fastGemmThinPackBSize(N, K));
         fastGemmThinPackB(N, K, B, (size_t)ldb, 1, packed.data());
         fastGemmThin(M, N, K, alpha, A, lda0, lda1, packed.data(), beta, C, ldc, multi_thread);
         return;
     }
+#endif
 
     auto fn = [&](const Range &r) {
         for (int i = r.start; i < r.end; i++) {
@@ -453,6 +568,11 @@ void fastGemm(bool trans_a, int M, int N, int K,
         std::swap(lda0, lda1);
     }
 
+#if CV_TRY_RVV && CV_RVV
+    if (opt.use_rvv) {
+        opt_RVV::fastGemmKernel(M, N, K, alpha, a, lda0, lda1, packed_b, beta, c, ldc, sizeof(float), opt.multi_thread);
+    } else
+#endif
 #if CV_TRY_NEON
     if (opt.use_neon) {
         opt_NEON::fastGemmKernel(M, N, K, alpha, a, lda0, lda1, packed_b, beta, c, ldc, sizeof(float), opt.multi_thread);
@@ -500,6 +620,27 @@ void fastGemm(bool trans_a, bool trans_b, int ma, int na, int mb, int nb,
         return fast_gemm_thin(alpha, beta, M, N, K, a, lda0, lda1, b, ldb0, c, ldc, opt.multi_thread);
     }
 
+#ifdef HAVE_MLAS
+    const bool a_row_major = (lda0 == 1 || lda1 == 1);
+    const bool b_row_major = (ldb0 == 1 || ldb1 == 1);
+    if (!opt.use_rvv && a_row_major && b_row_major) {
+        const int phys_lda = std::max(lda0, lda1);
+        const int phys_ldb = std::max(ldb0, ldb1);
+        if (mlasSgemm(trans_a, trans_b, M, N, K,
+                      alpha, A, phys_lda, B, phys_ldb,
+                      beta, C, ldc)) {
+            return;
+        }
+    }
+#endif
+
+#if CV_TRY_RVV && CV_RVV
+    if (opt.use_rvv) {
+        opt_RVV::fastGemmKernel(M, N, K, alpha, a, lda0, lda1,
+                                b, ldb0, ldb1, beta,
+                                c, ldc, sizeof(float), opt.multi_thread);
+    } else
+#endif
 #if CV_TRY_NEON
     if (opt.use_neon) {
         opt_NEON::fastGemmKernel(M, N, K, alpha, a, lda0, lda1,
@@ -594,6 +735,34 @@ void fastGemmBatch(size_t batch, const size_t *A_offsets, const size_t *B_offset
         return;
     }
 
+#ifdef HAVE_MLAS
+    bool a_ok = false, b_ok = false;
+    bool mlas_trans_a = false, mlas_trans_b = false;
+    int  mlas_lda = 0, mlas_ldb = 0;
+    if (lda1 == 1)      { a_ok = true; mlas_trans_a = false; mlas_lda = lda0; }
+    else if (lda0 == 1) { a_ok = true; mlas_trans_a = true;  mlas_lda = lda1; }
+    if (ldb1 == 1)      { b_ok = true; mlas_trans_b = false; mlas_ldb = ldb0; }
+    else if (ldb0 == 1) { b_ok = true; mlas_trans_b = true;  mlas_ldb = ldb1; }
+    if (!opt.use_rvv && a_ok && b_ok) {
+        if (mlasSgemmBatch(batch, A_offsets, B_offsets, C_offsets,
+                            mlas_trans_a, mlas_trans_b, M, N, K,
+                            alpha, A, mlas_lda, B, mlas_ldb,
+                            beta, C, ldc)) {
+            return;
+        }
+    }
+#endif
+
+    if (M <= FAST_GEMM_THIN_TB_MAX_M && lda1 == 1 && ldb0 == 1 && ldb1 != 1) {
+        fastGemmThinTB(batch, A_offsets, B_offsets, C_offsets, M, N, K, alpha, A, lda0, B, ldb1, beta, C, ldc, opt.multi_thread);
+        return;
+    }
+
+#if CV_TRY_RVV && CV_RVV
+    if (opt.use_rvv) {
+        opt_RVV::fastGemmBatchKernel(batch, A_offsets, B_offsets, C_offsets, M, N, K, alpha, a, lda0, lda1, b, ldb0, ldb1, beta, c, ldc, sizeof(float));
+    } else
+#endif
 #if CV_TRY_NEON
     if (opt.use_neon) {
         opt_NEON::fastGemmBatchKernel(batch, A_offsets, B_offsets, C_offsets, M, N, K, alpha, a, lda0, lda1, b, ldb0, ldb1, beta, c, ldc, sizeof(float));
@@ -626,6 +795,11 @@ void fastGemmBatch(size_t batch, const size_t *A_offsets, const size_t *packed_B
     const char *b = (const char *)packed_B;
     char *c = (char *)C;
 
+#if CV_TRY_RVV && CV_RVV
+    if (opt.use_rvv) {
+        opt_RVV::fastGemmBatchKernel(batch, A_offsets, packed_B_offsets, C_offsets, M, N, K, alpha, a, lda0, lda1, b, beta, c, ldc, sizeof(float));
+    } else
+#endif
 #if CV_TRY_NEON
     if (opt.use_neon) {
         opt_NEON::fastGemmBatchKernel(batch, A_offsets, packed_B_offsets, C_offsets, M, N, K, alpha, a, lda0, lda1, b, beta, c, ldc, sizeof(float));
@@ -707,6 +881,11 @@ void fastGemmBatch(size_t batch,
         return;
     }
 
+#if CV_TRY_RVV && CV_RVV
+    if (opt.use_rvv) {
+        opt_RVV::fastGemmBatchKernel(batch, A_offsets.data(), B_offsets.data(), C_offsets.data(), M, N, K, alpha, a, lda0, lda1, b, ldb0, ldb1, beta, c, ldc, sizeof(float));
+    } else
+#endif
 #if CV_TRY_NEON
     if (opt.use_neon) {
         opt_NEON::fastGemmBatchKernel(batch, A_offsets.data(), B_offsets.data(), C_offsets.data(), M, N, K, alpha, a, lda0, lda1, b, ldb0, ldb1, beta, c, ldc, sizeof(float));
@@ -735,8 +914,8 @@ void fastGemmBatch(size_t batch,
 
 void pagedAttnQKGemm(
     const Mat& Q,const std::vector<Mat> &K, Mat& A,
-    int T_q, int Nq, int N_k, int T_s, int D,
-    const FastGemmOpt &opt
+    int T_q, int Nq, int N_k, int T_s, int D, size_t T_k,
+    float sm_scale, const FastGemmOpt &opt
 ) {
     size_t esz = Q.elemSize();
 
@@ -747,7 +926,7 @@ void pagedAttnQKGemm(
     CV_CheckTypeEQ(Q.type(), A.type(), "pagedAttnQKGemmKernel: Q and A should have the same type");
 
     CV_CheckTrue(
-        T_s % fastGemmNC(opt) == 0,
+        T_s % fastGemmNR(opt) == 0,
         "pagedAttnQKGemmKernel: T_s should be divisible by the macro tile size"
     );
 
@@ -768,7 +947,7 @@ void pagedAttnQKGemm(
         );
         CV_CheckEQ(shape_k[0], B, "pagedAttnQKGemmKernel: the batch size of K should be the same as A");
         CV_CheckEQ(shape_k[1], N_k, "pagedAttnQKGemmKernel: the number of heads in K should match that of Q");
-        CV_CheckEQ(shape_k[2], D * T_s, "pagedAttnQKGemmKernel: the head dimension of K should match that of Q and A");
+        CV_Assert(shape_k[2] == D * T_s);
     }
 
     std::vector<const char*> packed_K;
@@ -778,12 +957,21 @@ void pagedAttnQKGemm(
 
     char*a = A.ptr<char>();
     bool isQ3D = shape_q.size() == 3;
+#if CV_TRY_RVV && CV_RVV
+    if (opt.use_rvv)
+        opt_RVV::pagedAttnQKGemmKernel(
+            Q.ptr<const char>(), packed_K, a,
+            B, T_q, Nq, N_k, T_s, D, T_k,
+            sm_scale, esz, isQ3D
+        );
+    else
+#endif
 #if CV_TRY_NEON
     if (opt.use_neon)
         opt_NEON::pagedAttnQKGemmKernel(
             Q.ptr<const char>(), packed_K, a,
-            B, T_q, Nq, N_k, T_s, D,
-            esz, isQ3D
+            B, T_q, Nq, N_k, T_s, D, T_k,
+            sm_scale, esz, isQ3D
         );
     else
 #endif
@@ -791,8 +979,8 @@ void pagedAttnQKGemm(
     if (opt.use_avx2)
         opt_AVX2::pagedAttnQKGemmKernel(
             Q.ptr<const char>(), packed_K, a,
-            B, T_q, Nq, N_k, T_s, D,
-            esz, isQ3D
+            B, T_q, Nq, N_k, T_s, D, T_k,
+            sm_scale, esz, isQ3D
         );
     else
 #endif
@@ -800,8 +988,8 @@ void pagedAttnQKGemm(
     if (opt.use_avx)
         opt_AVX::pagedAttnQKGemmKernel(
             Q.ptr<const char>(), packed_K, a,
-            B, T_q, Nq, N_k, T_s, D,
-            esz, isQ3D
+            B, T_q, Nq, N_k, T_s, D, T_k,
+            sm_scale, esz, isQ3D
         );
     else
 #endif
@@ -809,15 +997,15 @@ void pagedAttnQKGemm(
     if (opt.use_lasx)
         opt_LASX::pagedAttnQKGemmKernel(
             Q.ptr<const char>(), packed_K, a,
-            B, T_q, Nq, N_k, T_s, D,
-            esz, isQ3D
+            B, T_q, Nq, N_k, T_s, D, T_k,
+            sm_scale, esz, isQ3D
         );
     else
 #endif
     cpu_baseline::pagedAttnQKGemmKernel(
         Q.ptr<const char>(), packed_K, a,
-        B, T_q, Nq, N_k, T_s, D,
-        esz, isQ3D
+        B, T_q, Nq, N_k, T_s, D, T_k,
+        sm_scale, esz, isQ3D
     );
 
 
@@ -826,7 +1014,7 @@ void pagedAttnQKGemm(
 
 void pagedAttnAVGemm(
     const Mat& A,const std::vector<Mat> &V, Mat& Out,
-    int T_q, int Nq, int N_k, int T_s, int D,
+    int T_q, int Nq, int N_k, int T_s, int D, int T_v,
     const FastGemmOpt &opt
 ) {
     size_t esz = A.elemSize();
@@ -867,11 +1055,20 @@ void pagedAttnAVGemm(
     }
 
     bool canonical_layout = shape(Out).size() == 3;
+#if CV_TRY_RVV && CV_RVV
+    if (opt.use_rvv)
+        opt_RVV::pagedAttnAVGemmKernel(
+            A.ptr<const char>(), packed_V, Out.ptr<char>(),
+            B, T_q, Nq, N_k, T_s, D, T_v,
+            esz, canonical_layout, fastGemmPackBSize(D, T_s, opt)
+        );
+    else
+#endif
 #if CV_TRY_NEON
     if (opt.use_neon)
         opt_NEON::pagedAttnAVGemmKernel(
             A.ptr<const char>(), packed_V, Out.ptr<char>(),
-            B, T_q, Nq, N_k, T_s, D,
+            B, T_q, Nq, N_k, T_s, D, T_v,
             esz, canonical_layout, fastGemmPackBSize(D, T_s, opt)
         );
     else
@@ -880,7 +1077,7 @@ void pagedAttnAVGemm(
     if (opt.use_avx2) {
         opt_AVX2::pagedAttnAVGemmKernel(
             A.ptr<const char>(), packed_V, Out.ptr<char>(),
-            B, T_q, Nq, N_k, T_s, D,
+            B, T_q, Nq, N_k, T_s, D, T_v,
             esz, canonical_layout, fastGemmPackBSize(D, T_s, opt)
         );
     }
@@ -890,7 +1087,7 @@ void pagedAttnAVGemm(
     if (opt.use_avx){
         opt_AVX::pagedAttnAVGemmKernel(
             A.ptr<const char>(), packed_V, Out.ptr<char>(),
-            B, T_q, Nq, N_k, T_s, D,
+            B, T_q, Nq, N_k, T_s, D, T_v,
             esz, canonical_layout, fastGemmPackBSize(D, T_s, opt)
         );
     }
@@ -900,7 +1097,7 @@ void pagedAttnAVGemm(
     if (opt.use_lasx){
         opt_LASX::pagedAttnAVGemmKernel(
             A.ptr<const char>(), packed_V, Out.ptr<char>(),
-            B, T_q, Nq, N_k, T_s, D,
+            B, T_q, Nq, N_k, T_s, D, T_v,
             esz, canonical_layout, fastGemmPackBSize(D, T_s, opt)
         );
     }
@@ -909,7 +1106,7 @@ void pagedAttnAVGemm(
     {
         cpu_baseline::pagedAttnAVGemmKernel(
                 A.ptr<const char>(), packed_V, Out.ptr<char>(),
-                B, T_q, Nq, N_k, T_s, D,
+                B, T_q, Nq, N_k, T_s, D, T_v,
                 esz, canonical_layout, fastGemmPackBSize(D, T_s, opt)
             );
 

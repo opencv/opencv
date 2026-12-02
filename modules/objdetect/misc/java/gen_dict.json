@@ -405,6 +405,8 @@
         }
     },
     "func_arg_fix" : {
-        "Aruco2_detectGridBoard" : { "board" : {"attrib" : []} }
+        "Aruco2_detectGridBoard" : { "board" : {"attrib" : []} },
+        "findChessboardCorners" : { "corners" : {"ctype" : "vector_Point2f"} },
+        "drawChessboardCorners" : { "corners" : {"ctype" : "vector_Point2f"} }
     }
 }

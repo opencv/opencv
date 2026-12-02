@@ -676,10 +676,36 @@ TEST(Imgproc_Blur, borderTypes)
     // should work like !BORDER_ISOLATED
     cv::blur(src_roi, dst, kernelSize, Point(-1, -1), BORDER_REPLICATE);
     Mat expected_dst =
-            (Mat_<uchar>(3, 3) << 170, 113, 170, 113, 28, 113, 170, 113, 170);
+            Mat_<uchar>({3, 3}, {170, 113, 170, 113, 28, 113, 170, 113, 170});
     EXPECT_EQ(expected_dst.type(), dst.type());
     EXPECT_EQ(expected_dst.size(), dst.size());
     EXPECT_DOUBLE_EQ(0.0, cvtest::norm(expected_dst, dst, NORM_INF));
+}
+
+TEST(Imgproc_Blur, inplace_roi)
+{
+    const int types[] = { CV_8UC1, CV_8UC3, CV_16UC1, CV_16SC1, CV_32SC1 };
+    const Rect rois[] = { Rect(0, 0, 64, 64), Rect(1, 0, 64, 64), Rect(0, 1, 64, 64), Rect(3, 2, 64, 64) };
+    for (int type : types)
+    {
+        for (int ksize = 3; ksize <= 5; ksize += 2)
+        {
+            for (const Rect& r : rois)
+            {
+                Mat img(80, 80, type);
+                randu(img, 0, 200);
+
+                Mat expected;
+                blur(img(r), expected, Size(ksize, ksize));
+
+                Mat roi = img(r);
+                blur(roi, roi, Size(ksize, ksize));
+
+                EXPECT_EQ(0, cvtest::norm(expected, roi, NORM_INF))
+                    << "type=" << typeToString(type) << " ksize=" << ksize << " roi=" << r;
+            }
+        }
+    }
 }
 
 TEST(Imgproc_GaussianBlur, borderTypes)
@@ -742,7 +768,7 @@ TEST(Imgproc_Sobel, borderTypes)
     int kernelSize = 3;
 
     /// ksize > src_roi.size()
-    Mat src = (Mat_<uchar>(3, 3) << 1, 2, 3, 4, 5, 6, 7, 8, 9), dst, expected_dst;
+    Mat src = Mat_<uchar>({3, 3}, {1, 2, 3, 4, 5, 6, 7, 8, 9}), dst, expected_dst;
     Mat src_roi = src(Rect(1, 1, 1, 1));
     src_roi.setTo(cv::Scalar::all(0));
 
@@ -765,7 +791,7 @@ TEST(Imgproc_Sobel, borderTypes)
 
     // should work like !BORDER_ISOLATED, so the function MUST read values in full matrix
     expected_dst =
-        (Mat_<short>(3, 3) << -15, 0, 15, -20, 0, 20, -15, 0, 15);
+        Mat_<short>({3, 3}, {-15, 0, 15, -20, 0, 20, -15, 0, 15});
     cv::Sobel(src_roi, dst, CV_16S, 1, 0, kernelSize, 1, 0, BORDER_REPLICATE);
     EXPECT_EQ(expected_dst.type(), dst.type());
     EXPECT_EQ(expected_dst.size(), dst.size());
@@ -789,21 +815,15 @@ TEST(Imgproc_Sobel, borderTypes)
 
 TEST(Imgproc_MorphEx, hitmiss_regression_8957)
 {
-    Mat_<uchar> src(3, 3);
-    src << 0, 255, 0,
-           0,   0, 0,
-           0, 255, 0;
-
+    Mat_<uchar> src({3, 3}, {0, 255, 0,
+                             0,   0, 0,
+                             0, 255, 0});
     Mat_<uchar> kernel = src / 255;
-
     Mat dst;
     cv::morphologyEx(src, dst, MORPH_HITMISS, kernel);
-
     Mat ref = Mat::zeros(3, 3, CV_8U);
     ref.at<uchar>(1, 1) = 255;
-
     ASSERT_DOUBLE_EQ(cvtest::norm(dst, ref, NORM_INF), 0.);
-
     src.at<uchar>(1, 1) = 255;
     ref.at<uchar>(0, 1) = 255;
     ref.at<uchar>(2, 1) = 255;
@@ -813,11 +833,9 @@ TEST(Imgproc_MorphEx, hitmiss_regression_8957)
 
 TEST(Imgproc_MorphEx, hitmiss_zero_kernel)
 {
-    Mat_<uchar> src(3, 3);
-    src << 0, 255, 0,
-           0,   0, 0,
-           0, 255, 0;
-
+    Mat_<uchar> src({3, 3}, {0, 255, 0,
+                             0,   0, 0,
+                             0, 255, 0});
     Mat_<uchar> kernel = Mat_<uchar>::zeros(3, 3);
 
     Mat dst;
@@ -987,24 +1005,57 @@ TEST(Imgproc_MedianBlur, regression_28385)
     ASSERT_EQ(out.size(), Size(100, 50000));
 }
 
+typedef testing::TestWithParam<testing::tuple<int, int, bool> > Imgproc_MedianBlurChannels;
+
+TEST_P(Imgproc_MedianBlurChannels, matches_independent_planes)
+{
+    const int channels = get<0>(GetParam());
+    const int ksize = get<1>(GetParam());
+    const bool inplace = get<2>(GetParam());
+    Mat storage(19, 21, CV_8UC(channels));
+    Mat src = storage(Rect(1, 1, 19, 17));
+    cv::theRNG().fill(src, RNG::UNIFORM, 0, 256);
+
+    std::vector<Mat> planes;
+    cv::split(src, planes);
+    for (Mat& plane : planes)
+        medianBlur(plane, plane, ksize);
+    Mat expected;
+    cv::merge(planes, expected);
+
+    Mat dst = inplace ? src : Mat();
+    medianBlur(src, dst, ksize);
+    ASSERT_EQ(src.size(), dst.size());
+    ASSERT_EQ(src.type(), dst.type());
+    EXPECT_EQ(0., cvtest::norm(dst, expected, NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Imgproc_MedianBlurChannels,
+                        testing::Combine(testing::Values(1, 2, 3, 4, 5, 6, 9),
+                                         testing::Values(3, 5, 7, 9), testing::Bool()));
+
 TEST(Imgproc_Sobel, s16_regression_13506)
 {
-    Mat src = (Mat_<short>(8, 16) << 127, 138, 130, 102, 118,  97,  76,  84, 124,  90, 146,  63, 130,  87, 212,  85,
-                                     164,   3,  51, 124, 151,  89, 154, 117,  36,  88, 116, 117, 180, 112, 147, 124,
-                                      63,  50, 115, 103,  83, 148, 106,  79, 213, 106, 135,  53,  79, 106, 122, 112,
-                                     218, 107,  81, 126,  78, 138,  85, 142, 151, 108, 104, 158, 155,  81, 112, 178,
-                                     184,  96, 187, 148, 150, 112, 138, 162, 222, 146, 128,  49, 124,  46, 165, 104,
-                                     119, 164,  77, 144, 186,  98, 106, 148, 155, 157, 160, 151, 156, 149,  43, 122,
-                                     106, 155, 120, 132, 159, 115, 126, 188,  44,  79, 164, 201, 153,  97, 139, 133,
-                                     133,  98, 111, 165,  66, 106, 131,  85, 176, 156,  67, 108, 142,  91,  74, 137);
-    Mat ref = (Mat_<short>(8, 16) <<     0,    0,    0,    0,     0,    0,    0,     0,     0,     0,     0,    0,    0,     0,     0,     0,
-                                     -1020, -796, -489, -469,  -247,  317,  760,  1429,  1983,  1384,   254, -459, -899, -1197, -1172, -1058,
-                                      2552, 2340, 1617,  591,     9,   96,  722,  1985,  2746,  1916,   676,    9, -635, -1115,  -779,  -380,
-                                      3546, 3349, 2838, 2206,  1388,  669,  938,  1880,  2252,  1785,  1083,  606,  180,  -298,  -464,  -418,
-                                       816,  966, 1255, 1652,  1619,  924,  535,   288,     5,   601,  1581, 1870, 1520,   625,  -627, -1260,
-                                      -782, -610, -395, -267,  -122,  -42, -317, -1378, -2293, -1451,   596, 1870, 1679,   763,   -69,  -394,
-                                      -882, -681, -463, -818, -1167, -732, -463, -1042, -1604, -1592, -1047, -334, -104,  -117,   229,   512,
-                                         0,    0,    0,    0,     0,    0,    0,     0,     0,     0,     0,    0,    0,     0,     0,     0);
+    Mat src = Mat_<short>({8, 16}, {
+            127, 138, 130, 102, 118,  97,  76,  84, 124,  90, 146,  63, 130,  87, 212,  85,
+            164,   3,  51, 124, 151,  89, 154, 117,  36,  88, 116, 117, 180, 112, 147, 124,
+            63,  50, 115, 103,  83, 148, 106,  79, 213, 106, 135,  53,  79, 106, 122, 112,
+            218, 107,  81, 126,  78, 138,  85, 142, 151, 108, 104, 158, 155,  81, 112, 178,
+            184,  96, 187, 148, 150, 112, 138, 162, 222, 146, 128,  49, 124,  46, 165, 104,
+            119, 164,  77, 144, 186,  98, 106, 148, 155, 157, 160, 151, 156, 149,  43, 122,
+            106, 155, 120, 132, 159, 115, 126, 188,  44,  79, 164, 201, 153,  97, 139, 133,
+            133,  98, 111, 165,  66, 106, 131,  85, 176, 156,  67, 108, 142,  91,  74, 137
+    });
+    Mat ref = Mat_<short>({8, 16}, {
+            0,    0,    0,    0,     0,    0,    0,     0,     0,     0,     0,    0,    0,     0,     0,     0,
+            -1020, -796, -489, -469,  -247,  317,  760,  1429,  1983,  1384,   254, -459, -899, -1197, -1172, -1058,
+            2552, 2340, 1617,  591,     9,   96,  722,  1985,  2746,  1916,   676,    9, -635, -1115,  -779,  -380,
+            3546, 3349, 2838, 2206,  1388,  669,  938,  1880,  2252,  1785,  1083,  606,  180,  -298,  -464,  -418,
+            816,  966, 1255, 1652,  1619,  924,  535,   288,     5,   601,  1581, 1870, 1520,   625,  -627, -1260,
+            -782, -610, -395, -267,  -122,  -42, -317, -1378, -2293, -1451,   596, 1870, 1679,   763,   -69,  -394,
+            -882, -681, -463, -818, -1167, -732, -463, -1042, -1604, -1592, -1047, -334, -104,  -117,   229,   512,
+            0,    0,    0,    0,     0,    0,    0,     0,     0,     0,     0,    0,    0,     0,     0,     0
+    });
     Mat dst;
     Sobel(src, dst, CV_16S, 0, 1, 5);
     ASSERT_EQ(0.0, cvtest::norm(dst, ref, NORM_INF));
@@ -1074,6 +1125,62 @@ TEST(Imgproc, morphologyEx_small_input_22893)
 
     ASSERT_EQ(0, cvtest::norm(result, gold, NORM_INF));
 }
+
+// See https://github.com/opencv/opencv/issues/29798
+// cv::Mat_<bool>::depth() returns CV_Bool in 5.0, where it was CV_8U in 4.x, so
+// morphological operations should keep accepting boolean masks as binary input.
+typedef TestWithParam< tuple<int, int, int> > Imgproc_Morphology_Bool;
+
+TEST_P(Imgproc_Morphology_Bool, bool_mask_29798)
+{
+    const int op         = get<0>(GetParam());
+    const int shape      = get<1>(GetParam());
+    const int borderType = get<2>(GetParam());
+
+    Mat_<bool> mask(7, 9, false);
+    mask(1, 1) = true;
+    mask(2, 2) = true;
+    mask(2, 3) = true;
+    mask(3, 3) = true;
+    mask(5, 6) = true;
+    mask(5, 7) = true;
+    mask(6, 7) = true;
+
+    Mat_<uchar> ref;
+    mask.convertTo(ref, CV_8U);
+
+    ASSERT_EQ(mask.depth(), CV_Bool);
+
+    Mat kernel = getStructuringElement(shape, Size(3, 3));
+
+    Mat result_bool, result_ref, result_8u;
+    ASSERT_NO_THROW(morphologyEx(mask, result_bool, op, kernel, Point(-1, -1), 1, borderType));
+    morphologyEx(ref, result_ref, op, kernel, Point(-1, -1), 1, borderType);
+
+    EXPECT_EQ(result_bool.depth(), CV_Bool);
+    result_bool.convertTo(result_8u, CV_8U);
+    EXPECT_EQ(0, cvtest::norm(result_8u, result_ref, NORM_INF));
+
+    // The issue reports cv::dilate directly, so cover it in-place and with several iterations too.
+    Mat_<bool> inplace = mask.clone();
+    Mat_<uchar> inplace_ref = ref.clone();
+    ASSERT_NO_THROW(cv::dilate(inplace, inplace, kernel, Point(-1, -1), 2, borderType));
+    cv::erode(inplace, inplace, kernel, Point(-1, -1), 2, borderType);
+    cv::dilate(inplace_ref, inplace_ref, kernel, Point(-1, -1), 2, borderType);
+    cv::erode(inplace_ref, inplace_ref, kernel, Point(-1, -1), 2, borderType);
+
+    Mat inplace_8u;
+    inplace.convertTo(inplace_8u, CV_8U);
+    EXPECT_EQ(0, cvtest::norm(inplace_8u, inplace_ref, NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Imgproc_Morphology_Bool,
+    Combine(
+        Values(MORPH_ERODE, MORPH_DILATE, MORPH_OPEN, MORPH_CLOSE),
+        Values(MORPH_RECT, MORPH_CROSS, MORPH_ELLIPSE),
+        Values(BORDER_CONSTANT, BORDER_REPLICATE, BORDER_REFLECT, BORDER_REFLECT_101)
+    )
+);
 
 TEST(Imgproc_sepFilter2D, identity)
 {
@@ -1246,5 +1353,358 @@ TEST_P(Imgproc_sepFilter2D_types, simple)
 INSTANTIATE_TEST_CASE_P(/**/, Imgproc_sepFilter2D_types,
     testing::Values(CV_16S, CV_32F, CV_64F),
 );
+
+// Verify that the tiled parallel FilterEngine path produces bit-exact results
+// compared to the sequential (single-threaded) path for large images.
+
+typedef tuple<Size, int, int, int> ParallelFilterParams;
+typedef TestWithParam<ParallelFilterParams>  ImgProc_ParallelFilter;
+
+static void runFilter(const Mat& src, Mat& dst, int borderType, bool isSep)
+{
+    if (isSep)
+    {
+        Mat kx = Mat_<float>({1, 3}, {0.25f, 0.5f, 0.25f});
+        Mat ky = Mat_<float>({3, 1}, {0.25f, 0.5f, 0.25f});
+        cv::sepFilter2D(src, dst, -1, kx, ky, Point(-1, -1), 0, borderType);
+    }
+    else
+    {
+        Mat kernel = Mat_<float>({3, 3}, {
+                1/16.f, 2/16.f, 1/16.f,
+                2/16.f, 4/16.f, 2/16.f,
+                1/16.f, 2/16.f, 1/16.f
+        });
+        cv::filter2D(src, dst, -1, kernel, Point(-1, -1), 0, borderType);
+    }
+}
+
+class ScopedThreadsGuard
+{
+public:
+    ScopedThreadsGuard() : old_threads(getNumThreads()) {}
+    ~ScopedThreadsGuard() { setNumThreads(old_threads); }
+    void set(int n) { setNumThreads(n); }
+private:
+    int old_threads;
+};
+
+TEST_P(ImgProc_ParallelFilter, accuracy)
+{
+    const Size sz         = get<0>(GetParam());
+    const int  type       = get<1>(GetParam());
+    const int  borderType = get<2>(GetParam());
+    const bool isSep      = get<3>(GetParam()) != 0;
+
+    Mat src(sz, type);
+    randu(src, 0, 256);
+
+    ScopedThreadsGuard threadsGuard;
+    const int prev_threads = getNumThreads();
+
+    // Parallel run — use at least 2 threads to exercise the tiled path.
+    threadsGuard.set(std::max(2, prev_threads));
+    Mat dst_par;
+    runFilter(src, dst_par, borderType, isSep);
+
+    // Sequential reference.
+    threadsGuard.set(1);
+    Mat dst_seq;
+    runFilter(src, dst_seq, borderType, isSep);
+
+    Mat diff;
+    double max_err = 0;
+    absdiff(dst_par, dst_seq, diff);
+    minMaxLoc(diff.reshape(1), nullptr, &max_err);
+    EXPECT_EQ(0.0, max_err) << "Parallel and sequential filter results differ";
+}
+
+INSTANTIATE_TEST_CASE_P(FullImage, ImgProc_ParallelFilter,
+    Combine(
+        Values(Size(1200, 1200), Size(2000, 1000)),
+        Values(CV_8UC1, CV_8UC3, CV_32FC1),
+        Values(BORDER_DEFAULT, BORDER_CONSTANT),
+        Values(0, 1) // 0 = filter2D, 1 = sepFilter2D
+    )
+);
+
+// Verify compound morphological operations (in-place second pass) are bitexact.
+TEST(ImgProc_ParallelFilter, morphology_compound)
+{
+    const Size sz(1920, 1080);
+    const int types[]   = { CV_8UC1, CV_8UC3 };
+    const int morphOps[] = { MORPH_OPEN, MORPH_CLOSE, MORPH_TOPHAT, MORPH_BLACKHAT };
+
+    for (int ti = 0; ti < 2; ti++)
+    {
+        Mat src(sz, types[ti]);
+        randu(src, 0, 256);
+
+        for (int oi = 0; oi < 4; oi++)
+        {
+            ScopedThreadsGuard threadsGuard;
+            threadsGuard.set(std::max(2, getNumThreads()));
+            Mat dst_par;
+            cv::morphologyEx(src, dst_par, morphOps[oi], Mat());
+
+            threadsGuard.set(1);
+            Mat dst_seq;
+            cv::morphologyEx(src, dst_seq, morphOps[oi], Mat());
+
+            Mat diff;
+            double max_err = 0;
+            absdiff(dst_par, dst_seq, diff);
+            minMaxLoc(diff.reshape(1), nullptr, &max_err);
+            EXPECT_EQ(0.0, max_err)
+                << "morphOp=" << morphOps[oi]
+                << " type=" << types[ti]
+                << ": parallel vs sequential results differ";
+        }
+    }
+}
+
+// Regression test for ndsrvp HAL filter padding robustness:
+// Exercises extreme-but-valid anchor positions with small images and large kernels
+// to ensure HAL implementations handle boundary-dominated padding correctly.
+TEST(Imgproc_Filter2D, padding_bounds_extreme_anchor)
+{
+    // Case 1: 1x1 image, large kernel, anchor at far right
+    {
+        Mat src = Mat_<uchar>({1, 1}, {128});
+        Mat kernel = Mat::ones(1, 7, CV_32F) / 7.0f;
+        Mat dst;
+        Point anchor(6, 0);
+        EXPECT_NO_THROW(cv::filter2D(src, dst, -1, kernel, anchor, 0, BORDER_REPLICATE));
+        EXPECT_EQ(dst.size(), src.size());
+        EXPECT_NEAR(dst.at<uchar>(0, 0), 128, 1);
+    }
+
+    // Case 2: 1x1 image, large kernel, anchor at far left
+    {
+        Mat src = Mat_<uchar>({1, 1}, {200});
+        Mat kernel = Mat::ones(1, 9, CV_32F) / 9.0f;
+        Mat dst;
+        Point anchor(0, 0);
+        EXPECT_NO_THROW(cv::filter2D(src, dst, -1, kernel, anchor, 0, BORDER_REPLICATE));
+        EXPECT_EQ(dst.size(), src.size());
+        EXPECT_NEAR(dst.at<uchar>(0, 0), 200, 1);
+    }
+
+    // Case 3: 2x2 image, 11x11 kernel, various anchors
+    {
+        Mat src = Mat_<uchar>({2, 2}, {100, 150, 200, 250});
+        Mat kernel = Mat::ones(11, 11, CV_32F) / 121.0f;
+        Mat dst;
+        for (int ax : {0, 5, 10}) {
+            for (int ay : {0, 5, 10}) {
+                Point anchor(ax, ay);
+                EXPECT_NO_THROW(cv::filter2D(src, dst, -1, kernel, anchor, 0, BORDER_REPLICATE));
+                EXPECT_EQ(dst.size(), src.size());
+            }
+        }
+    }
+
+    // Case 4: ROI near edge of larger image (non-zero offset)
+    {
+        Mat full(10, 10, CV_8UC1, Scalar(100));
+        Mat roi = full(Rect(8, 8, 2, 2));
+        Mat kernel = Mat::ones(5, 5, CV_32F) / 25.0f;
+        Mat dst;
+        EXPECT_NO_THROW(cv::filter2D(roi, dst, -1, kernel, Point(4, 4), 0, BORDER_REPLICATE));
+        EXPECT_EQ(dst.size(), roi.size());
+        EXPECT_NO_THROW(cv::filter2D(roi, dst, -1, kernel, Point(0, 0), 0, BORDER_REPLICATE));
+        EXPECT_EQ(dst.size(), roi.size());
+    }
+
+    // Case 5: all border types with all valid anchors for wide kernel on narrow image
+    {
+        Mat src = Mat_<uchar>({1, 3}, {10, 20, 30});
+        Mat kernel = Mat::ones(1, 15, CV_32F) / 15.0f;
+        Mat dst;
+        int borderTypes[] = {BORDER_REPLICATE, BORDER_REFLECT, BORDER_REFLECT_101, BORDER_CONSTANT};
+        for (int bt : borderTypes) {
+            for (int ax = 0; ax < 15; ax++) {
+                EXPECT_NO_THROW(cv::filter2D(src, dst, -1, kernel, Point(ax, 0), 0, bt))
+                    << "borderType=" << bt << " anchor_x=" << ax;
+                EXPECT_EQ(dst.size(), src.size());
+            }
+        }
+    }
+}
+
+// Regression test: small ROI with BORDER_ISOLATED and kernel larger than ROI width.
+// The HAL must handle the case where border regions dominate the center span.
+TEST(Imgproc_Filter2D, padding_bounds_roi_isolated)
+{
+    Mat full(20, 20, CV_8UC1, Scalar(100));
+    Mat roi = full(Rect(5, 5, 3, 3));
+    roi.setTo(Scalar(200));
+
+    Mat kernel = Mat::ones(7, 7, CV_32F) / 49.0f;
+    Mat dst;
+
+    for (int ax = 0; ax < 7; ax++) {
+        for (int ay = 0; ay < 7; ay++) {
+            EXPECT_NO_THROW(
+                cv::filter2D(roi, dst, -1, kernel, Point(ax, ay), 0,
+                             BORDER_REPLICATE | BORDER_ISOLATED))
+                << "anchor=(" << ax << "," << ay << ")";
+            EXPECT_EQ(dst.size(), roi.size());
+            double minv, maxv;
+            minMaxLoc(dst, &minv, &maxv);
+            EXPECT_NEAR(minv, 200, 1) << "anchor=(" << ax << "," << ay << ")";
+            EXPECT_NEAR(maxv, 200, 1) << "anchor=(" << ax << "," << ay << ")";
+        }
+    }
+}
+
+class FastFilterEngineTest : public ::testing::Test {
+  protected:
+      void SetUp() override {
+          // Prepare separable kernels (3x3 averaging filter [1, 1, 1]).
+          kX = cv::Mat::ones(1, 3, CV_32F) / 3.0f;
+          kY = cv::Mat::ones(3, 1, CV_32F) / 3.0f;
+      }
+
+      cv::Mat kX, kY;
+};
+
+TEST_F(FastFilterEngineTest, Submatrix) {
+    // num_threads == 2 triggers the fast path.
+    for(int num_threads : {1, 2}) {
+        setNumThreads(num_threads);
+        Mat1b parent(1200, 1200, 255);
+        Mat roi = parent(Rect(100, 100, 1024, 1024));
+        roi.setTo(Scalar(0));
+        Mat dst;
+
+        sepFilter2D(roi, dst, -1, kX, kY, Point(-1, -1), 0, BORDER_REPLICATE);
+
+        // Before fix in fast path: dst.at<uchar>(0,0) == 0 (treated as isolated).
+        // With fix in fast path: dst.at<uchar>(0,0) > 0 (correctly reads 255 padding from parent).
+        EXPECT_GT(dst.at<uchar>(0, 0), 0);
+
+        // Filter in-place directly into 'roi' (dst == roi).
+        sepFilter2D(roi, roi, -1, kX, kY, Point(-1, -1), 0, BORDER_REPLICATE);
+
+        // Before fix in fast path: roi.at<uchar>(0,0) == 0 (cloned only ROI, lost parent padding).
+        // With fix in fast path: roi.at<uchar>(0,0) > 0 (clones required_region including padding).
+        EXPECT_GT(roi.at<uchar>(0, 0), 0);
+    }
+}
+
+TEST_F(FastFilterEngineTest, FullImage) {
+    // num_threads == 2 triggers the fast path.
+    for(int num_threads : {1, 2}) {
+        setNumThreads(num_threads);
+        Mat1b img(1024, 1024, 100);
+
+        Mat dst;
+
+        sepFilter2D(img, dst, -1, kX, kY, Point(-1, -1), 0, BORDER_REPLICATE);
+
+        // Verifies direct pass-through (src_copy = src) executes correctly.
+        EXPECT_EQ(dst.at<uchar>(0, 0), 100);
+
+        // Filter in-place directly into 'img' (dst == img).
+        sepFilter2D(img, img, -1, kX, kY, Point(-1, -1), 0, BORDER_REPLICATE);
+
+        // Verifies that full-image cloning (src.clone()) executes correctly without memory corruption.
+        EXPECT_EQ(img.at<uchar>(0, 0), 100);
+    }
+}
+
+TEST(Imgproc_Gabor, invalid_parameters)
+{
+    EXPECT_THROW(cv::getGaborKernel(Size(5, 5), 0, 0, 1.0, 1.0), cv::Exception);
+    EXPECT_THROW(cv::getGaborKernel(Size(5, 5), 1.0, 0, 1.0, 0), cv::Exception);
+    EXPECT_THROW(cv::getGaborKernel(Size(5, 5), 1.0, 0, 0, 1.0), cv::Exception);
+}
+
+typedef testing::TestWithParam<tuple<int, int, int> > Imgproc_BoxFilterInplaceROI;
+
+TEST_P(Imgproc_BoxFilterInplaceROI, accuracy)
+{
+    const int depth = get<0>(GetParam()), cn = get<1>(GetParam()), border = get<2>(GetParam());
+    Mat original(27, 29, CV_MAKETYPE(depth, cn));
+    RNG(137).fill(original, RNG::UNIFORM, -2., 2.);
+    const Rect regions[] = {Rect(3, 4, 19, 17), Rect(10, 4, 19, 17),
+                            Rect(3, 10, 19, 17), Rect(10, 10, 19, 17), Rect(0, 0, 29, 27)};
+    const Size kernels[] = {Size(3, 5), Size(5, 3)};
+    const Point anchors[] = {Point(-1, -1), Point(0, 1)};
+    for (const Rect& region : regions)
+        for (const Size& kernel : kernels)
+            for (const Point& anchor : anchors)
+                for (int normalize = 0; normalize < 2; ++normalize)
+                {
+                    SCOPED_TRACE(testing::Message() << region << " kernel=" << kernel
+                                 << " anchor=" << anchor << " normalize=" << normalize);
+                    Mat reference, expected = original.clone(), actual = original.clone();
+                    cv::boxFilter(original(region), reference, -1, kernel, anchor, normalize != 0, border);
+                    reference.copyTo(expected(region));
+                    Mat roi = actual(region);
+                    cv::boxFilter(roi, roi, -1, kernel, anchor, normalize != 0, border);
+                    EXPECT_LE(cvtest::norm(expected, actual, NORM_INF), depth == CV_32F ? 1e-6 : 1e-12);
+                }
+}
+
+INSTANTIATE_TEST_CASE_P(Imgproc, Imgproc_BoxFilterInplaceROI, testing::Combine(
+    testing::Values(CV_32F, CV_64F), testing::Values(1, 3, 5),
+    testing::Values(BORDER_CONSTANT, BORDER_REPLICATE, BORDER_REFLECT_101)));
+
+
+TEST(Imgproc_BoxFilter, small_roi_parent_border)
+{
+    const int borders[] = { BORDER_CONSTANT, BORDER_REPLICATE, BORDER_REFLECT, BORDER_REFLECT_101 };
+    const Rect rois[] = { Rect(7, 4, 1, 4), Rect(0, 6, 2, 2), Rect(6, 7, 2, 1),
+                          Rect(3, 0, 2, 4), Rect(3, 3, 2, 4) };
+    const Size ksizes[] = { Size(5, 3), Size(3, 5), Size(3, 3), Size(5, 5), Size(2, 4) };
+    for (int type : { CV_32FC1, CV_32FC3, CV_64FC1 })
+    for (int border : borders)
+    for (const Rect& r : rois)
+    for (const Size& k : ksizes)
+    for (int ay = 0; ay < k.height; ay++)
+    for (int ax = 0; ax < k.width; ax++)
+    for (int inplace = 0; inplace < 2; inplace++)
+    {
+        SCOPED_TRACE(testing::Message() << "type=" << typeToString(type) << " border=" << border
+                     << " roi=" << r << " ksize=" << k << " anchor=" << Point(ax, ay)
+                     << " inplace=" << inplace);
+        Mat img(8, 8, type);
+        randu(img, 0, 100);
+        const int cn = img.channels();
+        Mat img64;
+        img.convertTo(img64, CV_64F);
+        Mat expected(r.size(), CV_MAKETYPE(CV_64F, cn));
+        for (int y = 0; y < r.height; y++)
+        for (int x = 0; x < r.width; x++)
+        for (int c = 0; c < cn; c++)
+        {
+            double s = 0;
+            for (int i = 0; i < k.height; i++)
+            for (int j = 0; j < k.width; j++)
+            {
+                int py = borderInterpolate(r.y + y - ay + i, img.rows, border);
+                int px = borderInterpolate(r.x + x - ax + j, img.cols, border);
+                if (py >= 0 && px >= 0)
+                    s += img64.ptr<double>(py)[px*cn + c];
+            }
+            expected.ptr<double>(y)[x*cn + c] = s;
+        }
+
+        Mat dst;
+        if (inplace)
+        {
+            dst = img(r);
+            boxFilter(dst, dst, -1, k, Point(ax, ay), false, border);
+        }
+        else
+            boxFilter(img(r), dst, -1, k, Point(ax, ay), false, border);
+        Mat dst64;
+        dst.convertTo(dst64, CV_64F);
+        EXPECT_LE(cvtest::norm(expected, dst64, NORM_INF), 1e-3);
+    }
+}
+
 
 }} // namespace

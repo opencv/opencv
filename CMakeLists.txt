@@ -32,6 +32,10 @@ if(POLICY CMP0148)
   cmake_policy(SET CMP0148 OLD)  # CMake 3.27+: use CMake FindPythonInterp and FindPythonLib if available.
 endif()
 
+if(POLICY CMP0218)
+  cmake_policy(SET CMP0218 NEW)  # Suppress warning for CMAKE_WARN_DEPRECATED in CMake 4.4.0+
+endif()
+
 #
 # Configure OpenCV CMake hooks
 #
@@ -75,6 +79,12 @@ project(OpenCV CXX C)
 
 if(OPENCV_WORKAROUND_CMAKE_20989)
   set(CMAKE_SYSTEM_PROCESSOR ${CMAKE_SYSTEM_PROCESSOR_BACKUP})
+endif()
+
+include(CheckLanguage)
+check_language(ASM)
+if(CMAKE_ASM_COMPILER)
+  enable_language(ASM)
 endif()
 
 enable_testing()
@@ -144,6 +154,7 @@ OCV_OPTION(BUILD_JASPER             "Build libjasper from source"        (WIN32 
 OCV_OPTION(BUILD_JPEG               "Build libjpeg from source"          (WIN32 OR ANDROID OR APPLE OR OPENCV_FORCE_3RDPARTY_BUILD) )
 OCV_OPTION(BUILD_PNG                "Build libpng from source"           (WIN32 OR ANDROID OR APPLE OR OPENCV_FORCE_3RDPARTY_BUILD) )
 OCV_OPTION(BUILD_WEBP               "Build WebP from source"             (((WIN32 OR ANDROID OR APPLE) AND NOT WINRT) OR OPENCV_FORCE_3RDPARTY_BUILD) )
+OCV_OPTION(BUILD_HARFBUZZ           "Build HarfBuzz from source"         (WIN32 OR ANDROID OR APPLE OR OPENCV_FORCE_3RDPARTY_BUILD) )
 OCV_OPTION(BUILD_TBB                "Download and build TBB from source" (ANDROID OR OPENCV_FORCE_3RDPARTY_BUILD) )
 OCV_OPTION(BUILD_IPP_IW             "Build IPP IW from source"           (NOT MINGW OR OPENCV_FORCE_3RDPARTY_BUILD) IF (X86_64 OR X86) AND NOT WINRT )
 OCV_OPTION(BUILD_ITT                "Build Intel ITT from source"
@@ -168,7 +179,7 @@ OCV_OPTION(WITH_CAP_IOS "Enable iOS video capture" ON
 OCV_OPTION(WITH_CAROTENE "Use NVidia carotene acceleration library for ARM platform" (NOT CV_DISABLE_OPTIMIZATION)
   VISIBLE_IF (ARM OR AARCH64) AND NOT IOS AND NOT XROS)
 OCV_OPTION(WITH_KLEIDICV "Use KleidiCV library for ARM platforms" (NOT CV_DISABLE_OPTIMIZATION)
-  VISIBLE_IF (AARCH64 AND (ANDROID OR UNIX)))
+  VISIBLE_IF (AARCH64 AND (ANDROID OR UNIX OR CV_CLANG_CL)))
 OCV_OPTION(WITH_NDSRVP "Use Andes RVP extension" (NOT CV_DISABLE_OPTIMIZATION)
   VISIBLE_IF RISCV)
 OCV_OPTION(WITH_HAL_RVV "Use HAL RVV optimizations" (NOT CV_DISABLE_OPTIMIZATION)
@@ -193,6 +204,9 @@ OCV_OPTION(WITH_CUBLAS "Include NVidia Cuda Basic Linear Algebra Subprograms (BL
 OCV_OPTION(WITH_CUDNN "Include NVIDIA CUDA Deep Neural Network (cuDNN) library support" WITH_CUDA
   VISIBLE_IF WITH_CUDA
   VERIFY HAVE_CUDNN)
+OCV_OPTION(WITH_CUDNNJIT "Include NVIDIA CUDA Deep Neural Network (cuDNN) graph API support with runtime compiled (JIT) engines, used only when WITH_CUDNN is off" OFF
+  VISIBLE_IF WITH_CUDA
+  VERIFY HAVE_CUDNNJIT OR HAVE_CUDNN)
 OCV_OPTION(WITH_NVCUVID "Include NVidia Video Decoding library support" ON
   VISIBLE_IF WITH_CUDA
   VERIFY HAVE_NVCUVID)
@@ -224,6 +238,9 @@ OCV_OPTION(WITH_WAYLAND "Include Wayland support" OFF
 OCV_OPTION(WITH_IPP "Include Intel IPP support" (NOT MINGW AND NOT CV_DISABLE_OPTIMIZATION)
   VISIBLE_IF (X86_64 OR X86) AND NOT WINRT AND NOT IOS AND NOT XROS
   VERIFY HAVE_IPP)
+OCV_OPTION(WITH_ARMPL "Include ARM Performance Libraries support (auto-download)" OFF
+   VISIBLE_IF (AARCH64 OR ARM64) AND NOT WINRT AND NOT IOS AND NOT XROS
+   VERIFY HAVE_ARMPL)
 OCV_OPTION(WITH_VULKAN "Include Vulkan support" OFF
   VISIBLE_IF TRUE
   VERIFY HAVE_VULKAN)
@@ -249,6 +266,9 @@ OCV_OPTION(WITH_JPEGXL "Include JPEG XL support" OFF
 OCV_OPTION(WITH_WEBP "Include WebP support" ON
   VISIBLE_IF NOT WINRT
   VERIFY HAVE_WEBP)
+OCV_OPTION(WITH_HARFBUZZ "Enable HarfBuzz text shaping for putText/getTextSize" ON
+  VISIBLE_IF TRUE
+  VERIFY HAVE_HARFBUZZ)
 OCV_OPTION(WITH_OPENEXR "Include ILM support via OpenEXR" (WIN32 OR ANDROID OR APPLE) OR NOT CMAKE_CROSSCOMPILING
   VISIBLE_IF NOT APPLE_FRAMEWORK AND NOT WINRT
   VERIFY HAVE_OPENEXR)
@@ -496,7 +516,12 @@ OCV_OPTION(ENABLE_CUDA_FIRST_CLASS_LANGUAGE "Enable CUDA as a first class langua
 OCV_OPTION(ENABLE_PYLINT              "Add target with Pylint checks"                            (BUILD_DOCS OR BUILD_EXAMPLES) IF (NOT CMAKE_CROSSCOMPILING AND NOT APPLE_FRAMEWORK) )
 OCV_OPTION(ENABLE_FLAKE8              "Add target with Python flake8 checker"                    (BUILD_DOCS OR BUILD_EXAMPLES) IF (NOT CMAKE_CROSSCOMPILING AND NOT APPLE_FRAMEWORK) )
 
-OCV_OPTION(WITH_UNIFONT               "Build 'uni' font (WQY MicroHei) into OpenCV"              (NOT BUILD_opencv_js)
+# Optional built-in fonts. Only the "sans" font (Rubik) is always compiled into imgproc;
+# the others cost ~150 KB (italic) and ~2 MB (uni) of library size and can instead be
+# supplied at run time as external files via cv::FontFace::setBuiltinFont().
+OCV_OPTION(WITH_ITALICFONT            "Build 'italic' font (Rubik Italic) into OpenCV"           OFF
+           VERIFY HAVE_ITALICFONT)
+OCV_OPTION(WITH_UNIFONT               "Build 'uni' font (WQY MicroHei) into OpenCV"              OFF
            VERIFY HAVE_UNIFONT)
 
 if(ENABLE_IMPL_COLLECTION)
@@ -645,6 +670,25 @@ if(ENABLE_CUDA_FIRST_CLASS_LANGUAGE)
   endif()
 endif()
 
+# --- HIP/ROCm Support ---
+OCV_OPTION(WITH_HIP "Include AMD ROCm/HIP support" OFF)
+if(WITH_HIP AND CMAKE_VERSION VERSION_LESS "3.21")
+  message(WARNING "HIP: CMake 3.21 or newer is required, found ${CMAKE_VERSION}. HIP support disabled.")
+elseif(WITH_HIP)
+  include(CheckLanguage)
+  check_language(HIP)
+  if(CMAKE_HIP_COMPILER)
+    # Must precede enable_language(HIP): CMake caches its own CMAKE_HIP_ARCHITECTURES there,
+    # taken from the GPUs of the build machine.
+    include(cmake/OpenCVHipArchitectures.cmake)
+    ocv_hip_select_architectures()
+    if(OCV_HIP_ARCH_FOUND)
+      enable_language(HIP)
+    endif()
+  endif()
+  include(cmake/OpenCVDetectHIP.cmake)
+endif()
+
 # ----------------------------------------------------------------------------
 #       CHECK FOR SYSTEM LIBRARIES, OPTIONS, ETC..
 # ----------------------------------------------------------------------------
@@ -758,6 +802,7 @@ endif()
 include(cmake/OpenCVFindFrameworks.cmake)
 
 include(cmake/OpenCVFindLibsGrfmt.cmake)
+include(cmake/OpenCVFindHarfBuzz.cmake)
 include(cmake/OpenCVFindLibsGUI.cmake)
 include(cmake/OpenCVFindLibsVideo.cmake)
 include(cmake/OpenCVFindLibsPerf.cmake)
@@ -903,6 +948,13 @@ if(HAVE_FASTCV)
   endif()
 endif()
 
+if(HAVE_ARMPL)
+  ocv_debug_message(STATUS "Enable ARMPL acceleration")
+  if(NOT ";${OpenCV_HAL};" MATCHES ";armpl;")
+    set(OpenCV_HAL "armpl_hal;${OpenCV_HAL}")
+  endif()
+endif()
+
 if(HAVE_KLEIDICV)
   ocv_debug_message(STATUS "Enable KleidiCV acceleration")
   if(NOT ";${OpenCV_HAL};" MATCHES ";kleidicv;")
@@ -947,6 +999,14 @@ foreach(hal ${OpenCV_HAL})
       list(APPEND OpenCV_USED_HAL "fastcv (ver ${FASTCV_HAL_VERSION})")
     else()
       message(STATUS "FastCV: fastcv is not available, disabling fastcv...")
+    endif()
+  elseif(hal STREQUAL "armpl_hal")
+    if((ARM OR AARCH64 OR ARM64) AND NOT WINRT AND NOT IOS AND NOT XROS)
+      add_subdirectory(hal/armpl)
+      ocv_hal_register(ARMPL_HAL_LIBRARIES ARMPL_HAL_HEADERS ARMPL_HAL_INCLUDE_DIRS)
+      list(APPEND OpenCV_USED_HAL "ARMPL (ver ${ARMPL_HAL_VERSION})")
+    else()
+      message(STATUS "ARMPL: ARM Performance Libraries not available on this platform, disabling armpl...")
     endif()
   elseif(hal STREQUAL "kleidicv")
     add_subdirectory(hal/kleidicv)
@@ -1022,6 +1082,7 @@ ocv_register_modules()
 
 # Generate targets for documentation
 add_subdirectory(doc)
+add_subdirectory(docs_sphinx)
 
 # various data that is used by cv libraries and/or demo applications.
 # add_subdirectory(data)
@@ -1292,6 +1353,7 @@ ocv_build_features_string(docs_status
     IF TARGET doxygen_cpp THEN "doxygen"
     IF TARGET doxygen_python THEN "python"
     IF TARGET doxygen_javadoc THEN "javadoc"
+    IF TARGET sphinx THEN "sphinx"
     IF BUILD_opencv_js OR DEFINED OPENCV_JS_LOCATION THEN "js"
     ELSE "NO"
 )
@@ -1414,8 +1476,15 @@ if(WITH_VTK OR HAVE_VTK)
   status("    VTK support:" HAVE_VTK THEN "YES (ver ${VTK_VERSION})" ELSE NO)
 endif()
 
-if(WITH_UNIFONT OR HAVE_UNIFONT)
-  status("    Built-in Unicode font:" HAVE_UNIFONT THEN "YES" ELSE "NO")
+if(HAVE_HARFBUZZ)
+  set(_builtin_fonts "sans")
+  if(HAVE_ITALICFONT)
+    set(_builtin_fonts "${_builtin_fonts} italic")
+  endif()
+  if(HAVE_UNIFONT)
+    set(_builtin_fonts "${_builtin_fonts} uni")
+  endif()
+  status("    Built-in fonts:" "${_builtin_fonts}")
 endif()
 
 # ========================== MEDIA IO ==========================
@@ -1452,11 +1521,7 @@ if(WITH_WEBP OR HAVE_WEBP)
 endif()
 
 if(WITH_AVIF OR HAVE_AVIF)
-  if(libavif_VERSION)
-    status("    AVIF:" AVIF_FOUND THEN "${AVIF_LIBRARY} (ver ${libavif_VERSION})" ELSE "NO")
-  else()
-    status("    AVIF:" AVIF_FOUND THEN "${AVIF_LIBRARY}" ELSE "NO")
-  endif()
+  status("    AVIF:" AVIF_FOUND THEN "${AVIF_LIBRARY} (ver ${AVIF_VERSION})" ELSE "NO")
 endif()
 
 if(WITH_SPNG)
@@ -1468,7 +1533,11 @@ if(WITH_SPNG)
 
   status("      Metadata Support:" "EXIF XMP ICC") # SPNG does not support cICP chunk.
 elseif(WITH_PNG OR HAVE_PNG)
-  status("    PNG:"  PNG_FOUND  THEN "${PNG_LIBRARY} (ver ${PNG_VERSION_STRING})" ELSE "build (ver ${PNG_VERSION_STRING})")
+  if(BUILD_PNG)
+    status("    PNG:" FALSE THEN "" ELSE "build (ver ${PNG_VERSION_STRING})")
+  else()
+    status("    PNG:"  PNG_FOUND  THEN "${PNG_LIBRARY} (ver ${PNG_VERSION_STRING})" ELSE "build (ver ${PNG_VERSION_STRING})")
+  endif()
   if(BUILD_PNG AND PNG_HARDWARE_OPTIMIZATIONS)
     status("      SIMD Support Request:" "YES")
     if(PNG_INTEL_SSE)
@@ -1703,6 +1772,8 @@ endif()
 status("")
 status("  Other third-party libraries:")
 
+status("    HarfBuzz:"   HAVE_HARFBUZZ THEN "${HARFBUZZ_VERSION}" ELSE "NO")
+
 if(WITH_IPP AND HAVE_IPP)
   status("    Intel IPP:" "${IPP_VERSION_STR} [${IPP_VERSION_MAJOR}.${IPP_VERSION_MINOR}.${IPP_VERSION_BUILD}]")
   status("           at:" "${IPP_ROOT_DIR}")
@@ -1719,6 +1790,14 @@ if(WITH_IPP AND HAVE_IPP)
   else()
     status("    Intel IPP IW:"   NO)
   endif()
+elseif(DEFINED WITH_IPP)
+  status("    Intel IPP:" WITH_IPP THEN "NO (download/detection failed)" ELSE "NO")
+endif()
+
+if(WITH_ARMPL AND HAVE_ARMPL)
+  status("    ARM Perf Lib:" "${ARMPL_VERSION_STR}")
+  status("           at:" "${ARMPL_ROOT_DIR}")
+  status("      variant:" "${ARMPL_LIB_NAME}")
 endif()
 
 if(WITH_VA OR HAVE_VA)
@@ -1791,6 +1870,38 @@ if(BUILD_opencv_dnn AND OPENCV_DNN_BACKEND_DEFAULT)
     status("    Default DNN backend:" ${OPENCV_DNN_BACKEND_DEFAULT})
 endif()
 
+if(BUILD_opencv_dnn AND (OPENCV_DNN_MLAS_ENABLED OR OPENCV_DNN_MLAS_SKIP_REASON))
+  status("    DNN MLAS:" OPENCV_DNN_MLAS_ENABLED THEN "YES (SGEMM-only, vendored)"
+                                                 ELSE "NO (${OPENCV_DNN_MLAS_SKIP_REASON})")
+  if(OPENCV_DNN_MLAS_ENABLED)
+    if(MLAS_X86_64)
+      status("      ASM kernels:" "YES (X86_64: SSE2, AVX, FMA3, AVX512F)")
+    elseif(MLAS_X86)
+      status("      ASM kernels:" "YES (X86: SSE2, AVX)")
+    elseif(MLAS_ARM64)
+      status("      ASM kernels:" "YES (ARM64: NEON SGEMM, NEON SGEMV)")
+    elseif(MLAS_ARM)
+      status("      ASM kernels:" "NO (ARM 32-bit, scalar C++ sgemmc.cpp)")
+    elseif(MLAS_LOONGARCH64)
+      status("      ASM kernels:" "YES (LoongArch: LSX, LASX)")
+    elseif(MLAS_POWER)
+      status("      ASM kernels:" MLAS_HAS_POWER10 AND MLAS_HAS_ASM
+                                  THEN "YES (POWER10 PackA)"
+                                  ELSE "NO (POWER base, no .S kernels)")
+    elseif(MLAS_S390X)
+      status("      ASM kernels:" "NO (S390X ZVECTOR via intrinsics)")
+    elseif(MLAS_RISCV64)
+      status("      ASM kernels:" MLAS_HAS_RISCV64_RVV
+                                  THEN "NO (RISCV64 with RVV intrinsics)"
+                                  ELSE "NO (RISCV64 scalar fallback)")
+    elseif(MLAS_WASM)
+      status("      ASM kernels:" "NO (WASM scalar fallback)")
+    else()
+      status("      ASM kernels:" "NO (scalar fallback)")
+    endif()
+  endif()
+endif()
+
 if(WITH_EIGEN OR HAVE_EIGEN)
   status("    Eigen:"      HAVE_EIGEN       THEN "YES (ver ${EIGEN_WORLD_VERSION}.${EIGEN_MAJOR_VERSION}.${EIGEN_MINOR_VERSION})" ELSE NO)
 endif()
@@ -1801,6 +1912,9 @@ endif()
 
 if(WITH_FASTCV OR HAVE_FASTCV)
   status("    FastCV:"     HAVE_FASTCV      THEN "YES (${FASTCV_LIBRARY})" ELSE "NO")
+endif()
+if(WITH_ARMPL OR HAVE_ARMPL)
+  status("    ARM Perf Lib:"     HAVE_ARMPL      THEN "YES (${ARMPL_LIBRARY})" ELSE "NO")
 endif()
 
 status("    Custom HAL:" OpenCV_USED_HAL  THEN "YES (${OpenCV_USED_HAL})" ELSE "NO")
@@ -1825,9 +1939,25 @@ if(WITH_CUDA OR HAVE_CUDA)
   endif()
  endif()
 
+if(WITH_HIP OR HAVE_HIP)
+  status("")
+  if(HAVE_HIP)
+    status("  AMD HIP:" ROCM_FOUND THEN "YES (ROCm ${ROCM_VERSION}, HIP ${hip_VERSION})"
+                                   ELSE "YES (HIP ${hip_VERSION}, ROCm version unknown)")
+    status("    AMD GPU arch:"         ${CMAKE_HIP_ARCHITECTURES})
+  else()
+    status("  AMD HIP:" "NO")
+  endif()
+endif()
+
  if(WITH_CUDNN OR HAVE_CUDNN)
     status("")
     status("  cuDNN:" HAVE_CUDNN THEN "YES (ver ${CUDNN_VERSION})" ELSE NO)
+endif()
+
+ if(WITH_CUDNNJIT OR HAVE_CUDNNJIT)
+    status("")
+    status("  cuDNN JIT:" HAVE_CUDNNJIT THEN "YES (ver ${CUDNN_VERSION})" ELSE NO)
 endif()
 
 if(WITH_VULKAN OR HAVE_VULKAN)

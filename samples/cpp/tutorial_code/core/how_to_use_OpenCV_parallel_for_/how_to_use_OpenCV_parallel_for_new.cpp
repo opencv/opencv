@@ -273,9 +273,11 @@ int main(int argc, char *argv[])
     namedWindow("Output3", 1);
     imshow("Input", src);
 
-    kernel = (Mat_<double>(3, 3) << 1, 0, -1,
-              1, 0, -1,
-              1, 0, -1);
+    kernel = Mat_<double>({3, 3}, {
+        1, 0, -1,
+        1, 0, -1,
+        1, 0, -1
+    });
 
     /*
     Uncomment the kernels you want to use or write your own kernels to test out
@@ -283,18 +285,18 @@ int main(int argc, char *argv[])
     */
 
     /*
-    kernel = (Mat_<double>(5, 5) <<   1, 1, 1, 1, 1,
+    kernel = Mat_<double>({5, 5}, {   1, 1, 1, 1, 1,
                                       1, 1, 1, 1, 1,
                                       1, 1, 1, 1, 1,
                                       1, 1, 1, 1, 1,
-                                      1, 1, 1, 1, 1);
+                                      1, 1, 1, 1, 1 });
     kernel /= 100;
     */
 
     /*
-    kernel = (Mat_<double>(3, 3) <<  1,  1,  1,
+    kernel = Mat_<double>({3, 3}, {  1,  1,  1,
                                      0,  0,  0,
-                                    -1, -1, -1);
+                                    -1, -1, -1 });
 
     */
 

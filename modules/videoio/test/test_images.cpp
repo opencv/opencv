@@ -137,6 +137,26 @@ TEST(videoio_images, bad)
     }
 }
 
+TEST(videoio_images, write_returns_status)
+{
+    ImageCollection col;
+    col.generate(1);
+    VideoWriter wri(col.getFirstFilename(), CAP_IMAGES, 0, 0, col.getFrame(0).size());
+    ASSERT_TRUE(wri.isOpened());
+    EXPECT_EQ(static_cast<double>(CAP_PROP_UNKNOWN), wri.get(CV__CAP_PROP_LATEST));
+
+    const Mat frame = col.getFrame(0);
+
+    EXPECT_TRUE(wri.write(frame));
+    wri.release();
+    ASSERT_FALSE(wri.isOpened());
+    EXPECT_FALSE(wri.write(frame));
+
+    VideoWriter empty;
+    EXPECT_FALSE(empty.isOpened());
+    EXPECT_FALSE(empty.write(frame));
+}
+
 TEST(videoio_images, seek)
 {
     // check files: test0005.png, ..., test0024.png
@@ -326,6 +346,7 @@ TEST_P(videoio_image_seq_start, open)
         ASSERT_TRUE(cap.open(pattern, apiPref,
                              { CAP_PROP_IMAGE_SEQ_START, start }));
         ASSERT_TRUE(cap.isOpened());
+        EXPECT_EQ(static_cast<double>(CAP_PROP_UNKNOWN), cap.get(CV__CAP_PROP_LATEST));
         for (size_t idx = 0; idx < count; ++idx)
         {
             Mat img;

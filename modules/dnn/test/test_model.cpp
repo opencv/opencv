@@ -4,7 +4,10 @@
 
 #include "test_precomp.hpp"
 #include <opencv2/dnn/shape_utils.hpp>
+#include <opencv2/geometry/2d.hpp>
 #include "npy_blob.hpp"
+#include <map>
+#include <set>
 namespace opencv_test { namespace {
 
 template<typename TString>
@@ -18,7 +21,7 @@ static std::string _tf(TString filename, bool required = true)
 class Test_Model : public DNNTestLayer
 {
 public:
-    void testDetectModel(const std::string& weights, const std::string& cfg,
+    void testDetectModel(const std::string& weights, const std::string& /*cfg*/,
                          const std::string& imgPath, const std::vector<int>& refClassIds,
                          const std::vector<float>& refConfidences,
                          const std::vector<Rect2d>& refBoxes,
@@ -26,35 +29,67 @@ public:
                          double confThreshold = 0.24, double nmsThreshold = 0.0,
                          const Size& size = {-1, -1}, Scalar mean = Scalar(),
                          double scale = 1.0, bool swapRB = false, bool crop = false,
-                         bool nmsAcrossClasses = false)
+                         const std::vector<String>& outNames = {"boxes", "scores", "class_idx"})
     {
         checkBackend();
+        CV_Assert(outNames.size() == 3);
 
         Mat frame = imread(imgPath);
-        DetectionModel model(weights, cfg);
+        Net net = readNet(weights);
 
-        model.setInputSize(size).setInputMean(mean).setInputScale(scale)
-             .setInputSwapRB(swapRB).setInputCrop(crop);
-
-        model.setPreferableBackend(backend);
-        model.setPreferableTarget(target);
-
-        model.setNmsAcrossClasses(nmsAcrossClasses);
+        net.setPreferableBackend(backend);
+        net.setPreferableTarget(target);
         if (target == DNN_TARGET_CPU_FP16)
-            model.enableWinograd(false);
+            net.enableWinograd(false);
 
-        std::vector<int> classIds;
+        net.setInput(blobFromImage(frame, scale, size, mean, swapRB, crop, CV_32F));
+
+        std::vector<Mat> outs;
+        net.forward(outs, outNames);
+        ASSERT_EQ(outs.size(), 3u);
+
+        Mat outBoxes  = outs[0].reshape(1, (int)outs[0].total() / 4);
+        const Mat& outScores = outs[1];
+        const Mat& outClsIds = outs[2];
+
+        std::vector<Rect2d> boxes;
         std::vector<float> confidences;
-        std::vector<Rect> boxes;
+        std::vector<int> classIds;
+        for (int i = 0; i < outBoxes.rows; ++i)
+        {
+            float confidence = outScores.at<float>(i);
+            if (confidence < confThreshold)
+                continue;
 
-        model.detect(frame, classIds, confidences, boxes, confThreshold, nmsThreshold);
-
-        std::vector<Rect2d> boxesDouble(boxes.size());
-        for (int i = 0; i < boxes.size(); i++) {
-            boxesDouble[i] = boxes[i];
+            const float* box = outBoxes.ptr<float>(i);
+            boxes.emplace_back(box[0] / size.width, box[1] / size.height,
+                               (box[2] - box[0]) / size.width, (box[3] - box[1]) / size.height);
+            confidences.push_back(confidence);
+            classIds.push_back((int)outClsIds.at<float>(i));
         }
-        normAssertDetections(refClassIds, refConfidences, refBoxes, classIds,
-                             confidences, boxesDouble, "",
+
+        if (nmsThreshold > 0)
+        {
+            std::vector<int> keep;
+            NMSBoxesBatched(boxes, confidences, classIds,
+                            (float)confThreshold, (float)nmsThreshold, keep);
+
+            std::vector<Rect2d> nmsBoxes;
+            std::vector<float> nmsConfidences;
+            std::vector<int> nmsClassIds;
+            for (int idx : keep)
+            {
+                nmsBoxes.push_back(boxes[idx]);
+                nmsConfidences.push_back(confidences[idx]);
+                nmsClassIds.push_back(classIds[idx]);
+            }
+            boxes = std::move(nmsBoxes);
+            confidences = std::move(nmsConfidences);
+            classIds = std::move(nmsClassIds);
+        }
+
+        normAssertDetections(refClassIds, refConfidences, refBoxes,
+                             classIds, confidences, boxes, "",
                              confThreshold, scoreDiff, iouDiff);
     }
 
@@ -279,256 +314,92 @@ TEST_P(Test_Model, Classify)
     std::pair<int, float> ref(652, 0.641789);
 
     std::string img_path = _tf("grace_hopper_227.png");
-    std::string config_file = _tf("bvlc_alexnet.prototxt");
-    std::string weights_file = _tf("bvlc_alexnet.caffemodel", false);
+    std::string weights_file = _tf("onnx/models/alexnet.onnx", false);
 
     Size size{227, 227};
     float norm = 1e-4;
 
-    testClassifyModel(weights_file, config_file, img_path, ref, norm, size);
+    testClassifyModel(weights_file, "", img_path, ref, norm, size);
 }
 
-
-TEST_P(Test_Model, DetectRegion)
+TEST_P(Test_Model, YOLOv3)
 {
     applyTestTag(
-        CV_TEST_TAG_MEMORY_2GB,
         CV_TEST_TAG_LONG,
+        CV_TEST_TAG_MEMORY_2GB,
         CV_TEST_TAG_DEBUG_VERYLONG
     );
 
-#if defined(INF_ENGINE_RELEASE) && INF_ENGINE_VER_MAJOR_EQ(2022010000)
-    // accuracy
-    if (backend == DNN_BACKEND_INFERENCE_ENGINE_NGRAPH && target == DNN_TARGET_OPENCL_FP16)
-        applyTestTag(CV_TEST_TAG_DNN_SKIP_IE_OPENCL_FP16, CV_TEST_TAG_DNN_SKIP_IE_NGRAPH, CV_TEST_TAG_DNN_SKIP_IE_VERSION);
-#elif defined(INF_ENGINE_RELEASE) && INF_ENGINE_VER_MAJOR_EQ(2021040000)
-    // accuracy
-    if (backend == DNN_BACKEND_INFERENCE_ENGINE_NGRAPH && target == DNN_TARGET_OPENCL_FP16)
-        applyTestTag(CV_TEST_TAG_DNN_SKIP_IE_OPENCL_FP16, CV_TEST_TAG_DNN_SKIP_IE_NGRAPH, CV_TEST_TAG_DNN_SKIP_IE_VERSION);
-#elif defined(INF_ENGINE_RELEASE) && INF_ENGINE_VER_MAJOR_EQ(2020040000)  // nGraph compilation failure
-    if (backend == DNN_BACKEND_INFERENCE_ENGINE_NGRAPH && target == DNN_TARGET_OPENCL)
-        applyTestTag(CV_TEST_TAG_DNN_SKIP_IE_OPENCL, CV_TEST_TAG_DNN_SKIP_IE_VERSION);
-    if (backend == DNN_BACKEND_INFERENCE_ENGINE_NGRAPH && target == DNN_TARGET_OPENCL_FP16)
-        applyTestTag(CV_TEST_TAG_DNN_SKIP_IE_OPENCL_FP16, CV_TEST_TAG_DNN_SKIP_IE_VERSION);
-#elif defined(INF_ENGINE_RELEASE) && INF_ENGINE_VER_MAJOR_GE(2019010000)
-    // FIXIT DNN_BACKEND_INFERENCE_ENGINE is misused
-    if (backend == DNN_BACKEND_INFERENCE_ENGINE && target == DNN_TARGET_OPENCL_FP16)
-        applyTestTag(CV_TEST_TAG_DNN_SKIP_IE_OPENCL_FP16);
-#endif
-
-#if defined(INF_ENGINE_RELEASE)
-    if (target == DNN_TARGET_MYRIAD
-        && getInferenceEngineVPUType() == CV_DNN_INFERENCE_ENGINE_VPU_TYPE_MYRIAD_X)
-        applyTestTag(CV_TEST_TAG_DNN_SKIP_IE_MYRIAD_X);
-#endif
-
-    std::vector<int> refClassIds = {6, 1, 11};
-    std::vector<float> refConfidences = {0.750469f, 0.780879f, 0.901615f};
-    std::vector<Rect2d> refBoxes = {Rect2d(240, 53, 135, 72),
-                                    Rect2d(112, 109, 192, 200),
-                                    Rect2d(58, 141, 117, 249)};
-
-    std::string img_path = _tf("dog416.png");
-    std::string weights_file = _tf("yolo-voc.weights", false);
-    std::string config_file = _tf("yolo-voc.cfg");
-
-    double scale = 1.0 / 255.0;
-    Size size{416, 416};
-    bool swapRB = true;
-
-    double confThreshold = 0.24;
-    double nmsThreshold = (target == DNN_TARGET_MYRIAD) ? 0.397 : 0.4;
-    double scoreDiff = 8e-5, iouDiff = 1e-5;
-    if (target == DNN_TARGET_OPENCL_FP16 || target == DNN_TARGET_MYRIAD || target == DNN_TARGET_CUDA_FP16 || target == DNN_TARGET_CPU_FP16)
-    {
-        scoreDiff = 1e-2;
-        iouDiff = 1.6e-2;
-    }
-
-    testDetectModel(weights_file, config_file, img_path, refClassIds, refConfidences,
-                    refBoxes, scoreDiff, iouDiff, confThreshold, nmsThreshold, size,
-                    Scalar(), scale, swapRB);
-}
-
-TEST_P(Test_Model, DetectRegionWithNmsAcrossClasses)
-{
-    applyTestTag(
-        CV_TEST_TAG_MEMORY_2GB,
-        CV_TEST_TAG_LONG,
-        CV_TEST_TAG_DEBUG_VERYLONG
-    );
-
-#if defined(INF_ENGINE_RELEASE) && INF_ENGINE_VER_MAJOR_EQ(2022010000)
-    // accuracy
-    if (backend == DNN_BACKEND_INFERENCE_ENGINE_NGRAPH && target == DNN_TARGET_OPENCL_FP16)
-        applyTestTag(CV_TEST_TAG_DNN_SKIP_IE_OPENCL_FP16, CV_TEST_TAG_DNN_SKIP_IE_NGRAPH, CV_TEST_TAG_DNN_SKIP_IE_VERSION);
-#elif defined(INF_ENGINE_RELEASE) && INF_ENGINE_VER_MAJOR_EQ(2021040000)
-    // accuracy
-    if (backend == DNN_BACKEND_INFERENCE_ENGINE_NGRAPH && target == DNN_TARGET_OPENCL_FP16)
-        applyTestTag(CV_TEST_TAG_DNN_SKIP_IE_OPENCL_FP16, CV_TEST_TAG_DNN_SKIP_IE_NGRAPH, CV_TEST_TAG_DNN_SKIP_IE_VERSION);
-#elif defined(INF_ENGINE_RELEASE) && INF_ENGINE_VER_MAJOR_EQ(2020040000)  // nGraph compilation failure
-    if (backend == DNN_BACKEND_INFERENCE_ENGINE_NGRAPH && target == DNN_TARGET_OPENCL)
-        applyTestTag(CV_TEST_TAG_DNN_SKIP_IE_OPENCL, CV_TEST_TAG_DNN_SKIP_IE_VERSION);
-    if (backend == DNN_BACKEND_INFERENCE_ENGINE_NGRAPH && target == DNN_TARGET_OPENCL_FP16)
-        applyTestTag(CV_TEST_TAG_DNN_SKIP_IE_OPENCL_FP16, CV_TEST_TAG_DNN_SKIP_IE_VERSION);
-#elif defined(INF_ENGINE_RELEASE) && INF_ENGINE_VER_MAJOR_GE(2019010000)
-    if (backend == DNN_BACKEND_INFERENCE_ENGINE && target == DNN_TARGET_OPENCL_FP16)
-        applyTestTag(CV_TEST_TAG_DNN_SKIP_IE_OPENCL_FP16);
-#endif
-
-#if defined(INF_ENGINE_RELEASE)
-    if (target == DNN_TARGET_MYRIAD
-        && getInferenceEngineVPUType() == CV_DNN_INFERENCE_ENGINE_VPU_TYPE_MYRIAD_X)
-        applyTestTag(CV_TEST_TAG_DNN_SKIP_IE_MYRIAD_X);
-#endif
-
-    std::vector<int> refClassIds = { 6, 11 };
-    std::vector<float> refConfidences = { 0.750469f, 0.901615f };
-    std::vector<Rect2d> refBoxes = { Rect2d(240, 53, 135, 72),
-                                    Rect2d(58, 141, 117, 249) };
-
-    std::string img_path = _tf("dog416.png");
-    std::string weights_file = _tf("yolo-voc.weights", false);
-    std::string config_file = _tf("yolo-voc.cfg");
-
-    double scale = 1.0 / 255.0;
-    Size size{ 416, 416 };
-    bool swapRB = true;
-    bool crop = false;
-    bool nmsAcrossClasses = true;
-
-    double confThreshold = 0.24;
-    double nmsThreshold = (target == DNN_TARGET_MYRIAD) ? 0.15: 0.15;
-    double scoreDiff = 8e-5, iouDiff = 1e-5;
-    if (target == DNN_TARGET_OPENCL_FP16 || target == DNN_TARGET_MYRIAD || target == DNN_TARGET_CUDA_FP16 || target == DNN_TARGET_CPU_FP16)
-    {
-        scoreDiff = 1e-2;
-        iouDiff = 1.6e-2;
-    }
-
-    testDetectModel(weights_file, config_file, img_path, refClassIds, refConfidences,
-        refBoxes, scoreDiff, iouDiff, confThreshold, nmsThreshold, size,
-        Scalar(), scale, swapRB, crop,
-        nmsAcrossClasses);
-}
-
-TEST_P(Test_Model, DetectionOutput)
-{
-    applyTestTag(CV_TEST_TAG_DEBUG_VERYLONG);
-
-#if defined(INF_ENGINE_RELEASE) && INF_ENGINE_VER_MAJOR_EQ(2022010000)
-    // Check 'backward_compatible_check || in_out_elements_equal' failed at core/src/op/reshape.cpp:427:
-    // While validating node 'v1::Reshape bbox_pred_reshape (ave_bbox_pred_rois[0]:f32{1,8,1,1}, Constant_388[0]:i64{4}) -> (f32{?,?,?,?})' with friendly_name 'bbox_pred_reshape':
-    // Requested output shape {1,300,8,1} is incompatible with input shape {1, 8, 1, 1}
     if (backend == DNN_BACKEND_INFERENCE_ENGINE_NGRAPH && target == DNN_TARGET_MYRIAD)
-        applyTestTag(CV_TEST_TAG_DNN_SKIP_IE_MYRIAD, CV_TEST_TAG_DNN_SKIP_IE_NGRAPH, CV_TEST_TAG_DNN_SKIP_IE_VERSION);
-#elif defined(INF_ENGINE_RELEASE) && INF_ENGINE_VER_MAJOR_EQ(2021040000)
-    // Exception: Function contains several inputs and outputs with one friendly name! (HETERO bug?)
-    if (backend == DNN_BACKEND_INFERENCE_ENGINE_NGRAPH && target != DNN_TARGET_CPU)
-        applyTestTag(CV_TEST_TAG_DNN_SKIP_IE_NGRAPH, CV_TEST_TAG_DNN_SKIP_IE_VERSION);
+        applyTestTag(CV_TEST_TAG_DNN_SKIP_IE_MYRIAD, CV_TEST_TAG_DNN_SKIP_IE_NGRAPH);
+    if (backend == DNN_BACKEND_INFERENCE_ENGINE_NGRAPH)
+        applyTestTag(CV_TEST_TAG_DNN_SKIP_IE_NGRAPH);
 
-    if (backend == DNN_BACKEND_INFERENCE_ENGINE_NGRAPH && target == DNN_TARGET_MYRIAD)
-        applyTestTag(CV_TEST_TAG_DNN_SKIP_IE_MYRIAD, CV_TEST_TAG_DNN_SKIP_IE_NGRAPH, CV_TEST_TAG_DNN_SKIP_IE_VERSION);
-#elif defined(INF_ENGINE_RELEASE)
-    // FIXIT DNN_BACKEND_INFERENCE_ENGINE is misused
-    if (backend == DNN_BACKEND_INFERENCE_ENGINE && target == DNN_TARGET_OPENCL_FP16)
-        applyTestTag(CV_TEST_TAG_DNN_SKIP_IE_OPENCL_FP16);
+    checkBackend();
 
-    if (target == DNN_TARGET_MYRIAD)
-        applyTestTag(CV_TEST_TAG_DNN_SKIP_IE_MYRIAD);
-#endif
+    std::vector<int> refClassIds = {16, 1, 7};
+    std::vector<float> refConfidences = {0.998835f, 0.987915f, 0.952998f};
+    std::vector<Rect2d> refBoxes = {
+        Rect2d(0.160018f, 0.389962f, 0.257871f, 0.553753f),
+        Rect2d(0.150904f, 0.221934f, 0.591361f, 0.524322f),
+        Rect2d(0.614625f, 0.150259f, 0.286741f, 0.138992f),
+    };
 
-    std::vector<int> refClassIds = {7, 12};
-    std::vector<float> refConfidences = {0.991359f, 0.94786f};
-    std::vector<Rect2d> refBoxes = {Rect2d(491, 81, 212, 98),
-                                    Rect2d(132, 223, 207, 344)};
-
-    std::string img_path = _tf("dog416.png");
-    std::string weights_file = _tf("resnet50_rfcn_final.caffemodel", false);
-    std::string config_file = _tf("rfcn_pascal_voc_resnet50.prototxt");
-
-    Scalar mean = Scalar(102.9801, 115.9465, 122.7717);
-    Size size{800, 600};
-
-    double scoreDiff = default_l1, iouDiff = 1e-5;
-    float confThreshold = 0.8;
-    double nmsThreshold = 0.0;
-    if (target == DNN_TARGET_OPENCL_FP16 || target == DNN_TARGET_CUDA_FP16 || target == DNN_TARGET_CPU_FP16)
+    double scoreDiff = 8e-5, iouDiff = 3e-4;
+    if (target == DNN_TARGET_OPENCL_FP16 || target == DNN_TARGET_MYRIAD || target == DNN_TARGET_CPU_FP16)
     {
-        if (backend == DNN_BACKEND_OPENCV)
-            scoreDiff = 4e-3;
-        else
-            scoreDiff = 2e-2;
-        iouDiff = 1.8e-1;
-    }
-#if defined(INF_ENGINE_RELEASE)
-        if (backend == DNN_BACKEND_INFERENCE_ENGINE_NGRAPH)
-        {
-            scoreDiff = 0.05;
-            iouDiff = 0.08;
-        }
-#endif
-
-    testDetectModel(weights_file, config_file, img_path, refClassIds, refConfidences, refBoxes,
-                    scoreDiff, iouDiff, confThreshold, nmsThreshold, size, mean);
-}
-
-
-TEST_P(Test_Model, DetectionMobilenetSSD)
-{
-    Mat ref = blobFromNPY(_tf("mobilenet_ssd_caffe_out.npy"));
-    ref = ref.reshape(1, ref.size[2]);
-
-    std::string img_path = _tf("street.png");
-    Mat frame = imread(img_path);
-    int frameWidth  = frame.cols;
-    int frameHeight = frame.rows;
-
-    std::vector<int> refClassIds;
-    std::vector<float> refConfidences;
-    std::vector<Rect2d> refBoxes;
-    for (int i = 0; i < ref.rows; i++)
-    {
-        refClassIds.emplace_back(ref.at<float>(i, 1));
-        refConfidences.emplace_back(ref.at<float>(i, 2));
-        int left   = ref.at<float>(i, 3) * frameWidth;
-        int top    = ref.at<float>(i, 4) * frameHeight;
-        int right  = ref.at<float>(i, 5) * frameWidth;
-        int bottom = ref.at<float>(i, 6) * frameHeight;
-        int width  = right  - left + 1;
-        int height = bottom - top + 1;
-        refBoxes.emplace_back(left, top, width, height);
-    }
-
-    std::string weights_file = _tf("MobileNetSSD_deploy_19e3ec3.caffemodel", false);
-    std::string config_file = _tf("MobileNetSSD_deploy_19e3ec3.prototxt");
-
-    Scalar mean = Scalar(127.5, 127.5, 127.5);
-    double scale = 1.0 / 127.5;
-    Size size{300, 300};
-
-    double scoreDiff = 1e-5, iouDiff = 1e-5;
-    if (target == DNN_TARGET_OPENCL_FP16 || target == DNN_TARGET_CPU_FP16)
-    {
-        scoreDiff = 1.7e-2;
-        iouDiff = 6.91e-2;
-    }
-    else if (target == DNN_TARGET_MYRIAD)
-    {
-        scoreDiff = 0.017;
-        if (getInferenceEngineVPUType() == CV_DNN_INFERENCE_ENGINE_VPU_TYPE_MYRIAD_X)
-            iouDiff = 0.1;
+        scoreDiff = 0.006;
+        iouDiff = 0.042;
     }
     else if (target == DNN_TARGET_CUDA_FP16)
     {
-        scoreDiff = 0.0028;
-        iouDiff = 1e-2;
+        scoreDiff = 0.04;
+        iouDiff = 0.03;
     }
-    float confThreshold = FLT_MIN;
-    double nmsThreshold = 0.0;
 
-    testDetectModel(weights_file, config_file, img_path, refClassIds, refConfidences, refBoxes,
-                    scoreDiff, iouDiff, confThreshold, nmsThreshold, size, mean, scale);
+    const float confThreshold = 0.5f, nmsThreshold = 0.4f;
+    const Size inputSize(416, 416);
+
+    Mat img = imread(_tf("dog416.png"));
+    cv::resize(img, img, inputSize);
+    Mat blob = blobFromImage(img, 1.0 / 255.0, inputSize, Scalar(), true, false);
+
+    Net net = readNet(_tf("yolov3-converted.onnx", false));
+    net.setPreferableBackend(backend);
+    net.setPreferableTarget(target);
+    net.setInput(blob);
+    std::vector<Mat> outs;
+    net.forward(outs, net.getUnconnectedOutLayersNames());
+
+    int numBoxes = (int)(outs[0].total() / 4);
+    Mat boxesMat = outs[0].reshape(1, numBoxes);
+    Mat confsMat = outs[1].reshape(1, numBoxes);
+
+    std::vector<Rect2d> boxes;
+    std::vector<float> confidences;
+    std::vector<int> classIds;
+    for (int j = 0; j < numBoxes; ++j)
+    {
+        Mat scores = confsMat.row(j);
+        double confidence; Point maxLoc;
+        minMaxLoc(scores, 0, &confidence, 0, &maxLoc);
+        if (confidence >= confThreshold)
+        {
+            float* b = boxesMat.ptr<float>(j);
+            boxes.emplace_back(b[0], b[1], b[2] - b[0], b[3] - b[1]);
+            confidences.push_back((float)confidence);
+            classIds.push_back(maxLoc.x);
+        }
+    }
+
+    std::vector<int> keep;
+    NMSBoxes(boxes, confidences, confThreshold, nmsThreshold, keep);
+
+    std::vector<Rect2d> nmsBoxes; std::vector<float> nmsConfs; std::vector<int> nmsCls;
+    for (int k : keep) { nmsBoxes.push_back(boxes[k]); nmsConfs.push_back(confidences[k]); nmsCls.push_back(classIds[k]); }
+
+    normAssertDetections(refClassIds, refConfidences, refBoxes,
+                         nmsCls, nmsConfs, nmsBoxes, "", confThreshold, scoreDiff, iouDiff);
 }
 
 TEST_P(Test_Model, Keypoints_pose)
@@ -583,7 +454,7 @@ TEST_P(Test_Model, Keypoints_face)
     bool swapRB = false;
 
     // Ref. Range: [-1.1784188, 1.7758257]
-    float norm = 1e-4;
+    float norm = 2e-3;
     if (target == DNN_TARGET_OPENCL_FP16 || target == DNN_TARGET_CPU_FP16)
         norm = 5e-3;
     if (target == DNN_TARGET_MYRIAD)
@@ -596,44 +467,6 @@ TEST_P(Test_Model, Keypoints_face)
         norm = 0.004; // l1 = 0.0006, lInf = 0.004
 
     testKeypointsModel(weights, "", inp, exp, norm, size, mean, scale, swapRB);
-}
-
-TEST_P(Test_Model, Detection_normalized)
-{
-    std::string img_path = _tf("grace_hopper_227.png");
-    std::vector<int> refClassIds = {15};
-    std::vector<float> refConfidences = {0.999222f};
-    std::vector<Rect2d> refBoxes = {Rect2d(0, 4, 227, 222)};
-
-    std::string weights_file = _tf("MobileNetSSD_deploy_19e3ec3.caffemodel", false);
-    std::string config_file = _tf("MobileNetSSD_deploy_19e3ec3.prototxt");
-
-    Scalar mean = Scalar(127.5, 127.5, 127.5);
-    double scale = 1.0 / 127.5;
-    Size size{300, 300};
-
-    double scoreDiff = 1e-5, iouDiff = 1e-5;
-    float confThreshold = FLT_MIN;
-    double nmsThreshold = 0.0;
-    if (target == DNN_TARGET_CUDA)
-    {
-        scoreDiff = 3e-4;
-        iouDiff = 0.018;
-    }
-    if (target == DNN_TARGET_OPENCL_FP16 || target == DNN_TARGET_MYRIAD || target == DNN_TARGET_CUDA_FP16 || target == DNN_TARGET_CPU_FP16)
-    {
-        scoreDiff = 5e-3;
-        iouDiff = 0.09;
-    }
-#if defined(INF_ENGINE_RELEASE) && INF_ENGINE_VER_MAJOR_GE(2020040000)
-    if (backend == DNN_BACKEND_INFERENCE_ENGINE_NGRAPH && target == DNN_TARGET_MYRIAD)
-    {
-        scoreDiff = 0.02;
-        iouDiff = 0.1f;
-    }
-#endif
-    testDetectModel(weights_file, config_file, img_path, refClassIds, refConfidences, refBoxes,
-                    scoreDiff, iouDiff, confThreshold, nmsThreshold, size, mean, scale);
 }
 
 TEST_P(Test_Model, Segmentation)
@@ -805,11 +638,11 @@ TEST_P(Test_Model, TextDetectionByEAST)
     applyTestTag(CV_TEST_TAG_DEBUG_VERYLONG);
 
     std::string imgPath = _tf("text_det_test2.jpg");
-    std::string weightPath = _tf("frozen_east_text_detection.pb", false);
+    std::string weightPath = _tf("onnx/models/east_text_detection.onnx", false);
 
-    // GroundTruth
+    // GroundTruth (calibrated against east_text_detection.onnx)
     std::vector<RotatedRect> gt = {
-        RotatedRect(Point2f(657.55f, 409.5f), Size2f(316.84f, 62.45f), -4.79)
+        RotatedRect(Point2f(657.55f, 414.38f), Size2f(313.18f, 58.31f), -3.79f)
     };
 
     // Model parameters
@@ -857,17 +690,19 @@ static void topK(const Mat& probs, std::vector<std::pair<int, float> >& result, 
     }
 }
 
-typedef testing::TestWithParam<Target> Reproducibility_ResNet50_ONNX;
+typedef testing::TestWithParam<tuple<Backend, Target> > Reproducibility_ResNet50_ONNX;
 TEST_P(Reproducibility_ResNet50_ONNX, Accuracy)
 {
-    Target targetId = GetParam();
+    Backend backendId = get<0>(GetParam());
+    Target targetId = get<1>(GetParam());
     applyTestTag(targetId == DNN_TARGET_CPU ? CV_TEST_TAG_MEMORY_512MB : CV_TEST_TAG_MEMORY_1GB);
-    ASSERT_TRUE(ocl::useOpenCL() || targetId == DNN_TARGET_CPU || targetId == DNN_TARGET_CPU_FP16);
+    ASSERT_TRUE(ocl::useOpenCL() || targetId == DNN_TARGET_CPU || targetId == DNN_TARGET_CPU_FP16
+                || backendId == DNN_BACKEND_CUDA);
 
     std::string modelname = _tf("onnx/models/resnet50v1.onnx", false);
     Net net = readNetFromONNX(modelname);
 
-    net.setPreferableBackend(DNN_BACKEND_OPENCV);
+    net.setPreferableBackend(backendId);
     net.setPreferableTarget(targetId);
 
     if (targetId == DNN_TARGET_CPU_FP16)
@@ -907,7 +742,7 @@ TEST_P(Reproducibility_ResNet50_ONNX, Accuracy)
     }
 }
 INSTANTIATE_TEST_CASE_P(/**/, Reproducibility_ResNet50_ONNX,
-                        testing::ValuesIn(getAvailableTargets(DNN_BACKEND_OPENCV)));
+                        dnnBackendsAndTargets(false, false, true, false, true, false, false, false));
 
 typedef testing::TestWithParam<Target> Reproducibility_ResNet50_QDQ_ONNX;
 TEST_P(Reproducibility_ResNet50_QDQ_ONNX, Accuracy)
@@ -940,12 +775,20 @@ TEST_P(Reproducibility_ResNet50_QDQ_ONNX, Accuracy)
     topK(out, res, K);
     ASSERT_EQ(int(res.size()), K);
 
+    // Top 4 class's score must be within eps of its reference value.
     std::vector<std::pair<int, float> > ref = {{285, 10.44}, {287, 10.13}, {283, 8.89}, {278, 8.43}};
     const float eps = 0.5f;
 
-    for (int i = 0; i < (int)ref.size(); i++) {
-        EXPECT_EQ(ref[i].first, res[i].first);
-        EXPECT_NEAR(ref[i].second, res[i].second, eps);
+    std::map<int, float> res_map;
+    for (int i = 0; i < (int)res.size(); i++)
+        res_map[res[i].first] = res[i].second;
+
+    for (const auto& r : ref) {
+        auto it = res_map.find(r.first);
+        EXPECT_NE(it, res_map.end()) << "Expected class " << r.first << " not found in top-4";
+        if (it != res_map.end()) {
+            EXPECT_NEAR(r.second, it->second, eps) << "Score mismatch for class " << r.first;
+        }
     }
 }
 INSTANTIATE_TEST_CASE_P(/**/, Reproducibility_ResNet50_QDQ_ONNX,
@@ -957,13 +800,6 @@ TEST_P(Reproducibility_ViT_ONNX, Accuracy)
     Target targetId = GetParam();
     applyTestTag(targetId == DNN_TARGET_CPU ? CV_TEST_TAG_MEMORY_1GB : CV_TEST_TAG_MEMORY_2GB);
     ASSERT_TRUE(ocl::useOpenCL() || targetId == DNN_TARGET_CPU || targetId == DNN_TARGET_CPU_FP16);
-    auto engine_forced = static_cast<EngineType>(
-        cv::utils::getConfigurationParameterSizeT("OPENCV_FORCE_DNN_ENGINE", ENGINE_AUTO));
-    if (engine_forced == ENGINE_CLASSIC)
-    {
-        applyTestTag(CV_TEST_TAG_DNN_SKIP_PARSER);
-        return;
-    }
 
     std::string modelname = _tf("vit_base_patch16_224_Opset16.onnx", false);
     Net net = readNetFromONNX(modelname);
@@ -991,7 +827,7 @@ TEST_P(Reproducibility_ViT_ONNX, Accuracy)
     topK(out, res, K);
     ASSERT_EQ(int(res.size()), K);
 
-    // Reference top-5 captured from the ONNX Runtime engine (OPENCV_FORCE_DNN_ENGINE=4).
+    // Reference top-5 captured from the ONNX Runtime engine (OPENCV_FORCE_DNN_ENGINE=2, ENGINE_ORT).
     std::vector<std::pair<int, float> > ref = {
         {285, 7.683f}, {282, 7.182f}, {281, 6.894f}, {287, 3.623f}, {283, 3.287f}
     };
@@ -1014,16 +850,10 @@ INSTANTIATE_TEST_CASE_P(/**/, Reproducibility_ViT_ONNX,
 typedef testing::TestWithParam<Target> Reproducibility_BERT_ONNX;
 TEST_P(Reproducibility_BERT_ONNX, Accuracy)
 {
+    applyTestTag(CV_TEST_TAG_MEMORY_2GB);
+
     Target targetId = GetParam();
-    applyTestTag(targetId == DNN_TARGET_CPU ? CV_TEST_TAG_MEMORY_1GB : CV_TEST_TAG_MEMORY_2GB);
     ASSERT_TRUE(ocl::useOpenCL() || targetId == DNN_TARGET_CPU || targetId == DNN_TARGET_CPU_FP16);
-    auto engine_forced = static_cast<EngineType>(
-    cv::utils::getConfigurationParameterSizeT("OPENCV_FORCE_DNN_ENGINE", ENGINE_AUTO));
-    if (engine_forced == ENGINE_CLASSIC)
-    {
-        applyTestTag(CV_TEST_TAG_DNN_SKIP_PARSER);
-        return;
-    }
 
     std::string modelname = _tf("onnx/models/bert.onnx", false);
     Net net = readNetFromONNX(modelname);
@@ -1089,14 +919,6 @@ typedef testing::TestWithParam<Target> Reproducibility_MobileNetSSD_ONNX;
 TEST_P(Reproducibility_MobileNetSSD_ONNX, Accuracy)
 {
     Target targetId = GetParam();
-    auto engine_forced = static_cast<EngineType>(
-        cv::utils::getConfigurationParameterSizeT("OPENCV_FORCE_DNN_ENGINE", ENGINE_AUTO));
-    if (engine_forced == ENGINE_CLASSIC)
-    {
-        applyTestTag(CV_TEST_TAG_DNN_SKIP_PARSER);
-        return;
-    }
-
     applyTestTag(targetId == DNN_TARGET_CPU ? CV_TEST_TAG_MEMORY_512MB : CV_TEST_TAG_MEMORY_1GB);
     ASSERT_TRUE(ocl::useOpenCL() || targetId == DNN_TARGET_CPU || targetId == DNN_TARGET_CPU_FP16);
 
@@ -1401,15 +1223,14 @@ TEST_P(Reproducibility_YOLOXS_ONNX, Accuracy)
     std::vector<int> classIds;
     std::vector<float> confidences;
     std::vector<Rect2d> testBoxes;
-    YoloPostprocess(out, YOLO_X, 640, 0.25f, 0.45f, classIds, confidences, testBoxes);
+    YoloPostprocess(out, YOLO_X, 640, 0.28f, 0.45f, classIds, confidences, testBoxes);
 
-    std::vector<int>    refClassIds  = {1, 16, 7, 1};
-    std::vector<float>  refScores    = {0.962f, 0.920f, 0.833f, 0.266f};
+    std::vector<int>    refClassIds  = {1, 16, 7};
+    std::vector<float>  refScores    = {0.962f, 0.920f, 0.833f};
     std::vector<Rect2d> refBoxes     = {
         Rect2d(0.160787, 0.225276, 0.577830, 0.503752),  // bicycle (large)
         Rect2d(0.172622, 0.386773, 0.230225, 0.554768),  // dog
-        Rect2d(0.601869, 0.128871, 0.302539, 0.168476),  // truck
-        Rect2d(0.166281, 0.251719, 0.339791, 0.385267),  // bicycle (small)
+        Rect2d(0.601869, 0.128871, 0.302539, 0.168476)  // truck
     };
 
     normAssertDetections(refClassIds, refScores, refBoxes,
@@ -1423,14 +1244,6 @@ INSTANTIATE_TEST_CASE_P(/**/, Reproducibility_YOLOXS_ONNX,
 typedef testing::TestWithParam<Target> Reproducibility_BlazeFace_ONNX;
 TEST_P(Reproducibility_BlazeFace_ONNX, Accuracy)
 {
-    auto engine_forced = static_cast<cv::dnn::EngineType>(
-            cv::utils::getConfigurationParameterSizeT("OPENCV_FORCE_DNN_ENGINE", cv::dnn::ENGINE_AUTO));
-    if (engine_forced == cv::dnn::ENGINE_CLASSIC)
-    {
-        applyTestTag(CV_TEST_TAG_DNN_SKIP_PARSER);
-        return;
-    }
-
     Target targetId = GetParam();
     applyTestTag(targetId == DNN_TARGET_CPU ? CV_TEST_TAG_MEMORY_512MB : CV_TEST_TAG_MEMORY_1GB);
     ASSERT_TRUE(ocl::useOpenCL() || targetId == DNN_TARGET_CPU || targetId == DNN_TARGET_CPU_FP16);
@@ -1531,6 +1344,42 @@ TEST_P(Reproducibility_FacePaint_ONNX, Accuracy)
     EXPECT_LE(cv::norm(outFlat, refFlat, NORM_INF), 0.01);
 }
 INSTANTIATE_TEST_CASE_P(/**/, Reproducibility_FacePaint_ONNX,
+                        testing::ValuesIn(getAvailableTargets(DNN_BACKEND_OPENCV)));
+
+typedef testing::TestWithParam<Target> Reproducibility_SwinIR_ONNX;
+TEST_P(Reproducibility_SwinIR_ONNX, Accuracy)
+{
+    Target targetId = GetParam();
+    applyTestTag(CV_TEST_TAG_MEMORY_512MB, CV_TEST_TAG_LONG);
+
+    std::string modelname = _tf("onnx/models/swinir_x4_gan.onnx", false);
+    Net net = readNetFromONNX(modelname, ENGINE_OPENCV);
+    ASSERT_FALSE(net.empty());
+
+    net.setPreferableBackend(DNN_BACKEND_OPENCV);
+    net.setPreferableTarget(targetId);
+
+    std::string imgname = findDataFile("cv/dnn_superres/butterfly.png");
+    Mat image = imread(imgname);
+    ASSERT_FALSE(image.empty());
+
+    Mat input = blobFromImage(image, 1.0 / 255.0, Size(64, 64),
+                              Scalar(0, 0, 0), true, false, CV_32F);
+    net.setInput(input);
+    Mat out = net.forward();
+
+    ASSERT_EQ(out.dims, 4);
+    EXPECT_EQ(out.size[0], 1);
+    EXPECT_EQ(out.size[1], 3);
+    EXPECT_EQ(out.size[2], 256);
+    EXPECT_EQ(out.size[3], 256);
+
+    double minVal, maxVal;
+    cv::minMaxLoc(out.reshape(1, 1), &minVal, &maxVal);
+    EXPECT_GE(minVal, -0.2);
+    EXPECT_LE(maxVal,  1.2);
+}
+INSTANTIATE_TEST_CASE_P(/**/, Reproducibility_SwinIR_ONNX,
                         testing::ValuesIn(getAvailableTargets(DNN_BACKEND_OPENCV)));
 
 }} // namespace

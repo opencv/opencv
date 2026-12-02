@@ -6,6 +6,7 @@
 #include "precomp.hpp"
 #include "opencl_kernels_core.hpp"
 #include "stat.hpp"
+#include "stat_parallel.hpp"
 
 #include "mean.simd.hpp"
 #include "mean.simd_declarations.hpp" // defines CV_CPU_DISPATCH_MODES_ALL=AVX2,...,BASELINE based on CMakeLists.txt content
@@ -13,12 +14,12 @@
 
 namespace cv {
 
-Scalar mean(InputArray _src, InputArray _mask)
+// serial implementation, also used for the pieces of the parallel version
+static Scalar mean_(const Mat& src, const Mat& mask)
 {
-    CV_INSTRUMENT_REGION();
-
-    Mat src = _src.getMat(), mask = _mask.getMat();
-    CV_Assert( mask.empty() || mask.type() == CV_8U || mask.type() == CV_8S || mask.type() == CV_Bool);
+    CV_Assert( mask.empty() || ((mask.type() == CV_8U || mask.type() == CV_8S || mask.type() == CV_Bool) && src.size == mask.size) );
+    if (src.empty())
+        return Scalar::all(0.0);
 
     int k, cn = src.channels(), depth = src.depth();
     Scalar s = Scalar::all(0.0);
@@ -51,7 +52,8 @@ Scalar mean(InputArray _src, InputArray _mask)
     int _buf[CV_CN_MAX];
     int* buf = (int*)&s[0];
     bool partialSumIsInt = depth < CV_32S;
-    bool blockSum = partialSumIsInt || depth == CV_16F || depth == CV_16BF;
+    bool blockSum = partialSumIsInt || depth == CV_16F || depth == CV_16BF ||
+                    depth == CV_8F_E4M3FN || depth == CV_8F_E4M3FNUZ;
     size_t esz = 0, nz0 = 0;
 
     if( blockSum )
@@ -95,6 +97,53 @@ Scalar mean(InputArray _src, InputArray _mask)
         }
     }
     return s*(nz0 ? 1./nz0 : 0);
+}
+
+// number of elements a piece contributes to the mean
+static double statCount(const StatChunk& c)
+{
+    return c.mask.empty() ? (double)c.src.total() : (double)countNonZero(c.mask);
+}
+
+Scalar mean(InputArray _src, InputArray _mask)
+{
+    CV_INSTRUMENT_REGION();
+
+    Mat src = _src.getMat(), mask = _mask.getMat();
+    CV_Assert( mask.empty() || mask.type() == CV_8U || mask.type() == CV_8S || mask.type() == CV_Bool);
+
+    if (src.depth() == CV_Bool)
+    {
+        // there is no sum kernel for CV_Bool; the mean is the fraction of non-zero elements
+        if (!mask.empty() || src.channels() != 1)
+            CV_Error(Error::StsNotImplemented, "mean: CV_Bool input is supported only with 1 channel and without a mask");
+        double n = (double)src.total();
+        return Scalar(n > 0 ? countNonZero(src) / n : 0.);
+    }
+
+    std::vector<StatChunk> chunks;
+    if (src.channels() > 4 || !splitForParallelStat(src, mask, chunks))
+        return mean_(src, mask);
+
+    const int n = (int)chunks.size();
+    std::vector<Scalar> part(n);
+    std::vector<double> cnt(n);
+    parallel_for_(Range(0, n), [&](const Range& r)
+    {
+        for (int i = r.start; i < r.end; i++)
+        {
+            part[i] = mean_(chunks[i].src, chunks[i].mask);
+            cnt[i] = statCount(chunks[i]);
+        }
+    });
+    Scalar s = Scalar::all(0.0);
+    double total = 0;
+    for (int i = 0; i < n; i++)
+    {
+        s += part[i]*cnt[i];
+        total += cnt[i];
+    }
+    return s*(total > 0 ? 1./total : 0);
 }
 
 static SumSqrFunc getSumSqrFunc(int depth)
@@ -224,10 +273,9 @@ static bool ocl_meanStdDev( InputArray _src, OutputArray _mean, OutputArray _sdv
 }
 #endif
 
-void meanStdDev(InputArray _src, OutputArray _mean, OutputArray _sdv, InputArray _mask)
+// serial implementation, also used for the pieces of the parallel version
+static void meanStdDev_(InputArray _src, OutputArray _mean, OutputArray _sdv, InputArray _mask)
 {
-    CV_INSTRUMENT_REGION();
-
     CV_Assert(!_src.empty());
     CV_Assert( _mask.empty() || _mask.type() == CV_8U || _mask.type() == CV_8S || _mask.type() == CV_Bool );
 
@@ -384,6 +432,90 @@ void meanStdDev(InputArray _src, OutputArray _mean, OutputArray _sdv, InputArray
         for( k = 0; k < cn; k++ )
             dptr[k] = sptr[k];
     }
+}
+
+static void writeStatResult(OutputArray _dst, int cn, const Scalar& v)
+{
+    if (!_dst.needed())
+        return;
+    if (!_dst.fixedSize())
+        _dst.create(cn, 1, CV_64F, -1, true);
+    Mat d = _dst.getMat();
+    int dcn = (int)d.total();
+    CV_Assert( d.type() == CV_64F && d.isContinuous() && (d.cols == 1 || d.rows == 1) && dcn >= cn );
+    double* p = d.ptr<double>();
+    for (int k = 0; k < dcn; k++)
+        p[k] = k < cn ? v[k] : 0;
+}
+
+void meanStdDev(InputArray _src, OutputArray _mean, OutputArray _sdv, InputArray _mask)
+{
+    CV_INSTRUMENT_REGION();
+
+    if (_src.depth() == CV_Bool)
+    {
+        // there is no sum kernel for CV_Bool; for 0/1 data with p = mean, stddev = sqrt(p*(1-p))
+        if (!_mask.empty() || _src.channels() != 1)
+            CV_Error(Error::StsNotImplemented, "meanStdDev: CV_Bool input is supported only with 1 channel and without a mask");
+        double n = (double)_src.total();
+        double p = n > 0 ? countNonZero(_src) / n : 0.;
+        writeStatResult(_mean, 1, Scalar(p));
+        writeStatResult(_sdv, 1, Scalar(std::sqrt(p * (1 - p))));
+        return;
+    }
+
+    std::vector<StatChunk> chunks;
+    if (!_src.isUMat() && !_src.empty())
+    {
+        Mat src = _src.getMat(), mask = _mask.getMat();
+        const int cn = src.channels();
+        const bool maskOk = mask.empty() || ((mask.type() == CV_8U || mask.type() == CV_8S || mask.type() == CV_Bool) &&
+                                             src.size == mask.size);
+        if (cn <= 4 && maskOk && splitForParallelStat(src, mask, chunks))
+        {
+            const int n = (int)chunks.size();
+            std::vector<Scalar> m(n), sd(n);
+            std::vector<double> cnt(n);
+            parallel_for_(Range(0, n), [&](const Range& r)
+            {
+                for (int i = r.start; i < r.end; i++)
+                {
+                    Mat mi, si;
+                    meanStdDev_(chunks[i].src, mi, si, chunks[i].mask);
+                    for (int k = 0; k < cn; k++)
+                    {
+                        m[i][k] = mi.at<double>(k);
+                        sd[i][k] = si.at<double>(k);
+                    }
+                    cnt[i] = statCount(chunks[i]);
+                }
+            });
+            // combine the pieces: the variance is the mean of the piece variances plus the
+            // variance of the piece means, both weighted by the piece sizes
+            double total = 0;
+            Scalar M = Scalar::all(0.0), V = Scalar::all(0.0);
+            for (int i = 0; i < n; i++)
+            {
+                M += m[i]*cnt[i];
+                total += cnt[i];
+            }
+            if (total > 0)
+                M *= 1./total;
+            for (int i = 0; i < n; i++)
+                for (int k = 0; k < cn; k++)
+                {
+                    double dm = m[i][k] - M[k];
+                    V[k] += cnt[i]*(sd[i][k]*sd[i][k] + dm*dm);
+                }
+            Scalar SD;
+            for (int k = 0; k < cn; k++)
+                SD[k] = total > 0 ? std::sqrt(std::max(V[k]/total, 0.)) : 0;
+            writeStatResult(_mean, cn, M);
+            writeStatResult(_sdv, cn, SD);
+            return;
+        }
+    }
+    meanStdDev_(_src, _mean, _sdv, _mask);
 }
 
 } // namespace

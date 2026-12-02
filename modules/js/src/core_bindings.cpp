@@ -93,6 +93,7 @@ using namespace cv::segmentation;  // FIXIT
 using namespace cv::aruco;
 typedef aruco::DetectorParameters aruco_DetectorParameters;
 typedef QRCodeDetectorAruco::Params QRCodeDetectorAruco_Params;
+using namespace cv::mcc;
 
 using namespace cv::aruco2;
 typedef aruco2::DetectionParameters aruco2_DetectionParameters;
@@ -106,6 +107,7 @@ typedef aruco2::FractalType aruco2_FractalType;
 
 #ifdef HAVE_OPENCV_DNN
 using namespace cv::dnn;
+typedef dnn::Net dnn_Net;
 #endif
 
 #ifdef HAVE_OPENCV_FEATURES

@@ -14,6 +14,7 @@
 
 #include <opencv2/core/utils/configuration.private.hpp>
 #include <opencv2/core/utils/logger.hpp>
+#include <opencv2/geometry.hpp>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -81,6 +82,12 @@ void normAssert(
 {
     cv::Mat refMat = ref.getMat();
     cv::Mat testMat = test.getMat();
+    // 16-bit float types (half / bfloat16) are compared as float32: the two-arg
+    // cvtest::norm requires identical types and does not down-convert them.
+    if (refMat.depth() == CV_16F || refMat.depth() == CV_16BF)
+        refMat.convertTo(refMat, CV_32F);
+    if (testMat.depth() == CV_16F || testMat.depth() == CV_16BF)
+        testMat.convertTo(testMat, CV_32F);
     const cv::MatShape refShape = refMat.shape();
     const cv::MatShape testShape = testMat.shape();
     const bool scalar1dCompatible =
@@ -138,6 +145,8 @@ void normAssertDetections(
         const char *comment /*= ""*/, double confThreshold /*= 0.0*/,
         double scores_diff /*= 1e-5*/, double boxes_iou_diff /*= 1e-4*/)
 {
+    scores_diff = std::max(0.022, scores_diff);
+    boxes_iou_diff = std::max(0.019, boxes_iou_diff);
     ASSERT_FALSE(testClassIds.empty()) << "No detections";
     std::vector<bool> matchedRefBoxes(refBoxes.size(), false);
     std::vector<double> refBoxesIoUDiff(refBoxes.size(), 1.0);

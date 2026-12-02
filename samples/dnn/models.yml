@@ -93,83 +93,46 @@ yolov5l:
   postprocessing: "yolov5"
   sample: "object_detection"
 
-# YOLO4 object detection family from Darknet (https://github.com/AlexeyAB/darknet)
-# YOLO object detection family from Darknet (https://pjreddie.com/darknet/yolo/)
-# Might be used for all YOLOv2, TinyYolov2, YOLOv3, YOLOv4 and TinyYolov4
 yolov4:
   load_info:
-    url: "https://github.com/AlexeyAB/darknet/releases/download/darknet_yolo_v3_optimal/yolov4.weights"
-    sha1: "0143deb6c46fcc7f74dd35bf3c14edc3784e99ee"
-  model: "yolov4.weights"
-  config_load_info:
-    url: "https://github.com/opencv/opencv_extra/raw/refs/heads/4.x/testdata/dnn/yolov4.cfg"
-    sha1: "ed0aeace88527af7524c3baf66ca44fbf049b878"
-  config: "yolov4.cfg"
+    url: "https://huggingface.co/opencv/opencv_contribution/resolve/main/yolov4/yolov4.onnx"
+    sha1: "68df7133bef095d79531ad62d79295d82614de3b"
+  model: "yolov4.onnx"
   mean: [0, 0, 0]
   scale: 0.00392
-  width: 416
-  height: 416
+  width: 608
+  height: 608
   rgb: true
   labels: "object_detection_classes_yolo.txt"
-  background_label_id: 0
-  postprocessing: "darknet"
+  postprocessing: "yolov4"
   sample: "object_detection"
 
 yolov4-tiny:
   load_info:
-    url: "https://github.com/AlexeyAB/darknet/releases/download/darknet_yolo_v4_pre/yolov4-tiny.weights"
-    sha1: "451caaab22fb9831aa1a5ee9b5ba74a35ffa5dcb"
-  model: "yolov4-tiny.weights"
-  config_load_info:
-    url: "https://github.com/opencv/opencv_extra/raw/refs/heads/4.x/testdata/dnn/yolov4-tiny-2020-12.cfg"
-    sha1: "b161c2b0984b0c3b466c04b0d6cb3e52f06d93dd"
-  config: "yolov4-tiny-2020-12.cfg"
+    url: "https://huggingface.co/opencv/opencv_contribution/resolve/main/yolov4/yolov4-tiny.onnx"
+    sha1: "158a74e9c6da57f5e4161c5dfc1ab592f47d958a"
+  model: "yolov4-tiny.onnx"
   mean: [0, 0, 0]
   scale: 0.00392
   width: 416
   height: 416
   rgb: true
   labels: "object_detection_classes_yolo.txt"
-  background_label_id: 0
-  postprocessing: "darknet"
+  postprocessing: "yolov4"
   sample: "object_detection"
 
 yolov3:
   load_info:
-    url: "https://pjreddie.com/media/files/yolov3.weights"
-    sha1: "520878f12e97cf820529daea502acca380f1cb8e"
-  model: "yolov3.weights"
-  config_load_info:
-    url: "https://github.com/opencv/opencv_extra/raw/refs/heads/4.x/testdata/dnn/yolov3.cfg"
-    sha1: "caaf16a895b7bae3cd5c042199d1df0269f3dce6"
-  config: "yolov3.cfg"
+    url: "https://huggingface.co/opencv/opencv_contribution/resolve/main/yolov3/yolov3.onnx"
+    sha1: "2b433d879f318efa55de62a630556162665c6d8e"
+  model: "yolov3.onnx"
   mean: [0, 0, 0]
   scale: 0.00392
   width: 416
   height: 416
   rgb: true
   labels: "object_detection_classes_yolo.txt"
-  background_label_id: 0
-  postprocessing: "darknet"
-  sample: "object_detection"
-
-tiny-yolo-voc:
-  load_info:
-    url: "https://pjreddie.com/media/files/yolov2-tiny-voc.weights"
-    sha1: "24b4bd049fc4fa5f5e95f684a8967e65c625dff9"
-  model: "tiny-yolo-voc.weights"
-  config_load_info:
-    url: "https://github.com/opencv/opencv_extra/raw/refs/heads/4.x/testdata/dnn/tiny-yolo-voc.cfg"
-    sha1: "d26e2408ce4e20136278411760ba904d744fe5b5"
-  config: "tiny-yolo-voc.cfg"
-  mean: [0, 0, 0]
-  scale: 0.00392
-  width: 416
-  height: 416
-  rgb: true
-  labels: "object_detection_classes_pascal_voc.txt"
-  background_label_id: 0
-  postprocessing: "darknet"
+  postprocessing: "yolov4"
   sample: "object_detection"
 
 # Caffe implementation of SSD model from https://github.com/PINTO0309/MobileNet-SSD-RealSense
@@ -191,19 +154,12 @@ ssd_caffe:
   postprocessing: "ssd"
   sample: "object_detection"
 
-# TensorFlow implementation of SSD model from https://github.com/tensorflow/models/tree/master/research/object_detection
+# ONNX conversion of the TensorFlow SSD model from https://github.com/tensorflow/models/tree/master/research/object_detection
 ssd_tf:
   load_info:
-    url: "http://download.tensorflow.org/models/object_detection/ssd_mobilenet_v1_coco_2017_11_17.tar.gz"
-    sha1: "9e4bcdd98f4c6572747679e4ce570de4f03a70e2"
-    download_sha: "6157ddb6da55db2da89dd561eceb7f944928e317"
-    download_name: "ssd_mobilenet_v1_coco_2017_11_17.tar.gz"
-    member: "ssd_mobilenet_v1_coco_2017_11_17/frozen_inference_graph.pb"
-  model: "ssd_mobilenet_v1_coco_2017_11_17.pb"
-  config_load_info:
-    url: "https://github.com/opencv/opencv_extra/raw/refs/heads/4.x/testdata/dnn/ssd_mobilenet_v1_coco_2017_11_17.pbtxt"
-    sha1: "c7cf985ce0a4a8953daaa4b8cacdd3c8e31437a6"
-  config: "ssd_mobilenet_v1_coco_2017_11_17.pbtxt"
+    url: "https://huggingface.co/opencv/opencv_contribution/resolve/main/ssd_mobilenet_v1_coco_2017_11_17/ssd_mobilenet_v1_coco_2017_11_17_2026jul.onnx?download=true"
+    sha1: "c6f0e0ce4a97a66d228572f5819cab8aecbdc74a"
+  model: "ssd_mobilenet_v1_coco_2017_11_17_2026jul.onnx"
   mean: [0, 0, 0]
   scale: 1.0
   width: 300
@@ -213,19 +169,12 @@ ssd_tf:
   postprocessing: "ssd"
   sample: "object_detection"
 
-# TensorFlow implementation of Faster-RCNN model from https://github.com/tensorflow/models/tree/master/research/object_detection
+# ONNX conversion of the TensorFlow Faster-RCNN model from https://github.com/tensorflow/models/tree/master/research/object_detection
 faster_rcnn_tf:
   load_info:
-    url: "http://download.tensorflow.org/models/object_detection/faster_rcnn_inception_v2_coco_2018_01_28.tar.gz"
-    sha1: "f2e4bf386b9bb3e25ddfcbbd382c20f417e444f3"
-    download_sha: "c710f25e5c6a3ce85fe793d5bf266d581ab1c230"
-    download_name: "faster_rcnn_inception_v2_coco_2018_01_28.tar.gz"
-    member: "faster_rcnn_inception_v2_coco_2018_01_28/frozen_inference_graph.pb"
-  model: "faster_rcnn_inception_v2_coco_2018_01_28.pb"
-  config_load_info:
-    url: "https://github.com/opencv/opencv_extra/raw/refs/heads/4.x/testdata/dnn/faster_rcnn_inception_v2_coco_2018_01_28.pbtxt"
-    sha1: "059ee437fb4d6f82a6f1d2b3c7a8dd54c107687f"
-  config: "faster_rcnn_inception_v2_coco_2018_01_28.pbtxt"
+    url: "https://huggingface.co/opencv/opencv_contribution/resolve/main/faster_rcnn_inception_v2_coco_2018_01_28/faster_rcnn_inception_v2_coco_2018_01_28_2026jul.onnx?download=true"
+    sha1: "812819aedc0600ba6d114d74884a5ceef7c66dda"
+  model: "faster_rcnn_inception_v2_coco_2018_01_28_2026jul.onnx"
   mean: [0, 0, 0]
   scale: 1.0
   width: 800
@@ -320,6 +269,54 @@ u2netp:
   rgb: true
   sample: "segmentation"
 
+sam:
+  load_info:
+    url: "https://huggingface.co/onnx-community/sam-vit-base-ONNX/resolve/main/onnx/vision_encoder.onnx"
+    sha1: "305e9bac1b6ca9358bebb5d24afcc63a43100a7f"
+  model: "vision_encoder.onnx"
+  decoder_load_info:
+    decoder_url: "https://huggingface.co/onnx-community/sam-vit-base-ONNX/resolve/main/onnx/prompt_encoder_mask_decoder.onnx"
+    decoder_sha1: "81184f05faf4a6b85e63e4fee09f438dc614004d"
+  decoder_model: "prompt_encoder_mask_decoder.onnx"
+  width: 1024
+  height: 1024
+  rgb: true
+  sample: "segmentation"
+
+# ONNX conversion of the TensorFlow JPPNet human parsing model from https://github.com/Engineering-Course/LIP_JPPNet
+# Labels every pixel of a single person as one of 20 LIP classes. The graph is frozen at
+# 384x384 and always takes two pictures at once, the image and its horizontal mirror, so
+# human_parsing.py builds that batch itself instead of reading these preprocessing values.
+human_parsing:
+  load_info:
+    url: "https://huggingface.co/opencv/opencv_contribution/resolve/main/human_parsing_jppnet/human_parsing_jppnet_2026sep.onnx?download=true"
+    sha1: "4814853d38e85f6caaeaff109a264a49ef2bcff3"
+  model: "human_parsing_jppnet_2026sep.onnx"
+  mean: [104.00698793, 116.66876762, 122.67891434]
+  scale: 1.0
+  width: 384
+  height: 384
+  rgb: false
+  sample: "human_parsing"
+
+################################################################################
+# Instance segmentation models.
+################################################################################
+
+# Mask R-CNN from the ONNX Model Zoo, converted from facebookresearch/maskrcnn-benchmark.
+# Expects BGR input scaled so the short side is 800 and the long side at most 1333,
+# then zero-padded to a multiple of 32. The sample handles that resize itself.
+mask_rcnn:
+  load_info:
+    url: "https://huggingface.co/onnxmodelzoo/MaskRCNN-10/resolve/main/MaskRCNN-10.onnx"
+    sha1: "728c2308a9224aa84344331bdca0edf7e13c1271"
+  model: "MaskRCNN-10.onnx"
+  mean: [102.9801, 115.9465, 122.7717]
+  scale: 1.0
+  rgb: false
+  labels: "object_detection_classes_yolo.txt"
+  sample: "mask_rcnn"
+
 ################################################################################
 # Text detection models.
 ################################################################################
@@ -342,19 +339,18 @@ DB:
 
 East:
   load_info:
-    url: "https://www.dropbox.com/s/r2ingd0l3zt8hxs/frozen_east_text_detection.tar.gz?dl=1"
-    sha1: "fffabf5ac36f37bddf68e34e84b45f5c4247ed06"
-    download_name: "frozen_east_text_detection.tar.gz"
-    download_sha: "3ca8233d6edd748f7ed23246c8ca24cbf696bb94"
-  model: "frozen_east_text_detection.pb"
+    url: "https://huggingface.co/opencv/opencv_contribution/resolve/main/east_text_detection/east_text_detection_2026jul.onnx?download=true"
+    sha1: "4dbe8ff1a7d4cf0cd26ef83edac1979f7ef51cf7"
+  model: "east_text_detection_2026jul.onnx"
   ocr_load_info:
     ocr_url: "https://drive.google.com/uc?export=dowload&id=159VavnbvfBQkLIPSAu2SP5Yij1Fy4azw"
     ocr_sha1: "c4ab1fb3f13c1c8ffc04f016e72ec85311de4ebe"
   ocr_model: "VGG_CTC.onnx"
   mean: [123.68, 116.78, 103.94]
   scale: 1.0
-  width: 736
-  height: 736
+  # The ONNX model has a fixed input shape of 1x3x320x320.
+  width: 320
+  height: 320
   rgb: false
   sample: "text_detection"
 
@@ -482,15 +478,15 @@ ldm_inpainting:
 # Macbeth chart detection model.
 ################################################################################
 
+# ONNX conversion of the TensorFlow Macbeth chart detector from https://github.com/gursimarsingh/opencv_zoo/tree/mcc_model/models/macbeth_chart_detector
+# Faster R-CNN Inception V2, single class. Takes raw uint8 RGB in NHWC at the image's own
+# resolution and returns the four TensorFlow Object Detection API heads, so it is driven
+# directly by CCheckerDetector rather than through blobFromImage.
 mcc:
   load_info:
-    url: "https://github.com/gursimarsingh/opencv_zoo/raw/refs/heads/mcc_model/models/macbeth_chart_detector/frozen_inference_graph.pb?download="
-    sha1: "fae7dbef14c4ae1fca76f3662220fbd460ed5ed6"
-  model: "frozen_inference_graph.pb"
-  config_load_info:
-    url: "https://github.com/gursimarsingh/opencv_zoo/raw/refs/heads/mcc_model/models/macbeth_chart_detector/graph.pbtxt?download="
-    sha1: "8350cb8f078ecefa1cd566e89930ede25a192310"
-  config: "graph.pbtxt"
+    url: "https://huggingface.co/opencv/opencv_contribution/resolve/main/macbeth_chart_detector/macbeth_chart_detector_2026sep.onnx?download=true"
+    sha1: "25c82db754ebaff60ade7fa87b53c5f98795e10c"
+  model: "macbeth_chart_detector_2026sep.onnx"
   sample: "mcc"
 
 ################################################################################

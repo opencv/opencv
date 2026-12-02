@@ -36,207 +36,6 @@ std::string qrcode_images_multiple[] = {
 
 static std::set<std::pair<std::string, std::string>> disabled_samples = {{"5_qrcodes.png", "aruco_based"}};
 
-//#define UPDATE_QRCODE_TEST_DATA
-#ifdef  UPDATE_QRCODE_TEST_DATA
-
-TEST(Objdetect_QRCode, generate_test_data)
-{
-    const std::string root = "qrcode/";
-    const std::string dataset_config = findDataFile(root + "dataset_config.json");
-    FileStorage file_config(dataset_config, FileStorage::WRITE);
-
-    file_config << "test_images" << "[";
-    size_t images_count = sizeof(qrcode_images_name) / sizeof(qrcode_images_name[0]);
-    for (size_t i = 0; i < images_count; i++)
-    {
-        file_config << "{:" << "image_name" << qrcode_images_name[i];
-        std::string image_path = findDataFile(root + qrcode_images_name[i]);
-        std::vector<Point> corners;
-        Mat src = imread(image_path, IMREAD_GRAYSCALE), straight_barcode;
-        std::string decoded_info;
-        ASSERT_FALSE(src.empty()) << "Can't read image: " << image_path;
-        EXPECT_TRUE(detectQRCode(src, corners));
-        EXPECT_TRUE(decodeQRCode(src, corners, decoded_info, straight_barcode));
-
-        file_config << "x" << "[:";
-        for (size_t j = 0; j < corners.size(); j++) { file_config << corners[j].x; }
-        file_config << "]";
-        file_config << "y" << "[:";
-        for (size_t j = 0; j < corners.size(); j++) { file_config << corners[j].y; }
-        file_config << "]";
-        file_config << "info" << decoded_info;
-        file_config << "}";
-    }
-    file_config << "]";
-    file_config.release();
-}
-
-TEST(Objdetect_QRCode_Close, generate_test_data)
-{
-    const std::string root = "qrcode/close/";
-    const std::string dataset_config = findDataFile(root + "dataset_config.json");
-    FileStorage file_config(dataset_config, FileStorage::WRITE);
-
-    file_config << "close_images" << "[";
-    size_t close_count = sizeof(qrcode_images_close) / sizeof(qrcode_images_close[0]);
-    for (size_t i = 0; i < close_count; i++)
-    {
-        file_config << "{:" << "image_name" << qrcode_images_close[i];
-        std::string image_path = findDataFile(root + qrcode_images_close[i]);
-        std::vector<Point> corners;
-        Mat src = imread(image_path, IMREAD_GRAYSCALE), barcode, straight_barcode;
-        std::string decoded_info;
-        ASSERT_FALSE(src.empty()) << "Can't read image: " << image_path;
-        const double min_side = std::min(src.size().width, src.size().height);
-        double coeff_expansion = 1024.0 / min_side;
-        const int width  = cvRound(src.size().width  * coeff_expansion);
-        const int height = cvRound(src.size().height  * coeff_expansion);
-        Size new_size(width, height);
-        resize(src, barcode, new_size, 0, 0, INTER_LINEAR_EXACT);
-        EXPECT_TRUE(detectQRCode(barcode, corners));
-        EXPECT_TRUE(decodeQRCode(barcode, corners, decoded_info, straight_barcode));
-
-        file_config << "x" << "[:";
-        for (size_t j = 0; j < corners.size(); j++) { file_config << corners[j].x; }
-        file_config << "]";
-        file_config << "y" << "[:";
-        for (size_t j = 0; j < corners.size(); j++) { file_config << corners[j].y; }
-        file_config << "]";
-        file_config << "info" << decoded_info;
-        file_config << "}";
-    }
-    file_config << "]";
-    file_config.release();
-}
-TEST(Objdetect_QRCode_Monitor, generate_test_data)
-{
-    const std::string root = "qrcode/monitor/";
-    const std::string dataset_config = findDataFile(root + "dataset_config.json");
-    FileStorage file_config(dataset_config, FileStorage::WRITE);
-
-    file_config << "monitor_images" << "[";
-    size_t monitor_count = sizeof(qrcode_images_monitor) / sizeof(qrcode_images_monitor[0]);
-    for (size_t i = 0; i < monitor_count; i++)
-    {
-        file_config << "{:" << "image_name" << qrcode_images_monitor[i];
-        std::string image_path = findDataFile(root + qrcode_images_monitor[i]);
-        std::vector<Point> corners;
-        Mat src = imread(image_path, IMREAD_GRAYSCALE), barcode, straight_barcode;
-        std::string decoded_info;
-        ASSERT_FALSE(src.empty()) << "Can't read image: " << image_path;
-        const double min_side = std::min(src.size().width, src.size().height);
-        double coeff_expansion = 1024.0 / min_side;
-        const int width  = cvRound(src.size().width  * coeff_expansion);
-        const int height = cvRound(src.size().height  * coeff_expansion);
-        Size new_size(width, height);
-        resize(src, barcode, new_size, 0, 0, INTER_LINEAR_EXACT);
-        EXPECT_TRUE(detectQRCode(barcode, corners));
-        EXPECT_TRUE(decodeQRCode(barcode, corners, decoded_info, straight_barcode));
-
-        file_config << "x" << "[:";
-        for (size_t j = 0; j < corners.size(); j++) { file_config << corners[j].x; }
-        file_config << "]";
-        file_config << "y" << "[:";
-        for (size_t j = 0; j < corners.size(); j++) { file_config << corners[j].y; }
-        file_config << "]";
-        file_config << "info" << decoded_info;
-        file_config << "}";
-    }
-    file_config << "]";
-    file_config.release();
-}
-TEST(Objdetect_QRCode_Curved, generate_test_data)
-{
-    const std::string root = "qrcode/curved/";
-    const std::string dataset_config = findDataFile(root + "dataset_config.json");
-    FileStorage file_config(dataset_config, FileStorage::WRITE);
-
-    file_config << "test_images" << "[";
-    size_t images_count = sizeof(qrcode_images_curved) / sizeof(qrcode_images_curved[0]);
-    for (size_t i = 0; i < images_count; i++)
-    {
-        file_config << "{:" << "image_name" << qrcode_images_curved[i];
-        std::string image_path = findDataFile(root + qrcode_images_curved[i]);
-        std::vector<Point> corners;
-        Mat src = imread(image_path, IMREAD_GRAYSCALE), straight_barcode;
-        std::string decoded_info;
-        ASSERT_FALSE(src.empty()) << "Can't read image: " << image_path;
-        EXPECT_TRUE(detectQRCode(src, corners));
-        EXPECT_TRUE(decodeCurvedQRCode(src, corners, decoded_info, straight_barcode));
-
-        file_config << "x" << "[:";
-        for (size_t j = 0; j < corners.size(); j++) { file_config << corners[j].x; }
-        file_config << "]";
-        file_config << "y" << "[:";
-        for (size_t j = 0; j < corners.size(); j++) { file_config << corners[j].y; }
-        file_config << "]";
-        file_config << "info" << decoded_info;
-        file_config << "}";
-    }
-    file_config << "]";
-    file_config.release();
-}
-TEST(Objdetect_QRCode_Multi, generate_test_data)
-{
-    const std::string root = "qrcode/multiple/";
-    const std::string dataset_config = findDataFile(root + "dataset_config.json");
-    FileStorage file_config(dataset_config, FileStorage::WRITE);
-
-    file_config << "multiple_images" << "[:";
-    size_t multiple_count = sizeof(qrcode_images_multiple) / sizeof(qrcode_images_multiple[0]);
-    for (size_t i = 0; i < multiple_count; i++)
-    {
-        file_config << "{:" << "image_name" << qrcode_images_multiple[i];
-        std::string image_path = findDataFile(root + qrcode_images_multiple[i]);
-        Mat src = imread(image_path);
-
-        ASSERT_FALSE(src.empty()) << "Can't read image: " << image_path;
-        std::vector<Point> corners;
-        QRCodeDetector qrcode;
-        EXPECT_TRUE(qrcode.detectMulti(src, corners));
-        std::vector<cv::String> decoded_info;
-        std::vector<Mat> straight_barcode;
-        EXPECT_TRUE(qrcode.decodeMulti(src, corners, decoded_info, straight_barcode));
-
-        file_config << "x" << "[:";
-        for(size_t j = 0; j < corners.size(); j += 4)
-        {
-            file_config << "[:";
-            for (size_t k = 0; k < 4; k++)
-            {
-                file_config << corners[j + k].x;
-            }
-            file_config << "]";
-        }
-        file_config << "]";
-        file_config << "y" << "[:";
-        for(size_t j = 0; j < corners.size(); j += 4)
-        {
-            file_config << "[:";
-            for (size_t k = 0; k < 4; k++)
-            {
-                file_config << corners[j + k].y;
-            }
-            file_config << "]";
-        }
-        file_config << "]";
-        file_config << "info";
-        file_config << "[:";
-
-        for(size_t j = 0; j < decoded_info.size(); j++)
-        {
-            file_config << decoded_info[j];
-        }
-        file_config << "]";
-        file_config << "}";
-    }
-
-    file_config << "]";
-    file_config.release();
-}
-
-#else
-
 typedef testing::TestWithParam< std::string > Objdetect_QRCode;
 TEST_P(Objdetect_QRCode, regression)
 {
@@ -571,6 +370,54 @@ TEST(Objdetect_QRCode_decode, decode_regression_version_25)
     EXPECT_EQ(expect_msg, decoded_msg);
 }
 
+TEST(Objdetect_QRCode_decode, decode_alphanumeric_out_of_range)
+{
+    // Version 1 QR with a valid Reed-Solomon block whose alphanumeric segment
+    // carries an 11-bit pair value of 2047. decodeAlpha computes 2047 / 45 == 45
+    // and used to read map[45], one past the 45-entry table, leaking an adjacent
+    // byte into the decoded string. The decoder must reject it and return an
+    // empty string instead.
+    static const char* modules[21] = {
+        "000000011011010000000",
+        "011111010011010111110",
+        "010001011011010100010",
+        "010001010011010100010",
+        "010001011011010100010",
+        "011111010011010111110",
+        "000000010101010000000",
+        "111111111011011111111",
+        "000001000011001010101",
+        "111111101001011011000",
+        "000111010001011011000",
+        "001001100111011011000",
+        "000001011011011011000",
+        "111111110101011011000",
+        "000000010111011011001",
+        "011111011101011011001",
+        "010001010001011011011",
+        "010001010001011011011",
+        "010001010001011011011",
+        "011111010001011011010",
+        "000000010001011011011"
+    };
+    Mat qr(21, 21, CV_8UC1);
+    for (int i = 0; i < 21; i++)
+        for (int j = 0; j < 21; j++)
+            qr.at<uchar>(i, j) = modules[i][j] == '1' ? 255 : 0;
+
+    Mat src;
+    cv::resize(qr, src, qr.size() * 10, 0, 0, INTER_NEAREST);
+    cv::copyMakeBorder(src, src, 40, 40, 40, 40, BORDER_CONSTANT, Scalar(255));
+
+    QRCodeDetector qrcode;
+    std::vector<Point> corners;
+    ASSERT_TRUE(qrcode.detect(src, corners));
+    Mat straight_barcode;
+    std::string decoded_info;
+    EXPECT_NO_THROW(decoded_info = qrcode.decode(src, corners, straight_barcode));
+    EXPECT_TRUE(decoded_info.empty());
+}
+
 TEST_P(Objdetect_QRCode_detectAndDecodeMulti, decode_9_qrcodes_version7)
 {
     const std::string name_current_image = "9_qrcodes_version7.jpg";
@@ -594,8 +441,6 @@ TEST_P(Objdetect_QRCode_detectAndDecodeMulti, decode_9_qrcodes_version7)
         EXPECT_EQ(info, gold_info);
     }
 }
-
-#endif // UPDATE_QRCODE_TEST_DATA
 
 TEST(Objdetect_QRCode_detectAndDecode, utf8_output)
 {
@@ -713,6 +558,54 @@ TEST(Objdetect_QRCode_detect, detect_regression_27783)
         qrcode.setEpsY(0.01);
         EXPECT_FALSE(qrcode.detectAndDecodeMulti(src, info, corners));
     }
+}
+
+TEST(Objdetect_QRCode_decode, unsupported_mode_returns_empty)
+{
+    // Minimal version-1 QR whose data region starts with mode indicator 0x0D
+    // (Hanzi, binary 1101). The pixel grid below is identical in layout to the
+    // decode_alphanumeric_out_of_range fixture; only the data cells differ so
+    // that the first four bits of the decoded bitstream are 1101.
+    static const char* modules[21] = {
+        "111111100101101111111",
+        "100000100111001000001",
+        "101110101101101011101",
+        "101110100101001011101",
+        "101110100010101011101",
+        "100000100000101000001",
+        "111111101010101111111",
+        "000000001101100000000",
+        "111011111111011000100",
+        "110000010010001001010",
+        "111110111100100010101",
+        "110101011110001001010",
+        "000011110010101010101",
+        "000000001001010101010",
+        "111111101111011100101",
+        "100000101101110111000",
+        "101110101111011100101",
+        "101110100010001000110",
+        "101110101110100010001",
+        "100000101010001000100",
+        "111111101110101010110"
+    };
+    Mat qr(21, 21, CV_8UC1);
+    for (int i = 0; i < 21; i++)
+        for (int j = 0; j < 21; j++)
+            qr.at<uchar>(i, j) = modules[i][j] == '1' ? 0 : 255;
+
+    Mat src;
+    cv::resize(qr, src, qr.size() * 10, 0, 0, INTER_NEAREST);
+    cv::copyMakeBorder(src, src, 40, 40, 40, 40, BORDER_CONSTANT, Scalar(255));
+
+    QRCodeDetector qrcode;
+    std::vector<Point> corners;
+    Mat straight_barcode;
+    std::string decoded_info;
+    ASSERT_TRUE(qrcode.detect(src, corners));
+    EXPECT_NO_THROW(decoded_info = qrcode.decode(src, corners, straight_barcode));
+    // An unsupported mode must produce an empty result, not throw.
+    EXPECT_TRUE(decoded_info.empty());
 }
 
 }} // namespace

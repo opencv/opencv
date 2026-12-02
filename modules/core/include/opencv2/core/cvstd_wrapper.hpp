@@ -7,13 +7,12 @@
 
 #include "opencv2/core/cvdef.h"
 
+#include <cstddef>  // std::nullptr_t
 #include <string>
 #include <memory>  // std::shared_ptr
 #include <type_traits>  // std::enable_if
 
 namespace cv {
-
-using std::nullptr_t;
 
 //! @addtogroup core_basic
 //! @{
@@ -22,7 +21,7 @@ using std::nullptr_t;
 
 template <typename _Tp> using Ptr = std::shared_ptr<_Tp>;  // In ideal world it should look like this, but we need some compatibility workarounds below
 
-template<typename _Tp, typename ... A1> static inline
+template<typename _Tp, typename ... A1> inline
 Ptr<_Tp> makePtr(const A1&... a1) { return std::make_shared<_Tp>(a1...); }
 
 #else  // cv::Ptr with compatibility workarounds
@@ -71,9 +70,9 @@ struct Ptr : public std::shared_ptr<T>
     using std::shared_ptr<T>::shared_ptr;  // GCC 5.x can't handle this
 #else
     inline Ptr() CV_NOEXCEPT : std::shared_ptr<T>() {}
-    inline Ptr(nullptr_t) CV_NOEXCEPT : std::shared_ptr<T>(nullptr) {}
+    inline Ptr(std::nullptr_t) CV_NOEXCEPT : std::shared_ptr<T>(nullptr) {}
     template<typename Y, typename D> inline Ptr(Y* p, D d) : std::shared_ptr<T>(p, d) {}
-    template<typename D> inline Ptr(nullptr_t, D d) : std::shared_ptr<T>(nullptr, d) {}
+    template<typename D> inline Ptr(std::nullptr_t, D d) : std::shared_ptr<T>(nullptr, d) {}
 
     template<typename Y> inline Ptr(const Ptr<Y>& r, T* ptr) CV_NOEXCEPT : std::shared_ptr<T>(r, ptr) {}
 
@@ -134,7 +133,7 @@ struct Ptr : public std::shared_ptr<T>
     Ptr<Y> dynamicCast() const CV_NOEXCEPT { return std::dynamic_pointer_cast<Y>(*this); }
 };
 
-template<typename _Tp, typename ... A1> static inline
+template<typename _Tp, typename ... A1> inline
 Ptr<_Tp> makePtr(const A1&... a1)
 {
     static_assert( !has_custom_delete<_Tp>::value, "Can't use this makePtr with custom DefaultDeleter");

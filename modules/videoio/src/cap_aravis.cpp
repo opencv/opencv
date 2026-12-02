@@ -91,7 +91,7 @@ using namespace cv;
 #define MODE_Y16    CV_FOURCC_MACRO('Y','1','6',' ')
 #define MODE_GRBG   CV_FOURCC_MACRO('G','R','B','G')
 
-#define CLIP(a,b,c) (cv::max(cv::min((a),(c)),(b)))
+#define CLIP(a,b,c) (std::max(std::min((a),(c)),(b)))
 
 /********************* Capturing video from camera via Aravis *********************/
 
@@ -501,7 +501,7 @@ double CvCaptureCAM_Aravis::getProperty( int property_id ) const
         }
         break;
     }
-    return -1.0;
+    return CAP_PROP_UNKNOWN;
 }
 
 double CvCaptureCAM_Aravis::getExpectedMidGrey(ArvPixelFormat fmt) const
@@ -643,5 +643,45 @@ cv::Ptr<cv::IVideoCapture> cv::create_Aravis_capture( int index )
         return capture;
     }
     return NULL;
+}
+
+// Build a human readable name for the device with the given index in the
+// cached Aravis device list. arv_update_device_list() shall be called before.
+static std::string aravisDeviceName(unsigned int index)
+{
+    const char *vendor = arv_get_device_vendor(index);
+    const char *model = arv_get_device_model(index);
+    const char *id = arv_get_device_id(index);
+
+    std::string name;
+    if(vendor && vendor[0])
+        name = vendor;
+    if(model && model[0]) {
+        if(!name.empty())
+            name += " ";
+        name += model;
+    }
+    if(id && id[0]) {
+        if(name.empty())
+            name = id;
+        else
+            name += cv::format(" (%s)", id);
+    }
+
+    return name;
+}
+
+std::vector<cv::VideoDeviceInfo> cv::enumerate_Aravis_devices()
+{
+    std::vector<VideoDeviceInfo> result;
+
+    arv_update_device_list();
+
+    const unsigned int count = arv_get_n_devices();
+    for(unsigned int i = 0; i < count; i++) {
+        result.push_back(makeVideoDeviceInfo((int)i, CAP_ARAVIS, aravisDeviceName(i)));
+    }
+
+    return result;
 }
 #endif

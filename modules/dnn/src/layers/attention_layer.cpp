@@ -3,20 +3,24 @@
 // of this distribution and at http://opencv.org/license.html.
 
 #include "../precomp.hpp"
+#include "../net_impl.hpp"
+#include "../op_cuda.hpp"
 #include "cpu_kernels/fast_gemm.hpp"
-#include "cpu_kernels/softmax.hpp"
+#include "cpu_kernels/mlas_gemm.hpp"
+#include "cpu_kernels/flash_attention.hpp"
 
 #include <opencv2/dnn/shape_utils.hpp>
+
+#ifdef HAVE_CUDA
+#include "../cuda4dnn/primitives/attention.hpp"
+#endif
 
 namespace cv { namespace dnn {
 
 static void packWeight(size_t num_heads, size_t head_size, size_t input_hidden_size,
-                       const float *weight_data, size_t hidden_size, std::vector<float> &packed_weight, const FastGemmOpt &opt) {
+                       const float *weight_data, size_t hidden_size, float *packed_weight_data, const FastGemmOpt &opt) {
     // num_heads * pack(head_size, input_hidden_size)
     size_t pack_size = fastGemmPackBSize(head_size, input_hidden_size, opt);
-    size_t packed_weight_size = num_heads * pack_size;
-    packed_weight.resize(packed_weight_size, 0.f);
-    auto *packed_weight_data = packed_weight.data();
     for (size_t i = 0; i < num_heads; i++) {
         fastGemmPackB(false, head_size, input_hidden_size, weight_data, hidden_size, packed_weight_data, opt);
         packed_weight_data += pack_size;
@@ -124,6 +128,8 @@ static void precompRotationTable(float *data,
 
 
 // Operator spec: https://github.com/microsoft/onnxruntime/blob/v1.16.1/docs/ContribOperators.md#com.microsoft.Attention
+// Extension: a fused Attention may take [..., C] and group its tokens into batch and sequence the
+// way the replaced QKV reshape did (spec: 3D only).
 class AttentionLayerImpl CV_FINAL : public AttentionLayer {
  public:
     AttentionLayerImpl(const LayerParams &params) {
@@ -147,18 +153,68 @@ class AttentionLayerImpl CV_FINAL : public AttentionLayer {
         qkv_head_sizes[0] = static_cast<size_t>(qkv_hidden_sizes[0] / num_heads);
         qkv_head_sizes[1] = static_cast<size_t>(qkv_hidden_sizes[1] / num_heads);
 
-        scale = 1.f / params.get<float>("scale", sqrt(qkv_head_sizes[0]));
+        scale = 1.f / params.get<float>("scale", std::sqrt(qkv_head_sizes[0]));
 
         output_ndims = params.get<int>("output_ndims", 3);
 
         do_rotary = params.get<bool>("do_rotary", false);
 
-        is_prepacked = false;
+        // Set by the attention fusion: {factor, dims...} for the QKV reshape's batch and sequence
+        // entries, factor -1 when the entry is inferred.
+        auto readExpr = [&](const char* key, std::vector<int>& expr) {
+            if (!params.has(key)) return;
+            const DictValue& v = params.get(key);
+            for (int i = 0; i < v.size(); i++)
+                expr.push_back(v.get<int>(i));
+        };
+        readExpr("qkv_batch", qkv_batch);
+        readExpr("qkv_seq", qkv_seq);
+        CV_CheckEQ(qkv_batch.empty(), qkv_seq.empty(), "DNN/Attention: qkv_batch needs qkv_seq");
     }
 
     virtual bool supportBackend(int backendId) CV_OVERRIDE {
+#ifdef HAVE_CUDA
+        if (backendId == DNN_BACKEND_CUDA) {
+            // AttentionOp takes const float weight/bias blobs, the input and an optional additive
+            // float mask; rotary stays on CPU
+            Net::Impl* netimpl_ = getNetImpl(this);
+            if (!netimpl_ || do_rotary || blobs.size() < 2 ||
+                (this->inputs.size() != 1 && this->inputs.size() != 2))
+                return false;
+            // an intermediate arg has no type until the first forward; refuse only a known non-float one
+            for (const Arg& a : this->inputs) {
+                const int t = netimpl_->argData(a).type;
+                if (t >= 0 && t != CV_32F)
+                    return false;
+            }
+            return blobs.front().type() == CV_32F && blobs.back().type() == CV_32F &&
+                   qkv_head_sizes[0] == qkv_head_sizes[1];
+        }
+#endif
         return backendId == DNN_BACKEND_OPENCV;
     }
+
+#ifdef HAVE_CUDA
+    Ptr<BackendNode> initCUDA(void* context_,
+                              InputArrayOfArrays,
+                              InputArrayOfArrays) CV_OVERRIDE
+    {
+        auto context = reinterpret_cast<cuda4dnn::csl::CSLContext*>(context_);
+
+        // finalize() has grouped the tokens and filled qkv_hidden_sizes[2]
+        cuda4dnn::AttentionConfiguration cfg;
+        cfg.num_heads = num_heads;
+        cfg.qkv_hidden_sizes = qkv_hidden_sizes;
+        cfg.input_hidden_size = input_hidden_size;
+        cfg.batch_size = batch_size;
+        cfg.seq_len = seq_len;
+        cfg.scale = scale;
+
+        return make_cuda_node<cuda4dnn::AttentionOp>(preferableTarget, std::move(context->stream),
+                                                     std::move(context->cublas_handle),
+                                                     blobs.front(), blobs.back(), cfg);
+    }
+#endif
 
     virtual bool getMemoryShapes(const std::vector<MatShape> &inputs,
                                  const int requiredOutputs,
@@ -171,33 +227,40 @@ class AttentionLayerImpl CV_FINAL : public AttentionLayer {
         const auto &weight_shape = blobs.empty() ? inputs[1] : shape(blobs.front());
         const auto &bias_shape = blobs.empty() ? inputs[2] : shape(blobs.back());
 
-        CV_CheckEQ(input_shape.size(), static_cast<size_t>(3), "DNN/Attention: invalid input dimension");
+        CV_CheckGE(input_shape.size(), static_cast<size_t>(3),
+                   "DNN/Attention: invalid input dimension");
         CV_CheckEQ(weight_shape.size(), static_cast<size_t>(2), "DNN/Attention: invalid weight dimension");
+        const int nd = (int)input_shape.size();
+        int batch = 0, seq = 0;
+        groupTokens(input_shape, batch, seq);
 
-        CV_CheckEQ(input_shape[2], weight_shape[0], "DNN/Attention: invalid input shape");
+        CV_CheckEQ(input_shape[nd - 1], weight_shape[0], "DNN/Attention: invalid input shape");
         CV_CheckEQ(weight_shape[1], bias_shape[0], "DNN/Attention: invalid weight or bias shape");
 
+        const int v_hidden = weight_shape[1] - (int)qkv_hidden_sizes[0] - (int)qkv_hidden_sizes[1];
+        CV_CheckGT(v_hidden, 0, "DNN/Attention: qkv_hidden_sizes exceed the weight width");
+        CV_CheckEQ(v_hidden % (int)num_heads, 0, "DNN/Attention: v_hidden_size must be divisible by num_heads");
+
+        // Each token gets v_hidden output values, which may differ from the input width.
         if (output_ndims == 3) {
-            outputs.assign(1, inputs[0]);
+            MatShape output_shape = input_shape;
+            output_shape[nd - 1] = v_hidden;
+            outputs.assign(1, output_shape);
         } else if (output_ndims == 2) {
-            int batch = input_shape[0], seq_len = input_shape[1], input_hidden_size = input_shape[2];
-            MatShape output_shape{batch * seq_len, input_hidden_size};
+            MatShape output_shape{batch * seq, v_hidden};
             outputs.assign(1, output_shape);
         } else {
             CV_Error(Error::StsBadArg, format("DNN/Attention: invalid output dimension %zu, valid value is 2 or 3", output_ndims));
         }
 
-        const int batch_size_ = input_shape[0], seq_len_ = input_shape[1],
-                  hidden_size_ = weight_shape.back(),
-                  num_heads_ = static_cast<int>(num_heads),
-                  v_head_size_ = static_cast<int>((hidden_size_ - qkv_hidden_sizes[0] - qkv_hidden_sizes[1]) / num_heads);
+        const int batch_size_ = batch, seq_len_ = seq,
+                  hidden_size_ = weight_shape.back();
 
-        MatShape gemm_buffer_shape{batch_size_, seq_len_, hidden_size_},
-                 attention_prob_shape{batch_size_ * num_heads_, seq_len_, seq_len_},
-                 output_buffer_shape{batch_size_ * num_heads_, seq_len_, v_head_size_};
-        internals.assign(1, gemm_buffer_shape);
-        internals.push_back(attention_prob_shape);
-        internals.push_back(output_buffer_shape);
+        // FlashAttention writes directly to the output, with or without a mask, so the former
+        // score matrix and output buffer are not needed. Keep their slots so the RoPE table index is stable.
+        internals.assign(1, MatShape{batch_size_, seq_len_, hidden_size_});
+        internals.push_back(MatShape{1});
+        internals.push_back(MatShape{1});
 
         if (do_rotary)
         {
@@ -213,13 +276,47 @@ class AttentionLayerImpl CV_FINAL : public AttentionLayer {
         return false;
     }
 
+    // Batch and sequence length the attention runs over. The tokens are contiguous, so any split
+    // of them recorded by the fusion is a view; without a record the input must be [B, S, C].
+    void groupTokens(const MatShape& input_shape, int& batch, int& seq) const
+    {
+        const int nd = (int)input_shape.size();
+        if (qkv_batch.empty()) {
+            CV_CheckEQ(nd, 3, "DNN/Attention: input must be [batch, sequence, hidden]");
+            batch = input_shape[0];
+            seq = input_shape[1];
+            return;
+        }
+        const int tokens = (int)total(input_shape, 0, nd - 1);
+        auto eval = [&](const std::vector<int>& expr) {
+            int v = expr[0];
+            for (size_t i = 1; i < expr.size() && v >= 0; i++) {
+                const int d = expr[i] < 0 ? expr[i] + nd : expr[i];
+                CV_CheckGE(d, 0, "DNN/Attention: QKV reshape refers to a missing input dim");
+                CV_CheckLT(d, nd - 1, "DNN/Attention: QKV reshape refers to a missing input dim");
+                v *= input_shape[d];
+            }
+            return v;
+        };
+        batch = eval(qkv_batch);
+        seq = eval(qkv_seq);
+        if (batch < 0 && seq > 0) batch = tokens / seq;
+        if (seq < 0 && batch > 0) seq = tokens / batch;
+        CV_CheckGT(batch, 0, "DNN/Attention: invalid QKV reshape");
+        CV_CheckEQ(batch * seq, tokens,
+                   "DNN/Attention: QKV reshape does not match the token count");
+    }
+
     virtual int64 getFLOPS(const std::vector<MatShape> &inputs,
                            const std::vector<MatShape> &outputs) const CV_OVERRIDE
     {
         const auto &input_shape = inputs[0];
-        int64 B = input_shape[0];
-        int64 S = input_shape[1];
-        int64 D = input_shape[2];
+        const int nd = (int)input_shape.size();
+        int batch = 0, seq = 0;
+        groupTokens(input_shape, batch, seq);
+        int64 B = batch;
+        int64 S = seq;
+        int64 D = input_shape[nd - 1];
 
         const auto &weight_shape = blobs.empty() ? inputs[1] : shape(blobs.front());
         int64 hidden = weight_shape[1];
@@ -241,30 +338,86 @@ class AttentionLayerImpl CV_FINAL : public AttentionLayer {
         return flops;
     }
 
+    // Geometry derives from the weight shape alone, so this is safe before finalize().
+    void packQKV(const Mat& weight) {
+        opt.init();
+        const auto weight_shape = shape(weight);
+        input_hidden_size = static_cast<size_t>(weight_shape[0]);
+        hidden_size = weight_shape[1];
+        qkv_hidden_sizes[2] = hidden_size - qkv_hidden_sizes[0] - qkv_hidden_sizes[1];
+        qkv_head_sizes[2] = static_cast<size_t>(qkv_hidden_sizes[2] / num_heads);
+
+        const auto *weight_data = weight.ptr<const float>();
+        const size_t col_ofs[3] = {0, qkv_hidden_sizes[0], qkv_hidden_sizes[0] + qkv_hidden_sizes[1]};
+#ifdef HAVE_MLAS
+        // One MLAS-packed [input_hidden_size, head_size] slice per (Q/K/V, head).
+        if (mlasAvailable() && !opt.use_rvv) {
+            size_t total = 0;
+            bool sizes_ok = true;
+            for (int t = 0; t < 3; t++) {
+                packed_qkv_ofs[t] = total;
+                packed_qkv_step[t] = alignSize(mlasSgemmPackBSize(false, false, (int)qkv_head_sizes[t],
+                                                                  (int)input_hidden_size), 64);
+                sizes_ok = sizes_ok && packed_qkv_step[t] > 0;
+                total += packed_qkv_step[t] * num_heads;
+            }
+            if (sizes_ok && total <= (size_t)INT_MAX) {
+                packed_qkv_mlas.create(1, (int)total, CV_8U);
+                bool ok = true;
+                for (int t = 0; t < 3 && ok; t++)
+                    for (size_t h = 0; h < num_heads && ok; h++)
+                        ok = mlasSgemmPackB(false, false, (int)qkv_head_sizes[t], (int)input_hidden_size,
+                                            weight_data + col_ofs[t] + h * qkv_head_sizes[t], (int)hidden_size,
+                                            packed_qkv_mlas.ptr() + packed_qkv_ofs[t] + h * packed_qkv_step[t]);
+                if (ok) {
+                    packed_weight.clear();
+                    return;
+                }
+            }
+        }
+        packed_qkv_mlas.release();
+#endif
+        // The fastGemm-packed slices share one buffer too, so one fastGemmBatch can cover Q, K and V.
+        size_t total = 0;
+        for (int t = 0; t < 3; t++) {
+            packed_weight_ofs[t] = total;
+            packed_weight_step[t] = fastGemmPackBSize(qkv_head_sizes[t], input_hidden_size, opt);
+            total += packed_weight_step[t] * num_heads;
+        }
+        packed_weight.resize(total, 0.f);
+        for (int t = 0; t < 3; t++)
+            packWeight(num_heads, qkv_head_sizes[t], input_hidden_size, weight_data + col_ofs[t], hidden_size,
+                       packed_weight.data() + packed_weight_ofs[t], opt);
+    }
+
+    bool qkvPacked() const {
+        return !packed_weight.empty() || !packed_qkv_mlas.empty();
+    }
+
+    // Dynamic weights (blobs empty) aren't available yet; forward() packs those.
+    void prepackWeights() CV_OVERRIDE {
+        if (!blobs.empty())
+            packQKV(blobs.front());
+    }
+
     virtual void finalize(InputArrayOfArrays inputs_arr, OutputArrayOfArrays outputs_arr) CV_OVERRIDE {
         opt.init();
 
         std::vector<Mat> inputs;
         inputs_arr.getMatVector(inputs);
         const auto input_shape = shape(inputs[0]);
-        batch_size = static_cast<size_t>(input_shape[0]);
-        seq_len = static_cast<size_t>(input_shape[1]);
-        input_hidden_size = static_cast<size_t>(input_shape[2]);
+        const int nd = (int)input_shape.size();
+        int batch = 0, seq = 0;
+        groupTokens(input_shape, batch, seq);
+        batch_size = static_cast<size_t>(batch);
+        seq_len = static_cast<size_t>(seq);
+        input_hidden_size = static_cast<size_t>(input_shape[nd - 1]);
 
         const auto &weight = blobs.empty() ? inputs[1] : blobs.front();
         const auto weight_shape = shape(weight);
         hidden_size = weight_shape[1];
         qkv_hidden_sizes[2] = hidden_size - qkv_hidden_sizes[0] - qkv_hidden_sizes[1];
         qkv_head_sizes[2] = static_cast<size_t>(qkv_hidden_sizes[2] / num_heads);
-
-        if (!blobs.empty()) {
-            const auto *weight_data = weight.ptr<const float>();
-            packWeight(num_heads, qkv_head_sizes[0], input_hidden_size, weight_data,                                             hidden_size, packed_weight_q, opt);
-            packWeight(num_heads, qkv_head_sizes[1], input_hidden_size, weight_data + qkv_hidden_sizes[0],                       hidden_size, packed_weight_k, opt);
-            packWeight(num_heads, qkv_head_sizes[2], input_hidden_size, weight_data + qkv_hidden_sizes[0] + qkv_hidden_sizes[1], hidden_size, packed_weight_v, opt);
-
-            is_prepacked = true;
-        }
     }
 
     void forward(InputArrayOfArrays inputs_arr, OutputArrayOfArrays outputs_arr, OutputArrayOfArrays internals_arr) CV_OVERRIDE {
@@ -281,20 +434,16 @@ class AttentionLayerImpl CV_FINAL : public AttentionLayer {
         inputs_arr.getMatVector(inputs);
         outputs_arr.getMatVector(outputs);
         internals_arr.getMatVector(internals);
+        if (outputs[0].empty())
+            return;
 
-        // prepack weights
-        if (!is_prepacked) {
-            const auto &weight = blobs.empty() ? inputs[1] : blobs.front();
-            const auto *weight_data = weight.ptr<const float>();
-            packWeight(num_heads, qkv_head_sizes[0], input_hidden_size, weight_data,                                             hidden_size, packed_weight_q, opt);
-            packWeight(num_heads, qkv_head_sizes[1], input_hidden_size, weight_data + qkv_hidden_sizes[0],                       hidden_size, packed_weight_k, opt);
-            packWeight(num_heads, qkv_head_sizes[2], input_hidden_size, weight_data + qkv_hidden_sizes[0] + qkv_hidden_sizes[1], hidden_size, packed_weight_v, opt);
+        // Dynamic weight (blobs empty) may change each call, so repack it.
+        if (blobs.empty())
+            packQKV(inputs[1]);
+        // Const weight: pack once as fallback when prepackWeights() wasn't called.
+        else if (!qkvPacked())
+            packQKV(blobs.front());
 
-            is_prepacked = true;
-        }
-
-        float *packed_weights[3] = {packed_weight_q.data(), packed_weight_k.data(), packed_weight_v.data()};
-        size_t packed_weights_size[3] = {packed_weight_q.size() / num_heads, packed_weight_k.size() / num_heads, packed_weight_v.size() / num_heads};
         CV_Assert(internals.size() == 3 + (do_rotary ? 1 : 0));
 
         if (do_rotary)
@@ -317,198 +466,183 @@ class AttentionLayerImpl CV_FINAL : public AttentionLayer {
             const auto *input_data = input.ptr<const float>();
             const auto *bias_data = bias.ptr<const float>();
 
-            // When do_rotary is false, internals.back() aliases output_buffer; harmless because rope_table is then unused.
+            // When do_rotary is false, internals.back() is an unused size-1 slot; harmless because rope_table is then unused.
             const auto &rope_table = internals.back();
 
-            opt.multi_thread = false;
-            auto fn = [&](const Range &r) {
-                for (int i = r.start; i < r.end; i++) {
-                    const int batch_index = static_cast<int>((i / 3) / num_heads);
-                    const int head_index = static_cast<int>((i / 3) % num_heads);
-                    const int qkv_index = static_cast<int>(i % 3);
-
-                    auto *dst = QKV[qkv_index];
-                    size_t head_size = qkv_head_sizes[qkv_index];
-
-                    int input_offset = batch_index * seq_len * input_hidden_size;
-                    int bias_offset = qkv_index * qkv_hidden_sizes[0] + head_index * head_size;
-                    int dst_offset = (batch_index * num_heads + head_index) * (seq_len * head_size);
-
-                    // Broadcast bias [NH] -> [BN, SH] into dst before gemm so beta=1 adds it implicitly.
-                    const auto *bias_data_src = bias_data + bias_offset;
-                    auto *dst_data = dst + dst_offset;
-                    for (size_t seq_len_idx = 0; seq_len_idx < seq_len; seq_len_idx++) {
-                        std::memcpy(dst_data, bias_data_src, head_size * sizeof(float));
-                        dst_data += head_size;
-                    }
-
-                    auto *packed_weight = packed_weights[qkv_index] + packed_weights_size[qkv_index] * head_index;
-                    // Single-threaded gemm; outer parallel_for_ already partitions over (batch, head, qkv).
-                    fastGemm(false, seq_len, head_size, input_hidden_size,
-                            1.f, input_data + input_offset, input_hidden_size,
-                            packed_weight, 1.f, dst + dst_offset, head_size, opt);
-
-                    if(qkv_index < 2 && do_rotary) {
-                        // Apply RoPE to Q/K in place (V is left untouched).
-                        const auto *rope_table_data = rope_table.ptr<const float>();
-                        rotationKernel(
-                            dst + dst_offset,
-                            rope_table_data,
-                            seq_len,
-                            qkv_head_sizes[qkv_index]
-                        );
-                    }
-                }
+            // Task i projects head (i / 3) % num_heads of batch (i / 3) / num_heads onto Q, K or V (i % 3).
+            const size_t loops = 3 * batch_size * num_heads;
+            auto taskInput = [&](size_t i) {
+                return input_data + ((i / 3) / num_heads) * seq_len * input_hidden_size;
+            };
+            auto taskOutput = [&](size_t i) {
+                return QKV[i % 3] + (i / 3) * seq_len * qkv_head_sizes[i % 3];
+            };
+            const size_t col_ofs[3] = {0, qkv_hidden_sizes[0], qkv_hidden_sizes[0] + qkv_hidden_sizes[1]};
+            // Broadcast bias [NH] -> [BN, SH] into dst before gemm so beta=1 adds it implicitly.
+            auto fillBias = [&](size_t i) {
+                const size_t head_size = qkv_head_sizes[i % 3];
+                const float *src = bias_data + col_ofs[i % 3] + ((i / 3) % num_heads) * head_size;
+                float *dst = taskOutput(i);
+                for (size_t s = 0; s < seq_len; s++, dst += head_size)
+                    std::memcpy(dst, src, head_size * sizeof(float));
+            };
+            // Apply RoPE to Q/K in place (V is left untouched).
+            auto applyRotary = [&](size_t i) {
+                if (do_rotary && i % 3 < 2)
+                    rotationKernel(taskOutput(i), rope_table.ptr<const float>(), seq_len, qkv_head_sizes[i % 3]);
             };
 
-            size_t loops = 3 * batch_size * num_heads;
-            double nstripes = loops * seq_len * qkv_head_sizes[0] * input_hidden_size * (1 / 1024.0);
-            parallel_for_(Range(0, loops), fn, nstripes);
-        }
-
-        // attention_prob = softmax(scale * Q @ K^T + mask)
-        auto &attention_prob = internals[1];
-        {
-            auto *output = attention_prob.ptr<float>();
-
-            auto loops = batch_size * num_heads;
-            auto seq_len_square = seq_len * seq_len;
-            auto qk_head_size = qkv_head_sizes[0];
-            auto qk_inner_size = seq_len * qk_head_size;
-
-            // One batched fastGemmBatch call over all (batch, head) pairs — wrapping per-head fastGemm in parallel_for_ caused nested parallelism (inner MLAS gemm issued its own parallel_for_, serializing on most threads).
-            std::vector<size_t> qk_a_offs(loops), qk_b_offs(loops), qk_c_offs(loops);
-            for (int i = 0; i < (int)loops; i++) {
-                qk_a_offs[i] = (size_t)i * qk_inner_size;
-                qk_b_offs[i] = (size_t)i * qk_inner_size;
-                qk_c_offs[i] = (size_t)i * seq_len_square;
-            }
-            opt.multi_thread = true;
-            // ldb0=1, ldb1=qk_head_size signals trans_b for K (stored as [seq_len, qk_head_size]) to fastGemmBatch.
-            fastGemmBatch(loops, qk_a_offs.data(), qk_b_offs.data(), qk_c_offs.data(),
-                          (int)seq_len, (int)seq_len, (int)qk_head_size,
-                          scale, Q, (int)qk_head_size, 1,
-                          K, 1, (int)qk_head_size, 0.f,
-                          output, (int)seq_len, opt);
-
-            // Additive mask broadcast-aligned right to [B,H,S,S] (size-1 dims broadcast); only present when the fusion pass attached an external mask input.
-            int num_non_blob_inputs = (int)inputs.size();
-            bool has_mask = (!blobs.empty() && num_non_blob_inputs >= 2) ||
-                            (blobs.empty() && num_non_blob_inputs >= 4);
-            if (has_mask) {
-                const Mat &mask_mat = blobs.empty() ? inputs[3] : inputs[1];
-                CV_CheckTypeEQ(mask_mat.type(), CV_32F,
-                               "DNN/Attention: mask must be float32");
-
-                const auto mask_shape = shape(mask_mat);
-                const int mask_ndim = mask_shape.dims;
-                auto fmt_shape = [&]() {
-                    std::ostringstream ss;
-                    for (int d = 0; d < mask_ndim; d++) { if (d) ss << ","; ss << mask_shape[d]; }
-                    return ss.str();
-                };
-                // Right-align mask dims to (B, H, Q=S, K=S); missing leading dims default to 1.
-                auto get_dim = [&](int t) -> int {
-                    int md = mask_ndim - 4 + t;
-                    return (md >= 0) ? mask_shape[md] : 1;
-                };
-                // Extra leading dims beyond rank 4 must all be 1 (no broadcasting beyond [B,H,S,S]).
-                for (int d = 0; d < mask_ndim - 4; d++) {
-                    if (mask_shape[d] != 1)
-                        CV_Error(Error::StsNotImplemented,
-                                 cv::format("DNN/Attention: unsupported mask shape [%s] (B=%d, H=%d, S=%d)",
-                                            fmt_shape().c_str(), (int)batch_size, (int)num_heads, (int)seq_len));
+            parallel_for_(Range(0, (int)loops), [&](const Range &r) {
+                for (int i = r.start; i < r.end; i++)
+                    fillBias(i);
+            });
+            // All per-head GEMMs go in one batch, which also splits each GEMM across threads.
+            // Q, K and V go in separate batches only if their head sizes differ.
+            const bool same_size = qkv_head_sizes[0] == qkv_head_sizes[1] && qkv_head_sizes[1] == qkv_head_sizes[2];
+            bool projected = false;
+#ifdef HAVE_MLAS
+            if (!packed_qkv_mlas.empty()) {
+                std::vector<const float*> A;
+                std::vector<const void*> B;
+                std::vector<float*> C;
+                for (size_t t = 0; t < (same_size ? 1u : 3u); t++) {
+                    A.clear(); B.clear(); C.clear();
+                    for (size_t i = 0; i < loops; i++) {
+                        if (!same_size && i % 3 != t)
+                            continue;
+                        A.push_back(taskInput(i));
+                        B.push_back(packed_qkv_mlas.ptr() + packed_qkv_ofs[i % 3] + ((i / 3) % num_heads) * packed_qkv_step[i % 3]);
+                        C.push_back(taskOutput(i));
+                    }
+                    const int N = (int)qkv_head_sizes[t];
+                    projected = mlasSgemmPackedBatch(A.size(), (int)seq_len, N, (int)input_hidden_size, 1.f,
+                                                     A.data(), (int)input_hidden_size, B.data(), 1.f, C.data(), N);
+                    CV_Assert(projected);
                 }
-                const int dim_b = get_dim(0);
-                const int dim_h = get_dim(1);
-                const int dim_q = get_dim(2);
-                const int dim_k = get_dim(3);
-                auto check_bcast = [&](int md, int td, const char* axis) {
-                    if (md != 1 && md != td)
-                        CV_Error(Error::StsNotImplemented,
-                                 cv::format("DNN/Attention: mask shape [%s] not broadcastable to [%d,%d,%d,%d] (axis %s)",
-                                            fmt_shape().c_str(), (int)batch_size, (int)num_heads,
-                                            (int)seq_len, (int)seq_len, axis));
-                };
-                check_bcast(dim_b, (int)batch_size, "batch");
-                check_bcast(dim_h, (int)num_heads, "head");
-                check_bcast(dim_q, (int)seq_len,   "query");
-                check_bcast(dim_k, (int)seq_len,   "key");
-
-                const size_t mask_b_stride = (dim_b == 1) ? 0 : (size_t)dim_h * dim_q * dim_k;
-                const size_t mask_h_stride = (dim_h == 1) ? 0 : (size_t)dim_q * dim_k;
-                const size_t mask_q_stride = (dim_q == 1) ? 0 : (size_t)dim_k;
-                const bool   mask_k_bcast  = (dim_k == 1);
-
-                const float *mask_data = mask_mat.ptr<const float>();
+            }
+#endif
+            if (!projected) {
+                // Same batches with fastGemm; A, B and C are offsets from input_data, packed_weight and Q.
+                std::vector<size_t> A, B, C;
+                for (size_t t = 0; t < (same_size ? 1u : 3u); t++) {
+                    A.clear(); B.clear(); C.clear();
+                    for (size_t i = 0; i < loops; i++) {
+                        if (!same_size && i % 3 != t)
+                            continue;
+                        A.push_back(taskInput(i) - input_data);
+                        B.push_back(packed_weight_ofs[i % 3] + ((i / 3) % num_heads) * packed_weight_step[i % 3]);
+                        C.push_back(taskOutput(i) - Q);
+                    }
+                    const int N = (int)qkv_head_sizes[t];
+                    fastGemmBatch(A.size(), A.data(), B.data(), C.data(), (int)seq_len, N, (int)input_hidden_size, 1.f,
+                                  input_data, (int)input_hidden_size, 1, packed_weight.data(), 1.f, Q, N, opt);
+                }
+            }
+            if (do_rotary) {
                 parallel_for_(Range(0, (int)loops), [&](const Range &r) {
-                    for (int i = r.start; i < r.end; i++) {
-                        const int b = i / (int)num_heads;
-                        const int h = i % (int)num_heads;
-                        const float *m_bh = mask_data + b * mask_b_stride + h * mask_h_stride;
-                        float *prob = output + i * seq_len_square;
-                        for (size_t row = 0; row < seq_len; row++) {
-                            const float *m = m_bh + row * mask_q_stride;
-                            float *p = prob + row * seq_len;
-                            if (mask_k_bcast) {
-                                float v = m[0];
-                                for (size_t j = 0; j < seq_len; j++) p[j] += v;
-                            } else {
-                                for (size_t j = 0; j < seq_len; j++) p[j] += m[j];
-                            }
-                        }
-                    }
-                }, loops * seq_len * (1 / 1024.0));
+                    for (int i = r.start; i < r.end; i++)
+                        applyRotary(i);
+                });
             }
-
-            softmax(attention_prob, attention_prob, shape(attention_prob).size() - 1);
         }
 
-        // output = attention_prob @ V, then transpose back to [B, S, H*D]
-        auto &output_buffer = internals[2];
+        // MLAS flash attention has no mask input.
+        if (mlasAvailable() && !hasMask(inputs.size()))
         {
-            auto *output = outputs[0].ptr<float>();
-            auto *output_buff = output_buffer.ptr<float>();
-            const auto *prob = attention_prob.ptr<const float>();
+            const int B   = (int)batch_size;
+            const int H   = (int)num_heads;
+            const int S   = (int)seq_len;
+            const int Dqk = (int)qkv_head_sizes[0];
+            const int Dv  = (int)qkv_head_sizes[2];
+            // ORT-style default tiling, clamped to the actual sequence length.
+            const int q_block  = std::min(256, S);
+            const int kv_block = std::min(256, S);
+            const int threads  = std::max(1, cv::getNumThreads());
 
-            auto loops = batch_size * num_heads;
-            auto prob_inner_size = seq_len * seq_len;
-            auto v_head_size = qkv_head_sizes[2];
-            auto v_inner_size = seq_len * v_head_size;
+            const size_t per_thread =
+                mlasFlashAttentionBufferBytesPerThread(q_block, kv_block, Dv);
+            flash_scratch.resize((size_t)threads * per_thread);
 
-            // Batched fastGemmBatch over (batch, head) — same nested-parallelism rationale as QK^T above.
-            std::vector<size_t> av_a_offs(loops), av_b_offs(loops), av_c_offs(loops);
-            for (int i = 0; i < (int)loops; i++) {
-                av_a_offs[i] = (size_t)i * prob_inner_size;
-                av_b_offs[i] = (size_t)i * v_inner_size;
-                av_c_offs[i] = (size_t)i * v_inner_size;
+            if (mlasFlashAttention(Q, K, V,
+                                    outputs[0].ptr<float>(),
+                                    B, H, S, S, Dqk, Dv, scale,
+                                    q_block, kv_block,
+                                    flash_scratch.data(), threads))
+            {
+                return;  // fast path done; outputs[0] is fully written
             }
-            opt.multi_thread = true;
-            fastGemmBatch(loops, av_a_offs.data(), av_b_offs.data(), av_c_offs.data(),
-                          (int)seq_len, (int)v_head_size, (int)seq_len,
-                          1.f, prob, (int)seq_len, 1,
-                          V, (int)v_head_size, 1, 0.f,
-                          output_buff, (int)v_head_size, opt);
-
-            // Transpose [B*H, S, D] -> [B, S, H*D] in place via per-(batch, head) memcpy strips.
-            parallel_for_(Range(0, (int)loops), [&] (const Range &r) {
-                for (int i = r.start; i < r.end; i++) {
-                    const int output_offset = i * (int)v_inner_size;
-                    const int batch_index = static_cast<int>(i / num_heads);
-                    const int head_index  = static_cast<int>(i % num_heads);
-                    const float *src = output_buff + output_offset;
-                    float *dst = output + (batch_index * (int)seq_len * (int)num_heads + head_index) * (int)v_head_size;
-                    for (int j = 0; j < (int)seq_len; j++) {
-                        std::memcpy(dst, src, v_head_size * sizeof(float));
-                        src += v_head_size;
-                        dst += qkv_hidden_sizes[2];
-                    }
-                }
-            }, loops * seq_len * v_head_size * (1 / 1024.0));
         }
+
+        const float* mask = nullptr;
+        size_t mask_steps[4] = {0, 0, 0, 0};
+        if (hasMask(inputs.size())) {
+            const Mat& mask_mat = maskInput(inputs);
+            getMaskSteps(mask_mat, mask_steps);
+            mask = mask_mat.ptr<const float>();
+        }
+        flashAttention(Q, K, V, outputs[0].ptr<float>(),
+                       (int)batch_size, (int)num_heads, (int)seq_len, (int)seq_len,
+                       (int)qkv_head_sizes[0], (int)qkv_head_sizes[2], scale, mask, mask_steps);
     }
 
  private:
+    // The optional additive mask is the last input: after the data, or after data, weight and bias.
+    bool hasMask(size_t inputCount) const
+    {
+        return (!blobs.empty() && inputCount >= 2) || (blobs.empty() && inputCount >= 4);
+    }
+
+    const Mat& maskInput(const std::vector<Mat>& inputs) const
+    {
+        return blobs.empty() ? inputs[3] : inputs[1];
+    }
+
+    // Element steps of the mask over (batch, head, query, key), 0 for a broadcast axis.
+    void getMaskSteps(const Mat& mask_mat, size_t steps[4]) const
+    {
+        CV_CheckTypeEQ(mask_mat.type(), CV_32F, "DNN/Attention: mask must be float32");
+
+        const auto mask_shape = shape(mask_mat);
+        const int mask_ndim = mask_shape.dims;
+        auto fmt_shape = [&]() {
+            std::ostringstream ss;
+            for (int d = 0; d < mask_ndim; d++) { if (d) ss << ","; ss << mask_shape[d]; }
+            return ss.str();
+        };
+        // Right-align mask dims to (B, H, Q=S, K=S); missing leading dims default to 1.
+        auto get_dim = [&](int t) -> int {
+            int md = mask_ndim - 4 + t;
+            return (md >= 0) ? mask_shape[md] : 1;
+        };
+        // Extra leading dims beyond rank 4 must all be 1 (no broadcasting beyond [B,H,S,S]).
+        for (int d = 0; d < mask_ndim - 4; d++) {
+            if (mask_shape[d] != 1)
+                CV_Error(Error::StsNotImplemented,
+                         cv::format("DNN/Attention: unsupported mask shape [%s] (B=%d, H=%d, S=%d)",
+                                    fmt_shape().c_str(), (int)batch_size, (int)num_heads, (int)seq_len));
+        }
+        const int dim_b = get_dim(0);
+        const int dim_h = get_dim(1);
+        const int dim_q = get_dim(2);
+        const int dim_k = get_dim(3);
+        auto check_bcast = [&](int md, int td, const char* axis) {
+            if (md != 1 && md != td)
+                CV_Error(Error::StsNotImplemented,
+                         cv::format("DNN/Attention: mask shape [%s] not broadcastable to [%d,%d,%d,%d] (axis %s)",
+                                    fmt_shape().c_str(), (int)batch_size, (int)num_heads,
+                                    (int)seq_len, (int)seq_len, axis));
+        };
+        check_bcast(dim_b, (int)batch_size, "batch");
+        check_bcast(dim_h, (int)num_heads, "head");
+        check_bcast(dim_q, (int)seq_len,   "query");
+        check_bcast(dim_k, (int)seq_len,   "key");
+
+        steps[0] = (dim_b == 1) ? 0 : (size_t)dim_h * dim_q * dim_k;
+        steps[1] = (dim_h == 1) ? 0 : (size_t)dim_q * dim_k;
+        steps[2] = (dim_q == 1) ? 0 : (size_t)dim_k;
+        steps[3] = (dim_k == 1) ? 0 : 1;
+    }
+
     size_t num_heads;
     std::vector<size_t> qkv_hidden_sizes; // order: {qk_hidden_size, qk_hidden_size, v_hidden_size}
     float scale;
@@ -522,10 +656,12 @@ class AttentionLayerImpl CV_FINAL : public AttentionLayer {
     size_t hidden_size;
 
     bool do_rotary;
-    bool is_prepacked;
-    std::vector<float> packed_weight_q;
-    std::vector<float> packed_weight_k;
-    std::vector<float> packed_weight_v;
+    std::vector<int> qkv_batch, qkv_seq;  // token grouping from the attention fusion
+    std::vector<float> packed_weight;  // fastGemm-packed Q, K and V heads
+    size_t packed_weight_ofs[3] = {0, 0, 0}, packed_weight_step[3] = {0, 0, 0};
+    Mat packed_qkv_mlas;  // used instead of packed_weight when MLAS is available
+    size_t packed_qkv_ofs[3] = {0, 0, 0}, packed_qkv_step[3] = {0, 0, 0};
+    std::vector<unsigned char> flash_scratch;
 
     FastGemmOpt opt;
 };
@@ -533,6 +669,5 @@ class AttentionLayerImpl CV_FINAL : public AttentionLayer {
 Ptr<AttentionLayer> AttentionLayer::create(const LayerParams &params) {
     return makePtr<AttentionLayerImpl>(params);
 }
-
 
 }} // cv::dnn

@@ -7,15 +7,147 @@
 #include "../net_impl.hpp"
 #include "conv2_common.hpp"
 #include "opencv2/core/hal/intrin.hpp"
+#include "../op_cuda.hpp"
+#ifdef HAVE_CUDA
+#include "../cuda4dnn/primitives/average_pooling.hpp"
+#endif
+#include "../hal_replacement.hpp"
+#include <atomic>
 
 namespace cv
 {
 namespace dnn
 {
 
+// NCHW input. Plane ranges are offered to the HAL with C0 = 1; if it declines, tasks are
+// output rows, so a single large plane still uses all threads.
+static void avgPool32fPlain(const float* inp, float* out,
+                            const ConvState& cs, bool count_include_pad)
+{
+    constexpr int MAX_POOL_DIMS = ConvState::MAX_CONV_DIMS;
+
+    CV_Assert(cs.nspatialdims <= MAX_POOL_DIMS && MAX_POOL_DIMS == 3);
+    CV_Assert(cs.inpshape.dims == cs.outshape.dims);
+
+    int sdims = cs.nspatialdims;
+    int NC = cs.inpshape[0]*cs.inpshape[1];
+    int Di = sdims > 2 ? cs.inpshape[sdims - 1] : 1;
+    int Hi = sdims > 1 ? cs.inpshape[sdims] : 1;
+    int Wi = cs.inpshape[sdims + 1];
+    int D = sdims > 2 ? cs.outshape[sdims - 1] : 1;
+    int H = sdims > 1 ? cs.outshape[sdims] : 1;
+    int W = cs.outshape[sdims + 1];
+
+    int insize[3] = { Di, Hi, Wi }, outsize[3] = { D, H, W };
+    std::atomic<bool> hal_done(true);
+    parallel_for_(Range(0, NC), [&](const Range& r) {
+        CALL_HAL(dnn_avgpool3d32f, cv_hal_dnn_avgpool3d32f, inp, out, 1, insize, outsize,
+                 cs.strides, cs.pads, cs.inner, cs.coordtab.data(), cs.ofstab.data(),
+                 (int)cs.ofstab.size(), count_include_pad ? 1 : 0, r.start, r.end);
+        hal_done = false;
+    });
+    if (hal_done)
+        return;
+
+    int nrows = NC*D*H;
+    double nstripes = (double)nrows*W*cs.ofstab.size()*(1./(1 << 14));
+
+    parallel_for_(Range(0, nrows), [&](const Range& r) {
+        int SZ = cs.strides[0], SY = cs.strides[1], SX = cs.strides[2];
+        int padZ0 = cs.pads[0], padY0 = cs.pads[1], padX0 = cs.pads[2];
+        int padZ1 = cs.pads[MAX_POOL_DIMS], padY1 = cs.pads[MAX_POOL_DIMS+1];
+        int padX1 = cs.pads[MAX_POOL_DIMS+2];
+        int inner_z0 = cs.inner[0], inner_z1 = cs.inner[MAX_POOL_DIMS];
+        int inner_y0 = cs.inner[1], inner_y1 = cs.inner[MAX_POOL_DIMS + 1];
+        int inner_x0 = cs.inner[2], inner_x1 = cs.inner[MAX_POOL_DIMS + 2];
+        int ksize = (int)cs.ofstab.size();
+        const int* zyxtab = cs.coordtab.data();
+        const int* ofstab = cs.ofstab.data();
+        float iksize = 1.f/ksize;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+        const int nlanes = VTraits<v_float32>::vlanes();
+        v_float32 vscale = vx_setall_f32(iksize);
+#endif
+
+        for (int row = r.start; row < r.end; row++) {
+            int nc = row/(D*H), zy = row - nc*(D*H);
+            int z0 = zy/H, y0 = zy - z0*H;
+            int zi_ = z0*SZ - padZ0, yi_ = y0*SY - padY0;
+            const float* inp_nc = inp + (size_t)nc*Di*Hi*Wi;
+            float* out_row = out + (size_t)row*W;
+            int x0 = 0;
+            int x1 = z0 >= inner_z0 && z0 < inner_z1 &&
+                y0 >= inner_y0 && y0 < inner_y1 ? inner_x0 : W;
+
+            for(;;) {
+                for (; x0 < x1; x0++) {
+                    int xi_ = x0*SX - padX0;
+                    float s = 0.f;
+                    int nitems = 0, npadded = 0;
+                    for (int k = 0; k < ksize; k++) {
+                        int zi = zi_ + zyxtab[k*MAX_POOL_DIMS];
+                        int yi = yi_ + zyxtab[k*MAX_POOL_DIMS+1];
+                        int xi = xi_ + zyxtab[k*MAX_POOL_DIMS+2];
+                        npadded += (zi >= -padZ0 && zi < Di + padZ1 &&
+                                    yi >= -padY0 && yi < Hi + padY1 &&
+                                    xi >= -padX0 && xi < Wi + padX1);
+                        if ((unsigned)zi >= (unsigned)Di ||
+                            (unsigned)yi >= (unsigned)Hi ||
+                            (unsigned)xi >= (unsigned)Wi)
+                            continue;
+                        s += inp_nc[(zi*Hi + yi)*Wi + xi];
+                        nitems++;
+                    }
+                    out_row[x0] = s*(1.f/(count_include_pad ? npadded : nitems));
+                }
+                if (x0 == W)
+                    break;
+                x1 = inner_x1;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+                if (SX == 1) {
+                    for (; x0 <= x1 - nlanes; x0 += nlanes) {
+                        const float* inp_xi = inp_nc + (zi_*Hi + yi_)*Wi + x0 - padX0;
+                        v_float32 s = vx_load(inp_xi + ofstab[0]);
+                        for (int k = 1; k < ksize; k++)
+                            s = v_add(s, vx_load(inp_xi + ofstab[k]));
+                        v_store(out_row + x0, v_mul(s, vscale));
+                    }
+                } else if (SX == 2) {
+                    // pixel x0 + nlanes is inner too, so the odd half of each load stays in the row
+                    for (; x0 < x1 - nlanes; x0 += nlanes) {
+                        const float* inp_xi = inp_nc + (zi_*Hi + yi_)*Wi + x0*2 - padX0;
+                        v_float32 s, odd;
+                        v_load_deinterleave(inp_xi + ofstab[0], s, odd);
+                        for (int k = 1; k < ksize; k++) {
+                            v_float32 even;
+                            v_load_deinterleave(inp_xi + ofstab[k], even, odd);
+                            s = v_add(s, even);
+                        }
+                        v_store(out_row + x0, v_mul(s, vscale));
+                    }
+                }
+#endif
+                for (; x0 < x1; x0++) {
+                    const float* inp_xi = inp_nc + (zi_*Hi + yi_)*Wi + x0*SX - padX0;
+                    float s = inp_xi[ofstab[0]];
+                    for (int k = 1; k < ksize; k++)
+                        s += inp_xi[ofstab[k]];
+                    out_row[x0] = s*iksize;
+                }
+                x1 = W;
+            }
+        }
+    }, nstripes);
+}
+
 static void avgPool32f(const void* inp_, void* out_,
                        const ConvState& cs, bool count_include_pad_)
 {
+    if (cs.inpshape.layout != DATA_LAYOUT_BLOCK) {
+        avgPool32fPlain((const float*)inp_, (float*)out_, cs, count_include_pad_);
+        return;
+    }
+
     int NC1 = cs.inpshape[0]*cs.inpshape[1];
 
     CV_Assert(cs.inpshape.layout == DATA_LAYOUT_BLOCK);
@@ -23,6 +155,20 @@ static void avgPool32f(const void* inp_, void* out_,
     CV_Assert(cs.inpshape.dims == cs.outshape.dims);
 
     parallel_for_(Range(0, NC1), [&](const Range& r) {
+        // Offer this task range to an accelerated HAL first, flattening the descriptor into
+        // a stable C argument list (no dnn types cross the boundary). On NOT_IMPLEMENTED
+        // (the default) fall through to the built-in kernel for [r.start, r.end).
+        {
+            int sd = cs.nspatialdims;
+            int insize[3]  = { sd > 2 ? cs.inpshape[sd-1] : 1, sd > 1 ? cs.inpshape[sd] : 1, cs.inpshape[sd+1] };
+            int outsize[3] = { sd > 2 ? cs.outshape[sd-1] : 1, sd > 1 ? cs.outshape[sd] : 1, cs.outshape[sd+1] };
+            CALL_HAL(dnn_avgpool3d32f, cv_hal_dnn_avgpool3d32f,
+                     (const float*)inp_, (float*)out_, cs.inpshape.back(),
+                     insize, outsize, cs.strides, cs.pads, cs.inner,
+                     cs.coordtab.data(), cs.ofstab.data(), (int)cs.ofstab.size(),
+                     count_include_pad_ ? 1 : 0, r.start, r.end);
+        }
+
         constexpr int MAX_POOL_DIMS = ConvState::MAX_CONV_DIMS;
 
         CV_Assert(cs.nspatialdims <= MAX_POOL_DIMS && MAX_POOL_DIMS == 3);
@@ -41,6 +187,7 @@ static void avgPool32f(const void* inp_, void* out_,
         int planesize = D*H*W*C0;
         int SZ = cs.strides[0], SY = cs.strides[1], SX = cs.strides[2];
         int padZ0 = cs.pads[0], padY0 = cs.pads[1], padX0 = cs.pads[2];
+        int padZ1 = cs.pads[MAX_POOL_DIMS], padY1 = cs.pads[MAX_POOL_DIMS+1], padX1 = cs.pads[MAX_POOL_DIMS+2];
         int inner_z0 = cs.inner[0], inner_z1 = cs.inner[MAX_POOL_DIMS];
         int inner_y0 = cs.inner[1], inner_y1 = cs.inner[MAX_POOL_DIMS + 1];
         int inner_x0 = cs.inner[2], inner_x1 = cs.inner[MAX_POOL_DIMS + 2];
@@ -52,8 +199,11 @@ static void avgPool32f(const void* inp_, void* out_,
         float* out = (float*)out_ + nc0*planesize;
         float iksize = 1.f/ksize;
 
-#if CV_SIMD || CV_SIMD_SCALABLE
+#if CV_SIMD
         int nlanes = VTraits<v_float32>::vlanes();
+        // RVV (CV_SIMD_SCALABLE) disabled for the m1 switch: with the fixed C0=8 the
+        // block is narrower than the register at VLEN>=512, tripping this assert. Runs
+        // scalar on RVV; re-enable via v_setvlmax<v_float32>(C0) (#29493, cf #29180).
         CV_Assert(C0 == nlanes || C0 == nlanes*2 || C0 % (nlanes*4) == 0);
         v_float32 z = vx_setzero_f32();
         v_float32 vscale0 = vx_setall_f32(iksize);
@@ -68,22 +218,25 @@ static void avgPool32f(const void* inp_, void* out_,
                         y0 >= inner_y0 && y0 < inner_y1 ? inner_x0 : W;
                     int yi_ = y0*SY - padY0;
 
-                #if !(CV_SIMD || CV_SIMD_SCALABLE)
+                #if !(CV_SIMD)
                     memset(out, 0, W*C0*sizeof(out[0]));
                 #endif
 
                     for(;;) {
-                    #if CV_SIMD || CV_SIMD_SCALABLE
+                    #if CV_SIMD
                         if (nlanes == C0) {
                             for (; x0 < x1; x0++) {
                                 int xi_ = x0*SX - padX0;
                                 v_float32 s0 = z;
-                                int nitems = 0;
+                                int nitems = 0, npadded = 0;
                                 for (int k = 0; k < ksize; k++) {
                                     int zi = zi_ + zyxtab[k*MAX_POOL_DIMS];
                                     int yi = yi_ + zyxtab[k*MAX_POOL_DIMS+1];
                                     int xi = xi_ + zyxtab[k*MAX_POOL_DIMS+2];
                                     v_float32 v0;
+                                    npadded += (zi >= -padZ0 && zi < Di + padZ1 &&
+                                                yi >= -padY0 && yi < Hi + padY1 &&
+                                                xi >= -padX0 && xi < Wi + padX1);
                                     if ((unsigned)zi >= (unsigned)Di ||
                                         (unsigned)yi >= (unsigned)Hi ||
                                         (unsigned)xi >= (unsigned)Wi)
@@ -92,7 +245,7 @@ static void avgPool32f(const void* inp_, void* out_,
                                     s0 = v_add(s0, v0);
                                     nitems++;
                                 }
-                                s0 = v_mul(s0, count_include_pad ? vscale0 : vx_setall_f32(1.f/nitems));
+                                s0 = v_mul(s0, vx_setall_f32(1.f/(count_include_pad ? npadded : nitems)));
                                 vx_store(out + x0*C0, s0);
                             }
                         } else {
@@ -100,12 +253,15 @@ static void avgPool32f(const void* inp_, void* out_,
                                 int xi_ = x0*SX - padX0;
                                 for (int c = 0; c < C0; c += nlanes*2) {
                                     v_float32 s0 = z, s1 = z;
-                                    int nitems = 0;
+                                    int nitems = 0, npadded = 0;
                                     for (int k = 0; k < ksize; k++) {
                                         int zi = zi_ + zyxtab[k*MAX_POOL_DIMS];
                                         int yi = yi_ + zyxtab[k*MAX_POOL_DIMS+1];
                                         int xi = xi_ + zyxtab[k*MAX_POOL_DIMS+2];
                                         v_float32 v0, v1;
+                                        npadded += (zi >= -padZ0 && zi < Di + padZ1 &&
+                                                    yi >= -padY0 && yi < Hi + padY1 &&
+                                                    xi >= -padX0 && xi < Wi + padX1);
                                         if ((unsigned)zi >= (unsigned)Di ||
                                             (unsigned)yi >= (unsigned)Hi ||
                                             (unsigned)xi >= (unsigned)Wi)
@@ -117,7 +273,7 @@ static void avgPool32f(const void* inp_, void* out_,
                                         s1 = v_add(s1, v1);
                                         nitems++;
                                     }
-                                    v_float32 vscale = count_include_pad ? vscale0 : vx_setall_f32(1.f/nitems);
+                                    v_float32 vscale = vx_setall_f32(1.f/(count_include_pad ? npadded : nitems));
                                     s0 = v_mul(s0, vscale);
                                     s1 = v_mul(s1, vscale);
                                     vx_store(out + x0*C0 + c, s0);
@@ -128,11 +284,14 @@ static void avgPool32f(const void* inp_, void* out_,
                     #else
                         for (; x0 < x1; x0++) {
                             int xi_ = x0*SX - padX0;
-                            int nitems = 0;
+                            int nitems = 0, npadded = 0;
                             for (int k = 0; k < ksize; k++) {
                                 int zi = zi_ + zyxtab[k*MAX_POOL_DIMS];
                                 int yi = yi_ + zyxtab[k*MAX_POOL_DIMS+1];
                                 int xi = xi_ + zyxtab[k*MAX_POOL_DIMS+2];
+                                npadded += (zi >= -padZ0 && zi < Di + padZ1 &&
+                                            yi >= -padY0 && yi < Hi + padY1 &&
+                                            xi >= -padX0 && xi < Wi + padX1);
                                 if ((unsigned)zi >= (unsigned)Di ||
                                     (unsigned)yi >= (unsigned)Hi ||
                                     (unsigned)xi >= (unsigned)Wi)
@@ -142,7 +301,7 @@ static void avgPool32f(const void* inp_, void* out_,
                                     out[x0*C0 + c] += inptr[c];
                                 nitems++;
                             }
-                            float scale = count_include_pad ? iksize : 1.f/nitems;
+                            float scale = count_include_pad ? 1.f/npadded : 1.f/nitems;
                             for (int c = 0; c < C0; c++)
                                 out[x0*C0 + c] *= scale;
                         }
@@ -152,7 +311,7 @@ static void avgPool32f(const void* inp_, void* out_,
                             break;
                         x1 = inner_x1;
 
-                    #if CV_SIMD || CV_SIMD_SCALABLE
+                    #if CV_SIMD
                         if (nlanes == C0) {
                             for (; x0 < x1; x0++) {
                                 int xi_ = x0*SX - padX0;
@@ -264,6 +423,7 @@ static void avgPool16xf(const _Tp* inp_, _Tp* out_,
         int planesize = D*H*W*C0;
         int SZ = cs.strides[0], SY = cs.strides[1], SX = cs.strides[2];
         int padZ0 = cs.pads[0], padY0 = cs.pads[1], padX0 = cs.pads[2];
+        int padZ1 = cs.pads[MAX_POOL_DIMS], padY1 = cs.pads[MAX_POOL_DIMS+1], padX1 = cs.pads[MAX_POOL_DIMS+2];
         int inner_z0 = cs.inner[0], inner_z1 = cs.inner[MAX_POOL_DIMS];
         int inner_y0 = cs.inner[1], inner_y1 = cs.inner[MAX_POOL_DIMS + 1];
         int inner_x0 = cs.inner[2], inner_x1 = cs.inner[MAX_POOL_DIMS + 2];
@@ -427,12 +587,66 @@ public:
         setParamsFrom(params);
         auto_pad = getAutoPadding(params);
         kernel_shape = params.getVector<int>("kernel_size");
+        if (kernel_shape.empty() && params.has("kernel_shape"))
+            kernel_shape = params.getVector<int>("kernel_shape");
         strides = params.getVector<int>("stride");
+        if (strides.empty() && params.has("strides"))
+            strides = params.getVector<int>("strides");
         dilations = params.getVector<int>("dilation");
+        if (dilations.empty() && params.has("dilations"))
+            dilations = params.getVector<int>("dilations");
         pads = params.getVector<int>("pad");
+        if (pads.empty() && params.has("pads"))
+            pads = params.getVector<int>("pads");
         ceil_mode = params.get<bool>("ceil_mode", false);
         count_include_pad = params.get<bool>("count_include_pad", false);
     }
+
+    virtual bool supportBackend(int backendId) CV_OVERRIDE
+    {
+#ifdef HAVE_CUDA
+        if (backendId == DNN_BACKEND_CUDA) {
+            // AveragePoolingOp is built as float/half, so refuse a known non-float input
+            Net::Impl* netimpl_ = getNetImpl(this);
+            int t = netimpl_ && !inputs.empty() ? netimpl_->argData(inputs[0]).type : -1;
+            if (t >= 0 && t != CV_32F)
+                return false;
+            return kernel_shape.size() >= 1 && kernel_shape.size() <= 3;
+        }
+#endif
+        return backendId == DNN_BACKEND_OPENCV;
+    }
+
+#ifdef HAVE_CUDA
+    Ptr<BackendNode> initCUDA(void* context_,
+                              InputArrayOfArrays inputs_arr,
+                              InputArrayOfArrays) CV_OVERRIDE
+    {
+        auto context = reinterpret_cast<cuda4dnn::csl::CSLContext*>(context_);
+
+        int nsd = (int)kernel_shape.size();
+        MatShape inpShape = inputs_arr.shape(0);
+        std::vector<int> padBegin(nsd), padEnd(nsd);
+        for (int i = 0; i < nsd; i++)
+            getPadding(pads, i, nsd, auto_pad,
+                       {kernel_shape[i], inpShape[i + 2],
+                        strides.empty() ? 1 : strides[i],
+                        dilations.empty() ? 1 : dilations[i]},
+                       padBegin[i], padEnd[i]);
+
+        cuda4dnn::AveragePoolingConfiguration apconfig;
+        for (int i = 0; i < nsd; i++) {
+            apconfig.kernel_shape.push_back(kernel_shape[i]);
+            apconfig.strides.push_back(strides.empty() ? 1 : strides[i]);
+            apconfig.dilations.push_back(dilations.empty() ? 1 : dilations[i]);
+        }
+        apconfig.pads.assign(padBegin.begin(), padBegin.end());
+        apconfig.pads.insert(apconfig.pads.end(), padEnd.begin(), padEnd.end());
+        apconfig.count_include_pad = count_include_pad;
+
+        return make_cuda_node<cuda4dnn::AveragePoolingOp>(preferableTarget, std::move(context->stream), apconfig);
+    }
+#endif
 
     virtual std::ostream& dumpAttrs(std::ostream& strm, int indent) const CV_OVERRIDE
     {
@@ -506,9 +720,14 @@ public:
                     std::vector<DataLayout>& outputs) const CV_OVERRIDE
     {
         CV_Assert(actualInputs.size() == 1u);
-        desiredInputs.assign(1, DATA_LAYOUT_BLOCK);
-        outputs.assign(requiredOutputs, DATA_LAYOUT_BLOCK);
-        return getNetImpl(this)->defaultC0;
+        // plain input stays plain: converting it costs a pass and pads few channels up to C0
+        Net::Impl* netimpl_ = getNetImpl(this);
+        bool block = actualInputs[0] == DATA_LAYOUT_BLOCK ||
+                     netimpl_->originalLayout != DATA_LAYOUT_NCHW;
+        DataLayout layout = block ? DATA_LAYOUT_BLOCK : actualInputs[0];
+        desiredInputs.assign(1, layout);
+        outputs.assign(requiredOutputs, layout);
+        return block ? netimpl_->defaultC0 : 0;
     }
 
     void finalize(InputArrayOfArrays, OutputArrayOfArrays outputs_arr) CV_OVERRIDE

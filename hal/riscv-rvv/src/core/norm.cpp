@@ -313,7 +313,7 @@ struct NormL2_RVV<short, double> {
             auto v_mul = __riscv_vwmul(v, v, vl);
             s = __riscv_vfadd_tu(s, s, __riscv_vfwcvt_f(v_mul, vl), vl);
         }
-        return __riscv_vfmv_f(__riscv_vfredosum(s, __riscv_vfmv_s_f_f64m1(0, __riscv_vsetvlmax_e32m1()), vlmax));
+        return __riscv_vfmv_f(__riscv_vfredosum(s, __riscv_vfmv_s_f_f64m1(0, __riscv_vsetvlmax_e64m1()), vlmax));
     }
 };
 
@@ -342,8 +342,7 @@ struct NormL2_RVV<float, double> {
         for (int i = 0; i < n; i += vl) {
             vl = __riscv_vsetvl_e32m4(n - i);
             auto v = __riscv_vle32_v_f32m4(src + i, vl);
-            auto v_mul = __riscv_vfwmul(v, v, vl);
-            s = __riscv_vfadd_tu(s, s, v_mul, vl);
+            s = __riscv_vfwmacc_tu(s, v, v, vl);
         }
         return __riscv_vfmv_f(__riscv_vfredosum(s, __riscv_vfmv_s_f_f64m1(0, __riscv_vsetvlmax_e64m1()), vlmax));
     }
@@ -437,13 +436,13 @@ struct MaskedNormInf_RVV<uchar, int> {
                 s = __riscv_vmaxu_tumu(b, s, s, v, vl * 4);
             }
         } else {
-            for (int cn_index = 0; cn_index < cn; cn_index++) {
-                int vl;
-                for (int i = 0; i < len; i += vl) {
-                    vl = __riscv_vsetvl_e8m8(len - i);
+            int vl;
+            for (int i = 0; i < len; i += vl) {
+                vl = __riscv_vsetvl_e8m8(len - i);
+                auto m = __riscv_vle8_v_u8m8(mask + i, vl);
+                auto b = __riscv_vmsne(m, 0, vl);
+                for (int cn_index = 0; cn_index < cn; cn_index++) {
                     auto v = __riscv_vlse8_v_u8m8(src + cn * i + cn_index, sizeof(uchar) * cn, vl);
-                    auto m = __riscv_vle8_v_u8m8(mask + i, vl);
-                    auto b = __riscv_vmsne(m, 0, vl);
                     s = __riscv_vmaxu_tumu(b, s, s, v, vl);
                 }
             }
@@ -476,13 +475,13 @@ struct MaskedNormL1_RVV<uchar, int> {
                 s = __riscv_vwredsumu(__riscv_vwredsumu_tum(b, zero, v, zero, vl * 4), s, __riscv_vsetvlmax_e16m1());
             }
         } else {
-            for (int cn_index = 0; cn_index < cn; cn_index++) {
-                int vl;
-                for (int i = 0; i < len; i += vl) {
-                    vl = __riscv_vsetvl_e8m8(len - i);
+            int vl;
+            for (int i = 0; i < len; i += vl) {
+                vl = __riscv_vsetvl_e8m8(len - i);
+                auto m = __riscv_vle8_v_u8m8(mask + i, vl);
+                auto b = __riscv_vmsne(m, 0, vl);
+                for (int cn_index = 0; cn_index < cn; cn_index++) {
                     auto v = __riscv_vlse8_v_u8m8(src + cn * i + cn_index, sizeof(uchar) * cn, vl);
-                    auto m = __riscv_vle8_v_u8m8(mask + i, vl);
-                    auto b = __riscv_vmsne(m, 0, vl);
                     s = __riscv_vwredsumu(__riscv_vwredsumu_tum(b, zero, v, zero, vl), s, __riscv_vsetvlmax_e16m1());
                 }
             }
@@ -514,13 +513,13 @@ struct MaskedNormL2_RVV<uchar, int> {
                 s = __riscv_vwredsumu(b, __riscv_vwmulu(b, v, v, vl * 4), s, vl * 4);
             }
         } else {
-            for (int cn_index = 0; cn_index < cn; cn_index++) {
-                int vl;
-                for (int i = 0; i < len; i += vl) {
-                    vl = __riscv_vsetvl_e8m4(len - i);
+            int vl;
+            for (int i = 0; i < len; i += vl) {
+                vl = __riscv_vsetvl_e8m4(len - i);
+                auto m = __riscv_vle8_v_u8m4(mask + i, vl);
+                auto b = __riscv_vmsne(m, 0, vl);
+                for (int cn_index = 0; cn_index < cn; cn_index++) {
                     auto v = __riscv_vlse8_v_u8m4(src + cn * i + cn_index, sizeof(uchar) * cn, vl);
-                    auto m = __riscv_vle8_v_u8m4(mask + i, vl);
-                    auto b = __riscv_vmsne(m, 0, vl);
                     s = __riscv_vwredsumu(b, __riscv_vwmulu(b, v, v, vl), s, vl);
                 }
             }
@@ -534,14 +533,27 @@ struct MaskedNormInf_RVV<schar, int> {
     int operator() (const schar* src, const uchar* mask, int len, int cn) const {
         int vlmax = __riscv_vsetvlmax_e8m8();
         auto s = __riscv_vmv_v_x_u8m8(0, vlmax);
-        for (int cn_index = 0; cn_index < cn; cn_index++) {
+        if (cn == 1) {
+            for (int cn_index = 0; cn_index < cn; cn_index++) {
+                int vl;
+                for (int i = 0; i < len; i += vl) {
+                    vl = __riscv_vsetvl_e8m8(len - i);
+                    auto v = __riscv_vlse8_v_i8m8(src + cn * i + cn_index, sizeof(schar) * cn, vl);
+                    auto m = __riscv_vle8_v_u8m8(mask + i, vl);
+                    auto b = __riscv_vmsne(m, 0, vl);
+                    s = __riscv_vmaxu_tumu(b, s, s, common::__riscv_vabs(v, vl), vl);
+                }
+            }
+        } else {
             int vl;
             for (int i = 0; i < len; i += vl) {
                 vl = __riscv_vsetvl_e8m8(len - i);
-                auto v = __riscv_vlse8_v_i8m8(src + cn * i + cn_index, sizeof(schar) * cn, vl);
                 auto m = __riscv_vle8_v_u8m8(mask + i, vl);
                 auto b = __riscv_vmsne(m, 0, vl);
-                s = __riscv_vmaxu_tumu(b, s, s, common::__riscv_vabs(v, vl), vl);
+                for (int cn_index = 0; cn_index < cn; cn_index++) {
+                    auto v = __riscv_vlse8_v_i8m8(src + cn * i + cn_index, sizeof(schar) * cn, vl);
+                    s = __riscv_vmaxu_tumu(b, s, s, common::__riscv_vabs(v, vl), vl);
+                }
             }
         }
         return __riscv_vmv_x(__riscv_vredmaxu(s, __riscv_vmv_s_x_u8m1(0, __riscv_vsetvlmax_e8m1()), vlmax));
@@ -553,14 +565,27 @@ struct MaskedNormL1_RVV<schar, int> {
     int operator() (const schar* src, const uchar* mask, int len, int cn) const {
         auto s = __riscv_vmv_v_x_u32m1(0, __riscv_vsetvlmax_e32m1());
         auto zero = __riscv_vmv_v_x_u16m1(0, __riscv_vsetvlmax_e16m1());
-        for (int cn_index = 0; cn_index < cn; cn_index++) {
+        if (cn == 1) {
+            for (int cn_index = 0; cn_index < cn; cn_index++) {
+                int vl;
+                for (int i = 0; i < len; i += vl) {
+                    vl = __riscv_vsetvl_e8m8(len - i);
+                    auto v = common::__riscv_vabs(__riscv_vlse8_v_i8m8(src + cn * i + cn_index, sizeof(schar) * cn, vl), vl);
+                    auto m = __riscv_vle8_v_u8m8(mask + i, vl);
+                    auto b = __riscv_vmsne(m, 0, vl);
+                    s = __riscv_vwredsumu(__riscv_vwredsumu_tum(b, zero, v, zero, vl), s, __riscv_vsetvlmax_e16m1());
+                }
+            }
+        } else {
             int vl;
             for (int i = 0; i < len; i += vl) {
                 vl = __riscv_vsetvl_e8m8(len - i);
-                auto v = common::__riscv_vabs(__riscv_vlse8_v_i8m8(src + cn * i + cn_index, sizeof(schar) * cn, vl), vl);
                 auto m = __riscv_vle8_v_u8m8(mask + i, vl);
                 auto b = __riscv_vmsne(m, 0, vl);
-                s = __riscv_vwredsumu(__riscv_vwredsumu_tum(b, zero, v, zero, vl), s, __riscv_vsetvlmax_e16m1());
+                for (int cn_index = 0; cn_index < cn; cn_index++) {
+                    auto v = common::__riscv_vabs(__riscv_vlse8_v_i8m8(src + cn * i + cn_index, sizeof(schar) * cn, vl), vl);
+                    s = __riscv_vwredsumu(__riscv_vwredsumu_tum(b, zero, v, zero, vl), s, __riscv_vsetvlmax_e16m1());
+                }
             }
         }
         return __riscv_vmv_x(s);
@@ -571,14 +596,27 @@ template<>
 struct MaskedNormL2_RVV<schar, int> {
     int operator() (const schar* src, const uchar* mask, int len, int cn) const {
         auto s = __riscv_vmv_v_x_i32m1(0, __riscv_vsetvlmax_e32m1());
-        for (int cn_index = 0; cn_index < cn; cn_index++) {
+        if (cn == 1) {
+            for (int cn_index = 0; cn_index < cn; cn_index++) {
+                int vl;
+                for (int i = 0; i < len; i += vl) {
+                    vl = __riscv_vsetvl_e8m4(len - i);
+                    auto v = __riscv_vlse8_v_i8m4(src + cn * i + cn_index, sizeof(schar) * cn, vl);
+                    auto m = __riscv_vle8_v_u8m4(mask + i, vl);
+                    auto b = __riscv_vmsne(m, 0, vl);
+                    s = __riscv_vwredsum(b, __riscv_vwmul(b, v, v, vl), s, vl);
+                }
+            }
+        } else {
             int vl;
             for (int i = 0; i < len; i += vl) {
                 vl = __riscv_vsetvl_e8m4(len - i);
-                auto v = __riscv_vlse8_v_i8m4(src + cn * i + cn_index, sizeof(schar) * cn, vl);
                 auto m = __riscv_vle8_v_u8m4(mask + i, vl);
                 auto b = __riscv_vmsne(m, 0, vl);
-                s = __riscv_vwredsum(b, __riscv_vwmul(b, v, v, vl), s, vl);
+                for (int cn_index = 0; cn_index < cn; cn_index++) {
+                    auto v = __riscv_vlse8_v_i8m4(src + cn * i + cn_index, sizeof(schar) * cn, vl);
+                    s = __riscv_vwredsum(b, __riscv_vwmul(b, v, v, vl), s, vl);
+                }
             }
         }
         return __riscv_vmv_x(s);
@@ -590,14 +628,27 @@ struct MaskedNormInf_RVV<ushort, int> {
     int operator() (const ushort* src, const uchar* mask, int len, int cn) const {
         int vlmax = __riscv_vsetvlmax_e16m8();
         auto s = __riscv_vmv_v_x_u16m8(0, vlmax);
-        for (int cn_index = 0; cn_index < cn; cn_index++) {
+        if (cn == 1) {
+            for (int cn_index = 0; cn_index < cn; cn_index++) {
+                int vl;
+                for (int i = 0; i < len; i += vl) {
+                    vl = __riscv_vsetvl_e16m8(len - i);
+                    auto v = __riscv_vlse16_v_u16m8(src + cn * i + cn_index, sizeof(ushort) * cn, vl);
+                    auto m = __riscv_vle8_v_u8m4(mask + i, vl);
+                    auto b = __riscv_vmsne(m, 0, vl);
+                    s = __riscv_vmaxu_tumu(b, s, s, v, vl);
+                }
+            }
+        } else {
             int vl;
             for (int i = 0; i < len; i += vl) {
                 vl = __riscv_vsetvl_e16m8(len - i);
-                auto v = __riscv_vlse16_v_u16m8(src + cn * i + cn_index, sizeof(ushort) * cn, vl);
                 auto m = __riscv_vle8_v_u8m4(mask + i, vl);
                 auto b = __riscv_vmsne(m, 0, vl);
-                s = __riscv_vmaxu_tumu(b, s, s, v, vl);
+                for (int cn_index = 0; cn_index < cn; cn_index++) {
+                    auto v = __riscv_vlse16_v_u16m8(src + cn * i + cn_index, sizeof(ushort) * cn, vl);
+                    s = __riscv_vmaxu_tumu(b, s, s, v, vl);
+                }
             }
         }
         return __riscv_vmv_x(__riscv_vredmaxu(s, __riscv_vmv_s_x_u16m1(0, __riscv_vsetvlmax_e16m1()), vlmax));
@@ -608,14 +659,27 @@ template<>
 struct MaskedNormL1_RVV<ushort, int> {
     int operator() (const ushort* src, const uchar* mask, int len, int cn) const {
         auto s = __riscv_vmv_v_x_u32m1(0, __riscv_vsetvlmax_e32m1());
-        for (int cn_index = 0; cn_index < cn; cn_index++) {
+        if (cn == 1) {
+            for (int cn_index = 0; cn_index < cn; cn_index++) {
+                int vl;
+                for (int i = 0; i < len; i += vl) {
+                    vl = __riscv_vsetvl_e8m4(len - i);
+                    auto v = __riscv_vlse16_v_u16m8(src + cn * i + cn_index, sizeof(ushort) * cn, vl);
+                    auto m = __riscv_vle8_v_u8m4(mask + i, vl);
+                    auto b = __riscv_vmsne(m, 0, vl);
+                    s = __riscv_vwredsumu_tum(b, s, v, s, vl);
+                }
+            }
+        } else {
             int vl;
             for (int i = 0; i < len; i += vl) {
                 vl = __riscv_vsetvl_e8m4(len - i);
-                auto v = __riscv_vlse16_v_u16m8(src + cn * i + cn_index, sizeof(ushort) * cn, vl);
                 auto m = __riscv_vle8_v_u8m4(mask + i, vl);
                 auto b = __riscv_vmsne(m, 0, vl);
-                s = __riscv_vwredsumu_tum(b, s, v, s, vl);
+                for (int cn_index = 0; cn_index < cn; cn_index++) {
+                    auto v = __riscv_vlse16_v_u16m8(src + cn * i + cn_index, sizeof(ushort) * cn, vl);
+                    s = __riscv_vwredsumu_tum(b, s, v, s, vl);
+                }
             }
         }
         return __riscv_vmv_x(s);
@@ -647,14 +711,27 @@ struct MaskedNormInf_RVV<short, int> {
     int operator() (const short* src, const uchar* mask, int len, int cn) const {
         int vlmax = __riscv_vsetvlmax_e16m8();
         auto s = __riscv_vmv_v_x_u16m8(0, vlmax);
-        for (int cn_index = 0; cn_index < cn; cn_index++) {
+        if (cn == 1) {
+            for (int cn_index = 0; cn_index < cn; cn_index++) {
+                int vl;
+                for (int i = 0; i < len; i += vl) {
+                    vl = __riscv_vsetvl_e16m8(len - i);
+                    auto v = __riscv_vlse16_v_i16m8(src + cn * i + cn_index, sizeof(short) * cn, vl);
+                    auto m = __riscv_vle8_v_u8m4(mask + i, vl);
+                    auto b = __riscv_vmsne(m, 0, vl);
+                    s = __riscv_vmaxu_tumu(b, s, s, common::__riscv_vabs(v, vl), vl);
+                }
+            }
+        } else {
             int vl;
             for (int i = 0; i < len; i += vl) {
                 vl = __riscv_vsetvl_e16m8(len - i);
-                auto v = __riscv_vlse16_v_i16m8(src + cn * i + cn_index, sizeof(short) * cn, vl);
                 auto m = __riscv_vle8_v_u8m4(mask + i, vl);
                 auto b = __riscv_vmsne(m, 0, vl);
-                s = __riscv_vmaxu_tumu(b, s, s, common::__riscv_vabs(v, vl), vl);
+                for (int cn_index = 0; cn_index < cn; cn_index++) {
+                    auto v = __riscv_vlse16_v_i16m8(src + cn * i + cn_index, sizeof(short) * cn, vl);
+                    s = __riscv_vmaxu_tumu(b, s, s, common::__riscv_vabs(v, vl), vl);
+                }
             }
         }
         return __riscv_vmv_x(__riscv_vredmaxu(s, __riscv_vmv_s_x_u16m1(0, __riscv_vsetvlmax_e16m1()), vlmax));
@@ -665,14 +742,27 @@ template<>
 struct MaskedNormL1_RVV<short, int> {
     int operator() (const short* src, const uchar* mask, int len, int cn) const {
         auto s = __riscv_vmv_v_x_u32m1(0, __riscv_vsetvlmax_e32m1());
-        for (int cn_index = 0; cn_index < cn; cn_index++) {
+        if (cn == 1) {
+            for (int cn_index = 0; cn_index < cn; cn_index++) {
+                int vl;
+                for (int i = 0; i < len; i += vl) {
+                    vl = __riscv_vsetvl_e8m4(len - i);
+                    auto v = common::__riscv_vabs(__riscv_vlse16_v_i16m8(src + cn * i + cn_index, sizeof(short) * cn, vl), vl);
+                    auto m = __riscv_vle8_v_u8m4(mask + i, vl);
+                    auto b = __riscv_vmsne(m, 0, vl);
+                    s = __riscv_vwredsumu_tum(b, s, v, s, vl);
+                }
+            }
+        } else {
             int vl;
             for (int i = 0; i < len; i += vl) {
                 vl = __riscv_vsetvl_e8m4(len - i);
-                auto v = common::__riscv_vabs(__riscv_vlse16_v_i16m8(src + cn * i + cn_index, sizeof(short) * cn, vl), vl);
                 auto m = __riscv_vle8_v_u8m4(mask + i, vl);
                 auto b = __riscv_vmsne(m, 0, vl);
-                s = __riscv_vwredsumu_tum(b, s, v, s, vl);
+                for (int cn_index = 0; cn_index < cn; cn_index++) {
+                    auto v = common::__riscv_vabs(__riscv_vlse16_v_i16m8(src + cn * i + cn_index, sizeof(short) * cn, vl), vl);
+                    s = __riscv_vwredsumu_tum(b, s, v, s, vl);
+                }
             }
         }
         return __riscv_vmv_x(s);
@@ -695,7 +785,7 @@ struct MaskedNormL2_RVV<short, double> {
                 s = __riscv_vfadd_tumu(b, s, s, __riscv_vfwcvt_f(b, v_mul, vl), vl);
             }
         }
-        return __riscv_vfmv_f(__riscv_vfredosum(s, __riscv_vfmv_s_f_f64m1(0, __riscv_vsetvlmax_e32m1()), vlmax));
+        return __riscv_vfmv_f(__riscv_vfredosum(s, __riscv_vfmv_s_f_f64m1(0, __riscv_vsetvlmax_e64m1()), vlmax));
     }
 };
 
@@ -704,14 +794,27 @@ struct MaskedNormInf_RVV<int, int> {
     int operator() (const int* src, const uchar* mask, int len, int cn) const {
         int vlmax = __riscv_vsetvlmax_e32m8();
         auto s = __riscv_vmv_v_x_u32m8(0, vlmax);
-        for (int cn_index = 0; cn_index < cn; cn_index++) {
+        if (cn == 1) {
+            for (int cn_index = 0; cn_index < cn; cn_index++) {
+                int vl;
+                for (int i = 0; i < len; i += vl) {
+                    vl = __riscv_vsetvl_e32m8(len - i);
+                    auto v = __riscv_vlse32_v_i32m8(src + cn * i + cn_index, sizeof(int) * cn, vl);
+                    auto m = __riscv_vle8_v_u8m2(mask + i, vl);
+                    auto b = __riscv_vmsne(m, 0, vl);
+                    s = __riscv_vmaxu_tumu(b, s, s, common::__riscv_vabs(v, vl), vl);
+                }
+            }
+        } else {
             int vl;
             for (int i = 0; i < len; i += vl) {
                 vl = __riscv_vsetvl_e32m8(len - i);
-                auto v = __riscv_vlse32_v_i32m8(src + cn * i + cn_index, sizeof(int) * cn, vl);
                 auto m = __riscv_vle8_v_u8m2(mask + i, vl);
                 auto b = __riscv_vmsne(m, 0, vl);
-                s = __riscv_vmaxu_tumu(b, s, s, common::__riscv_vabs(v, vl), vl);
+                for (int cn_index = 0; cn_index < cn; cn_index++) {
+                    auto v = __riscv_vlse32_v_i32m8(src + cn * i + cn_index, sizeof(int) * cn, vl);
+                    s = __riscv_vmaxu_tumu(b, s, s, common::__riscv_vabs(v, vl), vl);
+                }
             }
         }
         return __riscv_vmv_x(__riscv_vredmaxu(s, __riscv_vmv_s_x_u32m1(0, __riscv_vsetvlmax_e32m1()), vlmax));
@@ -829,8 +932,7 @@ struct MaskedNormL2_RVV<float, double> {
                 auto v = __riscv_vle32_v_f32m4(src + i, vl);
                 auto m = __riscv_vle8_v_u8m1(mask + i, vl);
                 auto b = __riscv_vmsne(m, 0, vl);
-                auto v_mul = __riscv_vfwmul(b, v, v, vl);
-                s = __riscv_vfadd_tumu(b, s, s, v_mul, vl);
+                s = __riscv_vfwmacc_tumu(b, s, v, v, vl);
             }
         } else {
             for (int cn_index = 0; cn_index < cn; cn_index++) {
@@ -840,8 +942,7 @@ struct MaskedNormL2_RVV<float, double> {
                     auto v = __riscv_vlse32_v_f32m4(src + cn * i + cn_index, sizeof(float) * cn, vl);
                     auto m = __riscv_vle8_v_u8m1(mask + i, vl);
                     auto b = __riscv_vmsne(m, 0, vl);
-                    auto v_mul = __riscv_vfwmul(b, v, v, vl);
-                    s = __riscv_vfadd_tumu(b, s, s, v_mul, vl);
+                    s = __riscv_vfwmacc_tumu(b, s, v, v, vl);
                 }
             }
         }

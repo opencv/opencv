@@ -28,6 +28,9 @@
 /* Clp support */
 #cmakedefine HAVE_CLP
 
+/* AMD ROCm/HIP Runtime API */
+#cmakedefine HAVE_HIP
+
 /* NVIDIA CUDA Runtime API*/
 #cmakedefine HAVE_CUDA
 
@@ -36,6 +39,7 @@
 
 /* NVIDIA CUDA Deep Neural Network (cuDNN) API*/
 #cmakedefine HAVE_CUDNN
+#cmakedefine HAVE_CUDNNJIT
 
 /* NVIDIA CUDA Fast Fourier Transform (FFT) API*/
 #cmakedefine HAVE_CUFFT
@@ -109,6 +113,9 @@
 /* PNG codec */
 #cmakedefine HAVE_SPNG
 
+/* HarfBuzz text shaping */
+#cmakedefine HAVE_HARFBUZZ
+
 /* Posix threads (pthreads) */
 #cmakedefine HAVE_PTHREAD
 
@@ -145,5 +152,8 @@
 
 /* The font "uni" (WQY MicroHei) is available */
 #cmakedefine HAVE_UNIFONT
+
+/* Rubik Italic font is compiled into imgproc as the built-in "italic" font */
+#cmakedefine HAVE_ITALICFONT
 
 #endif // OPENCV_CVCONFIG_H_INCLUDED

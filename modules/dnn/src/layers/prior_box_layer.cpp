@@ -203,6 +203,14 @@ public:
         remap("min_sizes",     "min_size");
         remap("max_sizes",     "max_size");
         remap("aspect_ratios", "aspect_ratio");
+
+        if (p.has("steps") && !p.has("step_h") && !p.has("step_w")) {
+            DictValue steps = p.get("steps");
+            if (steps.size() == 2) {
+                p.set("step_h", steps.get<float>(0));
+                p.set("step_w", steps.get<float>(1));
+            }
+        }
         return p;
     }
 
@@ -252,7 +260,7 @@ public:
 
                 if (_maxSize.size() > 0)
                 {
-                    float size = sqrt(minSize * _maxSize[i]);
+                    float size = std::sqrt(minSize * _maxSize[i]);
                     _boxWidths.push_back(size);
                     _boxHeights.push_back(size);
                 }
@@ -260,7 +268,7 @@ public:
                 // rest of priors
                 for (size_t r = 0; r < _aspectRatios.size(); ++r)
                 {
-                    float arSqrt = sqrt(_aspectRatios[r]);
+                    float arSqrt = std::sqrt(_aspectRatios[r]);
                     _boxWidths.push_back(minSize * arSqrt);
                     _boxHeights.push_back(minSize / arSqrt);
                 }
@@ -419,7 +427,7 @@ public:
         // set the variance.
         {
             ocl::Kernel kernel("set_variance", ocl::dnn::prior_box_oclsrc, opts);
-            int offset = total(shape(outputs[0]), 2);
+            int offset = (int)total(shape(outputs[0]), 2);
             size_t nthreads = _layerHeight * _layerWidth * _numPriors;
             kernel.set(0, (int)nthreads);
             kernel.set(1, (int)offset);
@@ -451,7 +459,9 @@ public:
         inputs_arr.getMatVector(inputs);
         outputs_arr.getMatVector(outputs);
 
-        CV_Assert(inputs.size() == 2);
+        // PriorBox uses layer parameters and inputs[0]/inputs[1] shapes; tensor data is never read.
+        // Extra inputs (e.g., in ssd_vgg16.onnx) are ignored, so require >= 2 inputs instead of exactly 2.
+        CV_Assert(inputs.size() >= 2);
 
         int _layerWidth = inputs[0].size[3];
         int _layerHeight = inputs[0].size[2];
@@ -486,7 +496,7 @@ public:
             outputPtr = outputs[0].ptr<float>();
             for (size_t d = 0; d < _outChannelSize; ++d)
             {
-                outputPtr[d] = std::min<float>(std::max<float>(outputPtr[d], 0.), 1.);
+                outputPtr[d] = std::clamp(outputPtr[d], 0.f, 1.f);
             }
         }
         // set the variance.
@@ -520,7 +530,9 @@ public:
 #ifdef HAVE_DNN_NGRAPH
     virtual Ptr<BackendNode> initNgraph(const std::vector<Ptr<BackendWrapper> >& inputs, const std::vector<Ptr<BackendNode> >& nodes) CV_OVERRIDE
     {
-        CV_Assert(nodes.size() == 2);
+        // PriorBox uses layer parameters and inputs[0]/inputs[1] shapes; tensor data is never read.
+        // Extra inputs (e.g., in ssd_vgg16.onnx) are ignored, so require >= 2 inputs instead of exactly 2.
+        CV_Assert(nodes.size() >= 2);
         auto layer = nodes[0].dynamicCast<InfEngineNgraphNode>()->node;
         auto image = nodes[1].dynamicCast<InfEngineNgraphNode>()->node;
         auto layer_shape = std::make_shared<ov::op::v3::ShapeOf>(layer);

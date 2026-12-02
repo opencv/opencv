@@ -3735,6 +3735,13 @@ int Kernel::set(int i, const UMat& m)
     return set(i, KernelArg(KernelArg::READ_WRITE, (UMat*)&m));
 }
 
+// only the OpenCL allocator's buffers carry a cl_mem in u->handle; CUDA UMats, accel devices
+// and any later allocator carry something else
+static bool isForeignBuffer(const UMatData* u)
+{
+    return u && u->currAllocator != getOpenCLAllocator();
+}
+
 int Kernel::set(int i, const KernelArg& arg)
 {
     if( !p || !p->handle )
@@ -3759,6 +3766,16 @@ int Kernel::set(int i, const KernelArg& arg)
             status = clSetKernelArg(p->handle, (cl_uint)i, sizeof(h_null), &h_null);
             CV_OCL_DBG_CHECK_RESULT(status, cv::format("clSetKernelArg('%s', arg_index=%d, cl_mem=NULL)", p->name.c_str(), (int)i).c_str());
             return i + 1;
+        }
+        // a UMat of another allocator has no cl_mem; decline so the caller falls back to CPU
+        if (isForeignBuffer(arg.m->u))
+        {
+            CV_LOG_DEBUG(NULL, cv::format("OpenCL: Kernel(%s)::set(arg_index=%d): UMat is not an OpenCL buffer, declining",
+                    p->name.c_str(), (int)i));
+            p->cleanupUMats();
+            p->release();
+            p = 0;
+            return -1;
         }
         cl_mem h = (cl_mem)arg.m->handle(accessFlags);
 
@@ -6967,7 +6984,7 @@ void getPlatfomsInfo(std::vector<PlatformInfo>& platformsInfo)
 
 const char* typeToStr(int type)
 {
-    static const char* tab[]=
+    static const char* tab[CV_DEPTH_MAX*16]=
     {
         "uchar", "uchar2", "uchar3", "uchar4", 0, 0, 0, "uchar8", 0, 0, 0, 0, 0, 0, 0, "uchar16",
         "char", "char2", "char3", "char4", 0, 0, 0, "char8", 0, 0, 0, 0, 0, 0, 0, "char16",
@@ -6991,7 +7008,7 @@ const char* typeToStr(int type)
 
 const char* memopTypeToStr(int type)
 {
-    static const char* tab[] =
+    static const char* tab[CV_DEPTH_MAX*16] =
     {
         "uchar", "uchar2", "uchar3", "uchar4", 0, 0, 0, "uchar8", 0, 0, 0, 0, 0, 0, 0, "uchar16",
         "char", "char2", "char3", "char4", 0, 0, 0, "char8", 0, 0, 0, 0, 0, 0, 0, "char16",
@@ -7001,7 +7018,11 @@ const char* memopTypeToStr(int type)
         "int", "int2", "int3", "int4", 0, 0, 0, "int8", 0, 0, 0, 0, 0, 0, 0, "int16",
         "ulong", "ulong2", "ulong3", "ulong4", 0, 0, 0, "ulong8", 0, 0, 0, 0, 0, 0, 0, "ulong16",
         "short", "short2", "short3", "short4", 0, 0, 0, "short8", 0, 0, 0, 0, 0, 0, 0, "short16",
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // CV_16BF
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // CV_Bool
+        "ulong", "ulong2", "ulong3", "ulong4", 0, 0, 0, "ulong8", 0, 0, 0, 0, 0, 0, 0, "ulong16",
+        "long", "long2", "long3", "long4", 0, 0, 0, "long8", 0, 0, 0, 0, 0, 0, 0, "long16",
+        "uint", "uint2", "uint3", "uint4", 0, 0, 0, "uint8", 0, 0, 0, 0, 0, 0, 0, "uint16"
     };
     int cn = CV_MAT_CN(type), depth = CV_MAT_DEPTH(type);
     const char* result = cn > 16 ? nullptr : tab[depth*16 + cn-1];
@@ -7011,7 +7032,7 @@ const char* memopTypeToStr(int type)
 
 const char* vecopTypeToStr(int type)
 {
-    static const char* tab[] =
+    static const char* tab[CV_DEPTH_MAX*16] =
     {
         "uchar", "short", "uchar3", "int", 0, 0, 0, "int2", 0, 0, 0, 0, 0, 0, 0, "int4",
         "char", "short", "char3", "int", 0, 0, 0, "int2", 0, 0, 0, 0, 0, 0, 0, "int4",
@@ -7021,7 +7042,11 @@ const char* vecopTypeToStr(int type)
         "int", "int2", "int3", "int4", 0, 0, 0, "int8", 0, 0, 0, 0, 0, 0, 0, "int16",
         "ulong", "ulong2", "ulong3", "ulong4", 0, 0, 0, "ulong8", 0, 0, 0, 0, 0, 0, 0, "ulong16",
         "short", "short2", "short3", "short4", 0, 0, 0, "short8", 0, 0, 0, 0, 0, 0, 0, "short16",
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // CV_16BF
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // CV_Bool
+        "ulong", "ulong2", "ulong3", "ulong4", 0, 0, 0, "ulong8", 0, 0, 0, 0, 0, 0, 0, "ulong16",
+        "long", "long2", "long3", "long4", 0, 0, 0, "long8", 0, 0, 0, 0, 0, 0, 0, "long16",
+        "uint", "uint2", "uint3", "uint4", 0, 0, 0, "uint8", 0, 0, 0, 0, 0, 0, 0, "uint16"
     };
     int cn = CV_MAT_CN(type), depth = CV_MAT_DEPTH(type);
     const char* result = cn > 16 ? 0 : tab[depth*16 + cn-1];
@@ -7043,15 +7068,15 @@ const char* convertTypeStr(int sdepth, int ddepth, int cn, char* buf, size_t buf
     if( sdepth == ddepth )
         return "noconvert";
     const char *typestr = typeToStr(CV_MAKETYPE(ddepth, cn));
-    if( ddepth >= CV_32F ||
+    if( CV_IS_FLOAT_TYPE(ddepth) ||
         (ddepth == CV_32S && sdepth < CV_32S) ||
         (ddepth == CV_16S && sdepth <= CV_8S) ||
         (ddepth == CV_16U && sdepth == CV_8U))
     {
         snprintf(buf, buf_size, "convert_%s", typestr);
     }
-    else if( sdepth >= CV_32F )
-        snprintf(buf, buf_size, "convert_%s%s_rte", typestr, (ddepth < CV_32S ? "_sat" : ""));
+    else if( CV_IS_FLOAT_TYPE(sdepth) )
+        snprintf(buf, buf_size, "convert_%s_sat_rte", typestr);
     else
         snprintf(buf, buf_size, "convert_%s_sat", typestr);
 
@@ -7188,12 +7213,17 @@ String kernelToStr(InputArray _kernel, int ddepth, const char * name)
     if (ddepth < 0)
         ddepth = depth;
 
+    // bf16 and fp8 constants have no OpenCL literal form, output them as regular float
+    if (ddepth == CV_16BF || ddepth == CV_8F_E4M3FN || ddepth == CV_8F_E4M3FNUZ)
+        ddepth = CV_32F;
+
     if (ddepth != depth)
         kernel.convertTo(kernel, ddepth);
 
     typedef std::string (* func_t)(const Mat &);
-    static const func_t funcs[] = { kerToStr<uchar>, kerToStr<char>, kerToStr<ushort>, kerToStr<short>,
-                                    kerToStr<int>, kerToStr<float>, kerToStr<double>, kerToStr<hfloat> };
+    static const func_t funcs[CV_DEPTH_MAX] = { kerToStr<uchar>, kerToStr<char>, kerToStr<ushort>, kerToStr<short>,
+                                                kerToStr<int>, kerToStr<float>, kerToStr<double>, kerToStr<hfloat>,
+                                                0, kerToStr<bool>, kerToStr<uint64_t>, kerToStr<int64_t>, kerToStr<unsigned> };
     const func_t func = funcs[ddepth];
     CV_Assert(func != 0);
 
@@ -7229,10 +7259,17 @@ int predictOptimalVectorWidth(InputArray src1, InputArray src2, InputArray src3,
 {
     const ocl::Device & d = ocl::Device::getDefault();
 
-    int vectorWidths[] = { d.preferredVectorWidthChar(), d.preferredVectorWidthChar(),
-        d.preferredVectorWidthShort(), d.preferredVectorWidthShort(),
-        d.preferredVectorWidthInt(), d.preferredVectorWidthFloat(),
-        d.preferredVectorWidthDouble(), d.preferredVectorWidthHalf() };
+    // Indexed by depth: must span CV_DEPTH_MAX. bf16 has no OpenCL vector type.
+    int vectorWidths[CV_DEPTH_MAX] = {
+        d.preferredVectorWidthChar(), d.preferredVectorWidthChar(),   // CV_8U,  CV_8S
+        d.preferredVectorWidthShort(), d.preferredVectorWidthShort(), // CV_16U, CV_16S
+        d.preferredVectorWidthInt(), d.preferredVectorWidthFloat(),   // CV_32S, CV_32F
+        d.preferredVectorWidthDouble(), d.preferredVectorWidthHalf(), // CV_64F, CV_16F
+        1,                                                            // CV_16BF
+        d.preferredVectorWidthChar(),                                 // CV_Bool
+        d.preferredVectorWidthLong(), d.preferredVectorWidthLong(),   // CV_64U, CV_64S
+        d.preferredVectorWidthInt()                                   // CV_32U
+    };
 
     // if the device says don't use vectors
     if (vectorWidths[0] == 1)
@@ -7246,12 +7283,21 @@ int predictOptimalVectorWidth(InputArray src1, InputArray src2, InputArray src3,
     return checkOptimalVectorWidth(vectorWidths, src1, src2, src3, src4, src5, src6, src7, src8, src9, strat);
 }
 
-int checkOptimalVectorWidth(const int *vectorWidths,
-                            InputArray src1, InputArray src2, InputArray src3,
-                            InputArray src4, InputArray src5, InputArray src6,
-                            InputArray src7, InputArray src8, InputArray src9,
-                            OclVectorStrategy strat)
+int checkOptimalVectorWidth([[maybe_unused]] const int *vectorWidths,
+                            [[maybe_unused]] InputArray src1,
+                            [[maybe_unused]] InputArray src2,
+                            [[maybe_unused]] InputArray src3,
+                            [[maybe_unused]] InputArray src4,
+                            [[maybe_unused]] InputArray src5,
+                            [[maybe_unused]] InputArray src6,
+                            [[maybe_unused]] InputArray src7,
+                            [[maybe_unused]] InputArray src8,
+                            [[maybe_unused]] InputArray src9,
+                            [[maybe_unused]] OclVectorStrategy strat)
 {
+#ifdef __APPLE__
+    return 1;
+#else
     CV_Assert(vectorWidths);
 
     int ref_type = src1.type();
@@ -7278,6 +7324,7 @@ int checkOptimalVectorWidth(const int *vectorWidths,
     int kercn = *std::min_element(kercns.begin(), kercns.end());
 
     return kercn;
+#endif
 }
 
 int predictOptimalVectorWidthMax(InputArray src1, InputArray src2, InputArray src3,
@@ -7380,6 +7427,9 @@ struct Image2D::Impl
             CV_Error(Error::OpenCLApiCallError, "OpenCL runtime not found!");
 
         CV_Assert(!src.empty());
+        // a UMat of another allocator has no cl_mem to copy from or alias
+        if (isForeignBuffer(src.u))
+            CV_Error(Error::OpenCLApiCallError, "OpenCL image: the UMat is not an OpenCL buffer");
         CV_Assert(ocl::Device::getDefault().imageSupport());
 
         int err, depth = src.depth(), cn = src.channels();
@@ -7478,7 +7528,7 @@ bool Image2D::canCreateAlias(const UMat &m)
 {
     bool ret = false;
     const Device & d = ocl::Device::getDefault();
-    if (d.imageFromBufferSupport() && !m.empty())
+    if (d.imageFromBufferSupport() && !m.empty() && !isForeignBuffer(m.u))
     {
         // This is the required pitch alignment in pixels
         uint pitchAlign = d.imagePitchAlignment();
@@ -7576,6 +7626,8 @@ bool internal::isPerformanceCheckBypassed()
 
 bool internal::isCLBuffer(UMat& u)
 {
+    if (isForeignBuffer(u.u))
+        return false;
     void* h = u.handle(ACCESS_RW);
     if (!h)
         return true;

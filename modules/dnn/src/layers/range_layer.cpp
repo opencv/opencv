@@ -55,6 +55,8 @@ static void makeRange(_Tp start, _Tp limit, _Tp delta, Mat& out)
         IMPL_RANGE(int32_t);
     } else if (type == CV_64S) {
         IMPL_RANGE(int64_t);
+    } else if (type == CV_16S) {
+        IMPL_RANGE(int16_t);
     } else {
         CV_Error_(Error::StsNotImplemented, ("invalid/unsupported tensor type: %s", typeToString(out.type()).c_str()));
     }
@@ -104,12 +106,14 @@ public:
             fstart = tensorToScalar<double>(startTensor);
             flimit = tensorToScalar<double>(limitTensor);
             fdelta = tensorToScalar<double>(deltaTensor);
+            CV_CheckNE(fdelta, 0., "Range: delta must not be zero");
 
             return rangeSize(fstart, flimit, fdelta);
         } else {
             istart = tensorToScalar<int64_t>(startTensor);
             ilimit = tensorToScalar<int64_t>(limitTensor);
             idelta = tensorToScalar<int64_t>(deltaTensor);
+            CV_CheckTrue(idelta != 0, "Range: delta must not be zero");
 
             return rangeSize(istart, ilimit, idelta);
         }

@@ -49,6 +49,141 @@ namespace {
 
 void subMatrix(const Mat& src, Mat& dst, const std::vector<uchar>& cols, const std::vector<uchar>& rows);
 
+double reciprocalConditionNumber(const Mat& singularValues)
+{
+    const double largest = singularValues.at<double>(0);
+    if (std::fpclassify(largest) == FP_ZERO)
+    {
+        return 0;
+    }
+    return singularValues.at<double>(singularValues.rows - 1) / largest;
+}
+
+}}
+
+// The normal matrix consists of the intrinsic block followed by a 6x6 block per
+// view. Being symmetric positive semidefinite, it is singular if and only if a
+// view block or the Schur complement of the view blocks is. The condition
+// numbers of these small blocks never exceed the one of the full matrix.
+bool cv::internal::isNormalMatrixSingular(const Mat& JJ2, int numberOfIntrinsics)
+{
+    constexpr int numberOfExtrinsics = 6;
+    constexpr double epsilon = std::numeric_limits<double>::epsilon();
+    Mat schurComplement =
+        JJ2(Rect(0, 0, numberOfIntrinsics, numberOfIntrinsics)).clone();
+    for (int offset = numberOfIntrinsics; offset < JJ2.rows;
+         offset += numberOfExtrinsics)
+    {
+        const Mat viewBlock =
+            JJ2(Rect(offset, offset, numberOfExtrinsics, numberOfExtrinsics));
+        const SVD viewDecomposition(viewBlock);
+        if (reciprocalConditionNumber(viewDecomposition.w) < epsilon)
+        {
+            return true;
+        }
+        const Mat coupling =
+            JJ2(Rect(offset, 0, numberOfExtrinsics, numberOfIntrinsics));
+        Mat viewSolution;
+        viewDecomposition.backSubst(coupling.t(), viewSolution);
+        schurComplement -= coupling * viewSolution;
+    }
+    const SVD schurDecomposition(schurComplement, SVD::NO_UV);
+    return reciprocalConditionNumber(schurDecomposition.w) < epsilon;
+}
+
+namespace cv { namespace
+{
+
+static double normalizePoints(const Mat& points,
+                              Mat& normalizedPoints,
+                              Mat& pointMean)
+{
+    constexpr double defaultPointScale = 1.0;
+    const Mat pointCoordinates =
+        points.reshape(1, static_cast<int>(points.total()));
+    reduce(pointCoordinates, pointMean, 0, REDUCE_AVG);
+
+    Mat centeredPoints = pointCoordinates -
+        Mat::ones(pointCoordinates.rows, 1, CV_64F) * pointMean;
+    // Apply Hartley normalization. The maximum coordinate is an intermediate
+    // preconditioner that prevents the squared norm from underflowing.
+    double maximumCoordinate = norm(centeredPoints, NORM_INF);
+    if (std::fpclassify(maximumCoordinate) == FP_ZERO)
+    {
+        maximumCoordinate = defaultPointScale;
+    }
+    Mat scaledPoints = centeredPoints / maximumCoordinate;
+    double standardDeviation =
+        norm(scaledPoints, NORM_L2) / std::sqrt(scaledPoints.total());
+    if (std::fpclassify(standardDeviation) == FP_ZERO)
+    {
+        standardDeviation = defaultPointScale;
+    }
+    scaledPoints = scaledPoints / standardDeviation;
+    normalizedPoints = scaledPoints.reshape(points.channels(), points.rows);
+    // Restore the standard deviation to the original coordinate scale.
+    return maximumCoordinate * standardDeviation;
+}
+
+class ExtrinsicsCallback
+{
+public:
+    ExtrinsicsCallback(Mat imagePoints, Mat objectPoints,
+                       internal::IntrinsicParams params)
+        : imagePoints_(imagePoints)
+        , objectPoints_(objectPoints)
+        , params_(params)
+    {
+    }
+
+    bool operator()(InputArray extrinsics, OutputArray residuals,
+                    OutputArray J) const
+    {
+        Vec6d rtvec;
+        extrinsics.copyTo(rtvec);
+
+        const Vec3d rvec(rtvec.val);
+        const Vec3d tvec(rtvec.val + 3);
+
+        Mat expected;
+
+        if (J.needed())
+        {
+            Mat jacobians;
+            internal::projectPoints(objectPoints_, expected, rvec, tvec,
+                                     params_, jacobians);
+
+            jacobians.colRange(8, 14).copyTo(J);
+        }
+        else
+        {
+            internal::projectPoints(objectPoints_, expected, rvec, tvec,
+                                    params_, noArray());
+        }
+
+        if (residuals.needed())
+        {
+            Mat residualDifference;
+            // LevMarq expects the Jacobian of the ideal projection.
+            subtract(expected, imagePoints_, residualDifference);
+
+            residualDifference = residualDifference.reshape(1);
+            transpose(residualDifference, residuals);
+        }
+
+        return true;
+    }
+
+private:
+    Mat imagePoints_;
+    Mat objectPoints_;
+    internal::IntrinsicParams params_;
+};
+
+const int fisheyeCalibrateFlags = CALIB_USE_INTRINSIC_GUESS | CALIB_RECOMPUTE_EXTRINSIC | CALIB_CHECK_COND |
+                                  CALIB_FIX_SKEW | CALIB_FIX_K1 | CALIB_FIX_K2 | CALIB_FIX_K3 | CALIB_FIX_K4 |
+                                  CALIB_FIX_PRINCIPAL_POINT | CALIB_FIX_FOCAL_LENGTH;
+
 }}
 
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -69,6 +204,10 @@ double cv::fisheye::calibrate(InputArrayOfArrays objectPoints, InputArrayOfArray
     CV_Assert(tvecs.empty() || (tvecs.channels() == 3));
 
     CV_Assert((!K.empty() && !D.empty()) || !(flags & CALIB_USE_INTRINSIC_GUESS));
+    if (flags & ~fisheyeCalibrateFlags)
+        CV_Error_(cv::Error::StsBadArg, ("Unsupported fisheye flags 0x%x. Fisheye flags use the unified cv::CALIB_* values "
+                                         "since OpenCV 5.0; numeric flags saved from OpenCV 4.x must be converted",
+                                         flags & ~fisheyeCalibrateFlags));
 
     using namespace cv::internal;
     //-------------------------------Initialization
@@ -110,15 +249,38 @@ double cv::fisheye::calibrate(InputArrayOfArrays objectPoints, InputArrayOfArray
     }
     else
     {
-        finalParam.Init(Vec2d(max(image_size.width, image_size.height) / 2., max(image_size.width, image_size.height) / 2.),
+        finalParam.Init(Vec2d(std::max(image_size.width, image_size.height) / 2., std::max(image_size.width, image_size.height) / 2.),
                         Vec2d(image_size.width  / 2.0 - 0.5, image_size.height / 2.0 - 0.5));
     }
 
     errors.isEstimate = finalParam.isEstimate;
 
-    std::vector<Vec3d> omc(objectPoints.total()), Tc(objectPoints.total());
+    // Keep each view normalized through calibration to avoid scale-dependent
+    // overflow in the Jacobian and uncertainty calculations.
+    const size_t numberOfViews = objectPoints.total();
+    std::vector<Mat> normalizedObjectPoints(numberOfViews);
+    std::vector<Vec3d> objectPointMeans(numberOfViews);
+    std::vector<double> objectPointScales(numberOfViews);
+    for (size_t image_idx = 0; image_idx < numberOfViews; ++image_idx)
+    {
+        Mat object;
+        objectPoints.getMat(static_cast<int>(image_idx)).convertTo(object,
+                                                                    CV_64FC3);
+        Mat objectPointMean;
+        objectPointScales[image_idx] =
+            normalizePoints(object, normalizedObjectPoints[image_idx],
+                            objectPointMean);
+        objectPointMeans[image_idx] =
+            Vec3d(objectPointMean.at<double>(0, 0),
+                  objectPointMean.at<double>(0, 1),
+                  objectPointMean.at<double>(0, 2));
+    }
 
-    CalibrateExtrinsics(objectPoints, imagePoints, finalParam, check_cond, thresh_cond, omc, Tc);
+    std::vector<Vec3d> omc(numberOfViews);
+    std::vector<Vec3d> Tc(numberOfViews);
+
+    CalibrateExtrinsics(normalizedObjectPoints, imagePoints, finalParam,
+                        check_cond, thresh_cond, omc, Tc);
 
 
     //-------------------------------Optimization
@@ -132,10 +294,24 @@ double cv::fisheye::calibrate(InputArrayOfArrays objectPoints, InputArrayOfArray
         double alpha_smooth2 = 1 - std::pow(1 - alpha_smooth, iter + 1.0);
 
         Mat JJ2, ex3;
-        ComputeJacobians(objectPoints, imagePoints, finalParam, omc, Tc, check_cond,thresh_cond, JJ2, ex3);
+        ComputeJacobians(normalizedObjectPoints, imagePoints, finalParam, omc,
+                         Tc, check_cond, thresh_cond, JJ2, ex3);
 
+        // Singular normal equations leave the intrinsics unchanged. Detect
+        // them explicitly to behave identically across platforms since the
+        // linear solver only rejects pivots that vanish or fall below an
+        // absolute threshold, which depends on rounding.
+        const int numberOfIntrinsics = countNonZero(finalParam.isEstimate);
         Mat G;
-        solve(JJ2, ex3, G);
+        if (numberOfIntrinsics > 0 &&
+            isNormalMatrixSingular(JJ2, numberOfIntrinsics))
+        {
+            G = Mat::zeros(JJ2.rows, 1, CV_64FC1);
+        }
+        else
+        {
+            solve(JJ2, ex3, G);
+        }
         currentParam = finalParam + alpha_smooth2*G;
 
         change = norm(Vec4d(currentParam.f[0], currentParam.f[1], currentParam.c[0], currentParam.c[1]) -
@@ -146,15 +322,25 @@ double cv::fisheye::calibrate(InputArrayOfArrays objectPoints, InputArrayOfArray
 
         if (recompute_extrinsic)
         {
-            CalibrateExtrinsics(objectPoints,  imagePoints, finalParam, check_cond,
-                                    thresh_cond, omc, Tc);
+            CalibrateExtrinsics(normalizedObjectPoints, imagePoints, finalParam,
+                                check_cond, thresh_cond, omc, Tc);
         }
     }
 
     //-------------------------------Validation
     double rms;
-    EstimateUncertainties(objectPoints, imagePoints, finalParam,  omc, Tc, errors, err_std, thresh_cond,
-                              check_cond, rms);
+    EstimateUncertainties(normalizedObjectPoints, imagePoints, finalParam, omc,
+                          Tc, errors, err_std, thresh_cond, check_cond, rms);
+
+    std::vector<Vec3d> physicalTranslations(numberOfViews);
+    for (size_t image_idx = 0; image_idx < numberOfViews; ++image_idx)
+    {
+        Matx33d rotationMatrix;
+        Rodrigues(omc[image_idx], rotationMatrix);
+        physicalTranslations[image_idx] =
+            objectPointScales[image_idx] * Tc[image_idx] -
+            rotationMatrix * objectPointMeans[image_idx];
+    }
 
     //-------------------------------
     _K = Matx33d(finalParam.f[0], finalParam.f[0] * finalParam.alpha, finalParam.c[0],
@@ -165,7 +351,7 @@ double cv::fisheye::calibrate(InputArrayOfArrays objectPoints, InputArrayOfArray
     if (D.needed()) Mat(finalParam.k).convertTo(D, D.empty() ? CV_64FC1 : D.type());
     if (rvecs.isMatVector())
     {
-        int N = (int)objectPoints.total();
+        int N = static_cast<int>(numberOfViews);
 
         if(rvecs.empty())
             rvecs.create(N, 1, CV_64FC3);
@@ -178,13 +364,16 @@ double cv::fisheye::calibrate(InputArrayOfArrays objectPoints, InputArrayOfArray
             rvecs.create(3, 1, CV_64F, i, true);
             tvecs.create(3, 1, CV_64F, i, true);
             memcpy(rvecs.getMat(i).ptr(), omc[i].val, sizeof(Vec3d));
-            memcpy(tvecs.getMat(i).ptr(), Tc[i].val, sizeof(Vec3d));
+            memcpy(tvecs.getMat(i).ptr(), physicalTranslations[i].val,
+                   sizeof(Vec3d));
         }
     }
     else
     {
         if (rvecs.needed()) Mat(omc).reshape(3, (int)omc.size()).convertTo(rvecs, rvecs.empty() ? CV_64FC3 : rvecs.type());
-        if (tvecs.needed()) Mat(Tc).reshape(3, (int)Tc.size()).convertTo(tvecs, tvecs.empty() ? CV_64FC3 : tvecs.type());
+        if (tvecs.needed())
+            Mat(physicalTranslations).reshape(3, (int)physicalTranslations.size()).convertTo(
+                tvecs, tvecs.empty() ? CV_64FC3 : tvecs.type());
     }
 
     return rms;
@@ -220,12 +409,16 @@ double cv::fisheye::stereoCalibrate(InputArrayOfArrays objectPoints, InputArrayO
     CV_Assert(D2.empty() || (D2.total() == 4));
 
     CV_Assert((!K1.empty() && !K2.empty() && !D1.empty() && !D2.empty()) || !(flags & CALIB_FIX_INTRINSIC));
+    if (flags & ~(fisheyeCalibrateFlags | CALIB_FIX_INTRINSIC))
+        CV_Error_(cv::Error::StsBadArg, ("Unsupported fisheye flags 0x%x. Fisheye flags use the unified cv::CALIB_* values "
+                                         "since OpenCV 5.0; numeric flags saved from OpenCV 4.x must be converted",
+                                         flags & ~(fisheyeCalibrateFlags | CALIB_FIX_INTRINSIC)));
 
     //-------------------------------Initialization
 
     const int threshold = 50;
     const double thresh_cond = 1e6;
-    const int check_cond = 1;
+    const int check_cond = flags & CALIB_CHECK_COND ? 1 : 0;
 
     int n_points = (int)objectPoints.getMat(0).total();
     int n_images = (int)objectPoints.total();
@@ -422,7 +615,7 @@ double cv::fisheye::stereoCalibrate(InputArrayOfArrays objectPoints, InputArrayO
     }
 
     rms /= ((double)e.total() / 2.0);
-    rms = sqrt(rms);
+    rms = std::sqrt(rms);
 
     _K1 = Matx33d(intrinsicLeft.f[0], intrinsicLeft.f[0] * intrinsicLeft.alpha, intrinsicLeft.c[0],
                                    0,                       intrinsicLeft.f[1], intrinsicLeft.c[1],
@@ -569,46 +762,39 @@ void cv::internal::projectPoints(cv::InputArray objectPoints, cv::OutputArray im
 
 void cv::internal::ComputeExtrinsicRefine(const Mat& imagePoints, const Mat& objectPoints, Mat& rvec,
                             Mat&  tvec, Mat& J, const int MaxIter,
-                            const IntrinsicParams& param, const double thresh_cond)
+                            const IntrinsicParams& param)
 {
     CV_Assert(!objectPoints.empty() && objectPoints.type() == CV_64FC3);
     CV_Assert(!imagePoints.empty() && imagePoints.type() == CV_64FC2);
     CV_Assert(rvec.total() > 2 && tvec.total() > 2);
     Vec6d extrinsics(rvec.at<double>(0), rvec.at<double>(1), rvec.at<double>(2),
-                    tvec.at<double>(0), tvec.at<double>(1), tvec.at<double>(2));
-    double change = 1;
-    int iter = 0;
+                    tvec.at<double>(0), tvec.at<double>(1),
+                    tvec.at<double>(2));
 
-    while (change > 1e-10 && iter < MaxIter)
-    {
-        std::vector<Point2d> x;
-        Mat jacobians;
-        projectPoints(objectPoints, x, rvec, tvec, param, jacobians);
+    const ExtrinsicsCallback callback(imagePoints, objectPoints, param);
+    const double solverEpsilon = std::numeric_limits<double>::epsilon();
+    // Terminate only on a vanishing step or residual. The relative energy and
+    // gradient checks stop too early for the tight fisheye tolerances.
+    LevMarq solver(extrinsics, callback,
+                   LevMarq::Settings()
+                   .setMaxIterations(MaxIter)
+                   .setCheckRelEnergyChange(false)
+                   .setCheckMinGradient(false)
+                   .setStepNormInf(true)
+                   .setStepNormTolerance(solverEpsilon)
+                   .setSmallEnergyTolerance(solverEpsilon * solverEpsilon));
+    solver.optimize();
 
-        Mat ex = imagePoints - Mat(x);
-        ex = ex.reshape(1, 2);
+    // Copy back refined parameters
+    const cv::Vec3d r(extrinsics.val);
+    const cv::Vec3d t(extrinsics.val + 3);
 
-        J = jacobians.colRange(8, 14).clone();
+    cv::copyTo(r, rvec, cv::noArray());
+    cv::copyTo(t, tvec, cv::noArray());
 
-        SVD svd(J, SVD::NO_UV);
-        double condJJ = svd.w.at<double>(0)/svd.w.at<double>(5);
-
-        if (condJJ > thresh_cond)
-            change = 0;
-        else
-        {
-            Vec6d param_innov;
-            solve(J, ex.reshape(1, (int)ex.total()), param_innov, DECOMP_SVD + DECOMP_NORMAL);
-
-            Vec6d param_up = extrinsics + param_innov;
-            change = norm(param_innov)/norm(param_up);
-            extrinsics = param_up;
-            iter = iter + 1;
-
-            rvec = Mat(Vec3d(extrinsics.val));
-            tvec = Mat(Vec3d(extrinsics.val+3));
-        }
-    }
+    // Avoid caching, which would require mutable state, at the expense of
+    // one final recomputation.
+    callback(extrinsics, noArray(), J);
 }
 
 cv::Mat cv::internal::ComputeHomography(Mat m, Mat M)
@@ -730,13 +916,40 @@ cv::Mat cv::internal::NormalizePixels(const Mat& imagePoints, const IntrinsicPar
     return undistorted;
 }
 
-void cv::internal::InitExtrinsics(const Mat& _imagePoints, const Mat& _objectPoints, const IntrinsicParams& param, Mat& omckk, Mat& Tckk)
+bool cv::internal::InitExtrinsics(const Mat& _imagePoints, const Mat& _objectPoints, const IntrinsicParams& param, Mat& omckk, Mat& Tckk)
 {
     CV_Assert(!_objectPoints.empty() && _objectPoints.type() == CV_64FC3);
     CV_Assert(!_imagePoints.empty() && _imagePoints.type() == CV_64FC2);
 
     Mat imagePointsNormalized = NormalizePixels(_imagePoints, param).reshape(1).t();
     Mat objectPoints = _objectPoints.reshape(1).t();
+
+    // Since https://github.com/opencv/opencv/pull/17454 (commit
+    // 657c8d1c65b88173521b7955ed2f2ac725a5a5b2), fisheye::undistortPoints
+    // marks points it cannot undistort with a sentinel coordinate instead of
+    // reporting an error. This happens for poor intermediate intrinsics,
+    // e.g., after a bad initial guess. Such points are outliers that corrupt
+    // the homography and must be skipped.
+    constexpr double undistortionFailureCoordinate = -1e6;
+    constexpr int minimumHomographyPoints = 4;
+    Mat validImagePoints;
+    Mat validObjectPoints;
+    for (int i = 0; i < imagePointsNormalized.cols; ++i)
+    {
+        const bool undistorted =
+            imagePointsNormalized.at<double>(0, i) != undistortionFailureCoordinate ||
+            imagePointsNormalized.at<double>(1, i) != undistortionFailureCoordinate;
+        if (undistorted)
+        {
+            validImagePoints.push_back(Mat(imagePointsNormalized.col(i).t()));
+            validObjectPoints.push_back(Mat(objectPoints.col(i).t()));
+        }
+    }
+    CV_CheckGE(validImagePoints.rows, minimumHomographyPoints,
+               "Too few image points can be undistorted to estimate the initial pose");
+    imagePointsNormalized = validImagePoints.t();
+    objectPoints = validObjectPoints.t();
+
     Mat objectPointsMean, covObjectPoints;
     Mat Rckk;
     int Np = imagePointsNormalized.cols;
@@ -754,11 +967,13 @@ void cv::internal::InitExtrinsics(const Mat& _imagePoints, const Mat& _objectPoi
     H = H / sc;
     Mat u1 = H.col(0).clone();
     double norm_u1 = norm(u1);
-    CV_Assert(fabs(norm_u1) > 0);
+    if (!(norm_u1 > 0))
+        return false;
     u1  = u1 / norm_u1;
     Mat u2 = H.col(1).clone() - u1.dot(H.col(1).clone()) * u1;
     double norm_u2 = norm(u2);
-    CV_Assert(fabs(norm_u2) > 0);
+    if (!(norm_u2 > 0))
+        return false;
     u2 = u2 / norm_u2;
     Mat u3 = u1.cross(u2);
     Mat RRR;
@@ -770,6 +985,7 @@ void cv::internal::InitExtrinsics(const Mat& _imagePoints, const Mat& _objectPoi
     Tckk = Tckk + Rckk * T;
     Rckk = Rckk * R;
     Rodrigues(Rckk, omckk);
+    return true;
 }
 
 void cv::internal::CalibrateExtrinsics(InputArrayOfArrays objectPoints, InputArrayOfArrays imagePoints,
@@ -796,14 +1012,15 @@ void cv::internal::CalibrateExtrinsics(InputArrayOfArrays objectPoints, InputArr
         bool imT = image.rows < image.cols;
         bool obT = object.rows < object.cols;
 
-        InitExtrinsics(imT ? image.t() : image, obT ? object.t() : object, param, omckk, Tckk);
+        if (!InitExtrinsics(imT ? image.t() : image, obT ? object.t() : object, param, omckk, Tckk))
+            CV_Error(cv::Error::StsBadArg, format("Cannot compute the initial pose for input array %d: the view is degenerate", image_idx));
 
-        ComputeExtrinsicRefine(!imT ? image.t() : image, !obT ? object.t() : object, omckk, Tckk, JJ_kk, maxIter, param, thresh_cond);
+        ComputeExtrinsicRefine(!imT ? image.t() : image, !obT ? object.t() : object, omckk, Tckk, JJ_kk, maxIter, param);
         if (check_cond)
         {
             SVD svd(JJ_kk, SVD::NO_UV);
             if(svd.w.at<double>(0) / svd.w.at<double>((int)svd.w.total() - 1) > thresh_cond )
-                CV_Error( cv::Error::StsInternal, format("CALIB_CHECK_COND - Ill-conditioned matrix for input array %d",image_idx));
+                CV_Error( cv::Error::StsBadArg, format("CALIB_CHECK_COND - Ill-conditioned matrix for input array %d",image_idx));
         }
         omckk.reshape(3,1).copyTo(omc.getMat().col(image_idx));
         Tckk.reshape(3,1).copyTo(Tc.getMat().col(image_idx));
@@ -831,13 +1048,12 @@ void cv::internal::ComputeJacobians(InputArrayOfArrays objectPoints, InputArrayO
         objectPoints.getMat(image_idx).convertTo(object, CV_64FC3);
         imagePoints.getMat (image_idx).convertTo(image, CV_64FC2);
 
-        bool imT = image.channels() == 1 && image.rows > image.cols;
         Mat om(omc.getMat().col(image_idx)), T(Tc.getMat().col(image_idx));
 
         std::vector<Point2d> x;
         Mat jacobians;
         projectPoints(object, x, om, T, param, jacobians);
-        Mat exkk = (imT ? image.t() : image) - Mat(x);
+        Mat exkk = image.reshape(2, 1) - Mat(x).reshape(2, 1);
 
         Mat A(jacobians.rows, 9, CV_64FC1);
         jacobians.colRange(0, 4).copyTo(A.colRange(0, 4));
@@ -863,7 +1079,8 @@ void cv::internal::ComputeJacobians(InputArrayOfArrays objectPoints, InputArrayO
         {
             Mat JJ_kk = B.t();
             SVD svd(JJ_kk, SVD::NO_UV);
-            CV_Assert(svd.w.at<double>(0) / svd.w.at<double>(svd.w.rows - 1) < thresh_cond);
+            if (!(svd.w.at<double>(0) / svd.w.at<double>(svd.w.rows - 1) < thresh_cond))
+                CV_Error(cv::Error::StsBadArg, format("CALIB_CHECK_COND - Ill-conditioned matrix for input array %d", image_idx));
         }
     }
 
@@ -897,20 +1114,18 @@ void cv::internal::EstimateUncertainties(InputArrayOfArrays objectPoints, InputA
         objectPoints.getMat(image_idx).convertTo(object, CV_64FC3);
         imagePoints.getMat (image_idx).convertTo(image, CV_64FC2);
 
-        bool imT = image.channels() == 1 && image.rows > image.cols;
-
         Mat om(omc.getMat().col(image_idx)), T(Tc.getMat().col(image_idx));
 
         std::vector<Point2d> x;
         projectPoints(object, x, om, T, params, noArray());
-        Mat ex_ = (imT ? image.t() : image) - Mat(x);
+        Mat ex_ = image.reshape(2, 1) - Mat(x).reshape(2, 1);
         ex_ = ex_.reshape(2, (int)ex_.total());
         ex_.copyTo(ex.rowRange(insert_idx, insert_idx + ex_.rows));
         insert_idx += ex_.rows;
     }
 
     meanStdDev(ex, noArray(), std_err);
-    std_err *= sqrt((double)ex.total()/((double)ex.total() - 1.0));
+    std_err *= std::sqrt((double)ex.total()/((double)ex.total() - 1.0));
 
     Vec<double, 1> sigma_x;
     meanStdDev(ex.reshape(1, 1), noArray(), sigma_x);
@@ -924,10 +1139,10 @@ void cv::internal::EstimateUncertainties(InputArrayOfArrays objectPoints, InputA
     // an explanation of that denominator correction can be found here:
     // R. Hartley, A. Zisserman, Multiple View Geometry in Computer Vision, 2004, section 5.1.3, page 134
     // see the discussion for more details: https://github.com/opencv/opencv/pull/22992
-    sigma_x  *= sqrt(2.0 * (double)ex.total()/(2.0 * (double)ex.total() - nParams));
+    sigma_x  *= std::sqrt(2.0 * (double)ex.total()/(2.0 * (double)ex.total() - nParams));
 
     errors = 3 * sigma_x(0) * JJ2.diag();
-    rms = sqrt(norm(ex, NORM_L2SQR)/ex.total());
+    rms = std::sqrt(norm(ex, NORM_L2SQR)/ex.total());
 }
 
 void cv::internal::dAB(InputArray A, InputArray B, OutputArray dABdA, OutputArray dABdB)

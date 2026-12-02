@@ -6,9 +6,15 @@
 #define __OPENCV_TEST_COMMON_HPP__
 
 #include "opencv2/dnn/utils/inference_engine.hpp"
+#include <string>
 
 #ifdef HAVE_OPENCL
 #include "opencv2/core/ocl.hpp"
+#endif
+#include "opencv2/core/utils/configuration.private.hpp"
+#include "../src/layers/cpu_kernels/mlas_gemm.hpp"
+#ifdef HAVE_CUDA
+#include "opencv2/core/cuda.hpp"
 #endif
 
 // src/op_inf_engine.hpp
@@ -162,9 +168,22 @@ public:
         getDefaultThresholds(backend, target, &default_l1, &default_lInf);
     }
 
+    static bool cudaTF32Enabled()
+    {
+#ifdef HAVE_CUDA
+        // Net::enableTF32 defaults to true, so FP32 math on CUDA is TF32 on compute capability 8.0+
+        static const bool enabled = cv::cuda::getCudaEnabledDeviceCount() > 0 &&
+                                    cv::cuda::DeviceInfo().majorVersion() >= 8;
+        return enabled;
+#else
+        return false;
+#endif
+    }
+
     static void getDefaultThresholds(int backend, int target, double* l1, double* lInf)
     {
-        if (target == DNN_TARGET_CPU_FP16 || target == DNN_TARGET_CUDA_FP16 || target == DNN_TARGET_OPENCL_FP16 || target == DNN_TARGET_MYRIAD)
+        if (target == DNN_TARGET_CPU_FP16 || target == DNN_TARGET_CUDA_FP16 || target == DNN_TARGET_OPENCL_FP16 || target == DNN_TARGET_MYRIAD ||
+            (target == DNN_TARGET_CUDA && cudaTF32Enabled()))
         {
             *l1 = 4e-3;
             *lInf = 2e-2;
@@ -246,6 +265,30 @@ protected:
 };
 
 void runLayer(cv::Ptr<cv::dnn::Layer> layer, std::vector<cv::Mat> &inpBlobs, std::vector<cv::Mat> &outBlobs);
+
+// Turns MLAS off while in scope, so a test covers the code used in builds without it.
+struct ScopedNoMlas
+{
+    ScopedNoMlas() { cv::dnn::setUseMlas(false); }
+    ~ScopedNoMlas() { cv::dnn::setUseMlas(true); }
+};
+
+inline std::string getCurrentTestNameNoParams()
+{
+    const ::testing::TestInfo* const test_info =
+        ::testing::UnitTest::GetInstance()->current_test_info();
+    if (!test_info)
+        return std::string();
+    std::string suite = test_info->test_case_name();
+    std::string name  = test_info->name();
+    const auto suite_slash = suite.find('/');
+    if (suite_slash != std::string::npos)
+        suite = suite.substr(0, suite_slash);
+    const auto name_slash = name.find('/');
+    if (name_slash != std::string::npos)
+        name = name.substr(0, name_slash);
+    return suite + "." + name;
+}
 
 } // namespace
 

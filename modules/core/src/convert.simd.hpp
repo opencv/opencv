@@ -265,7 +265,7 @@ static void cvt##suffix(const uchar* src_, size_t sstep, const uchar*, size_t, \
     \
     for( int i = 0; i < size.height; i++, src += sstep, dst += dstep ) { \
         for ( int j = 0; j < size.width; j++ ) \
-            dst[j] = (src[j]<<shift) != 0; \
+            dst[j] = (_Ts)(src[j] << shift) != 0; \
     } \
 }
 
@@ -387,10 +387,11 @@ DEF_CVT_FUNC(32u16u, cvt_, unsigned, ushort, v_uint32)
 DEF_CVT_FUNC(32u16s, cvt_, unsigned, short,  v_int32)
 DEF_CVT_SCALAR_FUNC(32u32s, unsigned, int)
 DEF_CVT_FUNC(32u32f, cvt_, unsigned, float,  v_float32)
-DEF_CVT_FUNC(32u64f, cvt_, unsigned, double, v_float32)
+DEF_CVT_FUNC(32u64f, cvt_64f, unsigned, double, v_float64)
 DEF_CVT_SCALAR_FUNC(32u64s, unsigned, int64_t)
+DEF_CVT_SCALAR_FUNC(64u64s, uint64_t, int64_t)
 DEF_CVT_FUNC(32u16f, cvt1_, unsigned, hfloat, v_float32)
-DEF_CVT_FUNC(32u16bf, cvt1_, int, bfloat, v_float32)
+DEF_CVT_FUNC(32u16bf, cvt1_, unsigned, bfloat, v_float32)
 
 ////////////////////// 32s -> ... ////////////////////////
 
@@ -432,7 +433,7 @@ DEF_CVT_FUNC(64f32u, cvt_64f, double, unsigned, v_float32)
 DEF_CVT_FUNC(64f32s, cvt_, double, int,    v_int32)
 DEF_CVT_FUNC(64f32f, cvt_, double, float,  v_float32)
 DEF_CVT_FUNC(64f64u, cvt_64f, double, uint64_t, v_float64)
-DEF_CVT_FUNC(64f64s, cvt_64f, double, int64_t, v_float32)
+DEF_CVT_FUNC(64f64s, cvt_64f, double, int64_t, v_float64)
 DEF_CVT_FUNC(64f16f, cvt1_,double, hfloat, v_float32)
 DEF_CVT_FUNC(64f16bf, cvt1_,double, bfloat, v_float32)
 DEF_CVT2BOOL_FUNC(64f8b, int64_t, 1)
@@ -450,7 +451,7 @@ DEF_CVT_FUNC(16f64f, cvt1_, hfloat, double, v_float32)
 DEF_CVT_FUNC(16f64u, cvt1_, hfloat, uint64_t, v_float32)
 DEF_CVT_FUNC(16f64s, cvt1_, hfloat, int64_t, v_float32)
 DEF_CVT_FUNC(16f16bf, cvt1_, hfloat, bfloat, v_float32)
-DEF_CVT2BOOL_FUNC(16f8b, short, 1)
+DEF_CVT2BOOL_FUNC(16f8b, ushort, 1)
 
 ////////////////////// 16bf -> ... ////////////////////////
 
@@ -508,6 +509,88 @@ static void cvt32s(const uchar* src, size_t sstep, const uchar*, size_t, uchar* 
 static void cvt64s(const uchar* src, size_t sstep, const uchar*, size_t, uchar* dst, size_t dstep, Size size, void*)
 { CV_INSTRUMENT_REGION(); cvtCopy((const uchar*)src, sstep, (uchar*)dst, dstep, size, 8); }
 
+//////////////////// FP8 (1-byte float) conversions — scalar via saturate_cast ////////////////////
+// Suffixes: 8fe4m3 (E4M3FN), 8fe4m3u (E4M3FNUZ).
+#define DEF_CVT_FP8(S, T) \
+    DEF_CVT_SCALAR_FUNC(S##8u,   T, uchar)     DEF_CVT_SCALAR_FUNC(8u##S,   uchar, T) \
+    DEF_CVT_SCALAR_FUNC(S##8s,   T, schar)     DEF_CVT_SCALAR_FUNC(8s##S,   schar, T) \
+    DEF_CVT_SCALAR_FUNC(S##16u,  T, ushort)    DEF_CVT_SCALAR_FUNC(16u##S,  ushort, T) \
+    DEF_CVT_SCALAR_FUNC(S##16s,  T, short)     DEF_CVT_SCALAR_FUNC(16s##S,  short, T) \
+    DEF_CVT_SCALAR_FUNC(S##32u,  T, unsigned)  DEF_CVT_SCALAR_FUNC(32u##S,  unsigned, T) \
+    DEF_CVT_SCALAR_FUNC(S##32s,  T, int)       DEF_CVT_SCALAR_FUNC(32s##S,  int, T) \
+    DEF_CVT_SCALAR_FUNC(S##64f,  T, double)    DEF_CVT_SCALAR_FUNC(64f##S,  double, T) \
+    DEF_CVT_SCALAR_FUNC(S##16f,  T, hfloat)    DEF_CVT_SCALAR_FUNC(16f##S,  hfloat, T) \
+    DEF_CVT_SCALAR_FUNC(S##16bf, T, bfloat)    DEF_CVT_SCALAR_FUNC(16bf##S, bfloat, T) \
+    DEF_CVT_SCALAR_FUNC(S##64u,  T, uint64_t)  DEF_CVT_SCALAR_FUNC(64u##S,  uint64_t, T) \
+    DEF_CVT_SCALAR_FUNC(S##64s,  T, int64_t)   DEF_CVT_SCALAR_FUNC(64s##S,  int64_t, T) \
+    DEF_CVT_SCALAR_FUNC(S##8b,   T, bool)
+
+DEF_CVT_FP8(8fe4m3,  fp8_t)
+DEF_CVT_FP8(8fe4m3u, fp8a_t)
+
+// FP8 -> FP8, cross-format only (identity uses the 1-byte copy cvt8u, like 16f->16f uses cvt16u)
+DEF_CVT_SCALAR_FUNC(8fe4m38fe4m3u, fp8_t,   fp8a_t)
+DEF_CVT_SCALAR_FUNC(8fe4m3u8fe4m3, fp8a_t, fp8_t)
+
+// float32 -> FP8 encode via the shared building blocks in convert.hpp.
+template<int bias, bool fnuz> static void
+cvtF32ToFp8(const uchar* src_, size_t sstep, const uchar*, size_t,
+            uchar* dst, size_t dstep, Size size, void*)
+{
+    CV_INSTRUMENT_REGION();
+    const float* src = (const float*)src_;
+    sstep /= sizeof(src[0]);
+
+    for (int i = 0; i < size.height; i++, src += sstep, dst += dstep)
+    {
+        int j = 0;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+        const int LANES32 = VTraits<v_int32>::vlanes();
+        const int VECSZ = LANES32 * 4;
+        for (; j <= size.width - VECSZ; j += VECSZ)
+        {
+            v_float32 vf0 = vx_load(src + j);
+            v_float32 vf1 = vx_load(src + j + LANES32);
+            v_float32 vf2 = vx_load(src + j + 2 * LANES32);
+            v_float32 vf3 = vx_load(src + j + 3 * LANES32);
+            encodeFp8Vec4<bias, fnuz>(vf0, vf1, vf2, vf3, src + j, VECSZ, dst + j);
+        }
+        vx_cleanup();
+#endif
+        for (; j < size.width; j++)
+            dst[j] = fp8_detail::encodeE4M3(src[j], bias, fnuz);
+    }
+}
+static void cvt32f8fe4m3(const uchar* s, size_t ss, const uchar* p, size_t ps, uchar* d, size_t ds, Size sz, void* x)
+{ cvtF32ToFp8<7, false>(s, ss, p, ps, d, ds, sz, x); }
+static void cvt32f8fe4m3u(const uchar* s, size_t ss, const uchar* p, size_t ps, uchar* d, size_t ds, Size sz, void* x)
+{ cvtF32ToFp8<8, true>(s, ss, p, ps, d, ds, sz, x); }
+
+// FP8 -> float32: 256-entry decode table gathered via universal intrinsics (same table as scalar)
+template<typename FP8>
+static void cvtFp8ToF32(const uchar* src, size_t sstep, const uchar*, size_t,
+                        uchar* dst_, size_t dstep, Size size, void*)
+{
+    CV_INSTRUMENT_REGION();
+    float* dst = (float*)dst_;
+    const float* tab = FP8::decodeLUT();
+    dstep /= sizeof(dst[0]);
+    for (int i = 0; i < size.height; i++, src += sstep, dst += dstep)
+    {
+        int j = 0;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+        const int VECSZ = VTraits<v_float32>::vlanes();
+        for (; j <= size.width - VECSZ; j += VECSZ)
+            v_store(dst + j, v_lut(tab, v_reinterpret_as_s32(vx_load_expand_q(src + j))));
+#endif
+        for (; j < size.width; j++) dst[j] = tab[src[j]];
+    }
+}
+static void cvt8fe4m332f(const uchar* s, size_t ss, const uchar* p, size_t ps, uchar* d, size_t ds, Size sz, void* x)
+{ cvtFp8ToF32<fp8_t>(s, ss, p, ps, d, ds, sz, x); }
+static void cvt8fe4m3u32f(const uchar* s, size_t ss, const uchar* p, size_t ps, uchar* d, size_t ds, Size sz, void* x)
+{ cvtFp8ToF32<fp8a_t>(s, ss, p, ps, d, ds, sz, x); }
+
 BinaryFunc getConvertFunc(int sdepth_, int ddepth_)
 {
     int sdepth = CV_MAT_DEPTH(sdepth_);
@@ -527,6 +610,8 @@ BinaryFunc getConvertFunc(int sdepth_, int ddepth_)
             sdepth == CV_Bool ? cvt8b8u :
             sdepth == CV_64U ? cvt64u8u :
             sdepth == CV_64S ? cvt64s8u :
+            sdepth == CV_8F_E4M3FN ? cvt8fe4m38u :
+            sdepth == CV_8F_E4M3FNUZ ? cvt8fe4m3u8u :
             0) :
         ddepth == CV_8S ? (
             sdepth == CV_8U ? cvt8u8s :
@@ -542,6 +627,8 @@ BinaryFunc getConvertFunc(int sdepth_, int ddepth_)
             sdepth == CV_Bool ? cvt8b8u :
             sdepth == CV_64U ? cvt64u8s :
             sdepth == CV_64S ? cvt64s8s :
+            sdepth == CV_8F_E4M3FN ? cvt8fe4m38s :
+            sdepth == CV_8F_E4M3FNUZ ? cvt8fe4m3u8s :
             0) :
         ddepth == CV_16U ? (
             sdepth == CV_8U ? cvt8u16s : // same as cvt8u16u
@@ -557,6 +644,8 @@ BinaryFunc getConvertFunc(int sdepth_, int ddepth_)
             sdepth == CV_Bool ? cvt8b16s :
             sdepth == CV_64U ? cvt64u16u :
             sdepth == CV_64S ? cvt64s16u :
+            sdepth == CV_8F_E4M3FN ? cvt8fe4m316u :
+            sdepth == CV_8F_E4M3FNUZ ? cvt8fe4m3u16u :
             0) :
         ddepth == CV_16S ? (
             sdepth == CV_8U ? cvt8u16s :
@@ -572,6 +661,8 @@ BinaryFunc getConvertFunc(int sdepth_, int ddepth_)
             sdepth == CV_Bool ? cvt8b16s :
             sdepth == CV_64U ? cvt64u16s :
             sdepth == CV_64S ? cvt64s16s :
+            sdepth == CV_8F_E4M3FN ? cvt8fe4m316s :
+            sdepth == CV_8F_E4M3FNUZ ? cvt8fe4m3u16s :
             0) :
         ddepth == CV_32U ? (
             sdepth == CV_8U ? cvt8u32s : // same as cvt8u32u
@@ -587,7 +678,8 @@ BinaryFunc getConvertFunc(int sdepth_, int ddepth_)
             sdepth == CV_Bool ? cvt8b32s :
             sdepth == CV_64U ? cvt64u32u :
             sdepth == CV_64S ? cvt64s32u :
-
+            sdepth == CV_8F_E4M3FN ? cvt8fe4m332u :
+            sdepth == CV_8F_E4M3FNUZ ? cvt8fe4m3u32u :
             0) :
         ddepth == CV_32S ? (
             sdepth == CV_8U ? cvt8u32s :
@@ -603,6 +695,8 @@ BinaryFunc getConvertFunc(int sdepth_, int ddepth_)
             sdepth == CV_Bool ? cvt8b32s :
             sdepth == CV_64U ? cvt64u32s :
             sdepth == CV_64S ? cvt64s32s :
+            sdepth == CV_8F_E4M3FN ? cvt8fe4m332s :
+            sdepth == CV_8F_E4M3FNUZ ? cvt8fe4m3u32s :
             0) :
         ddepth == CV_32F ? (
             sdepth == CV_8U ? cvt8u32f :
@@ -618,6 +712,8 @@ BinaryFunc getConvertFunc(int sdepth_, int ddepth_)
             sdepth == CV_Bool ? cvt8b32f :
             sdepth == CV_64U ? cvt64u32f :
             sdepth == CV_64S ? cvt64s32f :
+            sdepth == CV_8F_E4M3FN ? cvt8fe4m332f :
+            sdepth == CV_8F_E4M3FNUZ ? cvt8fe4m3u32f :
             0) :
         ddepth == CV_64F ? (
             sdepth == CV_8U ? cvt8u64f :
@@ -633,6 +729,8 @@ BinaryFunc getConvertFunc(int sdepth_, int ddepth_)
             sdepth == CV_Bool ? cvt8b64f :
             sdepth == CV_64U ? cvt64u64f :
             sdepth == CV_64S ? cvt64s64f :
+            sdepth == CV_8F_E4M3FN ? cvt8fe4m364f :
+            sdepth == CV_8F_E4M3FNUZ ? cvt8fe4m3u64f :
             0) :
         ddepth == CV_16F ? (
             sdepth == CV_8U ? cvt8u16f :
@@ -648,6 +746,8 @@ BinaryFunc getConvertFunc(int sdepth_, int ddepth_)
             sdepth == CV_Bool ? cvt8b16f :
             sdepth == CV_64U ? cvt64u16f :
             sdepth == CV_64S ? cvt64s16f :
+            sdepth == CV_8F_E4M3FN ? cvt8fe4m316f :
+            sdepth == CV_8F_E4M3FNUZ ? cvt8fe4m3u16f :
             0) :
         ddepth == CV_16BF ? (
             sdepth == CV_8U ? cvt8u16bf :
@@ -663,6 +763,8 @@ BinaryFunc getConvertFunc(int sdepth_, int ddepth_)
             sdepth == CV_Bool ? cvt8b16bf :
             sdepth == CV_64U ? cvt64u16bf :
             sdepth == CV_64S ? cvt64s16bf :
+            sdepth == CV_8F_E4M3FN ? cvt8fe4m316bf :
+            sdepth == CV_8F_E4M3FNUZ ? cvt8fe4m3u16bf :
             0) :
         ddepth == CV_Bool ? (
             sdepth == CV_8U ? cvt8u8b :
@@ -678,6 +780,8 @@ BinaryFunc getConvertFunc(int sdepth_, int ddepth_)
             sdepth == CV_Bool ? cvt8u :
             sdepth == CV_64U ? cvt64s8b :
             sdepth == CV_64S ? cvt64s8b :
+            sdepth == CV_8F_E4M3FN ? cvt8fe4m38b :
+            sdepth == CV_8F_E4M3FNUZ ? cvt8fe4m3u8b :
             0) :
         ddepth == CV_64U ? (
             sdepth == CV_8U ? cvt8u64s : // same as cvt8u64u
@@ -693,6 +797,8 @@ BinaryFunc getConvertFunc(int sdepth_, int ddepth_)
             sdepth == CV_Bool ? cvt8b64s :
             sdepth == CV_64U ? cvt64s :
             sdepth == CV_64S ? cvt64s64u :
+            sdepth == CV_8F_E4M3FN ? cvt8fe4m364u :
+            sdepth == CV_8F_E4M3FNUZ ? cvt8fe4m3u64u :
             0) :
         ddepth == CV_64S ? (
             sdepth == CV_8U ? cvt8u64s :
@@ -706,8 +812,44 @@ BinaryFunc getConvertFunc(int sdepth_, int ddepth_)
             sdepth == CV_16F ? cvt16f64s :
             sdepth == CV_16BF ? cvt16bf64s :
             sdepth == CV_Bool ? cvt8b64s :
-            sdepth == CV_64U ? cvt64s :
+            sdepth == CV_64U ? cvt64u64s :
             sdepth == CV_64S ? cvt64s :
+            sdepth == CV_8F_E4M3FN ? cvt8fe4m364s :
+            sdepth == CV_8F_E4M3FNUZ ? cvt8fe4m3u64s :
+            0) :
+        ddepth == CV_8F_E4M3FN ? (
+            sdepth == CV_8U ? cvt8u8fe4m3 :
+            sdepth == CV_8S ? cvt8s8fe4m3 :
+            sdepth == CV_16U ? cvt16u8fe4m3 :
+            sdepth == CV_16S ? cvt16s8fe4m3 :
+            sdepth == CV_32U ? cvt32u8fe4m3 :
+            sdepth == CV_32S ? cvt32s8fe4m3 :
+            sdepth == CV_32F ? cvt32f8fe4m3 :
+            sdepth == CV_64F ? cvt64f8fe4m3 :
+            sdepth == CV_16F ? cvt16f8fe4m3 :
+            sdepth == CV_16BF ? cvt16bf8fe4m3 :
+            sdepth == CV_Bool ? cvt8u8fe4m3 : // bool stored as 0/1 byte -> reuse uchar path
+            sdepth == CV_64U ? cvt64u8fe4m3 :
+            sdepth == CV_64S ? cvt64s8fe4m3 :
+            sdepth == CV_8F_E4M3FN ? cvt8u : // identity: 1-byte copy
+            sdepth == CV_8F_E4M3FNUZ ? cvt8fe4m3u8fe4m3 :
+            0) :
+        ddepth == CV_8F_E4M3FNUZ ? (
+            sdepth == CV_8U ? cvt8u8fe4m3u :
+            sdepth == CV_8S ? cvt8s8fe4m3u :
+            sdepth == CV_16U ? cvt16u8fe4m3u :
+            sdepth == CV_16S ? cvt16s8fe4m3u :
+            sdepth == CV_32U ? cvt32u8fe4m3u :
+            sdepth == CV_32S ? cvt32s8fe4m3u :
+            sdepth == CV_32F ? cvt32f8fe4m3u :
+            sdepth == CV_64F ? cvt64f8fe4m3u :
+            sdepth == CV_16F ? cvt16f8fe4m3u :
+            sdepth == CV_16BF ? cvt16bf8fe4m3u :
+            sdepth == CV_Bool ? cvt8u8fe4m3u : // bool stored as 0/1 byte -> reuse uchar path
+            sdepth == CV_64U ? cvt64u8fe4m3u :
+            sdepth == CV_64S ? cvt64s8fe4m3u :
+            sdepth == CV_8F_E4M3FN ? cvt8fe4m38fe4m3u :
+            sdepth == CV_8F_E4M3FNUZ ? cvt8u : // identity: 1-byte copy
             0) :
         0;
     CV_Assert(func != 0);

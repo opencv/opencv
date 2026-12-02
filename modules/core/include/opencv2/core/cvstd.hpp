@@ -63,19 +63,12 @@
 
 namespace cv
 {
-    static inline uchar abs(uchar a) { return a; }
-    static inline ushort abs(ushort a) { return a; }
-    static inline unsigned abs(unsigned a) { return a; }
-    static inline uint64 abs(uint64 a) { return a; }
+    inline uchar abs(uchar a) { return a; }
+    inline ushort abs(ushort a) { return a; }
+    inline unsigned abs(unsigned a) { return a; }
+    inline uint64 abs(uint64 a) { return a; }
 
-    using std::min;
-    using std::max;
     using std::abs;
-    using std::swap;
-    using std::sqrt;
-    using std::exp;
-    using std::pow;
-    using std::log;
 }
 
 #include "cvstd_wrapper.hpp"
@@ -135,7 +128,7 @@ public:
     void construct(pointer p, const _Tp& v) { new(static_cast<void*>(p)) _Tp(v); }
     void destroy(pointer p) { p->~_Tp(); }
 
-    size_type max_size() const { return cv::max(static_cast<_Tp>(-1)/sizeof(_Tp), 1); }
+    size_type max_size() const { return std::max(static_cast<_Tp>(-1)/sizeof(_Tp), 1); }
 };
 
 //! @} core_utils
@@ -155,26 +148,26 @@ typedef std::string String;
 //! @cond IGNORED
 namespace details {
 // std::tolower is int->int
-static inline char char_tolower(char ch)
+inline char char_tolower(char ch)
 {
     return (char)std::tolower((int)ch);
 }
 // std::toupper is int->int
-static inline char char_toupper(char ch)
+inline char char_toupper(char ch)
 {
     return (char)std::toupper((int)ch);
 }
 } // namespace details
 //! @endcond
 
-static inline std::string toLowerCase(const std::string& str)
+inline std::string toLowerCase(const std::string& str)
 {
     std::string result(str);
     std::transform(result.begin(), result.end(), result.begin(), details::char_tolower);
     return result;
 }
 
-static inline std::string toUpperCase(const std::string& str)
+inline std::string toUpperCase(const std::string& str)
 {
     std::string result(str);
     std::transform(result.begin(), result.end(), result.begin(), details::char_toupper);

@@ -5,11 +5,30 @@
 // Copyright (C) 2025, BigVision LLC, all rights reserved.
 // Third party copyrights are property of their respective owners.
 #include "../precomp.hpp"
+#include "../adjacency_graph.hpp"
+#define CV_CPU_OPTIMIZATION_DECLARATIONS_ONLY
+#include "cpu_kernels/activation_kernels.simd.hpp"
+#include "layers/cpu_kernels/activation_kernels.simd_declarations.hpp"
+#undef CV_CPU_OPTIMIZATION_DECLARATIONS_ONLY
+
+namespace cv { namespace dnn { namespace {
+static inline void clampFloatChunkDispatch(const float* src, float* dst,
+                                           size_t n, float lo, float hi) {
+    CV_CPU_DISPATCH(clampFloatChunk_, (src, dst, n, lo, hi),
+                    CV_CPU_DISPATCH_MODES_ALL);
+}
+}}}
+
+#define CV_CPU_OPTIMIZATION_NAMESPACE_BEGIN namespace cpu_baseline {
+#define CV_CPU_OPTIMIZATION_NAMESPACE_END }
+#undef CV_CPU_DISPATCH_MODES_ALL
+
 #include "layers_common.hpp"
 #include <opencv2/dnn/shape_utils.hpp>
 #include <opencv2/core/hal/interface.h>
 #include <limits>
 #include <cfloat>
+#include <cmath>
 #include <algorithm>
 
 namespace cv {
@@ -24,6 +43,9 @@ static double typeMin(int depth)
         case CV_16U: return std::numeric_limits<ushort>::lowest();
         case CV_16S: return std::numeric_limits<short>::lowest();
         case CV_32S: return std::numeric_limits<int>::lowest();
+        case CV_64S: return (double)std::numeric_limits<int64_t>::lowest();
+        case CV_32U: return std::numeric_limits<uint32_t>::lowest();
+        case CV_64U: return (double)std::numeric_limits<uint64_t>::lowest();
         case CV_32F: return -FLT_MAX;
         case CV_64F: return -DBL_MAX;
         default:     CV_Error(Error::StsUnsupportedFormat, "Clip: unsupported depth");
@@ -39,6 +61,9 @@ static double typeMax(int depth)
         case CV_16U: return std::numeric_limits<ushort>::max();
         case CV_16S: return std::numeric_limits<short>::max();
         case CV_32S: return std::numeric_limits<int>::max();
+        case CV_64S: return std::nextafter((double)std::numeric_limits<int64_t>::max(), 0.0);
+        case CV_32U: return std::numeric_limits<uint32_t>::max();
+        case CV_64U: return (double)std::numeric_limits<uint64_t>::max();
         case CV_32F: return  FLT_MAX;
         case CV_64F: return  DBL_MAX;
         default:     CV_Error(Error::StsUnsupportedFormat, "Clip: unsupported depth");
@@ -51,21 +76,50 @@ public:
     float minValue, maxValue;
     bool  hasMin,   hasMax;
 
+    static bool unfoldOp(const Layer* self, LayerMath& r, const ConstOperand& side)
+    {
+        return static_cast<const ClipLayerImpl*>(self)->unfoldMath(r, side);
+    }
+
     ClipLayerImpl(const LayerParams& params)
     {
+        registerFusionOpsOnce<ClipLayerImpl>({ &ClipLayerImpl::unfoldOp, nullptr });
         setParamsFrom(params);
         hasMin = params.has("min");
         hasMax = params.has("max");
         if (hasMin) minValue = params.get<float>("min");
         if (hasMax) maxValue = params.get<float>("max");
-        if (hasMin && hasMax)
-            CV_Assert(minValue <= maxValue);
+    }
+
+    bool unfoldMath(LayerMath& r, const ConstOperand& side) const
+    {
+        float lo = -FLT_MAX, hi = FLT_MAX;
+        if (hasMin) lo = minValue;
+        if (hasMax) hi = maxValue;
+        if ((!hasMin || !hasMax) && inputs.size() > 1) {
+            // An omitted optional input is an empty Arg, not a missing one, so only the
+            // full (x, min, max) form tells us which bound is which.
+            if (inputs.size() != 3 || side.count != 2)
+                return false;
+            if (inputs[1].idx == 0 || inputs[2].idx == 0)
+                return false;
+            if (side.at(0).isBuffer() || side.at(1).isBuffer())
+                return false;
+            if (!hasMin) lo = side.at(0).value;
+            if (!hasMax) hi = side.at(1).value;
+        }
+        r.setKernel(cv::dnn::getActivationFunc(ACTIV_CLIP), { lo, hi });
+        r.clamp(LayerMath::INPUT_VALUE, lo, hi);
+        return true;
     }
 
     virtual bool supportBackend(int backendId) CV_OVERRIDE
     {
         return backendId == DNN_BACKEND_OPENCV;
     }
+
+    // Clip rewrites values in place of the input layout.
+    virtual bool alwaysSupportInplace() const CV_OVERRIDE { return true; }
 
     bool getMemoryShapes(const std::vector<MatShape> &inputs,
                          const int requiredOutputs,
@@ -120,7 +174,28 @@ public:
 
         double actualMin = dynMin ? getScalar(inputs[1]) : (hasMin ? minValue : typeMin(data.depth()));
         double actualMax = dynMax ? getScalar(inputs[2]) : (hasMax ? maxValue : typeMax(data.depth()));
-        CV_Assert(actualMin <= actualMax);
+
+        // Fused single-pass clamp for contiguous CV_32F. Halves memory traffic
+        // vs the cv::max + cv::min pair, and lets the allocator run it in-place.
+        if (data.depth() == CV_32F && data.isContinuous() && dst.isContinuous() &&
+            data.total() == dst.total()) {
+            const float lo = (float)actualMin;
+            const float hi = (float)actualMax;
+            const size_t total = data.total();
+            const float* src = data.ptr<float>();
+            float* out = dst.ptr<float>();
+            const size_t CHUNK = 16384;
+            int nChunks = (int)((total + CHUNK - 1) / CHUNK);
+            parallel_for_(Range(0, nChunks), [&](const Range& r) {
+                for (int c = r.start; c < r.end; c++) {
+                    size_t start = (size_t)c * CHUNK;
+                    size_t end = std::min(start + CHUNK, total);
+                    clampFloatChunkDispatch(src + start, out + start,
+                                            end - start, lo, hi);
+                }
+            });
+            return;
+        }
 
         Scalar lowS  = Scalar::all(actualMin);
         Scalar highS = Scalar::all(actualMax);

@@ -648,6 +648,32 @@ void cv::findContours(InputArray _image,
         return;
     }
 
+    // Fast path: RETR_LIST without hierarchy → findTRUContours (parallel contour extraction)
+    if (mode == RETR_LIST && !_hierarchy.needed() && _image.type() == CV_8UC1)
+    {
+        // findTRUContours requires FOREGROUND=255; binarize=true thresholds the padded
+        // image in-place, avoiding an extra allocation (findContours accepts any non-zero value)
+        findTRUContours(_image, _contours, 0, true,method);
+        if (offset != Point())
+        {
+            if (_contours.kind() == _InputArray::STD_VECTOR_VECTOR)
+            {
+                auto& vv = *reinterpret_cast<std::vector<std::vector<Point>>*>(_contours.getObj());
+                for (auto& c : vv)
+                    for (auto& p : c)
+                        p += offset;
+            }
+            else
+            {
+                const Scalar shift(offset.x, offset.y);
+                const int n = (int)_contours.size().height;
+                for (int i = 0; i < n; i++)
+                    _contours.getMat(i) += shift;
+            }
+        }
+        return;
+    }
+
     // TODO: need enum value, need way to return contour starting points with chain codes
     if (method == 0 /*CV_CHAIN_CODE*/)
     {
@@ -674,7 +700,10 @@ void cv::findContours(InputArray _image,
 
     // preprocess
     Mat image;
-    copyMakeBorder(_image, image, 1, 1, 1, 1, BORDER_CONSTANT | BORDER_ISOLATED, Scalar(0));
+    if (_image.empty())
+        image = Mat::zeros(2, 2, _image.type());
+    else
+        copyMakeBorder(_image, image, 1, 1, 1, 1, BORDER_CONSTANT | BORDER_ISOLATED, Scalar(0));
     if (image.type() != CV_32SC1)
         threshold(image, image, 0, 1, THRESH_BINARY);
 

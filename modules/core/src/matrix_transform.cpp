@@ -6,6 +6,11 @@
 #include "opencl_kernels_core.hpp"
 #include "hal_replacement.hpp"
 #include "opencv2/core/detail/dispatch_helper.impl.hpp"
+#include "opencv2/core/private/accel_backend.hpp"
+
+#include "transpose.simd.hpp"
+#include "transpose.simd_declarations.hpp"
+#include "nd_copy.hpp"
 
 #include <algorithm> // std::swap_ranges
 #include <numeric> // std::accumulate
@@ -179,38 +184,10 @@ static void transpose_16bit_simd(const uchar* src, size_t sstep, uchar* dst, siz
 
 static void transpose_32bit_simd(const uchar* src, size_t sstep, uchar* dst, size_t dstep, Size sz)
 {
-    const uint32_t* src32 = reinterpret_cast<const uint32_t*>(src);
-    uint32_t* dst32 = reinterpret_cast<uint32_t*>(dst);
-
-    const size_t sstep_e = sstep / sizeof(uint32_t);
-    const size_t dstep_e = dstep / sizeof(uint32_t);
-
-    const int m = sz.width, n = sz.height;
-    int i = 0;
-    for (; i <= m - 4; i += 4)
-    {
-        int j = 0;
-        for (; j <= n - 4; j += 4)
-        {
-            v_uint32x4 r0 = v_load(src32 + i + sstep_e*(j+0));
-            v_uint32x4 r1 = v_load(src32 + i + sstep_e*(j+1));
-            v_uint32x4 r2 = v_load(src32 + i + sstep_e*(j+2));
-            v_uint32x4 r3 = v_load(src32 + i + sstep_e*(j+3));
-            v_uint32x4 o0, o1, o2, o3;
-            v_transpose4x4(r0, r1, r2, r3, o0, o1, o2, o3);
-
-            v_store(dst32 + dstep_e*(i+0) + j, o0);
-            v_store(dst32 + dstep_e*(i+1) + j, o1);
-            v_store(dst32 + dstep_e*(i+2) + j, o2);
-            v_store(dst32 + dstep_e*(i+3) + j, o3);
-        }
-        for (; j < n; j++)
-            for (int k = 0; k < 4; k++)
-                dst32[dstep_e*(i+k) + j] = src32[i + sstep_e*j + k];
-    }
-    for (; i < m; i++)
-        for (int j = 0; j < n; j++)
-            dst32[dstep_e*i + j] = src32[i + sstep_e*j];
+    // Cache-blocked + AVX2-aware path lives in transpose.simd.hpp; pick the
+    // best variant available at runtime.
+    CV_CPU_DISPATCH(transpose_32bit_blocks_simd, (src, sstep, dst, dstep, sz),
+                    CV_CPU_DISPATCH_MODES_ALL);
 }
 
 static void transpose_48bit_simd(const uchar* src, size_t sstep, uchar* dst, size_t dstep, Size sz)
@@ -429,6 +406,11 @@ static TransposeFunc transposeTab[] =
     0, 0, 0, 0, 0, 0, 0, transpose_32sC6, 0, 0, 0, 0, 0, 0, 0, transpose_32sC8
 };
 
+nd::TransposeFunc nd::getTransposeFunc(size_t esz)
+{
+    return esz < sizeof(transposeTab)/sizeof(transposeTab[0]) ? transposeTab[esz] : nullptr;
+}
+
 static TransposeInplaceFunc transposeInplaceTab[] =
 {
     0, transposeI_8u, transposeI_16u, transposeI_8uC3, transposeI_32s, 0, transposeI_16uC3, 0,
@@ -498,12 +480,56 @@ static bool ocl_transpose( InputArray _src, OutputArray _dst )
 
 #endif
 
+// a region or fixed-size output elsewhere stays there; the CPU writes it
+static bool accelOutputUsable(OutputArray _dst, const accel::Device& device, Size size, int type)
+{
+    const UMat& dst = _dst.getUMatRef();
+    if ((_dst.fixedSize() && dst.size() != size) || (_dst.fixedType() && dst.type() != type))
+        return false;   // the CPU path reports the mismatch
+    return accel::getDevice(dst) == device || !(_dst.fixedSize() || dst.isSubmatrix());
+}
+
+static bool accel_transpose(InputArray _src, OutputArray _dst)
+{
+    if (!_src.isUMat() || !_dst.isUMat() || _src.empty())
+        return false;
+
+    const UMat src = _src.getUMat();
+    accel::Device device = accel::getDevice(src);
+    if (device.empty() || !accelOutputUsable(_dst, device, Size(src.rows, src.cols), src.type()))
+        return false;
+
+    UMat& dst = _dst.getUMatRef();
+    if (dst.u == src.u && src.rows != src.cols)
+    {
+        // src itself never has the transposed size, so this is another region of the buffer
+        if (dst.size() == Size(src.rows, src.cols))
+            return false;   // the CPU writes it in place
+        // in place with a new shape: a new buffer, filled from the kept src
+        UMat result;
+        result.createOn(device, Size(src.rows, src.cols), src.type());
+        transpose(src, result);
+        dst = result;
+        return true;
+    }
+    dst.createOn(device, Size(src.rows, src.cols), src.type());
+
+    accel::CoreOps* ops = device.ops<accel::CoreOps>("core");
+    if (!ops)
+        return false;   // CPU fallback; the output is already on the device
+
+    return ops->transpose(src, dst, device.threadStream());
+}
+
 void transpose( InputArray _src, OutputArray _dst )
 {
     CV_INSTRUMENT_REGION();
 
     int type = _src.type(), esz = CV_ELEM_SIZE(type);
     CV_Assert( _src.dims() <= 2 && esz <= 32 );
+
+    if (accel_transpose(_src, _dst))
+        return;
 
     CV_OCL_RUN(_dst.isUMat(),
                ocl_transpose(_src, _dst))
@@ -544,69 +570,43 @@ void transpose( InputArray _src, OutputArray _dst )
 }
 
 
-void transposeND(InputArray src_, const std::vector<int>& order, OutputArray dst_)
+void transpose(InputArray src_, const std::vector<int>& order, OutputArray dst_)
 {
+    CV_INSTRUMENT_REGION();
+
     Mat inp = src_.getMat();
-    CV_Assert(inp.isContinuous());
-    CV_CheckEQ(inp.channels(), 1, "Input array should be single-channel");
-    CV_CheckEQ(order.size(), static_cast<size_t>(inp.dims), "Number of dimensions shouldn't change");
+    const int ndims = inp.dims;
+    CV_Assert(!(ndims == 0 && inp.empty()));
+    CV_CheckEQ(order.size(), static_cast<size_t>(ndims), "Number of dimensions shouldn't change");
 
-    auto order_ = order;
-    std::sort(order_.begin(), order_.end());
-    for (size_t i = 0; i < order_.size(); ++i)
+    bool used[CV_MAX_DIM] = {false};
+    int newShape[CV_MAX_DIM];
+    for (int i = 0; i < ndims; i++)
     {
-        CV_CheckEQ(static_cast<size_t>(order_[i]), i, "New order should be a valid permutation of the old one");
+        int j = order[i];
+        CV_Check(j, 0 <= j && j < ndims && !used[j], "New order should be a valid permutation of the old one");
+        used[j] = true;
+        newShape[i] = inp.size[j];
     }
 
-    std::vector<int> newShape(order.size());
-    for (size_t i = 0; i < order.size(); ++i)
+    // plain 2D transpose keeps using cv::transpose (HAL, in-place square case);
+    // not for an empty input, which cv::transpose would answer by releasing dst
+    if (ndims == 2 && order[0] == 1 && !inp.empty() && nd::getTransposeFunc(inp.elemSize()))
     {
-        newShape[i] = inp.size[order[i]];
+        transpose(inp, dst_);
+        return;
     }
 
-    dst_.create(static_cast<int>(newShape.size()), newShape.data(), inp.type());
+    dst_.create(ndims, newShape, inp.type());
     Mat out = dst_.getMat();
-    CV_Assert(out.isContinuous());
-    CV_Assert(inp.data != out.data);
+    if (out.total() == 0)
+        return;
+    nd::copy(nd::permute(nd::viewOf(inp), order.data()), nd::viewOf(out));
+}
 
-    int continuous_idx = 0;
-    for (int i = static_cast<int>(order.size()) - 1; i >= 0; --i)
-    {
-        if (order[i] != i)
-        {
-            continuous_idx = i + 1;
-            break;
-        }
-    }
-
-    size_t continuous_size = continuous_idx == 0 ? out.total() : out.step1(continuous_idx - 1);
-    size_t outer_size = out.total() / continuous_size;
-
-    std::vector<size_t> steps(order.size());
-    for (int i = 0; i < static_cast<int>(steps.size()); ++i)
-    {
-        steps[i] = inp.step1(order[i]);
-    }
-
-    auto* src = inp.ptr<const unsigned char>();
-    auto* dst = out.ptr<unsigned char>();
-
-    size_t src_offset = 0;
-    size_t es = out.elemSize();
-    for (size_t i = 0; i < outer_size; ++i)
-    {
-        std::memcpy(dst, src + es * src_offset, es * continuous_size);
-        dst += es * continuous_size;
-        for (int j = continuous_idx - 1; j >= 0; --j)
-        {
-            src_offset += steps[j];
-            if ((src_offset / steps[j]) % out.size[j] != 0)
-            {
-                break;
-            }
-            src_offset -= steps[j] * out.size[j];
-        }
-    }
+void transposeND(InputArray src, const std::vector<int>& order, OutputArray dst)
+{
+    transpose(src, order, dst);
 }
 
 
@@ -643,9 +643,7 @@ template<typename V> CV_ALWAYS_INLINE void flipHoriz_single( const uchar* src, s
     int width_simd = width & -vlanes;
     int height = size.height;
 
-#if CV_STRONG_ALIGNMENT
-    CV_Assert(isAligned<sizeof(T)>(src, dst));
-#endif
+    CV_DbgAssert(!CV_STRONG_ALIGNMENT || isAligned<sizeof(T)>(src, dst));
 
     for( ; height--; src += sstep, dst += dstep )
     {
@@ -810,14 +808,8 @@ CV_ALWAYS_INLINE void flipHoriz_vlanes_dispatch( const uchar* src, size_t sstep,
 // SIMD flip for ESZ=24 (CV_64FC3)
 CV_ALWAYS_INLINE void flipHoriz_24( const uchar* src, size_t sstep, uchar* dst, size_t dstep, Size size )
 {
-#if CV_STRONG_ALIGNMENT
-    // This kernel performs 64-bit scalar loads/stores, so require 8-byte alignment.
-    if (!isAligned<8>(((size_t)src)|((size_t)dst)|sstep|dstep))
-    {
-        flipHoriz_generic(src, sstep, dst, dstep, size, 24);
-        return;
-    }
-#endif
+    CV_DbgAssert(!CV_STRONG_ALIGNMENT || isAligned<8>(((size_t)src)|((size_t)dst)|sstep|dstep));
+
     const int lanes16 = 16;
     int end = (int)(size.width * 24);
     int width = (end + 1) / 2;
@@ -843,21 +835,43 @@ CV_ALWAYS_INLINE void flipHoriz_24( const uchar* src, size_t sstep, uchar* dst, 
 static void flipHoriz( const uchar* src, size_t sstep, uchar* dst, size_t dstep, Size size, size_t esz )
 {
 #if CV_SIMD || CV_SIMD_SCALABLE
+#if CV_STRONG_ALIGNMENT
+    const size_t alignMark = ((size_t)src)|((size_t)dst)|sstep|dstep;
+#else
+    const size_t alignMark = 0; // unaligned access is allowed: all the checks below fold to true
+#endif
+
     // SIMD-optimized dispatch
     switch(esz)
     {
-        case 1:   flipHoriz_single<v_uint8>(src, sstep, dst, dstep, size); return;            // CV_8UC1: 8-bit, 1 channel
-        case 2:   flipHoriz_single<v_uint16>(src, sstep, dst, dstep, size); return;           // CV_8UC2, CV_16UC1: 8-bit 2-channel or 16-bit 1-channel
-        case 3:   flipHoriz_c3<v_uint8>(src, sstep, dst, dstep, size); return;                // CV_8UC3: 8-bit, 3 channels
-        case 4:   flipHoriz_single<v_uint32>(src, sstep, dst, dstep, size); return;           // CV_8UC4, CV_16UC2, CV_32SC1, CV_32FC1: 8-bit 4-channel, 16-bit 2-channel, or 32-bit 1-channel
-        case 6:   flipHoriz_c3<v_uint16>(src, sstep, dst, dstep, size); return;               // CV_16UC3, CV_16SC3: 16-bit, 3 channels
-        case 8:   flipHoriz_single<v_uint64>(src, sstep, dst, dstep, size); return;           // CV_16UC4, CV_32SC2, CV_32FC2, CV_64FC1: 16-bit 4-channel, 32-bit 2-channel, or 64-bit 1-channel
-        case 12:  flipHoriz_c3<v_uint32>(src, sstep, dst, dstep, size); return;               // CV_32SC3, CV_32FC3: 32-bit, 3 channels
-        case 16:  flipHoriz_vlanes_dispatch<16>(src, sstep, dst, dstep, size); return;        // CV_32SC4, CV_32FC4, CV_64FC2: 32-bit 4-channel or 64-bit 2-channel
+        case 1:                                                                               // CV_8UC1: 8-bit, 1 channel
+            flipHoriz_single<v_uint8>(src, sstep, dst, dstep, size); return;
+        case 2:                                                                               // CV_8UC2, CV_16UC1: 8-bit 2-channel or 16-bit 1-channel
+            if (isAligned<2>(alignMark)) { flipHoriz_single<v_uint16>(src, sstep, dst, dstep, size); return; }
+            break;
+        case 3:                                                                               // CV_8UC3: 8-bit, 3 channels
+            flipHoriz_c3<v_uint8>(src, sstep, dst, dstep, size); return;
+        case 4:                                                                               // CV_8UC4, CV_16UC2, CV_32SC1, CV_32FC1: 8-bit 4-channel, 16-bit 2-channel, or 32-bit 1-channel
+            if (isAligned<4>(alignMark)) { flipHoriz_single<v_uint32>(src, sstep, dst, dstep, size); return; }
+            break;
+        case 6:                                                                               // CV_16UC3, CV_16SC3: 16-bit, 3 channels
+            if (isAligned<2>(alignMark)) { flipHoriz_c3<v_uint16>(src, sstep, dst, dstep, size); return; }
+            break;
+        case 8:                                                                               // CV_16UC4, CV_32SC2, CV_32FC2, CV_64FC1: 16-bit 4-channel, 32-bit 2-channel, or 64-bit 1-channel
+            if (isAligned<8>(alignMark)) { flipHoriz_single<v_uint64>(src, sstep, dst, dstep, size); return; }
+            break;
+        case 12:                                                                              // CV_32SC3, CV_32FC3: 32-bit, 3 channels
+            if (isAligned<4>(alignMark)) { flipHoriz_c3<v_uint32>(src, sstep, dst, dstep, size); return; }
+            break;
+        case 16:                                                                              // CV_32SC4, CV_32FC4, CV_64FC2: 32-bit 4-channel or 64-bit 2-channel
+            flipHoriz_vlanes_dispatch<16>(src, sstep, dst, dstep, size); return;               // byte-wise access only
 #if CV_SIMD128
-        case 24:  flipHoriz_24(src, sstep, dst, dstep, size); return;                         // CV_64FC3: 64-bit, 3 channels
+        case 24:                                                                              // CV_64FC3: 64-bit, 3 channels
+            if (isAligned<8>(alignMark)) { flipHoriz_24(src, sstep, dst, dstep, size); return; }
+            break;
 #endif
-        case 32:  flipHoriz_vlanes_dispatch<32>(src, sstep, dst, dstep, size); return;        // CV_64FC4: 64-bit, 4 channels
+        case 32:                                                                              // CV_64FC4: 64-bit, 4 channels
+            flipHoriz_vlanes_dispatch<32>(src, sstep, dst, dstep, size); return;               // byte-wise access only
         default:
             break; // Fall through to generic implementation
     }
@@ -1049,6 +1063,26 @@ static bool ocl_flip(InputArray _src, OutputArray _dst, int flipCode )
 
 #endif
 
+static bool accel_flip(InputArray _src, OutputArray _dst, int flipCode)
+{
+    if (!_src.isUMat() || !_dst.isUMat() || _src.empty())
+        return false;
+
+    const UMat src = _src.getUMat();
+    accel::Device device = accel::getDevice(src);
+    if (device.empty() || !accelOutputUsable(_dst, device, src.size(), src.type()))
+        return false;
+
+    UMat& dst = _dst.getUMatRef();
+    dst.createOn(device, src.shape(), src.type());
+
+    accel::CoreOps* ops = device.ops<accel::CoreOps>("core");
+    if (!ops)
+        return false;   // CPU fallback; the output is already on the device
+
+    return ops->flip(src, dst, flipCode, device.threadStream());
+}
+
 void flip( InputArray _src, OutputArray _dst, int flip_mode )
 {
     CV_INSTRUMENT_REGION();
@@ -1064,6 +1098,9 @@ void flip( InputArray _src, OutputArray _dst, int flip_mode )
             flip_mode = 1;
     }
 
+    if (accel_flip(_src, _dst, flip_mode))
+        return;
+
     if ((size.width == 1 && flip_mode > 0) ||
         (size.height == 1 && flip_mode == 0))
     {
@@ -1074,8 +1111,14 @@ void flip( InputArray _src, OutputArray _dst, int flip_mode )
 
     Mat src = _src.getMat();
     int type = src.type();
-    _dst.create( size, type );
+    _dst.create( src.dims, src.size.p, type );
     Mat dst = _dst.getMat();
+    if (src.dims == 1)
+    {
+        // step[0] of a 1D Mat is the element size, but HAL and the code below expect a row step
+        src = Mat(1, src.cols, type, src.data);
+        dst = Mat(1, dst.cols, type, dst.data);
+    }
 
     CALL_HAL(flip, cv_hal_flip, type, src.ptr(), src.step, src.cols, src.rows,
              dst.ptr(), dst.step, flip_mode);
@@ -1091,22 +1134,18 @@ void flip( InputArray _src, OutputArray _dst, int flip_mode )
         flipHoriz( dst.ptr(), dst.step, dst.ptr(), dst.step, dst.size(), esz );
 }
 
-static void
-flipNDImpl(uchar* data, const int* shape, const size_t* step, int axis)
+// In-place flip of a continuous array: swap the slices along the axis, no temporary copy.
+static void flipNDInplace(Mat& m, int axis)
 {
-    int total = 1;
-    for (int i = 0; i < axis; ++i)
-        total *= shape[i];
-
-    int shape_at_axis = shape[axis];
-    size_t step_at_axis = step[axis];
-    size_t offset = 0;
-    size_t offset_increment = axis == 0 ? 0 : step[axis - 1];
-    for (int i = 0; i < total; ++i, offset += offset_increment)
-        for (int j = 0, k = shape_at_axis - 1; j < shape_at_axis / 2; ++j, --k)
-            std::swap_ranges(data + offset + j * step_at_axis,
-                             data + offset + j * step_at_axis + step_at_axis,
-                             data + offset + k * step_at_axis);
+    size_t nouter = 1;
+    for (int i = 0; i < axis; i++)
+        nouter *= (size_t)m.size[i];
+    const int n = m.size[axis];
+    const size_t step = m.step[axis];
+    uchar* data = m.ptr();
+    for (size_t i = 0; i < nouter; i++, data += n*step)
+        for (int j = 0, k = n - 1; j < k; j++, k--)
+            std::swap_ranges(data + j*step, data + (j + 1)*step, data + k*step);
 }
 
 void flipND(InputArray _src, OutputArray _dst, int _axis)
@@ -1121,17 +1160,211 @@ void flipND(InputArray _src, OutputArray _dst, int _axis)
     CV_CheckGE(_axis, -ndim, "flipND: given axis is out of range");
     int axis = (_axis + ndim) % ndim;
 
-    // in-place flip
-    _src.copyTo(_dst);
-
-    // return the src if it has only one element on the flip axis
-    const auto shape = src.size.p;
-    if (shape[axis] == 1)
-        return ;
-
-    // call impl
+    _dst.create(ndim, src.size.p, src.type());
     Mat dst = _dst.getMat();
-    flipNDImpl(dst.ptr(), dst.size.p, dst.step.p, axis);
+    if (dst.data == src.data && src.isContinuous() && dst.isContinuous())
+    {
+        flipNDInplace(dst, axis);
+        return;
+    }
+
+    nd::View v = nd::viewOf(src);
+    nd::flip(v, axis);
+    nd::copy(v, nd::viewOf(dst));
+}
+
+void concat(InputArrayOfArrays _src, int axis, OutputArray _dst)
+{
+    CV_INSTRUMENT_REGION();
+
+    std::vector<Mat> src;
+    _src.getMatVector(src);
+    CV_Assert(!src.empty());
+
+    const Mat& src0 = src[0];
+    const int ndims = src0.dims, type = src0.type(), ninputs = (int)src.size();
+    CV_CheckGE(ndims, 1, "concat: 0-dimensional arrays are not supported");
+    CV_CheckGE(axis, -ndims, "concat: axis is out of range");
+    CV_CheckLT(axis, ndims, "concat: axis is out of range");
+    if (axis < 0)
+        axis += ndims;
+
+    int outShape[CV_MAX_DIM];
+    for (int i = 0; i < ndims; i++)
+        outShape[i] = src0.size[i];
+    int64 axisSize = 0;
+    for (int k = 0; k < ninputs; k++)
+    {
+        const Mat& m = src[k];
+        CV_CheckEQ(m.type(), type, "concat: all the input arrays must have the same type");
+        CV_CheckEQ(m.dims, ndims, "concat: all the input arrays must have the same number of dimensions");
+        for (int i = 0; i < ndims; i++)
+            if (i != axis)
+                CV_CheckEQ(m.size[i], outShape[i], "concat: the input shapes must match except along the axis");
+        axisSize += m.size[axis];
+    }
+    CV_CheckLE((size_t)axisSize, (size_t)INT_MAX, "concat: the output is too big");
+    outShape[axis] = (int)axisSize;
+
+    _dst.create(ndims, outShape, type);
+    Mat dst = _dst.getMat();
+
+    AutoBuffer<nd::View, 4> sv(ninputs), dv(ninputs);
+    const nd::View dst0 = nd::viewOf(dst);
+    int ofs = 0;
+    for (int k = 0; k < ninputs; k++)
+    {
+        const int sz = src[k].size[axis];
+        sv[k] = nd::viewOf(src[k]);
+        dv[k] = dst0;
+        nd::slice(dv[k], axis, ofs, 1, sz);
+        ofs += sz;
+    }
+    nd::copyBatch(sv.data(), dv.data(), ninputs);
+}
+
+void split(InputArray _src, int axis, const std::vector<int>& sizes, OutputArrayOfArrays _dst)
+{
+    CV_INSTRUMENT_REGION();
+
+    Mat src = _src.getMat();
+    const int ndims = src.dims, type = src.type(), noutputs = (int)sizes.size();
+    CV_CheckGE(ndims, 1, "split: 0-dimensional arrays are not supported");
+    CV_CheckGE(axis, -ndims, "split: axis is out of range");
+    CV_CheckLT(axis, ndims, "split: axis is out of range");
+    if (axis < 0)
+        axis += ndims;
+    CV_Assert(noutputs > 0);
+
+    int64 axisSize = 0;
+    for (int k = 0; k < noutputs; k++)
+    {
+        CV_CheckGE(sizes[k], 0, "split: the sizes must be non-negative");
+        axisSize += sizes[k];
+    }
+    CV_CheckEQ((size_t)axisSize, (size_t)src.size[axis], "split: the sizes must sum up to the size of the axis");
+
+    int outShape[CV_MAX_DIM];
+    for (int i = 0; i < ndims; i++)
+        outShape[i] = src.size[i];
+
+    _dst.create(noutputs, 1, type, -1, true);
+    AutoBuffer<nd::View, 4> sv(noutputs), dv(noutputs);
+    std::vector<Mat> dst(noutputs);
+    const nd::View src0 = nd::viewOf(src);
+    int ofs = 0;
+    for (int k = 0; k < noutputs; k++)
+    {
+        outShape[axis] = sizes[k];
+        _dst.create(ndims, outShape, type, k);
+        dst[k] = _dst.getMat(k);
+        sv[k] = src0;
+        nd::slice(sv[k], axis, ofs, 1, sizes[k]);
+        dv[k] = nd::viewOf(dst[k]);
+        ofs += sizes[k];
+    }
+    nd::copyBatch(sv.data(), dv.data(), noutputs);
+}
+
+void repeat(InputArray _src, const std::vector<int>& repeats, OutputArray _dst)
+{
+    CV_INSTRUMENT_REGION();
+
+    Mat src = _src.getMat();
+    const int ndims = src.dims;
+    CV_Assert(!(ndims == 0 && src.empty()));
+    CV_CheckEQ(repeats.size(), (size_t)ndims, "repeat: the number of repeats must match the number of dimensions");
+
+    int outShape[CV_MAX_DIM];
+    for (int i = 0; i < ndims; i++)
+    {
+        CV_CheckGE(repeats[i], 0, "repeat: the repeats must be non-negative");
+        int64 sz = (int64)src.size[i]*repeats[i];
+        CV_CheckLE((size_t)sz, (size_t)INT_MAX, "repeat: the output is too big");
+        outShape[i] = (int)sz;
+    }
+
+    _dst.create(ndims, outShape, src.type());
+    Mat dst = _dst.getMat();
+    if (dst.total() == 0 || src.empty())
+        return;
+
+    // Each repeated output axis is split into (repeat index, position), the former
+    // with source step 0, so the whole tile is one broadcasting copy.
+    nd::View sv, dv;
+    sv.data = src.data;
+    dv.data = dst.data;
+    sv.esz = dv.esz = src.elemSize();
+    int n = 0;
+    for (int i = 0; i < ndims; i++)
+    {
+        const int sz = src.size[i], r = repeats[i];
+        if (r != 1)
+        {
+            CV_CheckLT(n, (int)nd::MAX_VIEW_DIMS, "repeat: too many dimensions");
+            sv.size[n] = dv.size[n] = r;
+            sv.step[n] = 0;
+            dv.step[n] = (ptrdiff_t)dst.step[i]*sz;
+            n++;
+        }
+        if (sz != 1 || r == 1)
+        {
+            CV_CheckLT(n, (int)nd::MAX_VIEW_DIMS, "repeat: too many dimensions");
+            sv.size[n] = dv.size[n] = sz;
+            sv.step[n] = (ptrdiff_t)src.step[i];
+            dv.step[n] = (ptrdiff_t)dst.step[i];
+            n++;
+        }
+    }
+    sv.dims = dv.dims = n;
+    nd::copy(sv, dv);
+}
+
+void slice(InputArray _src, const std::vector<int>& starts, const std::vector<int>& ends,
+             const std::vector<int>& steps, OutputArray _dst)
+{
+    CV_INSTRUMENT_REGION();
+
+    Mat src = _src.getMat();
+    const int ndims = src.dims, nslices = (int)starts.size();
+    CV_Assert(!(ndims == 0 && src.empty()));
+    CV_CheckLE(nslices, ndims, "slice: too many starts");
+    CV_CheckEQ(ends.size(), starts.size(), "slice: starts and ends must have the same size");
+    CV_Check(steps.size(), steps.empty() || steps.size() == starts.size(),
+             "slice: steps must be empty or have the same size as starts");
+
+    nd::View sv = nd::viewOf(src);
+    int outShape[CV_MAX_DIM];
+    for (int i = 0; i < ndims; i++)
+        outShape[i] = src.size[i];
+
+    for (int i = 0; i < nslices; i++)
+    {
+        const int n = src.size[i], start = starts[i], end = ends[i];
+        const int step = steps.empty() ? 1 : steps[i];
+        CV_CheckNE(step, 0, "slice: step must not be zero");
+        int count;
+        if (step > 0)
+        {
+            CV_Check(start, 0 <= start && start <= n, "slice: start is out of range");
+            CV_Check(end, 0 <= end && end <= n, "slice: end is out of range");
+            count = end > start ? (int)(((int64)end - start + step - 1)/step) : 0;
+        }
+        else
+        {
+            CV_Check(start, -1 <= start && start < n, "slice: start is out of range");
+            CV_Check(end, -1 <= end && end < n, "slice: end is out of range");
+            count = start > end ? (int)(((int64)start - end - step - 1)/(-step)) : 0;
+        }
+        nd::slice(sv, i, start, step, count);
+        outShape[i] = count;
+    }
+
+    _dst.create(ndims, outShape, src.type());
+    Mat dst = _dst.getMat();
+    if (dst.total() == 0 || src.empty())
+        return;
+    nd::copy(sv, nd::viewOf(dst));
 }
 
 /*
@@ -1231,7 +1464,7 @@ void broadcast(InputArray _src, InputArray _shape, OutputArray _dst) {
     Mat dst = _dst.getMat();
     if (dst.total() == 0)
         return;
-    std::vector<int> is_same_shape(dims_shape, 0);
+    cv::AutoBuffer<int> is_same_shape(dims_shape, 0);
     for (int i = 0; i < static_cast<int>(shape_src.size()); ++i) {
         if (shape_src[i] == ptr_shape[i]) {
             is_same_shape[i] = 1;
@@ -1318,6 +1551,8 @@ void broadcast(InputArray _src, InputArray _shape, OutputArray _dst) {
             #undef OPENCV_CORE_BROADCAST_LOOP
         }
     } else {
+        if (dst.total() == 0)
+            return;
         // initial copy (src to dst)
         std::vector<size_t> step_src{src.step.p, src.step.p + dims_src};
         if (step_src.size() < static_cast<size_t>(dims_shape)) {
@@ -1338,7 +1573,7 @@ void broadcast(InputArray _src, InputArray _shape, OutputArray _dst) {
             std::memcpy(p_dst + dst_offset, p_src + src_offset, dst.elemSize());
         }
         // broadcast copy (dst inplace)
-        std::vector<int> cumulative_shape(dims_shape, 1);
+        AutoBuffer<int> cumulative_shape(dims_shape, 1);
         int total = static_cast<int>(dst.total());
         for (int i = dims_shape - 1; i >= 0; --i) {
             cumulative_shape[i] = static_cast<int>(total / ptr_shape[i]);

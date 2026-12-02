@@ -30,6 +30,17 @@ static const GemmParam_t test_gemm_configs[] = {
     { {   50, 1024 }, { 1024, 3072 } },
     { {  197, 1024 }, { 1024, 3072 } },
 
+    // small-row cases, M = 5..12 (BERT-style short sequences)
+    { {    5,  768 }, {  768,  768 }, {  768 } },
+    { {    8,  768 }, {  768,  768 }, {  768 } },
+    { {   12,  768 }, {  768,  768 }, {  768 } },
+    { {    5,  768 }, {  768, 3072 }, { 3072 } },
+    { {    8,  768 }, {  768, 3072 }, { 3072 } },
+    { {   12,  768 }, {  768, 3072 }, { 3072 } },
+    { {    5, 3072 }, { 3072,  768 }, {  768 } },
+    { {    8, 3072 }, { 3072,  768 }, {  768 } },
+    { {   12, 3072 }, { 3072,  768 }, {  768 } },
+
 // these cases are commented to save testing time
 /*
     // square mat
@@ -83,6 +94,26 @@ static const GemmParam_t test_matmul_configs[] = {
     { {16, 197, 64 }, {16, 64, 197} },
     { {16, 50, 64}, {16, 64, 50} },
     { {16, 50, 50}, {16, 50, 64} },
+
+    // transformer token generation cases (thin-M GEMV, fastGemmThin path)
+    { {1, 1, 768}, {1, 768, 768} },
+    { {1, 1, 768}, {1, 768, 3072} },
+    { {1, 1, 3072}, {1, 3072, 768} },
+    { {1, 2, 768}, {1, 768, 768} },
+    { {1, 4, 768}, {1, 768, 768} },
+
+    // small-row cases, M = 5..12
+    { {1, 5, 768}, {1, 768, 768} },
+    { {1, 6, 768}, {1, 768, 768} },
+    { {1, 7, 768}, {1, 768, 768} },
+    { {1, 8, 768}, {1, 768, 768} },
+    { {1, 9, 768}, {1, 768, 768} },
+    { {1, 10, 768}, {1, 768, 768} },
+    { {1, 11, 768}, {1, 768, 768} },
+    { {1, 12, 768}, {1, 768, 768} },
+
+    // write-heavy, small K, no bias: the output store dominates
+    { {512, 32}, {32, 512} },
 };
 
 struct GemmParamId
@@ -349,6 +380,56 @@ PERF_TEST_P_(MatMul, matmul)
     SANITY_CHECK_NOTHING();
 }
 
+// Same configs as matmul, but with B as a second network input instead of a constant
+// blob - exercises the blobs.empty() dispatch (MLAS / fastGemmBatch "truly dynamic B"),
+// which matmul above never reaches since it always packs B as a blob.
+PERF_TEST_P_(MatMul, matmul_dynamicB)
+{
+    int test_id = (int)get<0>(GetParam());
+    ASSERT_GE(test_id, 0); ASSERT_LT(test_id, MatMulParamId::MATMUL_LAST);
+    const GemmParam_t& params = test_matmul_configs[test_id];
+    auto a_shape = params.a_shape;
+    auto b_shape = params.b_shape;
+    auto trans_a = params.trans_a;
+    auto trans_b = params.trans_b;
+
+    Backend backend_id = get<0>(get<1>(GetParam()));
+    Target target_id = get<1>(get<1>(GetParam()));
+
+    Mat A(a_shape, CV_32F);
+    randu(A, -1.0f, 1.0f);
+    Mat B(b_shape, CV_32F);
+    randu(B, -1.0f, 1.0f);
+
+    LayerParams lp;
+    lp.type = "MatMul";
+    lp.name = "testLayer";
+    lp.set("transA", trans_a);
+    lp.set("transB", trans_b);
+
+    Net net;
+    int id = net.addLayerToPrev(lp.name, lp.type, lp);
+    net.connect(0, 1, id, 1);
+    net.setPreferableBackend(backend_id);
+    net.setPreferableTarget(target_id);
+
+    // warmup
+    {
+        std::vector<std::string> input_names{"A", "B"};
+        net.setInputsNames(input_names);
+        net.setInput(A, input_names[0]);
+        net.setInput(B, input_names[1]);
+        Mat out = net.forward();
+    }
+
+    TEST_CYCLE()
+    {
+        Mat res = net.forward();
+    }
+
+    SANITY_CHECK_NOTHING();
+}
+
 PERF_TEST_P_(MatMul, innerproduct)
 {
     int test_id = (int)get<0>(GetParam());
@@ -376,7 +457,7 @@ PERF_TEST_P_(MatMul, innerproduct)
     std::iota(order.begin(), order.end(), 0);
     std::swap(order.back(), order[b_shape.size() - 2]);
     Mat B_transposed;
-    transposeND(B, order, B_transposed);
+    cv::transpose(B, order, B_transposed);
     lp.blobs.push_back(B_transposed);
     lp.set("num_output", int(B_transposed.total(0, b_shape.size() - 1)));
     lp.set("is_matmul", true);

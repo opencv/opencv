@@ -267,7 +267,8 @@ const string all_exts[] =
 vector<Size> all_sizes()
 {
     vector<Size> res;
-    for (int k = 1; k <= 5; ++k)
+    // Up to 1920x1440: every codec's size-dependent branch (e.g. TIFF 1-row strips) is reached by k <= 3.
+    for (int k = 1; k <= 3; ++k)
         res.push_back(Size(640 * k, 480 * k));
     return res;
 }
@@ -563,6 +564,56 @@ TEST(Imgcodecs_Pam, read_write)
 
     remove(writefile.c_str());
     remove(writefile_no_param.c_str());
+}
+
+// PAM files written without IMWRITE_PAM_TUPLETYPE have no TUPLTYPE line;
+// the reader must still accept 4-channel and 16-bit ones
+TEST(Imgcodecs_Pam, read_write_without_tupltype)
+{
+    for (int type : {CV_8UC4, CV_16UC1, CV_16UC3, CV_16UC4})
+    {
+        Mat img(4, 5, type);
+        randu(img, 0, CV_MAT_DEPTH(type) == CV_8U ? 256 : 65536);
+
+        std::vector<uchar> buf;
+        ASSERT_TRUE(imencode(".pam", img, buf)) << typeToString(type);
+        Mat decoded = imdecode(buf, IMREAD_UNCHANGED);
+
+        ASSERT_FALSE(decoded.empty()) << typeToString(type);
+        EXPECT_EQ(type, decoded.type());
+        EXPECT_EQ(0, cvtest::norm(img, decoded, NORM_INF)) << typeToString(type);
+    }
+}
+
+// Regression test: a 2-channel (GRAYSCALE_ALPHA) PAM decoded as single channel
+// used to overflow the output row in basic_conversion() (3 bytes written per
+// source pixel into a 1-channel row). Verify it decodes safely and correctly.
+TEST(Imgcodecs_Pam, decode_graya_as_gray)
+{
+    const int width = 9, height = 3;  // odd width to expose off-by-row overflow
+    std::string header = cv::format(
+        "P7\nWIDTH %d\nHEIGHT %d\nDEPTH 2\nMAXVAL 255\n"
+        "TUPLTYPE GRAYSCALE_ALPHA\nENDHDR\n", width, height);
+
+    std::vector<uchar> buf(header.begin(), header.end());
+    Mat gray_ref(height, width, CV_8UC1);
+    for (int y = 0; y < height; y++)
+        for (int x = 0; x < width; x++)
+        {
+            uchar gray  = (uchar)((y * width + x) * 7 + 1);
+            uchar alpha = (uchar)(255 - gray);
+            gray_ref.at<uchar>(y, x) = gray;
+            buf.push_back(gray);   // channel 0: gray
+            buf.push_back(alpha);  // channel 1: alpha (must be ignored)
+        }
+
+    Mat decoded;
+    ASSERT_NO_THROW(decoded = imdecode(buf, IMREAD_GRAYSCALE));
+    ASSERT_FALSE(decoded.empty());
+    EXPECT_EQ(width, decoded.cols);
+    EXPECT_EQ(height, decoded.rows);
+    EXPECT_EQ(1, decoded.channels());
+    EXPECT_EQ(0, cvtest::norm(gray_ref, decoded, NORM_INF));
 }
 #endif
 

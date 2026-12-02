@@ -55,7 +55,7 @@
 #include "../precomp.hpp"
 #include "opencv2/objdetect/aruco2.hpp"
 #include <opencv2/imgproc.hpp>
-#include <opencv2/3d.hpp>
+#include <opencv2/geometry.hpp>
 #include <opencv2/flann.hpp>
 #include <opencv2/features.hpp>
 

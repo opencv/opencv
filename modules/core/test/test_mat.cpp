@@ -6,13 +6,60 @@
 #ifdef HAVE_EIGEN
 #include <Eigen/Core>
 #include <Eigen/Dense>
+#include "opencv2/core/quaternion.hpp"
+#include "opencv2/core/affine.hpp"
 #include "opencv2/core/eigen.hpp"
 #endif
 
 #include "opencv2/core/cuda.hpp"
 #include "opencv2/core/bindings_utils.hpp"
 
+#include <cstring>
+
 namespace opencv_test { namespace {
+
+typedef testing::TestWithParam<std::tuple<int, Size> > Core_Transpose_C3;
+
+TEST_P(Core_Transpose_C3, accuracy)
+{
+    const int type = std::get<0>(GetParam());
+    const Size size = std::get<1>(GetParam());
+    const size_t element_size = CV_ELEM_SIZE(type);
+
+    Mat src_storage(size.height + 2, size.width + 4, type);
+    Mat dst_storage(size.width + 2, size.height + 4, type);
+    for (size_t i = 0; i < src_storage.total() * element_size; ++i)
+        src_storage.data[i] = static_cast<uchar>((i * 37 + 11) & 255);
+    std::memset(dst_storage.data, 0xa5, dst_storage.total() * element_size);
+
+    Mat src = src_storage(Rect(1, 1, size.width, size.height));
+    Mat dst = dst_storage(Rect(1, 1, size.height, size.width));
+    cv::transpose(src, dst);
+
+    for (int y = 0; y < size.height; ++y)
+        for (int x = 0; x < size.width; ++x)
+            ASSERT_EQ(0, std::memcmp(src.ptr(y) + x * element_size,
+                                     dst.ptr(x) + y * element_size, element_size))
+                << "type=" << type << " size=" << size << " x=" << x << " y=" << y;
+    for (int y = 0; y < dst_storage.rows; ++y)
+    {
+        for (int x = 0; x < dst_storage.cols; ++x)
+        {
+            if (x == 0 || x > size.height || y == 0 || y > size.width)
+            {
+                for (size_t b = 0; b < element_size; ++b)
+                    ASSERT_EQ(0xa5, dst_storage.ptr(y)[x * element_size + b]);
+            }
+        }
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_Transpose_C3,
+    testing::Combine(
+        testing::Values(CV_8UC3, CV_8UC(6), CV_16SC3, CV_16FC3, CV_8UC(12), CV_32FC3),
+        testing::Values(Size(2, 3), Size(137, 5), Size(133, 4), Size(19, 11))
+    )
+);
 
 class Core_ReduceTest : public cvtest::BaseTest
 {
@@ -104,6 +151,10 @@ int Core_ReduceTest::checkOp( const Mat& src, int dstType, int opType, const Mat
     {
         if( srcType == CV_8U && (dstType == CV_32S || dstType == CV_32F || dstType == CV_64F) )
             support = true;
+        if( srcType == CV_8S && (dstType == CV_32S || dstType == CV_32F || dstType == CV_64F) )
+            support = true;
+        if( srcType == CV_32S && dstType == CV_64F )
+            support = true;
         if( srcType == CV_16U && (dstType == CV_32F || dstType == CV_64F) )
             support = true;
         if( srcType == CV_16S && (dstType == CV_32F || dstType == CV_64F) )
@@ -117,6 +168,14 @@ int Core_ReduceTest::checkOp( const Mat& src, int dstType, int opType, const Mat
     {
         if( srcType == CV_8U && dstType == CV_8U )
             support = true;
+        if( srcType == CV_8S && dstType == CV_8S )
+            support = true;
+        if( srcType == CV_16U && dstType == CV_16U )
+            support = true;
+        if( srcType == CV_16S && dstType == CV_16S )
+            support = true;
+        if( srcType == CV_32S && dstType == CV_32S )
+            support = true;
         if( srcType == CV_32F && dstType == CV_32F )
             support = true;
         if( srcType == CV_64F && dstType == CV_64F )
@@ -125,6 +184,14 @@ int Core_ReduceTest::checkOp( const Mat& src, int dstType, int opType, const Mat
     else if( opType == REDUCE_MIN )
     {
         if( srcType == CV_8U && dstType == CV_8U)
+            support = true;
+        if( srcType == CV_8S && dstType == CV_8S )
+            support = true;
+        if( srcType == CV_16U && dstType == CV_16U )
+            support = true;
+        if( srcType == CV_16S && dstType == CV_16S )
+            support = true;
+        if( srcType == CV_32S && dstType == CV_32S )
             support = true;
         if( srcType == CV_32F && dstType == CV_32F)
             support = true;
@@ -242,6 +309,26 @@ int Core_ReduceTest::checkDim( int dim, Size sz )
     code = tempCode != cvtest::TS::OK ? tempCode : code;
 
     tempCode = checkCase( CV_8UC1, CV_64FC1, dim, sz );
+    code = tempCode != cvtest::TS::OK ? tempCode : code;
+
+    // CV_8SC1
+    tempCode = checkCase( CV_8SC1, CV_8SC1, dim, sz );
+    code = tempCode != cvtest::TS::OK ? tempCode : code;
+
+    tempCode = checkCase( CV_8SC1, CV_32SC1, dim, sz );
+    code = tempCode != cvtest::TS::OK ? tempCode : code;
+
+    tempCode = checkCase( CV_8SC1, CV_32FC1, dim, sz );
+    code = tempCode != cvtest::TS::OK ? tempCode : code;
+
+    tempCode = checkCase( CV_8SC1, CV_64FC1, dim, sz );
+    code = tempCode != cvtest::TS::OK ? tempCode : code;
+
+    // CV_32SC1
+    tempCode = checkCase( CV_32SC1, CV_32SC1, dim, sz );
+    code = tempCode != cvtest::TS::OK ? tempCode : code;
+
+    tempCode = checkCase( CV_32SC1, CV_64FC1, dim, sz );
     code = tempCode != cvtest::TS::OK ? tempCode : code;
 
     // CV_16UC1
@@ -1095,10 +1182,126 @@ protected:
 };
 
 TEST(Core_Reduce, accuracy) { Core_ReduceTest test; test.safe_run(); }
+
+typedef testing::TestWithParam<testing::tuple<int, int, int> > Core_ReduceFP16;
+
+TEST_P(Core_ReduceFP16, matches_widened_reference)
+{
+    const int channels = get<0>(GetParam());
+    const int dim = get<1>(GetParam());
+    const int op = get<2>(GetParam());
+    Mat1f values(9, 11 * channels);
+    for (int row = 0; row < values.rows; ++row)
+        for (int col = 0; col < values.cols; ++col)
+            values(row, col) = ((row * 11 + col) % 49 - 24) * 0.0625f;
+    Mat storage;
+    values.reshape(channels).convertTo(storage, CV_16F);
+    Mat src = storage(Rect(1, 1, 9, 7));
+    const bool extrema = op == REDUCE_MIN || op == REDUCE_MAX;
+    const int dtype = extrema ? CV_16F : CV_64F;
+    Mat dst, wide, expected;
+    cv::reduce(src, dst, dim, op, dtype);
+    src.convertTo(wide, CV_64F);
+    cv::reduce(wide, expected, dim, op, CV_64F);
+    ASSERT_EQ(dst.size(), expected.size());
+    ASSERT_EQ(dst.type(), CV_MAKETYPE(dtype, channels));
+    dst.convertTo(dst, CV_64F);
+    EXPECT_LE(cvtest::norm(dst, expected, NORM_INF), 1e-12);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_ReduceFP16,
+                        testing::Combine(testing::Values(1, 3, 9), testing::Values(0, 1),
+                                         testing::Values(REDUCE_SUM, REDUCE_AVG, REDUCE_SUM2, REDUCE_MIN, REDUCE_MAX)));
+
+TEST(Core_Reduce, fp16_vector_keeps_matrix_output)
+{
+    const Mat1f values({4}, {1, 2, 3, 4});
+    Mat src, dst;
+    values.convertTo(src, CV_16F);
+    ASSERT_EQ(src.dims, 1);
+    cv::reduce(src, dst, 0, REDUCE_SUM, CV_32F);
+    ASSERT_EQ(dst.dims, 2);
+    ASSERT_EQ(dst.size(), Size(1, 1));
+    ASSERT_EQ(dst.type(), CV_32F);
+    EXPECT_EQ(dst.at<float>(0, 0), 10.f);
+}
+
+// Core_ReduceTest fills with randu(0, 100), so it never reaches the range where a 32-bit
+// accumulator would overflow. CV_32S reduces through a double accumulator for that reason.
+TEST(Core_Reduce, int32_accumulator_does_not_overflow)
+{
+    const int n = 64;
+    for (int dim = 0; dim <= 1; dim++)
+    {
+        for (int v : {INT_MAX, INT_MIN})
+        {
+            SCOPED_TRACE(cv::format("dim=%d v=%d", dim, v));
+            const cv::Mat src = dim == 0 ? cv::Mat(n, 1, CV_32SC1, cv::Scalar(v))
+                                         : cv::Mat(1, n, CV_32SC1, cv::Scalar(v));
+            cv::Mat res;
+
+            cv::reduce(src, res, dim, cv::REDUCE_SUM, CV_64F);
+            EXPECT_DOUBLE_EQ((double)v * n, res.at<double>(0, 0));
+
+            cv::reduce(src, res, dim, cv::REDUCE_AVG, CV_64F);
+            EXPECT_DOUBLE_EQ((double)v, res.at<double>(0, 0));
+
+            cv::reduce(src, res, dim, cv::REDUCE_SUM2, CV_64F);
+            EXPECT_DOUBLE_EQ((double)v * (double)v * n, res.at<double>(0, 0));
+
+            cv::reduce(src, res, dim, cv::REDUCE_MAX, -1);
+            EXPECT_EQ(v, res.at<int>(0, 0));
+        }
+    }
+}
+
+// CV_8S reduces through an int accumulator, like CV_8U; check the signed extremes survive it.
+TEST(Core_Reduce, int8_signed_extremes)
+{
+    for (int dim = 0; dim <= 1; dim++)
+    {
+        SCOPED_TRACE(cv::format("dim=%d", dim));
+        const schar vals[4] = { -128, 127, -1, 0 };
+        cv::Mat src = dim == 0 ? cv::Mat(4, 1, CV_8SC1) : cv::Mat(1, 4, CV_8SC1);
+        for (int i = 0; i < 4; i++)
+            src.ptr<schar>(dim == 0 ? i : 0)[dim == 0 ? 0 : i] = vals[i];
+        cv::Mat res;
+
+        cv::reduce(src, res, dim, cv::REDUCE_SUM, CV_32S);
+        EXPECT_EQ(-2, res.at<int>(0, 0));
+
+        cv::reduce(src, res, dim, cv::REDUCE_SUM2, CV_64F);
+        EXPECT_DOUBLE_EQ(128.0 * 128 + 127.0 * 127 + 1.0, res.at<double>(0, 0));
+
+        cv::reduce(src, res, dim, cv::REDUCE_MAX, -1);
+        EXPECT_EQ(127, res.at<schar>(0, 0));
+
+        cv::reduce(src, res, dim, cv::REDUCE_MIN, -1);
+        EXPECT_EQ(-128, res.at<schar>(0, 0));
+    }
+}
 TEST(Core_Array, basic_operations) { Core_ArrayOpTest test; test.safe_run(); }
 
 TEST(Core_Merge, shape_operations) { Core_MergeTest test; test.safe_run(); }
 TEST(Core_Split, shape_operations) { Core_SplitTest test; test.safe_run(); }
+
+TEST(Core_Split, empty_std_array_output)
+{
+    std::array<Mat, 3> outputs = {
+        Mat::ones(2, 2, CV_8U),
+        Mat::ones(3, 1, CV_32F),
+        Mat::eye(2, 3, CV_64F)
+    };
+
+    for( size_t i = 0; i < outputs.size(); i++ )
+        ASSERT_FALSE(outputs[i].empty());
+
+    EXPECT_NO_THROW(split(Mat(), outputs));
+
+    EXPECT_EQ((size_t)3, outputs.size());
+    for( size_t i = 0; i < outputs.size(); i++ )
+        EXPECT_TRUE(outputs[i].empty());
+}
 
 
 TEST(Core_IOArray, submat_assignment)
@@ -1132,7 +1335,7 @@ TEST(Core_Mat, issue4457_pass_null_ptr)
 
 TEST(Core_Mat, reshape_1942)
 {
-    cv::Mat A = (cv::Mat_<float>(2,3) << 3.4884074, 1.4159607, 0.78737736,  2.3456569, -0.88010466, 0.3009364);
+    cv::Mat A = cv::Mat_<float>({2, 3}, {3.4884074f, 1.4159607f, 0.78737736f,  2.3456569f, -0.88010466f, 0.3009364f});
     int cn = 0;
     ASSERT_NO_THROW(
         cv::Mat_<float> M = A.reshape(3);
@@ -1246,8 +1449,8 @@ TEST(Core_Mat, reinterpret_OutputArray_8UC4_32FC1) {
 
 TEST(Core_Mat, push_back)
 {
-    Mat a = (Mat_<float>(1,2) << 3.4884074f, 1.4159607f);
-    Mat b = (Mat_<float>(1,2) << 0.78737736f, 2.3456569f);
+    Mat a = Mat_<float>({1, 2}, {3.4884074f, 1.4159607f});
+    Mat b = Mat_<float>({1, 2}, {0.78737736f, 2.3456569f});
 
     a.push_back(b);
 
@@ -1259,7 +1462,7 @@ TEST(Core_Mat, push_back)
     ASSERT_FLOAT_EQ(0.78737736f, a.at<float>(1, 0));
     ASSERT_FLOAT_EQ(2.3456569f, a.at<float>(1, 1));
 
-    Mat c = (Mat_<float>(2,2) << -0.88010466f, 0.3009364f, 2.22399974f, -5.45933905f);
+    Mat c = Mat_<float>({2, 2}, {-0.88010466f, 0.3009364f, 2.22399974f, -5.45933905f});
 
     ASSERT_EQ(c.rows, a.cols);
 
@@ -1320,13 +1523,11 @@ INSTANTIATE_TYPED_TEST_CASE_P(CopyToTest, Core_Mat_copyTo, AllMatDepths);
 
 TEST(Core_Mat, copyNx1ToVector)
 {
-    cv::Mat_<uchar> src(5, 1);
+    cv::Mat_<uchar> src({5, 1}, {1, 2, 3, 4, 5});
     cv::Mat_<uchar> ref_dst8;
     cv::Mat_<ushort> ref_dst16;
     std::vector<uchar> dst8;
     std::vector<ushort> dst16;
-
-    src << 1, 2, 3, 4, 5;
 
     src.copyTo(ref_dst8);
     src.copyTo(dst8);
@@ -1360,16 +1561,18 @@ TEST(Core_Mat, zeros)
 
 TEST(Core_Matx, fromMat_)
 {
-    Mat_<double> a = (Mat_<double>(2,2) << 10, 11, 12, 13);
+    Mat_<double> a = Mat_<double>({2, 2}, {10, 11, 12, 13});
     Matx22d b(a);
     ASSERT_EQ( cvtest::norm(a, b, NORM_INF), 0.);
 }
 
 TEST(Core_Matx, from_initializer_list)
 {
-    Mat_<double> a = (Mat_<double>(2,2) << 10, 11, 12, 13);
+    Mat_<double> a = Mat_<double>({2, 2}, {10, 11, 12, 13});
     Matx22d b = {10, 11, 12, 13};
     ASSERT_EQ( cvtest::norm(a, b, NORM_INF), 0.);
+    Mat_<double> c({2, 2}, {10, 11, 12, 13});
+    ASSERT_EQ( cvtest::norm(c, b, NORM_INF), 0.);
 }
 
 TEST(Core_Mat, regression_9507)
@@ -1378,6 +1581,50 @@ TEST(Core_Mat, regression_9507)
     cv::Mat m2{m};
     EXPECT_EQ(25u, m2.total());
 }
+
+TEST(Core_Mat, extractChannel_inplace_29568)
+{
+    // https://github.com/opencv/opencv/issues/29568
+    // extractChannel() must support in-place operation (dst aliasing src).
+    Mat mat(3, 3, CV_8UC3, Scalar(1, 2, 3));
+    ASSERT_NO_THROW(cv::extractChannel(mat, mat, 1));
+    EXPECT_EQ(1, mat.channels());
+    EXPECT_EQ(Size(3, 3), mat.size());
+    EXPECT_EQ(0, cv::norm(mat, Mat(3, 3, CV_8UC1, Scalar(2)), NORM_INF));
+}
+
+// insertChannel and extractChannel on every depth: only the chosen channel changes
+typedef testing::TestWithParam<std::tuple<perf::MatType, int> > Core_InsertExtractChannel;
+TEST_P(Core_InsertExtractChannel, accuracy)
+{
+    const int depth = std::get<0>(GetParam());
+    const int cn = std::get<1>(GetParam());
+
+    for (int coi = 0; coi < cn; coi++)
+    {
+        Mat dst(5, 7, CV_MAKETYPE(depth, cn), Scalar::all(1));
+        Mat channel(5, 7, depth, Scalar::all(0));
+
+        insertChannel(channel, dst, coi);
+
+        std::vector<Mat> planes;
+        split(dst, planes);
+        for (int c = 0; c < cn; c++)
+        {
+            Mat expected(5, 7, depth, Scalar::all(c == coi ? 0 : 1));
+            EXPECT_EQ(0, cv::norm(planes[c], expected, NORM_INF)) << "coi=" << coi << " c=" << c;
+        }
+
+        Mat extracted;
+        extractChannel(dst, extracted, coi);
+        EXPECT_EQ(depth, extracted.type());
+        EXPECT_EQ(0, cv::norm(extracted, channel, NORM_INF)) << "coi=" << coi;
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_InsertExtractChannel, testing::Combine(
+    testing::Range(perf::MatType(CV_8U), perf::MatType(CV_DEPTH_CURR_MAX)),
+    testing::Range(2, 5)));
 
 TEST(Core_Mat, empty)
 {
@@ -1402,6 +1649,23 @@ TEST(Core_InputArray, empty)
 {
     vector<vector<Point> > data;
     ASSERT_TRUE( _InputArray(data).empty() );
+}
+
+TEST(Core_InputArray, element_empty)
+{
+    Mat src = Mat::ones(2, 2, CV_8U);
+
+    std::vector<Mat> mats(2);
+    mats[1] = src;
+    InputArray matInput(mats);
+    EXPECT_TRUE(matInput.empty(0));
+    EXPECT_FALSE(matInput.empty(1));
+
+    std::vector<UMat> umats(2);
+    src.copyTo(umats[1]);
+    InputArray umatInput(umats);
+    EXPECT_NO_THROW({ EXPECT_TRUE(umatInput.empty(0)); });
+    EXPECT_NO_THROW({ EXPECT_FALSE(umatInput.empty(1)); });
 }
 
 TEST(Core_InputArray, convert_from_vector_over2GB)
@@ -1439,6 +1703,70 @@ TEST(Core_SVD, orthogonality)
 }
 
 
+TEST(Core_SVD, dispatched_reconstruction)
+{
+    const int sizes[][2] = { {50, 7}, {7, 50}, {33, 5}, {5, 33}, {37, 37}, {17, 3} };
+    const int nsizes = (int)(sizeof(sizes)/sizeof(sizes[0]));
+    RNG& rng = theRNG();
+
+    for( int t = 0; t < 2; t++ )
+    {
+        int type = t == 0 ? CV_32F : CV_64F;
+        double tol = t == 0 ? 1e-4 : 1e-10;
+
+        for( int s = 0; s < nsizes; s++ )
+        {
+            int rows = sizes[s][0], cols = sizes[s][1];
+            int k = std::min(rows, cols);
+            SCOPED_TRACE(cv::format("type=%d rows=%d cols=%d", type, rows, cols));
+
+            Mat A(rows, cols, type);
+            rng.fill(A, RNG::UNIFORM, -1, 1);
+
+            Mat W, U, Vt;
+            SVD::compute(A, W, U, Vt);
+
+            ASSERT_EQ(W.rows, k);
+            ASSERT_EQ(W.cols, 1);
+            ASSERT_EQ(U.rows, rows);
+            ASSERT_EQ(U.cols, k);
+            ASSERT_EQ(Vt.rows, k);
+            ASSERT_EQ(Vt.cols, cols);
+            ASSERT_EQ(W.type(), type);
+
+            // Singular values must be non-negative and sorted in descending order.
+            Mat W64;
+            W.convertTo(W64, CV_64F);
+            for( int i = 0; i < k; i++ )
+            {
+                ASSERT_GE(W64.at<double>(i), 0.);
+                if( i > 0 )
+                {
+                    ASSERT_GE(W64.at<double>(i-1), W64.at<double>(i));
+                }
+            }
+
+            // A == U * diag(W) * Vt
+            Mat recon = U * Mat::diag(W) * Vt;
+            EXPECT_LE(cvtest::norm(A, recon, NORM_INF | NORM_RELATIVE), tol);
+
+            // U and Vt have orthonormal rows/columns.
+            EXPECT_LE(cvtest::norm(U.t() * U, Mat::eye(k, k, type), NORM_INF), tol);
+            EXPECT_LE(cvtest::norm(Vt * Vt.t(), Mat::eye(k, k, type), NORM_INF), tol);
+
+            // Single-precision singular values must agree with a double-precision reference.
+            if( type == CV_32F )
+            {
+                Mat Ad, Wd;
+                A.convertTo(Ad, CV_64F);
+                SVD::compute(Ad, Wd);
+                EXPECT_LE(cvtest::norm(Wd, W64, NORM_INF | NORM_RELATIVE), 1e-4);
+            }
+        }
+    }
+}
+
+
 TEST(Core_SparseMat, footprint)
 {
     int n = 1000000;
@@ -1466,10 +1794,8 @@ TEST(Core_SparseMat, footprint)
 // Can't fix without dirty hacks or broken user code (PR #4159)
 TEST(Core_Mat_vector, DISABLED_OutputArray_create_getMat)
 {
-    cv::Mat_<uchar> src_base(5, 1);
+    cv::Mat_<uchar> src_base({5, 1}, {1, 2, 3, 4, 5});
     std::vector<uchar> dst8;
-
-    src_base << 1, 2, 3, 4, 5;
 
     Mat src(src_base);
     OutputArray _dst(dst8);
@@ -1484,10 +1810,8 @@ TEST(Core_Mat_vector, DISABLED_OutputArray_create_getMat)
 
 TEST(Core_Mat_vector, copyTo_roi_column)
 {
-    cv::Mat_<uchar> src_base(5, 2);
+    cv::Mat_<uchar> src_base({5, 2}, {1, 2, 3, 4, 5, 6, 7, 8, 9, 10});
     std::vector<uchar> dst1;
-
-    src_base << 1, 2, 3, 4, 5, 6, 7, 8, 9, 10;
 
     Mat src_full(src_base);
     Mat src(src_full.col(0));
@@ -1516,10 +1840,8 @@ TEST(Core_Mat_vector, copyTo_roi_column)
 
 TEST(Core_Mat_vector, copyTo_roi_row)
 {
-    cv::Mat_<uchar> src_base(2, 5);
+    cv::Mat_<uchar> src_base({2, 5}, {1, 2, 3, 4, 5, 6, 7, 8, 9, 10});
     std::vector<uchar> dst1;
-
-    src_base << 1, 2, 3, 4, 5, 6, 7, 8, 9, 10;
 
     Mat src_full(src_base);
     Mat src(src_full.row(0));
@@ -1684,12 +2006,42 @@ TEST(Mat, regression_10507_mat_setTo)
     }
 }
 
+TEST(Mat, setTo_uniform_byte_roi)
+{
+    typedef Vec<schar, 3> Pixel;
+    Mat whole(4, 6, CV_8SC3, Scalar::all(99));
+    const Rect bounds(1, 1, 4, 2);
+    Mat roi = whole(bounds);
+
+    roi.setTo(Matx<short, 1, 1>(-200));
+    for (int y = 0; y < whole.rows; ++y)
+    {
+        for (int x = 0; x < whole.cols; ++x)
+        {
+            const Pixel expected = bounds.contains(Point(x, y)) ?
+                Pixel(-128, -128, -128) : Pixel(99, 99, 99);
+            EXPECT_EQ(expected, whole.at<Pixel>(y, x)) << Point(x, y);
+        }
+    }
+
+    roi.setTo(Scalar(1, -2, 3));
+    Mat mask = Mat::zeros(roi.size(), CV_8UC1);
+    mask.at<uchar>(0, 1) = 255;
+    roi.setTo(Scalar::all(-7), mask);
+    for (int y = 0; y < roi.rows; ++y)
+    {
+        for (int x = 0; x < roi.cols; ++x)
+        {
+            const Pixel expected = mask.at<uchar>(y, x) ? Pixel(-7, -7, -7) : Pixel(1, -2, 3);
+            EXPECT_EQ(expected, roi.at<Pixel>(y, x)) << Point(x, y);
+        }
+    }
+}
+
 TEST(Core_Mat_array, outputArray_create_getMat)
 {
-    cv::Mat_<uchar> src_base(5, 1);
+    cv::Mat_<uchar> src_base({5, 1}, {1, 2, 3, 4, 5});
     std::array<uchar, 5> dst8;
-
-    src_base << 1, 2, 3, 4, 5;
 
     Mat src(src_base);
     OutputArray _dst(dst8);
@@ -1705,9 +2057,7 @@ TEST(Core_Mat_array, outputArray_create_getMat)
 
 TEST(Core_Mat_array, copyTo_roi_column)
 {
-    cv::Mat_<uchar> src_base(5, 2);
-
-    src_base << 1, 2, 3, 4, 5, 6, 7, 8, 9, 10;
+    cv::Mat_<uchar> src_base({5, 2}, {1, 2, 3, 4, 5, 6, 7, 8, 9, 10});
 
     Mat src_full(src_base);
     Mat src(src_full.col(0));
@@ -1726,10 +2076,8 @@ TEST(Core_Mat_array, copyTo_roi_column)
 
 TEST(Core_Mat_array, copyTo_roi_row)
 {
-    cv::Mat_<uchar> src_base(2, 5);
+    cv::Mat_<uchar> src_base({2, 5}, {1, 2, 3, 4, 5, 6, 7, 8, 9, 10});
     std::array<uchar, 5> dst1;
-
-    src_base << 1, 2, 3, 4, 5, 6, 7, 8, 9, 10;
 
     Mat src_full(src_base);
     Mat src(src_full.row(0));
@@ -1783,10 +2131,30 @@ INSTANTIATE_TEST_CASE_P(/*nothing*/, Core_Mat_arrays, testing::Combine(
         perf::MatType(CV_8U),
         perf::MatType(CV_16U),
         perf::MatType(CV_32S),
-        perf::MatType(CV_64F)
+        perf::MatType(CV_64F),
+        perf::MatType(CV_8F_E4M3FN),
+        perf::MatType(CV_8F_E4M3FNUZ)
     )
 )
 );
+
+typedef testing::TestWithParam<perf::MatType> Core_MixChannels_FP8;
+
+TEST_P(Core_MixChannels_FP8, reverse_channels)
+{
+    Mat src, dst64f;
+    Mat(4, 4, CV_64FC3, Scalar(1, 2, 0.5)).convertTo(src, GetParam());
+    Mat dst(src.size(), src.type());
+
+    int fromTo[] = { 0, 2, 1, 1, 2, 0 };  // reverse the channel order
+    mixChannels(&src, 1, &dst, 1, fromTo, 3);
+
+    dst.convertTo(dst64f, CV_64F);
+    EXPECT_EQ(0, cvtest::norm(dst64f, Mat(4, 4, CV_64FC3, Scalar(0.5, 2, 1)), NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(/*nothing*/, Core_MixChannels_FP8,
+    testing::Values(perf::MatType(CV_8F_E4M3FN), perf::MatType(CV_8F_E4M3FNUZ)));
 
 TEST(Mat, regression_8680)
 {
@@ -1813,8 +2181,7 @@ TEST(Mat_, range_based_for)
 TEST(Mat, from_initializer_list)
 {
     Mat A({1.f, 2.f, 3.f});
-    int n = 3;
-    Mat_<float> B(1, &n); B << 1, 2, 3;
+    Mat_<float> B({3}, {1, 2, 3});
     Mat_<float> C({3}, {1,2,3});
 
     ASSERT_EQ(A.type(), CV_32F);
@@ -1825,24 +2192,33 @@ TEST(Mat, from_initializer_list)
     auto D = Mat_<double>({2, 3}, {1, 2, 3, 4, 5, 6});
     EXPECT_EQ(2, D.rows);
     EXPECT_EQ(3, D.cols);
+
+    double angle = 30, a = cos(angle*CV_PI/180), b = sin(angle*CV_PI/180);
+    Mat R({2, 2}, {a, -b, b, a});
+    ASSERT_EQ(CV_64FC1, R.type());
+    ASSERT_EQ(cv::Size(2, 2), R.size());
 }
 
 TEST(Mat_, from_initializer_list)
 {
     Mat_<float> A = {1, 2, 3};
-    int n = 3;
-    Mat_<float> B(1, &n); B << 1, 2, 3;
+    Mat_<float> B({3}, {1, 2, 3});
     Mat_<float> C({3}, {1,2,3});
 
     ASSERT_DOUBLE_EQ(cvtest::norm(A, B, NORM_INF), 0.);
     ASSERT_DOUBLE_EQ(cvtest::norm(A, C, NORM_INF), 0.);
     ASSERT_DOUBLE_EQ(cvtest::norm(B, C, NORM_INF), 0.);
+
+    double angle = 30, a = cos(angle*CV_PI/180), b = sin(angle*CV_PI/180);
+    Mat_<double> R({2, 2}, {a, -b, b, a});
+    ASSERT_EQ(CV_64FC1, R.type());
+    ASSERT_EQ(cv::Size(2, 2), R.size());
 }
 
 
 TEST(Mat, template_based_ptr)
 {
-    Mat mat = (Mat_<float>(2, 2) << 11.0f, 22.0f, 33.0f, 44.0f);
+    Mat mat = Mat_<float>({2, 2}, {11.0f, 22.0f, 33.0f, 44.0f});
     int idx[2] = {1, 0};
     ASSERT_FLOAT_EQ(33.0f, *(mat.ptr<float>(idx)));
     idx[0] = 1;
@@ -1852,9 +2228,8 @@ TEST(Mat, template_based_ptr)
 
 TEST(Mat_, template_based_ptr)
 {
-    int dim[4] = {2, 2, 1, 2};
-    Mat_<float> mat = (Mat_<float>(4, dim) << 11.0f, 22.0f, 33.0f, 44.0f,
-                                              55.0f, 66.0f, 77.0f, 88.0f);
+    Mat_<float> mat({2, 2, 1, 2}, {11.0f, 22.0f, 33.0f, 44.0f,
+                                   55.0f, 66.0f, 77.0f, 88.0f});
     int idx[4] = {1, 0, 0, 1};
     ASSERT_FLOAT_EQ(66.0f, *(mat.ptr<float>(idx)));
 }
@@ -2215,10 +2590,12 @@ TEST(Core_Vectors, issue_13078_workaround)
 
 TEST(Core_MatExpr, issue_13926)
 {
-    Mat M1 = (Mat_<double>(4,4,CV_64FC1) << 1, 2, 3, 4,
-                                           5, 6, 7, 8,
-                                           9, 10, 11, 12,
-                                           13, 14, 15, 16);
+    Mat M1 = Mat_<double>({4, 4}, {
+            1, 2, 3, 4,
+            5, 6, 7, 8,
+            9, 10, 11, 12,
+            13, 14, 15, 16
+    });
 
     Matx44d M2(1, 2, 3, 4,
                5, 6, 7, 8,
@@ -2299,6 +2676,106 @@ TEST(Core_Eigen, cv2eigen_check_RowMajor)
     ASSERT_EQ(4.0, eigen_A(1, 1));
     ASSERT_EQ(5.0, eigen_A(2, 0));
     ASSERT_EQ(6.0, eigen_A(2, 1));
+}
+
+TEST(Core_Eigen, quaternion_conversion)
+{
+    // Test float version
+    {
+        cv::Quatf cv_q(1.0f, 2.0f, 3.0f, 4.0f);
+        Eigen::Quaternionf eigen_q;
+        cv2eigen(cv_q, eigen_q);
+        EXPECT_FLOAT_EQ(cv_q.w, eigen_q.w());
+        EXPECT_FLOAT_EQ(cv_q.x, eigen_q.x());
+        EXPECT_FLOAT_EQ(cv_q.y, eigen_q.y());
+        EXPECT_FLOAT_EQ(cv_q.z, eigen_q.z());
+
+        cv::Quatf cv_q_back;
+        eigen2cv(eigen_q, cv_q_back);
+        EXPECT_FLOAT_EQ(cv_q.w, cv_q_back.w);
+        EXPECT_FLOAT_EQ(cv_q.x, cv_q_back.x);
+        EXPECT_FLOAT_EQ(cv_q.y, cv_q_back.y);
+        EXPECT_FLOAT_EQ(cv_q.z, cv_q_back.z);
+    }
+
+    // Test double version
+    {
+        cv::Quatd cv_q(1.0, 2.0, 3.0, 4.0);
+        Eigen::Quaterniond eigen_q;
+        cv2eigen(cv_q, eigen_q);
+        EXPECT_DOUBLE_EQ(cv_q.w, eigen_q.w());
+        EXPECT_DOUBLE_EQ(cv_q.x, eigen_q.x());
+        EXPECT_DOUBLE_EQ(cv_q.y, eigen_q.y());
+        EXPECT_DOUBLE_EQ(cv_q.z, eigen_q.z());
+
+        cv::Quatd cv_q_back;
+        eigen2cv(eigen_q, cv_q_back);
+        EXPECT_DOUBLE_EQ(cv_q.w, cv_q_back.w);
+        EXPECT_DOUBLE_EQ(cv_q.x, cv_q_back.x);
+        EXPECT_DOUBLE_EQ(cv_q.y, cv_q_back.y);
+        EXPECT_DOUBLE_EQ(cv_q.z, cv_q_back.z);
+    }
+}
+
+TEST(Core_Eigen, isometry_conversion)
+{
+    // Test float version
+    {
+        cv::Matx33f R = cv::Matx33f::eye();
+        cv::Vec3f t(1.0f, 2.0f, 3.0f);
+        cv::Affine3f cv_aff(R, t);
+
+        Eigen::Transform<float, 3, Eigen::Isometry> eigen_iso;
+        cv2eigen(cv_aff, eigen_iso);
+
+        // Verify elements
+        for (int i = 0; i < 4; ++i)
+        {
+            for (int j = 0; j < 4; ++j)
+            {
+                EXPECT_FLOAT_EQ(cv_aff.matrix(i, j), eigen_iso.matrix()(i, j));
+            }
+        }
+
+        cv::Affine3f cv_aff_back;
+        eigen2cv(eigen_iso, cv_aff_back);
+        for (int i = 0; i < 4; ++i)
+        {
+            for (int j = 0; j < 4; ++j)
+            {
+                EXPECT_FLOAT_EQ(cv_aff.matrix(i, j), cv_aff_back.matrix(i, j));
+            }
+        }
+    }
+
+    // Test double version
+    {
+        cv::Matx33d R = cv::Matx33d::eye();
+        cv::Vec3d t(1.0, 2.0, 3.0);
+        cv::Affine3d cv_aff(R, t);
+
+        Eigen::Transform<double, 3, Eigen::Isometry> eigen_iso;
+        cv2eigen(cv_aff, eigen_iso);
+
+        // Verify elements
+        for (int i = 0; i < 4; ++i)
+        {
+            for (int j = 0; j < 4; ++j)
+            {
+                EXPECT_DOUBLE_EQ(cv_aff.matrix(i, j), eigen_iso.matrix()(i, j));
+            }
+        }
+
+        cv::Affine3d cv_aff_back;
+        eigen2cv(eigen_iso, cv_aff_back);
+        for (int i = 0; i < 4; ++i)
+        {
+            for (int j = 0; j < 4; ++j)
+            {
+                EXPECT_DOUBLE_EQ(cv_aff.matrix(i, j), cv_aff_back.matrix(i, j));
+            }
+        }
+    }
 }
 #endif // HAVE_EIGEN
 
@@ -2521,9 +2998,20 @@ TEST(Mat1D, basic)
     }
 }
 
+TEST(Mat1D, forEach_position)
+{
+    std::vector<int> sizes { 10 };
+    Mat m(sizes, CV_32SC1, Scalar::all(-1));
+    m.forEach<int>([](int& v, const int* position) { v = position[0]; });
+
+    ASSERT_EQ(1, m.dims);
+    for (int i = 0; i < 10; i++)
+        EXPECT_EQ(i, m.at<int>(i));
+}
+
 TEST(Mat, ptrVecni_20044)
 {
-    Mat_<int> m(3,4); m << 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12;
+    Mat_<int> m({3, 4}, {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12});
     Vec2i idx(1,1);
 
     uchar *u = m.ptr(idx);
@@ -2964,6 +3452,129 @@ TEST(Mat, issue_27080)
     const std::vector<int> src4 = {INT_MIN};
     EXPECT_EQ(cv::norm(src1, src2, NORM_L1), 32321818045.);
     EXPECT_EQ(cv::norm(src3, src4, NORM_L1), UINT_MAX);
+}
+
+template<typename _Tp, int cn> static void make_vector(std::vector<cv::Vec<_Tp, cn> >& v, int n)
+{
+    v.clear();
+    v.resize(n);
+    _Tp* data = &v[0][0];
+    for (int i = 0; i < n; i++) {
+        for (int j = 0; j < cn; j++) {
+            int k = j % 4;
+            int val = (k == 0 ? 1 : k == 1 ? -1 : k == 2 ? (i+1) : -(i+1))*(i+1);
+            data[i*cn + j] = (_Tp)val;
+        }
+    }
+}
+
+TEST(Core_InputOutputArray, std_vector_vector)
+{
+    std::vector<Vec3s> vv0_s, vv1_s;
+    std::vector<std::vector<short> > cn_s;
+    make_vector(vv0_s, 100);
+
+    split(vv0_s, cn_s);
+    merge(cn_s, vv1_s);
+
+    double err0 = cvtest::norm(vv0_s, vv1_s, NORM_INF);
+    EXPECT_EQ(0, err0);
+
+    _InputArray iarr_s(cn_s);
+    _OutputArray oarr_s(cn_s);
+    EXPECT_EQ(3u, iarr_s.total(-1));
+    size_t narr = iarr_s.total(-1);
+    for (size_t i = 0; i < narr; i++) {
+        EXPECT_EQ(MatShape({int(cn_s[i].size())}), iarr_s.shape(int(i)));
+    }
+    size_t newsize_s = vv0_s.size()*2;
+    oarr_s.create(Size((int)newsize_s, 1), CV_16S, 2);
+    EXPECT_EQ(newsize_s, cn_s[2].size());
+    cn_s[1].clear();
+    EXPECT_EQ(true, oarr_s.empty(1));
+
+    std::vector<Vec4d> vv0_d, vv1_d;
+    std::vector<std::vector<double> > cn_d;
+    make_vector(vv0_d, 1000);
+
+    split(vv0_d, cn_d);
+    merge(cn_d, vv1_d);
+
+    double err1 = cvtest::norm(vv0_d, vv1_d, NORM_INF);
+    EXPECT_EQ(0., err1);
+
+    _InputArray iarr_d(cn_d);
+    _OutputArray oarr_d(cn_d);
+    EXPECT_EQ(4u, iarr_d.total(-1));
+    size_t newsize_d = vv0_d.size()*3;
+    oarr_d.create(Size((int)newsize_d, 1), CV_64F, 3);
+    EXPECT_EQ(newsize_d, cn_d[3].size());
+    cn_d[1].clear();
+    EXPECT_EQ(true, oarr_d.empty(1));
+    Mat m2 = oarr_d.getMat(2);
+
+    double err2 = cvtest::norm(m2, Mat(cn_d[2]), NORM_INF);
+    EXPECT_EQ(m2.ptr<double>(), &cn_d[2][0]);
+    EXPECT_EQ(0., err2);
+}
+
+// fitSameSize carries the layout; MatShape::operator== ignores it, so layout and C are checked directly
+TEST(Core_Mat, fitSameSize_keeps_layout)
+{
+    const MatShape blk({2, 2, 5, 5, 8}, DATA_LAYOUT_BLOCK, 12);
+    Mat src;
+    src.fit(blk, CV_32F);
+
+    Mat m, om;
+    UMat u, ou;
+    m.fitSameSize(src, CV_32F);
+    u.fitSameSize(src, CV_32F);
+    _OutputArray(om).fitSameSize(src, CV_32F);
+    _OutputArray(ou).fitSameSize(src, CV_32F);
+
+    for (const MatShape& s : {m.shape(), u.shape(), om.shape(), ou.shape()})
+    {
+        EXPECT_EQ(blk, s);
+        EXPECT_EQ(blk.layout, s.layout);
+        EXPECT_EQ(blk.C, s.C);
+    }
+}
+
+TEST(Mat, ScalarMul) {
+    cv::Mat cv_mat_1x1_c3(1, 1, CV_32FC3, cv::Scalar(1, 2, 3));
+    cv::Mat cv_mat_mul = cv_mat_1x1_c3.mul(cv::Scalar(2, 3, 4));
+    ASSERT_EQ(cv_mat_mul.rows, 1);
+    ASSERT_EQ(cv_mat_mul.cols, 1);
+    ASSERT_EQ(cv_mat_mul.type(), CV_32FC3);
+    ASSERT_EQ(cv_mat_mul.at<cv::Vec3f>(0, 0), cv::Vec3f(2, 6, 12));
+}
+
+// A negative size used to be accepted by Mat::create and by the Mat constructor that takes an array of sizes.
+// The matrix then had no memory behind it, and the first function that wrote into it crashed.
+TEST(Core_Mat, create_negative_size)
+{
+    const int sizes[][2] = { {-1, 4}, {4, -1}, {-3, -3} };
+    for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++)
+    {
+        SCOPED_TRACE(cv::format("sizes %d x %d", sizes[i][0], sizes[i][1]));
+        Mat m;
+        EXPECT_THROW(m.create(2, sizes[i], CV_8UC1), cv::Exception);
+        EXPECT_THROW(Mat tmp(2, sizes[i], CV_8UC1), cv::Exception);
+        const int size1d[] = { std::min(sizes[i][0], sizes[i][1]) };   // the negative one
+        EXPECT_THROW(m.create(1, size1d, CV_32FC1), cv::Exception);
+    }
+
+    // valid sizes still work, also after a failed call
+    Mat m;
+    const int sizeOk[] = { 3, 4 };
+    EXPECT_NO_THROW(m.create(2, sizeOk, CV_8UC1));
+    EXPECT_EQ(3, m.rows);
+    EXPECT_EQ(4, m.cols);
+
+    // a size of zero is still allowed
+    const int sizeZero[] = { 0, 4 };
+    EXPECT_NO_THROW(m.create(2, sizeZero, CV_8UC1));
+    EXPECT_TRUE(m.empty());
 }
 
 }} // namespace

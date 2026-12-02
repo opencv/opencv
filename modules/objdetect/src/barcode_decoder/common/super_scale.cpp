@@ -18,16 +18,17 @@ namespace barcode {
 
 constexpr static float MAX_SCALE = 4.0f;
 
-int SuperScale::init(const std::string &proto_path, const std::string &model_path)
+int SuperScale::init(const std::string &model_path)
 {
-    srnet_ = dnn::readNetFromCaffe(proto_path, model_path);
+    // Super Resolution is loaded from a single-file ONNX model (e.g. dnn/wechat_2021-01/sr.onnx).
+    srnet_ = dnn::readNetFromONNX(model_path);
     net_loaded_ = true;
     return 0;
 }
 
 void SuperScale::processImageScale(const Mat &src, Mat &dst, float scale, const bool &use_sr, int sr_max_size)
 {
-    scale = min(scale, MAX_SCALE);
+    scale = std::min(scale, MAX_SCALE);
     if (scale > .0 && scale < 1.0)
     {  // down sample
         resize(src, dst, Size(), scale, scale, INTER_AREA);
@@ -40,7 +41,7 @@ void SuperScale::processImageScale(const Mat &src, Mat &dst, float scale, const 
     {
         int width = src.cols;
         int height = src.rows;
-        if (use_sr && (int) sqrt(width * height * 1.0) < sr_max_size && net_loaded_)
+        if (use_sr && (int) std::sqrt(width * height * 1.0) < sr_max_size && net_loaded_)
         {
             superResolutionScale(src, dst);
             if (scale > 2.0)
@@ -77,9 +78,8 @@ int SuperScale::superResolutionScale(const Mat &src, Mat &dst)
 
 #else // HAVE_OPENCV_DNN
 
-int SuperScale::init(const std::string &proto_path, const std::string &model_path)
+int SuperScale::init(const std::string &model_path)
 {
-    CV_UNUSED(proto_path);
     CV_UNUSED(model_path);
     return 0;
 }

@@ -19,6 +19,7 @@ import org.opencv.core.Scalar;
 import org.opencv.core.Size;
 import org.opencv.core.TermCriteria;
 import org.opencv.imgproc.Imgproc;
+import org.opencv.geometry.Geometry;
 import org.opencv.test.OpenCVTestCase;
 
 public class ImgprocTest extends OpenCVTestCase {
@@ -145,29 +146,6 @@ public class ImgprocTest extends OpenCVTestCase {
         assertEquals(src.rows(), Core.countNonZero(dst));
     }
 
-    public void testApproxPolyDP() {
-        MatOfPoint2f curve = new MatOfPoint2f(new Point(1, 3), new Point(2, 4), new Point(3, 5), new Point(4, 4), new Point(5, 3));
-
-        MatOfPoint2f approxCurve = new MatOfPoint2f();
-
-        Imgproc.approxPolyDP(curve, approxCurve, EPS, true);
-
-        List<Point> approxCurveGold =  new ArrayList<Point>(3);
-        approxCurveGold.add(new Point(1, 3));
-        approxCurveGold.add(new Point(3, 5));
-        approxCurveGold.add(new Point(5, 3));
-
-        assertListPointEquals(approxCurve.toList(), approxCurveGold, EPS);
-    }
-
-    public void testArcLength() {
-        MatOfPoint2f curve = new MatOfPoint2f(new Point(1, 3), new Point(2, 4), new Point(3, 5), new Point(4, 4), new Point(5, 3));
-
-        double arcLength = Imgproc.arcLength(curve, false);
-
-        assertEquals(5.656854249, arcLength, 0.000001);
-    }
-
     public void testBilateralFilterMatMatIntDoubleDouble() {
         Imgproc.bilateralFilter(gray255, dst, 5, 10, 5);
 
@@ -201,17 +179,6 @@ public class ImgprocTest extends OpenCVTestCase {
         Imgproc.blur(gray0, dst, size, anchorPoint, Core.BORDER_REFLECT);
         assertMatEqual(gray0, dst);
         // TODO_: write better test
-    }
-
-    public void testBoundingRect() {
-        MatOfPoint points = new MatOfPoint(new Point(0, 0), new Point(0, 4), new Point(4, 0), new Point(4, 4));
-        Point p1 = new Point(1, 1);
-        Point p2 = new Point(-5, -2);
-
-        Rect bbox = Imgproc.boundingRect(points);
-
-        assertTrue(bbox.contains(p1));
-        assertFalse(bbox.contains(p2));
     }
 
     public void testBoxFilterMatMatIntSize() {
@@ -362,25 +329,6 @@ public class ImgprocTest extends OpenCVTestCase {
         assertEquals(1., distance, EPS);
     }
 
-    public void testContourAreaMat() {
-        Mat contour = new Mat(1, 4, CvType.CV_32FC2);
-        contour.put(0, 0, 0, 0, 10, 0, 10, 10, 5, 4);
-
-        double area = Imgproc.contourArea(contour);
-
-        assertEquals(45., area, EPS);
-    }
-
-    public void testContourAreaMatBoolean() {
-        Mat contour = new Mat(1, 4, CvType.CV_32FC2);
-        contour.put(0, 0, 0, 0, 10, 0, 10, 10, 5, 4);
-
-        double area = Imgproc.contourArea(contour, true);
-
-        assertEquals(45., area, EPS);
-        // TODO_: write better test
-    }
-
     public void testConvertMapsMatMatMatMatInt() {
         Mat map1 = new Mat(1, 4, CvType.CV_32FC1, new Scalar(1));
         Mat map2 = new Mat(1, 4, CvType.CV_32FC1, new Scalar(2));
@@ -410,65 +358,6 @@ public class ImgprocTest extends OpenCVTestCase {
         assertMatEqual(truthMap1, dstmap1);
         Mat truthMap2 = new Mat(1, 3, CvType.CV_16UC1, new Scalar(0));
         assertMatEqual(truthMap2, dstmap2);
-    }
-
-    public void testConvexHullMatMat() {
-        MatOfPoint points = new MatOfPoint(
-                new Point(20, 0),
-                new Point(40, 0),
-                new Point(30, 20),
-                new Point(0,  20),
-                new Point(20, 10),
-                new Point(30, 10)
-        );
-
-        MatOfInt hull = new MatOfInt();
-
-        Imgproc.convexHull(points, hull);
-
-        MatOfInt expHull = new MatOfInt(
-                0, 1, 2, 3
-        );
-        assertMatEqual(expHull, hull.reshape(1, (int)hull.total()), EPS);
-    }
-
-    public void testConvexHullMatMatBooleanBoolean() {
-        MatOfPoint points = new MatOfPoint(
-                new Point(2, 0),
-                new Point(4, 0),
-                new Point(3, 2),
-                new Point(0, 2),
-                new Point(2, 1),
-                new Point(3, 1)
-        );
-
-        MatOfInt hull = new MatOfInt();
-
-        Imgproc.convexHull(points, hull, true);
-
-        MatOfInt expHull = new MatOfInt(
-                3, 2, 1, 0
-        );
-        assertMatEqual(expHull, hull.reshape(1, hull.cols()), EPS);
-    }
-
-    public void testConvexityDefects() {
-        MatOfPoint points = new MatOfPoint(
-                new Point(20, 0),
-                new Point(40, 0),
-                new Point(30, 20),
-                new Point(0,  20),
-                new Point(20, 10),
-                new Point(30, 10)
-        );
-
-        MatOfInt hull = new MatOfInt();
-        Imgproc.convexHull(points, hull);
-
-        MatOfInt4 convexityDefects = new MatOfInt4();
-        Imgproc.convexityDefects(points, hull, convexityDefects);
-
-        assertMatEqual(new MatOfInt4(3, 0, 5, 3620), convexityDefects.reshape(4, convexityDefects.cols()));
     }
 
     public void testCornerEigenValsAndVecsMatMatIntInt() {
@@ -636,7 +525,7 @@ public class ImgprocTest extends OpenCVTestCase {
         Mat dstLables = getMat(CvType.CV_32SC1, 0);
         Mat labels = new Mat();
 
-        Imgproc.distanceTransformWithLabels(gray128, dst, labels, Imgproc.DIST_L2, 3);
+        Imgproc.distanceTransformWithLabels(gray128, dst, labels, Geometry.DIST_L2, 3);
 
         assertMatEqual(dstLables, labels);
         assertMatEqual(getMat(CvType.CV_32FC1, 65533.805), dst, EPS);
@@ -791,33 +680,6 @@ public class ImgprocTest extends OpenCVTestCase {
         */
     }
 
-    public void testFitEllipse() {
-        MatOfPoint2f points = new MatOfPoint2f(new Point(0, 0), new Point(-1, 1), new Point(1, 1), new Point(1, -1), new Point(-1, -1));
-        RotatedRect rrect = new RotatedRect();
-
-        rrect = Imgproc.fitEllipse(points);
-
-        double FIT_ELLIPSE_CENTER_EPS = 0.01;
-        double FIT_ELLIPSE_SIZE_EPS = 0.4;
-
-        assertEquals(0.0, rrect.center.x, FIT_ELLIPSE_CENTER_EPS);
-        assertEquals(0.0, rrect.center.y, FIT_ELLIPSE_CENTER_EPS);
-        assertEquals(2.828, rrect.size.width, FIT_ELLIPSE_SIZE_EPS);
-        assertEquals(2.828, rrect.size.height, FIT_ELLIPSE_SIZE_EPS);
-    }
-
-    public void testFitLine() {
-        Mat points = new Mat(1, 4, CvType.CV_32FC2);
-        points.put(0, 0, 0, 0, 2, 3, 3, 4, 5, 8);
-
-        Mat linePoints = new Mat(4, 1, CvType.CV_32FC1);
-        linePoints.put(0, 0, 0.53198653, 0.84675282, 2.5, 3.75);
-
-        Imgproc.fitLine(points, dst, Imgproc.DIST_L12, 0, 0.01, 0.01);
-
-        assertMatEqual(linePoints, dst, EPS);
-    }
-
     public void testFloodFillMatMatPointScalar() {
         Mat mask = new Mat(matSize + 2, matSize + 2, CvType.CV_8U, new Scalar(0));
         Mat img = gray0;
@@ -878,21 +740,6 @@ public class ImgprocTest extends OpenCVTestCase {
 
         assertMatEqual(gray2, dst);
         // TODO_: write better test
-    }
-
-    public void testGetAffineTransform() {
-        MatOfPoint2f src = new MatOfPoint2f(new Point(2, 3), new Point(3, 1), new Point(1, 4));
-        MatOfPoint2f dst = new MatOfPoint2f(new Point(3, 3), new Point(7, 4), new Point(5, 6));
-
-        Mat transform = Imgproc.getAffineTransform(src, dst);
-
-        Mat truth = new Mat(2, 3, CvType.CV_64FC1) {
-            {
-                put(0, 0, -8, -6, 37);
-                put(1, 0, -7, -4, 29);
-            }
-        };
-        assertMatEqual(truth, transform, EPS);
     }
 
     public void testGetDerivKernelsMatMatIntIntInt() {
@@ -969,21 +816,6 @@ public class ImgprocTest extends OpenCVTestCase {
         Imgproc.getRectSubPix(src, patchSize, center, dst);
 
         truth = new Mat(5, 5, CvType.CV_32F, new Scalar(2));
-        assertMatEqual(truth, dst, EPS);
-    }
-
-    public void testGetRotationMatrix2D() {
-        Point center = new Point(0, 0);
-
-        dst = Imgproc.getRotationMatrix2D(center, 0, 1);
-
-        truth = new Mat(2, 3, CvType.CV_64F) {
-            {
-                put(0, 0, 1, 0, 0);
-                put(1, 0, 0, 1, 0);
-            }
-        };
-
         assertMatEqual(truth, dst, EPS);
     }
 
@@ -1234,25 +1066,6 @@ public class ImgprocTest extends OpenCVTestCase {
         assertMatEqual(truth, dst, EPS);
     }
 
-    public void testInvertAffineTransform() {
-        Mat src = new Mat(2, 3, CvType.CV_64F, new Scalar(1));
-
-        Imgproc.invertAffineTransform(src, dst);
-
-        truth = new Mat(2, 3, CvType.CV_64F, new Scalar(0));
-        assertMatEqual(truth, dst, EPS);
-    }
-
-    public void testIsContourConvex() {
-        MatOfPoint contour1 = new MatOfPoint(new Point(0, 0), new Point(10, 0), new Point(10, 10), new Point(5, 4));
-
-        assertFalse(Imgproc.isContourConvex(contour1));
-
-        MatOfPoint contour2 = new MatOfPoint(new Point(0, 0), new Point(10, 0), new Point(10, 10), new Point(5, 6));
-
-        assertTrue(Imgproc.isContourConvex(contour2));
-    }
-
     public void testLaplacianMatMatInt() {
         Imgproc.Laplacian(gray0, dst, CvType.CV_8U);
 
@@ -1282,17 +1095,6 @@ public class ImgprocTest extends OpenCVTestCase {
         assertMatEqual(truth, dst, EPS);
     }
 
-    public void testMatchShapes() {
-        Mat contour1 = new Mat(1, 4, CvType.CV_32FC2);
-        Mat contour2 = new Mat(1, 4, CvType.CV_32FC2);
-        contour1.put(0, 0, 1, 1, 5, 1, 4, 3, 6, 2);
-        contour2.put(0, 0, 1, 1, 6, 1, 4, 1, 2, 5);
-
-        double distance = Imgproc.matchShapes(contour1, contour2, Imgproc.CONTOURS_MATCH_I1, 1);
-
-        assertEquals(2.81109697365334, distance, EPS);
-    }
-
     public void testMatchTemplate() {
         Mat image = new Mat(imgprocSz, imgprocSz, CvType.CV_8U);
         Mat templ = new Mat(imgprocSz, imgprocSz, CvType.CV_8U);
@@ -1317,27 +1119,6 @@ public class ImgprocTest extends OpenCVTestCase {
         Imgproc.medianBlur(gray2, dst, 3);
         assertMatEqual(gray2, dst);
         // TODO_: write better test
-    }
-
-    public void testMinAreaRect() {
-        MatOfPoint2f points = new MatOfPoint2f(new Point(1, 1), new Point(5, 1), new Point(4, 3), new Point(6, 2));
-
-        RotatedRect rrect = Imgproc.minAreaRect(points);
-
-        assertEquals(new Size(2, 5), rrect.size);
-        assertEquals(-90., rrect.angle);
-        assertEquals(new Point(3.5, 2), rrect.center);
-    }
-
-    public void testMinEnclosingCircle() {
-        MatOfPoint2f points = new MatOfPoint2f(new Point(0, 0), new Point(-100, 0), new Point(0, -100), new Point(100, 0), new Point(0, 100));
-        Point actualCenter = new Point();
-        float[] radius = new float[1];
-
-        Imgproc.minEnclosingCircle(points, actualCenter, radius);
-
-        assertEquals(new Point(0, 0), actualCenter);
-        assertEquals(100.0f, radius[0], 1.0);
     }
 
     public void testMomentsMat() {
@@ -1387,15 +1168,6 @@ public class ImgprocTest extends OpenCVTestCase {
         };
         assertMatEqual(truth, dst);
         // TODO_: write better test
-    }
-
-    public void testPointPolygonTest() {
-        MatOfPoint2f contour = new MatOfPoint2f(new Point(0, 0), new Point(1, 3), new Point(3, 4), new Point(4, 3), new Point(2, 1));
-        double sign1 = Imgproc.pointPolygonTest(contour, new Point(2, 2), false);
-        assertEquals(1.0, sign1);
-
-        double sign2 = Imgproc.pointPolygonTest(contour, new Point(4, 4), true);
-        assertEquals(-Math.sqrt(0.5), sign2);
     }
 
     public void testPreCornerDetectMatMatInt() {
@@ -2052,5 +1824,117 @@ public class ImgprocTest extends OpenCVTestCase {
         // check that border is not corrupted
         Imgproc.rectangle(img, new Point(10, 10), new Point(labelSize.width + 10, labelSize.height + 10), colorBlack, Imgproc.FILLED);
         assertEquals(0, Core.countNonZero(img));
+    }
+        public void testInitUndistortRectifyMap() {
+        fail("Not yet implemented");
+        Mat cameraMatrix = new Mat(3, 3, CvType.CV_32F);
+        cameraMatrix.put(0, 0, 1, 0, 1);
+        cameraMatrix.put(1, 0, 0, 1, 1);
+        cameraMatrix.put(2, 0, 0, 0, 1);
+
+        // newCameraMatrix*R must be invertible (a singular matrix is rejected with an exception)
+        Mat R = Mat.eye(3, 3, CvType.CV_32F);
+        Mat newCameraMatrix = new Mat(3, 3, CvType.CV_32F);
+        newCameraMatrix.put(0, 0, 3, 0, 1);
+        newCameraMatrix.put(1, 0, 0, 3, 1);
+        newCameraMatrix.put(2, 0, 0, 0, 1);
+
+        Mat distCoeffs = new Mat();
+        Mat map1 = new Mat();
+        Mat map2 = new Mat();
+
+        // TODO: complete this test
+        Imgproc.initUndistortRectifyMap(cameraMatrix, distCoeffs, R, newCameraMatrix, size, CvType.CV_32F, map1, map2);
+    }
+
+    public void testInitWideAngleProjMapMatMatSizeIntIntMatMat() {
+        fail("Not yet implemented");
+        Mat cameraMatrix = new Mat(3, 3, CvType.CV_32F);
+        Mat distCoeffs = new Mat(1, 4, CvType.CV_32F);
+        // Size imageSize = new Size(2, 2);
+
+        cameraMatrix.put(0, 0, 1, 0, 1);
+        cameraMatrix.put(1, 0, 0, 1, 2);
+        cameraMatrix.put(2, 0, 0, 0, 1);
+
+        distCoeffs.put(0, 0, 1, 3, 2, 4);
+        truth = new Mat(3, 3, CvType.CV_32F);
+        truth.put(0, 0, 0, 0, 0);
+        truth.put(1, 0, 0, 0, 0);
+        truth.put(2, 0, 0, 3, 0);
+        // TODO: No documentation for this function
+        // Imgproc.initWideAngleProjMap(cameraMatrix, distCoeffs, imageSize,
+        // 5, m1type, truthput1, truthput2);
+    }
+
+    public void testInitWideAngleProjMapMatMatSizeIntIntMatMatInt() {
+        fail("Not yet implemented");
+    }
+
+    public void testInitWideAngleProjMapMatMatSizeIntIntMatMatIntDouble() {
+        fail("Not yet implemented");
+    }
+
+    public void testUndistortMatMatMatMat() {
+        Mat src = new Mat(3, 3, CvType.CV_32F, new Scalar(3));
+        Mat cameraMatrix = new Mat(3, 3, CvType.CV_32F) {
+            {
+                put(0, 0, 1, 0, 1);
+                put(1, 0, 0, 1, 2);
+                put(2, 0, 0, 0, 1);
+            }
+        };
+        Mat distCoeffs = new Mat(1, 4, CvType.CV_32F) {
+            {
+                put(0, 0, 1, 3, 2, 4);
+            }
+        };
+
+        Imgproc.undistort(src, dst, cameraMatrix, distCoeffs);
+
+        truth = new Mat(3, 3, CvType.CV_32F) {
+            {
+                put(0, 0, 0, 0, 0);
+                put(1, 0, 0, 0, 0);
+                put(2, 0, 0, 3, 0);
+            }
+        };
+        assertMatEqual(truth, dst, EPS);
+    }
+
+    public void testUndistortMatMatMatMatMat() {
+        Mat src = new Mat(3, 3, CvType.CV_32F, new Scalar(3));
+        Mat cameraMatrix = new Mat(3, 3, CvType.CV_32F) {
+            {
+                put(0, 0, 1, 0, 1);
+                put(1, 0, 0, 1, 2);
+                put(2, 0, 0, 0, 1);
+            }
+        };
+        Mat distCoeffs = new Mat(1, 4, CvType.CV_32F) {
+            {
+                put(0, 0, 2, 1, 4, 5);
+            }
+        };
+        // the new camera matrix must be invertible (a singular one is rejected with an exception)
+        Mat newCameraMatrix = new Mat(3, 3, CvType.CV_32F) {
+            {
+                put(0, 0, 2, 0, 1);
+                put(1, 0, 0, 2, 1);
+                put(2, 0, 0, 0, 1);
+            }
+        };
+
+        Imgproc.undistort(src, dst, cameraMatrix, distCoeffs, newCameraMatrix);
+
+        // only the central pixel (the new principal point) is mapped inside of the source image
+        truth = new Mat(3, 3, CvType.CV_32F) {
+            {
+                put(0, 0, 0, 0, 0);
+                put(1, 0, 0, 3, 0);
+                put(2, 0, 0, 0, 0);
+            }
+        };
+        assertMatEqual(truth, dst, EPS);
     }
 }

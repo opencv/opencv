@@ -43,6 +43,7 @@
 #include "precomp.hpp"
 #include <limits.h>
 #include "opencv2/core/hal/intrin.hpp"
+#include "filter.hpp"
 
 /****************************************************************************************\
                      Basic Morphological Operations: Erosion & Dilation
@@ -495,6 +496,8 @@ template<class Op, class VecOp> struct MorphRowFilter : public BaseRowFilter
         anchor = _anchor;
     }
 
+    bool isStateless() const CV_OVERRIDE { return true; }
+
     void operator()(const uchar* src, uchar* dst, int width, int cn) CV_OVERRIDE
     {
         CV_INSTRUMENT_REGION();
@@ -550,6 +553,8 @@ template<class Op, class VecOp> struct MorphColumnFilter : public BaseColumnFilt
         ksize = _ksize;
         anchor = _anchor;
     }
+
+    bool isStateless() const CV_OVERRIDE { return true; }
 
     void operator()(const uchar** _src, uchar* dst, int dststep, int count, int width) CV_OVERRIDE
     {
@@ -638,7 +643,7 @@ template<class Op, class VecOp> struct MorphColumnFilter : public BaseColumnFilt
 };
 
 
-template<class Op, class VecOp> struct MorphFilter : BaseFilter
+template<class Op, class VecOp> struct MorphFilter : public BaseFilter
 {
     typedef typename Op::rtype T;
 
@@ -651,16 +656,18 @@ template<class Op, class VecOp> struct MorphFilter : BaseFilter
         std::vector<uchar> coeffs; // we do not really the values of non-zero
         // kernel elements, just their locations
         preprocess2DKernel( _kernel, coords, coeffs );
-        ptrs.resize( coords.size() );
     }
+
+    bool isStateless() const CV_OVERRIDE { return true; }
 
     void operator()(const uchar** src, uchar* dst, int dststep, int count, int width, int cn) CV_OVERRIDE
     {
         CV_INSTRUMENT_REGION();
 
         const Point* pt = &coords[0];
-        const T** kp = (const T**)&ptrs[0];
         int i, k, nz = (int)coords.size();
+        AutoBuffer<const T*> _kp(nz);
+        const T** kp = _kp.data();
         Op op;
 
         width *= cn;
@@ -671,7 +678,7 @@ template<class Op, class VecOp> struct MorphFilter : BaseFilter
             for( k = 0; k < nz; k++ )
                 kp[k] = (const T*)src[pt[k].y] + pt[k].x*cn;
 
-            i = vecOp(&ptrs[0], nz, dst, width);
+            i = vecOp((uchar**)kp, nz, dst, width);
             #if CV_ENABLE_UNROLLED
             for( ; i <= width - 4; i += 4 )
             {
@@ -700,7 +707,6 @@ template<class Op, class VecOp> struct MorphFilter : BaseFilter
     }
 
     std::vector<Point> coords;
-    std::vector<uchar*> ptrs;
     VecOp vecOp;
 };
 
@@ -718,7 +724,7 @@ Ptr<BaseRowFilter> getMorphologyRowFilter(int op, int type, int ksize, int ancho
     CV_Assert( op == MORPH_ERODE || op == MORPH_DILATE );
     if( op == MORPH_ERODE )
     {
-        if( depth == CV_8U )
+        if( depth == CV_8U || depth == CV_Bool )
             return makePtr<MorphRowFilter<MinOp<uchar>,
                                       ErodeRowVec8u> >(ksize, anchor);
         if( depth == CV_16U )
@@ -736,7 +742,7 @@ Ptr<BaseRowFilter> getMorphologyRowFilter(int op, int type, int ksize, int ancho
     }
     else
     {
-        if( depth == CV_8U )
+        if( depth == CV_8U || depth == CV_Bool )
             return makePtr<MorphRowFilter<MaxOp<uchar>,
                                       DilateRowVec8u> >(ksize, anchor);
         if( depth == CV_16U )
@@ -766,7 +772,7 @@ Ptr<BaseColumnFilter> getMorphologyColumnFilter(int op, int type, int ksize, int
     CV_Assert( op == MORPH_ERODE || op == MORPH_DILATE );
     if( op == MORPH_ERODE )
     {
-        if( depth == CV_8U )
+        if( depth == CV_8U || depth == CV_Bool )
             return makePtr<MorphColumnFilter<MinOp<uchar>,
                                          ErodeColumnVec8u> >(ksize, anchor);
         if( depth == CV_16U )
@@ -784,7 +790,7 @@ Ptr<BaseColumnFilter> getMorphologyColumnFilter(int op, int type, int ksize, int
     }
     else
     {
-        if( depth == CV_8U )
+        if( depth == CV_8U || depth == CV_Bool )
             return makePtr<MorphColumnFilter<MaxOp<uchar>,
                                          DilateColumnVec8u> >(ksize, anchor);
         if( depth == CV_16U )
@@ -813,7 +819,7 @@ Ptr<BaseFilter> getMorphologyFilter(int op, int type, const Mat& kernel, Point a
     CV_Assert( op == MORPH_ERODE || op == MORPH_DILATE );
     if( op == MORPH_ERODE )
     {
-        if( depth == CV_8U )
+        if( depth == CV_8U || depth == CV_Bool )
             return makePtr<MorphFilter<MinOp<uchar>, ErodeVec8u> >(kernel, anchor);
         if( depth == CV_16U )
             return makePtr<MorphFilter<MinOp<ushort>, ErodeVec16u> >(kernel, anchor);
@@ -826,7 +832,7 @@ Ptr<BaseFilter> getMorphologyFilter(int op, int type, const Mat& kernel, Point a
     }
     else
     {
-        if( depth == CV_8U )
+        if( depth == CV_8U || depth == CV_Bool )
             return makePtr<MorphFilter<MaxOp<uchar>, DilateVec8u> >(kernel, anchor);
         if( depth == CV_16U )
             return makePtr<MorphFilter<MaxOp<ushort>, DilateVec16u> >(kernel, anchor);

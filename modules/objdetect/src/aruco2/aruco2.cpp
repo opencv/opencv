@@ -14,13 +14,7 @@
 #include "opencl_kernels_objdetect.hpp"
 #endif
 
-//IF OpenCV 5
-#if CV_VERSION_MAJOR >= 5
-#include <opencv2/3d.hpp>
-//IF OpenCV 4
-#elif CV_VERSION_MAJOR >= 4
-#include <opencv2/calib3d.hpp>
-#endif
+#include "opencv2/geometry.hpp"
 
 namespace {
 using namespace cv;
@@ -1163,7 +1157,7 @@ std::vector<std::vector<FiducialMarker>> connectedMarkerComponents(const std::ve
         for(int i=0;i<4;i++){
             std::vector<int> indices;
             std::vector<float> dists;
-            cv::Mat query = (cv::Mat_<float>(1, 2) << markers[m][i].x, markers[m][i].y); // Single 2D query point
+            cv::Mat query(cv::Matx12f(markers[m][i].x, markers[m][i].y)); // Single 2D query point
             int n=flannIndex->radiusSearch(query, indices, dists, threshold*threshold, 4*markers.size());
             for(int x=0;x<n;x++){
                 int idx=indices[x];
@@ -1405,7 +1399,7 @@ bool detectGridBoard(InputArray image, cv::Size gridSize, DictionaryType diction
             for(int c=0;c<4;c++){
                 std::vector<int> indices;
                 std::vector<float> dists;
-                cv::Mat query = (cv::Mat_<float>(1, 2) << marker[c].x, marker[c].y); // Single 2D query point
+                cv::Mat query(cv::Matx12f(marker[c].x, marker[c].y)); // Single 2D query point
                 int nn=findex->radiusSearch(query, indices, dists, threshold*threshold, marker.size());
                 nn=std::min(nn,int(indices.size()));//flann bug in <4.13
                 for(int ix=0;ix<nn;ix++){

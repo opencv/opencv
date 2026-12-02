@@ -27,9 +27,9 @@ int main(int argc, char *argv[])
     } else {
         // Approximate intrinsics when no calibration is available
         double f = image.cols;
-        cameraMatrix = (Mat_<double>(3, 3) << f, 0, image.cols / 2.0,
-                                              0, f, image.rows / 2.0,
-                                              0, 0, 1);
+        cameraMatrix = Mat(Matx33d(f, 0, image.cols / 2.0,
+                                   0, f, image.rows / 2.0,
+                                   0, 0, 1));
         distCoeffs = Mat::zeros(1, 5, CV_64F);
     }
 

@@ -31,9 +31,9 @@
         "aruco2_Diamond": ["Diamond"],
         "aruco2_FractalMarker": ["FractalMarker"],
         "aruco2_DetectionParameters": ["DetectionParameters"],
-        "mcc_CheckerDetector": ["process", "getBestColorChecker", "getListColorChecker", "create", "draw", "getRefColors", "setDetectionParams", "getDetectionParams", "setColorChartType", "getColorChartType", "setUseDnnModel", "getUseDnnModel"],
-        "mcc_DetectorParameters": ["DetectorParametersMCC"],
-        "mcc_Checker": ["setTarget", "setBox", "setChartsRGB", "setChartsYCbCr", "setCost", "setCenter", "getTarget", "getBox", "getColorCharts", "getChartsRGB", "getChartsYCbCr", "getCost", "getCenter"],
+        "mcc_CCheckerDetector": ["process", "processWithROI", "getBestColorChecker", "create", "getRefColors", "setDetectionParams", "setColorChartType", "getColorChartType", "setUseDnnModel", "getUseDnnModel"],
+        "mcc_DetectorParametersMCC": ["DetectorParametersMCC"],
+        "mcc_CChecker": ["create", "setTarget", "setBox", "setChartsRGB", "setChartsYCbCr", "setCost", "setCenter", "getTarget", "getBox", "getColorCharts", "getChartsRGB", "getChartsYCbCr", "getCost", "getCenter"],
         "FaceDetectorYN": ["setInputSize", "getInputSize", "setScoreThreshold", "getScoreThreshold", "setNMSThreshold", "getNMSThreshold", "setTopK", "getTopK", "detect", "create"]
     },
     "namespace_prefix_override":

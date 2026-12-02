@@ -5,14 +5,24 @@
 // Third party copyrights are property of their respective owners.
 
 #include <opencv2/dnn/all_layers.hpp>
+#include <opencv2/dnn/shape_utils.hpp>
 #include "opencv2/core/hal/intrin.hpp"
+#include "opencv2/core/fast_math.hpp"
 #include <math.h>
+#include <cfloat>
+#include <algorithm>
 
 namespace cv {
 namespace dnn {
 CV_CPU_OPTIMIZATION_NAMESPACE_BEGIN
 
 cv::dnn::ActivationFunc getActivationFunc_(int type);
+
+// Per-row softmax over a contiguous Mat axis.
+void softmax_(Mat &dst, const Mat &src, int axis, int axisBias, int axisStep, float scale, bool logSoftmax);
+
+// Fused clamp on a single contiguous chunk, 4x unrolled. Used by clip_layer.
+void clampFloatChunk_(const float* src, float* dst, size_t n, float lo, float hi);
 
 CV_CPU_OPTIMIZATION_NAMESPACE_END
 }}
@@ -87,12 +97,30 @@ static void activationSigmoid(const void* input, void* output,
     size_t i = 0;
 #if (CV_SIMD || CV_SIMD_SCALABLE)
     const int vlanes = VTraits<v_float32>::vlanes();
-    v_float32 one = vx_setall_f32(1.f), z = vx_setzero_f32();
+    const size_t step2 = (size_t)vlanes * 2;
+
+    v_float32 one = vx_setall_f32(1.f);
+    v_float32 min_val = vx_setall_f32(-80.f), max_val = vx_setall_f32(88.f);
+
+    // Using identity: 1 / (1 + exp(-x)) == 1 - (1 / (1 + exp(x))).
+    // Clamping x to [-80.f, 88.f] prevents v_exp overflow and subnormal underflow.
+    for (; i + step2 <= len; i += step2) {
+        v_float32 x0 = vx_load(inp + i);
+        v_float32 x1 = vx_load(inp + i + vlanes);
+
+        x0 = v_min(v_max(x0, min_val), max_val);
+        x1 = v_min(v_max(x1, min_val), max_val);
+
+        v_float32 y0 = v_sub(one, v_div(one, v_add(one, v_exp(x0))));
+        v_float32 y1 = v_sub(one, v_div(one, v_add(one, v_exp(x1))));
+
+        vx_store(out + i, y0);
+        vx_store(out + i + vlanes, y1);
+    }
     for (; i + vlanes <= len; i += vlanes) {
         v_float32 x = vx_load(inp + i);
-        v_float32 t = v_exp(v_sub(z, x));
-        t = v_div(one, v_add(one, t));
-        vx_store(out + i, t);
+        x = v_min(v_max(x, min_val), max_val);
+        vx_store(out + i, v_sub(one, v_div(one, v_add(one, v_exp(x)))));
     }
 #endif
     for (; i < len; i++) {
@@ -111,9 +139,15 @@ static void activationTanH(const void* input, void* output,
 #if (CV_SIMD || CV_SIMD_SCALABLE)
     const int vlanes = VTraits<v_float32>::vlanes();
     v_float32 one = vx_setall_f32(1.f), two = vx_setall_f32(2.f);
+    // Clamp 2x to [-18, 18]: tanh already saturates to +-1.f in float at |x| = 9, so this
+    // costs no accuracy, and it keeps exp(2x) out of the range where v_div() breaks down.
+    // Same solution as in activationGELUApprox()
+    // see details in https://github.com/opencv/opencv/issues/30474
+    v_float32 min_val = vx_setall_f32(-18.f), max_val = vx_setall_f32(18.f);
     for (; i + vlanes <= len; i += vlanes) {
         v_float32 x = vx_load(inp + i);
-        v_float32 e2x = v_exp(v_mul(two, x));
+        v_float32 z = v_min(v_max(v_mul(two, x), min_val), max_val);
+        v_float32 e2x = v_exp(z);
         v_float32 t = v_div(v_sub(e2x, one), v_add(e2x, one));
         vx_store(out + i, t);
     }
@@ -300,6 +334,300 @@ static void activationClip(const void* input, void* output,
     }
 }
 
+void clampFloatChunk_(const float* src, float* dst, size_t n, float lo, float hi) {
+    size_t i = 0;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+    const int lanes = VTraits<v_float32>::vlanes();
+    v_float32 vlo = vx_setall_f32(lo);
+    v_float32 vhi = vx_setall_f32(hi);
+    for (; i + lanes * 4 <= n; i += lanes * 4) {
+        v_store(dst + i,             v_min(v_max(vx_load(src + i),             vlo), vhi));
+        v_store(dst + i + lanes,     v_min(v_max(vx_load(src + i + lanes),     vlo), vhi));
+        v_store(dst + i + lanes * 2, v_min(v_max(vx_load(src + i + lanes * 2), vlo), vhi));
+        v_store(dst + i + lanes * 3, v_min(v_max(vx_load(src + i + lanes * 3), vlo), vhi));
+    }
+    for (; i + lanes <= n; i += lanes)
+        v_store(dst + i, v_min(v_max(vx_load(src + i), vlo), vhi));
+#endif
+    for (; i < n; i++)
+        dst[i] = std::min(std::max(src[i], lo), hi);
+}
+
+void softmax_(Mat &dst, const Mat &src, int axis, int axisBias, int axisStep, float scale, bool logSoftmax) {
+    CV_Assert(src.type() == CV_32F);
+    CV_Assert(src.isContinuous() && dst.isContinuous());
+    CV_Assert(src.size == dst.size);
+    axis = normalize_axis(axis, src.dims);
+
+    size_t outerSize = src.total(0, axis),
+           innerSize = src.total(axis + 1);
+
+    const float *srcPtr = src.ptr<float>();
+    float *dstPtr = dst.ptr<float>();
+
+    size_t outerStep = src.total(axis);
+    size_t cnStep = src.total(axis + 1);
+
+    // multi-threads: weight by axisStep so axis=-1 with small outerSize*innerSize
+    // (e.g. [4,256,13294] -> 1024 tasks of 13294 elems) still parallelizes.
+    size_t totalTasks = outerSize * innerSize;
+    double nstripes = (double) totalTasks * (double) axisStep / 8192.0;
+    if (nstripes < 1.0) nstripes = 1.0;
+    size_t channelAxis = (axisStep + 7) & -8;
+
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+    const int nlanes = VTraits<v_float32>::vlanes();
+#endif
+
+    parallel_for_(Range(0, (int) totalTasks), [&](const Range &range) {
+        AutoBuffer<float> axisBuf_(channelAxis);
+        float *axisBuf = axisBuf_.data();
+
+        for (size_t i = range.start; i < range.end; i++) {
+            size_t outerDim = i / innerSize;
+            size_t innerDim = i % innerSize;
+            size_t srcOffset = outerDim * outerStep + innerDim;
+            size_t _cnDim = 0;
+#if CV_ENABLE_UNROLLED && defined(_M_ARM64)
+            for (; _cnDim + 3 < axisStep; _cnDim += 4) {
+                axisBuf[_cnDim + 0] = srcPtr[srcOffset + (_cnDim + 0 + axisBias) * cnStep];
+                axisBuf[_cnDim + 1] = srcPtr[srcOffset + (_cnDim + 1 + axisBias) * cnStep];
+                axisBuf[_cnDim + 2] = srcPtr[srcOffset + (_cnDim + 2 + axisBias) * cnStep];
+                axisBuf[_cnDim + 3] = srcPtr[srcOffset + (_cnDim + 3 + axisBias) * cnStep];
+            }
+#endif
+            for (; _cnDim < axisStep; _cnDim++)
+                axisBuf[_cnDim] = srcPtr[srcOffset + (_cnDim + axisBias) * cnStep];
+
+            float maxVal = -FLT_MAX;
+            int cnDim = 0;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+            v_float32 vmax = vx_setall_f32(-FLT_MAX);
+            for (; cnDim < axisStep; cnDim += nlanes) {
+                if (cnDim > axisStep - nlanes) {
+                    if (cnDim == 0) { break; }
+                    cnDim = axisStep - nlanes;
+                }
+                v_float32 val = vx_load(axisBuf + cnDim);
+                vmax = v_max(vmax, val);
+            }
+            maxVal = v_reduce_max(vmax);
+#endif
+            for (; cnDim < axisStep; cnDim++) {
+                maxVal = std::max(maxVal, axisBuf[cnDim]);
+            }
+
+            // Fuse the input scale into the centered exp: softmax(x*scale) where
+            // exp((x - maxVal) * scale) is numerically equivalent to pre-multiplying.
+            float s = 0.f;
+            cnDim = 0;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+            v_float32 vs = vx_setzero_f32();
+            vmax = vx_setall_f32(maxVal);
+            v_float32 vscale = vx_setall_f32(scale);
+            for (; cnDim <= axisStep - nlanes; cnDim += nlanes) {
+                v_float32 val = vx_load(axisBuf + cnDim);
+                val = v_mul(v_sub(val, vmax), vscale);
+                val = v_exp(val);
+                vs = v_add(vs, val);
+                v_store(axisBuf + cnDim, val);
+            }
+            s = v_reduce_sum(vs);
+#endif
+            for (; cnDim < axisStep; cnDim++) {
+                axisBuf[cnDim] = expf((axisBuf[cnDim] - maxVal) * scale);
+                s += axisBuf[cnDim];
+            }
+
+            if (logSoftmax) {
+                // log(softmax(x)) underflows to -inf once x is far below the maximum,
+                // so compute (x - max) * scale - log(sum(exp((x - max) * scale))) instead.
+                const float logSum = std::log(s);
+                for (_cnDim = 0; _cnDim < axisStep; _cnDim++) {
+                    const size_t idx = srcOffset + (_cnDim + axisBias) * cnStep;
+                    dstPtr[idx] = (srcPtr[idx] - maxVal) * scale - logSum;
+                }
+                continue;
+            }
+
+            _cnDim = 0;
+            if (s == 0.f || cvIsInf(1.f / s)) {
+                for (; _cnDim < axisStep; _cnDim++)
+                    dstPtr[srcOffset + (_cnDim + axisBias) * cnStep] = 0.f;
+            } else {
+                s = 1.f / s;
+#if CV_ENABLE_UNROLLED && defined(_M_ARM64)
+                for (; _cnDim + 3 < axisStep; _cnDim += 4) {
+                    dstPtr[srcOffset + (_cnDim + 0 + axisBias) * cnStep] = axisBuf[_cnDim + 0] * s;
+                    dstPtr[srcOffset + (_cnDim + 1 + axisBias) * cnStep] = axisBuf[_cnDim + 1] * s;
+                    dstPtr[srcOffset + (_cnDim + 2 + axisBias) * cnStep] = axisBuf[_cnDim + 2] * s;
+                    dstPtr[srcOffset + (_cnDim + 3 + axisBias) * cnStep] = axisBuf[_cnDim + 3] * s;
+                }
+#endif
+                for (; _cnDim < axisStep; _cnDim++)
+                    dstPtr[srcOffset + (_cnDim + axisBias) * cnStep] = axisBuf[_cnDim] * s;
+            }
+        }
+    }, nstripes);
+}
+
+static void activationLog(const void* input, void* output, size_t len, const float*)
+{
+    const float* inp = (const float*)input; float* out = (float*)output; size_t i = 0;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+    const int vlanes = VTraits<v_float32>::vlanes();
+    for (; i + vlanes <= len; i += vlanes) vx_store(out + i, v_log(vx_load(inp + i)));
+#endif
+    for (; i < len; i++) out[i] = logf(inp[i]);
+}
+static void activationErf(const void* input, void* output, size_t len, const float*)
+{
+    const float* inp = (const float*)input; float* out = (float*)output; size_t i = 0;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+    const int vlanes = VTraits<v_float32>::vlanes();
+    for (; i + vlanes <= len; i += vlanes) vx_store(out + i, v_erf(vx_load(inp + i)));
+#endif
+    for (; i < len; i++) out[i] = erff(inp[i]);
+}
+static void activationExp(const void* input, void* output, size_t len, const float* params)
+{
+    const float* inp = (const float*)input; float* out = (float*)output; size_t i = 0;
+    const float nscale = params[0], nshift = params[1];
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+    const int vlanes = VTraits<v_float32>::vlanes();
+    v_float32 vsc = vx_setall_f32(nscale), vsh = vx_setall_f32(nshift);
+    for (; i + vlanes <= len; i += vlanes) vx_store(out + i, v_exp(v_fma(vx_load(inp + i), vsc, vsh)));
+#endif
+    for (; i < len; i++) out[i] = expf(inp[i] * nscale + nshift);
+}
+static void activationSin(const void* input, void* output, size_t len, const float*)
+{
+    const float* inp = (const float*)input; float* out = (float*)output; size_t i = 0;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+    const int vlanes = VTraits<v_float32>::vlanes();
+    for (; i + vlanes <= len; i += vlanes) vx_store(out + i, v_sin(vx_load(inp + i)));
+#endif
+    for (; i < len; i++) out[i] = sinf(inp[i]);
+}
+static void activationCos(const void* input, void* output, size_t len, const float*)
+{
+    const float* inp = (const float*)input; float* out = (float*)output; size_t i = 0;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+    const int vlanes = VTraits<v_float32>::vlanes();
+    for (; i + vlanes <= len; i += vlanes) vx_store(out + i, v_cos(vx_load(inp + i)));
+#endif
+    for (; i < len; i++) out[i] = cosf(inp[i]);
+}
+static void activationSinh(const void* input, void* output, size_t len, const float*)
+{
+    const float* inp = (const float*)input; float* out = (float*)output; size_t i = 0;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+    const int vlanes = VTraits<v_float32>::vlanes();
+    v_float32 half = vx_setall_f32(0.5f), z = vx_setzero_f32();
+    for (; i + vlanes <= len; i += vlanes) {
+        v_float32 x = vx_load(inp + i);
+        vx_store(out + i, v_mul(half, v_sub(v_exp(x), v_exp(v_sub(z, x)))));
+    }
+#endif
+    for (; i < len; i++) out[i] = sinhf(inp[i]);
+}
+static void activationCosh(const void* input, void* output, size_t len, const float*)
+{
+    const float* inp = (const float*)input; float* out = (float*)output; size_t i = 0;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+    const int vlanes = VTraits<v_float32>::vlanes();
+    v_float32 half = vx_setall_f32(0.5f), z = vx_setzero_f32();
+    for (; i + vlanes <= len; i += vlanes) {
+        v_float32 x = vx_load(inp + i);
+        vx_store(out + i, v_mul(half, v_add(v_exp(x), v_exp(v_sub(z, x)))));
+    }
+#endif
+    for (; i < len; i++) out[i] = coshf(inp[i]);
+}
+static void activationTan(const void* input, void* output, size_t len, const float*)
+{
+    const float* inp = (const float*)input; float* out = (float*)output; size_t i = 0;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+    const int vlanes = VTraits<v_float32>::vlanes();
+    for (; i + vlanes <= len; i += vlanes) {
+        v_float32 x = vx_load(inp + i);
+        vx_store(out + i, v_div(v_sin(x), v_cos(x)));
+    }
+#endif
+    for (; i < len; i++) out[i] = tanf(inp[i]);
+}
+static void activationSoftplus(const void* input, void* output, size_t len, const float*)
+{
+    const float* inp = (const float*)input; float* out = (float*)output; size_t i = 0;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+    const int vlanes = VTraits<v_float32>::vlanes();
+    const v_float32 one = vx_setall_f32(1.f), zero = vx_setzero_f32();
+    for (; i + vlanes <= len; i += vlanes) {
+        v_float32 x = vx_load(inp + i);
+        const v_float32 u = v_exp(v_sub(zero, v_abs(x)));
+        const v_float32 sum = v_add(one, u);
+        // Account for rounding in 1 + u when the negative tail is small.
+        const v_float32 correction = v_div(v_sub(u, v_sub(sum, one)), sum);
+        vx_store(out + i, v_add(v_max(x, zero), v_add(v_log(sum), correction)));
+    }
+#endif
+    for (; i < len; i++) out[i] = std::max(inp[i], 0.f) + std::log1p(std::exp(-std::abs(inp[i])));
+}
+static void activationBNLL(const void* input, void* output, size_t len, const float*)
+{
+    const float* inp = (const float*)input; float* out = (float*)output; size_t i = 0;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+    const int vlanes = VTraits<v_float32>::vlanes();
+    v_float32 one = vx_setall_f32(1.f), z = vx_setzero_f32();
+    for (; i + vlanes <= len; i += vlanes) {
+        v_float32 x = vx_load(inp + i);
+        vx_store(out + i, v_add(v_max(x, z), v_log(v_add(one, v_exp(v_sub(z, v_abs(x)))))));
+    }
+#endif
+    for (; i < len; i++) { float a = inp[i]; out[i] = std::max(a, 0.f) + logf(1.f + expf(-std::abs(a))); }
+}
+static void activationAsinh(const void* input, void* output, size_t len, const float*)
+{
+    const float* inp = (const float*)input; float* out = (float*)output; size_t i = 0;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+    const int vlanes = VTraits<v_float32>::vlanes();
+    v_float32 one = vx_setall_f32(1.f), z = vx_setzero_f32();
+    for (; i + vlanes <= len; i += vlanes) {
+        v_float32 x = vx_load(inp + i), ax = v_abs(x);
+        v_float32 t = v_log(v_add(ax, v_sqrt(v_add(v_mul(x, x), one))));
+        vx_store(out + i, v_select(v_lt(x, z), v_sub(z, t), t));
+    }
+#endif
+    for (; i < len; i++) out[i] = asinhf(inp[i]);
+}
+static void activationAcosh(const void* input, void* output, size_t len, const float*)
+{
+    const float* inp = (const float*)input; float* out = (float*)output; size_t i = 0;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+    const int vlanes = VTraits<v_float32>::vlanes();
+    v_float32 one = vx_setall_f32(1.f);
+    for (; i + vlanes <= len; i += vlanes) {
+        v_float32 x = vx_load(inp + i);
+        vx_store(out + i, v_log(v_add(x, v_sqrt(v_sub(v_mul(x, x), one)))));
+    }
+#endif
+    for (; i < len; i++) out[i] = acoshf(inp[i]);
+}
+static void activationAtanh(const void* input, void* output, size_t len, const float*)
+{
+    const float* inp = (const float*)input; float* out = (float*)output; size_t i = 0;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+    const int vlanes = VTraits<v_float32>::vlanes();
+    v_float32 one = vx_setall_f32(1.f), half = vx_setall_f32(0.5f);
+    for (; i + vlanes <= len; i += vlanes) {
+        v_float32 x = vx_load(inp + i);
+        vx_store(out + i, v_mul(half, v_log(v_div(v_add(one, x), v_sub(one, x)))));
+    }
+#endif
+    for (; i < len; i++) out[i] = atanhf(inp[i]);
+}
+
+
 ActivationFunc getActivationFunc_(int type)
 {
     switch (type) {
@@ -314,6 +642,19 @@ ActivationFunc getActivationFunc_(int type)
     case ACTIV_GELU_APPROX: return activationGELUApprox;
     case ACTIV_RELU: return activationReLU;
     case ACTIV_CLIP: return activationClip;
+    case ACTIV_LOG: return activationLog;
+    case ACTIV_ERF: return activationErf;
+    case ACTIV_EXP: return activationExp;
+    case ACTIV_SIN: return activationSin;
+    case ACTIV_COS: return activationCos;
+    case ACTIV_SINH: return activationSinh;
+    case ACTIV_COSH: return activationCosh;
+    case ACTIV_TAN: return activationTan;
+    case ACTIV_SOFTPLUS: return activationSoftplus;
+    case ACTIV_BNLL: return activationBNLL;
+    case ACTIV_ASINH: return activationAsinh;
+    case ACTIV_ACOSH: return activationAcosh;
+    case ACTIV_ATANH: return activationAtanh;
     default: return nullptr;
     }
 }

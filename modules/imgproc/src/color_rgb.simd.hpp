@@ -125,9 +125,18 @@ struct RGB2RGB
 #if (CV_SIMD || CV_SIMD_SCALABLE)
         const int vsize = VTraits<vt>::vlanes();
 
-        for(; i <= n-vsize;
+        for(; i < n;
             i += vsize, src += vsize*scn, dst += vsize*dcn)
         {
+            if ( i > n - vsize ) {
+                if (i == 0 || src == dst) {
+                    break;
+                }
+                int backup = i - (n - vsize);
+                i = n - vsize;
+                src -= backup * scn;
+                dst -= backup * dcn;
+            }
             vt a, b, c, d;
             if(scn == 4)
             {
@@ -139,11 +148,7 @@ struct RGB2RGB
                 d = v_set<_Tp>::set(alphav);
             }
             if(bi == 2) {
-                #if CV_SIMD_SCALABLE
-                auto t = a; a = c; c = t; // swap(a, c);
-                #else
-                swap(a, c);
-                #endif
+                v_swap(a, c);
             }
 
             if(dcn == 4)
@@ -193,9 +198,18 @@ struct RGB5x52RGB
 #if (CV_SIMD || CV_SIMD_SCALABLE)
         const int vsize = VTraits<v_uint8>::vlanes();
         v_uint8 vz = vx_setzero_u8(), vn0 = vx_setall_u8(255);
-        for(; i <= n-vsize;
+        for(; i < n;
             i += vsize, src += vsize*sizeof(ushort), dst += vsize*dcn)
         {
+            if ( i > n - vsize ) {
+                if (i == 0 || src == dst) {
+                    break;
+                }
+                int backup = i - (n - vsize);
+                i = n - vsize;
+                src -= backup * sizeof(ushort);
+                dst -= backup * dcn;
+            }
             v_uint16 t0 = v_reinterpret_as_u16(vx_load(src));
             v_uint16 t1 = v_reinterpret_as_u16(vx_load(src +
                                                        sizeof(ushort)*VTraits<v_uint16>::vlanes()));
@@ -235,11 +249,7 @@ struct RGB5x52RGB
             r = v_pack(r0, r1);
 
             if(bidx == 2) {
-                #if CV_SIMD_SCALABLE
-                auto t = r; r = b; b = t; // swap(b, r);
-                #else
-                swap(b, r);
-                #endif
+                v_swap(b, r);
             }
             if(dcn == 4)
             {
@@ -304,9 +314,18 @@ struct RGB2RGB5x5
         v_uint16 vn7 = vx_setall_u16((ushort)(~7));
         v_uint16 vz = vx_setzero_u16();
         v_uint8 v7 = vx_setall_u8((uchar)(~7));
-        for(; i <= n-vsize;
+        for(; i < n;
             i += vsize, src += vsize*scn, dst += vsize*sizeof(ushort))
         {
+            if ( i > n - vsize ) {
+                if (i == 0 || src == dst) {
+                    break;
+                }
+                int backup = i - (n - vsize);
+                i = n - vsize;
+                src -= backup * scn;
+                dst -= backup * sizeof(ushort);
+            }
             v_uint8 r, g, b, a;
             if(scn == 3)
             {
@@ -318,11 +337,7 @@ struct RGB2RGB5x5
                 v_load_deinterleave(src, b, g, r, a);
             }
             if(bidx == 2){
-                #if CV_SIMD_SCALABLE
-                auto t = r; r = b; b = t; // swap(b, r);
-                #else
-                swap(b, r);
-                #endif
+                v_swap(b, r);
             }
 
             r = v_and(r, v7);
@@ -399,9 +414,18 @@ struct Gray2RGB
 #if (CV_SIMD || CV_SIMD_SCALABLE)
         const int vsize = VTraits<vt>::vlanes();
         vt valpha = v_set<_Tp>::set(alpha);
-        for(; i <= n-vsize;
+        for(; i < n;
             i += vsize, src += vsize, dst += vsize*dcn)
         {
+            if ( i > n - vsize ) {
+                if (i == 0 || src == dst) {
+                    break;
+                }
+                int backup = i - (n - vsize);
+                i = n - vsize;
+                src -= backup;
+                dst -= backup * dcn;
+            }
             vt g = vx_load(src);
 
             if(dcn == 3)
@@ -441,9 +465,18 @@ struct Gray2RGB5x5
 #if (CV_SIMD || CV_SIMD_SCALABLE)
         const int vsize = VTraits<v_uint16>::vlanes();
         v_uint16 v3 = vx_setall_u16((ushort)(~3));
-        for(; i <= n-vsize;
+        for(; i < n;
             i += vsize, src += vsize, dst += vsize*sizeof(ushort))
         {
+            if ( i > n - vsize ) {
+                if (i == 0 || src == dst) {
+                    break;
+                }
+                int backup = i - (n - vsize);
+                i = n - vsize;
+                src -= backup;
+                dst -= backup * sizeof(ushort);
+            }
             v_uint8 t8 = vx_load_low(src);
             v_uint16 t = v_expand_low(t8);
 
@@ -484,6 +517,21 @@ struct Gray2RGB5x5
 };
 
 
+// The vector kernels cover a remainder by rewinding the final block so it ends at n, which
+// re-reads source pixels already visited. If dst overlaps src (identical or partially
+// overlapping storage) an earlier store may have overwritten data that re-read needs. Rewind
+// only when the two byte ranges are disjoint; otherwise finish the remainder with the scalar
+// loop, which reads each pixel before it can be overwritten.
+// This must be evaluated on the original pointers: once the loop advances src by
+// vsize*scn and dst by vsize, comparing them (src == dst) no longer detects overlap.
+template<typename _Tp>
+static inline bool rgb2grayBuffersDisjoint(const _Tp* src, _Tp* dst, int n, int scn)
+{
+    const uintptr_t s0 = (uintptr_t)src, d0 = (uintptr_t)dst;
+    return (s0 + (uintptr_t)n * (uintptr_t)scn * sizeof(_Tp) <= d0) ||
+           (d0 + (uintptr_t)n * sizeof(_Tp) <= s0);
+}
+
 struct RGB5x52Gray
 {
     typedef uchar channel_type;
@@ -502,6 +550,9 @@ struct RGB5x52Gray
     {
         int gb = greenBits;
         int i = 0;
+        // Each pixel is 2 source bytes (scn = 2) and 1 destination byte.
+        const bool disjoint = rgb2grayBuffersDisjoint(src, dst, n, 2);
+        CV_UNUSED(disjoint);
 #if (CV_SIMD || CV_SIMD_SCALABLE)
         const int vsize = VTraits<v_uint16>::vlanes();
 
@@ -512,9 +563,18 @@ struct RGB5x52Gray
         v_zip(vx_setall_s16(RY), vx_setall_s16( 1), r12y, dummy);
         v_int16 delta = vx_setall_s16(1 << (shift-1));
 
-        for(; i <= n-vsize;
+        for(; i < n;
             i += vsize, src += vsize*sizeof(ushort), dst += vsize)
         {
+            if ( i > n - vsize ) {
+                if (i == 0 || !disjoint) {
+                    break;
+                }
+                int backup = i - (n - vsize);
+                i = n - vsize;
+                src -= backup * sizeof(ushort);
+                dst -= backup;
+            }
             v_uint16 t = vx_load((ushort*)src);
 
             v_uint16 r, g, b;
@@ -626,11 +686,21 @@ struct RGB2Gray<float>
         float cb = coeffs[0], cg = coeffs[1], cr = coeffs[2];
 
 #if (CV_SIMD || CV_SIMD_SCALABLE)
+        const bool disjoint = rgb2grayBuffersDisjoint(src, dst, n, scn);
         const int vsize = VTraits<v_float32>::vlanes();
         v_float32 rv = vx_setall_f32(cr), gv = vx_setall_f32(cg), bv = vx_setall_f32(cb);
-        for(; i <= n-vsize;
+        for(; i < n;
             i += vsize, src += vsize*scn, dst += vsize)
         {
+            if ( i > n - vsize ) {
+                if (i == 0 || !disjoint) {
+                    break;
+                }
+                int backup = i - (n - vsize);
+                i = n - vsize;
+                src -= backup * scn;
+                dst -= backup;
+            }
             v_float32 r, g, b, a;
             if(scn == 3)
             {
@@ -683,18 +753,89 @@ struct RGB2Gray<uchar>
         short cb = coeffs[0], cg = coeffs[1], cr = coeffs[2];
         int i = 0;
 
+        // See rgb2grayBuffersDisjoint: rewinding the final block is only safe when the
+        // source and destination byte ranges do not overlap.
+        [[maybe_unused]] const bool disjoint = rgb2grayBuffersDisjoint(src, dst, n, scn);
+
+#if CV_AVX512_SKX
+        // Bit-exact x86 fast paths. BGRA: no channel deinterleave at all - the 4-byte
+        // pixel feeds vpmaddwd directly. BGR (VBMI): vpermb deinterleaves into b/g pairs
+        // + r, then one vpmaddwd (b*cb+g*cg) and one vpmulld (r*cr). Full 15-bit -> maxErr 0.
+        const __m512i vdelta = _mm512_set1_epi32(1 << (shift - 1));
+        // The final block is clamped to [n-16, n) so any remainder is covered by one
+        // overlapping store instead of a scalar tail; hence these kernels need `disjoint`.
+        if (n >= 16 && scn == 4 && disjoint)
+        {
+            const __m512i coef = _mm512_set1_epi64(((int64_t)cr << 32) | ((int64_t)((uint16_t)cg) << 16) | (uint16_t)cb);
+            const __m512i idxEven = _mm512_setr_epi32(0,2,4,6,8,10,12,14, 16,18,20,22,24,26,28,30);
+            const __m512i idxOdd  = _mm512_setr_epi32(1,3,5,7,9,11,13,15, 17,19,21,23,25,27,29,31);
+            auto do16 = [&](int j)
+            {
+                __m512i a = _mm512_madd_epi16(_mm512_cvtepu8_epi16(_mm256_loadu_si256((const __m256i*)(src + (size_t)j*4))),    coef);
+                __m512i b = _mm512_madd_epi16(_mm512_cvtepu8_epi16(_mm256_loadu_si256((const __m256i*)(src + (size_t)j*4 + 32))), coef);
+                __m512i bg = _mm512_permutex2var_epi32(a, idxEven, b);
+                __m512i rr = _mm512_permutex2var_epi32(a, idxOdd,  b);
+                __m512i y  = _mm512_srli_epi32(_mm512_add_epi32(_mm512_add_epi32(bg, rr), vdelta), shift);
+                _mm_storeu_si128((__m128i*)(dst + j), _mm512_cvtusepi32_epi8(y));
+            };
+            for (; i <= n - 16; i += 16) do16(i);
+            if (i < n) do16(n - 16);
+            return;
+        }
+#if CV_AVX_512VBMI
+        if (n >= 16 && scn == 3 && disjoint)
+        {
+            static const uint8_t idxb[64] = {
+                0,1, 3,4, 6,7, 9,10, 12,13, 15,16, 18,19, 21,22, 24,25, 27,28, 30,31, 33,34, 36,37, 39,40, 42,43, 45,46,
+                2,5,8,11,14,17,20,23,26,29,32,35,38,41,44,47, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 };
+            const __m512i vidx    = _mm512_loadu_si512(idxb);
+            const __m512i coef_bg = _mm512_set1_epi32(((uint32_t)((uint16_t)cg) << 16) | (uint16_t)cb);
+            const __m512i vcr     = _mm512_set1_epi32(cr);
+            auto do16 = [&](int j)
+            {
+                __m512i s    = _mm512_maskz_loadu_epi8(0x0000FFFFFFFFFFFFULL, src + (size_t)j*3);
+                __m512i perm = _mm512_permutexvar_epi8(vidx, s);
+                __m256i bg   = _mm512_castsi512_si256(perm);
+                __m128i r8   = _mm512_extracti32x4_epi32(perm, 2);
+                __m512i bgs  = _mm512_madd_epi16(_mm512_cvtepu8_epi16(bg), coef_bg);
+                __m512i y    = _mm512_add_epi32(bgs, _mm512_mullo_epi32(_mm512_cvtepu8_epi32(r8), vcr));
+                y = _mm512_srli_epi32(_mm512_add_epi32(y, vdelta), shift);
+                _mm_storeu_si128((__m128i*)(dst + j), _mm512_cvtusepi32_epi8(y));
+            };
+            for (; i <= n - 16; i += 16) do16(i);
+            if (i < n) do16(n - 16);
+            return;
+        }
+#endif // CV_AVX_512VBMI
+#endif // CV_AVX512_SKX
+
 #if (CV_SIMD || CV_SIMD_SCALABLE)
         const int vsize = VTraits<v_uint8>::vlanes();
+#if CV_NEON
+        const v_int16 vcb = vx_setall_s16(cb), vcg = vx_setall_s16(cg), vcr = vx_setall_s16(cr);
+        const v_int32 vdelta32 = vx_setall_s32(1 << (shift-1));
+#else
         v_int16 bg2y;
         v_int16 r12y;
         v_int16 dummy;
         v_zip(vx_setall_s16(cb), vx_setall_s16(cg), bg2y, dummy);
         v_zip(vx_setall_s16(cr), vx_setall_s16( 1), r12y, dummy);
         v_int16 delta = vx_setall_s16(1 << (shift-1));
+#endif
 
-        for( ; i <= n-vsize;
+        for( ; i < n;
              i += vsize, src += scn*vsize, dst += vsize)
         {
+            if ( i > n - vsize ) {
+                // Do not rewind over overlapping buffers; the scalar loop below finishes.
+                if (i == 0 || !disjoint) {
+                    break;
+                }
+                int backup = i - (n - vsize);
+                i = n - vsize;
+                src -= backup * scn;
+                dst -= backup;
+            }
             v_uint8 r, g, b, a;
             if(scn == 3)
             {
@@ -712,6 +853,22 @@ struct RGB2Gray<uchar>
             v_expand(g, g0, g1);
             v_expand(b, b0, b1);
 
+            v_uint32 y00, y01, y10, y11;
+#if CV_NEON
+            {
+                v_int32 pb00, pb01, pb10, pb11, pg00, pg01, pg10, pg11, pr00, pr01, pr10, pr11;
+                v_mul_expand(v_reinterpret_as_s16(b0), vcb, pb00, pb01);
+                v_mul_expand(v_reinterpret_as_s16(b1), vcb, pb10, pb11);
+                v_mul_expand(v_reinterpret_as_s16(g0), vcg, pg00, pg01);
+                v_mul_expand(v_reinterpret_as_s16(g1), vcg, pg10, pg11);
+                v_mul_expand(v_reinterpret_as_s16(r0), vcr, pr00, pr01);
+                v_mul_expand(v_reinterpret_as_s16(r1), vcr, pr10, pr11);
+                y00 = v_shr<shift>(v_reinterpret_as_u32(v_add(v_add(pb00, pg00), v_add(pr00, vdelta32))));
+                y01 = v_shr<shift>(v_reinterpret_as_u32(v_add(v_add(pb01, pg01), v_add(pr01, vdelta32))));
+                y10 = v_shr<shift>(v_reinterpret_as_u32(v_add(v_add(pb10, pg10), v_add(pr10, vdelta32))));
+                y11 = v_shr<shift>(v_reinterpret_as_u32(v_add(v_add(pb11, pg11), v_add(pr11, vdelta32))));
+            }
+#else
             v_int16 bg00, bg01, bg10, bg11;
             v_int16 rd00, rd01, rd10, rd11;
             v_zip(v_reinterpret_as_s16(b0), v_reinterpret_as_s16(g0), bg00, bg01);
@@ -719,11 +876,11 @@ struct RGB2Gray<uchar>
             v_zip(v_reinterpret_as_s16(r0), delta, rd00, rd01);
             v_zip(v_reinterpret_as_s16(r1), delta, rd10, rd11);
 
-            v_uint32 y00, y01, y10, y11;
             y00 = v_shr<shift>(v_reinterpret_as_u32(v_add(v_dotprod(bg00, bg2y), v_dotprod(rd00, r12y))));
             y01 = v_shr<shift>(v_reinterpret_as_u32(v_add(v_dotprod(bg01, bg2y), v_dotprod(rd01, r12y))));
             y10 = v_shr<shift>(v_reinterpret_as_u32(v_add(v_dotprod(bg10, bg2y), v_dotprod(rd10, r12y))));
             y11 = v_shr<shift>(v_reinterpret_as_u32(v_add(v_dotprod(bg11, bg2y), v_dotprod(rd11, r12y))));
+#endif
 
             v_uint16 y0, y1;
             y0 = v_pack(y00, y01);
@@ -777,7 +934,45 @@ struct RGB2Gray<ushort>
         int i = 0;
 
 #if (CV_SIMD || CV_SIMD_SCALABLE)
+        const bool disjoint = rgb2grayBuffersDisjoint(src, dst, n, scn);
         const int vsize = VTraits<v_uint16>::vlanes();
+
+#if CV_NEON
+       if (cb >= 0 && cg >= 0 && cr >= 0)
+        {
+            const v_uint16 vcb = vx_setall_u16((ushort)cb), vcg = vx_setall_u16((ushort)cg), vcr = vx_setall_u16((ushort)cr);
+            const v_uint32 vdelta32 = vx_setall_u32(1u << (shift-1));
+            for( ; i < n;
+                 i += vsize, src += scn*vsize, dst += vsize)
+            {
+                if ( i > n - vsize ) {
+                    if (i == 0 || !disjoint) {
+                        break;
+                    }
+                    int backup = i - (n - vsize);
+                    i = n - vsize;
+                    src -= backup * scn;
+                    dst -= backup;
+                }
+                v_uint16 r, g, b, a;
+                if(scn == 3)
+                {
+                    v_load_deinterleave(src, b, g, r);
+                }
+                else
+                {
+                    v_load_deinterleave(src, b, g, r, a);
+                }
+                v_uint32 pb0, pb1, pg0, pg1, pr0, pr1;
+                v_mul_expand(b, vcb, pb0, pb1);
+                v_mul_expand(g, vcg, pg0, pg1);
+                v_mul_expand(r, vcr, pr0, pr1);
+                v_uint32 y0 = v_shr<shift>(v_add(v_add(pb0, pg0), v_add(pr0, vdelta32)));
+                v_uint32 y1 = v_shr<shift>(v_add(v_add(pb1, pg1), v_add(pr1, vdelta32)));
+                v_store(dst, v_pack(y0, y1));
+            }
+        }
+#endif
 
         v_int16 b2y = vx_setall_s16(cb);
         v_int16 g2y = vx_setall_s16(cg);
@@ -792,9 +987,18 @@ struct RGB2Gray<ushort>
 
         v_int16 delta = vx_setall_s16(1 << (shift-1));
 
-        for( ; i <= n-vsize;
+        for( ; i < n;
              i += vsize, src += scn*vsize, dst += vsize)
         {
+            if ( i > n - vsize ) {
+                if (i == 0 || !disjoint) {
+                    break;
+                }
+                int backup = i - (n - vsize);
+                i = n - vsize;
+                src -= backup * scn;
+                dst -= backup;
+            }
             v_uint16 r, g, b, a;
             if(scn == 3)
             {
@@ -888,9 +1092,18 @@ struct RGBA2mRGBA<uchar>
 
         // processing 4 registers per loop cycle is about 10% faster
         // than processing 1 register
-        for( ; i <= n-vsize;
+        for( ; i < n;
              i += vsize, src += 4*vsize, dst += 4*vsize)
         {
+            if ( i > n - vsize ) {
+                if (i == 0 || src == dst) {
+                    break;
+                }
+                int backup = i - (n - vsize);
+                i = n - vsize;
+                src -= backup * 4;
+                dst -= backup * 4;
+            }
             v_uint8 v[4];
             for(int j = 0; j < 4; j++)
                 v[j] = vx_load(src + j*vsize);
@@ -992,9 +1205,18 @@ struct mRGBA2RGBA<uchar>
         v_uint8 amask = v_reinterpret_as_u8(vx_setall_u32(0xFF000000));
         v_uint8 vmax = vx_setall_u8(max_val);
 
-        for( ; i <= n-vsize/4;
+        for( ; i < n;
              i += vsize/4, src += vsize, dst += vsize)
         {
+            if ( i > n - vsize/4 ) {
+                if (i == 0 || src == dst) {
+                    break;
+                }
+                int backup = i - (n - vsize/4);
+                i = n - vsize/4;
+                src -= backup * 4;
+                dst -= backup * 4;
+            }
             v_uint8 s = vx_load(src + 0*vsize);
 
             // r0,g0,b0,a0,r1,g1,b1,a1 => 00,00,00,a0,00,00,00,a1 =>
@@ -1106,12 +1328,8 @@ void cvtBGRtoBGR(const uchar * src_data, size_t src_step,
     CV_INSTRUMENT_REGION();
 
     int blueIdx = swapBlue ? 2 : 0;
-    if( depth == CV_8U )
-        CvtColorLoop(src_data, src_step, dst_data, dst_step, width, height, RGB2RGB<uchar>(scn, dcn, blueIdx));
-    else if( depth == CV_16U )
-        CvtColorLoop(src_data, src_step, dst_data, dst_step, width, height, RGB2RGB<ushort>(scn, dcn, blueIdx));
-    else
-        CvtColorLoop(src_data, src_step, dst_data, dst_step, width, height, RGB2RGB<float>(scn, dcn, blueIdx));
+    CvtColorLoopDepth(src_data, src_step, dst_data, dst_step, width, height, depth,
+                      [&](auto t){ using T = decltype(t); return RGB2RGB<T>(scn, dcn, blueIdx); });
 }
 
 // only 8u
@@ -1145,12 +1363,8 @@ void cvtBGRtoGray(const uchar * src_data, size_t src_step,
     CV_INSTRUMENT_REGION();
 
     int blueIdx = swapBlue ? 2 : 0;
-    if( depth == CV_8U )
-        CvtColorLoop(src_data, src_step, dst_data, dst_step, width, height, RGB2Gray<uchar>(scn, blueIdx, 0));
-    else if( depth == CV_16U )
-        CvtColorLoop(src_data, src_step, dst_data, dst_step, width, height, RGB2Gray<ushort>(scn, blueIdx, 0));
-    else
-        CvtColorLoop(src_data, src_step, dst_data, dst_step, width, height, RGB2Gray<float>(scn, blueIdx, 0));
+    CvtColorLoopDepth(src_data, src_step, dst_data, dst_step, width, height, depth,
+                      [&](auto t){ using T = decltype(t); return RGB2Gray<T>(scn, blueIdx, 0); });
 }
 
 // 8u, 16u, 32f
@@ -1161,12 +1375,8 @@ void cvtGraytoBGR(const uchar * src_data, size_t src_step,
 {
     CV_INSTRUMENT_REGION();
 
-    if( depth == CV_8U )
-        CvtColorLoop(src_data, src_step, dst_data, dst_step, width, height, Gray2RGB<uchar>(dcn));
-    else if( depth == CV_16U )
-        CvtColorLoop(src_data, src_step, dst_data, dst_step, width, height, Gray2RGB<ushort>(dcn));
-    else
-        CvtColorLoop(src_data, src_step, dst_data, dst_step, width, height, Gray2RGB<float>(dcn));
+    CvtColorLoopDepth(src_data, src_step, dst_data, dst_step, width, height, depth,
+                      [&](auto t){ using T = decltype(t); return Gray2RGB<T>(dcn); });
 }
 
 // only 8u

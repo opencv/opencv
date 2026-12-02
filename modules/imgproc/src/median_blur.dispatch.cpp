@@ -71,8 +71,7 @@ static bool ocl_medianFilter(InputArray _src, OutputArray _dst, int m)
                         (size_t)imgSize.width >= localsize[0] * 8  &&
                         (size_t)imgSize.height >= localsize[1] * 8 &&
                         imgSize.width % 4 == 0 &&
-                        imgSize.height % 4 == 0 &&
-                        (ocl::Device::getDefault().isIntel());
+                        imgSize.height % 4 == 0;
 
     cv::String kname = format( useOptimized ? "medianFilter%d_u" : "medianFilter%d", m) ;
     cv::String kdefs = useOptimized ?
@@ -188,7 +187,7 @@ void medianBlur( InputArray _src0, OutputArray _dst, int ksize )
     CV_INSTRUMENT_REGION();
 
     CV_Assert(!_src0.empty());
-
+    CV_CheckGT(ksize, 0, "ksize must be positive");
     CV_Assert( (ksize % 2 == 1) && (_src0.dims() <= 2 ));
 
     if( ksize <= 1 || _src0.empty() )
@@ -208,6 +207,20 @@ void medianBlur( InputArray _src0, OutputArray _dst, int ksize )
              src0.channels(), ksize);
 
     //CV_IPP_RUN_FAST(ipp_medianFilter(src0, dst, ksize));
+
+    const int channels = src0.channels();
+    if (src0.depth() == CV_8U && ksize > 5 && channels != 1 && channels != 3 && channels != 4)
+    {
+        std::vector<Mat> srcChannels, dstChannels(channels);
+        cv::split(src0, srcChannels);
+        parallel_for_(Range(0, channels), [&](const Range& range)
+        {
+            for (int channel = range.start; channel < range.end; ++channel)
+                medianBlur(srcChannels[channel], dstChannels[channel], ksize);
+        });
+        cv::merge(dstChannels, dst);
+        return;
+    }
 
     CV_CPU_DISPATCH(medianBlur, (src0, dst, ksize),
         CV_CPU_DISPATCH_MODES_ALL);

@@ -167,23 +167,13 @@ public:
     //! default constructor
     Point_();
     Point_(_Tp _x, _Tp _y);
-#if (defined(__GNUC__) && __GNUC__ < 5) && !defined(__clang__)  // GCC 4.x bug. Details: https://github.com/opencv/opencv/pull/20837
-    Point_(const Point_& pt);
-    Point_(Point_&& pt) CV_NOEXCEPT = default;
-#elif OPENCV_ABI_COMPATIBILITY < 500
     Point_(const Point_& pt) = default;
     Point_(Point_&& pt) CV_NOEXCEPT = default;
-#endif
     Point_(const Size_<_Tp>& sz);
     Point_(const Vec<_Tp, 2>& v);
 
-#if (defined(__GNUC__) && __GNUC__ < 5) && !defined(__clang__)  // GCC 4.x bug. Details: https://github.com/opencv/opencv/pull/20837
-    Point_& operator = (const Point_& pt);
-    Point_& operator = (Point_&& pt) CV_NOEXCEPT = default;
-#elif OPENCV_ABI_COMPATIBILITY < 500
     Point_& operator = (const Point_& pt) = default;
     Point_& operator = (Point_&& pt) CV_NOEXCEPT = default;
-#endif
     //! conversion to another data type
     template<typename _Tp2> operator Point_<_Tp2>() const;
 
@@ -1049,115 +1039,115 @@ Complex<_Tp> Complex<_Tp>::conj() const
 }
 
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 bool operator == (const Complex<_Tp>& a, const Complex<_Tp>& b)
 {
     return a.re == b.re && a.im == b.im;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 bool operator != (const Complex<_Tp>& a, const Complex<_Tp>& b)
 {
     return a.re != b.re || a.im != b.im;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Complex<_Tp> operator + (const Complex<_Tp>& a, const Complex<_Tp>& b)
 {
     return Complex<_Tp>( a.re + b.re, a.im + b.im );
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Complex<_Tp>& operator += (Complex<_Tp>& a, const Complex<_Tp>& b)
 {
     a.re += b.re; a.im += b.im;
     return a;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Complex<_Tp> operator - (const Complex<_Tp>& a, const Complex<_Tp>& b)
 {
     return Complex<_Tp>( a.re - b.re, a.im - b.im );
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Complex<_Tp>& operator -= (Complex<_Tp>& a, const Complex<_Tp>& b)
 {
     a.re -= b.re; a.im -= b.im;
     return a;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Complex<_Tp> operator - (const Complex<_Tp>& a)
 {
     return Complex<_Tp>(-a.re, -a.im);
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Complex<_Tp> operator * (const Complex<_Tp>& a, const Complex<_Tp>& b)
 {
     return Complex<_Tp>( a.re*b.re - a.im*b.im, a.re*b.im + a.im*b.re );
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Complex<_Tp> operator * (const Complex<_Tp>& a, _Tp b)
 {
     return Complex<_Tp>( a.re*b, a.im*b );
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Complex<_Tp> operator * (_Tp b, const Complex<_Tp>& a)
 {
     return Complex<_Tp>( a.re*b, a.im*b );
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Complex<_Tp> operator + (const Complex<_Tp>& a, _Tp b)
 {
     return Complex<_Tp>( a.re + b, a.im );
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Complex<_Tp> operator - (const Complex<_Tp>& a, _Tp b)
 { return Complex<_Tp>( a.re - b, a.im ); }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Complex<_Tp> operator + (_Tp b, const Complex<_Tp>& a)
 {
     return Complex<_Tp>( a.re + b, a.im );
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Complex<_Tp> operator - (_Tp b, const Complex<_Tp>& a)
 {
     return Complex<_Tp>( b - a.re, -a.im );
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Complex<_Tp>& operator += (Complex<_Tp>& a, _Tp b)
 {
     a.re += b; return a;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Complex<_Tp>& operator -= (Complex<_Tp>& a, _Tp b)
 {
     a.re -= b; return a;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Complex<_Tp>& operator *= (Complex<_Tp>& a, _Tp b)
 {
     a.re *= b; a.im *= b; return a;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 double abs(const Complex<_Tp>& a)
 {
     return std::sqrt( (double)a.re*a.re + (double)a.im*a.im);
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Complex<_Tp> operator / (const Complex<_Tp>& a, const Complex<_Tp>& b)
 {
     double t = 1./((double)b.re*b.re + (double)b.im*b.im);
@@ -1165,27 +1155,27 @@ Complex<_Tp> operator / (const Complex<_Tp>& a, const Complex<_Tp>& b)
                         (_Tp)((-a.re*b.im + a.im*b.re)*t) );
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Complex<_Tp>& operator /= (Complex<_Tp>& a, const Complex<_Tp>& b)
 {
     a = a / b;
     return a;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Complex<_Tp> operator / (const Complex<_Tp>& a, _Tp b)
 {
     _Tp t = (_Tp)1/b;
     return Complex<_Tp>( a.re*t, a.im*t );
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Complex<_Tp> operator / (_Tp b, const Complex<_Tp>& a)
 {
     return Complex<_Tp>(b)/a;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Complex<_Tp> operator /= (const Complex<_Tp>& a, _Tp b)
 {
     _Tp t = (_Tp)1/b;
@@ -1204,12 +1194,6 @@ template<typename _Tp> inline
 Point_<_Tp>::Point_(_Tp _x, _Tp _y)
     : x(_x), y(_y) {}
 
-#if (defined(__GNUC__) && __GNUC__ < 5) && !defined(__clang__)  // GCC 4.x bug. Details: https://github.com/opencv/opencv/pull/20837
-template<typename _Tp> inline
-Point_<_Tp>::Point_(const Point_& pt)
-    : x(pt.x), y(pt.y) {}
-#endif
-
 template<typename _Tp> inline
 Point_<_Tp>::Point_(const Size_<_Tp>& sz)
     : x(sz.width), y(sz.height) {}
@@ -1217,15 +1201,6 @@ Point_<_Tp>::Point_(const Size_<_Tp>& sz)
 template<typename _Tp> inline
 Point_<_Tp>::Point_(const Vec<_Tp,2>& v)
     : x(v[0]), y(v[1]) {}
-
-#if (defined(__GNUC__) && __GNUC__ < 5) && !defined(__clang__)  // GCC 4.x bug. Details: https://github.com/opencv/opencv/pull/20837
-template<typename _Tp> inline
-Point_<_Tp>& Point_<_Tp>::operator = (const Point_& pt)
-{
-    x = pt.x; y = pt.y;
-    return *this;
-}
-#endif
 
 template<typename _Tp> template<typename _Tp2> inline
 Point_<_Tp>::operator Point_<_Tp2>() const
@@ -1243,6 +1218,26 @@ template<typename _Tp> inline
 _Tp Point_<_Tp>::dot(const Point_& pt) const
 {
     return saturate_cast<_Tp>(x*pt.x + y*pt.y);
+}
+
+template<> inline
+int Point_<int>::dot(const Point_<int>& pt) const
+{
+    const int64_t xx = (int64_t)x * pt.x;
+    const int64_t yy = (int64_t)y * pt.y;
+
+    // detect int64 overflow before adding
+    if (yy > 0 && xx > INT64_MAX - yy)
+    {
+        return INT32_MAX;
+    }
+    if (yy < 0 && xx < INT64_MIN - yy)
+    {
+        return INT32_MIN;
+    }
+
+    const int64_t v = xx + yy;
+    return cv::saturate_cast<int>(v);
 }
 
 template<typename _Tp> inline
@@ -1264,7 +1259,7 @@ Point_<_Tp>::inside( const Rect_<_Tp>& r ) const
 }
 
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Point_<_Tp>& operator += (Point_<_Tp>& a, const Point_<_Tp>& b)
 {
     a.x += b.x;
@@ -1272,7 +1267,7 @@ Point_<_Tp>& operator += (Point_<_Tp>& a, const Point_<_Tp>& b)
     return a;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Point_<_Tp>& operator -= (Point_<_Tp>& a, const Point_<_Tp>& b)
 {
     a.x -= b.x;
@@ -1280,7 +1275,7 @@ Point_<_Tp>& operator -= (Point_<_Tp>& a, const Point_<_Tp>& b)
     return a;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Point_<_Tp>& operator *= (Point_<_Tp>& a, int b)
 {
     a.x = saturate_cast<_Tp>(a.x * b);
@@ -1288,7 +1283,7 @@ Point_<_Tp>& operator *= (Point_<_Tp>& a, int b)
     return a;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Point_<_Tp>& operator *= (Point_<_Tp>& a, float b)
 {
     a.x = saturate_cast<_Tp>(a.x * b);
@@ -1296,7 +1291,7 @@ Point_<_Tp>& operator *= (Point_<_Tp>& a, float b)
     return a;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Point_<_Tp>& operator *= (Point_<_Tp>& a, double b)
 {
     a.x = saturate_cast<_Tp>(a.x * b);
@@ -1304,7 +1299,7 @@ Point_<_Tp>& operator *= (Point_<_Tp>& a, double b)
     return a;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Point_<_Tp>& operator /= (Point_<_Tp>& a, int b)
 {
     a.x = saturate_cast<_Tp>(a.x / b);
@@ -1312,7 +1307,7 @@ Point_<_Tp>& operator /= (Point_<_Tp>& a, int b)
     return a;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Point_<_Tp>& operator /= (Point_<_Tp>& a, float b)
 {
     a.x = saturate_cast<_Tp>(a.x / b);
@@ -1320,7 +1315,7 @@ Point_<_Tp>& operator /= (Point_<_Tp>& a, float b)
     return a;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Point_<_Tp>& operator /= (Point_<_Tp>& a, double b)
 {
     a.x = saturate_cast<_Tp>(a.x / b);
@@ -1328,93 +1323,93 @@ Point_<_Tp>& operator /= (Point_<_Tp>& a, double b)
     return a;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 double norm(const Point_<_Tp>& pt)
 {
     return std::sqrt((double)pt.x*pt.x + (double)pt.y*pt.y);
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 bool operator == (const Point_<_Tp>& a, const Point_<_Tp>& b)
 {
     return a.x == b.x && a.y == b.y;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 bool operator != (const Point_<_Tp>& a, const Point_<_Tp>& b)
 {
     return a.x != b.x || a.y != b.y;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Point_<_Tp> operator + (const Point_<_Tp>& a, const Point_<_Tp>& b)
 {
     return Point_<_Tp>( saturate_cast<_Tp>(a.x + b.x), saturate_cast<_Tp>(a.y + b.y) );
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Point_<_Tp> operator - (const Point_<_Tp>& a, const Point_<_Tp>& b)
 {
     return Point_<_Tp>( saturate_cast<_Tp>(a.x - b.x), saturate_cast<_Tp>(a.y - b.y) );
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Point_<_Tp> operator - (const Point_<_Tp>& a)
 {
     return Point_<_Tp>( saturate_cast<_Tp>(-a.x), saturate_cast<_Tp>(-a.y) );
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Point_<_Tp> operator * (const Point_<_Tp>& a, int b)
 {
     return Point_<_Tp>( saturate_cast<_Tp>(a.x*b), saturate_cast<_Tp>(a.y*b) );
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Point_<_Tp> operator * (int a, const Point_<_Tp>& b)
 {
     return Point_<_Tp>( saturate_cast<_Tp>(b.x*a), saturate_cast<_Tp>(b.y*a) );
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Point_<_Tp> operator * (const Point_<_Tp>& a, float b)
 {
     return Point_<_Tp>( saturate_cast<_Tp>(a.x*b), saturate_cast<_Tp>(a.y*b) );
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Point_<_Tp> operator * (float a, const Point_<_Tp>& b)
 {
     return Point_<_Tp>( saturate_cast<_Tp>(b.x*a), saturate_cast<_Tp>(b.y*a) );
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Point_<_Tp> operator * (const Point_<_Tp>& a, double b)
 {
     return Point_<_Tp>( saturate_cast<_Tp>(a.x*b), saturate_cast<_Tp>(a.y*b) );
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Point_<_Tp> operator * (double a, const Point_<_Tp>& b)
 {
     return Point_<_Tp>( saturate_cast<_Tp>(b.x*a), saturate_cast<_Tp>(b.y*a) );
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Point_<_Tp> operator * (const Matx<_Tp, 2, 2>& a, const Point_<_Tp>& b)
 {
     Matx<_Tp, 2, 1> tmp = a * Vec<_Tp,2>(b.x, b.y);
     return Point_<_Tp>(tmp.val[0], tmp.val[1]);
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Point3_<_Tp> operator * (const Matx<_Tp, 3, 3>& a, const Point_<_Tp>& b)
 {
     Matx<_Tp, 3, 1> tmp = a * Vec<_Tp,3>(b.x, b.y, 1);
     return Point3_<_Tp>(tmp.val[0], tmp.val[1], tmp.val[2]);
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Point_<_Tp> operator / (const Point_<_Tp>& a, int b)
 {
     Point_<_Tp> tmp(a);
@@ -1422,7 +1417,7 @@ Point_<_Tp> operator / (const Point_<_Tp>& a, int b)
     return tmp;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Point_<_Tp> operator / (const Point_<_Tp>& a, float b)
 {
     Point_<_Tp> tmp(a);
@@ -1430,7 +1425,7 @@ Point_<_Tp> operator / (const Point_<_Tp>& a, float b)
     return tmp;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Point_<_Tp> operator / (const Point_<_Tp>& a, double b)
 {
     Point_<_Tp> tmp(a);
@@ -1439,10 +1434,10 @@ Point_<_Tp> operator / (const Point_<_Tp>& a, double b)
 }
 
 
-template<typename _AccTp> static inline _AccTp normL2Sqr(const Point_<int>& pt);
-template<typename _AccTp> static inline _AccTp normL2Sqr(const Point_<int64>& pt);
-template<typename _AccTp> static inline _AccTp normL2Sqr(const Point_<float>& pt);
-template<typename _AccTp> static inline _AccTp normL2Sqr(const Point_<double>& pt);
+template<typename _AccTp> inline _AccTp normL2Sqr(const Point_<int>& pt);
+template<typename _AccTp> inline _AccTp normL2Sqr(const Point_<int64>& pt);
+template<typename _AccTp> inline _AccTp normL2Sqr(const Point_<float>& pt);
+template<typename _AccTp> inline _AccTp normL2Sqr(const Point_<double>& pt);
 
 template<> inline int normL2Sqr<int>(const Point_<int>& pt) { return pt.dot(pt); }
 template<> inline int64 normL2Sqr<int64>(const Point_<int64>& pt) { return pt.dot(pt); }
@@ -1490,6 +1485,50 @@ _Tp Point3_<_Tp>::dot(const Point3_& pt) const
     return saturate_cast<_Tp>(x*pt.x + y*pt.y + z*pt.z);
 }
 
+template<> inline
+int Point3_<int>::dot(const Point3_<int>& pt) const
+{
+    const int64_t xx = (int64_t)x * pt.x;
+    const int64_t yy = (int64_t)y * pt.y;
+    const int64_t zz = (int64_t)z * pt.z;
+
+    // Sort the three products so that lo <= mid <= hi.
+    // We add in the order (lo + hi) first, then add mid.
+    // This minimizes the absolute value of the intermediate sum,
+    // reducing the chance of int64 overflow during addition.
+    int64_t lo = xx, mid = yy, hi = zz;
+    if (lo > mid) std::swap(lo, mid);
+    if (mid > hi) std::swap(mid, hi);
+    if (lo > mid) std::swap(lo, mid);
+
+    // Step 1: lo + hi
+    // If lo + hi overflows int64, the final result must saturate to INT32_MAX/INT32_MIN.
+    // The middle value (mid) cannot bring the result back into the int32 range,
+    // so we can return immediately without considering mid.
+    if (hi > 0 && lo > INT64_MAX - hi)
+    {
+        return INT32_MAX;
+    }
+    if (hi < 0 && lo < INT64_MIN - hi)
+    {
+        return INT32_MIN;
+    }
+    int64_t sum = lo + hi;
+
+    // Step 2: sum + mid
+    if (mid > 0 && sum > INT64_MAX - mid)
+    {
+        return INT32_MAX;
+    }
+    if (mid < 0 && sum < INT64_MIN - mid)
+    {
+        return INT32_MIN;
+    }
+    sum += mid;
+
+    return cv::saturate_cast<int>(sum);
+}
+
 template<typename _Tp> inline
 double Point3_<_Tp>::ddot(const Point3_& pt) const
 {
@@ -1503,7 +1542,7 @@ Point3_<_Tp> Point3_<_Tp>::cross(const Point3_<_Tp>& pt) const
 }
 
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Point3_<_Tp>& operator += (Point3_<_Tp>& a, const Point3_<_Tp>& b)
 {
     a.x += b.x;
@@ -1512,7 +1551,7 @@ Point3_<_Tp>& operator += (Point3_<_Tp>& a, const Point3_<_Tp>& b)
     return a;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Point3_<_Tp>& operator -= (Point3_<_Tp>& a, const Point3_<_Tp>& b)
 {
     a.x -= b.x;
@@ -1521,7 +1560,7 @@ Point3_<_Tp>& operator -= (Point3_<_Tp>& a, const Point3_<_Tp>& b)
     return a;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Point3_<_Tp>& operator *= (Point3_<_Tp>& a, int b)
 {
     a.x = saturate_cast<_Tp>(a.x * b);
@@ -1530,7 +1569,7 @@ Point3_<_Tp>& operator *= (Point3_<_Tp>& a, int b)
     return a;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Point3_<_Tp>& operator *= (Point3_<_Tp>& a, float b)
 {
     a.x = saturate_cast<_Tp>(a.x * b);
@@ -1539,7 +1578,7 @@ Point3_<_Tp>& operator *= (Point3_<_Tp>& a, float b)
     return a;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Point3_<_Tp>& operator *= (Point3_<_Tp>& a, double b)
 {
     a.x = saturate_cast<_Tp>(a.x * b);
@@ -1548,7 +1587,7 @@ Point3_<_Tp>& operator *= (Point3_<_Tp>& a, double b)
     return a;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Point3_<_Tp>& operator /= (Point3_<_Tp>& a, int b)
 {
     a.x = saturate_cast<_Tp>(a.x / b);
@@ -1557,7 +1596,7 @@ Point3_<_Tp>& operator /= (Point3_<_Tp>& a, int b)
     return a;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Point3_<_Tp>& operator /= (Point3_<_Tp>& a, float b)
 {
     a.x = saturate_cast<_Tp>(a.x / b);
@@ -1566,7 +1605,7 @@ Point3_<_Tp>& operator /= (Point3_<_Tp>& a, float b)
     return a;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Point3_<_Tp>& operator /= (Point3_<_Tp>& a, double b)
 {
     a.x = saturate_cast<_Tp>(a.x / b);
@@ -1575,92 +1614,92 @@ Point3_<_Tp>& operator /= (Point3_<_Tp>& a, double b)
     return a;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 double norm(const Point3_<_Tp>& pt)
 {
     return std::sqrt((double)pt.x*pt.x + (double)pt.y*pt.y + (double)pt.z*pt.z);
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 bool operator == (const Point3_<_Tp>& a, const Point3_<_Tp>& b)
 {
     return a.x == b.x && a.y == b.y && a.z == b.z;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 bool operator != (const Point3_<_Tp>& a, const Point3_<_Tp>& b)
 {
     return a.x != b.x || a.y != b.y || a.z != b.z;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Point3_<_Tp> operator + (const Point3_<_Tp>& a, const Point3_<_Tp>& b)
 {
     return Point3_<_Tp>( saturate_cast<_Tp>(a.x + b.x), saturate_cast<_Tp>(a.y + b.y), saturate_cast<_Tp>(a.z + b.z));
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Point3_<_Tp> operator - (const Point3_<_Tp>& a, const Point3_<_Tp>& b)
 {
     return Point3_<_Tp>( saturate_cast<_Tp>(a.x - b.x), saturate_cast<_Tp>(a.y - b.y), saturate_cast<_Tp>(a.z - b.z));
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Point3_<_Tp> operator - (const Point3_<_Tp>& a)
 {
     return Point3_<_Tp>( saturate_cast<_Tp>(-a.x), saturate_cast<_Tp>(-a.y), saturate_cast<_Tp>(-a.z) );
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Point3_<_Tp> operator * (const Point3_<_Tp>& a, int b)
 {
     return Point3_<_Tp>( saturate_cast<_Tp>(a.x*b), saturate_cast<_Tp>(a.y*b), saturate_cast<_Tp>(a.z*b) );
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Point3_<_Tp> operator * (int a, const Point3_<_Tp>& b)
 {
     return Point3_<_Tp>( saturate_cast<_Tp>(b.x * a), saturate_cast<_Tp>(b.y * a), saturate_cast<_Tp>(b.z * a) );
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Point3_<_Tp> operator * (const Point3_<_Tp>& a, float b)
 {
     return Point3_<_Tp>( saturate_cast<_Tp>(a.x * b), saturate_cast<_Tp>(a.y * b), saturate_cast<_Tp>(a.z * b) );
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Point3_<_Tp> operator * (float a, const Point3_<_Tp>& b)
 {
     return Point3_<_Tp>( saturate_cast<_Tp>(b.x * a), saturate_cast<_Tp>(b.y * a), saturate_cast<_Tp>(b.z * a) );
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Point3_<_Tp> operator * (const Point3_<_Tp>& a, double b)
 {
     return Point3_<_Tp>( saturate_cast<_Tp>(a.x * b), saturate_cast<_Tp>(a.y * b), saturate_cast<_Tp>(a.z * b) );
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Point3_<_Tp> operator * (double a, const Point3_<_Tp>& b)
 {
     return Point3_<_Tp>( saturate_cast<_Tp>(b.x * a), saturate_cast<_Tp>(b.y * a), saturate_cast<_Tp>(b.z * a) );
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Point3_<_Tp> operator * (const Matx<_Tp, 3, 3>& a, const Point3_<_Tp>& b)
 {
     Matx<_Tp, 3, 1> tmp = a * Vec<_Tp,3>(b.x, b.y, b.z);
     return Point3_<_Tp>(tmp.val[0], tmp.val[1], tmp.val[2]);
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Matx<_Tp, 4, 1> operator * (const Matx<_Tp, 4, 4>& a, const Point3_<_Tp>& b)
 {
     return a * Matx<_Tp, 4, 1>(b.x, b.y, b.z, 1);
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Point3_<_Tp> operator / (const Point3_<_Tp>& a, int b)
 {
     Point3_<_Tp> tmp(a);
@@ -1668,7 +1707,7 @@ Point3_<_Tp> operator / (const Point3_<_Tp>& a, int b)
     return tmp;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Point3_<_Tp> operator / (const Point3_<_Tp>& a, float b)
 {
     Point3_<_Tp> tmp(a);
@@ -1676,7 +1715,7 @@ Point3_<_Tp> operator / (const Point3_<_Tp>& a, float b)
     return tmp;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Point3_<_Tp> operator / (const Point3_<_Tp>& a, double b)
 {
     Point3_<_Tp> tmp(a);
@@ -1728,7 +1767,7 @@ bool Size_<_Tp>::empty() const
 }
 
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Size_<_Tp>& operator *= (Size_<_Tp>& a, _Tp b)
 {
     a.width *= b;
@@ -1736,7 +1775,7 @@ Size_<_Tp>& operator *= (Size_<_Tp>& a, _Tp b)
     return a;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Size_<_Tp> operator * (const Size_<_Tp>& a, _Tp b)
 {
     Size_<_Tp> tmp(a);
@@ -1744,7 +1783,7 @@ Size_<_Tp> operator * (const Size_<_Tp>& a, _Tp b)
     return tmp;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Size_<_Tp>& operator /= (Size_<_Tp>& a, _Tp b)
 {
     a.width /= b;
@@ -1752,7 +1791,7 @@ Size_<_Tp>& operator /= (Size_<_Tp>& a, _Tp b)
     return a;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Size_<_Tp> operator / (const Size_<_Tp>& a, _Tp b)
 {
     Size_<_Tp> tmp(a);
@@ -1760,7 +1799,7 @@ Size_<_Tp> operator / (const Size_<_Tp>& a, _Tp b)
     return tmp;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Size_<_Tp>& operator += (Size_<_Tp>& a, const Size_<_Tp>& b)
 {
     a.width += b.width;
@@ -1768,7 +1807,7 @@ Size_<_Tp>& operator += (Size_<_Tp>& a, const Size_<_Tp>& b)
     return a;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Size_<_Tp> operator + (const Size_<_Tp>& a, const Size_<_Tp>& b)
 {
     Size_<_Tp> tmp(a);
@@ -1776,7 +1815,7 @@ Size_<_Tp> operator + (const Size_<_Tp>& a, const Size_<_Tp>& b)
     return tmp;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Size_<_Tp>& operator -= (Size_<_Tp>& a, const Size_<_Tp>& b)
 {
     a.width -= b.width;
@@ -1784,7 +1823,7 @@ Size_<_Tp>& operator -= (Size_<_Tp>& a, const Size_<_Tp>& b)
     return a;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Size_<_Tp> operator - (const Size_<_Tp>& a, const Size_<_Tp>& b)
 {
     Size_<_Tp> tmp(a);
@@ -1792,13 +1831,13 @@ Size_<_Tp> operator - (const Size_<_Tp>& a, const Size_<_Tp>& b)
     return tmp;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 bool operator == (const Size_<_Tp>& a, const Size_<_Tp>& b)
 {
     return a.width == b.width && a.height == b.height;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 bool operator != (const Size_<_Tp>& a, const Size_<_Tp>& b)
 {
     return !(a == b);
@@ -1892,7 +1931,7 @@ bool Rect_<int>::contains(const Point_<float>& _pt) const
     return contains(Point_<double>(static_cast<double>(_pt.x), static_cast<double>(_pt.y)));
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Rect_<_Tp>& operator += ( Rect_<_Tp>& a, const Point_<_Tp>& b )
 {
     a.x += b.x;
@@ -1900,7 +1939,7 @@ Rect_<_Tp>& operator += ( Rect_<_Tp>& a, const Point_<_Tp>& b )
     return a;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Rect_<_Tp>& operator -= ( Rect_<_Tp>& a, const Point_<_Tp>& b )
 {
     a.x -= b.x;
@@ -1908,7 +1947,7 @@ Rect_<_Tp>& operator -= ( Rect_<_Tp>& a, const Point_<_Tp>& b )
     return a;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Rect_<_Tp>& operator += ( Rect_<_Tp>& a, const Size_<_Tp>& b )
 {
     a.width += b.width;
@@ -1916,7 +1955,7 @@ Rect_<_Tp>& operator += ( Rect_<_Tp>& a, const Size_<_Tp>& b )
     return a;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Rect_<_Tp>& operator -= ( Rect_<_Tp>& a, const Size_<_Tp>& b )
 {
     const _Tp width = a.width - b.width;
@@ -1927,7 +1966,7 @@ Rect_<_Tp>& operator -= ( Rect_<_Tp>& a, const Size_<_Tp>& b )
     return a;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Rect_<_Tp>& operator &= ( Rect_<_Tp>& a, const Rect_<_Tp>& b )
 {
     if (a.empty() || b.empty()) {
@@ -1948,6 +1987,13 @@ Rect_<_Tp>& operator &= ( Rect_<_Tp>& a, const Rect_<_Tp>& b )
         a = Rect_<_Tp>();
         return a;
     }
+    // If the gaps between the left/upper coordinates exceed the corresponding widths/heights,
+    // the rectangles are disjoint and width - gap below would underflow for unsigned _Tp.
+    if (Rx_min.width < (Rx_max.x - Rx_min.x) ||
+        Ry_min.height < (Ry_max.y - Ry_min.y)) {
+        a = Rect_<_Tp>();
+        return a;
+    }
     // We now know that either Rx_min.x >= 0, or
     // Rx_min.x < 0 && Rx_min.x + Rx_min.width >= Rx_max.x and therefore
     // Rx_min.width >= (Rx_max.x - Rx_min.x) which means (Rx_max.x - Rx_min.x)
@@ -1961,7 +2007,7 @@ Rect_<_Tp>& operator &= ( Rect_<_Tp>& a, const Rect_<_Tp>& b )
     return a;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Rect_<_Tp>& operator |= ( Rect_<_Tp>& a, const Rect_<_Tp>& b )
 {
     if (a.empty()) {
@@ -1978,37 +2024,37 @@ Rect_<_Tp>& operator |= ( Rect_<_Tp>& a, const Rect_<_Tp>& b )
     return a;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 bool operator == (const Rect_<_Tp>& a, const Rect_<_Tp>& b)
 {
     return a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 bool operator != (const Rect_<_Tp>& a, const Rect_<_Tp>& b)
 {
     return a.x != b.x || a.y != b.y || a.width != b.width || a.height != b.height;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Rect_<_Tp> operator + (const Rect_<_Tp>& a, const Point_<_Tp>& b)
 {
     return Rect_<_Tp>( a.x + b.x, a.y + b.y, a.width, a.height );
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Rect_<_Tp> operator - (const Rect_<_Tp>& a, const Point_<_Tp>& b)
 {
     return Rect_<_Tp>( a.x - b.x, a.y - b.y, a.width, a.height );
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Rect_<_Tp> operator + (const Rect_<_Tp>& a, const Size_<_Tp>& b)
 {
     return Rect_<_Tp>( a.x, a.y, a.width + b.width, a.height + b.height );
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Rect_<_Tp> operator - (const Rect_<_Tp>& a, const Size_<_Tp>& b)
 {
     const _Tp width = a.width - b.width;
@@ -2017,14 +2063,14 @@ Rect_<_Tp> operator - (const Rect_<_Tp>& a, const Size_<_Tp>& b)
     return Rect_<_Tp>( a.x, a.y, width, height );
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Rect_<_Tp> operator & (const Rect_<_Tp>& a, const Rect_<_Tp>& b)
 {
     Rect_<_Tp> c = a;
     return c &= b;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Rect_<_Tp> operator | (const Rect_<_Tp>& a, const Rect_<_Tp>& b)
 {
     Rect_<_Tp> c = a;
@@ -2037,7 +2083,7 @@ Rect_<_Tp> operator | (const Rect_<_Tp>& a, const Rect_<_Tp>& b)
  * computes the complement of the Jaccard Index as described in <https://en.wikipedia.org/wiki/Jaccard_index>.
  * For rectangles this reduces to computing the intersection over the union.
  */
-template<typename _Tp> static inline
+template<typename _Tp> inline
 double jaccardDistance(const Rect_<_Tp>& a, const Rect_<_Tp>& b) {
     _Tp Aa = a.area();
     _Tp Ab = b.area();
@@ -2100,25 +2146,25 @@ Range Range::all()
 }
 
 
-static inline
+inline
 bool operator == (const Range& r1, const Range& r2)
 {
     return r1.start == r2.start && r1.end == r2.end;
 }
 
-static inline
+inline
 bool operator != (const Range& r1, const Range& r2)
 {
     return !(r1 == r2);
 }
 
-static inline
+inline
 bool operator !(const Range& r)
 {
     return r.start == r.end;
 }
 
-static inline
+inline
 Range operator & (const Range& r1, const Range& r2)
 {
     Range r(std::max(r1.start, r2.start), std::min(r1.end, r2.end));
@@ -2126,26 +2172,26 @@ Range operator & (const Range& r1, const Range& r2)
     return r;
 }
 
-static inline
+inline
 Range& operator &= (Range& r1, const Range& r2)
 {
     r1 = r1 & r2;
     return r1;
 }
 
-static inline
+inline
 Range operator + (const Range& r1, int delta)
 {
     return Range(r1.start + delta, r1.end + delta);
 }
 
-static inline
+inline
 Range operator + (int delta, const Range& r1)
 {
     return Range(r1.start + delta, r1.end + delta);
 }
 
-static inline
+inline
 Range operator - (const Range& r1, int delta)
 {
     return r1 + (-delta);
@@ -2259,7 +2305,7 @@ Scalar_<_Tp>::operator Scalar_<T2>() const
 }
 
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Scalar_<_Tp>& operator += (Scalar_<_Tp>& a, const Scalar_<_Tp>& b)
 {
     a.val[0] += b.val[0];
@@ -2269,7 +2315,7 @@ Scalar_<_Tp>& operator += (Scalar_<_Tp>& a, const Scalar_<_Tp>& b)
     return a;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Scalar_<_Tp>& operator -= (Scalar_<_Tp>& a, const Scalar_<_Tp>& b)
 {
     a.val[0] -= b.val[0];
@@ -2279,7 +2325,7 @@ Scalar_<_Tp>& operator -= (Scalar_<_Tp>& a, const Scalar_<_Tp>& b)
     return a;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Scalar_<_Tp>& operator *= ( Scalar_<_Tp>& a, _Tp v )
 {
     a.val[0] *= v;
@@ -2289,21 +2335,21 @@ Scalar_<_Tp>& operator *= ( Scalar_<_Tp>& a, _Tp v )
     return a;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 bool operator == ( const Scalar_<_Tp>& a, const Scalar_<_Tp>& b )
 {
     return a.val[0] == b.val[0] && a.val[1] == b.val[1] &&
            a.val[2] == b.val[2] && a.val[3] == b.val[3];
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 bool operator != ( const Scalar_<_Tp>& a, const Scalar_<_Tp>& b )
 {
     return a.val[0] != b.val[0] || a.val[1] != b.val[1] ||
            a.val[2] != b.val[2] || a.val[3] != b.val[3];
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Scalar_<_Tp> operator + (const Scalar_<_Tp>& a, const Scalar_<_Tp>& b)
 {
     return Scalar_<_Tp>(a.val[0] + b.val[0],
@@ -2312,7 +2358,7 @@ Scalar_<_Tp> operator + (const Scalar_<_Tp>& a, const Scalar_<_Tp>& b)
                         a.val[3] + b.val[3]);
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Scalar_<_Tp> operator - (const Scalar_<_Tp>& a, const Scalar_<_Tp>& b)
 {
     return Scalar_<_Tp>(saturate_cast<_Tp>(a.val[0] - b.val[0]),
@@ -2321,7 +2367,7 @@ Scalar_<_Tp> operator - (const Scalar_<_Tp>& a, const Scalar_<_Tp>& b)
                         saturate_cast<_Tp>(a.val[3] - b.val[3]));
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Scalar_<_Tp> operator * (const Scalar_<_Tp>& a, _Tp alpha)
 {
     return Scalar_<_Tp>(a.val[0] * alpha,
@@ -2330,13 +2376,13 @@ Scalar_<_Tp> operator * (const Scalar_<_Tp>& a, _Tp alpha)
                         a.val[3] * alpha);
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Scalar_<_Tp> operator * (_Tp alpha, const Scalar_<_Tp>& a)
 {
     return a*alpha;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Scalar_<_Tp> operator - (const Scalar_<_Tp>& a)
 {
     return Scalar_<_Tp>(saturate_cast<_Tp>(-a.val[0]),
@@ -2346,7 +2392,7 @@ Scalar_<_Tp> operator - (const Scalar_<_Tp>& a)
 }
 
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Scalar_<_Tp> operator * (const Scalar_<_Tp>& a, const Scalar_<_Tp>& b)
 {
     return Scalar_<_Tp>(saturate_cast<_Tp>(a[0]*b[0] - a[1]*b[1] - a[2]*b[2] - a[3]*b[3]),
@@ -2355,14 +2401,14 @@ Scalar_<_Tp> operator * (const Scalar_<_Tp>& a, const Scalar_<_Tp>& b)
                         saturate_cast<_Tp>(a[0]*b[3] + a[1]*b[2] - a[2]*b[1] + a[3]*b[0]));
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Scalar_<_Tp>& operator *= (Scalar_<_Tp>& a, const Scalar_<_Tp>& b)
 {
     a = a * b;
     return a;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Scalar_<_Tp> operator / (const Scalar_<_Tp>& a, _Tp alpha)
 {
     return Scalar_<_Tp>(a.val[0] / alpha,
@@ -2371,48 +2417,48 @@ Scalar_<_Tp> operator / (const Scalar_<_Tp>& a, _Tp alpha)
                         a.val[3] / alpha);
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Scalar_<float> operator / (const Scalar_<float>& a, float alpha)
 {
     float s = 1 / alpha;
     return Scalar_<float>(a.val[0] * s, a.val[1] * s, a.val[2] * s, a.val[3] * s);
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Scalar_<double> operator / (const Scalar_<double>& a, double alpha)
 {
     double s = 1 / alpha;
     return Scalar_<double>(a.val[0] * s, a.val[1] * s, a.val[2] * s, a.val[3] * s);
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Scalar_<_Tp>& operator /= (Scalar_<_Tp>& a, _Tp alpha)
 {
     a = a / alpha;
     return a;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Scalar_<_Tp> operator / (_Tp a, const Scalar_<_Tp>& b)
 {
     _Tp s = a / (b[0]*b[0] + b[1]*b[1] + b[2]*b[2] + b[3]*b[3]);
     return b.conj() * s;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Scalar_<_Tp> operator / (const Scalar_<_Tp>& a, const Scalar_<_Tp>& b)
 {
     return a * ((_Tp)1 / b);
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Scalar_<_Tp>& operator /= (Scalar_<_Tp>& a, const Scalar_<_Tp>& b)
 {
     a = a / b;
     return a;
 }
 
-template<typename _Tp> static inline
+template<typename _Tp> inline
 Scalar operator * (const Matx<_Tp, 4, 4>& a, const Scalar& b)
 {
     Matx<double, 4, 1> c((Matx<double, 4, 4>)a, b, Matx_MatMulOp());

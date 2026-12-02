@@ -184,121 +184,126 @@ static void matchTemplate_reference(Mat & img, Mat & templ, Mat & result, const 
             b_denom = 1.;
     }
 
-    for (int i = 0; i < result.rows; i++)
+    // every output element is computed independently, so rows can be processed in parallel
+    auto rowBody = [&](const cv::Range& range)
     {
-        for (int j = 0; j < result.cols; j++)
+        for (int i = range.start; i < range.end; i++)
         {
-            Scalar a_sum(0), a_sum2(0);
-            Scalar ccorr(0);
-            double value = 0.;
-
-            if (depth == CV_8U)
+            for (int j = 0; j < result.cols; j++)
             {
-                const uchar* a = img.ptr<uchar>(i, j); // ??? ->data.ptr + i*img->step + j*cn;
-                const uchar* b = templ.ptr<uchar>();
+                Scalar a_sum(0), a_sum2(0);
+                Scalar ccorr(0);
+                double value = 0.;
 
-                if( cn == 1 || method < cv::TM_CCOEFF )
+                if (depth == CV_8U)
                 {
-                    for (int k = 0; k < height; k++, a += a_step, b += b_step)
-                        for (int l = 0; l < width_n; l++)
-                        {
-                            ccorr.val[0] += a[l]*b[l];
-                            a_sum.val[0] += a[l];
-                            a_sum2.val[0] += a[l]*a[l];
-                        }
+                    const uchar* a = img.ptr<uchar>(i, j); // ??? ->data.ptr + i*img->step + j*cn;
+                    const uchar* b = templ.ptr<uchar>();
+
+                    if( cn == 1 || method < cv::TM_CCOEFF )
+                    {
+                        for (int k = 0; k < height; k++, a += a_step, b += b_step)
+                            for (int l = 0; l < width_n; l++)
+                            {
+                                ccorr.val[0] += a[l]*b[l];
+                                a_sum.val[0] += a[l];
+                                a_sum2.val[0] += a[l]*a[l];
+                            }
+                    }
+                    else
+                    {
+                        for (int k = 0; k < height; k++, a += a_step, b += b_step)
+                            for (int l = 0; l < width_n; l += 3)
+                            {
+                                ccorr.val[0] += a[l]*b[l];
+                                ccorr.val[1] += a[l+1]*b[l+1];
+                                ccorr.val[2] += a[l+2]*b[l+2];
+                                a_sum.val[0] += a[l];
+                                a_sum.val[1] += a[l+1];
+                                a_sum.val[2] += a[l+2];
+                                a_sum2.val[0] += a[l]*a[l];
+                                a_sum2.val[1] += a[l+1]*a[l+1];
+                                a_sum2.val[2] += a[l+2]*a[l+2];
+                            }
+                    }
                 }
-                else
+                else // CV_32F
                 {
-                    for (int k = 0; k < height; k++, a += a_step, b += b_step)
-                        for (int l = 0; l < width_n; l += 3)
-                        {
-                            ccorr.val[0] += a[l]*b[l];
-                            ccorr.val[1] += a[l+1]*b[l+1];
-                            ccorr.val[2] += a[l+2]*b[l+2];
-                            a_sum.val[0] += a[l];
-                            a_sum.val[1] += a[l+1];
-                            a_sum.val[2] += a[l+2];
-                            a_sum2.val[0] += a[l]*a[l];
-                            a_sum2.val[1] += a[l+1]*a[l+1];
-                            a_sum2.val[2] += a[l+2]*a[l+2];
-                        }
+                    const float* a = img.ptr<float>(i, j); // ???? (const float*)(img->data.ptr + i*img->step) + j*cn;
+                    const float* b = templ.ptr<float>();
+
+                    if( cn == 1 || method < cv::TM_CCOEFF )
+                    {
+                        for (int k = 0; k < height; k++, a += a_step, b += b_step)
+                            for (int l = 0; l < width_n; l++)
+                            {
+                                ccorr.val[0] += a[l]*b[l];
+                                a_sum.val[0] += a[l];
+                                a_sum2.val[0] += a[l]*a[l];
+                            }
+                    }
+                    else
+                    {
+                        for (int k = 0; k < height; k++, a += a_step, b += b_step)
+                            for (int l = 0; l < width_n; l += 3)
+                            {
+                                ccorr.val[0] += a[l]*b[l];
+                                ccorr.val[1] += a[l+1]*b[l+1];
+                                ccorr.val[2] += a[l+2]*b[l+2];
+                                a_sum.val[0] += a[l];
+                                a_sum.val[1] += a[l+1];
+                                a_sum.val[2] += a[l+2];
+                                a_sum2.val[0] += a[l]*a[l];
+                                a_sum2.val[1] += a[l+1]*a[l+1];
+                                a_sum2.val[2] += a[l+2]*a[l+2];
+                            }
+                    }
                 }
+
+                switch( method )
+                {
+                case cv::TM_CCORR:
+                case cv::TM_CCORR_NORMED:
+                    value = ccorr.val[0];
+                    break;
+                case cv::TM_SQDIFF:
+                case cv::TM_SQDIFF_NORMED:
+                    value = (a_sum2.val[0] + b_sum2 - 2*ccorr.val[0]);
+                    break;
+                default:
+                    value = (ccorr.val[0] - a_sum.val[0]*b_mean.val[0]+
+                             ccorr.val[1] - a_sum.val[1]*b_mean.val[1]+
+                             ccorr.val[2] - a_sum.val[2]*b_mean.val[2]);
+                }
+
+                if( method & 1 )
+                {
+                    double denom;
+
+                    // calc denominator
+                    if( method != cv::TM_CCOEFF_NORMED )
+                    {
+                        denom = a_sum2.val[0] + a_sum2.val[1] + a_sum2.val[2];
+                    }
+                    else
+                    {
+                        denom = a_sum2.val[0] - (a_sum.val[0]*a_sum.val[0])/area;
+                        denom += a_sum2.val[1] - (a_sum.val[1]*a_sum.val[1])/area;
+                        denom += a_sum2.val[2] - (a_sum.val[2]*a_sum.val[2])/area;
+                    }
+                    denom = sqrt(MAX(denom,0))*b_denom;
+                    if( fabs(value) < denom )
+                        value /= denom;
+                    else if( fabs(value) < denom*1.125 )
+                        value = value > 0 ? 1 : -1;
+                    else
+                        value = method != cv::TM_SQDIFF_NORMED ? 0 : 1;
+                }
+                result.at<float>(i, j) = (float)value;
             }
-            else // CV_32F
-            {
-                const float* a = img.ptr<float>(i, j); // ???? (const float*)(img->data.ptr + i*img->step) + j*cn;
-                const float* b = templ.ptr<float>();
-
-                if( cn == 1 || method < cv::TM_CCOEFF )
-                {
-                    for (int k = 0; k < height; k++, a += a_step, b += b_step)
-                        for (int l = 0; l < width_n; l++)
-                        {
-                            ccorr.val[0] += a[l]*b[l];
-                            a_sum.val[0] += a[l];
-                            a_sum2.val[0] += a[l]*a[l];
-                        }
-                }
-                else
-                {
-                    for (int k = 0; k < height; k++, a += a_step, b += b_step)
-                        for (int l = 0; l < width_n; l += 3)
-                        {
-                            ccorr.val[0] += a[l]*b[l];
-                            ccorr.val[1] += a[l+1]*b[l+1];
-                            ccorr.val[2] += a[l+2]*b[l+2];
-                            a_sum.val[0] += a[l];
-                            a_sum.val[1] += a[l+1];
-                            a_sum.val[2] += a[l+2];
-                            a_sum2.val[0] += a[l]*a[l];
-                            a_sum2.val[1] += a[l+1]*a[l+1];
-                            a_sum2.val[2] += a[l+2]*a[l+2];
-                        }
-                }
-            }
-
-            switch( method )
-            {
-            case cv::TM_CCORR:
-            case cv::TM_CCORR_NORMED:
-                value = ccorr.val[0];
-                break;
-            case cv::TM_SQDIFF:
-            case cv::TM_SQDIFF_NORMED:
-                value = (a_sum2.val[0] + b_sum2 - 2*ccorr.val[0]);
-                break;
-            default:
-                value = (ccorr.val[0] - a_sum.val[0]*b_mean.val[0]+
-                         ccorr.val[1] - a_sum.val[1]*b_mean.val[1]+
-                         ccorr.val[2] - a_sum.val[2]*b_mean.val[2]);
-            }
-
-            if( method & 1 )
-            {
-                double denom;
-
-                // calc denominator
-                if( method != cv::TM_CCOEFF_NORMED )
-                {
-                    denom = a_sum2.val[0] + a_sum2.val[1] + a_sum2.val[2];
-                }
-                else
-                {
-                    denom = a_sum2.val[0] - (a_sum.val[0]*a_sum.val[0])/area;
-                    denom += a_sum2.val[1] - (a_sum.val[1]*a_sum.val[1])/area;
-                    denom += a_sum2.val[2] - (a_sum.val[2]*a_sum.val[2])/area;
-                }
-                denom = sqrt(MAX(denom,0))*b_denom;
-                if( fabs(value) < denom )
-                    value /= denom;
-                else if( fabs(value) < denom*1.125 )
-                    value = value > 0 ? 1 : -1;
-                else
-                    value = method != cv::TM_SQDIFF_NORMED ? 0 : 1;
-            }
-            result.at<float>(i, j) = (float)value;
         }
-    }
+    };
+    cv::parallel_for_(cv::Range(0, result.rows), rowBody);
 }
 
 //==============================================================================
@@ -334,11 +339,58 @@ TEST_P(matchTemplate_Modes, accuracy)
     }
 }
 
+// small images (one correlation tile, small DFT sizes) given as a ROI of a larger matrix, as e.g.
+// the QR code detector does for its alignment markers
+TEST_P(matchTemplate_Modes, small_roi)
+{
+    const int data_type = CV_MAKE_TYPE(get<0>(GetParam()), get<1>(GetParam()));
+    const int method = get<2>(GetParam());
+    RNG & rng = TS::ptr()->get_rng();
+
+    for (int ITER = 0; ITER < 30; ++ITER)
+    {
+        SCOPED_TRACE(cv::format("iteration %d", ITER));
+
+        const Size templSize(rng.uniform(2, 24), rng.uniform(2, 24));
+        const Size imgSize(templSize.width + rng.uniform(0, 48), templSize.height + rng.uniform(0, 48));
+        const Point ofs(rng.uniform(0, 32), rng.uniform(0, 32));
+        Mat big(imgSize.height + ofs.y + rng.uniform(0, 32), imgSize.width + ofs.x + rng.uniform(0, 32), data_type);
+        Mat templ(templSize, data_type);
+        cvtest::randUni(rng, big, Scalar::all(0), Scalar::all(255));
+        cvtest::randUni(rng, templ, Scalar::all(0), Scalar::all(255));
+        Mat img = big(Rect(ofs, imgSize));
+
+        Mat result;
+        cv::matchTemplate(img, templ, result, method);
+
+        Mat img_copy = img.clone(), reference;
+        matchTemplate_reference(img_copy, templ, reference, method);
+
+        EXPECT_MAT_NEAR_RELATIVE(result, reference, 1e-3);
+    }
+}
+
 INSTANTIATE_TEST_CASE_P(/**/,
     matchTemplate_Modes,
         testing::Combine(
             testing::Values(CV_8U, CV_32F),
             testing::Values(1, 3),
             testing::Values(TM_SQDIFF, TM_SQDIFF_NORMED, TM_CCORR, TM_CCORR_NORMED, TM_CCOEFF, TM_CCOEFF_NORMED)));
+
+
+TEST(Imgproc_MatchTemplate, bug_21786)
+{
+    // CV_8U identical image/template with large patch sums triggers float32
+    // catastrophic cancellation in TM_SQDIFF. Result must be exactly zero.
+    Mat img(100, 100, CV_8U, Scalar(255));
+    Mat templ(25, 25, CV_8U, Scalar(255));
+    Mat result;
+
+    matchTemplate(img, templ, result, TM_SQDIFF);
+    EXPECT_NEAR(0.0, cv::norm(result, cv::NORM_INF), 1e-6);
+
+    matchTemplate(img, templ, result, TM_SQDIFF_NORMED);
+    EXPECT_NEAR(0.0, cv::norm(result, cv::NORM_INF), 1e-6);
+}
 
 }} // namespace

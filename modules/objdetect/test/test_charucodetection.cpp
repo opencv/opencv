@@ -72,11 +72,7 @@ static Mat projectCharucoBoard(aruco::CharucoBoard& board, Mat cameraMatrix, dou
         projectChessboard(board.getChessboardSize().width, board.getChessboardSize().height,
                           board.getSquareLength(), imageSize, cameraMatrix, rvec, tvec, board.getLegacyPattern());
 
-    for(unsigned int i = 0; i < chessboard.total(); i++) {
-        if(chessboard.ptr< unsigned char >()[i] == 0) {
-            img.ptr< unsigned char >()[i] = 0;
-        }
-    }
+    img.setTo(Scalar::all(0), chessboard == 0);
 
     return img;
 }
@@ -596,25 +592,26 @@ TEST(Charuco, testCharucoCornersCollinear_false)
 TEST(Charuco, testBoardSubpixelCoords)
 {
     cv::Size res{500, 500};
-    cv::Mat K = (cv::Mat_<double>(3,3) <<
-        0.5*res.width, 0, 0.5*res.width,
-        0, 0.5*res.height, 0.5*res.height,
-        0, 0, 1);
+    cv::Mat K = cv::Mat_<double>({3, 3}, {
+            0.5*res.width, 0, 0.5*res.width,
+            0, 0.5*res.height, 0.5*res.height,
+            0, 0, 1
+    });
 
     // set expected_corners values
     // Note: Values adjusted by -0.5px after fixing the systematic offset bug in charuco_detector.cpp
     // The fix removes the incorrect +0.5 offset that was added after cornerSubPix
-    cv::Mat expected_corners = (cv::Mat_<float>(9,2) <<
-        199.5, 199.5,
-        249.5, 199.5,
-        299.5, 199.5,
-        199.5, 249.5,
-        249.5, 249.5,
-        299.5, 249.5,
-        199.5, 299.5,
-        249.5, 299.5,
-        299.5, 299.5
-    );
+    cv::Mat expected_corners = cv::Mat_<float>({9, 2}, {
+            199.5, 199.5,
+            249.5, 199.5,
+            299.5, 199.5,
+            199.5, 249.5,
+            249.5, 249.5,
+            299.5, 249.5,
+            199.5, 299.5,
+            249.5, 299.5,
+            299.5, 299.5
+    });
     std::vector<int> shape={expected_corners.rows};
     expected_corners = expected_corners.reshape(2, shape);
 
@@ -790,7 +787,7 @@ TEST_P(CharucoBoard, testWrongSizeDetection)
     Mat boardImage;
     board.generateImage(boardSize*40, boardImage);
 
-    swap(boardSize.width, boardSize.height);
+    std::swap(boardSize.width, boardSize.height);
     aruco::CharucoDetector detector(aruco::CharucoBoard(boardSize, 1.f, 0.5f, aruco::getPredefinedDictionary(aruco::DICT_4X4_50)));
     // try detect board with wrong size
     for(int i: {0, 1}) {
@@ -848,16 +845,18 @@ TEST_P(CharucoBoardGenerate, issue_24806)
     // chessboard corner 1:
     // B W
     // W B
-    Mat goldCorner1 = (Mat_<uint8_t>(2, 2) <<
-        0, 255,
-        255, 0);
+    Mat goldCorner1 = Mat_<uint8_t>({2, 2}, {
+            0, 255,
+            255, 0
+    });
     // B - black pixel, W - white pixel
     // chessboard corner 2:
     // W B
     // B W
-    Mat goldCorner2 = (Mat_<uint8_t>(2, 2) <<
-        255, 0,
-        0, 255);
+    Mat goldCorner2 = Mat_<uint8_t>({2, 2}, {
+            255, 0,
+            0, 255
+    });
 
     // test chessboard corners in generated image
     for (const Point3f& p: board.getChessboardCorners()) {
@@ -917,29 +916,28 @@ TEST_P(CharucoBoardGenerate, issue_24806)
     }
 }
 
-// Temporary disabled in https://github.com/opencv/opencv/pull/24338
-// 5.x version produces conrnes with different shape than 4.x (32F_C2 instead of 2x 32FC1)
-TEST(Charuco, DISABLED_testSeveralBoardsWithCustomIds)
+TEST(Charuco, testSeveralBoardsWithCustomIds)
 {
     Size res{500, 500};
-    Mat K = (Mat_<double>(3,3) <<
-        0.5*res.width, 0, 0.5*res.width,
-        0, 0.5*res.height, 0.5*res.height,
-        0, 0, 1);
+    Mat K = Mat_<double>({3, 3}, {
+            0.5*res.width, 0, 0.5*res.width,
+            0, 0.5*res.height, 0.5*res.height,
+            0, 0, 1
+    });
 
     // Expected corner coordinates adjusted by -0.5px after fixing the systematic offset bug
     // The fix removes the incorrect +0.5 offset that was added after cornerSubPix
-    Mat expected_corners = (Mat_<float>(9,2) <<
-        199.5, 199.5,
-        249.5, 199.5,
-        299.5, 199.5,
-        199.5, 249.5,
-        249.5, 249.5,
-        299.5, 249.5,
-        199.5, 299.5,
-        249.5, 299.5,
-        299.5, 299.5
-    );
+    Mat expected_corners = Mat_<float>({9, 2}, {
+            199.5, 199.5,
+            249.5, 199.5,
+            299.5, 199.5,
+            199.5, 249.5,
+            249.5, 249.5,
+            299.5, 249.5,
+            199.5, 299.5,
+            249.5, 299.5,
+            299.5, 299.5
+    });
 
 
     aruco::Dictionary dict = cv::aruco::getPredefinedDictionary(aruco::DICT_4X4_50);

@@ -12,8 +12,6 @@
 #include <algorithm>
 #include <numeric>
 
-using std::max;
-using std::min;
 
 namespace cv
 {
@@ -84,13 +82,16 @@ public:
             out.push_back(outputs[0].size[i]);
         }
         if (globalPooling) {
+            CV_CheckLE(inp.size(), isGlobalPooling.size(), "");
             std::vector<size_t> finalKernel;
-            for (int i = 0; i < inp.size(); i++) {
-                int idx = isGlobalPooling.size() - inp.size() + i;
+            for (size_t i = 0; i < inp.size(); i++) {
+                size_t idx = isGlobalPooling.size() - inp.size() + i;
                 finalKernel.push_back(isGlobalPooling[idx] ? inp[i] : kernel_size[idx]);
-             }
-             kernel_size = finalKernel;
-         }
+            }
+            kernel_size = finalKernel;
+
+            expandGlobalPoolingParams(pads_begin, pads_end, strides, kernel_size.size());
+        }
 
         getConvPoolPaddings(inp, kernel_size, strides, padMode, pads_begin, pads_end);
 
@@ -302,9 +303,16 @@ public:
                         ov::Shape(pads_begin), ov::Shape(pads_end), ov::Shape(kernel_size),
                         rounding_type, pad_type);
         } else if (type == AVE) {
+#if defined(INF_ENGINE_RELEASE) && INF_ENGINE_VER_MAJOR_GE(2025030000)
+            std::vector<size_t> dilations(kernel_size.size(), 1);
+            pool = std::make_shared<ov::op::v16::AvgPool>(input, ov::Strides(strides), ov::Strides(dilations),
+                        ov::Shape(pads_begin), ov::Shape(pads_end), ov::Shape(kernel_size),
+                        !avePoolPaddedArea, rounding_type, pad_type);
+#else
             pool = std::make_shared<ov::op::v1::AvgPool>(input, ov::Strides(strides),
                         ov::Shape(pads_begin), ov::Shape(pads_end), ov::Shape(kernel_size),
                         !avePoolPaddedArea, rounding_type, pad_type);
+#endif
         } else if (type == SUM) {
             ov::Shape inpShape = input.get_shape();
             CV_Assert(inpShape.size() == 2 + kernel_size.size());
@@ -485,18 +493,18 @@ public:
                 const int8_t *srcData = 0;
                 int pad_d_begin = (pads_begin.size() == 3) ? pads_begin[0] : 0;
                 dstart = d0 * stride_d - pad_d_begin;
-                dend = min(dstart + kernel_d, (int)(inp_depth + pads_end[0]));
+                dend = std::min(dstart + kernel_d, (int)(inp_depth + pads_end[0]));
 
                 ystart = y0 * stride_h - pad_t;
-                yend = min(ystart + kernel_h, inp_height + pad_b);
+                yend = std::min(ystart + kernel_h, inp_height + pad_b);
                 srcData = src->ptr<int8_t>(n, c);
 
                 int ddelta = dend - dstart;
-                dstart = max(dstart, 0);
-                dend = min(dend, inp_depth);
+                dstart = std::max(dstart, 0);
+                dend = std::min(dend, inp_depth);
                 int ydelta = yend - ystart;
-                ystart = max(ystart, 0);
-                yend = min(yend, inp_height);
+                ystart = std::max(ystart, 0);
+                yend = std::min(yend, inp_height);
                 int8_t *dstData = &dst->ptr<int8_t>(n, c, d0)[y0 * width];
 
                 int delta = std::min((int)(stripeEnd - ofs0), width - x0);
@@ -507,8 +515,8 @@ public:
                     for( ; x0 < x1; x0++ )
                     {
                         int xstart = x0 * stride_w - pad_l;
-                        int xend = min(xstart + kernel_w, inp_width);
-                        xstart = max(xstart, 0);
+                        int xend = std::min(xstart + kernel_w, inp_width);
+                        xstart = std::max(xstart, 0);
                         if (xstart >= xend || ystart >= yend)
                         {
                             dstData[x0] = (int8_t)outZp;
@@ -605,10 +613,10 @@ public:
                     for( ; x0 < x1; ++x0)
                     {
                         int xstart = x0 * stride_w - pad_l;
-                        int xend = min(xstart + kernel_w, inp_width + pad_r);
+                        int xend = std::min(xstart + kernel_w, inp_width + pad_r);
                         int xdelta = xend - xstart;
-                        xstart = max(xstart, 0);
-                        xend = min(xend, inp_width);
+                        xstart = std::max(xstart, 0);
+                        xend = std::min(xend, inp_width);
 
                         int real_kernel_area = (dend - dstart) * (yend - ystart) * (xend - xstart);
                         int padded_kernel_area = xdelta * ydelta * ddelta;
@@ -713,13 +721,19 @@ public:
 
         std::vector<size_t> local_kernel;
         if (globalPooling) {
-            for (int i = 0; i < inpShape.size(); i++) {
+            CV_CheckLE(inpShape.size(), isGlobalPooling.size(), "");
+            for (size_t i = 0; i < inpShape.size(); i++) {
                 size_t idx = isGlobalPooling.size() - inpShape.size() + i;
                 local_kernel.push_back(isGlobalPooling[idx] ? inpShape[i] : kernel_size[idx]);
             }
         } else {
             local_kernel = kernel_size;
         }
+
+        std::vector<size_t> local_pads_begin = pads_begin, local_pads_end = pads_end;
+        std::vector<size_t> local_strides = strides;
+        if (globalPooling)
+            expandGlobalPoolingParams(local_pads_begin, local_pads_end, local_strides, inpShape.size());
 
         if (hasDynamicShapes && !shapesInitialized)
         {
@@ -731,21 +745,21 @@ public:
         {
             int addedDims = isPool1D? inpShape.size() : local_kernel.size();
             for (int i = 0; i < addedDims; i++) {
-                float dst = (float) (inpShape[i] + pads_begin[i] + pads_end[i] - local_kernel[i]) / strides[i];
+                float dst = (float) (inpShape[i] + local_pads_begin[i] + local_pads_end[i] - local_kernel[i]) / local_strides[i];
                 outShape.push_back(1 + (ceilMode ? ceil(dst) : floor(dst)));
             }
 
             // If we have padding, ensure that the last pooling starts strictly
             // inside the image (instead of at the padding); otherwise clip the last.
             for (int i = 0; i < addedDims; i++) {
-                if (pads_end[i] && (outShape[2 + i] - 1) * strides[i] >= inpShape[i] + pads_end[i]) {
+                if (local_pads_end[i] && (outShape[2 + i] - 1) * local_strides[i] >= inpShape[i] + local_pads_end[i]) {
                     --outShape[2 + i];
-                    CV_Assert((outShape[2 + i] - 1) * strides[i] < inpShape[i] + pads_end[i]);
+                    CV_Assert((outShape[2 + i] - 1) * local_strides[i] < inpShape[i] + local_pads_end[i]);
                 }
             }
         }
         else {
-            getConvPoolOutParams(inpShape, local_kernel, strides, padMode,
+            getConvPoolOutParams(inpShape, local_kernel, local_strides, padMode,
                                  std::vector<size_t>(local_kernel.size(), 1), outShape);
         }
 
