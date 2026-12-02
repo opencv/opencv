@@ -627,25 +627,36 @@ FractalMarkerSet::FractalMarkerSet(std::string str)
     else
         throw std::runtime_error("Configuration no valid: "+str+". Use: FRACTAL_2L_6, FRACTAL_3L_6, FRACTAL_4L_6 or FRACTAL_5L_6.");
 
-    stream.read((char*)&mInfoType,sizeof(mInfoType));
+    // The configurations store 32-bit ints and floats in little-endian order: decode them byte by
+    // byte so that the result does not depend on the endianness of the machine
+    auto readU32 = [&stream]() {
+        unsigned char b[4] = {0, 0, 0, 0};
+        stream.read((char*)b, 4);
+        return uint32_t(b[0]) | (uint32_t(b[1]) << 8) | (uint32_t(b[2]) << 16) | (uint32_t(b[3]) << 24);
+    };
+    auto readInt = [&readU32]() { return int(int32_t(readU32())); };
+    auto readFloat = [&readU32]() { uint32_t u = readU32(); float f; std::memcpy(&f, &u, sizeof(f)); return f; };
+
+    mInfoType = readInt();
     /*Number of markers*/
-    int _nmarkers;
-    stream.read((char*)&_nmarkers,sizeof(_nmarkers));
-    stream.read((char*)&idExternal,sizeof(idExternal));
+    int _nmarkers = readInt();
+    idExternal = readInt();
 
     for(int i=0; i<_nmarkers; i++)
     {
         //ID
-        int id;
-        stream.read((char*)&id,sizeof(id));
+        int id = readInt();
 
         //NBITS
-        int nbits;
-        stream.read((char*)&nbits,sizeof(nbits));
+        int nbits = readInt();
 
         //CORNERS
         std::vector<cv::Point3f> corners(4);
-        stream.read((char*)&corners[0],sizeof(cv::Point3f)*4);
+        for (auto &c : corners) {
+            c.x = readFloat();
+            c.y = readFloat();
+            c.z = readFloat();
+        }
 
         //MAT
         cv::Mat mat;
@@ -653,11 +664,10 @@ FractalMarkerSet::FractalMarkerSet(std::string str)
         stream.read((char*)mat.data, mat.elemSize() * mat.total());
 
         //SUBMARKERS
-        int nsub;
-        stream.read((char*)&nsub,sizeof(nsub));
+        int nsub = readInt();
         std::vector<int> id_submarkers(nsub);
-        if (nsub > 0)
-            stream.read((char*)&id_submarkers[0],sizeof(int)*nsub);
+        for (auto &s : id_submarkers)
+            s = readInt();
 
         fractalMarkerCollection[id] = FractalMarker(id, mat, corners, id_submarkers);
     }
