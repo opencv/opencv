@@ -2,7 +2,7 @@ Detection of ArUco2 Fractal Markers {#tutorial_aruco2_fractals}
 ===================================
 
 @prev_tutorial{tutorial_aruco2_diamonds}
-@next_tutorial{tutorial_aruco2_pose}
+@next_tutorial{tutorial_aruco2_raruco}
 
 |    |    |
 | -: | :- |
