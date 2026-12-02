@@ -936,9 +936,14 @@ void MarkerDetector::refineCornersEdges(const cv::Mat &im_grey, std::vector<Fidu
                     newCorners[(i + 1) % 4] = cv::Point2f(float((c1 * l2[3] - c2 * l1[3]) / det),
                                                           float((l1[2] * c2 - l2[2] * c1) / det));
                 }
-                // reject the refinement if any corner moves too far from its initial estimate
+                // reject the refinement if any corner moves too far from its initial estimate or leaves
+                // the image (possible for markers touching the border; later cornerSubPix calls require
+                // the corners inside the image)
                 for (int i = 0; i < 4 && valid; i++)
-                    if (cv::norm(newCorners[i] - m.corners[i]) > 2 * range) valid = false;
+                    if (cv::norm(newCorners[i] - m.corners[i]) > 2 * range ||
+                        !(newCorners[i].x >= 0 && newCorners[i].y >= 0 &&
+                          newCorners[i].x <= float(im_grey.cols - 1) && newCorners[i].y <= float(im_grey.rows - 1)))
+                        valid = false;
                 if (valid) std::copy(newCorners, newCorners + 4, corners);
             }
             if (valid) {
