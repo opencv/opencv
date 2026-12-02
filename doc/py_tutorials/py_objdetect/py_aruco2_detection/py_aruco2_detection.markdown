@@ -21,7 +21,7 @@ Introduction
 The `aruco2` module is a modern, high-performance replacement for the legacy `aruco` module in OpenCV 5. It is designed to be faster, more robust, and easier to use.
 
 Key benefits of `aruco2`:
-- **Speed**: Up to 6.5x faster detection than legacy ArUco.
+- **Speed**: Detection engine based on ArUco Nano @cite GARRIDOJURADO2026102690.
 - **Robustness**: Better error correction and lower false positive rates.
 - **Modern API**: Simplified functions that return easy-to-use objects.
 - **Multi-dictionary support**: Detect markers from different families (e.g., ArUco and AprilTag) simultaneously.

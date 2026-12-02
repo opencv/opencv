@@ -20,7 +20,7 @@ Benefits of ArUco2
 
 Compared to the legacy `aruco` module, `aruco2` offers several significant improvements:
 
-- **Performance:** The detection engine is up to **6.5× more efficient** (based on ArUco Nano), and dictionary identification is up to **2.7× faster** thanks to O(1) hash-map lookups.
+- **Performance:** The detection engine is based on ArUco Nano @cite GARRIDOJURADO2026102690, and dictionary identification uses O(1) hash-map lookups.
 - **Simpler API:** Detection is now a single function call returning a `std::vector<FiducialMarker>`, where each marker contains its ID, corners, and dictionary info. No more managing parallel vectors!
 - **Ease of Use:** A single public header `#include <opencv2/objdetect/aruco2.hpp>` provides everything you need.
 - **Robustness:** Safer default parameters (e.g., `errorCorrectionRate=0`) help prevent false positives in cluttered scenes.

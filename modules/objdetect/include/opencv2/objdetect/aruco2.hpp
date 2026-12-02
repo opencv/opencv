@@ -584,7 +584,7 @@ CV_EXPORTS_W void drawFractals(InputOutputArray image, const std::vector<cv::aru
 CV_EXPORTS_W void getSolvePnpPoints(const cv::aruco2::FractalMarker &fractal, OutputArray objPoints,
                                OutputArray imgPoints, float markerSize = 1.f);
 
-/** @brief Render a RArUco marker to a grayscale image.
+/** @brief Render a RArUco marker @cite MunozSalinas2026RArUco to a grayscale image.
  *
  * @param img     output CV_8UC1 image
  * @param dictionary
@@ -596,7 +596,7 @@ CV_EXPORTS_W void getSolvePnpPoints(const cv::aruco2::FractalMarker &fractal, Ou
  */
 CV_EXPORTS_W void getRArucoMarkerImage(OutputArray img, cv::aruco2::DictionaryType dictionary = cv::aruco2::DICT_APRILTAG_16h5, int id = 0, int depth = 2, int bitSize = 5, int innerBorders = 2, bool externalBorder = true);
 
-/** @brief Detect RArUco fiducial markers in an image.
+/** @brief Detect RArUco fiducial markers @cite MunozSalinas2026RArUco in an image.
  *
  * @param image        input image (grayscale or BGR)
  * @param dictionary   dictionary to search; default is DICT_APRILTAG_16h5
