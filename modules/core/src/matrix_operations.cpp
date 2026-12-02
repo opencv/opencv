@@ -695,7 +695,9 @@ static bool ocl_reduce(InputArray _src, OutputArray _dst,
     bool doubleSupport = defDev.doubleFPConfig() > 0;
 
     size_t wgs = defDev.maxWorkGroupSize();
-    bool useOptimized = 1 == dim && _src.cols() > min_opt_cols && (wgs >= buf_cols);
+    // The optimized horizontal kernel writes a 2D (1 x rows) result, so it does
+    // not apply to a 1D source, which must stay 1D.
+    bool useOptimized = 1 == dim && _src.dims() == 2 && _src.cols() > min_opt_cols && (wgs >= buf_cols);
 
     if (!doubleSupport && (sdepth == CV_64F || ddepth == CV_64F))
         return false;
@@ -769,7 +771,15 @@ static bool ocl_reduce(InputArray _src, OutputArray _dst,
 
         UMat src = _src.getUMat();
         Size dsize(dim == 0 ? src.cols : 1, dim == 0 ? 1 : src.rows);
-        _dst.create(dsize, dtype);
+        // A 1D source reduces to a one-element 1D Mat, not a 1x1 2D one.
+        if (_src.dims() == 1)
+        {
+            int one = 1;
+            _dst.create(1, &one, dtype);
+            dsize = Size(1, 1);
+        }
+        else
+            _dst.create(dsize, dtype);
         UMat dst = _dst.getUMat();
 
         ocl::KernelArg srcarg = ocl::KernelArg::ReadOnly(src),
@@ -812,6 +822,15 @@ void cv::reduce(InputArray _src, OutputArray _dst, int dim, int op, int dtype)
                op == REDUCE_MIN || op == REDUCE_AVG ||
                op == REDUCE_SUM2);
 
+    // A 1D Mat has a single axis to reduce along. Normalize it before the OCL
+    // path so the OpenCL and CPU backends reduce over the same axis and agree
+    // on the one-element 1D result.
+    if (_src.dims() == 1)
+    {
+        CV_CheckEQ(dim, 0, "reduce: dim is out of range for a 1D input");
+        dim = 1;
+    }
+
     CV_OCL_RUN(_dst.isUMat(),
                ocl_reduce(_src, _dst, dim, op, op0, stype, dtype))
 
@@ -829,19 +848,23 @@ void cv::reduce(InputArray _src, OutputArray _dst, int dim, int op, int dtype)
     {
         if (src.dims <= 1)
         {
-            CV_CheckEQ(dim, 0, "1D input can only be reduced along dim 0");
+            // dim has already been normalized to 1 for 1D input above.
             src = src.reshape(cn, {1, src.cols});
             dim = 1;
         }
         cv::reduce(src, _dst, cv::ReduceParams(op, {dim}, true, ddepth));
         return;
     }
-    if (src.dims <= 1) {
-        CV_Assert(dim == 0);
-        dim = 1;
+    // A 1D source reduces to a 1D result (one element), not a 1x1 2D Mat.
+    if (src.dims == 1)
+    {
+        int one = 1;
+        _dst.create(1, &one, dtype);
     }
-
-    _dst.create(dim == 0 ? 1 : src.rows, dim == 0 ? src.cols : 1, dtype);
+    else
+    {
+        _dst.create(dim == 0 ? 1 : src.rows, dim == 0 ? src.cols : 1, dtype);
+    }
     Mat dst = _dst.getMat(), temp = dst;
 
     if( op == REDUCE_AVG )
