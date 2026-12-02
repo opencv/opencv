@@ -278,7 +278,7 @@ QUnit.test('ArUco2 GridBoard generate and detect', function (assert) {
     assert.ok(!img.empty());
 
     let canvas = new cv.Mat(img.rows + 100, img.cols + 100, cv.CV_8UC1);
-    canvas.setTo([255]);
+    canvas.setTo([255, 255, 255, 255]);
     let roi = new cv.Rect(50, 50, img.cols, img.rows);
     let sub = canvas.roi(roi);
     img.copyTo(sub);
@@ -313,7 +313,7 @@ QUnit.test('ArUco2 getSolvePnpPoints FiducialMarker', function (assert) {
     cv.aruco2_getFiducialMarkerImage(img, DICT, 100, 20, false);
 
     let canvas = new cv.Mat(img.rows * 2, img.cols * 2, cv.CV_8UC1);
-    canvas.setTo([255]);
+    canvas.setTo([255, 255, 255, 255]);
     let roi = new cv.Rect(img.cols / 2 | 0, img.rows / 2 | 0, img.cols, img.rows);
     let sub = canvas.roi(roi);
     img.copyTo(sub);
@@ -341,7 +341,7 @@ QUnit.test('ArUco2 multi-dict detection', function (assert) {
     cv.aruco2_getFiducialMarkerImage(img2, DICT2, 10, 20, false);
 
     let canvas = new cv.Mat(600, 600, cv.CV_8UC1);
-    canvas.setTo([255]);
+    canvas.setTo([255, 255, 255, 255]);
     let sub1 = canvas.roi(new cv.Rect(100, 100, img1.cols, img1.rows));
     img1.copyTo(sub1);
     sub1.delete();
@@ -385,7 +385,7 @@ QUnit.test('ArUco2 Diamond workflow', function (assert) {
     assert.ok(!diamondImg.empty());
 
     let canvas = new cv.Mat(diamondImg.rows + 100, diamondImg.cols + 100, cv.CV_8UC1);
-    canvas.setTo([255]);
+    canvas.setTo([255, 255, 255, 255]);
     let sub = canvas.roi(new cv.Rect(50, 50, diamondImg.cols, diamondImg.rows));
     diamondImg.copyTo(sub);
     sub.delete();
@@ -421,7 +421,7 @@ QUnit.test('ArUco2 Fractal workflow', function (assert) {
     assert.equal(fractalImg.rows, fractalImg.cols);
 
     let canvas = new cv.Mat(fractalImg.rows + 100, fractalImg.cols + 100, cv.CV_8UC1);
-    canvas.setTo([255]);
+    canvas.setTo([255, 255, 255, 255]);
     let sub = canvas.roi(new cv.Rect(50, 50, fractalImg.cols, fractalImg.rows));
     fractalImg.copyTo(sub);
     sub.delete();

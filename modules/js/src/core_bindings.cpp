@@ -495,7 +495,6 @@ EMSCRIPTEN_BINDINGS(binding_utils)
     register_vector<cv::aruco2::Diamond>("DiamondVector");
     register_vector<cv::aruco2::FractalMarker>("FractalMarkerVector");
     register_vector<cv::aruco2::DictionaryType>("DictionaryTypeVector");
-    register_vector<std::vector<cv::Point2f>>("Point2fVectorVector");
 
 
     emscripten::class_<cv::Mat>("Mat")
