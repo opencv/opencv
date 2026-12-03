@@ -416,7 +416,7 @@ QUnit.test('ArUco2 Diamond workflow', function (assert) {
 
 QUnit.test('ArUco2 Fractal workflow', function (assert) {
     let fractalImg = new cv.Mat();
-    cv.aruco2_getFractalMarkerImage(fractalImg, cv.aruco2_FractalType.FRACTAL_2L_6, 40);
+    cv.aruco2_getFractalMarkerImage(fractalImg, cv.aruco2_FractalType.FRACTAL_2L_6, 0, 40);
     assert.ok(!fractalImg.empty());
     assert.equal(fractalImg.rows, fractalImg.cols);
 

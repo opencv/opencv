@@ -399,7 +399,7 @@ TEST(Objdetect_Aruco2, DiamondPerspective) {
 TEST(Objdetect_Aruco2, FractalGeneration) {
     FractalType ftype = FRACTAL_2L_6;
     Mat img;
-    getFractalMarkerImage(img, ftype, 20);
+    getFractalMarkerImage(img, ftype, 0, 20);
 
     ASSERT_FALSE(img.empty());
     // Fractal size depends on nesting, let's just check it's non-empty and square.
@@ -410,7 +410,7 @@ TEST(Objdetect_Aruco2, FractalGeneration) {
 TEST(Objdetect_Aruco2, FractalDetection) {
     FractalType ftype = FRACTAL_2L_6;
     Mat fractalImg;
-    getFractalMarkerImage(fractalImg, ftype, 40); // Larger for better detection
+    getFractalMarkerImage(fractalImg, ftype, 0, 40); // Larger for better detection
 
     Mat canvas(fractalImg.rows + 100, fractalImg.cols + 100, CV_8UC1, Scalar(255));
     Rect roi(50, 50, fractalImg.cols, fractalImg.rows);
@@ -434,7 +434,7 @@ TEST(Objdetect_Aruco2, FractalDetection) {
 TEST(Objdetect_Aruco2, FractalRotation) {
     FractalType ftype = FRACTAL_2L_6;
     Mat fractalImg;
-    getFractalMarkerImage(fractalImg, ftype, 20); // Smaller bitSize (20 instead of 40)
+    getFractalMarkerImage(fractalImg, ftype, 0, 20); // Smaller bitSize (20 instead of 40)
 
     Mat canvas(1200, 1200, CV_8UC1, Scalar(255)); // Larger canvas
     int posX = (canvas.cols - fractalImg.cols) / 2;
@@ -461,7 +461,7 @@ TEST(Objdetect_Aruco2, FractalRotation) {
 TEST(Objdetect_Aruco2, FractalPerspective) {
     FractalType ftype = FRACTAL_3L_6; // Use more levels for perspective robustness check
     Mat fractalImg;
-    getFractalMarkerImage(fractalImg, ftype, 40);
+    getFractalMarkerImage(fractalImg, ftype, 0, 40);
 
     Size imgSize(800, 800);
     Mat canvas(imgSize, CV_8UC1, Scalar(255));

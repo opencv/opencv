@@ -91,7 +91,7 @@ class Aruco2DetectionRun {
         // Fractal detection
         //! [fractals]
         Mat fractalImg = new Mat();
-        Objdetect.aruco2_getFractalMarkerImage(fractalImg, Objdetect.aruco2_FRACTAL_2L_6, 20);
+        Objdetect.aruco2_getFractalMarkerImage(fractalImg, Objdetect.aruco2_FRACTAL_2L_6, 0, 20);
 
         List<aruco2_FractalMarker> fractals = Objdetect.aruco2_detectFractals(fractalImg, Objdetect.aruco2_FRACTAL_2L_6);
         Objdetect.aruco2_drawFractals(fractalImg, fractals, new Scalar(255, 0, 0), true);

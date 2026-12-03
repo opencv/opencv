@@ -528,7 +528,8 @@ private:
  *
  * @param img      output CV_8UC1 image
  * @param ftype    fractal configuration (FRACTAL_2L_6 … FRACTAL_5L_6)
- * @param id       id of the fractal marker (default 0)
+ * @param id       id of the fractal marker (default 0). Reserved for fractal marker dictionaries;
+ *                 each current configuration defines a single marker, so the value is not used yet.
  * @param bitSize  side length of one bit cell in pixels (default 20)
  * @snippet samples/cpp/tutorial_code/objdetect/aruco2/aruco2_fractals.cpp create_fractal
  */

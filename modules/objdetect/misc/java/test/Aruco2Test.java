@@ -171,7 +171,7 @@ public class Aruco2Test extends OpenCVTestCase {
 
     public void testFractalWorkflow() {
         Mat fractalImg = new Mat();
-        Objdetect.aruco2_getFractalMarkerImage(fractalImg, Objdetect.aruco2_FRACTAL_2L_6, 40);
+        Objdetect.aruco2_getFractalMarkerImage(fractalImg, Objdetect.aruco2_FRACTAL_2L_6, 0, 40);
         assertFalse(fractalImg.empty());
         assertEquals(fractalImg.rows(), fractalImg.cols());
 
