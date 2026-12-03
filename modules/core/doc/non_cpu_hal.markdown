@@ -162,6 +162,15 @@ A built-in backend registers itself in `registry.cpp`; tests register theirs wit
   default the kernels are built for the generic target of each GPU family (`gfx11-generic` and
   the like); `CMAKE_HIP_ARCHITECTURES=native` builds them only for the GPUs of the build machine.
   On a GPU the build has no code for, operations run on the CPU.
+* Metal (`src/accel/backend_metal.mm`), built in on Apple platforms when OpenCV is configured with
+  `-DWITH_METAL=ON`. Unified-memory GPUs (Apple Silicon, iOS/iPadOS/tvOS/visionOS, Intel iGPUs)
+  allocate `MTLResourceStorageModeShared` buffers so `UMat::getMat()` accesses device memory in
+  place with zero host copy; discrete GPUs use `MTLResourceStorageModePrivate` with pooled staging
+  transfers. Freed buffers are cached in a bounded LRU pool (up to a quarter of the device's
+  recommended working set size on macOS, or 32 MiB on mobile). Compute kernels
+  (`src/accel/metal/accel_kernels.metal`) are compiled at runtime with safe IEEE math from embedded
+  MSL source and implement `flip`, `transpose` (out-of-place and in-place), and strided 2-D device
+  copies.
 
 Adding an operation
 -------------------
@@ -213,5 +222,6 @@ addresses the CPU cannot use, memory the CPU addresses, and a second device of t
 transfers between devices. Its streams run work on a thread of their own, after an optional
 delay, so a missing wait shows up as wrong data, and work on freed memory or on another device's
 memory is counted. The `Core_Accel_GPU` tests run once for each GPU backend of the build (CUDA,
-HIP), on its first device when one is present, and `perf_accel.cpp` measures flip and transpose
-on the first CUDA or HIP device.
+HIP, Metal), on its first device when one is present, the `Core_Accel_Metal` tests cover
+Metal-specific memory and staging paths, and `perf_accel.cpp` measures flip and transpose on the
+first CUDA, HIP or Metal device.
