@@ -1825,6 +1825,11 @@ void getFiducialGridBoardImage(OutputArray img, Size bSize, DictionaryType dicti
            query.ptr<float>(0)[0]=comp[centralCorner.first][centralCorner.second].x;
            query.ptr<float>(0)[1]=comp[centralCorner.first][centralCorner.second].y;
            int nn=flannIndex->radiusSearch(query, indices, dists, threshold, 4);
+           nn=std::min(int(indices.size()),nn);
+           // the 4 markers must meet at the central corner, each with a different corner
+           if(nn!=4) continue;
+           bool idAssigned[4]={false,false,false,false};
+           bool validCentre=true;
            for(int i=0;i<nn;i++){
 
                int markerIdx=indices[i]/4;
@@ -1835,17 +1840,24 @@ void getFiducialGridBoardImage(OutputArray img, Size bSize, DictionaryType dicti
                else if(cornerIdx==3) idIndex=1;
                else if(cornerIdx==1) idIndex=2;
                else idIndex=3;
+               if(idAssigned[idIndex]) { validCentre=false; break; }
+               idAssigned[idIndex]=true;
                diamondIds[idIndex]=comp[markerIdx].id;
 
            }
+           if(!validCentre) continue;
 
            std::vector<cv::Point2f> board_corners(9);
-           for(size_t m=0;m<comp.size();m++){
+           const std::vector<int> diamondIdsVec{diamondIds[0],diamondIds[1],diamondIds[2],diamondIds[3]};
+           bool validCorners=true;
+           for(size_t m=0;m<comp.size() && validCorners;m++){
                for(int c=0;c<4;c++){
-                   auto gid=getGlobalCornerID(comp[m].id,c, cv::Size(2,2),std::vector<int>{diamondIds[0],diamondIds[1],diamondIds[2],diamondIds[3]} );
+                   auto gid=getGlobalCornerID(comp[m].id,c, cv::Size(2,2),diamondIdsVec);
+                   if(gid<0 || gid>=int(board_corners.size())) { validCorners=false; break; }
                    board_corners[gid]=comp[m][c];
                }
            }
+           if(!validCorners) continue;
 
            //lets apply a corner refinement to the corners. first, estimate average lenght
 
