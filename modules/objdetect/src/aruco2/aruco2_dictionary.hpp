@@ -63,7 +63,7 @@ public:
 
 /** @brief Returns one of the predefined dictionaries
  */
-Dictionary getPredefinedDictionary(DictionaryType name);
+const Dictionary& getPredefinedDictionary(DictionaryType name);
 
 } // namespace aruco2
 } // namespace cv

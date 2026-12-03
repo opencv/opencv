@@ -245,12 +245,12 @@ static Dictionary fromLegacyDictionary(aruco::PredefinedDictionaryType legacyTyp
     return Dictionary(bytes, legacy.markerSize, (tau - 1) / 2);
 }
 
-Dictionary getPredefinedDictionary(DictionaryType name) {
+const Dictionary& getPredefinedDictionary(DictionaryType name) {
     // Static dictionaries are constructed on first use, which allows lazy-loading of the OpenCV library.
 #define ARUCO2_PREDEFINED(NAME, TAU, CANONICAL) \
     case NAME: { \
         static const Dictionary NAME##_DATA = fromLegacyDictionary(aruco::NAME, TAU, CANONICAL); \
-        return Dictionary(NAME##_DATA); \
+        return NAME##_DATA; \
     }
     switch (name) {
     ARUCO2_PREDEFINED(DICT_4X4_50, 4, false)

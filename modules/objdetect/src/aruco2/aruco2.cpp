@@ -37,7 +37,7 @@ public:
 private:
     static inline FiducialMarker sort( const  FiducialMarker &marker);
     static inline float  getSubpixelValue(const cv::Mat &im_grey,const cv::Point2f &p);
-    static inline int   getMarkerId(  cv::Mat  candidateBits,int &idx, int &nrotations, const DetectionParameters &params,Dictionary &dictionary);
+    static inline int   getMarkerId(  cv::Mat  candidateBits,int &idx, int &nrotations, const DetectionParameters &params,const Dictionary &dictionary);
     static inline int isInto(const std::vector<cv::Point2f> &a, const std::vector<cv::Point2f> &b) ;
     static std::vector<std::vector<cv::Point>> visitedAwareTracingContour(cv::Mat &padded_io, size_t minSize = 1,float maxRevisited=0.1) ;
     static int getBorderErrors(const cv::Mat &bits, int markerSize, int borderSize=1) ;
@@ -343,7 +343,7 @@ std::vector<FiducialMarker> MarkerDetector::detect(const cv::UMat &img, const st
 
         // 3. Loop over dictionaries entirely on GPU
         for (size_t di = 0; di < dictionaries.size(); di++) {
-            Dictionary dictInstance = getPredefinedDictionary(dictionaries[di]);
+            const Dictionary &dictInstance = getPredefinedDictionary(dictionaries[di]);
             cv::UMat u_dict_codes;
 
             thread_local static std::vector<GPUDictCache> dict_cache;
@@ -512,7 +512,7 @@ std::vector<FiducialMarker> MarkerDetector::detect(const cv::UMat &img, const st
                         }
                         pixDistAvr /= 4.0f;
 
-                        Dictionary dictInstance = getPredefinedDictionary(DetectedMarkers[i].dictionary);
+                        const Dictionary &dictInstance = getPredefinedDictionary(DetectedMarkers[i].dictionary);
                         int mSize = dictInstance.markerSize > 0 ? dictInstance.markerSize : 6;
 
                         double avrgLen = 0;
@@ -608,7 +608,7 @@ std::vector<FiducialMarker>  MarkerDetector::detect(const cv::Mat &img,   const 
 
     //now, for each candidate check bits inside
     for(size_t di=0;di<dictionaries.size();di++){
-        Dictionary dictInstance = getPredefinedDictionary(dictionaries[di]);
+        const Dictionary &dictInstance = getPredefinedDictionary(dictionaries[di]);
         std::vector<FiducialMarker> currDirMarkerDetected;
         cv::Mat bits(dictInstance.markerSize+2,dictInstance.markerSize+2,CV_8UC1),bitadaptive(dictInstance.markerSize+2,dictInstance.markerSize+2,CV_8UC1);
 
@@ -762,7 +762,7 @@ std::vector<FiducialMarker>  MarkerDetector::detect(const cv::Mat &img,   const 
  *                           1 if the candidate is a black candidate (default candidate)
  *                           2 if the candidate is a white candidate
  */
-int MarkerDetector:: getMarkerId(cv::Mat candidateBits, int &idx, int &nrotations, const DetectionParameters &params,Dictionary &dictionary){
+int MarkerDetector:: getMarkerId(cv::Mat candidateBits, int &idx, int &nrotations, const DetectionParameters &params,const Dictionary &dictionary){
     uint8_t typ=1;
 
     // analyze border bits
@@ -1418,7 +1418,7 @@ std::vector<FiducialMarker> detectFiducialMarkers(InputArray image,DictionaryTyp
 void getFiducialMarkerImage(OutputArray _img, DictionaryType dictionary, int id, int bitSize, bool externalBorder){
 
     //assert marker size >sidePixels
-    auto dict=getPredefinedDictionary(dictionary);
+    const Dictionary &dict=getPredefinedDictionary(dictionary);
     CV_Assert(bitSize > 0);
 
     cv::Mat marker;
@@ -1668,7 +1668,7 @@ void getFiducialGridBoardImage(OutputArray img, Size bSize, DictionaryType dicti
                         int bitSize , InputArray _ids  ){
     std::vector<int> ids;
     _ids.copyTo(ids);
-    auto dictInstance=getPredefinedDictionary(dictionary);
+    const Dictionary &dictInstance=getPredefinedDictionary(dictionary);
     int nmarkers=bSize.area();
     if(nmarkers > dictInstance.bytesList.rows)
         CV_Error(cv::Error::StsBadArg, "Number of markers exceeds the number of markers in the dictionary");
