@@ -1498,6 +1498,7 @@ bool detectFiducialGridBoard(InputArray image, cv::Size gridSize, DictionaryType
     _ids.copyTo(ids);
 
     CV_Assert(gridSize.width > 0 && gridSize.height > 0  );
+    CV_Assert(ids.empty() || (int)ids.size() == gridSize.area());
     CV_Assert(image.channels() == 1 || image.channels() == 3);
     //if ids is empty, we will consider all the ids in the dictionary up to gridSize.width*gridSize.height
     if(ids.empty()){
