@@ -263,9 +263,9 @@ public:
     FractalMarker(){};
 
     inline int nBits() { return _M.total(); }
-    inline cv::Mat mat(){ return _M; }
+    inline cv::Mat mat() const { return _M; }
     inline cv::Mat mask(){ return _mask; }
-    inline std::vector<int> subMarkers(){ return _submarkers; }
+    inline std::vector<int> subMarkers() const { return _submarkers; }
     void addSubFractalMarker(FractalMarker submarker);
     // returns the distance of the marker side
     inline float getMarkerSize() const
@@ -696,6 +696,7 @@ public:
     /**@param fractal_config possible values (FRACTAL_2L_6,FRACTAL_3L_6,FRACTAL_4L_6,FRACTAL_5L_6)
      */
     void setParams(std::string fractal_config, float markerSize=-1);
+    void setParams(const FractalMarkerSet &markerSet, float markerSize=-1);
     inline std::vector<FractalMarker> detect(const cv::Mat &img);
     inline std::vector<FractalMarker> detect(const cv::Mat &img, std::vector<cv::Point3f>& p3d,
                                              std::vector<cv::Point2f>& p2d);
@@ -711,9 +712,13 @@ private:
 
 void FractalMarkerDetector::setParams(std::string config, float markerSize)
 {
-    fractalMarkerSet = FractalMarkerSet(config);
-    if(markerSize != -1) fractalMarkerSet.convertToMeters(markerSize);
+    setParams(FractalMarkerSet(config), markerSize);
+}
 
+void FractalMarkerDetector::setParams(const FractalMarkerSet &markerSet, float markerSize)
+{
+    fractalMarkerSet = markerSet;
+    if(markerSize != -1) fractalMarkerSet.convertToMeters(markerSize);
 }
 
 std::vector<FractalMarker> FractalMarkerDetector::detect(const cv::Mat &img, std::vector<cv::Point3f>& p3d,
@@ -1064,14 +1069,28 @@ static std::string fractalTypeName(FractalType ft) {
     return "FRACTAL_3L_6";
 }
 
+// The fractal configurations are decoded once and cached (thread-safe static initialization).
+static const nanofractal::FractalMarkerSet& getFractalMarkerSet(FractalType ft) {
+#define ARUCO2_FRACTAL_SET(NAME) \
+    case NAME: { static const nanofractal::FractalMarkerSet NAME##_SET(fractalTypeName(NAME)); return NAME##_SET; }
+    switch (ft) {
+    ARUCO2_FRACTAL_SET(FRACTAL_2L_6)
+    ARUCO2_FRACTAL_SET(FRACTAL_3L_6)
+    ARUCO2_FRACTAL_SET(FRACTAL_4L_6)
+    ARUCO2_FRACTAL_SET(FRACTAL_5L_6)
+    }
+#undef ARUCO2_FRACTAL_SET
+    CV_Error(Error::StsBadArg, "Unknown aruco2 fractal type");
+}
+
 void getFractalMarkerImage(OutputArray _img, FractalType ftype, int id, int bitSize) {
     (void)id;
-    nanofractal::FractalMarkerSet fmset(fractalTypeName(ftype));
+    const nanofractal::FractalMarkerSet &fmset = getFractalMarkerSet(ftype);
 
     // The innermost marker (highest id) controls the per-bit pixel size.
     // bitSize is the desired pixel size of one bit in that innermost marker.
-    auto &innerM  = (--fmset.fractalMarkerCollection.end())->second;
-    auto &externM = fmset.fractalMarkerCollection.at(fmset.idExternal);
+    const auto &innerM  = (--fmset.fractalMarkerCollection.end())->second;
+    const auto &externM = fmset.fractalMarkerCollection.at(fmset.idExternal);
 
     int nBitsInner = int(std::round(std::sqrt(float(innerM.mat().total()))));
 
@@ -1104,7 +1123,7 @@ void getFractalMarkerImage(OutputArray _img, FractalType ftype, int id, int bitS
 
     while (!stack.empty()) {
         int subId = stack.back(); stack.pop_back();
-        auto &subM = fmset.fractalMarkerCollection.at(subId);
+        const auto &subM = fmset.fractalMarkerCollection.at(subId);
         cv::Mat m  = subM.mat();
         int nBitsSub = int(std::round(std::sqrt(float(m.total()))));
 
@@ -1138,7 +1157,7 @@ std::vector<FractalMarker> detectFractals(InputArray _img, FractalType ftype) {
     cv::Mat img = _img.getMat();
 
     nanofractal::FractalMarkerDetector detector;
-    detector.setParams(fractalTypeName(ftype));
+    detector.setParams(getFractalMarkerSet(ftype));
 
     std::vector<cv::Point3f> p3d;
     std::vector<cv::Point2f> p2d;
@@ -1148,7 +1167,7 @@ std::vector<FractalMarker> detectFractals(InputArray _img, FractalType ftype) {
 
     // All entries in detected are sub-markers of the same physical fractal marker.
     // Find the outer marker to use its corners; fall back to detected[0] if not found.
-    nanofractal::FractalMarkerSet fmset(fractalTypeName(ftype));
+    const nanofractal::FractalMarkerSet &fmset = getFractalMarkerSet(ftype);
     const nanofractal::FractalMarker *outerDetected = nullptr;
     for (const auto &d : detected)
         if (d.id == fmset.idExternal) { outerDetected = &d; break; }
