@@ -397,7 +397,7 @@ CV_EXPORTS_W void getSolvePnpPoints(const cv::aruco2::FiducialGridBoard &board, 
  */
  struct CV_EXPORTS_W_SIMPLE Diamond {
     CV_WRAP Diamond() {}
-    CV_PROP_RW cv::Vec4i id;                   ///< ids of the 4 constituent markers (clockwise from top-left)
+    CV_PROP_RW cv::Vec4i id;                   ///< ids of the 4 constituent markers, row by row: top-left, top-right, bottom-left, bottom-right
     CV_PROP_RW cv::aruco2::DictionaryType dictionary;            ///< dictionary used for the 4 markers
     CV_PROP_RW std::vector<cv::aruco2::FiducialMarker> markers;    ///< the 4 detected markers forming the diamond
 private:
@@ -411,12 +411,12 @@ private:
  *
  * A diamond is a 2×2 block of ArUco markers following the ChArUco2 design: standard markers
  * on black squares and inverted markers on white squares @cite MunozSalinas2026ChArUco2.  The four marker ids are arranged
- * in clockwise order from the top-left, matching the `Diamond::id` field returned by
+ * row by row (top-left, top-right, bottom-left, bottom-right), matching the `Diamond::id` field returned by
  * detectDiamonds().
  *
  * @param img           output grayscale image (CV_8UC1)
  * @param dictionary    predefined dictionary for all four markers
- * @param ids           ids of the 4 constituent markers in clockwise order from top-left
+ * @param ids           ids of the 4 constituent markers, row by row from the top-left
  * @param bitSize      size of each marker bit in pixels (default 20)
  *
  * @snippet samples/cpp/tutorial_code/objdetect/aruco2/aruco2_diamonds.cpp create_diamond
@@ -463,8 +463,9 @@ CV_EXPORTS_W void drawDiamonds(InputOutputArray image, const std::vector<cv::aru
  *
  * @param diamond    a detected diamond returned by detectDiamonds()
  * @param objPoints  output 9×1 array of corresponding 3-D object points in diamond coordinates
- *                   (CV_32FC3).  The origin is at the top-left corner; X points right,
- *                   Y points down, Z=0.  Adjacent grid points are spaced markerSize apart.
+ *                   (CV_32FC3).  The origin is at the central corner of the diamond; X points
+ *                   right, Y points up, Z=0, as for a single marker and as in the cv::aruco diamond
+ *                   pose estimation.  Adjacent grid points are spaced markerSize apart.
  * @param imgPoints  output 9×1 array of image coordinates of the diamond's 3×3 corner grid (CV_32FC2)
  * @param markerSize  physical side length of one marker (e.g. metres); objPoints are scaled
  *                    by this value.  Default 1.f returns unit-size points.
