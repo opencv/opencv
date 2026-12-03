@@ -43,16 +43,32 @@ Dictionary::Dictionary(const Mat &_bytesList, int _markerSize, int _maxcorr) {
         }
     }
 }
+// Packs the bits of a candidate into bytes, in the same layout as the codes of bytesList
+// (rotation 0 only, the dictionary already stores the 4 rotations). Returns the number of bytes.
+static inline int packCandidateBits(const Mat &bits, uchar *out) {
+    const int nbytes = (bits.cols * bits.rows + 8 - 1) / 8;
+    std::memset(out, 0, nbytes);
+    int k = 0;
+    for (int row = 0; row < bits.rows; row++) {
+        const uchar *ptr = bits.ptr<uchar>(row);
+        for (int col = 0; col < bits.cols; col++, k++)
+            out[k >> 3] = uchar((out[k >> 3] << 1) | ptr[col]);
+    }
+    return nbytes;
+}
+
 bool Dictionary::identify(const Mat &onlyBits, int &idx, int &rotation, double maxCorrectionRate) const {
     CV_Assert(onlyBits.rows == markerSize && onlyBits.cols == markerSize);
 
     int maxCorrectionRecalculed = int(double(maxCorrectionBits) * maxCorrectionRate);
 
+    // the candidate is packed once, in the layout of bytesList, and used by both paths
+    AutoBuffer<uchar, 16> candBuf((onlyBits.cols * onlyBits.rows + 8 - 1) / 8);
+    const uchar* candPtr = candBuf.data();
+    const int nbytes = packCandidateBits(onlyBits, candBuf.data());
+
     //slow path, when maxCorrectionRate > 0, we need to compute hamming distance for all markers in the dictionary
     if(maxCorrectionRecalculed>0){
-        Mat candidateBytes = getByteListFromBits(onlyBits);
-        int nbytes = candidateBytes.cols;
-        const uchar* candPtr = candidateBytes.ptr();
         idx = -1; // by default, not found
 
         // search closest marker in dict
@@ -80,9 +96,6 @@ bool Dictionary::identify(const Mat &onlyBits, int &idx, int &rotation, double m
         return idx != -1;
     }
     else{//ultra fast path, only exact matches
-        Mat candidateBytes = getByteListFromBits(onlyBits);
-        int nbytes = candidateBytes.cols;
-        const uchar* candPtr = candidateBytes.ptr();
         uint64_t val = 0;
 
         // we can only pack into uint64_t if nbytes <= 8 (up to 8x8 bits)
@@ -124,44 +137,6 @@ void Dictionary::generateImageMarker(int id, int sidePixels, OutputArray _img, i
 
     // resize tiny marker to output size
     cv::resize(tinyMarker, _img.getMat(), _img.getMat().size(), 0, 0, INTER_NEAREST);
-}
-
-
-Mat Dictionary::getByteListFromBits(const Mat &bits) {
-    // integer ceil
-    int nbytes = (bits.cols * bits.rows + 8 - 1) / 8;
-
-    Mat candidateByteList(1, nbytes, CV_8UC4, Scalar::all(0));
-    unsigned char currentBit = 0;
-    int currentByte = 0;
-
-    // the 4 rotations
-    uchar* rot0 = candidateByteList.ptr();
-    uchar* rot1 = candidateByteList.ptr() + 1*nbytes;
-    uchar* rot2 = candidateByteList.ptr() + 2*nbytes;
-    uchar* rot3 = candidateByteList.ptr() + 3*nbytes;
-
-    for(int row = 0; row < bits.rows; row++) {
-        for(int col = 0; col < bits.cols; col++) {
-            // circular shift
-            rot0[currentByte] <<= 1;
-            rot1[currentByte] <<= 1;
-            rot2[currentByte] <<= 1;
-            rot3[currentByte] <<= 1;
-            // set bit
-            rot0[currentByte] |= bits.at<uchar>(row, col);
-            rot1[currentByte] |= bits.at<uchar>(col, bits.cols - 1 - row);
-            rot2[currentByte] |= bits.at<uchar>(bits.rows - 1 - row, bits.cols - 1 - col);
-            rot3[currentByte] |= bits.at<uchar>(bits.rows - 1 - col, row);
-            currentBit++;
-            if(currentBit == 8) {
-                // next byte
-                currentBit = 0;
-                currentByte++;
-            }
-        }
-    }
-    return candidateByteList;
 }
 
 

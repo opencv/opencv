@@ -48,10 +48,6 @@ public:
      */
     void generateImageMarker(int id, int sidePixels, OutputArray _img, int borderBits = 1) const;
 
-    /** @brief Transform matrix of bits to list of bytes with 4 marker rotations
-     */
-    static Mat getByteListFromBits(const Mat &bits);
-
     /** @brief Transform list of bytes to matrix of bits
      */
     static Mat getBitsFromByteList(const Mat &byteList, int markerSize, int rotationId = 0);
