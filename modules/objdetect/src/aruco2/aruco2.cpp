@@ -612,8 +612,11 @@ std::vector<FiducialMarker>  MarkerDetector::detect(const cv::Mat &img,   const 
         std::vector<FiducialMarker> currDirMarkerDetected;
         cv::Mat bits(dictInstance.markerSize+2,dictInstance.markerSize+2,CV_8UC1),bitadaptive(dictInstance.markerSize+2,dictInstance.markerSize+2,CV_8UC1);
 
-        for(auto it=candidatesOut->begin();it!=candidatesOut->end();){
-            auto marker=*it;
+        // candidates identified as markers are removed from the list by compacting the remaining
+        // ones in place (O(n) instead of an erase per marker), keeping their order
+        size_t nKept=0;
+        for(size_t ci=0;ci<candidatesOut->size();ci++){
+            auto marker=(*candidatesOut)[ci];
 
 
             ////// extract the code. Obtain the intensities of the bits using  homography
@@ -683,11 +686,13 @@ std::vector<FiducialMarker>  MarkerDetector::detect(const cv::Mat &img,   const 
             if(marker.id!=-1) {
                 marker.dictionary= dictionaries[di];
                 currDirMarkerDetected.push_back(marker);
-                //remove from candidate list
-                it=candidatesOut->erase(it);
             }
-            else it++;//go to next
+            else {//keep it in the candidate list
+                if(nKept!=ci) (*candidatesOut)[nKept]=std::move((*candidatesOut)[ci]);
+                nKept++;
+            }
         }
+        candidatesOut->resize(nKept);
 
 
         /// REMOVAL OF INNER DUPLICATED DETECTIONS OF THE SAME MARKER(INNER AND OUTER BORDER)
