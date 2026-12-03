@@ -5,6 +5,7 @@
 #include "../precomp.hpp"
 #include "opencv2/objdetect/aruco2.hpp"
 #include "aruco2_dictionary.hpp"
+#include "aruco2_utils.hpp"
 #include "opencv2/imgproc.hpp"
 #include "opencv2/flann.hpp"
 #include "opencv2/core/hal/intrin.hpp"
@@ -19,6 +20,7 @@
 namespace {
 using namespace cv;
 using namespace cv::aruco2;
+using cv::aruco2::detail::getSubpixelValue;
 
 struct GPUDictCache {
     int markerSize;
@@ -36,7 +38,6 @@ public:
     static inline std::vector<FiducialMarker> detect(const cv::UMat &img, const std::vector<DictionaryType> dictionaries,  const DetectionParameters &params=DetectionParameters(),std::vector<FiducialMarker> *candidatesOut=nullptr,cv::UMat ThresImageIn={});
 private:
     static inline FiducialMarker sort( const  FiducialMarker &marker);
-    static inline float  getSubpixelValue(const cv::Mat &im_grey,const cv::Point2f &p);
     static inline int   getMarkerId(  cv::Mat  candidateBits,int &idx, int &nrotations, const DetectionParameters &params,const Dictionary &dictionary);
     static inline int isInto(const std::vector<cv::Point2f> &a, const std::vector<cv::Point2f> &b) ;
     static std::vector<std::vector<cv::Point>> visitedAwareTracingContour(cv::Mat &padded_io, size_t minSize = 1,float maxRevisited=0.1) ;
@@ -45,20 +46,6 @@ private:
     static void refineCornersEdges(const cv::Mat &im_grey, std::vector<FiducialMarker> &markers, const DetectionParameters &params, std::vector<uchar> &refined);
 };
 
-namespace _private {
-struct Homographer{
-    Homographer(const std::vector<cv::Point2f> & out ){
-        std::vector<cv::Point2f>  in={cv::Point2f(0,0),cv::Point2f(1,0),cv::Point2f(1,1),cv::Point2f(0,1)};
-        H=cv::getPerspectiveTransform(in, out);
-    }
-    cv::Point2f operator()(const cv::Point2f &p){
-        double *m=H.ptr<double>(0);
-        double c=m[6]*p.x+m[7]*p.y+m[8];
-        return cv::Point2f((m[0]*p.x+m[1]*p.y+m[2])/c,(m[3]*p.x+m[4]*p.y+m[5])/c);
-    }
-    cv::Mat H;
-};
-}
 //Marker intersection. Tells the marker with most corners into another. 0 if no intersection or tie
 int MarkerDetector::isInto(const std::vector<cv::Point2f> &a, const std::vector<cv::Point2f> &b) {
     // Lambda for point-in-polygon test (Ray Casting)
@@ -624,7 +611,7 @@ std::vector<FiducialMarker>  MarkerDetector::detect(const cv::Mat &img,   const 
                 //if not first attempt, we may wanna produce small random alteration of the corners
                 auto marker2=marker;
                 if( i!=0) for(int c=0;c<4;c++) {marker2.corners[c].x+=rand.gaussian(0.75);marker2.corners[c].y+=rand.gaussian(0.75);}//if not first, alter corner location
-                _private::Homographer hom(marker2.corners);
+                aruco2::detail::Homographer hom(marker2.corners);
                 for(int r=0;r<bits.rows;r++){
                     for(int c=0;c<bits.cols;c++){
                         if(paramsCopy.gridBitSampling == false  ){//sample only the central bit
@@ -806,37 +793,6 @@ int MarkerDetector::getBorderErrors(const cv::Mat &bits, int markerSize, int bor
     }
     return totalErrors;
 }
-float MarkerDetector::getSubpixelValue(const cv::Mat &im_grey, const cv::Point2f &p) {
-    // 1. Get integer coordinates
-    const int ix = static_cast<int>(p.x);
-    const int iy = static_cast<int>(p.y);
-
-
-    //   Boundary Check: Ensure the 2x2 patch is within limits
-    // We check ix+1 and iy+1 because the interpolation looks at the next pixel over.
-    if (ix < 0 || iy < 0 || ix >= im_grey.cols - 1 || iy >= im_grey.rows - 1) {
-        // Option A: Return a default value
-        // Option B: Clamp the point to the nearest valid boundary
-        return 0.0f;
-    }
-
-    // 2. Get fractional parts
-    const float dx = p.x - ix;
-    const float dy = p.y - iy;
-    // 3. Optimized Pointer Access
-    const uchar* ptr = im_grey.ptr<uchar>(iy) + ix;
-    const size_t step = im_grey.step;
-    // 4. Fetch the four pixels immediately as floats
-    const float p00 = static_cast<float>(ptr[0]);        // Top-Left
-    const float p01 = static_cast<float>(ptr[1]);        // Top-Right
-    const float p10 = static_cast<float>(ptr[step]);     // Bottom-Left
-    const float p11 = static_cast<float>(ptr[step + 1]); // Bottom-Right
-    // 5. Separable Interpolation (3 Multiplications total)
-    const float top = p00 + dx * (p01 - p00);// Interpolate Top Row Horizontally
-    const float bot = p10 + dx * (p11 - p10);    // Interpolate Bottom Row Horizontallys
-    // Interpolate Vertically between Top and Bottom results
-    return top + dy * (bot - top);
-}
 /**
  * @brief Refines the corners by fitting a line to each marker side and intersecting adjacent lines.
  *
@@ -966,14 +922,7 @@ void MarkerDetector::refineCornersEdges(const cv::Mat &im_grey, std::vector<Fidu
 
 FiducialMarker  MarkerDetector::sort( const  FiducialMarker &marker){
     FiducialMarker res_marker=marker;
-    /// sort the points in clockwise order
-    double dx1 = res_marker.corners[1].x - res_marker.corners[0].x;
-    double dy1 = res_marker.corners[1].y - res_marker.corners[0].y;
-    double dx2 = res_marker.corners[2].x - res_marker.corners[0].x;
-    double dy2 = res_marker.corners[2].y - res_marker.corners[0].y;
-    double o = (dx1 * dy2) - (dy1 * dx2);
-    // if the third point is in the left side, then sort in anti-clockwise order
-    if (o < 0.0)  std::swap(res_marker.corners[1], res_marker.corners[3]);
+    aruco2::detail::sortCornersClockwise(res_marker.corners);
     return res_marker;
 }
 

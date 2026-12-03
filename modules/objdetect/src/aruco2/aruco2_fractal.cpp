@@ -54,6 +54,7 @@
 
 #include "../precomp.hpp"
 #include "opencv2/objdetect/aruco2.hpp"
+#include "aruco2_utils.hpp"
 #include <opencv2/imgproc.hpp>
 #include <opencv2/geometry.hpp>
 #include <opencv2/flann.hpp>
@@ -85,20 +86,8 @@ namespace nanofractal{
 namespace {
 namespace nanofractal {
 
-struct Homographer{
-    Homographer(const std::vector<cv::Point2f> & out ){
-        std::vector<cv::Point2f>  in={cv::Point2f(0,0),cv::Point2f(1,0),cv::Point2f(1,1),cv::Point2f(0,1)};
-        H=cv::getPerspectiveTransform(in, out);
-    }
-    cv::Point2f operator()(const cv::Point2f &p){
-        double *m=H.ptr<double>(0);
-        double a=m[0]*p.x+m[1]*p.y+m[2];
-        double b=m[3]*p.x+m[4]*p.y+m[5];
-        double c=m[6]*p.x+m[7]*p.y+m[8];
-        return cv::Point2f(a/c,b/c);
-    }
-    cv::Mat H;
-};
+using cv::aruco2::detail::Homographer;
+using cv::aruco2::detail::getSubpixelValue;
 
 /* KeyPoints Filter. Delete kpoints with low response and duplicated. */
 void kfilter(std::vector<cv::KeyPoint> &kpoints)
@@ -695,7 +684,6 @@ class FractalMarkerDetector{
 public:
     /**@param fractal_config possible values (FRACTAL_2L_6,FRACTAL_3L_6,FRACTAL_4L_6,FRACTAL_5L_6)
      */
-    void setParams(std::string fractal_config, float markerSize=-1);
     void setParams(const FractalMarkerSet &markerSet, float markerSize=-1);
     inline std::vector<FractalMarker> detect(const cv::Mat &img);
     inline std::vector<FractalMarker> detect(const cv::Mat &img, std::vector<cv::Point3f>& p3d,
@@ -703,17 +691,11 @@ public:
 private:
     FractalMarkerSet fractalMarkerSet;
     static inline  std::vector<cv::Point2f> sort( const  std::vector<cv::Point2f> &marker);
-    static inline  float  getSubpixelValue(const cv::Mat &im_grey,const cv::Point2f &p);
     static inline  int    getMarkerId(const cv::Mat &bits,int &nrotations, const std::vector<int>& markersId, const FractalMarkerSet& markerSet);
     static inline  int    perimeter(const std::vector<cv::Point2f>& a);
 
 };
 
-
-void FractalMarkerDetector::setParams(std::string config, float markerSize)
-{
-    setParams(FractalMarkerSet(config), markerSize);
-}
 
 void FractalMarkerDetector::setParams(const FractalMarkerSet &markerSet, float markerSize)
 {
@@ -1016,38 +998,11 @@ int FractalMarkerDetector:: getMarkerId(const cv::Mat &bits, int &nrotations, co
     return -1;
 }
 
-float FractalMarkerDetector::getSubpixelValue(const cv::Mat &im_grey,const cv::Point2f &p){
-    // Bilinear interpolation, same as MarkerDetector::getSubpixelValue().
-    const int ix = cvFloor(p.x);
-    const int iy = cvFloor(p.y);
-    // The 2x2 patch (ix..ix+1, iy..iy+1) must lie inside the image
-    if (ix < 0 || iy < 0 || ix >= im_grey.cols - 1 || iy >= im_grey.rows - 1)
-        return 0.0f;
-    const float dx = p.x - ix;
-    const float dy = p.y - iy;
-    const uchar* ptr = im_grey.ptr<uchar>(iy) + ix;
-    const size_t step = im_grey.step;
-    const float top = ptr[0]    + dx * (float(ptr[1])        - float(ptr[0]));
-    const float bot = ptr[step] + dx * (float(ptr[step + 1]) - float(ptr[step]));
-    return top + dy * (bot - top);
-}
 
 
 std::vector<cv::Point2f>  FractalMarkerDetector::sort( const  std::vector<cv::Point2f> &marker){
     std::vector<cv::Point2f>  res_marker=marker;
-    /// sort the points in anti-clockwise order
-    // trace a line between the first and second point.
-    // if the thrid point is at the right side, then the points are anti-clockwise
-    double dx1 = res_marker[1].x - res_marker[0].x;
-    double dy1 = res_marker[1].y - res_marker[0].y;
-    double dx2 = res_marker[2].x - res_marker[0].x;
-    double dy2 = res_marker[2].y - res_marker[0].y;
-    double o = (dx1 * dy2) - (dy1 * dx2);
-
-    if (o < 0.0)
-    {  // if the third point is in the left side, then sort in anti-clockwise order
-        std::swap(res_marker[1], res_marker[3]);
-    }
+    cv::aruco2::detail::sortCornersClockwise(res_marker);
     return res_marker;
 }
 } // namespace nanofractal
