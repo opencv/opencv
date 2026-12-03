@@ -209,7 +209,8 @@ CV_EXPORTS_W void getFiducialMarkerImage(OutputArray img, cv::aruco2::Dictionary
  * @return             vector of detected FiducialMarker objects; empty if none found
  *
  * Performs the full detection pipeline: adaptive thresholding → contour tracing →
- * quadrilateral fitting → bit extraction → dictionary lookup → subpixel corner refinement.
+ * quadrilateral fitting → bit extraction → dictionary lookup → subpixel corner refinement
+ * (lines fitted to the marker edges, with cornerSubPix as fallback).
  *
  * The implementation is based on the ArUco Library @cite Aruco2014 @cite romero2018speeded @cite GARRIDOJURADO2026102690.
  *
