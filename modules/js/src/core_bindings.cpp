@@ -491,10 +491,12 @@ EMSCRIPTEN_BINDINGS(binding_utils)
     register_vector<std::vector<cv::DMatch>>("DMatchVectorVector");
     register_vector<std::vector<cv::KeyPoint>>("KeyPointVectorVector");
     register_vector<std::vector<cv::Point>>("PointVectorVector");
+#ifdef HAVE_OPENCV_OBJDETECT
     register_vector<cv::aruco2::FiducialMarker>("FiducialMarkerVector");
     register_vector<cv::aruco2::Diamond>("DiamondVector");
     register_vector<cv::aruco2::FractalMarker>("FractalMarkerVector");
     register_vector<cv::aruco2::DictionaryType>("DictionaryTypeVector");
+#endif
 
 
     emscripten::class_<cv::Mat>("Mat")
