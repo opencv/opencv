@@ -109,7 +109,7 @@ void mapLuminance(Mat src, Mat dst, Mat lum, Mat new_lum, float saturation)
 Mat linearResponse(int channels, int length)
 {
     CV_Assert(length >= 1);
-    CV_Assert(channels >= 1 && channels <= 4);
+    CV_Assert(channels >= 1 && channels <= CV_CN_MAX);
     Mat response = Mat(length, 1, CV_MAKETYPE(CV_32F, channels));
     for (int i = 0; i < length; i++)
     {
