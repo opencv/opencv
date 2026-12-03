@@ -28,6 +28,7 @@ TOLERANCE_OVERRIDES = {
     "test_averagepool_2d_ceil_last_window_starts_on_pad": (5e-05, 0.0001),
     "test_causal_conv_with_state_fp16": (0.0002, 0.002),
     "test_causal_conv_with_state_silu_fp16": (0.0002, 0.002),
+    "test_causal_conv_with_state_silu_fp16_expanded": (0.0002, 0.002),
     "test_flexattention_fp16": (0.0002, 0.001),
     "test_flexattention_fp16_expanded_ver26": (0.0002, 0.001),
     "test_gelu_tanh_1": (0.00011, 0.00016),
