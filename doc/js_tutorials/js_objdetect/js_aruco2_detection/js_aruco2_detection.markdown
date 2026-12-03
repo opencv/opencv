@@ -156,7 +156,7 @@ Key parameters include:
 - `boxFilterSize`: size of the adaptive thresholding kernel (must be odd).
 - `thres`: threshold offset applied after box filtering.
 - `errorCorrectionRate`: fraction of error-correction capacity to use (0 = no errors tolerated).
-- `detectInvertedMarker`: set to `true` to detect white-on-black markers.
+- `detectColorMode`: 0 detects black-on-white markers, 1 white-on-black markers and 2 both.
 
 Grid Board Detection
 --------------------

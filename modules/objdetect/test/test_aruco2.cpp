@@ -158,7 +158,7 @@ TEST(Objdetect_Aruco2, Inverted) {
     inverted.copyTo(canvas(roi));
 
     DetectionParameters params;
-    params.detectInvertedMarker = true;
+    params.detectColorMode = 1; // white-on-black
 
     std::vector<FiducialMarker> markers = detectFiducialMarkers(canvas, dictionary, params);
 

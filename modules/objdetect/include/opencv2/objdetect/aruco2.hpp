@@ -154,12 +154,6 @@ struct CV_EXPORTS_W_SIMPLE DetectionParameters {
      * Default: 80.
      */
     CV_PROP_RW float harrisThresh = 80.f;
-
-    /** @brief Set to true to detect markers printed white-on-black (inverted polarity).
-     *
-     * Default: false (standard black-on-white markers).
-     */
-    CV_PROP_RW bool detectInvertedMarker = false;
 };
 
 

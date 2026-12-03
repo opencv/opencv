@@ -535,9 +535,6 @@ std::vector<FiducialMarker> MarkerDetector::detect(const cv::UMat &img, const st
 std::vector<FiducialMarker>  MarkerDetector::detect(const cv::Mat &img,   const std::vector<DictionaryType> dictionaries,const DetectionParameters &params,std::vector<FiducialMarker> *candidatesOut,cv::Mat ThresImIn){
 
     DetectionParameters paramsCopy = params;
-    if (paramsCopy.detectInvertedMarker && paramsCopy.detectColorMode == 0) {
-        paramsCopy.detectColorMode = 1;
-    }
 
     cv::Mat bwimage,thresImage;
     std::vector<FiducialMarker> DetectedMarkers;
