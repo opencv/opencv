@@ -44,10 +44,10 @@ Detecting an ArUco2 board is handled by the `cv::aruco2::detectFiducialGridBoard
 
 @snippet samples/cpp/tutorial_code/objdetect/aruco2/aruco2_boards.cpp detect_board
 
-The `cv::aruco2::FiducialGridBoard` structure populated by the function contains:
+The function returns a `cv::aruco2::FiducialGridBoard` structure, which contains:
 - `gridSize`: The dimensions of the board.
 - `dictionary`: The dictionary used.
-- `markers`: A `std::vector<FiducialMarker>` containing only the markers that were successfully detected in the current frame.
+- `markers`: A `std::vector<FiducialMarker>` containing only the markers that were successfully detected in the current frame. It is empty when the board was not found.
 
 Drawing Detected Boards
 -----------------------

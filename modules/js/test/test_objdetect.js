@@ -284,9 +284,7 @@ QUnit.test('ArUco2 FiducialGridBoard generate and detect', function (assert) {
     img.copyTo(sub);
     sub.delete();
 
-    let board = new cv.aruco2_FiducialGridBoard();
-    let found = cv.aruco2_detectFiducialGridBoard(canvas, gridSize, DICT, board);
-    assert.ok(found);
+    let board = cv.aruco2_detectFiducialGridBoard(canvas, gridSize, DICT);
     assert.equal(board.markers.size(), 6);
     assert.equal(board.gridSize.width, 3);
     assert.equal(board.gridSize.height, 2);

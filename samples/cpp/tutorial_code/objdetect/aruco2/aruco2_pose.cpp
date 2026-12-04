@@ -45,8 +45,8 @@ int main(int argc, char *argv[])
     //! [pose_single_marker]
 
     //! [pose_board]
-    aruco2::FiducialGridBoard board;
-    if (aruco2::detectFiducialGridBoard(image, Size(9, 5), aruco2::DICT_ARUCO_MIP_36h12, board)) {
+    aruco2::FiducialGridBoard board = aruco2::detectFiducialGridBoard(image, Size(9, 5), aruco2::DICT_ARUCO_MIP_36h12);
+    if (!board.markers.empty()) {
         Mat objPoints, imgPoints, rvec, tvec;
         aruco2::getSolvePnpPoints(board, objPoints, imgPoints, markerSize);
         solvePnP(objPoints, imgPoints, cameraMatrix, distCoeffs, rvec, tvec);

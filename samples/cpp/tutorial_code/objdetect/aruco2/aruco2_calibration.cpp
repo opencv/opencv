@@ -29,8 +29,8 @@ int main(int argc, char *argv[])
         if (image.empty()) continue;
         if (imageSize.width == 0) imageSize = image.size();
 
-        aruco2::FiducialGridBoard board;
-        if (aruco2::detectFiducialGridBoard(image, Size(9, 5), aruco2::DICT_ARUCO_MIP_36h12, board)) {
+        aruco2::FiducialGridBoard board = aruco2::detectFiducialGridBoard(image, Size(9, 5), aruco2::DICT_ARUCO_MIP_36h12);
+        if (!board.markers.empty()) {
             std::vector<Point2f> imgPts; std::vector<Point3f> objPts;
             aruco2::getSolvePnpPoints(board, objPts, imgPts, markerSize);
             allImgPts.push_back(imgPts);

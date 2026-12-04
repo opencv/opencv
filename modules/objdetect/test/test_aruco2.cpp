@@ -253,10 +253,9 @@ TEST(Objdetect_Aruco2, BoardDetection) {
     Rect roi(50, 50, boardImg.cols, boardImg.rows);
     boardImg.copyTo(canvas(roi));
 
-    FiducialGridBoard board;
-    bool found = detectFiducialGridBoard(canvas, gridSize, dictionary, board);
+    FiducialGridBoard board = detectFiducialGridBoard(canvas, gridSize, dictionary);
 
-    ASSERT_TRUE(found);
+    ASSERT_FALSE(board.markers.empty());
     EXPECT_EQ(board.gridSize, gridSize);
     EXPECT_EQ(board.dictionary, dictionary);
     EXPECT_EQ(board.markers.size(), 6u);
@@ -288,12 +287,22 @@ TEST(Objdetect_Aruco2, BoardRotation) {
         Mat rotated;
         warpAffine(canvas, rotated, rot, canvas.size(), INTER_LINEAR, BORDER_CONSTANT, Scalar(255));
 
-        FiducialGridBoard board;
-        bool found = detectFiducialGridBoard(rotated, gridSize, dictionary, board);
+        FiducialGridBoard board = detectFiducialGridBoard(rotated, gridSize, dictionary);
 
-        ASSERT_TRUE(found) << "Failed for angle " << angle;
+        ASSERT_FALSE(board.markers.empty()) << "Failed for angle " << angle;
         EXPECT_EQ(board.markers.size(), 6u) << "Failed for angle " << angle;
     }
+}
+
+TEST(Objdetect_Aruco2, BoardNotFound) {
+    Size gridSize(3, 2);
+    Mat empty(300, 400, CV_8UC1, Scalar(255));
+
+    FiducialGridBoard board = detectFiducialGridBoard(empty, gridSize, DICT_ARUCO_MIP_36h12);
+
+    EXPECT_TRUE(board.markers.empty());
+    EXPECT_EQ(board.gridSize, gridSize);
+    EXPECT_EQ(board.dictionary, DICT_ARUCO_MIP_36h12);
 }
 
 TEST(Objdetect_Aruco2, DiamondGeneration) {

@@ -21,10 +21,9 @@ int main()
 
     //! [detect_board]
     Mat image = scene.clone();
-    aruco2::FiducialGridBoard board;
-    bool found = aruco2::detectFiducialGridBoard(image, Size(9, 5), aruco2::DICT_ARUCO_MIP_36h12, board);
+    aruco2::FiducialGridBoard board = aruco2::detectFiducialGridBoard(image, Size(9, 5), aruco2::DICT_ARUCO_MIP_36h12);
 
-    if (found) {
+    if (!board.markers.empty()) {
         std::cout << "Detected " << board.markers.size() << " markers on the board." << std::endl;
     }
     //! [detect_board]

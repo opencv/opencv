@@ -87,9 +87,9 @@ def grid_board_tutorial():
 
     # Detect board in an image
     img = cv.imread("board_photo.jpg")
-    found, board = cv.aruco2.detectFiducialGridBoard(img, grid_size, dictionary)
+    board = cv.aruco2.detectFiducialGridBoard(img, grid_size, dictionary)
 
-    if found:
+    if board.markers:
         # Draw detected board
         cv.aruco2.drawFiducialGridBoard(img, board, drawMarkerIds=True)
         

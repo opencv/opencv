@@ -72,8 +72,7 @@ class objdetect_aruco2_test(NewOpenCVTests):
         self.assertIsNotNone(board_img)
         canvas = np.ones((board_img.shape[0]+100, board_img.shape[1]+100), dtype=np.uint8) * 255
         canvas[50:50+board_img.shape[0], 50:50+board_img.shape[1]] = board_img
-        found, board = cv.aruco2.detectFiducialGridBoard(canvas, grid_size, dict_type)
-        self.assertTrue(found)
+        board = cv.aruco2.detectFiducialGridBoard(canvas, grid_size, dict_type)
         self.assertEqual(board.gridSize, grid_size)
         self.assertEqual(board.dictionary, dict_type)
         self.assertEqual(len(board.markers), 6)
@@ -110,8 +109,8 @@ class objdetect_aruco2_test(NewOpenCVTests):
         board_img = cv.aruco2.getFiducialGridBoardImage(grid_size, dict_type, bitSize=20)
         canvas = np.ones((board_img.shape[0]+100, board_img.shape[1]+100), dtype=np.uint8) * 255
         canvas[50:50+board_img.shape[0], 50:50+board_img.shape[1]] = board_img
-        found, board = cv.aruco2.detectFiducialGridBoard(canvas, grid_size, dict_type)
-        self.assertTrue(found)
+        board = cv.aruco2.detectFiducialGridBoard(canvas, grid_size, dict_type)
+        self.assertTrue(len(board.markers) > 0)
         color_canvas = cv.cvtColor(canvas, cv.COLOR_GRAY2BGR)
         result = cv.aruco2.drawFiducialGridBoard(color_canvas, board)
         self.assertIsNotNone(result)
@@ -122,8 +121,8 @@ class objdetect_aruco2_test(NewOpenCVTests):
         board_img = cv.aruco2.getFiducialGridBoardImage(grid_size, dict_type, bitSize=20)
         canvas = np.ones((board_img.shape[0]+100, board_img.shape[1]+100), dtype=np.uint8) * 255
         canvas[50:50+board_img.shape[0], 50:50+board_img.shape[1]] = board_img
-        found, board = cv.aruco2.detectFiducialGridBoard(canvas, grid_size, dict_type)
-        self.assertTrue(found)
+        board = cv.aruco2.detectFiducialGridBoard(canvas, grid_size, dict_type)
+        self.assertTrue(len(board.markers) > 0)
         obj_pts, img_pts = cv.aruco2.getSolvePnpPoints(board, markerSize=0.05)
         # 3x2 board → (3+1)×(2+1) = 12 intersection corners
         self.assertEqual(obj_pts.shape[0], 12)

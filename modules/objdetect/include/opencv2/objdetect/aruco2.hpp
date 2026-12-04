@@ -304,7 +304,7 @@ struct CV_EXPORTS_W_SIMPLE FiducialGridBoard {
     CV_PROP_RW std::vector<cv::aruco2::FiducialMarker> markers;    ///< detected markers (subset of the full board)
 private:
     std::vector<std::pair<int,cv::Point2f>> detectedBoardCorners;
-    friend bool detectFiducialGridBoard(InputArray image, cv::Size gridSize, cv::aruco2::DictionaryType dictionary, cv::aruco2::FiducialGridBoard &board, InputArray ids);
+    friend FiducialGridBoard detectFiducialGridBoard(InputArray image, cv::Size gridSize, cv::aruco2::DictionaryType dictionary, InputArray ids);
     friend void getSolvePnpPoints(const cv::aruco2::FiducialGridBoard& board, OutputArray objPoints, OutputArray imgPoints, float markerSize);
     friend void drawFiducialGridBoard(InputOutputArray image, const cv::aruco2::FiducialGridBoard &board, Scalar color, bool drawMarkerIds);
 };
@@ -332,20 +332,14 @@ CV_EXPORTS_W void getFiducialGridBoardImage(OutputArray img, Size boardSize, cv:
  * @param image        input image (grayscale or BGR)
  * @param gridSize     board layout as columns × rows (e.g. `cv::Size(4, 3)` for a 4×3 grid)
  * @param dictionary   dictionary used to print the board
- * @param board        output FiducialGridBoard populated with the detected markers
  * @param ids          optional custom marker id list in row-major order;
  *                     if empty, ids 0…(cols*rows−1) are assumed
- * @return             true if at least one board marker was detected
+ * @return             the detected board. Its `markers` are empty when no board marker was found.
  *
- *
- * In Python the return value and output parameter are combined:
- * @code{.py}
- * found, board = cv.aruco2.detectFiducialGridBoard(image, (4, 3), cv.aruco2.DICT_ARUCO_MIP_36h12)
- * @endcode
  * @snippet samples/cpp/tutorial_code/objdetect/aruco2/aruco2_boards.cpp detect_board
  */
-CV_EXPORTS_W bool detectFiducialGridBoard(InputArray image, cv::Size gridSize, cv::aruco2::DictionaryType dictionary,
-                         CV_OUT cv::aruco2::FiducialGridBoard &board, InputArray ids = noArray());
+CV_EXPORTS_W cv::aruco2::FiducialGridBoard detectFiducialGridBoard(InputArray image, cv::Size gridSize, cv::aruco2::DictionaryType dictionary,
+                                                                   InputArray ids = noArray());
 
 /** @brief Draw detected board corners and optionally marker ids onto an image.
  *

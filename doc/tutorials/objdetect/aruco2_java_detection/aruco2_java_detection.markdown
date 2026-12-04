@@ -111,7 +111,7 @@ Grid Board Detection
 
 @snippet java/tutorial_code/objdetect/aruco2/Aruco2Detection.java grid_board
 
-`detectFiducialGridBoard()` returns a `boolean` indicating whether any board marker was found. The `aruco2_FiducialGridBoard` object is populated with the detected markers and can be accessed via `get_markers()`.
+`detectFiducialGridBoard()` returns an `aruco2_FiducialGridBoard`. Its detected markers are accessed via `get_markers()`, which is empty when no board marker was found.
 
 For pose estimation, use `Objdetect.aruco2_getSolvePnpPoints(board, objPoints, imgPoints, markerSize)` to obtain 3D-2D correspondences suitable for `Calib3d.solvePnP()`.
 

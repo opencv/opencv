@@ -175,10 +175,9 @@ let sub = boardScene.roi(roi);
 boardImg.copyTo(sub);
 sub.delete();
 
-let board = new cv.aruco2_FiducialGridBoard();
-let found = cv.aruco2_detectFiducialGridBoard(boardScene, gridSize, DICT, board);
+let board = cv.aruco2_detectFiducialGridBoard(boardScene, gridSize, DICT);
 
-if (found) {
+if (board.markers.size() > 0) {
     console.log("Board detected with", board.markers.size(), "markers");
 }
 
@@ -189,6 +188,6 @@ cv.aruco2_drawFiducialGridBoard(colorScene, board);
 boardImg.delete(); boardScene.delete(); board.delete(); colorScene.delete();
 @endcode
 
-`cv.aruco2_detectFiducialGridBoard()` returns a boolean indicating whether any board marker was found. The `cv.aruco2_FiducialGridBoard` object is populated with the detected markers and can be accessed via `board.markers`.
+`cv.aruco2_detectFiducialGridBoard()` returns a `cv.aruco2_FiducialGridBoard`. Its detected markers are accessed via `board.markers`, which is empty when no board marker was found.
 
 For pose estimation, use `cv.aruco2_getSolvePnpPoints1(board, objPoints, imgPoints)` to obtain 3D-2D correspondences suitable for `cv.solvePnP()`.

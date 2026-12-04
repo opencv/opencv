@@ -68,11 +68,10 @@ class Aruco2DetectionRun {
         Mat boardScene = new Mat(boardImg.rows() + 100, boardImg.cols() + 100, CvType.CV_8UC1, new Scalar(255));
         boardImg.copyTo(boardScene.submat(50, 50 + boardImg.rows(), 50, 50 + boardImg.cols()));
 
-        aruco2_FiducialGridBoard board = new aruco2_FiducialGridBoard();
-        boolean found = Objdetect.aruco2_detectFiducialGridBoard(boardScene, gridSize, Objdetect.aruco2_DICT_ARUCO_MIP_36h12, board);
+        aruco2_FiducialGridBoard board = Objdetect.aruco2_detectFiducialGridBoard(boardScene, gridSize, Objdetect.aruco2_DICT_ARUCO_MIP_36h12);
         //! [grid_board]
 
-        if (found) {
+        if (!board.get_markers().isEmpty()) {
             System.out.println("Board detected with " + board.get_markers().size() + " markers");
         }
 

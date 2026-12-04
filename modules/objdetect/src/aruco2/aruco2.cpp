@@ -1438,12 +1438,12 @@ void getSolvePnpPoints(const FiducialMarker &marker, OutputArray objPoints, Outp
 
 
 
-bool detectFiducialGridBoard(InputArray image, cv::Size gridSize, DictionaryType dictionary,
-            CV_OUT FiducialGridBoard &board_, InputArray _ids){
+FiducialGridBoard detectFiducialGridBoard(InputArray image, cv::Size gridSize, DictionaryType dictionary,
+            InputArray _ids){
 
-    // Reset outputs so that results from a previous call are never kept (also on early return)
-    board_.markers.clear();
-    board_.detectedBoardCorners.clear();
+    FiducialGridBoard board_;
+    board_.gridSize=gridSize;
+    board_.dictionary=dictionary;
 
     std::vector<int> ids;
     _ids.copyTo(ids);
@@ -1474,7 +1474,7 @@ bool detectFiducialGridBoard(InputArray image, cv::Size gridSize, DictionaryType
                                     }), allMarkers.end());
 
 
-    if(allMarkers.empty())return false;
+    if(allMarkers.empty())return board_;
 
 
 
@@ -1514,7 +1514,7 @@ bool detectFiducialGridBoard(InputArray image, cv::Size gridSize, DictionaryType
             consistent_connected_markers.push_back(comp);
     }
 
-    if(consistent_connected_markers.empty())return false;
+    if(consistent_connected_markers.empty())return board_;
 
     //select the one with more markers belonging to the board (at least 2)
     std::vector<FiducialMarker> connected_markers_filtered;
@@ -1531,7 +1531,7 @@ bool detectFiducialGridBoard(InputArray image, cv::Size gridSize, DictionaryType
     }
 
 
-    if(connected_markers_filtered.empty()) return false;
+    if(connected_markers_filtered.empty()) return board_;
     allMarkers=connected_markers_filtered;
 
     //now, lets focus on the global corners. Unify the corners for subpixel analysis
@@ -1598,8 +1598,6 @@ bool detectFiducialGridBoard(InputArray image, cv::Size gridSize, DictionaryType
 
     //FINALLY. Populate board with the results
 
-    board_.gridSize=gridSize;
-    board_.dictionary=dictionary;
     board_.markers=allMarkers;
 
     //copy results to output arrays
@@ -1611,7 +1609,7 @@ bool detectFiducialGridBoard(InputArray image, cv::Size gridSize, DictionaryType
         // gcorners.push_back(it_gc->second.first);
     }
 
-     return true;
+     return board_;
 }
 
 

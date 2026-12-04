@@ -112,9 +112,7 @@ public class Aruco2Test extends OpenCVTestCase {
         Mat canvas = new Mat(boardImg.rows() + 100, boardImg.cols() + 100, CvType.CV_8UC1, new Scalar(255));
         boardImg.copyTo(canvas.submat(50, 50 + boardImg.rows(), 50, 50 + boardImg.cols()));
 
-        aruco2_FiducialGridBoard board = new aruco2_FiducialGridBoard();
-        boolean found = Objdetect.aruco2_detectFiducialGridBoard(canvas, gridSize, Objdetect.aruco2_DICT_ARUCO_MIP_36h12, board);
-        assertTrue(found);
+        aruco2_FiducialGridBoard board = Objdetect.aruco2_detectFiducialGridBoard(canvas, gridSize, Objdetect.aruco2_DICT_ARUCO_MIP_36h12);
         assertEquals(Objdetect.aruco2_DICT_ARUCO_MIP_36h12, board.get_dictionary());
         assertEquals(6, board.get_markers().size()); // 3x2 = 6 markers
 
@@ -131,9 +129,8 @@ public class Aruco2Test extends OpenCVTestCase {
         Mat canvas = new Mat(boardImg.rows() + 100, boardImg.cols() + 100, CvType.CV_8UC1, new Scalar(255));
         boardImg.copyTo(canvas.submat(50, 50 + boardImg.rows(), 50, 50 + boardImg.cols()));
 
-        aruco2_FiducialGridBoard board = new aruco2_FiducialGridBoard();
-        boolean found = Objdetect.aruco2_detectFiducialGridBoard(canvas, gridSize, Objdetect.aruco2_DICT_ARUCO_MIP_36h12, board);
-        assertTrue(found);
+        aruco2_FiducialGridBoard board = Objdetect.aruco2_detectFiducialGridBoard(canvas, gridSize, Objdetect.aruco2_DICT_ARUCO_MIP_36h12);
+        assertFalse(board.get_markers().isEmpty());
 
         Mat objPoints = new Mat();
         Mat imgPoints = new Mat();
