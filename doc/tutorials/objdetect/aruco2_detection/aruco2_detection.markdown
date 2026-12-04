@@ -44,7 +44,7 @@ It must be noted that a marker can be found rotated in the environment, however,
 process needs to be able to determine its original rotation, so that each corner is identified
 unequivocally. This is also done based on the binary codification.
 
-A dictionary is a set of markers used in an application. It defines the marker size (number of bits) and the number of markers it contains. `aruco2` includes many predefined dictionaries, such as `DICT_6X6_250`, `DICT_ARUCO_MIP_36h12`, and `DICT_APRILTAG_36h11`.
+A dictionary is a set of markers used in an application. It defines the marker size (number of bits) and the number of markers it contains. `aruco2` includes many predefined dictionaries, such as `DICT_ARUCO_MIP_36h12` (the default) and `DICT_APRILTAG_36h11`.
 
 ### Selecting a Dictionary {#tutorial_aruco2_detection_select_dict}
 
@@ -61,8 +61,8 @@ The most critical parameter of a dictionary is the **inter-marker distance** (mi
 
 #### Recommendations
 
-- **Use the smallest dictionary possible**: Always choose the smallest dictionary that fits your application's needs. For example, if you only need 250 markers, `DICT_6X6_250` is much more robust than `DICT_6X6_1000`.
 - **Prefer `DICT_ARUCO_MIP_36h12`**: For most general applications requiring up to 250 markers, `DICT_ARUCO_MIP_36h12` is highly recommended. It uses a 6x6 grid and is specifically optimized for maximum inter-marker distance (distance = 12) @cite garrido2016generation .
+- **Use the smallest dictionary possible**: Always choose the smallest dictionary that fits your application's needs: for a given marker size, a dictionary with fewer markers has a larger inter-marker distance.
 - **AprilTag Dictionaries**: If you need more than 250 markers, the AprilTag dictionaries (`DICT_APRILTAG_36h11` or `DICT_APRILTAG_36h10`) are excellent alternatives @cite wang2016iros .
 
 @note **AprilTag orientation differs from the legacy `aruco` module.** `aruco2` uses the canonical AprilTag
