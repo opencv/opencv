@@ -1255,7 +1255,35 @@ TEST(Core_Reduce, int32_accumulator_does_not_overflow)
     }
 }
 
-// CV_8S reduces through an int accumulator, like CV_8U; check the signed extremes survive it.
+TEST(Core_Reduce, wide_sum_of_8bit_input)
+{
+    for (int value : {255, -128})
+    {
+        const int depth = value > 0 ? CV_8U : CV_8S;
+        const int limit = value > 0 ? INT_MAX / value : INT_MIN / value;
+        const cv::Mat row(1, limit + 1, depth, cv::Scalar(value));
+        for (int n : {limit, limit + 1})
+        {
+            const double expected = static_cast<double>(n) * value;
+            for (int dim : {0, 1})
+            {
+                SCOPED_TRACE(cv::format("value=%d n=%d dim=%d", value, n, dim));
+                const cv::Mat src = row.colRange(0, n).reshape(1, dim == 0 ? n : 1);
+                cv::Mat dst;
+                cv::reduce(src, dst, dim, cv::REDUCE_SUM, CV_64F);
+                EXPECT_EQ(expected, dst.at<double>(0, 0));
+                cv::reduce(src, dst, dim, cv::REDUCE_SUM, CV_32F);
+                EXPECT_EQ(static_cast<float>(expected), dst.at<float>(0, 0));
+                if (n > limit)
+                {
+                    cv::reduce(src, dst, dim, cv::REDUCE_AVG, CV_32F);
+                    EXPECT_EQ(static_cast<float>(value), dst.at<float>(0, 0));
+                }
+            }
+        }
+    }
+}
+
 TEST(Core_Reduce, int8_signed_extremes)
 {
     for (int dim = 0; dim <= 1; dim++)
@@ -1500,6 +1528,12 @@ TEST(Core_Mat, copyToConvertTo_Empty)
     ASSERT_EQ(A.type(), B.type());
     A.convertTo(C, CV_32SC2);
     ASSERT_EQ(C.type(), CV_32SC2);
+    cv::Mat D;
+    A.convertTo(D, -1);
+    ASSERT_EQ(D.type(), A.type());
+    cv::Mat_<cv::Vec2f> E;
+    A.convertTo(E, -1);
+    ASSERT_EQ(E.type(), CV_32FC2);
 }
 
 // Regression test for https://github.com/opencv/opencv/issues/28343

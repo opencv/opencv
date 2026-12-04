@@ -963,9 +963,37 @@ void ONNXImporter2::popRenames(const std::vector<RenameUndo>& undos)
     }
 }
 
+// Initializer names must be unique, but some exports repeat them (Qwen3-VL's vision encoder from
+// Optimum). onnxruntime warns and keeps the last definition. Remove the earlier ones from the graph
+// before anything reads it: the simplifier and findGraphTensorOnnxType() look initializers up by
+// name and would otherwise see the first definition while the net used the last.
+static void dropRepeatedInitializers(opencv_onnx::GraphProto& g)
+{
+    const int n = g.initializer_size();
+    std::map<std::string, int> last;
+    for (int i = 0; i < n; i++)
+        last[g.initializer(i).name()] = i;
+    if ((int)last.size() == n)
+        return;
+    auto* inits = g.mutable_initializer();
+    int kept = 0;
+    for (int i = 0; i < n; i++) {
+        if (last[g.initializer(i).name()] != i) {
+            CV_LOG_WARNING(NULL, "DNN/ONNX: initializer '" << g.initializer(i).name()
+                           << "' is defined more than once, the last definition is used");
+            continue;
+        }
+        if (kept != i)
+            inits->SwapElements(kept, i);  // slots before 'kept' are final, so order is kept
+        kept++;
+    }
+    inits->DeleteSubrange(kept, n - kept);
+}
+
 Ptr<Graph> ONNXImporter2::parseGraph(opencv_onnx::GraphProto* graph_proto, bool mainGraph_)
 {
     CV_LOG_DEBUG(NULL, "DNN/ONNX: parsing graph '" << graph_proto->name() << "' of " << graph_proto->node_size() << " nodes");
+    dropRepeatedInitializers(*graph_proto);
     simplifySubgraphs(*graph_proto, onnxBasePath);
     int n_nodes = graph_proto->node_size();
     CV_LOG_DEBUG(NULL, "DNN/ONNX: simplified the graph to " << n_nodes << " nodes");
@@ -2593,11 +2621,11 @@ void ONNXImporter2::parseSoftMax(LayerParams& layerParams, const opencv_onnx::No
     const std::string& layer_type = node_proto.op_type();
     int axis;
     if (onnx_opset_map.find(str_domain_ai_onnx) == onnx_opset_map.end()) {
-        CV_Error(Error::StsParseError , "ONNX/Softmax: opset for ai.onnx domain is not found");
+        CV_Error(Error::StsParseError, "ONNX/" + layer_type + ": opset for ai.onnx domain is not found");
     }
     const int opset_onnx_ai = onnx_opset_map[str_domain_ai_onnx];
 
-    // Softmax-13 is the first version that reduces along "axis" alone; up to opset 12 the
+    // Softmax, LogSoftmax and Hardmax reduce along axis alone from opset 13. In earlier opsets the
     // spec coerces the input to 2D and reduces over the flattened dims [axis, rank), and
     // the default axis is 1 rather than -1.  A node fused from an Exp/ReduceSum/Div
     // subgraph states its own meaning through the attribute added by the simplifier.
@@ -2611,8 +2639,12 @@ void ONNXImporter2::parseSoftMax(LayerParams& layerParams, const opencv_onnx::No
     }
     layerParams.set<int>("axis", axis);
     layerParams.set("coerced_2d", coerced);
-    layerParams.type = "Softmax";
-    layerParams.set("log_softmax", layer_type == "LogSoftmax");
+    if (layer_type == "Hardmax")
+        layerParams.type = "Hardmax";
+    else {
+        layerParams.type = "Softmax";
+        layerParams.set("log_softmax", layer_type == "LogSoftmax");
+    }
     addLayer(layerParams, node_proto);
 }
 
@@ -3819,6 +3851,7 @@ void ONNXImporter2::buildDispatchMap_ONNX_AI()
     dispatch["BitwiseXor"] = &ONNXImporter2::parseBitwise;
     dispatch["BitwiseNot"] = &ONNXImporter2::parseBitwiseNot;
     dispatch["NonMaxSuppression"] = &ONNXImporter2::parseNonMaxSuppression;
+    dispatch["Hardmax"] = &ONNXImporter2::parseSoftMax;
     dispatch["SoftMax"] = dispatch["Softmax"] = dispatch["LogSoftmax"] = &ONNXImporter2::parseSoftMax;
     dispatch["DetectionOutput"] = &ONNXImporter2::parseDetectionOutput;
     dispatch["PriorBox"] = &ONNXImporter2::parsePriorBox;

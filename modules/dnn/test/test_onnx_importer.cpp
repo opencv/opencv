@@ -823,6 +823,30 @@ TEST_P(Test_ONNX_layers, Power)
     testONNXModels("pow2", npy, 0, 0, false, false);
 }
 
+// An int64 base keeps its type, so x^0.5 must truncate sqrt(x), not round the exponent to 0.
+TEST_P(Test_ONNX_layers, PowIntBaseFloatExponent)
+{
+    testONNXModels("pow_int_base_float_exp", npy, 0, 0, false, true, 2);
+}
+
+// A single constant exponent (as in Florence-2): (r^2)^1.5 must give r^3 exactly, not r^3 - 1.
+TEST_P(Test_ONNX_layers, PowIntBaseScalarExponent)
+{
+    testONNXModels("pow_int_base_scalar_exp", npy, 0, 0, false, true, 1);
+}
+
+// A repeated initializer name must not abort the import; the last definition wins, as in onnxruntime.
+TEST_P(Test_ONNX_layers, DuplicateInitializer)
+{
+    testONNXModels("duplicate_initializer");
+}
+
+// The graph simplifier must see the last definition too: the first one would make this a GELU.
+TEST_P(Test_ONNX_layers, DuplicateInitializerSimplifier)
+{
+    testONNXModels("duplicate_initializer_gelu");
+}
+
 TEST_P(Test_ONNX_layers, Exp)
 {
     if (backend == DNN_BACKEND_INFERENCE_ENGINE_NN_BUILDER_2019)
@@ -1649,6 +1673,14 @@ TEST_P(Test_ONNX_layers, Softmax)
         testONNXModels("softmax_axis_1_opset11");
         testONNXModels("log_softmax_axis_0_opset11");
     }
+}
+
+TEST_P(Test_ONNX_layers, Hardmax_opset11)
+{
+    if (backend != DNN_BACKEND_OPENCV || target != DNN_TARGET_CPU)
+        throw SkipTestException("Only the OpenCV CPU backend is supported");
+    testONNXModels("hardmax_11_axis0");
+    testONNXModels("hardmax_11_default");
 }
 
 TEST_P(Test_ONNX_layers, Split_EltwiseMax)

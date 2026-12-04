@@ -2491,6 +2491,162 @@ INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_GlobalPoolingBlock, testing::Combine(
     testing::Bool()),
     GlobalPoolingParamName());
 
+// Normalization of rows whose mean is large against their spread. E[x^2] - E[x]^2 in float loses
+// the variance there; each layer is compared with an FP64 computation from the same input.
+static Mat normRowsRef64F(const Mat& x, int rows, int len, double eps, Mat* invStdDev = NULL)
+{
+    CV_Assert(x.type() == CV_32F && x.isContinuous() && x.total() == (size_t)rows * len);
+    Mat ref(x.dims, x.size.p, CV_32F);
+    if (invStdDev)
+        invStdDev->create(rows, 1, CV_32F);
+    for (int r = 0; r < rows; r++)
+    {
+        const float* xr = x.ptr<float>() + (size_t)r * len;
+        float* yr = ref.ptr<float>() + (size_t)r * len;
+        double mean = 0, var = 0;
+        for (int i = 0; i < len; i++)
+            mean += xr[i];
+        mean /= len;
+        for (int i = 0; i < len; i++)
+            var += (xr[i] - mean) * (xr[i] - mean);
+        const double invStd = 1. / std::sqrt(var / len + eps);
+        for (int i = 0; i < len; i++)
+            yr[i] = (float)((xr[i] - mean) * invStd);
+        if (invStdDev)
+            invStdDev->at<float>(r) = (float)invStd;
+    }
+    return ref;
+}
+
+static Mat runNormLayer(LayerParams& lp, std::vector<Mat> inputs)
+{
+    std::vector<Mat> outputs;
+    runLayer(LayerFactory::createLayerInstance(lp.type, lp), inputs, outputs);
+    return outputs[0];
+}
+
+TEST(Layer_Test_Norm_LargeOffset, Accuracy_CPU)
+{
+    const float eps = 1e-5f;
+    // float holds a mean of 10000 to half an ulp, 2^-11; over the standard deviation 1/sqrt(12),
+    // that moves the outputs by 1.7e-3
+    const double l1 = 2.5e-3, lInf = 2.5e-3;
+    // values around 10000 with a spread of +-0.5: the mean is about 35000 standard deviations
+    Mat x(std::vector<int>{2, 4, 8, 8}, CV_32F);
+    randu(x, -0.5f, 0.5f);
+    x += Scalar(10000);
+    const Mat x3d = x.reshape(1, std::vector<int>{2, 4, 64});
+    const Mat ones64(std::vector<int>{64}, CV_32F, Scalar(1)), zeros64(std::vector<int>{64}, CV_32F, Scalar(0));
+    const Mat ones4(std::vector<int>{4}, CV_32F, Scalar(1)), zeros4(std::vector<int>{4}, CV_32F, Scalar(0));
+    // MVN, LayerNormalization over the last axis and InstanceNormalization all normalize the 64 values of each (n, c)
+    Mat invStdRef;
+    const Mat ref = normRowsRef64F(x, 8, 64, eps, &invStdRef);
+    const Mat ref3d = ref.reshape(1, std::vector<int>{2, 4, 64});
+    {
+        LayerParams lp;
+        lp.type = "MVN";
+        lp.name = "mvn";
+        lp.set("normalize_variance", true);
+        lp.set("eps", eps);
+        normAssert(ref, runNormLayer(lp, {x}), "MVN", l1, lInf);
+        // a 1024 x 1024 plane: on long rows the float sums also drop digits of the mean
+        Mat xl(std::vector<int>{1, 1, 1024, 1024}, CV_32F);
+        randu(xl, -0.5f, 0.5f);
+        xl += Scalar(10000);
+        normAssert(normRowsRef64F(xl, 1, 1024 * 1024, eps), runNormLayer(lp, {xl}), "MVN, 1024 x 1024", l1, lInf);
+    }
+    {
+        LayerParams lp;
+        lp.type = "LayerNormalization";
+        lp.name = "ln";
+        lp.set("axis", 2);
+        lp.set("epsilon", eps);
+        normAssert(ref3d, runNormLayer(lp, {x3d, ones64, zeros64}), "LayerNormalization", l1, lInf);
+        normAssert(ref3d, runNormLayer(lp, {x3d, ones64}), "LayerNormalization without bias", l1, lInf);
+    }
+    {
+        LayerParams lp;
+        lp.type = "InstanceNormalization";
+        lp.name = "in";
+        lp.set("epsilon", eps);
+        normAssert(ref, runNormLayer(lp, {x, ones4, zeros4}), "InstanceNormalization", l1, lInf);
+    }
+    {
+        LayerParams lp;
+        lp.type = "GroupNormalization";
+        lp.name = "gn";
+        lp.set("epsilon", eps);
+        lp.set("num_groups", 2);
+        normAssert(normRowsRef64F(x, 4, 128, eps), runNormLayer(lp, {x, ones4, zeros4}), "GroupNormalization",
+                   l1, lInf);
+    }
+    {
+        // LayerNormalization with its InvStdDev output
+        LayerParams lp;
+        lp.type = "LayerNormalization2";
+        lp.name = "ln2";
+        lp.set("axis", 2);
+        lp.set("epsilon", eps);
+        Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+        std::vector<Mat> inputs = {x3d, ones64, zeros64}, outputs;
+        std::vector<MatShape> inputShapes, outputShapes, internals;
+        for (const Mat& m : inputs)
+            inputShapes.push_back(m.shape());
+        layer->getMemoryShapes(inputShapes, 3, outputShapes, internals);
+        for (const MatShape& s : outputShapes)
+            outputs.push_back(Mat(s, CV_32F));
+        layer->finalize(inputs, outputs);
+        layer->forward(inputs, outputs, std::vector<Mat>());
+        normAssert(ref3d, outputs[0], "LayerNormalization2", l1, lInf);
+        normAssert(invStdRef.reshape(1, (int)outputs[2].total()), outputs[2].reshape(1, (int)outputs[2].total()),
+                   "LayerNormalization2 InvStdDev", 1e-5, 1e-4);
+    }
+    {
+        // GroupNormalization and InstanceNormalization on the block layout, channels in blocks of 8
+        const int C0 = 8, spatial = 8 * 8;
+        Mat xc(std::vector<int>{1, 16, 8, 8}, CV_32F);
+        randu(xc, -0.5f, 0.5f);
+        xc += Scalar(10000);
+        Mat blk(MatShape(std::vector<int>{1, 2, 8, 8, C0}, DATA_LAYOUT_BLOCK, 16), CV_32F);
+        for (int c = 0; c < 16; c++)
+            for (int p = 0; p < spatial; p++)
+                blk.ptr<float>()[((c / C0) * spatial + p) * C0 + c % C0] = xc.ptr<float>()[c * spatial + p];
+        const Mat ones16(std::vector<int>{16}, CV_32F, Scalar(1)), zeros16(std::vector<int>{16}, CV_32F, Scalar(0));
+        auto runBlockNorm = [&](LayerParams& lp) {
+            Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+            std::vector<Mat> inputs = {blk, ones16, zeros16}, outputs;
+            std::vector<MatShape> inputShapes, outputShapes, internals;
+            for (const Mat& m : inputs)
+                inputShapes.push_back(m.shape());
+            layer->getMemoryShapes(inputShapes, 1, outputShapes, internals);
+            outputs.push_back(Mat(outputShapes[0], CV_32F));
+            layer->finalize(inputs, outputs);
+            layer->forward(inputs, outputs, std::vector<Mat>());
+            Mat got(xc.dims, xc.size.p, CV_32F);
+            for (int c = 0; c < 16; c++)
+                for (int p = 0; p < spatial; p++)
+                    got.ptr<float>()[c * spatial + p] = outputs[0].ptr<float>()[((c / C0) * spatial + p) * C0 + c % C0];
+            return got;
+        };
+        // Both block kernels fold the mean into the bias, x * s + (b - mean * s), which rounds at the scale of 10000 * s
+        {
+            LayerParams lp;
+            lp.type = "GroupNormalization";
+            lp.name = "gn_block";
+            lp.set("epsilon", eps);
+            lp.set("num_groups", 4);
+            normAssert(normRowsRef64F(xc, 4, 4 * spatial, eps), runBlockNorm(lp), "GroupNormalization, block layout", 1e-2, 1e-2);
+        }
+        {
+            LayerParams lp;
+            lp.type = "InstanceNormalization";
+            lp.name = "in_block";
+            lp.set("epsilon", eps);
+            normAssert(normRowsRef64F(xc, 16, spatial, eps), runBlockNorm(lp), "InstanceNormalization, block layout", 1e-2, 1e-2);
+        }
+    }
+}
+
 typedef testing::TestWithParam<tuple<Vec4i, int, tuple<Backend, Target> > > Layer_Test_ShuffleChannel;
 TEST_P(Layer_Test_ShuffleChannel, Accuracy)
 {
@@ -6633,6 +6789,22 @@ TEST(Test_TensorScatter, InplaceNewEngineGraph)
     EXPECT_EQ(pastBuf, outBuf);
 }
 
+TEST(Layer_Test_Hardmax_Axis, coercedTail)
+{
+    LayerParams lp;
+    lp.set("axis", 1);
+    lp.set("coerced_2d", true);
+    Ptr<Layer> layer = LayerFactory::createLayerInstance("Hardmax", lp);
+    ASSERT_TRUE(layer);
+    int dims[] = {2, 2, 3};
+    float data[] = {0, 9, 1, 2, 3, 4, 5, 0, 1, 2, 8, 3};
+    float expected[] = {0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0};
+    std::vector<Mat> inputs{Mat(3, dims, CV_32F, data)}, outputs;
+    runLayer(layer, inputs, outputs);
+    ASSERT_EQ(outputs.size(), (size_t)1);
+    EXPECT_EQ(0, cvtest::norm(outputs[0], Mat(3, dims, CV_32F, expected), NORM_INF));
+}
+
 TEST(Layer_Test_Hardmax_Axis, keepsNegativeAxisAcrossRanks)
 {
     LayerParams lp;
@@ -6661,6 +6833,291 @@ TEST(Layer_Test_Hardmax_Axis, keepsNegativeAxisAcrossRanks)
     runLayer(layer, inputs, outputs);
     ASSERT_EQ(outputs.size(), (size_t)1);
     EXPECT_EQ(0, cvtest::norm(outputs[0], Mat(3, sz, CV_32F, expected), NORM_INF));
+}
+
+TEST(Layer_Test_Gather2, Int64IndexBoundsCheck)
+{
+    LayerParams lp;
+    lp.type = "Gather2";
+    lp.name = "test_gather2";
+    lp.set("axis", 0);
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+
+    float dataVals[] = {10.f, 20.f, 30.f, 40.f, 50.f, 60.f};
+    Mat data(3, 2, CV_32F, dataVals);
+
+    // Valid positive and negative indices for both CV_32S and CV_64S
+    {
+        int32_t idx32Vals[] = {-3, 0, -1, 1};
+        int64_t idx64Vals[] = {-3, 0, -1, 1};
+        float expectedVals[] = {10.f, 20.f, 10.f, 20.f, 50.f, 60.f, 30.f, 40.f};
+        Mat expected(4, 2, CV_32F, expectedVals);
+
+        for (int idxType : {CV_32S, CV_64S})
+        {
+            SCOPED_TRACE(cv::format("valid idxType=%d", idxType));
+            Mat idx = (idxType == CV_32S) ? Mat(1, 4, CV_32S, idx32Vals)
+                                          : Mat(1, 4, CV_64S, idx64Vals);
+            int idxShape[] = {4};
+            idx = idx.reshape(1, 1, idxShape);
+            std::vector<Mat> inputs = {data, idx}, outputs;
+            runLayer(layer, inputs, outputs);
+            ASSERT_EQ(outputs.size(), (size_t)1);
+            EXPECT_EQ(0, cvtest::norm(outputs[0], expected, NORM_INF));
+        }
+    }
+
+    // Out-of-range int64 indices, including values that wrap to 0 or -1 when truncated to int32
+    const int64_t oob64[] = {
+        3,
+        -4,
+        (int64_t)1 << 32,
+        ((int64_t)1 << 32) - 1,
+        -((int64_t)1 << 32),
+        std::numeric_limits<int64_t>::max(),
+        std::numeric_limits<int64_t>::min()
+    };
+    for (int64_t badIdx : oob64)
+    {
+        SCOPED_TRACE(cv::format("oob64=%lld", (long long)badIdx));
+        int idxShape[] = {1};
+        Mat idx(1, idxShape, CV_64S);
+        idx.at<int64_t>(0) = badIdx;
+        std::vector<Mat> inputs = {data, idx}, outputs;
+        try
+        {
+            runLayer(layer, inputs, outputs);
+            FAIL() << "Expected StsOutOfRange for int64 index " << badIdx;
+        }
+        catch (const cv::Exception& e)
+        {
+            EXPECT_EQ(e.code, Error::StsOutOfRange);
+        }
+    }
+
+    // Out-of-range int32 indices
+    for (int32_t badIdx : {3, -4, std::numeric_limits<int32_t>::min()})
+    {
+        SCOPED_TRACE(cv::format("oob32=%d", badIdx));
+        int idxShape[] = {1};
+        Mat idx(1, idxShape, CV_32S);
+        idx.at<int32_t>(0) = badIdx;
+        std::vector<Mat> inputs = {data, idx}, outputs;
+        try
+        {
+            runLayer(layer, inputs, outputs);
+            FAIL() << "Expected StsOutOfRange for int32 index " << badIdx;
+        }
+        catch (const cv::Exception& e)
+        {
+            EXPECT_EQ(e.code, Error::StsOutOfRange);
+        }
+    }
+
+    // Multi-slice gather along axis=1 (verifies outer slices and negative indices)
+    {
+        LayerParams lp1;
+        lp1.type = "Gather2";
+        lp1.name = "test_gather2_axis1";
+        lp1.set("axis", 1);
+        Ptr<Layer> layer1 = LayerFactory::createLayerInstance(lp1.type, lp1);
+        ASSERT_TRUE(layer1);
+
+        int idxShape[] = {2};
+        int64_t idxVals[] = {-1, 0};
+        Mat idx(1, idxShape, CV_64S, idxVals);
+        float expectedVals[] = {20.f, 10.f, 40.f, 30.f, 60.f, 50.f};
+        std::vector<Mat> inputs = {data, idx}, outputs;
+        runLayer(layer1, inputs, outputs);
+        ASSERT_EQ(outputs.size(), (size_t)1);
+        EXPECT_EQ(0, cvtest::norm(outputs[0], Mat(3, 2, CV_32F, expectedVals), NORM_INF));
+    }
+}
+
+TEST(Layer_Test_LayerNorm2, OptionalMeanAndInvStdDevOutputs)
+{
+    // Input [2, 2, 4] with power-of-two normalization size (exact in float32 and float64):
+    // slice (0,0): [1, 2, 3, 4] -> mean = 2.5, var = 1.25
+    // slice (0,1): [2, 4, 6, 8] -> mean = 5.0, var = 5.0
+    // slice (1,0): [-3, -1, 1, 3] -> mean = 0.0, var = 5.0
+    // slice (1,1): [4, 4, 4, 4] -> mean = 4.0, var = 0.0
+    const int xDims[] = {2, 2, 4};
+    const int meanDims[] = {2, 2, 1};
+    const double xVals[] = {
+        1, 2, 3, 4,
+        2, 4, 6, 8,
+        -3, -1, 1, 3,
+        4, 4, 4, 4
+    };
+    const double scaleVals[] = {2.0, 0.5, 1.0, 1.5};
+    const double biasVals[] = {0.5, -1.0, 2.0, -0.25};
+    const float eps = 1e-5f;
+
+    const double refMean[] = {2.5, 5.0, 0.0, 4.0};
+    const double refVar[] = {1.25, 5.0, 5.0, 0.0};
+    double refInvStd[4];
+    double refYWithBias[16], refYNoBias[16];
+    for (int i = 0; i < 4; ++i)
+    {
+        refInvStd[i] = 1.0 / std::sqrt(refVar[i] + (double)eps);
+        for (int j = 0; j < 4; ++j)
+        {
+            double normVal = (xVals[i * 4 + j] - refMean[i]) * refInvStd[i] * scaleVals[j];
+            refYNoBias[i * 4 + j] = normVal;
+            refYWithBias[i * 4 + j] = normVal + biasVals[j];
+        }
+    }
+
+    auto makeMat = [](int dims, const int* sz, const double* vals, int type) {
+        Mat m64(dims, sz, CV_64F);
+        std::memcpy(m64.ptr<double>(), vals, m64.total() * sizeof(double));
+        if (type == CV_64F)
+            return m64;
+        Mat m32;
+        m64.convertTo(m32, CV_32F);
+        return m32;
+    };
+
+    for (int type : {CV_32F, CV_64F})
+    {
+        const double tol = (type == CV_64F) ? 1e-10 : 1e-5;
+        Mat x = makeMat(3, xDims, xVals, type);
+        Mat scale = makeMat(1, &xDims[2], scaleVals, type);
+        Mat bias = makeMat(1, &xDims[2], biasVals, type);
+        Mat expectedMean = makeMat(3, meanDims, refMean, type);
+        Mat expectedInvStd = makeMat(3, meanDims, refInvStd, type);
+
+        for (bool withBias : {false, true})
+        {
+            Mat expectedY = makeMat(3, xDims, withBias ? refYWithBias : refYNoBias, type);
+
+            for (int noutputs : {1, 2, 3})
+            {
+                SCOPED_TRACE(cv::format("type=%d withBias=%d noutputs=%d", type, (int)withBias, noutputs));
+                LayerParams lp;
+                lp.type = "LayerNormalization2";
+                lp.name = "test_layernorm2";
+                lp.set("axis", -1);
+                lp.set("epsilon", eps);
+                lp.blobs.push_back(scale);
+                if (withBias)
+                    lp.blobs.push_back(bias);
+
+                Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+                ASSERT_TRUE(layer);
+
+                std::vector<Mat> inputs = {x};
+                std::vector<MatShape> inpShapes = {shape(x)}, outShapes, intShapes;
+                std::vector<cv::dnn::MatType> inpTypes = {cv::dnn::MatType(type)}, outTypes, intTypes;
+                layer->getMemoryShapes(inpShapes, noutputs, outShapes, intShapes);
+                ASSERT_EQ(outShapes.size(), (size_t)noutputs);
+                layer->getTypes(inpTypes, noutputs, (int)intShapes.size(), outTypes, intTypes);
+
+                std::vector<Mat> outputs(noutputs), internals(intShapes.size());
+                for (int i = 0; i < noutputs; ++i)
+                {
+                    outputs[i].create(outShapes[i], outTypes[i]);
+                    outputs[i].setTo(Scalar(-999.0));
+                }
+                layer->finalize(inputs, outputs);
+                layer->forward(inputs, outputs, internals);
+
+                EXPECT_LE(cvtest::norm(outputs[0], expectedY, NORM_INF), tol);
+                if (noutputs >= 2)
+                {
+                    EXPECT_LE(cvtest::norm(outputs[1], expectedMean, NORM_INF), tol);
+                }
+                if (noutputs >= 3)
+                {
+                    EXPECT_LE(cvtest::norm(outputs[2], expectedInvStd, NORM_INF), tol);
+                }
+            }
+        }
+    }
+}
+
+TEST(Layer_Test_ScatterND, IndexBoundsCheck)
+{
+    LayerParams lp;
+    lp.type = "ScatterND";
+    lp.name = "test_scatternd_bounds";
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+
+    float dataVals[] = {1.f, 2.f, 3.f, 4.f, 5.f, 6.f};
+    Mat data(3, 2, CV_32F, dataVals);
+
+    // Valid positive and negative indices for both CV_32S and CV_64S
+    {
+        int32_t idx32Vals[] = {-3, -1};
+        int64_t idx64Vals[] = {-3, -1};
+        float updVals[] = {10.f, 20.f, 50.f, 60.f};
+        float expectedVals[] = {10.f, 20.f, 3.f, 4.f, 50.f, 60.f};
+        Mat updates(2, 2, CV_32F, updVals);
+        Mat expected(3, 2, CV_32F, expectedVals);
+
+        for (int idxType : {CV_32S, CV_64S})
+        {
+            SCOPED_TRACE(cv::format("valid idxType=%d", idxType));
+            Mat idx = (idxType == CV_32S) ? Mat(2, 1, CV_32S, idx32Vals)
+                                          : Mat(2, 1, CV_64S, idx64Vals);
+            std::vector<Mat> inputs = {data, idx, updates}, outputs;
+            runLayer(layer, inputs, outputs);
+            ASSERT_EQ(outputs.size(), (size_t)1);
+            EXPECT_EQ(0, cvtest::norm(outputs[0], expected, NORM_INF));
+        }
+    }
+
+    float oneUpdVals[] = {99.f, 88.f};
+    Mat oneUpdate(1, 2, CV_32F, oneUpdVals);
+
+    // Out-of-bounds int64 indices (including modulo wrap-around and 32-bit truncation)
+    const int64_t oob64[] = {
+        3,
+        4,
+        -4,
+        -6,
+        (int64_t)1 << 32,
+        ((int64_t)1 << 32) - 1,
+        -((int64_t)1 << 32),
+        std::numeric_limits<int64_t>::max(),
+        std::numeric_limits<int64_t>::min()
+    };
+    for (int64_t badIdx : oob64)
+    {
+        SCOPED_TRACE(cv::format("oob64=%lld", (long long)badIdx));
+        Mat idx(1, 1, CV_64S);
+        idx.at<int64_t>(0, 0) = badIdx;
+        std::vector<Mat> inputs = {data, idx, oneUpdate}, outputs;
+        try
+        {
+            runLayer(layer, inputs, outputs);
+            FAIL() << "Expected StsOutOfRange for int64 index " << badIdx;
+        }
+        catch (const cv::Exception& e)
+        {
+            EXPECT_EQ(e.code, Error::StsOutOfRange);
+        }
+    }
+
+    // Out-of-bounds int32 indices (including modulo wrap-around)
+    for (int32_t badIdx : {3, 4, -4, -6, std::numeric_limits<int32_t>::min()})
+    {
+        SCOPED_TRACE(cv::format("oob32=%d", badIdx));
+        Mat idx(1, 1, CV_32S);
+        idx.at<int32_t>(0, 0) = badIdx;
+        std::vector<Mat> inputs = {data, idx, oneUpdate}, outputs;
+        try
+        {
+            runLayer(layer, inputs, outputs);
+            FAIL() << "Expected StsOutOfRange for int32 index " << badIdx;
+        }
+        catch (const cv::Exception& e)
+        {
+            EXPECT_EQ(e.code, Error::StsOutOfRange);
+        }
+    }
 }
 
 }} // namespace
