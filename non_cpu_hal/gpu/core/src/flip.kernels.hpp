@@ -13,6 +13,8 @@ namespace cv { namespace accel { namespace CV_GPU_NS { namespace kernels {
 
 namespace {
 
+#ifndef CV_ACCEL_GPU_JIT_HOST
+
 template<typename T>
 __device__ __forceinline__ void flipDevice(const unsigned char* src, size_t sstep, unsigned char* dst, size_t dstep,
                                            int rows, int cols, bool flipRows, bool flipCols, const ThreadContext2D& ctx)
@@ -65,6 +67,10 @@ __global__ void flipInplaceKernel(unsigned char* data, size_t step, int rows, in
     flipInplaceDevice<T>(data, step, rows, cols, flipRows, flipCols, currentThreadContext2D());
 }
 
+#endif // !CV_ACCEL_GPU_JIT_HOST
+
+#ifndef CV_ACCEL_GPU_JIT_DEVICE
+
 template<int N>
 CV_GPU(Error_t) flipN(const unsigned char* src, size_t sstep, unsigned char* dst, size_t dstep,
                       int rows, int cols, int mode, CV_GPU(Stream_t) s)
@@ -73,9 +79,13 @@ CV_GPU(Error_t) flipN(const unsigned char* src, size_t sstep, unsigned char* dst
     bool flipRows = mode <= 0, flipCols = mode != 0;
     void* args[] = { &src, &sstep, &dst, &dstep, &rows, &cols, &flipRows, &flipCols };
     const bool wide = aligned(src, sstep, dst, dstep, alignof(Elem<N>));
+#ifdef CV_ACCEL_GPU_JIT_HOST
+    return jitLaunch("flip", "flipKernel", N, wide, grid(rows, cols, BLOCK_X, BLOCK_Y), dim3(BLOCK_X, BLOCK_Y), args, s);
+#else
     const void* k = wide ? (const void*)flipKernel<Elem<N> > : (const void*)flipKernel<Bytes<N> >;
     return CV_GPU(LaunchKernel)(k, grid(rows, cols, BLOCK_X, BLOCK_Y), dim3(BLOCK_X, BLOCK_Y),
                                 args, 0, s);
+#endif
 }
 
 template<int N>
@@ -84,13 +94,20 @@ CV_GPU(Error_t) flipInplaceN(unsigned char* data, size_t step, int rows, int col
     bool flipRows = mode <= 0, flipCols = mode != 0;
     void* args[] = { &data, &step, &rows, &cols, &flipRows, &flipCols };
     const bool wide = aligned(data, step, data, step, alignof(Elem<N>));
+#ifdef CV_ACCEL_GPU_JIT_HOST
+    return jitLaunch("flip", "flipInplaceKernel", N, wide, grid(rows, cols, BLOCK_X, BLOCK_Y), dim3(BLOCK_X, BLOCK_Y), args, s);
+#else
     const void* k = wide ? (const void*)flipInplaceKernel<Elem<N> > : (const void*)flipInplaceKernel<Bytes<N> >;
     return CV_GPU(LaunchKernel)(k, grid(rows, cols, BLOCK_X, BLOCK_Y), dim3(BLOCK_X, BLOCK_Y),
                                 args, 0, s);
+#endif
 }
+
+#endif // !CV_ACCEL_GPU_JIT_DEVICE
 
 } // namespace
 
+#ifndef CV_ACCEL_GPU_JIT_DEVICE
 CV_GPU(Error_t) flip(const unsigned char* src, size_t sstep, unsigned char* dst, size_t dstep,
                      int rows, int cols, int esz, int mode, CV_GPU(Stream_t) s)
 {
@@ -106,6 +123,8 @@ CV_GPU(Error_t) flipInplace(unsigned char* data, size_t step, int rows, int cols
         return CV_GPU(Success);
     CV_ACCEL_GPU_BY_SIZE(flipInplaceN, data, step, rows, cols, mode, s)
 }
+
+#endif // !CV_ACCEL_GPU_JIT_DEVICE
 
 }}}} // namespace cv::accel::CV_GPU_NS::kernels
 

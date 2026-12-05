@@ -9,7 +9,7 @@
 
 # check_language() finds hipcc even when no GPU architecture was found and HIP was not enabled
 get_property(_ocv_enabled_languages GLOBAL PROPERTY ENABLED_LANGUAGES)
-if(NOT "HIP" IN_LIST _ocv_enabled_languages)
+if(OPENCV_ACCEL_GPU_AOT AND NOT "HIP" IN_LIST _ocv_enabled_languages)
   unset(_ocv_enabled_languages)
   message(STATUS "HIP: hipcc not enabled as a language, HIP support disabled.")
   return()
@@ -32,8 +32,14 @@ set(HAVE_HIP 1)
 
 include("${OpenCV_SOURCE_DIR}/cmake/OpenCVDetectROCm.cmake")
 
-if(ROCM_FOUND)
-  message(STATUS "HIP: ROCm ${ROCM_VERSION}, HIP ${hip_VERSION}, building for ${CMAKE_HIP_ARCHITECTURES}")
+if(OPENCV_ACCEL_GPU_AOT)
+  set(_ocv_hip_kernels "AOT for ${CMAKE_HIP_ARCHITECTURES}")
 else()
-  message(STATUS "HIP: ${hip_VERSION} (ROCm version unknown), building for ${CMAKE_HIP_ARCHITECTURES}")
+  set(_ocv_hip_kernels "JIT for the runtime device")
 endif()
+if(ROCM_FOUND)
+  message(STATUS "HIP: ROCm ${ROCM_VERSION}, HIP ${hip_VERSION}, ${_ocv_hip_kernels}")
+else()
+  message(STATUS "HIP: ${hip_VERSION} (ROCm version unknown), ${_ocv_hip_kernels}")
+endif()
+unset(_ocv_hip_kernels)

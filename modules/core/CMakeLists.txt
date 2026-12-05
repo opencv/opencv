@@ -103,6 +103,10 @@ source_group("Src" FILES "${OPENCV_MODULE_opencv_core_BINARY_DIR}/version_string
 ocv_glob_module_sources(SOURCES "${OPENCV_MODULE_opencv_core_BINARY_DIR}/version_string.inc"
                         HEADERS ${core_parallel_hdrs} ${module_opencl_hdrs} ${lib_cuda_hdrs} ${lib_cuda_hdrs_detail})
 
+if(NOT OPENCV_ACCEL_GPU_AOT)
+  list(FILTER OPENCV_MODULE_${the_module}_SOURCES EXCLUDE REGEX "/src/cuda/accel_[^/]*\\.cu$")
+endif()
+
 ocv_module_include_directories(${the_module} ${ZLIB_INCLUDE_DIRS} ${OPENCL_INCLUDE_DIRS})
 if(ANDROID AND HAVE_CPUFEATURES)
   ocv_append_source_file_compile_definitions(${CMAKE_CURRENT_SOURCE_DIR}/src/system.cpp "HAVE_CPUFEATURES=1")
@@ -198,14 +202,23 @@ ocv_target_link_libraries(${the_module} PRIVATE
 
 if(HAVE_HIP)
   # the HIP backend of the non-CPU HAL: the kernels are HIP, a translation unit per family; backend_hip.cpp is plain C++
-  file(GLOB accel_hip_sources "${CMAKE_CURRENT_LIST_DIR}/src/hip/*.hip")
-  target_sources(${the_module} PRIVATE ${accel_hip_sources})
+  if(OPENCV_ACCEL_GPU_AOT)
+    file(GLOB accel_hip_sources "${CMAKE_CURRENT_LIST_DIR}/src/hip/*.hip")
+    target_sources(${the_module} PRIVATE ${accel_hip_sources})
+  endif()
   # the precompiled header would force-include precomp.hpp, and with it CUDA's runtime headers
   set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/src/accel/backend_hip.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/accel/jit_hip.cpp"
     PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
   ocv_target_link_libraries(${the_module} PRIVATE hip::host)
   # with the HIP language enabled, CMake treats ROCm's lib directory as implicit and leaves it out of RUNPATH
   set_property(TARGET ${the_module} APPEND PROPERTY BUILD_RPATH "${hip_LIB_INSTALL_DIR}")
+endif()
+
+if(OPENCV_ACCEL_GPU_AOT)
+  target_compile_definitions(${the_module} PRIVATE OPENCV_ACCEL_GPU_AOT=1)
+elseif(HAVE_CUDA OR HAVE_HIP)
+  include("${OpenCV_SOURCE_DIR}/cmake/OpenCVAccelJIT.cmake")
 endif()
 
 if(OPENCV_DISABLE_THREAD_SUPPORT)
