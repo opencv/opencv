@@ -115,6 +115,24 @@ private:
 
 typedef std::set<std::pair<int,int> > MatchesSet;
 
+class ScopedRNGSeed
+{
+public:
+    explicit ScopedRNGSeed(uint64 seed) : rng_(theRNG()), state_(rng_.state)
+    {
+        rng_ = RNG(seed);
+    }
+
+    ~ScopedRNGSeed()
+    {
+        rng_.state = state_;
+    }
+
+private:
+    RNG &rng_;
+    uint64 state_;
+};
+
 // These two classes are aimed to find features matches only, not to
 // estimate homography
 
@@ -154,6 +172,10 @@ void CpuMatcher::match(const ImageFeatures &features1, const ImageFeatures &feat
     CV_Assert(features2.descriptors.depth() == CV_8U || features2.descriptors.depth() == CV_32F);
 
     matches_info.matches.clear();
+
+    // FLANN's default RNG randomizes index construction using OpenCV's thread-local RNG.
+    // OPENCV_FLANN_USE_STD_RAND bypasses this state.
+    ScopedRNGSeed rngSeed(0x123456789abcdef0ULL);
 
     Ptr<cv::DescriptorMatcher> matcher;
 #if 0 // TODO check this
