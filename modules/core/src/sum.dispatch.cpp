@@ -135,10 +135,16 @@ static Scalar sum_(const Mat& src)
     }
 
     int k, depth = src.depth();
+
+    // For a single channel the logical sum of a CV_Bool matrix is its non-zero count, and
+    // countNonZero reaches a vectorized kernel where sumBool is a scalar loop. Keeping this
+    // path is what stops single-channel sums regressing; the multi-channel case below has no
+    // countNonZero equivalent, since those kernels do not carry a channel count.
+    if (depth == CV_Bool && cn == 1)
+        return Scalar((double)countNonZero(src));
+
     SumFunc func = getSumFunc(depth);
     if (func == nullptr) {
-        if (depth == CV_Bool && cn == 1)
-            return Scalar((double)countNonZero(src));
         CV_Error_(Error::StsNotImplemented, ("sum: %s input is not supported, convert the input to another type (e.g. CV_32F) first",
                                             typeToString(src.type()).c_str()));
     }
@@ -151,7 +157,8 @@ static Scalar sum_(const Mat& src)
     int _buf[CV_CN_MAX];
     int* buf = (int*)&_res[0];
     size_t esz = 0;
-    bool partialSumIsInt = depth < CV_32S;
+    // CV_Bool sorts above CV_32S in the depth enum but accumulates into int like the 8-bit types.
+    bool partialSumIsInt = depth < CV_32S || depth == CV_Bool;
     bool blockSum = partialSumIsInt || depth == CV_16F || depth == CV_16BF ||
                     depth == CV_8F_E4M3FN || depth == CV_8F_E4M3FNUZ;
 

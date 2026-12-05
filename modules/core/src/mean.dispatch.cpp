@@ -51,7 +51,8 @@ static Scalar mean_(const Mat& src, const Mat& mask)
     int j, count = 0;
     int _buf[CV_CN_MAX];
     int* buf = (int*)&s[0];
-    bool partialSumIsInt = depth < CV_32S;
+    // CV_Bool sorts above CV_32S in the depth enum but accumulates into int like the 8-bit types.
+    bool partialSumIsInt = depth < CV_32S || depth == CV_Bool;
     bool blockSum = partialSumIsInt || depth == CV_16F || depth == CV_16BF ||
                     depth == CV_8F_E4M3FN || depth == CV_8F_E4M3FNUZ;
     size_t esz = 0, nz0 = 0;
@@ -112,11 +113,11 @@ Scalar mean(InputArray _src, InputArray _mask)
     Mat src = _src.getMat(), mask = _mask.getMat();
     CV_Assert( mask.empty() || mask.type() == CV_8U || mask.type() == CV_8S || mask.type() == CV_Bool);
 
-    if (src.depth() == CV_Bool)
+    if (src.depth() == CV_Bool && mask.empty() && src.channels() == 1)
     {
-        // there is no sum kernel for CV_Bool; the mean is the fraction of non-zero elements
-        if (!mask.empty() || src.channels() != 1)
-            CV_Error(Error::StsNotImplemented, "mean: CV_Bool input is supported only with 1 channel and without a mask");
+        // the mean of logical data is the fraction of non-zero elements, and countNonZero is
+        // cheaper than the sum kernels for this case. Masked and multi-channel CV_Bool inputs
+        // fall through to the CV_Bool sum kernels below.
         double n = (double)src.total();
         return Scalar(n > 0 ? countNonZero(src) / n : 0.);
     }
@@ -163,6 +164,12 @@ static bool ocl_meanStdDev( InputArray _src, OutputArray _mean, OutputArray _sdv
     Scalar mean(0), stddev(0);
     const int cn = _src.channels();
     if (cn > 4)
+        return false;
+
+    // CV_Bool has no OpenCL type spelling - ocl::typeToStr() has an all-zero row for it and
+    // asserts. ocl_sum() never reaches that call because of its depth >= CV_16F early-out;
+    // this path has no such guard, so refuse CV_Bool explicitly.
+    if (_src.depth() == CV_Bool)
         return false;
 
     {
@@ -351,13 +358,14 @@ static void meanStdDev_(InputArray _src, OutputArray _mean, OutputArray _sdv, In
     double _buf[CV_CN_MAX*4];
     double *s = _buf, *sq = s + cn;
     int *sbuf = (int*)s, *sqbuf = (int*)sq;
-    bool partialSumIsInt = depth < CV_32S;
+    // CV_Bool sorts above CV_32S in the depth enum but accumulates into int like the 8-bit types.
+    bool partialSumIsInt = depth < CV_32S || depth == CV_Bool;
     // The CV_8F depths accumulate the sum in float, like CV_16F and CV_16BF, so they need the
     // same block flush. mean_ already lists them; meanStdDev_ did not, which would have left
     // the new CV_8F kernels writing float into the double accumulator.
     bool blockSum = partialSumIsInt || depth == CV_16F || depth == CV_16BF ||
                     depth == CV_8F_E4M3FN || depth == CV_8F_E4M3FNUZ;
-    bool blockSqSum = depth <= CV_8S;
+    bool blockSqSum = depth <= CV_8S || depth == CV_Bool;
     size_t esz = 0;
 
     for( k = 0; k < cn; k++ )
@@ -456,11 +464,11 @@ void meanStdDev(InputArray _src, OutputArray _mean, OutputArray _sdv, InputArray
 {
     CV_INSTRUMENT_REGION();
 
-    if (_src.depth() == CV_Bool)
+    if (_src.depth() == CV_Bool && _mask.empty() && _src.channels() == 1)
     {
-        // there is no sum kernel for CV_Bool; for 0/1 data with p = mean, stddev = sqrt(p*(1-p))
-        if (!_mask.empty() || _src.channels() != 1)
-            CV_Error(Error::StsNotImplemented, "meanStdDev: CV_Bool input is supported only with 1 channel and without a mask");
+        // for single-channel 0/1 data with p = mean, stddev = sqrt(p*(1-p)), which countNonZero
+        // gives more cheaply than the sum kernels. Masked and multi-channel CV_Bool inputs fall
+        // through to the CV_Bool sum kernels below.
         double n = (double)_src.total();
         double p = n > 0 ? countNonZero(_src) / n : 0.;
         writeStatResult(_mean, 1, Scalar(p));
