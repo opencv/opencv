@@ -1079,6 +1079,45 @@ TEST_P(Test_ONNX_layers, RangeFloat)
     testONNXModels("range_float_negative");
 }
 
+// MelWeightMatrix cases with fractional filter slopes, which test_melweightmatrix doesn't have.
+TEST_P(Test_ONNX_layers, MelWeightMatrix)
+{
+    if (backend != DNN_BACKEND_OPENCV || target != DNN_TARGET_CPU)
+        throw SkipTestException("Only CPU is supported");
+    // The five scalar inputs come from .npy files, where scalars load as 1-element blobs,
+    // so the input shape check is skipped.
+    testONNXModels("melweightmatrix_slopes", npy, 0, 0, false, false, 5, false);
+    testONNXModels("melweightmatrix_narrow_filters", npy, 0, 0, false, false, 5, false);
+    testONNXModels("melweightmatrix_double", npy, 0, 0, false, false, 5, false);
+    testONNXModels("melweightmatrix_float16", npy, 0, 0, false, false, 5, false);
+    testONNXModels("melweightmatrix_bfloat16", npy, 0, 0, false, false, 5, false);
+    testONNXModels("melweightmatrix_odd_dft_length", npy, 0, 0, false, false, 5, false);
+    testONNXModels("melweightmatrix_int32", npy, 0, 0, false, false, 5, false);
+    // All inputs are constants, so the layer is folded into a constant when the model is loaded.
+    testONNXModels("melweightmatrix_const", npy, 0, 0, false, false);
+    testONNXModels("melweightmatrix_const_double", npy, 0, 0, false, false);
+}
+
+// output_datatype takes ONNX TensorProto codes: 16 is BFLOAT16, while 14 (COMPLEX64) and other
+// non-numeric codes are rejected.
+TEST(Test_ONNX_MelWeightMatrix, OutputDatatype)
+{
+    for (int onnxType : {1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 13, 16})
+    {
+        LayerParams lp;
+        lp.set("output_datatype", onnxType);
+        Ptr<Layer> layer;
+        EXPECT_NO_THROW(layer = LayerFactory::createLayerInstance("MelWeightMatrix", lp)) << "output_datatype = " << onnxType;
+        EXPECT_FALSE(layer.empty()) << "output_datatype = " << onnxType;
+    }
+    for (int onnxType : {0, 8, 9, 14, 15, 17, 100})
+    {
+        LayerParams lp;
+        lp.set("output_datatype", onnxType);
+        EXPECT_ANY_THROW(LayerFactory::createLayerInstance("MelWeightMatrix", lp)) << "output_datatype = " << onnxType;
+    }
+}
+
 TEST_P(Test_ONNX_layers, RangeInt32)
 {
     testONNXModels("range_int32");
