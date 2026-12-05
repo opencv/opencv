@@ -3727,6 +3727,124 @@ TEST(Test_ONNX_Importer, QuantizationScaleTypes)
     expectONNXScaleImportRejected(qMatrix(true, INT8, bytes({2, 3})), scaleType);
 }
 
+// The ONNX Clip node reads its optional min and max constants as float scalars.
+// Both must be a single CV_32F element; anything else (another element type, more
+// than one element, or an empty payload) is rejected instead of being reinterpreted
+// as a 4-byte float read.
+TEST(Test_ONNX_Importer, ClipScalarBounds)
+{
+    using namespace onnx_fixture;
+
+    const std::vector<int> dims = std::vector<int>{1, 4};
+
+    Model clip;
+    clip.opType = "Clip";
+    clip.graphName = "clip";
+    clip.nodeInputs.push_back("x");
+    clip.nodeInputs.push_back("clip_min");
+    clip.nodeInputs.push_back("clip_max");
+    clip.inputName = "x";
+    clip.outputName = "y";
+    clip.inputType = FLOAT;
+    clip.outputType = FLOAT;
+    clip.inputDims = dims;
+    clip.outputDims = dims;
+
+    const auto expectAccepted = [&](const Model& m) {
+        const std::string data = serialize(m);
+        ASSERT_NO_THROW(readNetFromONNX(data.data(), data.size()));
+    };
+    const auto expectRejected = [&](const Model& m, const char* reason) {
+        SCOPED_TRACE(reason);
+        const std::string data = serialize(m);
+        try
+        {
+            (void)readNetFromONNX(data.data(), data.size());
+            FAIL() << "Clip model with an invalid min/max scalar was accepted";
+        }
+        catch (const cv::Exception& e)
+        {
+            EXPECT_NE(std::string(e.what()).find(reason), std::string::npos) << e.what();
+        }
+    };
+    // Clip(X, min): the max input is omitted.
+    const auto withMin = [&](const std::string& tensorProto) {
+        Model m = clip;
+        m.nodeInputs.resize(2);
+        m.initializers.push_back(std::make_pair("clip_min", tensorProto));
+        return m;
+    };
+    // Clip(X, "", max): the min input is an empty name.
+    const auto withMax = [&](const std::string& tensorProto) {
+        Model m = clip;
+        m.nodeInputs[1].clear();
+        m.initializers.push_back(std::make_pair("clip_max", tensorProto));
+        return m;
+    };
+
+    // Benign control: FLOAT min and max become the ReLU6 bounds.
+    {
+        Model m = withMin(scalarFloat("clip_min", -0.5f));
+        m.nodeInputs.push_back("clip_max");
+        m.initializers.push_back(std::make_pair("clip_max", scalarFloat("clip_max", 0.5f)));
+        const std::string data = serialize(m);
+        Net net = readNetFromONNX(data.data(), data.size());
+        ASSERT_FALSE(net.empty());
+        float input[] = {-1.f, -0.25f, 0.25f, 1.f};
+        net.setInput(Mat(1, 4, CV_32F, input));
+        Mat out = net.forward();
+        ASSERT_EQ(out.total(), (size_t)4);
+        const float* outData = out.ptr<float>();
+        EXPECT_NEAR(outData[0], -0.5f, 1e-6);
+        EXPECT_NEAR(outData[1], -0.25f, 1e-6);
+        EXPECT_NEAR(outData[2], 0.25f, 1e-6);
+        EXPECT_NEAR(outData[3], 0.5f, 1e-6);
+    }
+    expectAccepted(withMin(scalarFloat("clip_min", 0.f)));
+    expectAccepted(withMax(scalarFloat("clip_max", 1.f)));
+    // A single element with a non-vector shape is still a scalar.
+    expectAccepted(withMin(tensor("clip_min", std::vector<int>{1, 1}, FLOAT, floats({-0.5f}))));
+    // A DOUBLE scalar is converted to CV_32F first.
+    expectAccepted(withMax(tensor("clip_max", std::vector<int>(), 11 /*DOUBLE*/,
+                                  std::string("\x00\x00\x00\x00\x00\x00\xF0\x3F", 8))));
+
+    // Wrong element type on the min input.
+    expectRejected(withMin(tensor("clip_min", std::vector<int>(), INT8, bytes({0}))),
+                   "scalar Mat type mismatch");
+    expectRejected(withMin(tensor("clip_min", std::vector<int>(), 2 /*UINT8*/, bytes({0}))),
+                   "scalar Mat type mismatch");
+    expectRejected(withMin(tensor("clip_min", std::vector<int>(), 6 /*INT32*/, bytes({0, 0, 0, 0}))),
+                   "scalar Mat type mismatch");
+    expectRejected(withMin(tensor("clip_min", std::vector<int>(), 7 /*INT64*/,
+                                  bytes({0, 0, 0, 0, 0, 0, 0, 0}))),
+                   "scalar Mat type mismatch");
+
+    // More than one element on the min input.
+    expectRejected(withMin(tensor("clip_min", std::vector<int>{2}, FLOAT, floats({0.f, 1.f}))),
+                   "m.total() == 1");
+
+    // Empty payload on the min input: getMatFromTensor returns an empty Mat.
+    expectRejected(withMin(tensor("clip_min", std::vector<int>(), FLOAT, std::string())),
+                   "m.total() == 1");
+    expectRejected(withMin(tensor("clip_min", std::vector<int>(), INT8, std::string())),
+                   "m.total() == 1");
+
+    // The max input is guarded by the same checks.
+    expectRejected(withMax(tensor("clip_max", std::vector<int>(), INT8, bytes({0}))),
+                   "scalar Mat type mismatch");
+    expectRejected(withMax(tensor("clip_max", std::vector<int>(), 2 /*UINT8*/, bytes({0}))),
+                   "scalar Mat type mismatch");
+    expectRejected(withMax(tensor("clip_max", std::vector<int>(), 6 /*INT32*/, bytes({0, 0, 0, 0}))),
+                   "scalar Mat type mismatch");
+    expectRejected(withMax(tensor("clip_max", std::vector<int>(), 7 /*INT64*/,
+                                  bytes({0, 0, 0, 0, 0, 0, 0, 0}))),
+                   "scalar Mat type mismatch");
+    expectRejected(withMax(tensor("clip_max", std::vector<int>{2}, FLOAT, floats({0.f, 1.f}))),
+                   "m.total() == 1");
+    expectRejected(withMax(tensor("clip_max", std::vector<int>(), FLOAT, std::string())),
+                   "m.total() == 1");
+}
+
 TEST(Test_ONNX_Importer, QuantizationScalarHelper)
 {
     using namespace onnx_fixture;
