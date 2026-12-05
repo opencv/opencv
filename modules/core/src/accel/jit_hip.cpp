@@ -3,7 +3,7 @@
 // of this distribution and at http://opencv.org/license.html.
 
 #include "cvconfig.h"
-#if defined(HAVE_HIP) && !defined(OPENCV_ACCEL_GPU_AOT)
+#if defined(HAVE_HIP) && defined(OPENCV_ACCEL_HIP_JIT)
 #define CV_ACCEL_GPU_HIP
 #include "gpu/jit.impl.hpp"
 #endif

@@ -31,8 +31,8 @@ bool GpuTransposeOps<Base>::transpose(const UMat& src, UMat& dst, Stream& stream
     unsigned char* dp = (unsigned char*)dst.handle(ACCESS_WRITE) + dst.offset;
     const int esz = (int)src.elemSize();
     const CV_GPU(Error_t) r = src.u == dst.u
-          ? kernels::transposeInplace(dp, dst.step[0], src.rows, esz, s.s_)
-          : kernels::transpose(sp, src.step[0], dp, dst.step[0], src.rows, src.cols, esz, s.s_);
+          ? kernels::transposeInplace(dp, dst.step[0], src.rows, esz, s.s_, s.jit_.get())
+          : kernels::transpose(sp, src.step[0], dp, dst.step[0], src.rows, src.cols, esz, s.s_, s.jit_.get());
     if (noKernelImage(r))
     {
         (void)CV_GPU(GetLastError)();

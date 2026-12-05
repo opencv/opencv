@@ -158,86 +158,58 @@ A built-in backend registers itself in `registry.cpp`; tests register theirs wit
   while the pool holds less than a quarter of the device's memory; integrated GPUs from Xavier on
   use pinned host memory mapped into the GPU, which the CPU uses in place. Pinning and mapping a
   block costs milliseconds, so freed blocks are kept for reuse, up to
-  `OPENCV_ACCEL_SHARED_BUFFERPOOL_LIMIT` bytes per device (1 GiB by default), and a request takes
+  `OPENCV_ACCEL_SHARED_BUFFERPOOL_LIMIT` bytes per device (128 MiB by default), and a request takes
   the smallest kept block that wastes less than an eighth. It implements `flip`
   and `transpose`, in place too. Its devices, memory and streams (`src/accel/gpu/`) are written once for the
   CUDA and HIP runtimes, and so are its kernels and operations, which live in the non-CPU HAL,
   `non_cpu_hal/gpu/`, one folder per module laid out like the CPU HAL in `hal/ipp/`. A family of a
   module (`flip`, `transpose`) has three files in its `src/`:
   `<family>.hpp`, what its kernels and its operation share; `<family>.kernels.hpp`, its kernels,
-  compiled in a translation unit of their own on the runtime (`src/cuda/accel_<module>_<family>.cu`,
-  `src/hip/accel_<module>_<family>.hip`); and `<family>.ops.hpp`, its operation, compiled with the GPU
+  compiled in a translation unit of their own for AOT (`src/cuda/accel_<module>_<family>.cu`,
+  `src/hip/accel_<module>_<family>.hip`) or embedded for JIT; and `<family>.ops.hpp`, its operation, compiled with the GPU
   backend as a mixin the module combines. A module's `src/common.hpp`, `kernels.hpp` and `ops.hpp`
-  have what its families share, and its `ops.hpp` registers the module's operations, so the backend
-  names no module; `non_cpu_hal/gpu/` has the same three for every module, `tuning*.hpp` (how tunable
-  kernels are selected and launched) and `primitives.hpp` (device helpers). A module's GPU code is built only when the module is, still into
+  have what its families share, and the top-level `ops.hpp` constructs the module's operations directly. `non_cpu_hal/gpu/`
+  also contains `constants.hpp` (shared host/device constants) and `primitives.hpp` (device helpers). A module's GPU code is built only when the module is, still into
   `opencv_core`, which holds the runtimes, devices and memory the operations need.
 * HIP (`src/accel/backend_hip.cpp`), built in when OpenCV is configured with `WITH_HIP=ON`, which
-  needs CMake 3.21 or newer. `opencv_core` then links `libamdhip64`, so ROCm must be installed
+  uses JIT by default. `opencv_core` links `libamdhip64`, so ROCm must be installed
   wherever that build runs. It has the operations of the CUDA backend, from the same sources.
   Integrated GPUs use pinned host memory as on CUDA, allocated coarse-grained: on fine-grained
   memory every GPU access looks into the CPU caches, up to ten times slower, while the CPU and the
   GPU need to agree only when a stream is synchronized, which is when the CPU may use the data. By
-  default the kernels are built for the generic target of each GPU family (`gfx11-generic` and
-  the like); `CMAKE_HIP_ARCHITECTURES=native` builds them only for the GPUs of the build machine.
-  On a GPU the build has no code for, operations run on the CPU.
+  default the kernels are compiled on first use for the active device. When compilation or module
+  loading fails, the operation runs on the CPU. AOT is available as described below.
 
-### Tuning the GPU kernels
+### GPU kernel compilation
 
-A launch of a tunable kernel has five kinds of parameters:
+CUDA HAL kernels are compiled ahead of time by default, using the normal CUDA architecture
+settings and PTX forward compatibility. This preserves CUDA builds that run on machines without
+an NVIDIA driver: core does not link directly to the driver or NVRTC.
 
-* compile-time tunables: a configuration type the kernel template takes. A kernel is compiled ahead of time
-  for the few configurations it lists, its variants, each an instance per type; a parameter may be a number,
-  a boolean or an enumeration, such as an algorithm.
-* run-time tunables, `LaunchConfig`: the block, and up to 8 parameters the kernel declares, with defaults
-  and ranges. Any value works without a rebuild.
-* derived ones, `LaunchShape`: the grid, the block and the dynamic shared memory, from the others.
-* the work: one argument struct the kernel takes as it is, which selection sees as a `Workload` (the
-  output's size and type, and a struct of the kernel's own).
-* the device's properties, `DeviceInfo`, and what a compiled instance needs, `KernelResources`.
+`OPENCV_ACCEL_CUDA_JIT=ON` opts into CUDA JIT with CUDA 12.8 or newer, whose runtime can load device
+libraries without the driver API. Older toolkits retain AOT. CUDA JIT compiles SASS for the active
+GPU rather than PTX. The legacy FindCUDA path reuses the selected toolkit's headers and paths;
+the first-class-language path reuses the toolkit it already detected.
 
-A launch runs as a manual tuning says, else as a selection policy says, else as the kernel's default. Each
-choice is checked the same way, whatever chose it: positive block dimensions within the device's (checked
-one by one before they are multiplied), run-time parameters within their ranges, the kernel's own rules,
-the grid within the device's, and
-the threads and shared memory within what the device and the compiled instance allow. A manual choice that
-fails is an error; a policy's runs the default instead; when not even the default can run, the CPU does.
+HIP HAL kernels use JIT by default (`OPENCV_ACCEL_HIP_JIT=ON`). This does not enable the HIP
+language or select build-time architectures. `OPENCV_ACCEL_HIP_JIT=OFF` selects AOT, which needs
+CMake 3.21 or newer and a HIP device compiler. Only HIP AOT uses the generic GPU-family targets
+by default; `CMAKE_HIP_ARCHITECTURES=native` restricts that build to the build machine's GPUs.
 
-`OPENCV_ACCEL_CUDA_TUNING` and `OPENCV_ACCEL_HIP_TUNING` give a backend's manual tuning as
-`kernel[@type][#device]:key=value,...` entries separated by `;`. An entry for a type overrides one for a
-device, which overrides the kernel's.
+JIT sources are embedded in core; installed builds do not need the source tree. NVRTC and hiprtc
+are opened lazily on first use and are not core link dependencies. Missing compiler headers or
+a missing/incompatible runtime compiler make those operations run on the CPU. Explicit runtime
+library paths can be set with `OPENCV_ACCEL_NVRTC_LIBRARY` and `OPENCV_ACCEL_HIPRTC_LIBRARY`.
 
-Tests and tuning runs call `cv::accel::setTuning("hip", spec)` (`opencv2/core/private/accel_backend.hpp`),
-and an empty spec goes back to the variable's. A manual tuning is strict: the kernel, its keys, values, the
-device and a compiled variant must exist, checked where it is set or at the first call that reads the
-variable.
+Each device owns its JIT cache and loaded modules. A family compiles once for that device, including
+all supported element sizes and both alignments. Different families/devices can compile concurrently;
+launches of already compiled families do not wait for an unrelated compile. Compilation and load
+failures are cached and warn once per family/device before CPU fallback. Actual launch errors retain
+the runtime's error code. Modules outlive queued work and are unloaded when their owner is released.
 
-A selection policy is chosen by name with `cv::accel::setSelectionPolicy("hip", name, config)` or
-`OPENCV_ACCEL_HIP_POLICY="name[:config]"`. This version has `default` (the kernels' defaults) and `table`,
-a tuning table in the syntax above, such as one tuned offline per GPU, which is lenient: an entry for a
-kernel, variant or key the build lacks is skipped. A heuristic is another policy: a `SelectionPolicy` that
-registers its factory (`KernelTuning::addPolicy`) and picks among the compiled variants from `DeviceInfo`,
-the `Workload` and `KernelResources`, without benchmarking. A choice that outlives the process is named by
-`stableKey()`, the kernel, the version of its variant list and the variant's parameters, never by position.
-
-An operation takes one view of the tuning and the policy for all its launches, without locking, so a change
-meanwhile never splits it. Every launch of an operation is resolved before the first is queued. A failure
-after that waits for the work already queued and is an error: the CPU runs a function only when the device
-has queued nothing because the build has no code for it. `cv::accel::injectLaunchFailure()` makes a launch
-fail, for tests.
-
-The machinery (`non_cpu_hal/gpu/tuning*.hpp`) knows no kernel, and the kernels never see how their
-configuration was chosen. To make a kernel tunable, its family:
-
-1. gives the kernel one argument struct, and a compile-time configuration type with a static `info()`
-   that names its parameters;
-2. lists the variants it is compiled for as a `VariantList`, the default first, and describes the kernel
-   in `<family>.hpp` (its `Variants` and `shape<Config>()`);
-3. in `<family>.kernels.hpp`, describes its instances (`Args` and `function<Config>()`) for
-   `launchVariant()`, and gives their resources (`variantResources()`);
-4. in `<family>.ops.hpp`, describes it with `tunableKernel<Kernel>(name, runtime parameters, resources,
-   accepts)`, registers that when its operations are created, and calls `selectLaunch()` with the
-   operation's `currentTuning()`.
+CPU writes to shared GPU memory are published before its next device access; no first- or second-read
+cache-flush shortcut is assumed. Shared blocks are retained in size and release-order indexes so
+best-fit reuse costs O(log n) and trimming visits each evicted block once.
 
 Adding an operation
 -------------------
@@ -274,6 +246,8 @@ if (accel_flip(_src, _dst, flip_mode))
 3. Implement it in the backends that can. For the GPU backends, a new family has its three files in
    `non_cpu_hal/gpu/<module>/src/`, a translation unit of its kernels in core's `src/cuda/` and `src/hip/`,
    its declarations listed in the module's `src/common.hpp`, and its mixin in the module's `src/ops.hpp`.
+   Add the family to `_accel_families` in `modules/core/CMakeLists.txt`; this generates its embedded
+   source and runtime lookup entry together. An unknown family is an assertion failure, not another family's source.
 4. Write the body of each GPU kernel as a `__device__ __forceinline__` function that takes where it runs as a
    `ThreadContext2D` (block, thread, block size, grid size) and any shared memory as a pointer. The `__global__`
    kernel only builds that context with `currentThreadContext2D()`, declares the shared memory and calls the body.
@@ -298,3 +272,17 @@ delay, so a missing wait shows up as wrong data, and work on freed memory or on 
 memory is counted. The `Core_Accel_GPU` tests run once for each GPU backend of the build (CUDA,
 HIP), on its first device when one is present, and `perf_accel.cpp` measures flip and transpose
 on the first CUDA or HIP device.
+
+Run the GPU regressions in both modes on CUDA discrete GPUs, Jetson, and ROCm APUs. In addition to
+normal operation, run missing-compiler fallback in a fresh process (compiler failures are cached):
+
+```sh
+OPENCV_ACCEL_HIPRTC_LIBRARY=/nonexistent/hiprtc.so ./bin/opencv_test_core --gtest_filter='HIP/Core_Accel_GPU.failed_jit_runs_on_the_cpu/*'
+OPENCV_ACCEL_NVRTC_LIBRARY=/nonexistent/nvrtc.so ./bin/opencv_test_core --gtest_filter='CUDA/Core_Accel_GPU.failed_jit_runs_on_the_cpu/*'
+OPENCV_ACCEL_SHARED_BUFFERPOOL_LIMIT=0 ./bin/opencv_test_core --gtest_filter='*Core_Accel*'
+```
+
+The CUDA missing-compiler case requires `OPENCV_ACCEL_CUDA_JIT=ON` and CUDA 12.8+. The JIT fallback
+test requires an explicitly invalid compiler path and skips otherwise. Pool bookkeeping is also tested
+without a GPU at limits 0 and 128 MiB. Tests that require hardware skip when it is absent; a CPU-only run
+does not validate shared-memory coherency on an APU or Jetson.

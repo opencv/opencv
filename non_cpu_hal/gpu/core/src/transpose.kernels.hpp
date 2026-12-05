@@ -79,13 +79,14 @@ __global__ void transposeInplaceKernel(unsigned char* data, size_t step, int n)
 
 template<int N>
 CV_GPU(Error_t) transposeN(const unsigned char* src, size_t sstep, unsigned char* dst, size_t dstep,
-                           int rows, int cols, CV_GPU(Stream_t) s)
+                           int rows, int cols, CV_GPU(Stream_t) s, JitCache* jit)
 {
     void* args[] = { &src, &sstep, &dst, &dstep, &rows, &cols };
     const bool wide = aligned(src, sstep, dst, dstep, alignof(Elem<N>));
 #ifdef CV_ACCEL_GPU_JIT_HOST
-    return jitLaunch("transpose", "transposeKernel", N, wide, grid(rows, cols, TILE, TILE), dim3(TILE, BLOCK_Y), args, s);
+    return jitLaunch(jit, "transpose", 0, N, wide, grid(rows, cols, TILE, TILE), dim3(TILE, BLOCK_Y), args, s);
 #else
+    (void)jit;
     const void* k = wide ? (const void*)transposeKernel<Elem<N> >
                          : (const void*)transposeKernel<Bytes<N> >;
     return CV_GPU(LaunchKernel)(k, grid(rows, cols, TILE, TILE), dim3(TILE, BLOCK_Y), args, 0, s);
@@ -93,13 +94,14 @@ CV_GPU(Error_t) transposeN(const unsigned char* src, size_t sstep, unsigned char
 }
 
 template<int N>
-CV_GPU(Error_t) transposeInplaceN(unsigned char* data, size_t step, int n, CV_GPU(Stream_t) s)
+CV_GPU(Error_t) transposeInplaceN(unsigned char* data, size_t step, int n, CV_GPU(Stream_t) s, JitCache* jit)
 {
     void* args[] = { &data, &step, &n };
     const bool wide = aligned(data, step, data, step, alignof(Elem<N>));
 #ifdef CV_ACCEL_GPU_JIT_HOST
-    return jitLaunch("transpose", "transposeInplaceKernel", N, wide, grid(n, n, BLOCK_X, BLOCK_Y), dim3(BLOCK_X, BLOCK_Y), args, s);
+    return jitLaunch(jit, "transpose", 1, N, wide, grid(n, n, BLOCK_X, BLOCK_Y), dim3(BLOCK_X, BLOCK_Y), args, s);
 #else
+    (void)jit;
     const void* k = wide ? (const void*)transposeInplaceKernel<Elem<N> >
                          : (const void*)transposeInplaceKernel<Bytes<N> >;
     return CV_GPU(LaunchKernel)(k, grid(n, n, BLOCK_X, BLOCK_Y), dim3(BLOCK_X, BLOCK_Y), args, 0, s);
@@ -112,18 +114,18 @@ CV_GPU(Error_t) transposeInplaceN(unsigned char* data, size_t step, int n, CV_GP
 
 #ifndef CV_ACCEL_GPU_JIT_DEVICE
 CV_GPU(Error_t) transpose(const unsigned char* src, size_t sstep, unsigned char* dst, size_t dstep,
-                          int rows, int cols, int esz, CV_GPU(Stream_t) s)
+                          int rows, int cols, int esz, CV_GPU(Stream_t) s, JitCache* jit)
 {
     if (rows <= 0 || cols <= 0)
         return CV_GPU(Success);
-    CV_ACCEL_GPU_BY_SIZE(transposeN, src, sstep, dst, dstep, rows, cols, s)
+    CV_ACCEL_GPU_BY_SIZE(transposeN, src, sstep, dst, dstep, rows, cols, s, jit)
 }
 
-CV_GPU(Error_t) transposeInplace(unsigned char* data, size_t step, int n, int esz, CV_GPU(Stream_t) s)
+CV_GPU(Error_t) transposeInplace(unsigned char* data, size_t step, int n, int esz, CV_GPU(Stream_t) s, JitCache* jit)
 {
     if (n <= 0)
         return CV_GPU(Success);
-    CV_ACCEL_GPU_BY_SIZE(transposeInplaceN, data, step, n, s)
+    CV_ACCEL_GPU_BY_SIZE(transposeInplaceN, data, step, n, s, jit)
 }
 
 #endif // !CV_ACCEL_GPU_JIT_DEVICE

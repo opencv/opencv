@@ -9,7 +9,7 @@
 
 # check_language() finds hipcc even when no GPU architecture was found and HIP was not enabled
 get_property(_ocv_enabled_languages GLOBAL PROPERTY ENABLED_LANGUAGES)
-if(OPENCV_ACCEL_GPU_AOT AND NOT "HIP" IN_LIST _ocv_enabled_languages)
+if(NOT OPENCV_ACCEL_HIP_JIT AND NOT "HIP" IN_LIST _ocv_enabled_languages)
   unset(_ocv_enabled_languages)
   message(STATUS "HIP: hipcc not enabled as a language, HIP support disabled.")
   return()
@@ -28,11 +28,11 @@ if(NOT hip_FOUND)
   return()
 endif()
 
-if(NOT OPENCV_ACCEL_GPU_AOT)
+if(OPENCV_ACCEL_HIP_JIT)
   find_path(OPENCV_HIPRTC_INCLUDE_DIR hip/hiprtc.h HINTS ${hip_INCLUDE_DIRS} ${HIP_INCLUDE_DIRS} "${hip_DIR}/../../../include" "${ROCM_PATH}/include" /opt/rocm/include)
   find_library(OPENCV_HIPRTC_LIBRARY hiprtc HINTS "${hip_LIB_INSTALL_DIR}" "${hip_DIR}/../.." "${ROCM_PATH}/lib" /opt/rocm/lib)
-  if(NOT OPENCV_HIPRTC_INCLUDE_DIR OR NOT OPENCV_HIPRTC_LIBRARY)
-    message(FATAL_ERROR "Non-CPU HAL JIT requires hiprtc. Use OPENCV_ACCEL_GPU_AOT=ON for AOT.")
+  if(NOT OPENCV_HIPRTC_INCLUDE_DIR)
+    message(STATUS "HIP HAL JIT: hiprtc headers unavailable; operations will use the CPU.")
   endif()
   mark_as_advanced(OPENCV_HIPRTC_INCLUDE_DIR OPENCV_HIPRTC_LIBRARY)
 endif()
@@ -41,7 +41,7 @@ set(HAVE_HIP 1)
 
 include("${OpenCV_SOURCE_DIR}/cmake/OpenCVDetectROCm.cmake")
 
-if(OPENCV_ACCEL_GPU_AOT)
+if(NOT OPENCV_ACCEL_HIP_JIT)
   set(_ocv_hip_kernels "AOT for ${CMAKE_HIP_ARCHITECTURES}")
 else()
   set(_ocv_hip_kernels "JIT for the runtime device")

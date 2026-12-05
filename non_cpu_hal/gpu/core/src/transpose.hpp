@@ -13,9 +13,9 @@ namespace cv { namespace accel { namespace CV_GPU_NS { namespace kernels {
 
 //! @p rows x @p cols in, cols x rows out
 CV_GPU(Error_t) transpose(const unsigned char* src, size_t sstep, unsigned char* dst, size_t dstep,
-                          int rows, int cols, int esz, CV_GPU(Stream_t) s);
+                          int rows, int cols, int esz, CV_GPU(Stream_t) s, JitCache* jit = 0);
 //! transpose of the square @p n x @p n matrix @p data in place
-CV_GPU(Error_t) transposeInplace(unsigned char* data, size_t step, int n, int esz, CV_GPU(Stream_t) s);
+CV_GPU(Error_t) transposeInplace(unsigned char* data, size_t step, int n, int esz, CV_GPU(Stream_t) s, JitCache* jit = 0);
 
 }}}} // namespace cv::accel::CV_GPU_NS::kernels
 

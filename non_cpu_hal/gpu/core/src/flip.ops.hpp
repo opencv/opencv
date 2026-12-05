@@ -31,8 +31,8 @@ bool GpuFlipOps<Base>::flip(const UMat& src, UMat& dst, int flipCode, Stream& st
     unsigned char* dp = (unsigned char*)dst.handle(ACCESS_WRITE) + dst.offset;
     const int esz = (int)src.elemSize();
     const CV_GPU(Error_t) r = src.u == dst.u
-          ? kernels::flipInplace(dp, dst.step[0], src.rows, src.cols, esz, flipCode, s.s_)
-          : kernels::flip(sp, src.step[0], dp, dst.step[0], src.rows, src.cols, esz, flipCode, s.s_);
+          ? kernels::flipInplace(dp, dst.step[0], src.rows, src.cols, esz, flipCode, s.s_, s.jit_.get())
+          : kernels::flip(sp, src.step[0], dp, dst.step[0], src.rows, src.cols, esz, flipCode, s.s_, s.jit_.get());
     if (noKernelImage(r))
     {
         (void)CV_GPU(GetLastError)();

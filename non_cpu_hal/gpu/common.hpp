@@ -18,16 +18,16 @@
 #include "opencv2/opencv_modules.hpp"
 #include <stddef.h>
 
+#include "constants.hpp"
+#include <memory>
+
 namespace cv { namespace accel { namespace CV_GPU_NS { namespace kernels {
+struct JitCache;
+#ifdef CV_ACCEL_GPU_JIT
+std::shared_ptr<JitCache> createJitCache(int device);
+#endif
+}}}}
 
-const int BLOCK_X = 32, BLOCK_Y = 8;
-
-// gridDim.y is at most 65535: kernels that need more loop over y
-const long long MAX_GRID_Y = 65535;
-
-}}}} // namespace cv::accel::CV_GPU_NS::kernels
-
-#include "tuning.hpp"
 #include "core/src/common.hpp"
 
 #endif // OPENCV_NON_CPU_HAL_GPU_COMMON_HPP

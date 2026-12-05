@@ -3,6 +3,6 @@
 // of this distribution and at http://opencv.org/license.html.
 
 #include "cvconfig.h"
-#if defined(HAVE_CUDA) && !defined(OPENCV_ACCEL_GPU_AOT)
+#if defined(HAVE_CUDA) && defined(OPENCV_ACCEL_CUDA_JIT)
 #include "gpu/jit.impl.hpp"
 #endif

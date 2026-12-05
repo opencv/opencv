@@ -11,6 +11,5 @@
 
 #include "common.hpp"
 #include "primitives.hpp"
-#include "tuning.kernels.hpp"
 
 #endif // OPENCV_NON_CPU_HAL_GPU_KERNELS_HPP

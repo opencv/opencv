@@ -8,11 +8,17 @@
 #define OPENCV_NON_CPU_HAL_GPU_OPS_HPP
 
 // Non-CPU HAL, GPU: the operations of every module, which core's GPU backend includes at its end; each module
-// registers its own (ModuleOpsRegistration), so the backend names none.
+// are constructed directly here.
 
 #include "common.hpp"
-#include "tuning.ops.hpp"
 
 #include "core/src/ops.hpp"
+
+namespace cv { namespace accel { namespace CV_GPU_NS { namespace {
+void createModuleOps(std::map<std::string, Ptr<Ops> >& ops)
+{
+    ops["core"] = makePtr<GpuCoreOps>();
+}
+}}}}
 
 #endif // OPENCV_NON_CPU_HAL_GPU_OPS_HPP

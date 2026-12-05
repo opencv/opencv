@@ -22,18 +22,14 @@ inline Device::Impl* deviceOf(const UMatData* u)
     return static_cast<Device::Impl*>(u->allocatorContext.get());
 }
 
-/* On an integrated GPU a kernel reading shared memory that the CPU wrote, and still caches, runs up to three
-   times as slow, read after read, and flushing the lines costs about two such reads. So, as in renting before
-   buying, the device reads twice at that cost and the caches are flushed before its third read.
-   UMatData::allocatorFlags_ of shared memory counts the device's reads since the CPU's write
-   (beforeDeviceAccess()). Lines the CPU only read slow the device less and often not past its first read. */
-enum { CPU_CACHED = 1, DEVICE_READ = 2, READS_BEFORE_FLUSH = 2 };
+// CPU writes must be published before the next device access, including overwrites.
+enum { CPU_CACHED = 1 };
 
 /* Copies @p n bytes into shared memory with stores that bypass the CPU caches, which is also faster than
    memcpy; false when the bytes went through the caches. */
 bool copyPastCaches(uchar* dst, const uchar* src, size_t n)
 {
-#if CV_SIMD
+#if CV_SIMD && CV_SSE2
     const size_t V = (size_t)VTraits<v_uint8>::vlanes();
     if (n >= 256)
     {
@@ -44,7 +40,7 @@ bool copyPastCaches(uchar* dst, const uchar* src, size_t n)
             v_store_aligned_nocache(dst + i, vx_load(src + i));
         memcpy(dst + i, src + i, n - i);
         vx_cleanup();
-        return true;
+        return head == 0 && i == n; // cached head/tail bytes still need publication
     }
 #endif
     memcpy(dst, src, n);
@@ -204,18 +200,9 @@ void beforeDeviceAccess(UMatData* u, AccessFlag access, bool wholeBuffer)
     UMatDataAutoLock lock(u);
     if (!(u->allocatorFlags_ & CPU_CACHED))
         return;
-    if (!(access & ACCESS_READ))
-    {
-        if (wholeBuffer)
-            u->allocatorFlags_ = 0;     // the device's writes drop the lines from the CPU caches
-    }
-    else if (u->allocatorFlags_ / DEVICE_READ < READS_BEFORE_FLUSH)
-        u->allocatorFlags_ += DEVICE_READ;
-    else
-    {
-        flushCpuCaches(u->data, u->size);
-        u->allocatorFlags_ = 0;
-    }
+    CV_UNUSED(access); CV_UNUSED(wholeBuffer);
+    flushCpuCaches(u->data, u->size);
+    u->allocatorFlags_ = 0;
 }
 
 void BackendAllocator::map(UMatData* u, AccessFlag accessFlags) const

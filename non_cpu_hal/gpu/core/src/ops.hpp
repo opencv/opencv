@@ -54,13 +54,6 @@ namespace {
 //! the core operations: one mixin per family
 class GpuCoreOps CV_FINAL : public GpuTransposeOps<GpuFlipOps<CoreOps> > {};
 
-Ptr<Ops> createCoreOps()
-{
-    return makePtr<GpuCoreOps>();
-}
-
-const ModuleOpsRegistration coreOps("core", &createCoreOps);
-
 } // namespace
 
 }}} // namespace cv::accel::CV_GPU_NS

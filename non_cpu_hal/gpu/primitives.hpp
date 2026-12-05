@@ -33,6 +33,11 @@ __device__ __forceinline__ ThreadContext2D currentThreadContext2D()
 #endif
 
 #ifndef CV_ACCEL_GPU_JIT_DEVICE
+inline long long blocksFor(long long n, long long per)
+{
+    return n <= 0 || per <= 0 ? 1 : (n + per - 1) / per;
+}
+
 //! the blocks covering @p rows x @p cols items, @p bx x @p by per block; taller grids loop over y
 static inline dim3 grid(int rows, int cols, long long bx, long long by)
 {

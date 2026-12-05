@@ -13,10 +13,10 @@ namespace cv { namespace accel { namespace CV_GPU_NS { namespace kernels {
 
 //! OpenCV's flip codes: 0 around the x axis, > 0 around the y axis, < 0 both
 CV_GPU(Error_t) flip(const unsigned char* src, size_t sstep, unsigned char* dst, size_t dstep,
-                     int rows, int cols, int esz, int mode, CV_GPU(Stream_t) s);
+                     int rows, int cols, int esz, int mode, CV_GPU(Stream_t) s, JitCache* jit = 0);
 //! flip of @p data in place: every element trades places with its mirror image
 CV_GPU(Error_t) flipInplace(unsigned char* data, size_t step, int rows, int cols, int esz, int mode,
-                            CV_GPU(Stream_t) s);
+                            CV_GPU(Stream_t) s, JitCache* jit = 0);
 
 }}}} // namespace cv::accel::CV_GPU_NS::kernels
 
