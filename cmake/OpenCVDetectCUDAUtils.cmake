@@ -453,3 +453,42 @@ macro(ocv_check_cuda_delayed_load cuda_toolkit_root_dir)
     set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} ${DELAYFLAGS}")
   endif()
 endmacro()
+
+# Runtime compilation for the non-CPU HAL, shared by both CUDA detection paths.
+# Only opencv_core consumes these includes and libraries.
+macro(ocv_detect_cuda_jit)
+  set(OPENCV_CUDA_JIT_INCLUDE_DIRS "")
+  set(OPENCV_CUDA_JIT_LIBRARIES "")
+  if(HAVE_CUDA AND NOT OPENCV_ACCEL_GPU_AOT)
+    if(CMAKE_VERSION VERSION_LESS "3.17")
+      # FindCUDAToolkit was introduced in 3.17. Older builds already detected
+      # the toolkit with FindCUDA; use its paths and driver library.
+      find_path(OPENCV_NVRTC_INCLUDE_DIR nvrtc.h
+        HINTS ${CUDA_INCLUDE_DIRS} ${CUDA_TOOLKIT_INCLUDE}
+        "${CUDA_TOOLKIT_TARGET_DIR}/include" "${CUDA_TOOLKIT_ROOT_DIR}/include")
+      find_library(OPENCV_NVRTC_LIBRARY nvrtc
+        HINTS "${CUDA_TOOLKIT_TARGET_DIR}" "${CUDA_TOOLKIT_ROOT_DIR}"
+        PATH_SUFFIXES lib64 lib/x64 lib/Win32 lib)
+      if(CUDA_CUDA_LIBRARY)
+        set(OPENCV_CUDA_DRIVER_LIBRARY "${CUDA_CUDA_LIBRARY}")
+      else()
+        find_library(OPENCV_CUDA_DRIVER_LIBRARY NAMES cuda nvcuda
+          HINTS "${CUDA_TOOLKIT_TARGET_DIR}" "${CUDA_TOOLKIT_ROOT_DIR}"
+          PATH_SUFFIXES lib64 lib/x64 lib/Win32 lib lib64/stubs lib/stubs)
+        ocv_apply_cuda_stub_workaround("${OPENCV_CUDA_DRIVER_LIBRARY}")
+      endif()
+      if(NOT OPENCV_NVRTC_INCLUDE_DIR OR NOT OPENCV_NVRTC_LIBRARY OR NOT OPENCV_CUDA_DRIVER_LIBRARY)
+        message(FATAL_ERROR "Non-CPU HAL JIT requires NVRTC headers/library and the CUDA driver library. Use OPENCV_ACCEL_GPU_AOT=ON for AOT.")
+      endif()
+      set(OPENCV_CUDA_JIT_INCLUDE_DIRS "${OPENCV_NVRTC_INCLUDE_DIR}")
+      set(OPENCV_CUDA_JIT_LIBRARIES "${OPENCV_NVRTC_LIBRARY}" "${OPENCV_CUDA_DRIVER_LIBRARY}")
+      mark_as_advanced(OPENCV_NVRTC_INCLUDE_DIR OPENCV_NVRTC_LIBRARY OPENCV_CUDA_DRIVER_LIBRARY)
+    else()
+      find_package(CUDAToolkit REQUIRED)
+      if(NOT TARGET CUDA::nvrtc OR NOT TARGET CUDA::cuda_driver)
+        message(FATAL_ERROR "Non-CPU HAL JIT requires NVRTC and the CUDA driver library. Use OPENCV_ACCEL_GPU_AOT=ON for AOT.")
+      endif()
+      set(OPENCV_CUDA_JIT_LIBRARIES CUDA::nvrtc CUDA::cuda_driver)
+    endif()
+  endif()
+endmacro()

@@ -28,6 +28,15 @@ if(NOT hip_FOUND)
   return()
 endif()
 
+if(NOT OPENCV_ACCEL_GPU_AOT)
+  find_path(OPENCV_HIPRTC_INCLUDE_DIR hip/hiprtc.h HINTS ${hip_INCLUDE_DIRS} ${HIP_INCLUDE_DIRS} "${hip_DIR}/../../../include" "${ROCM_PATH}/include" /opt/rocm/include)
+  find_library(OPENCV_HIPRTC_LIBRARY hiprtc HINTS "${hip_LIB_INSTALL_DIR}" "${hip_DIR}/../.." "${ROCM_PATH}/lib" /opt/rocm/lib)
+  if(NOT OPENCV_HIPRTC_INCLUDE_DIR OR NOT OPENCV_HIPRTC_LIBRARY)
+    message(FATAL_ERROR "Non-CPU HAL JIT requires hiprtc. Use OPENCV_ACCEL_GPU_AOT=ON for AOT.")
+  endif()
+  mark_as_advanced(OPENCV_HIPRTC_INCLUDE_DIR OPENCV_HIPRTC_LIBRARY)
+endif()
+
 set(HAVE_HIP 1)
 
 include("${OpenCV_SOURCE_DIR}/cmake/OpenCVDetectROCm.cmake")
