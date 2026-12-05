@@ -403,7 +403,7 @@ public:
             config.window_size.assign(std::begin(kernel_size), std::end(kernel_size));
             config.strides.assign(std::begin(strides), std::end(strides));
 
-            if (padMode.empty())
+            if (padMode.empty() || padMode == "SAME_LOWER")
             {
                 config.padMode = MaxPoolingConfiguration::PaddingMode::MANUAL;
                 config.pads_begin.assign(std::begin(pads_begin), std::end(pads_begin));
@@ -460,7 +460,7 @@ public:
         config.window_size.assign(std::begin(kernel_size), std::end(kernel_size));
         config.strides.assign(std::begin(strides), std::end(strides));
 
-        if (padMode.empty())
+        if (padMode.empty() || padMode == "SAME_LOWER")
         {
             config.padMode = PoolingConfiguration::PaddingMode::MANUAL;
             config.pads_begin.assign(std::begin(pads_begin), std::end(pads_begin));
@@ -585,7 +585,8 @@ public:
 
         ov::op::PadType pad_type = ov::op::PadType::EXPLICIT;
         if (!padMode.empty())
-            pad_type = padMode == "VALID" ? ov::op::PadType::VALID : ov::op::PadType::SAME_UPPER;
+            pad_type = padMode == "VALID" ? ov::op::PadType::VALID :
+                       (padMode == "SAME_LOWER" ? ov::op::PadType::SAME_LOWER : ov::op::PadType::SAME_UPPER);
 
         auto rounding_type = ceilMode ? ov::op::RoundingType::CEIL : ov::op::RoundingType::FLOOR;
         if (type == AVE) {
