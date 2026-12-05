@@ -66,6 +66,7 @@ public:
         CV_Assert(!params.has("across_spatial") || !params.has("end_axis"));
         endAxis = params.get<int>("end_axis", acrossSpatial ? -1 : startAxis);
         CV_Assert(pnorm > 0);
+        validateScaleBlob();
     }
 
     virtual bool supportBackend(int backendId) CV_OVERRIDE
@@ -89,8 +90,9 @@ public:
                          std::vector<MatShape> &internals) const CV_OVERRIDE
     {
         CV_Assert(inputs.size() == 1);
+        CV_CheckFalse(inputs[0].empty(), "NormalizeBBox: input shape must not be empty");
         Layer::getMemoryShapes(inputs, requiredOutputs, outputs, internals);
-        internals.resize(1, inputs[0]);
+        internals.assign(1, inputs[0]);
         internals[0][0] = 1;  // Batch size.
         return true;
     }
@@ -120,17 +122,31 @@ public:
         outputs_.getUMatVector(outputs);
         internals_.getUMatVector(internals);
 
-        CV_Assert(inputs.size() == 1 && outputs.size() == 1);
+        CV_Assert(inputs.size() == 1 && outputs.size() == 1 && !internals.empty());
+        CV_CheckTypeEQ(inputs[0].type(), CV_32F, "NormalizeBBox: input must be CV_32F");
+        CV_CheckTypeEQ(outputs[0].type(), CV_32F, "NormalizeBBox: output must be CV_32F");
+        CV_Assert(inputs[0].isContinuous() && outputs[0].isContinuous());
         CV_Assert(inputs[0].total() == outputs[0].total());
 
         const UMat& inp0 = inputs[0];
+        CV_CheckFalse(inp0.empty(), "NormalizeBBox: input tensor must not be empty");
         UMat& buffer = internals[0];
         const int normStartAxis = normalize_axis(startAxis, inp0.dims);
         const int normEndAxis = normalize_axis(endAxis, inp0.dims);
+        CV_Assert(normStartAxis <= normEndAxis);
 
-        size_t num = total(shape(inp0.size), 0, normStartAxis);
-        size_t numPlanes = total(shape(inp0.size), normStartAxis, normEndAxis + 1);
+        const int numSigned = total(shape(inp0.size), 0, normStartAxis);
+        const int numPlanesSigned = total(shape(inp0.size), normStartAxis, normEndAxis + 1);
+        CV_Assert(numSigned > 0 && numPlanesSigned > 0);
+        size_t num = static_cast<size_t>(numSigned);
+        size_t numPlanes = static_cast<size_t>(numPlanesSigned);
+        CV_Assert(num <= inp0.total() / numPlanes);
         size_t planeSize = inp0.total() / (num * numPlanes);
+        CV_Assert(planeSize > 0 && planeSize <= static_cast<size_t>(std::numeric_limits<int>::max()));
+        CV_Assert(num * numPlanes * planeSize == inp0.total());
+        validateScaleBlob();
+        if (!blobs.empty())
+            CV_Assert(blobs[0].total() == 1 || blobs[0].total() == numPlanes);
         MatShape s = shape(1, inputs[0].total());
         UMat inp = inputs[0].reshape(1, s.size(), &s[0]).reshape(1, num);
         UMat out = outputs[0].reshape(1, s.size(), &s[0]).reshape(1, num);
@@ -205,21 +221,34 @@ public:
         outputs_arr.getMatVector(outputs);
         internals_arr.getMatVector(internals);
 
-        CV_Assert(inputs.size() == 1 && outputs.size() == 1);
+        CV_Assert(inputs.size() == 1 && outputs.size() == 1 && !internals.empty());
+        CV_CheckTypeEQ(inputs[0].type(), CV_32F, "NormalizeBBox: input must be CV_32F");
+        CV_CheckTypeEQ(outputs[0].type(), CV_32F, "NormalizeBBox: output must be CV_32F");
+        CV_Assert(inputs[0].isContinuous() && outputs[0].isContinuous());
         CV_Assert(inputs[0].total() == outputs[0].total());
 
         const Mat& inp0 = inputs[0];
+        CV_CheckFalse(inp0.empty(), "NormalizeBBox: input tensor must not be empty");
         Mat& buffer = internals[0];
         const int normStartAxis = normalize_axis(startAxis, inp0.dims);
         const int normEndAxis = normalize_axis(endAxis, inp0.dims);
+        CV_Assert(normStartAxis <= normEndAxis);
 
         const float* inpData = inp0.ptr<float>();
         float* outData = outputs[0].ptr<float>();
 
-        size_t num = total(inp0, 0, normStartAxis);
-        size_t numPlanes = total(inp0, normStartAxis, normEndAxis + 1);
-        CV_Assert(num * numPlanes != 0);
+        const int numSigned = total(inp0, 0, normStartAxis);
+        const int numPlanesSigned = total(inp0, normStartAxis, normEndAxis + 1);
+        CV_Assert(numSigned > 0 && numPlanesSigned > 0);
+        size_t num = static_cast<size_t>(numSigned);
+        size_t numPlanes = static_cast<size_t>(numPlanesSigned);
+        CV_Assert(num <= inp0.total() / numPlanes);
         size_t planeSize = inp0.total() / (num * numPlanes);
+        CV_Assert(planeSize > 0 && planeSize <= static_cast<size_t>(std::numeric_limits<int>::max()));
+        CV_Assert(num * numPlanes * planeSize == inp0.total());
+        validateScaleBlob();
+        if (!blobs.empty())
+            CV_Assert(blobs[0].total() == 1 || blobs[0].total() == numPlanes);
         for (size_t n = 0; n < num; ++n)
         {
             Mat src = Mat(numPlanes, planeSize, CV_32F, (void*)inpData);
@@ -332,6 +361,17 @@ public:
 
 
 private:
+    void validateScaleBlob() const
+    {
+        if (!blobs.empty())
+        {
+            CV_CheckEQ(blobs.size(), static_cast<size_t>(1), "NormalizeBBox: expected at most one scale blob");
+            CV_CheckFalse(blobs[0].empty(), "NormalizeBBox: scale blob must not be empty");
+            CV_CheckTypeEQ(blobs[0].type(), CV_32F, "NormalizeBBox: scale blob must be CV_32F");
+            CV_CheckTrue(blobs[0].isContinuous(), "NormalizeBBox: scale blob must be continuous");
+        }
+    }
+
     int startAxis, endAxis;
 };
 
