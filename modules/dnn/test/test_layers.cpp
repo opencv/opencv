@@ -3832,6 +3832,325 @@ TEST(Layer_Test_Flatten_Axis, keepsNegativeStartAndEndAxisAcrossRanks)
     normAssert(outputs[0], inp3.reshape(1, {2, 12}));
 }
 
+TEST(Layer_Test_NormalizeBBox, onnx_scalar_and_scale_validation)
+{
+    // Benign control: valid ONNX ir_version=7, opset=11 ReduceL2->Clip->Shape->Expand->Div
+    // subgraph fused into Normalize with input shape [1, 2, 2] and axis=1.
+    static const unsigned char valid_fused_normalize_onnx[] = {
+        0x08, 0x07, 0x3a, 0xc5, 0x01, 0x0a, 0x2f, 0x0a, 0x01, 0x78, 0x12, 0x02, 0x6e, 0x31, 0x22, 0x08,
+        0x52, 0x65, 0x64, 0x75, 0x63, 0x65, 0x4c, 0x32, 0x2a, 0x0b, 0x0a, 0x04, 0x61, 0x78, 0x65, 0x73,
+        0x40, 0x01, 0xa0, 0x01, 0x07, 0x2a, 0x0f, 0x0a, 0x08, 0x6b, 0x65, 0x65, 0x70, 0x64, 0x69, 0x6d,
+        0x73, 0x18, 0x01, 0xa0, 0x01, 0x02, 0x0a, 0x1d, 0x0a, 0x02, 0x6e, 0x31, 0x12, 0x02, 0x6e, 0x32,
+        0x22, 0x04, 0x43, 0x6c, 0x69, 0x70, 0x2a, 0x0d, 0x0a, 0x03, 0x6d, 0x69, 0x6e, 0x15, 0x00, 0x00,
+        0x00, 0x00, 0xa0, 0x01, 0x01, 0x0a, 0x0e, 0x0a, 0x01, 0x78, 0x12, 0x02, 0x6e, 0x33, 0x22, 0x05,
+        0x53, 0x68, 0x61, 0x70, 0x65, 0x0a, 0x14, 0x0a, 0x02, 0x6e, 0x32, 0x0a, 0x02, 0x6e, 0x33, 0x12,
+        0x02, 0x6e, 0x34, 0x22, 0x06, 0x45, 0x78, 0x70, 0x61, 0x6e, 0x64, 0x0a, 0x0f, 0x0a, 0x01, 0x78,
+        0x0a, 0x02, 0x6e, 0x34, 0x12, 0x01, 0x79, 0x22, 0x03, 0x44, 0x69, 0x76, 0x12, 0x0a, 0x6e, 0x6f,
+        0x72, 0x6d, 0x5f, 0x76, 0x61, 0x6c, 0x69, 0x64, 0x5a, 0x17, 0x0a, 0x01, 0x78, 0x12, 0x12, 0x0a,
+        0x10, 0x08, 0x01, 0x12, 0x0c, 0x0a, 0x02, 0x08, 0x01, 0x0a, 0x02, 0x08, 0x02, 0x0a, 0x02, 0x08,
+        0x02, 0x62, 0x17, 0x0a, 0x01, 0x79, 0x12, 0x12, 0x0a, 0x10, 0x08, 0x01, 0x12, 0x0c, 0x0a, 0x02,
+        0x08, 0x01, 0x0a, 0x02, 0x08, 0x02, 0x0a, 0x02, 0x08, 0x02, 0x42, 0x02, 0x10, 0x0b
+    };
+
+    Net net = readNetFromONNX(reinterpret_cast<const char*>(valid_fused_normalize_onnx),
+                              sizeof(valid_fused_normalize_onnx));
+    ASSERT_FALSE(net.empty());
+    net.setPreferableBackend(DNN_BACKEND_OPENCV);
+    net.setPreferableTarget(DNN_TARGET_CPU);
+    float inpData[] = {3.f, 0.f, 4.f, 0.f};
+    float expectedData[] = {0.6f, 0.f, 0.8f, 0.f};
+    Mat inp(std::vector<int>{1, 2, 2}, CV_32F, inpData);
+    Mat expected(std::vector<int>{1, 2, 2}, CV_32F, expectedData);
+    net.setInput(inp.clone(), "x");
+    Mat out = net.forward("y");
+    ASSERT_EQ(shape(out), shape(1, 2, 2));
+    normAssert(expected, out, "valid_fused_normalize_onnx", 1e-5, 1e-5);
+
+    // Crafted ONNX ReduceL2->Clip->Shape->Expand->Div fused to Normalize on a 0-D scalar input:
+    // previously triggered a null pointer dereference in NormalizeBBoxLayerImpl::getMemoryShapes
+    // at internals[0][0] = 1.
+    static const unsigned char scalar_fused_normalize_onnx[] = {
+        0x08, 0x07, 0x3a, 0xae, 0x01, 0x0a, 0x2f, 0x0a, 0x01, 0x78, 0x12, 0x02, 0x6e, 0x31, 0x22, 0x08,
+        0x52, 0x65, 0x64, 0x75, 0x63, 0x65, 0x4c, 0x32, 0x2a, 0x0b, 0x0a, 0x04, 0x61, 0x78, 0x65, 0x73,
+        0x40, 0x01, 0xa0, 0x01, 0x07, 0x2a, 0x0f, 0x0a, 0x08, 0x6b, 0x65, 0x65, 0x70, 0x64, 0x69, 0x6d,
+        0x73, 0x18, 0x01, 0xa0, 0x01, 0x02, 0x0a, 0x1d, 0x0a, 0x02, 0x6e, 0x31, 0x12, 0x02, 0x6e, 0x32,
+        0x22, 0x04, 0x43, 0x6c, 0x69, 0x70, 0x2a, 0x0d, 0x0a, 0x03, 0x6d, 0x69, 0x6e, 0x15, 0x00, 0x00,
+        0x00, 0x00, 0xa0, 0x01, 0x01, 0x0a, 0x0e, 0x0a, 0x01, 0x78, 0x12, 0x02, 0x6e, 0x33, 0x22, 0x05,
+        0x53, 0x68, 0x61, 0x70, 0x65, 0x0a, 0x14, 0x0a, 0x02, 0x6e, 0x32, 0x0a, 0x02, 0x6e, 0x33, 0x12,
+        0x02, 0x6e, 0x34, 0x22, 0x06, 0x45, 0x78, 0x70, 0x61, 0x6e, 0x64, 0x0a, 0x0f, 0x0a, 0x01, 0x78,
+        0x0a, 0x02, 0x6e, 0x34, 0x12, 0x01, 0x79, 0x22, 0x03, 0x44, 0x69, 0x76, 0x12, 0x0b, 0x6e, 0x6f,
+        0x72, 0x6d, 0x5f, 0x73, 0x63, 0x61, 0x6c, 0x61, 0x72, 0x5a, 0x0b, 0x0a, 0x01, 0x78, 0x12, 0x06,
+        0x0a, 0x04, 0x08, 0x01, 0x12, 0x00, 0x62, 0x0b, 0x0a, 0x01, 0x79, 0x12, 0x06, 0x0a, 0x04, 0x08,
+        0x01, 0x12, 0x00, 0x42, 0x02, 0x10, 0x0b
+    };
+
+    EXPECT_THROW(
+        readNetFromONNX(reinterpret_cast<const char*>(scalar_fused_normalize_onnx),
+                        sizeof(scalar_fused_normalize_onnx)),
+        cv::Exception);
+
+    // Crafted ONNX direct Normalize node with a 0-D scalar input.
+    static const unsigned char scalar_direct_normalize_onnx[] = {
+        0x08, 0x07, 0x3a, 0x41, 0x0a, 0x11, 0x0a, 0x01, 0x78, 0x12, 0x01, 0x79, 0x22, 0x09, 0x4e, 0x6f,
+        0x72, 0x6d, 0x61, 0x6c, 0x69, 0x7a, 0x65, 0x12, 0x12, 0x6e, 0x6f, 0x72, 0x6d, 0x5f, 0x64, 0x69,
+        0x72, 0x65, 0x63, 0x74, 0x5f, 0x73, 0x63, 0x61, 0x6c, 0x61, 0x72, 0x5a, 0x0b, 0x0a, 0x01, 0x78,
+        0x12, 0x06, 0x0a, 0x04, 0x08, 0x01, 0x12, 0x00, 0x62, 0x0b, 0x0a, 0x01, 0x79, 0x12, 0x06, 0x0a,
+        0x04, 0x08, 0x01, 0x12, 0x00, 0x42, 0x02, 0x10, 0x0b
+    };
+
+    EXPECT_THROW(
+        readNetFromONNX(reinterpret_cast<const char*>(scalar_direct_normalize_onnx),
+                        sizeof(scalar_direct_normalize_onnx)),
+        cv::Exception);
+
+    // Crafted ONNX direct Normalize node with a 1-byte INT8 scale initializer:
+    // must be rejected instead of being read as CV_32F in scale.at<float>(0, 0).
+    static const unsigned char int8_scale_direct_normalize_onnx[] = {
+        0x08, 0x07, 0x3a, 0x65, 0x0a, 0x14, 0x0a, 0x01, 0x78, 0x0a, 0x01, 0x73, 0x12, 0x01, 0x79, 0x22,
+        0x09, 0x4e, 0x6f, 0x72, 0x6d, 0x61, 0x6c, 0x69, 0x7a, 0x65, 0x12, 0x0f, 0x6e, 0x6f, 0x72, 0x6d,
+        0x5f, 0x69, 0x6e, 0x74, 0x38, 0x5f, 0x73, 0x63, 0x61, 0x6c, 0x65, 0x2a, 0x0a, 0x08, 0x01, 0x10,
+        0x03, 0x42, 0x01, 0x73, 0x4a, 0x01, 0x01, 0x5a, 0x17, 0x0a, 0x01, 0x78, 0x12, 0x12, 0x0a, 0x10,
+        0x08, 0x01, 0x12, 0x0c, 0x0a, 0x02, 0x08, 0x01, 0x0a, 0x02, 0x08, 0x02, 0x0a, 0x02, 0x08, 0x02,
+        0x62, 0x17, 0x0a, 0x01, 0x79, 0x12, 0x12, 0x0a, 0x10, 0x08, 0x01, 0x12, 0x0c, 0x0a, 0x02, 0x08,
+        0x01, 0x0a, 0x02, 0x08, 0x02, 0x0a, 0x02, 0x08, 0x02, 0x42, 0x02, 0x10, 0x0b
+    };
+
+    EXPECT_THROW(
+        readNetFromONNX(reinterpret_cast<const char*>(int8_scale_direct_normalize_onnx),
+                        sizeof(int8_scale_direct_normalize_onnx)),
+        cv::Exception);
+}
+
+TEST(Layer_Test_NormalizeBBox, input_and_scale_bounds)
+{
+    // 1. getMemoryShapes: valid control, empty input shape, pre-populated empty/stale internals,
+    //    and invalid input counts.
+    {
+        LayerParams lp;
+        lp.name = "norm_shapes";
+        lp.type = "NormalizeBBox";
+        lp.set("p", 2.0f);
+        lp.set("eps", 0.0f);
+        Ptr<Layer> layer = NormalizeBBoxLayer::create(lp);
+        ASSERT_TRUE(layer);
+
+        std::vector<MatShape> outputs, internals;
+        EXPECT_TRUE(layer->getMemoryShapes({MatShape{2, 3, 4}}, 0, outputs, internals));
+        ASSERT_EQ(outputs.size(), static_cast<size_t>(1));
+        ASSERT_EQ(internals.size(), static_cast<size_t>(1));
+        EXPECT_EQ(outputs[0], shape(2, 3, 4));
+        EXPECT_EQ(internals[0], shape(1, 3, 4));
+
+        // Pre-populated empty inner shape in internals must be overwritten rather than dereferenced.
+        {
+            std::vector<MatShape> preEmpty(1);
+            EXPECT_TRUE(layer->getMemoryShapes({MatShape{2, 3, 4}}, 0, outputs, preEmpty));
+            ASSERT_EQ(preEmpty.size(), static_cast<size_t>(1));
+            EXPECT_EQ(preEmpty[0], shape(1, 3, 4));
+        }
+
+        // Pre-populated stale shape in internals must be replaced with the current input shape.
+        {
+            std::vector<MatShape> preStale{MatShape{9, 9}};
+            EXPECT_TRUE(layer->getMemoryShapes({MatShape{2, 3, 4}}, 0, outputs, preStale));
+            ASSERT_EQ(preStale.size(), static_cast<size_t>(1));
+            EXPECT_EQ(preStale[0], shape(1, 3, 4));
+        }
+
+        // Empty input shape (0-D scalar) must throw cv::Exception.
+        internals.clear();
+        EXPECT_THROW(layer->getMemoryShapes({MatShape{}}, 0, outputs, internals), cv::Exception);
+
+        // Wrong input counts must throw cv::Exception.
+        EXPECT_THROW(layer->getMemoryShapes({}, 0, outputs, internals), cv::Exception);
+        EXPECT_THROW(layer->getMemoryShapes({MatShape{1, 2}, MatShape{1, 2}}, 0, outputs, internals),
+                     cv::Exception);
+    }
+
+    // 2. Constructor scale blob validation and benign scaled forward controls.
+    {
+        // Benign scalar scale (1x1 CV_32F) and channel scale (2x1 CV_32F).
+        float inpData[] = {3.f, 6.f, 4.f, 8.f};
+        Mat inp(std::vector<int>{1, 2, 2}, CV_32F, inpData);
+
+        LayerParams lpScalar;
+        lpScalar.name = "norm_scalar_scale";
+        lpScalar.type = "NormalizeBBox";
+        lpScalar.set("p", 2.0f);
+        lpScalar.set("eps", 0.0f);
+        lpScalar.set("start_axis", 1);
+        lpScalar.set("end_axis", 1);
+        lpScalar.blobs.push_back(Mat(1, 1, CV_32F, Scalar(2.0f)));
+        Ptr<Layer> scalarLayer = NormalizeBBoxLayer::create(lpScalar);
+        ASSERT_TRUE(scalarLayer);
+        std::vector<Mat> inputs{inp.clone()}, outputs;
+        runLayer(scalarLayer, inputs, outputs);
+        ASSERT_EQ(outputs.size(), static_cast<size_t>(1));
+        float expScalar[] = {1.2f, 1.2f, 1.6f, 1.6f};
+        normAssert(outputs[0], Mat(std::vector<int>{1, 2, 2}, CV_32F, expScalar), "", 1e-5, 1e-5);
+
+        LayerParams lpChan;
+        lpChan.name = "norm_chan_scale";
+        lpChan.type = "NormalizeBBox";
+        lpChan.set("p", 2.0f);
+        lpChan.set("eps", 0.0f);
+        lpChan.set("start_axis", 1);
+        lpChan.set("end_axis", 1);
+        float chanScales[] = {2.0f, 3.0f};
+        lpChan.blobs.push_back(Mat(2, 1, CV_32F, chanScales).clone());
+        Ptr<Layer> chanLayer = NormalizeBBoxLayer::create(lpChan);
+        ASSERT_TRUE(chanLayer);
+        runLayer(chanLayer, inputs, outputs);
+        ASSERT_EQ(outputs.size(), static_cast<size_t>(1));
+        float expChan[] = {1.2f, 1.2f, 2.4f, 2.4f};
+        normAssert(outputs[0], Mat(std::vector<int>{1, 2, 2}, CV_32F, expChan), "", 1e-5, 1e-5);
+
+        // Multiple scale blobs rejected at create time.
+        LayerParams lpTwo;
+        lpTwo.name = "norm_two_blobs";
+        lpTwo.type = "NormalizeBBox";
+        lpTwo.blobs.push_back(Mat(1, 1, CV_32F, Scalar(1.0f)));
+        lpTwo.blobs.push_back(Mat(1, 1, CV_32F, Scalar(1.0f)));
+        EXPECT_THROW(NormalizeBBoxLayer::create(lpTwo), cv::Exception);
+
+        // Empty and zero-dimension scale blobs rejected at create time.
+        LayerParams lpEmpty;
+        lpEmpty.name = "norm_empty_blob";
+        lpEmpty.type = "NormalizeBBox";
+        lpEmpty.blobs.push_back(Mat());
+        EXPECT_THROW(NormalizeBBoxLayer::create(lpEmpty), cv::Exception);
+        lpEmpty.blobs[0] = Mat(0, 2, CV_32F);
+        EXPECT_THROW(NormalizeBBoxLayer::create(lpEmpty), cv::Exception);
+
+        // Wrong-type scale blobs rejected at create time.
+        std::vector<int8_t> oneS8(1, 1);
+        std::vector<uint8_t> oneU8(1, 1);
+        std::vector<uint16_t> oneF16(1, 0x3c00);
+        const std::vector<Mat> badScaleTypes = {
+            Mat(1, 1, CV_8S, oneS8.data()),
+            Mat(1, 1, CV_8U, oneU8.data()),
+            Mat(1, 1, CV_16F, oneF16.data()),
+            Mat(1, 1, CV_32S, Scalar(1)),
+            Mat(1, 1, CV_64F, Scalar(1.0)),
+            Mat(1, 1, CV_32FC3, Scalar(1.f, 1.f, 1.f)),
+        };
+        for (const Mat& bad : badScaleTypes)
+        {
+            LayerParams lpBad;
+            lpBad.name = "norm_bad_scale_type";
+            lpBad.type = "NormalizeBBox";
+            lpBad.blobs.push_back(bad);
+            EXPECT_THROW(NormalizeBBoxLayer::create(lpBad), cv::Exception);
+        }
+
+        // Non-continuous scale ROI rejected at create time.
+        Mat backing(4, 4, CV_32F, Scalar(1.0f));
+        Mat nonContigScale = backing(Rect(0, 0, 2, 2));
+        ASSERT_FALSE(nonContigScale.isContinuous());
+        LayerParams lpNonContig;
+        lpNonContig.name = "norm_noncontig_scale";
+        lpNonContig.type = "NormalizeBBox";
+        lpNonContig.blobs.push_back(nonContigScale);
+        EXPECT_THROW(NormalizeBBoxLayer::create(lpNonContig), cv::Exception);
+    }
+
+    // 3. Direct forward precondition validation: internals, tensor types, continuity, emptiness,
+    //    axis ordering, and post-construction scale blob mutations.
+    {
+        LayerParams lp;
+        lp.name = "norm_forward_checks";
+        lp.type = "NormalizeBBox";
+        lp.set("p", 2.0f);
+        lp.set("eps", 0.0f);
+        lp.set("start_axis", 1);
+        lp.set("end_axis", 1);
+        Ptr<Layer> layer = NormalizeBBoxLayer::create(lp);
+        ASSERT_TRUE(layer);
+
+        Mat validIn(std::vector<int>{1, 2, 2}, CV_32F, Scalar(1.0f));
+        Mat validOut(std::vector<int>{1, 2, 2}, CV_32F);
+        Mat validBuf(std::vector<int>{1, 2, 2}, CV_32F);
+
+        // Empty internals vector must throw rather than dereferencing internals[0].
+        {
+            std::vector<Mat> in{validIn.clone()}, out{validOut.clone()}, emptyInt;
+            EXPECT_THROW(layer->forward(in, out, emptyInt), cv::Exception);
+        }
+
+        // Non-CV_32F input and output must throw rather than causing 4x heap OOB access.
+        {
+            std::vector<Mat> in{Mat(std::vector<int>{1, 2, 2}, CV_8U, Scalar(1))};
+            std::vector<Mat> out{validOut.clone()}, buf{validBuf.clone()};
+            EXPECT_THROW(layer->forward(in, out, buf), cv::Exception);
+        }
+        {
+            std::vector<Mat> in{validIn.clone()};
+            std::vector<Mat> out{Mat(std::vector<int>{1, 2, 2}, CV_8U, Scalar(0))};
+            std::vector<Mat> buf{validBuf.clone()};
+            EXPECT_THROW(layer->forward(in, out, buf), cv::Exception);
+        }
+
+        // Non-continuous input and output ROIs must throw.
+        {
+            Mat big(4, 4, CV_32F, Scalar(1.0f));
+            Mat roi = big(Rect(0, 0, 2, 2));
+            ASSERT_FALSE(roi.isContinuous());
+            Mat ok2x2(2, 2, CV_32F, Scalar(1.0f));
+            std::vector<Mat> in{roi}, out{ok2x2.clone()}, buf{ok2x2.clone()};
+            EXPECT_THROW(layer->forward(in, out, buf), cv::Exception);
+
+            std::vector<Mat> in2{ok2x2.clone()}, out2{roi.clone()}, buf2{ok2x2.clone()};
+            out2[0] = big(Rect(1, 1, 2, 2));
+            ASSERT_FALSE(out2[0].isContinuous());
+            EXPECT_THROW(layer->forward(in2, out2, buf2), cv::Exception);
+        }
+
+        // Empty input tensor must throw.
+        {
+            std::vector<Mat> in{Mat()}, out{Mat()}, buf{validBuf.clone()};
+            EXPECT_THROW(layer->forward(in, out, buf), cv::Exception);
+        }
+
+        // Inverted normalized axes (start_axis=2, end_axis=-2 on rank 3 -> [2, 1]) called
+        // directly in forward without finalize must throw.
+        {
+            LayerParams lpInv;
+            lpInv.name = "norm_inverted_axes";
+            lpInv.type = "NormalizeBBox";
+            lpInv.set("p", 2.0f);
+            lpInv.set("eps", 0.0f);
+            lpInv.set("start_axis", 2);
+            lpInv.set("end_axis", -2);
+            Ptr<Layer> invLayer = NormalizeBBoxLayer::create(lpInv);
+            ASSERT_TRUE(invLayer);
+            std::vector<Mat> in{validIn.clone()}, out{validOut.clone()}, buf{validBuf.clone()};
+            EXPECT_THROW(invLayer->forward(in, out, buf), cv::Exception);
+        }
+
+        // Post-construction mutation of public layer->blobs must still be rejected in forward.
+        {
+            std::vector<int8_t> oneS8(1, 1);
+            layer->blobs = {Mat(1, 1, CV_8S, oneS8.data())};
+            std::vector<Mat> in{validIn.clone()}, out{validOut.clone()}, buf{validBuf.clone()};
+            EXPECT_THROW(layer->forward(in, out, buf), cv::Exception);
+
+            layer->blobs = {Mat()};
+            EXPECT_THROW(layer->forward(in, out, buf), cv::Exception);
+
+            Mat big(4, 4, CV_32F, Scalar(1.0f));
+            layer->blobs = {big(Rect(0, 0, 2, 2))};
+            EXPECT_THROW(layer->forward(in, out, buf), cv::Exception);
+
+            layer->blobs = {Mat(1, 1, CV_32F, Scalar(1.0f)), Mat(1, 1, CV_32F, Scalar(1.0f))};
+            EXPECT_THROW(layer->forward(in, out, buf), cv::Exception);
+
+            layer->blobs = {Mat(3, 1, CV_32F, Scalar(1.0f))};
+            EXPECT_THROW(layer->forward(in, out, buf), cv::Exception);
+            layer->blobs.clear();
+        }
+    }
+}
+
 TEST(Layer_Test_NormalizeBBox_Axis, keepsNegativeEndAxisIncreasingRank)
 {
     LayerParams lp;
