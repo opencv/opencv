@@ -5623,6 +5623,46 @@ INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_Hardmax, Values(
     make_tuple(CV_Bool, 0.0)
 ));
 
+TEST(Layer_Test_PadMode, PoolingSAME_LOWER_vs_SAME_UPPER)
+{
+    int sz[] = {1, 1, 4, 4};
+    Mat input(4, sz, CV_32F);
+    for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 4; ++c)
+            input.ptr<float>(0, 0, r)[c] = (float)(r * 4 + c + 1);
+
+    auto runPool = [&](const std::string& padMode) -> Mat {
+        LayerParams lp;
+        lp.name = "pool";
+        lp.type = "Pooling";
+        lp.set("pool", "max");
+        lp.set("kernel_w", 3);
+        lp.set("kernel_h", 3);
+        lp.set("stride_w", 2);
+        lp.set("stride_h", 2);
+        lp.set("pad_mode", padMode);
+
+        Net net;
+        net.addLayerToPrev(lp.name, lp.type, lp);
+        net.setInput(input);
+        return net.forward();
+    };
+
+    Mat outLower = runPool("SAME_LOWER");
+    Mat outUpper = runPool("SAME_UPPER");
+
+    ASSERT_EQ(outLower.size[2], 2);
+    ASSERT_EQ(outLower.size[3], 2);
+    ASSERT_EQ(outUpper.size[2], 2);
+    ASSERT_EQ(outUpper.size[3], 2);
+
+    // SAME_LOWER top-left max is in[1,1] = 6
+    EXPECT_FLOAT_EQ(outLower.ptr<float>(0, 0, 0)[0], 6.0f);
+
+    // SAME_UPPER top-left max is in[2,2] = 11
+    EXPECT_FLOAT_EQ(outUpper.ptr<float>(0, 0, 0)[0], 11.0f);
+}
+
 typedef testing::TestWithParam<MatDepth> Layer_Test_OneHot_ValuesDepth;
 TEST_P(Layer_Test_OneHot_ValuesDepth, Accuracy)
 {
