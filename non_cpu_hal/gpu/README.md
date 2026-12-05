@@ -16,8 +16,9 @@ cmake -S /path/to/opencv -B build -DWITH_HIP=ON -DOPENCV_ACCEL_GPU_AOT=ON
 
 AOT uses the existing CUDA/HIP architecture settings and requires the device
 compiler at build time. It does not require NVRTC/hiprtc. JIT requires the matching
-runtime compiler library at build and runtime, and CUDA JIT requires CMake 3.17
-or newer. HIP JIT does not enable the HIP language or select build-time GPU
+runtime compiler library at build and runtime. CUDA JIT supports OpenCV's minimum
+CMake version using the existing FindCUDA toolkit paths on CMake older than 3.17.
+HIP JIT does not enable the HIP language or select build-time GPU
 architectures; HIP AOT requires CMake 3.21 or newer.
 
 This option affects only the non-CPU HAL kernels. Other CUDA modules retain their
