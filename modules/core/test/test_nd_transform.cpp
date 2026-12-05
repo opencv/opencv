@@ -276,6 +276,32 @@ TEST(Core_TransposeND, inplace)
     EXPECT_SAME(expected, a);
 }
 
+// 2D transpose of element sizes without a dedicated kernel, e.g. 5 channels, used to fail with
+// an assertion (https://github.com/opencv/opencv/issues/18827)
+TEST(Core_Transpose, any_element_size)
+{
+    RNG& rng = theRNG();
+    const int types[] = { CV_8UC(5), CV_16UC(5), CV_32FC(5), CV_64FC(5), CV_64FC(8) };
+    for (int type : types)
+    {
+        Mat src = randomArray(rng, {7, 9}, type, true);
+        SCOPED_TRACE(describe(src));
+        Mat dst;
+        cv::transpose(src, dst);
+        EXPECT_SAME(refTranspose(src, {1, 0}), dst);
+
+        UMat usrc, udst;
+        src.copyTo(usrc);
+        cv::transpose(usrc, udst);
+        EXPECT_SAME(refTranspose(src, {1, 0}), udst.getMat(ACCESS_READ));
+
+        Mat a = randomArray(rng, {9, 9}, type, false);
+        Mat expected = refTranspose(a, {1, 0});
+        cv::transpose(a, a);
+        EXPECT_SAME(expected, a);
+    }
+}
+
 // dnn preallocates the outputs with Mat::fit(), which keeps the buffer for an empty shape;
 // the n-dimensional transpose must not reallocate or release it
 TEST(Core_TransposeND, empty_keeps_buffer)
