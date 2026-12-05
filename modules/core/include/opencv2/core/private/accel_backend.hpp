@@ -141,6 +141,8 @@ public:
 
     //! the operations of @p module ("core", ...), or NULL (the default) when the backend has none
     virtual Ops* ops(const char* module);
+
+
 };
 
 /** @brief Adds a backend: its devices appear in Device::enumerate().

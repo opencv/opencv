@@ -6,6 +6,8 @@
 
 #include "test_precomp.hpp"
 #include "opencv2/core/private/accel_backend.hpp"
+#include "opencv2/core/utils/configuration.private.hpp"
+#include "../src/accel/shared_pool.hpp"
 
 // the emulated devices run their work on threads
 #if !defined(OPENCV_DISABLE_THREAD_SUPPORT)
@@ -1033,6 +1035,120 @@ TEST_F(Core_Accel, mat_calls_are_not_affected)
     EXPECT_EQ(0u, emu().transferred());
 }
 
+void checkFlipTransposeEveryElementSize(const accel::Device& d)
+{
+    for (int bytes : { 1, 2, 3, 4, 6, 8, 12, 16, 24, 32 })
+        for (bool oddOffset : { false, true })
+        {
+            SCOPED_TRACE(cv::format("bytes=%d oddOffset=%d", bytes, oddOffset));
+            const Mat src = randomMat(Size(37, 37), CV_8UC(bytes));
+            UMat u, storage;
+            if (oddOffset)
+            {
+                // The odd row step misaligns the view; the column offset remains a whole element
+                // so UMat::ndoffset() can describe it without rounding away a byte offset.
+                storage.createOn(d, Size(38 * bytes + 1, 39), CV_8UC1);
+                u = storage(Rect(bytes, 1, 37 * bytes, 37)).reshape(bytes);
+                src.copyTo(u);
+            }
+            else
+                u = src.upload(d);
+            for (int code = -1; code <= 1; ++code)
+            {
+                UMat output;
+                Mat expected;
+                cv::flip(src, expected, code);
+                cv::flip(u, output, code);
+                EXPECT_TRUE(output.u->hostCopyObsolete());
+                EXPECT_EQ(0, cvtest::norm(expected, toHost(output), NORM_INF));
+                cv::flip(u, u, code);
+                EXPECT_EQ(0, cvtest::norm(expected, toHost(u), NORM_INF));
+                src.copyTo(u);
+            }
+            UMat output;
+            cv::transpose(u, output);
+            EXPECT_TRUE(output.u->hostCopyObsolete());
+            EXPECT_EQ(0, cvtest::norm(src.t(), toHost(output), NORM_INF));
+            cv::transpose(u, u);
+            EXPECT_EQ(0, cvtest::norm(src.t(), toHost(u), NORM_INF));
+        }
+}
+
+void checkDeviceReadsAfterCpuWrite(const accel::Device& d)
+{
+    // The larger case also exercises streaming uploads past the CPU caches.
+    for (Size size : { Size(17, 13), Size(641, 513) })
+    {
+        UMat u = randomMat(size, CV_8UC4).upload(d);
+        for (int cycle = 0; cycle < 3; ++cycle)
+        {
+            const Mat expectedSource = randomMat(size, CV_8UC4);
+            {
+                Mat host = u.getMat(ACCESS_WRITE);
+                expectedSource.copyTo(host);
+            }
+            for (int read = 1; read <= 3; ++read)
+            {
+                UMat output;
+                Mat expected;
+                cv::flip(expectedSource, expected, read - 2);
+                cv::flip(u, output, read - 2);
+                EXPECT_TRUE(output.u->hostCopyObsolete());
+                EXPECT_EQ(0, cvtest::norm(expected, toHost(output), NORM_INF))
+                    << "device read " << read << " after CPU write " << cycle;
+            }
+        }
+    }
+}
+
+TEST_F(Core_Accel, flip_transpose_every_element_size)
+{
+    checkFlipTransposeEveryElementSize(emuDevice(EMU_DISCRETE));
+    checkFlipTransposeEveryElementSize(emuDevice(EMU_SHARED));
+}
+
+TEST_F(Core_Accel, device_reads_after_cpu_write)
+{
+    checkDeviceReadsAfterCpuWrite(emuDevice(EMU_DISCRETE));
+    checkDeviceReadsAfterCpuWrite(emuDevice(EMU_SHARED));
+}
+
+TEST_F(Core_Accel, shared_blocks_are_reused_and_trimmed)
+{
+    // Test the actual GPU pool's bookkeeping without requiring a runtime or pinned allocations.
+    for (size_t limit : { (size_t)0, (size_t)1 << 27 })
+    {
+        accel::detail::SharedPool pool;
+        int objects[4] = {};
+        std::vector<void*> freed;
+        pool.allocated(&objects[0], 4096);
+        pool.allocated(&objects[1], 8192);
+        pool.release(&objects[0], limit, freed);
+        pool.release(&objects[1], limit, freed);
+        void* reused = 0;
+        if (!limit)
+        {
+            EXPECT_EQ(0u, pool.reservedBytes());
+            EXPECT_EQ(2u, freed.size());
+            EXPECT_FALSE(pool.take(4096, &reused));
+        }
+        else
+        {
+            ASSERT_TRUE(pool.take(4096, &reused));
+            EXPECT_EQ(&objects[0], reused);
+            EXPECT_EQ(8192u, pool.reservedBytes());
+            pool.release(reused, limit, freed);
+            pool.trim(4096, freed); // the 8192-byte block was released first and is evicted first
+            ASSERT_EQ(1u, freed.size());
+            EXPECT_EQ(&objects[1], freed[0]);
+            EXPECT_EQ(4096u, pool.reservedBytes());
+            pool.trim(0, freed);
+            EXPECT_EQ(2u, freed.size());
+            EXPECT_EQ(0u, pool.reservedBytes());
+        }
+    }
+}
+
 #if defined(HAVE_CUDA) || defined(HAVE_HIP)
 
 accel::Device gpuDevice(const std::string& backend)
@@ -1052,6 +1168,48 @@ bool writtenByDevice(const UMat& m)
 }
 
 typedef testing::TestWithParam<std::string> Core_Accel_GPU;
+
+TEST_P(Core_Accel_GPU, flip_transpose_every_element_size)
+{
+    checkFlipTransposeEveryElementSize(gpuDevice(GetParam()));
+}
+
+TEST_P(Core_Accel_GPU, device_reads_after_cpu_write)
+{
+    checkDeviceReadsAfterCpuWrite(gpuDevice(GetParam()));
+}
+
+TEST_P(Core_Accel_GPU, failed_jit_runs_on_the_cpu)
+{
+#ifndef OPENCV_TEST_ACCEL_CUDA_JIT
+    if (GetParam() == "cuda") throw SkipTestException("CUDA HAL uses AOT in this build");
+#endif
+#ifndef OPENCV_TEST_ACCEL_HIP_JIT
+    if (GetParam() == "hip") throw SkipTestException("HIP HAL uses AOT in this build");
+#endif
+    const char* key = GetParam() == "hip" ? "OPENCV_ACCEL_HIPRTC_LIBRARY" : "OPENCV_ACCEL_NVRTC_LIBRARY";
+    const String path = utils::getConfigurationParameterString(key, "");
+    if (path.find("/nonexistent/") != 0)
+        throw SkipTestException("run in a fresh JIT-enabled process with a /nonexistent/ compiler library override");
+    const accel::Device d = gpuDevice(GetParam());
+    const Mat src = randomMat(Size(31, 29), CV_8UC3);
+    UMat u = src.upload(d);
+    // Call the real GPU operation directly: it must decline before any launch, not throw.
+    accel::CoreOps* ops = d.ops<accel::CoreOps>("core");
+    ASSERT_TRUE(ops != 0);
+    for (int repeat = 0; repeat < 3; ++repeat)
+    {
+        UMat output;
+        output.createOn(d, src.size(), src.type());
+        EXPECT_FALSE(ops->flip(u, output, 1, d.threadStream()));
+        Mat expected;
+        cv::flip(src, expected, 1);
+        EXPECT_NO_THROW(cv::flip(u, output, 1));
+        EXPECT_EQ(0, cvtest::norm(expected, toHost(output), NORM_INF));
+        EXPECT_NO_THROW(cv::transpose(u, output));
+        EXPECT_EQ(0, cvtest::norm(src.t(), toHost(output), NORM_INF));
+    }
+}
 
 TEST_P(Core_Accel_GPU, flip_and_transpose)
 {

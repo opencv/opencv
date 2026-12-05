@@ -133,6 +133,17 @@ public:
         return devices_;
     }
 
+    //! the backend named @p name, or NULL
+    Ptr<Backend> find(const String& name)
+    {
+        loadBuiltins();
+        cv::AutoLock lock(mutex_);
+        for (size_t i = 0; i < backends_.size(); i++)
+            if (backends_[i]->name() == name)
+                return backends_[i];
+        return Ptr<Backend>();
+    }
+
 private:
     Registry() {}
 
