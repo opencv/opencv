@@ -150,12 +150,23 @@ void pyPopulateArgumentConversionErrors()
 
 //======================================================================================================================
 
+namespace {
+
+PyObject* g_on_error_handler = NULL;
+
+} // namespace
+
 static int OnError(int status, const char *func_name, const char *err_msg, const char *file_name, int line, void *userdata)
 {
-    PyGILState_STATE gstate;
-    gstate = PyGILState_Ensure();
+    CV_UNUSED(userdata);
+    PyEnsureGIL gil;
 
-    PyObject *on_error = (PyObject*)userdata;
+    PyObject *on_error = g_on_error_handler;
+    if (on_error == NULL)
+    {
+        return 0;
+    }
+    Py_INCREF(on_error);
 
     // The texts can contain bytes that are not valid UTF-8, which Py_BuildValue("s") does not accept
     // (it returns NULL), so decode them with the bad bytes replaced.
@@ -181,7 +192,7 @@ static int OnError(int status, const char *func_name, const char *err_msg, const
         Py_DECREF(args);
     }
 
-    PyGILState_Release(gstate);
+    Py_DECREF(on_error);
 
     return 0; // The return value isn't used
 }
@@ -199,19 +210,17 @@ PyObject *pycvRedirectError(PyObject*, PyObject *args, PyObject *kw)
         return NULL;
     }
 
-    // Keep track of the previous handler parameter, so we can decref it when no longer used
-    static PyObject* last_on_error = NULL;
-    if (last_on_error) {
-        Py_DECREF(last_on_error);
-        last_on_error = NULL;
-    }
-
+    // Release the previous handler only after unregistering or replacing the C callback.
+    PyObject* old_on_error = g_on_error_handler;
     if (on_error == Py_None) {
-        ERRWRAP2(redirectError(NULL));
+        redirectError(NULL);
+        g_on_error_handler = NULL;
     } else {
-        last_on_error = on_error;
-        Py_INCREF(last_on_error);
-        ERRWRAP2(redirectError(OnError, last_on_error));
+        Py_INCREF(on_error);
+        g_on_error_handler = on_error;
+        redirectError(OnError, NULL);
     }
+    Py_XDECREF(old_on_error);
+
     Py_RETURN_NONE;
 }
