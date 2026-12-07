@@ -686,7 +686,8 @@ public:
             result += times.at<float>((int)i) * w.mul(im);
             wsum += times.at<float>((int)i) * times.at<float>((int)i) * w;
         }
-        result = result.mul(1 / (wsum + Scalar::all(DBL_EPSILON)));
+        wsum.reshape(1) += DBL_EPSILON;
+        result = result.mul(1 / wsum);
     }
 
     void process(InputArrayOfArrays src, OutputArray dst, InputArray times) CV_OVERRIDE
