@@ -293,49 +293,42 @@ public:
         return flops;
     }
 
-    // TODO: replace with cv::broadcast() once 1d mat is supported
+    // Writes beta * C, broadcast to M x N, straight into y; no M x N copy of C is kept.
     // FIXME: fix if conditions if 1d mat is supported properly
-    void broadcastCWtihBeta(int M, int N, const Mat &C) {
-        broadcast_C.clear();
-        broadcast_C.resize(M * N, 0.f);
-        if (beta != 0 && !C.empty()) {
+    void fillWithBias(float* y, int M, int N, const Mat &C) const {
+        enum { ZERO, SCALAR, ROW, COLUMN, FULL } kind = ZERO;
+        const float *ptr_c = C.empty() ? nullptr : C.ptr<const float>();
+        if (beta != 0 && ptr_c) {
             int real_ndims_C_ = real_ndims_C >= 0 ? real_ndims_C : C.dims;
-
-            const float *ptr_c = C.ptr<const float>();
             const auto shape_C = shape(C);
             if ((real_ndims_C_ == 0) || (real_ndims_C_ == 1 && shape_C[0] == 1) ||
                 (real_ndims_C_ == 2 && shape_C[0] == 1 && shape_C[1] == 1)) {
-                // (), (1,), (1, 1)
-                float c = *ptr_c;
-                int total = M * N;
-                for (int i = 0; i < total; ++i) {
-                    broadcast_C[i] = beta * c;
-                }
+                kind = SCALAR;  // (), (1,), (1, 1)
             } else if ((real_ndims_C_ == 1 && shape_C[0] == N) ||
                        (real_ndims_C_ == 2 && shape_C[0] == 1 && shape_C[1] == N)) {
-                // (N,), (1, N)
-                for (int i = 0; i < M; ++i) {
-                    int step = i * N;
-                    for (int j = 0; j < N; ++j) {
-                        broadcast_C[step + j] = beta * ptr_c[j];
-                    }
-                }
+                kind = ROW;     // (N,), (1, N)
             } else if (real_ndims_C_ == 2 && shape_C[0] == M && shape_C[1] == 1) {
-                // (M, 1)
-                for (int i = 0; i < M; ++i) {
-                    int step = i * N;
-                    for (int j = 0; j < N; ++j) {
-                        broadcast_C[step + j] = beta * ptr_c[i];
-                    }
-                }
+                kind = COLUMN;  // (M, 1)
             } else {
-                // (M, N)
-                std::transform(ptr_c, ptr_c + M * N, broadcast_C.begin(), [this] (const float &c) {
-                    return this->beta * c; });
+                CV_CheckEQ(C.total(), (size_t)M * N, "DNN/Gemm: C is not broadcast properly");
+                kind = FULL;    // (M, N)
             }
         }
+        const float b = beta;
+        // ~64k output elements per stripe
+        parallel_for_(Range(0, M), [&](const Range& r) {
+            for (int i = r.start; i < r.end; i++) {
+                float* yi = y + (size_t)i * N;
+                if (kind == ZERO || kind == SCALAR || kind == COLUMN) {
+                    std::fill_n(yi, N, kind == ZERO ? 0.f : b * ptr_c[kind == SCALAR ? 0 : i]);
+                } else {
+                    const float* ci = kind == ROW ? ptr_c : ptr_c + (size_t)i * N;
+                    for (int j = 0; j < N; j++)
+                        yi[j] = b * ci[j];
+                }
+            }
+        }, (double)M * N / (1 << 16));
     }
-
 
 
     virtual void finalize(InputArrayOfArrays inputs_arr, OutputArrayOfArrays outputs_arr) CV_OVERRIDE {
@@ -426,20 +419,6 @@ public:
 
             last_packed_blob_data = blobs[0].data;
         }
-
-        if (constC(mode) && flatten_a) {
-            const auto &C = blobs.back();
-
-            std::vector<Mat> outputs;
-            outputs_arr.getMatVector(outputs);
-            const auto &Y = outputs[0];
-            const auto shape_Y = shape(Y);
-            size_t dims_Y = shape_Y.size();
-            int M = shape_Y[dims_Y - 2], N = shape_Y[dims_Y - 1];
-
-            // broadcast
-            broadcastCWtihBeta(M, N, C);
-        }
     }
 
     // Y = A * B + C, note that C is unidirectionaly broadcastable to (A * B).
@@ -499,23 +478,7 @@ public:
         if (haveC) {
             float *ptr_y = Y.ptr<float>();
             if (flatten_a) {
-                if (!constC(mode) || broadcast_C.empty()) {
-                    broadcastCWtihBeta(M, N, (inputs.size() >= 3 ? inputs.back() : blobs.back()));
-                }
-                int step = M * N;
-                CV_CheckEQ(broadcast_C.size(), static_cast<size_t>(step), "DNN/Gemm: C is not broadcast properly");
-                const float* src = broadcast_C.data();
-                constexpr size_t PAR_THRESHOLD = 1u << 14;
-                if ((size_t)step < PAR_THRESHOLD) {
-                    std::memcpy(ptr_y, src, (size_t)step * sizeof(float));
-                } else {
-                    int nthreads = std::max(1, getNumThreads());
-                    parallel_for_(Range(0, nthreads), [=](const Range& r) {
-                        size_t st = (size_t)r.start * (size_t)step / (size_t)nthreads;
-                        size_t en = (size_t)r.end   * (size_t)step / (size_t)nthreads;
-                        std::memcpy(ptr_y + st, src + st, (en - st) * sizeof(float));
-                    }, nthreads);
-                }
+                fillWithBias(ptr_y, M, N, (inputs.size() >= 3 ? inputs.back() : blobs.back()));
             } else {
                 // ND output: tile the (1D / scalar) bias across all `rows`
                 // rows, scaled by beta. The rewriter restricts bias to scalar
@@ -611,7 +574,7 @@ public:
         fusion.run(Y);
     }
 
-    // Double-precision analogue of broadcastCWtihBeta() above; not cached (see finalize()).
+    // Double-precision analogue of fillWithBias() above.
     static void fillBroadcastCDouble(int M, int N, const Mat& C, double beta, Mat& dst)
     {
         CV_Assert(dst.rows == M && dst.cols == N);
@@ -858,7 +821,6 @@ private:
     int packed_B_mlas_N = 0;
     int packed_B_mlas_K = 0;
 #endif
-    std::vector<float> broadcast_C;
     int real_ndims_C;
     FastGemmOpt opt;
     const uchar* last_packed_blob_data = nullptr;
