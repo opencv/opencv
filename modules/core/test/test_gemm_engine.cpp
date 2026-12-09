@@ -23,7 +23,7 @@ static const GemmShape gemmShapes[] = {
     { 12, 20, 9000 }, { 30, 30, 5000 }
 };
 
-static const float alphaBeta[][2] = { { 1.f, 0.f }, { 0.5f, 1.f }, { -1.5f, 0.25f } };
+static const float alphaBeta[][2] = { { 1.f, 0.f }, { 1.f, 1.f }, { 0.5f, 1.f }, { -1.5f, 0.25f } };
 
 // A rows x cols view inside a wider matrix, so the row step is not dense.
 static Mat randomMat(int rows, int cols, RNG& rng)

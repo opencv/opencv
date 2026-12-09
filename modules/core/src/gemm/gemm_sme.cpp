@@ -178,11 +178,12 @@ static void kernel1x4(int m, int n, int k, const float* A, size_t aps, const flo
 #define CV_SME2_TARGET __attribute__((target("+sme2")))
 #endif
 
-// Copies rows [r0, r0 + rn) of the tile pair (T0 | T1) to C rows starting at c, four at a time.
+// Copies rows [0, rn) of the tile pair (T0 | T1) to C rows starting at c, four at a time
+// through registers, or one at a time straight from ZA when direct.
 #define CV_SME2_STORE_PAIR(T0, T1, c, rn)                                       \
     do {                                                                        \
         int r = 0;                                                              \
-        for (; r + 4 <= (rn); r += 4)                                           \
+        for (; !direct && r + 4 <= (rn); r += 4)                                \
         {                                                                       \
             const svfloat32x4_t x0 = svread_hor_za32_f32_vg4(T0, r);           \
             const svfloat32x4_t x1 = svread_hor_za32_f32_vg4(T1, r);           \
@@ -208,11 +209,11 @@ __arm_new("za") __arm_locally_streaming CV_SME2_TARGET
 static void kernel2x2_sme2(int m, int n, int k, const float* A, size_t aps, const float* B, size_t bps,
                            float alpha, float beta, float* C, size_t ldc)
 {
-    constexpr bool direct = false;  // the SME2 kernels store through registers
     const int vl = (int)svcntw(), W = 2 * vl;
     const svbool_t pt = svptrue_b32();
     const svcount_t pn = svptrue_c32();
     const svfloat32_t va = svdup_f32(alpha), vb = svdup_f32(beta);
+    const bool direct = alpha == 1.f && (beta == 0.f || beta == 1.f);
     for (int j = 0; j < n; j += W)
     {
         const float* bp = B + (size_t)(j / W) * bps;
@@ -221,7 +222,25 @@ static void kernel2x2_sme2(int m, int n, int k, const float* A, size_t aps, cons
         {
             const float* a = A + (size_t)(i / W) * aps;
             const float* b = bp;
+            const int rows = m - i < W ? m - i : W;
             svzero_za();
+            if (direct && beta != 0.f)
+            {
+                for (int r = 0; r < rows; r++)
+                {
+                    const float* c = C + (size_t)(i + r) * ldc + j;
+                    if (r < vl)
+                    {
+                        CV_SME_LOAD(0, r, c, pc0);
+                        CV_SME_LOAD(1, r, c + vl, pc1);
+                    }
+                    else
+                    {
+                        CV_SME_LOAD(2, r - vl, c, pc0);
+                        CV_SME_LOAD(3, r - vl, c + vl, pc1);
+                    }
+                }
+            }
             for (int p = 0; p < k; p++, a += W, b += W)
             {
                 const svfloat32x2_t aa = svld1_f32_x2(pn, a), bb = svld1_f32_x2(pn, b);
@@ -232,7 +251,6 @@ static void kernel2x2_sme2(int m, int n, int k, const float* A, size_t aps, cons
                 svmopa_za32_f32_m(2, pt, pt, a1, b0);
                 svmopa_za32_f32_m(3, pt, pt, a1, b1);
             }
-            const int rows = m - i < W ? m - i : W;
             float* c = C + (size_t)i * ldc + j;
             CV_SME2_STORE_PAIR(0, 1, c, rows < vl ? rows : vl);
             if (rows > vl)
@@ -245,11 +263,11 @@ __arm_new("za") __arm_locally_streaming CV_SME2_TARGET
 static void kernel1x4_sme2(int m, int n, int k, const float* A, size_t aps, const float* B, size_t bps,
                            float alpha, float beta, float* C, size_t ldc)
 {
-    constexpr bool direct = false;  // the SME2 kernels store through registers
     const int vl = (int)svcntw(), W = 2 * vl;
     const svbool_t pt = svptrue_b32();
     const svcount_t pn = svptrue_c32();
     const svfloat32_t va = svdup_f32(alpha), vb = svdup_f32(beta);
+    const bool direct = alpha == 1.f && (beta == 0.f || beta == 1.f);
     for (int j = 0; j < n; j += 2 * W)
     {
         const float* bp0 = B + (size_t)(j / W) * bps;
@@ -259,7 +277,21 @@ static void kernel1x4_sme2(int m, int n, int k, const float* A, size_t aps, cons
             const float* a = A + (size_t)(i / vl) * aps;
             const float* b0p = bp0;
             const float* b1p = bp1;
+            const int rows = m - i < vl ? m - i : vl;
             svzero_za();
+            if (direct && beta != 0.f)
+            {
+                const svbool_t pc0 = svwhilelt_b32(j, n), pc1 = svwhilelt_b32(j + vl, n);
+                const svbool_t pc2 = svwhilelt_b32(j + W, n), pc3 = svwhilelt_b32(j + W + vl, n);
+                for (int r = 0; r < rows; r++)
+                {
+                    const float* c = C + (size_t)(i + r) * ldc + j;
+                    CV_SME_LOAD(0, r, c, pc0);
+                    CV_SME_LOAD(1, r, c + vl, pc1);
+                    CV_SME_LOAD(2, r, c + W, pc2);
+                    CV_SME_LOAD(3, r, c + W + vl, pc3);
+                }
+            }
             for (int p = 0; p < k; p++, a += vl, b0p += W, b1p += W)
             {
                 const svfloat32_t a0 = svld1_f32(pt, a);
@@ -269,7 +301,6 @@ static void kernel1x4_sme2(int m, int n, int k, const float* A, size_t aps, cons
                 svmopa_za32_f32_m(2, pt, pt, a0, svget2(b1, 0));
                 svmopa_za32_f32_m(3, pt, pt, a0, svget2(b1, 1));
             }
-            const int rows = m - i < vl ? m - i : vl;
             float* c = C + (size_t)i * ldc + j;
             {
                 const svbool_t pc0 = svwhilelt_b32(j, n), pc1 = svwhilelt_b32(j + vl, n);
