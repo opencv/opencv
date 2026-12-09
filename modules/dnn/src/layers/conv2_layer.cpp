@@ -1015,17 +1015,14 @@ public:
         }
     }
 
-    // Convs the im2col + GEMM path is used for. By default those with at least 32 output
-    // channels and either a reduction (Cin * kh * kw) of at least 256 or 1e8 multiply-adds;
-    // smaller ones stay on the NCHWc kernels (or MLAS 1x1). Forced mode takes every conv.
+    // Convs the im2col + GEMM path is used for. By default those with at least 16 output
+    // channels; thinner ones stay on the NCHWc kernels. Forced mode takes every conv.
     bool conv2GemmSizeOk(Conv2GemmMode mode) const {
         if (mode != CONV2_GEMM_AUTO)
             return mode == CONV2_GEMM_FORCED;
         if (wshape0.dims != 4 || cs.outshape.dims != 5)
             return false;
-        const int Cout = wshape0[0], K = wshape0[1] * wshape0[2] * wshape0[3];
-        const double macs = (double)cs.outshape[0] * cs.outshape[2] * cs.outshape[3] * Cout * K;
-        return Cout >= 32 && (K >= 256 || macs >= 1e8);
+        return wshape0[0] >= 16;
     }
 
     // im2col + GEMM conv path: FP32, 2D, not grouped, block size 8 (see conv2GemmMode()).
