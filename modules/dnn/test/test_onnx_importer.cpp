@@ -3879,6 +3879,15 @@ TEST_P(Test_ONNX_layers, Gelu)
     testONNXModels("gelu_approximation_rank3_constant");
 }
 
+// Graphs shaped like a fusable subgraph but with a different constant must not be fused.
+TEST_P(Test_ONNX_layers, FusionWrongConstants)
+{
+    testONNXModels("normalize_pow3_no_fusion");
+    testONNXModels("normalize_numerator2_no_fusion");
+    testONNXModels("mish_add2_no_fusion");
+    testONNXModels("batch_norm_numerator2_no_fusion");
+}
+
 TEST_P(Test_ONNX_layers, OpenAI_CLIP_head)
 {
     testONNXModels("clip-vit-base-head");
