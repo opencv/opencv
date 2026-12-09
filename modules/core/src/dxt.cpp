@@ -11,6 +11,7 @@
 //                For Open Source Computer Vision Library
 //
 // Copyright (C) 2000, Intel Corporation, all rights reserved.
+// Copyright (C) 2026, Advanced Micro Devices, Inc., all rights reserved.
 // Third party copyrights are property of their respective owners.
 //
 // Redistribution and use in source and binary forms, with or without modification,
@@ -791,6 +792,14 @@ void DftPlan::build(int _kind, int _n, int _depth, int _vl, int _vl128, bool wit
             if (L % vl != 0)
                 p.pingpong = true;   // back-off clamp => overlapping stores => must be out-of-place
         }
+        else if (vl128 < vl && 2*L == vl && st.ngroups >= 2 && (r == 3 || r == 4 || r == 5 || r == 8))
+        {
+            // two groups per full-width vector instead of 128-bit vectors; whole-chunk stores do not
+            // overlap, so the stage is in-place safe. (A fused last radix-4/8 stage is switched back
+            // to DFT_STAGE_SIMD128 below, once fused_last is known.)
+            st.mode = DFT_STAGE_MULTI;
+            st.steps_per_group = 1;
+        }
         else if (vl128 > 1 && vl128 < vl && L >= vl128)
         {
             st.mode = DFT_STAGE_SIMD128;
@@ -869,6 +878,15 @@ void DftPlan::build(int _kind, int _n, int _depth, int _vl, int _vl128, bool wit
     // the last radix-4/8 stage of C2C / even C2R can write the interleaved scaled output directly
     p.fused_last = nst > 0 && (radices[nst - 1] == 4 || radices[nst - 1] == 8) &&
                    (kind == DFT_KIND_C2C || (kind == DFT_KIND_C2R && nc < n));
+    if (p.fused_last && p.stages[nst - 1].mode == DFT_STAGE_MULTI)
+    {
+        // the fused last-stage kernels have no two-groups variant
+        DftStage& ls = p.stages[nst - 1];
+        ls.mode = DFT_STAGE_SIMD128;
+        ls.steps_per_group = (ls.span + vl128 - 1)/vl128;
+        ls.nsteps = ls.ngroups*ls.steps_per_group;
+        CV_DbgAssert(ls.span % vl128 == 0);   // 2*span == vl, and vl is a multiple of 2*vl128 here
+    }
 
     // depth-first chunking of the leading stages (see DFT_CHUNK_BYTES)
     p.nchunk_stages = 0;
