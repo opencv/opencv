@@ -23,6 +23,7 @@
 #include "dxt.hpp"
 #include <cmath>
 #include <cstring>
+#include <utility>
 
 namespace cv {
 CV_CPU_OPTIMIZATION_NAMESPACE_BEGIN
@@ -375,13 +376,70 @@ static void firstStage4_vec(const T* x, int M, const int* gtab, T* re, T* im, bo
         firstStage4_scalar(x, M, j, re + gtab[j], im + gtab[j], conjsign);
 }
 
+// firstStage8 writes each lane's 8 outputs as two rows of 4 values (re and im). The rows are taken
+// straight from the transposed registers and stored with 128/256-bit stores: no stack buffer, so
+// no store-to-load forwarding stalls. DftRowFast<VT> is true for the vector types that have a
+// direct row store (VL/4 rows per 4-channel chunk); other types keep the buffered path.
+template<typename VT> struct DftRowFast { enum { value = 0 }; };
+#if CV_SIMD512
+template<> struct DftRowFast<v_float32x16> { enum { value = 1 }; };
+template<int Q> inline void dftRow4(float* p, const v_float32x16& c)
+{ _mm_storeu_ps(p, _mm512_extractf32x4_ps(c.val, Q)); }
+#if CV_SIMD512_64F
+template<> struct DftRowFast<v_float64x8> { enum { value = 1 }; };
+template<int Q> inline void dftRow4(double* p, const v_float64x8& c)
+{ _mm256_storeu_pd(p, _mm512_extractf64x4_pd(c.val, Q)); }
+#endif
+#endif
+#if CV_SIMD256
+template<> struct DftRowFast<v_float32x8> { enum { value = 1 }; };
+template<int Q> inline void dftRow4(float* p, const v_float32x8& c)
+{ if constexpr (Q == 0) v_store_low(p, c); else v_store_high(p, c); }
+#if CV_SIMD256_64F
+template<> struct DftRowFast<v_float64x4> { enum { value = 1 }; };
+template<int Q> inline void dftRow4(double* p, const v_float64x4& c) { v_store(p, c); }
+#endif
+#endif
+#if CV_SIMD128
+template<> struct DftRowFast<v_float32x4> { enum { value = 1 }; };
+template<int Q> inline void dftRow4(float* p, const v_float32x4& c) { v_store(p, c); }
+#endif
+
+// 4-channel interleave in registers: a,b,c,d (one vector per output channel, lane-major) ->
+// r0..r3, the consecutive VL-element chunks of [a0 b0 c0 d0 a1 b1 c1 d1 ...]
+template<typename VT>
+static inline void dftInterleave4(const VT& a, const VT& b, const VT& c, const VT& d,
+                                  VT& r0, VT& r1, VT& r2, VT& r3)
+{
+    VT ac0, ac1, bd0, bd1;
+    v_zip(a, c, ac0, ac1);
+    v_zip(b, d, bd0, bd1);
+    v_zip(ac0, bd0, r0, r1);
+    v_zip(ac1, bd1, r2, r3);
+}
+
+// chunks lr/hr/li/hi hold the rows of lanes gl[0..RPC): for each lane store both halves of its re
+// row, then both halves of its im row, so the stores to one destination line stay back to back
+// (only declared where dftRow4 exists: on scalable RVV no fixed-width overload is available)
+#if CV_SIMD128 || CV_SIMD256 || CV_SIMD512
+template<typename T, typename VT, int... Q>
+static inline void dftStoreRows(const VT& lr, const VT& hr, const VT& li, const VT& hi,
+                                T* re, T* im, const int* gl, std::integer_sequence<int, Q...>)
+{
+    ((dftRow4<Q>(re + gl[Q], lr), dftRow4<Q>(re + gl[Q] + 4, hr),
+      dftRow4<Q>(im + gl[Q], li), dftRow4<Q>(im + gl[Q] + 4, hi)), ...);
+}
+#endif
+
 template<typename T, typename VT>
 static void firstStage8_vec(const T* x, int M, const int* gtab, T* re, T* im, bool conj)
 {
     const int VL = VTraits<VT>::vlanes();
     const VT zero = v_setall_((T)0), imsign = v_signmask_(conj, (T)0);
     const VT c = v_setall_((T)DftConst<T>::sin45);
-    T bufr[8*VTraits<VT>::max_nlanes], bufi[8*VTraits<VT>::max_nlanes];
+    // 64F: once the output (16*M values) passes 512 KB, the 64-byte rows scattered over it are
+    // written faster through the buffer
+    const bool rowStores = sizeof(T) == 4 || (size_t)M * 16 * sizeof(T) < ((size_t)512 << 10);
     int j = 0;
     for (; j + VL <= M; j += VL)
     {
@@ -401,6 +459,28 @@ static void firstStage8_vec(const T* x, int M, const int* gtab, T* re, T* im, bo
         VT t1r = v_mul(c, v_add(o1r, o1i)), t1i = v_mul(c, v_sub(o1i, o1r));
         VT t2r = o2i, t2i = v_sub(zero, o2r);
         VT t3r = v_mul(c, v_sub(o3i, o3r)), t3i = v_sub(zero, v_mul(c, v_add(o3r, o3i)));
+        if constexpr (DftRowFast<VT>::value)
+        {
+            if (rowStores)
+            {
+                // lane l's outputs 0..3 are row l of the lo transpose, 4..7 row l of the hi transpose;
+                // chunk k of a transpose holds the rows of lanes k*RPC .. k*RPC+RPC-1
+                constexpr int RPC = VTraits<VT>::max_nlanes/4;
+                using Seq = std::make_integer_sequence<int, RPC>;
+                VT lr0, lr1, lr2, lr3, hr0, hr1, hr2, hr3, li0, li1, li2, li3, hi0, hi1, hi2, hi3;
+                dftInterleave4(v_add(e0r, o0r), v_add(e1r, t1r), v_add(e2r, t2r), v_add(e3r, t3r), lr0, lr1, lr2, lr3);
+                dftInterleave4(v_sub(e0r, o0r), v_sub(e1r, t1r), v_sub(e2r, t2r), v_sub(e3r, t3r), hr0, hr1, hr2, hr3);
+                dftInterleave4(v_add(e0i, o0i), v_add(e1i, t1i), v_add(e2i, t2i), v_add(e3i, t3i), li0, li1, li2, li3);
+                dftInterleave4(v_sub(e0i, o0i), v_sub(e1i, t1i), v_sub(e2i, t2i), v_sub(e3i, t3i), hi0, hi1, hi2, hi3);
+                const int* g = gtab + j;
+                dftStoreRows(lr0, hr0, li0, hi0, re, im, g + 0*RPC, Seq{});
+                dftStoreRows(lr1, hr1, li1, hi1, re, im, g + 1*RPC, Seq{});
+                dftStoreRows(lr2, hr2, li2, hi2, re, im, g + 2*RPC, Seq{});
+                dftStoreRows(lr3, hr3, li3, hi3, re, im, g + 3*RPC, Seq{});
+                continue;
+            }
+        }
+        T bufr[8*VTraits<VT>::max_nlanes], bufi[8*VTraits<VT>::max_nlanes];
         // outputs 0..3 -> buf[0..4*VL), 4..7 -> buf[4*VL..8*VL) (lane-major within each half)
         v_store_interleave(bufr, v_add(e0r, o0r), v_add(e1r, t1r), v_add(e2r, t2r), v_add(e3r, t3r));
         v_store_interleave(bufi, v_add(e0i, o0i), v_add(e1i, t1i), v_add(e2i, t2i), v_add(e3i, t3i));
