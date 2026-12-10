@@ -4209,6 +4209,7 @@ TEST_P(Test_ONNX_layers, ClipDivSharedConstant) {
 TEST_P(Test_ONNX_layers, CeluSubgraph) {
     testONNXModels("celu_function_body");
     testONNXModels("celu_mul_alpha_second");
+    testONNXModels("celu_alpha_rank3");  // alpha [1,1,1] broadcasts the output, must not be fused
 }
 
 static Mat makeConsecutiveTransposeInput()
