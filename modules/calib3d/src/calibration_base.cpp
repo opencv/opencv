@@ -1591,6 +1591,14 @@ void cv::getUndistortRectangles(InputArray _cameraMatrix, InputArray _distCoeffs
 
 cv::Mat cv::getOptimalNewCameraMatrix( InputArray _cameraMatrix, InputArray _distCoeffs,
                                   Size imgSize, double alpha, Size newImgSize,
+                                  Rect* validPixROI, bool centerPrincipalPoint )
+{
+    return getOptimalNewCameraMatrix( _cameraMatrix, _distCoeffs, imgSize, alpha, newImgSize,
+                                      validPixROI, centerPrincipalPoint, false );
+}
+
+cv::Mat cv::getOptimalNewCameraMatrix( InputArray _cameraMatrix, InputArray _distCoeffs,
+                                  Size imgSize, double alpha, Size newImgSize,
                                   Rect* validPixROI, bool centerPrincipalPoint,
                                   bool ignoreCorners )
 {

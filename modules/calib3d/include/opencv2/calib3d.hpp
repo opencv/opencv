@@ -2191,10 +2191,16 @@ coefficients, the computed new camera intrinsic matrix, and newImageSize should 
 #initUndistortRectifyMap to produce the maps for #remap .
  */
 CV_EXPORTS_W Mat getOptimalNewCameraMatrix( InputArray cameraMatrix, InputArray distCoeffs,
+                                            Size imageSize, double alpha, Size newImgSize,
+                                            CV_OUT Rect* validPixROI,
+                                            bool centerPrincipalPoint,
+                                            bool ignoreCorners );
+
+/** @overload */
+CV_EXPORTS_W Mat getOptimalNewCameraMatrix( InputArray cameraMatrix, InputArray distCoeffs,
                                             Size imageSize, double alpha, Size newImgSize = Size(),
                                             CV_OUT Rect* validPixROI = 0,
-                                            bool centerPrincipalPoint = false,
-                                            bool ignoreCorners = false);
+                                            bool centerPrincipalPoint = false);
 
 /** @brief Computes Hand-Eye calibration: \f$_{}^{g}\textrm{T}_c\f$
 
