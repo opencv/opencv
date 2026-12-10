@@ -14,5 +14,7 @@
 
 #include "smooth.hpp"
 #include "warp.hpp"
+#include "box.hpp"
+#include "bilateral.hpp"
 
 #endif // OPENCV_NON_CPU_HAL_GPU_IMGPROC_COMMON_HPP
