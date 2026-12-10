@@ -25,6 +25,7 @@ bool ImgprocOps::gaussianBlur(const UMat&, UMat&, const Mat&, const Mat&, int, S
 bool ImgprocOps::warpAffine(const UMat&, UMat&, const double[6], int, int, const Scalar&, Stream&) { return false; }
 bool ImgprocOps::boxFilter(const UMat&, UMat&, Size, Point, bool, int, Stream&) { return false; }
 bool ImgprocOps::bilateralFilter(const UMat&, UMat&, int, double, double, int, Stream&) { return false; }
+bool ImgprocOps::resize(const UMat&, UMat&, double, double, int, Stream&) { return false; }
 
 void* Backend::hostAddress(int, void*) { return 0; }
 void* Backend::allocateDeviceOnly(int device, size_t size) { return allocate(device, size); }

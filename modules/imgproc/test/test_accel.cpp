@@ -892,4 +892,176 @@ TEST(Imgproc_Accel, box_and_bilateral_concurrent_calls)
     }
 }
 
+//! the CPU's own resize, which the kernels follow; IPP, which the CPU runs for some types, rounds differently
+Mat resizeOnCpu(const Mat& src, Size dsize, double fx, double fy, int interpolation)
+{
+    const bool useIPP = cv::ipp::useIPP();
+    cv::ipp::setUseIPP(false);
+    Mat dst;
+    cv::resize(src, dst, dsize, fx, fy, interpolation);
+    cv::ipp::setUseIPP(useIPP);
+    return dst;
+}
+
+/* INTER_NEAREST copies, and CV_8U INTER_LINEAR and INTER_AREA are the CPU's integer arithmetic: those are exact. For
+   the others the kernels take an fma per tap, which the CPU fuses only on an FMA baseline, and its scalar tails round
+   differently again, so an integer result may be one apart and a float one a little. */
+::testing::AssertionResult resizeMatches(const Mat& expected, const Mat& actual, int interpolation)
+{
+    if (expected.size() != actual.size() || expected.type() != actual.type())
+        return ::testing::AssertionFailure() << "size or type differ";
+    const int depth = expected.depth();
+    if (depth == CV_32F)
+    {
+        const double err = cvtest::norm(expected, actual, NORM_INF | NORM_RELATIVE);
+        if (err > 1e-5)
+            return ::testing::AssertionFailure() << "relative error " << err;
+        return ::testing::AssertionSuccess();
+    }
+    const double maxDiff = cvtest::norm(expected, actual, NORM_INF);
+    const bool exact = interpolation == INTER_NEAREST ||
+                       (depth == CV_8U && (interpolation == INTER_LINEAR || interpolation == INTER_AREA));
+    if (maxDiff > (exact ? 0 : 1))
+        return ::testing::AssertionFailure() << "max difference " << maxDiff;
+    return ::testing::AssertionSuccess();
+}
+
+/* resize of @p src on @p d matches the CPU's own, and so does one whose output is the input itself */
+void expectResizeMatchesCpu(const accel::Device& d, const Mat& src, Size dsize, double fx, double fy, int interpolation)
+{
+    const Mat expected = resizeOnCpu(src, dsize, fx, fy, interpolation);
+    UMat u = src.upload(d), dst;
+    cv::resize(u, dst, dsize, fx, fy, interpolation);
+    EXPECT_EQ(d, accel::getDevice(dst));
+    EXPECT_TRUE(writtenByDevice(dst));
+    EXPECT_TRUE(resizeMatches(expected, toHost(dst), interpolation))
+        << d.name() << " " << typeToString(src.type()) << " " << src.size() << " to " << expected.size() << " inter "
+        << interpolation;
+    cv::resize(u, u, dsize, fx, fy, interpolation);
+    EXPECT_TRUE(writtenByDevice(u));
+    EXPECT_TRUE(resizeMatches(expected, toHost(u), interpolation))
+        << d.name() << " " << typeToString(src.type()) << " " << src.size() << " to " << expected.size() << " inter "
+        << interpolation << " in place";
+}
+
+const int RESIZE_INTERS[] = { INTER_NEAREST, INTER_LINEAR, INTER_CUBIC, INTER_AREA };
+
+TEST(Imgproc_Accel, resize_matches_cpu)
+{
+    // enlarging x and shrinking y, which INTER_AREA does with its own coordinates; enlarging twice, the CPU's own 8-bit
+    // INTER_LINEAR kernel; shrinking by 2, 3 and 4, where INTER_AREA (and INTER_LINEAR at 2) averages blocks, the last
+    // ones cut by the edge, and 4 x 4 is the CPU's own 8-bit kernel
+    const struct { Size dsize; double f; } cases[] = { { Size(311, 97), 0 }, { Size(406, 262), 0 }, { Size(), 0.5 },
+                                                       { Size(), 1. / 3 }, { Size(), 0.25 } };
+    for (const accel::Device& d : devices())
+        for (int depth : { CV_8U, CV_16U, CV_16S, CV_32F })
+            for (int cn = 1; cn <= 4; cn++)
+            {
+                const Mat src = randomImage(Size(203, 131), CV_MAKETYPE(depth, cn));
+                for (const auto& c : cases)
+                    for (int inter : RESIZE_INTERS)
+                        expectResizeMatchesCpu(d, src, c.dsize, c.f, c.f, inter);
+            }
+}
+
+TEST(Imgproc_Accel, resize_small_images)
+{
+    const Size sizes[] = { Size(1, 1), Size(2, 1), Size(1, 3), Size(3, 2) };
+    for (const accel::Device& d : devices())
+        for (int type : { CV_8UC1, CV_16SC3, CV_32FC1 })
+            for (Size ssize : sizes)
+                for (int inter : RESIZE_INTERS)
+                {
+                    const Mat src = randomImage(ssize, type);
+                    expectResizeMatchesCpu(d, src, Size(5, 4), 0, 0, inter);
+                    if (inter != INTER_AREA)
+                        expectResizeMatchesCpu(d, randomImage(Size(9, 7), type), ssize, 0, 0, inter);
+                }
+}
+
+TEST(Imgproc_Accel, resize_regions_and_fallbacks)
+{
+    for (const accel::Device& d : devices())
+    {
+        const Mat src = randomImage(Size(320, 240), CV_8UC1);
+        const Rect r(17, 9, 200, 150);
+        const UMat whole = src.upload(d);
+
+        // a region into a region of another image whose rows do not start on a 32-bit word, through both parents'
+        // steps, the rest left alone: the separable kernel (101 columns keep INTER_LINEAR off the area kernel) then
+        // stores pixel by pixel, and the area kernel always does
+        for (int inter : { (int)INTER_LINEAR, (int)INTER_AREA })
+        {
+            const Rect o(1, 2, inter == INTER_AREA ? 100 : 101, 75);
+            UMat canvas = Mat(src.size(), src.type(), Scalar::all(7)).upload(d), out = canvas(o);
+            cv::resize(whole(r), out, o.size(), 0, 0, inter);
+            EXPECT_TRUE(writtenByDevice(canvas));
+            Mat expected(src.size(), src.type(), Scalar::all(7));
+            resizeOnCpu(src(r), o.size(), 0, 0, inter).copyTo(expected(o));
+            EXPECT_EQ(0, cvtest::norm(expected, toHost(canvas), NORM_INF)) << d.name() << " inter " << inter;
+        }
+
+        // a region of the input's own buffer: resized from a copy of the input
+        UMat shared = src.upload(d), inside = shared(Rect(0, 0, 160, 120));
+        cv::resize(shared(r), inside, inside.size(), 0, 0, INTER_LINEAR);
+        EXPECT_TRUE(writtenByDevice(shared));
+        Mat expectedShared = src.clone();
+        resizeOnCpu(src(r), Size(160, 120), 0, 0, INTER_LINEAR).copyTo(expectedShared(Rect(0, 0, 160, 120)));
+        EXPECT_EQ(0, cvtest::norm(expectedShared, toHost(shared), NORM_INF)) << d.name() << " overlapping region";
+
+        // the same size: a copy on the device
+        UMat same;
+        cv::resize(whole, same, src.size(), 0, 0, INTER_CUBIC);
+        EXPECT_EQ(d, accel::getDevice(same));
+        EXPECT_EQ(0, cvtest::norm(src, toHost(same), NORM_INF)) << d.name() << " same size";
+
+        // what the kernels leave to the CPU: the output is still on the device
+        for (int inter : { (int)INTER_LANCZOS4, (int)INTER_LINEAR_EXACT, (int)INTER_NEAREST_EXACT, (int)INTER_AREA })
+        {
+            const Size dsize = inter == INTER_AREA ? Size(130, 100) : Size(130, 170);
+            UMat cpu;
+            cv::resize(whole, cpu, dsize, 0, 0, inter);
+            EXPECT_EQ(d, accel::getDevice(cpu));
+            EXPECT_FALSE(writtenByDevice(cpu)) << d.name() << " inter " << inter;
+            Mat expected;
+            cv::resize(src, expected, dsize, 0, 0, inter);
+            EXPECT_EQ(0, cvtest::norm(expected, toHost(cpu), NORM_INF)) << d.name() << " inter " << inter;
+        }
+    }
+}
+
+TEST(Imgproc_Accel, resize_kernels_are_launched)
+{
+    // The operations' own result is true only once their kernels are queued. The flags of a UMat cannot tell that from
+    // a CPU fallback where the CPU addresses the device's memory in place.
+    for (const accel::Device& d : devices())
+    {
+        accel::ImgprocOps* ops = d.ops<accel::ImgprocOps>("imgproc");
+        ASSERT_TRUE(ops != 0) << d.name();
+        const Mat src = randomImage(Size(97, 129), CV_8UC3);
+        UMat input = src.upload(d), linear, area;
+        linear.createOn(d, Size(150, 70), src.type());
+        area.createOn(d, Size(48, 64), src.type());
+        ASSERT_TRUE(ops->resize(input, linear, 150. / 97, 70. / 129, INTER_LINEAR, d.threadStream())) << d.name();
+        ASSERT_TRUE(ops->resize(input, area, 0.5, 0.5, INTER_AREA, d.threadStream())) << d.name();
+        accel::synchronize(d);
+        EXPECT_EQ(0, cvtest::norm(resizeOnCpu(src, Size(150, 70), 0, 0, INTER_LINEAR), toHost(linear), NORM_INF))
+            << d.name();
+        EXPECT_EQ(0, cvtest::norm(resizeOnCpu(src, Size(), 0.5, 0.5, INTER_AREA), toHost(area), NORM_INF))
+            << d.name();
+    }
+}
+
+TEST(Imgproc_Accel, resize_tall_images)
+{
+    // taller than one launch covers without its loop over y: 65535 blocks of 32 rows, 8 for the area kernel
+    for (const accel::Device& d : devices())
+    {
+        const Mat src = randomImage(Size(5, 65535 * 16 + 13), CV_8UC1);
+        expectResizeMatchesCpu(d, src, Size(3, 65535 * 32 + 31), 0, 0, INTER_LINEAR);
+        expectResizeMatchesCpu(d, src, Size(9, 65535 * 32 + 31), 0, 0, INTER_NEAREST);
+        expectResizeMatchesCpu(d, randomImage(Size(4, 65535 * 16 + 40), CV_8UC1), Size(), 0.5, 0.5, INTER_AREA);
+    }
+}
+
 }} // namespace

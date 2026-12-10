@@ -34,13 +34,15 @@ bool usableImage(const UMat& m)
 #include "warp.ops.hpp"
 #include "box.ops.hpp"
 #include "bilateral.ops.hpp"
+#include "resize.ops.hpp"
 
 namespace cv { namespace accel { namespace CV_GPU_NS {
 
 namespace {
 
 //! the imgproc operations: one mixin per family
-class GpuImgprocOps CV_FINAL : public GpuBilateralOps<GpuBoxOps<GpuWarpOps<GpuSmoothOps<ImgprocOps> > > > {};
+class GpuImgprocOps CV_FINAL
+    : public GpuResizeOps<GpuBilateralOps<GpuBoxOps<GpuWarpOps<GpuSmoothOps<ImgprocOps> > > > > {};
 
 } // namespace
 
