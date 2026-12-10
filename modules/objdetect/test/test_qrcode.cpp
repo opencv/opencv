@@ -791,21 +791,25 @@ INSTANTIATE_TEST_CASE_P(/**/, Objdetect_QRCode_detect_regression_23810, testing:
     testing::Values(4, 8, 24)));
 
 // The second finder pattern search added for #23810 must not find more codes in noise.
-// The first search alone detects 6 of these 50 images.
+// The original search detects 12 of these 100 images.
 TEST(Objdetect_QRCode_detect, detect_regression_23810_noise)
 {
-    RNG rng(777);
+    std::vector<Mat> images(100);
+    // Generate the corpus before detect() can consume the test RNG in k-means.
+    for (Mat &image : images)
+    {
+        image.create(240, 320, CV_8UC1);
+        theRNG().fill(image, RNG::UNIFORM, Scalar(0), Scalar(256));
+    }
     QRCodeDetector qrcode;
     int detected = 0;
-    for (int i = 0; i < 50; i++)
+    for (const Mat &image : images)
     {
-        Mat src(240, 320, CV_8UC1);
-        rng.fill(src, RNG::UNIFORM, Scalar(0), Scalar(256));
         std::vector<Point> corners;
-        if (qrcode.detect(src, corners))
+        if (qrcode.detect(image, corners))
             detected++;
     }
-    EXPECT_LE(detected, 6);
+    EXPECT_LE(detected, 12);
 }
 
 }} // namespace
