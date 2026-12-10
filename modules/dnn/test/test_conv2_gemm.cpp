@@ -91,7 +91,51 @@ TEST_P(Test_Conv2Gemm_Reference, Accuracy)
 }
 INSTANTIATE_TEST_CASE_P(/**/, Test_Conv2Gemm_Reference, testing::Values(
     "convolution", "conv_asymmetric_pads", "two_convolution",
-    "batchnorm_conv_dense", "batchnorm_conv_1x1_mlas"));
+    "batchnorm_conv_dense", "batchnorm_conv_1x1_mlas", "conv_gemm_rule"));
+
+// Left to the size rule ("2"), the path is picked per conv: Cout 16, 24 and 40 sit around its bound.
+TEST(Test_Conv2Gemm, size_rule_matches_reference)
+{
+    skipIfNotArm();
+    const std::string name = "conv_gemm_rule";
+    Mat input = blobFromNPY(findDataFile("dnn/onnx/data/input_" + name + ".npy"));
+    Mat ref = blobFromNPY(findDataFile("dnn/onnx/data/output_" + name + ".npy"));
+    for (const char* mode : {"2", "0"})
+    {
+        std::vector<Mat> outs = runModel(findDataFile("dnn/onnx/models/" + name + ".onnx"), input, mode);
+        ASSERT_EQ(outs.size(), 1u);
+        normAssert(ref, outs[0], mode);
+    }
+}
+
+// On CPUs with SME2 the conv GEMM takes the SME2 kernels; they must match the SME ones
+// (OPENCV_CORE_GEMM_SME2=0) bit for bit. Elsewhere both runs take the same path.
+TEST(Test_Conv2Gemm, sme2_matches_sme)
+{
+    skipIfNotArm();
+    for (const char* name : {"conv_gemm_rule", "mobilenetv4"})
+    {
+        SCOPED_TRACE(name);
+        const std::string path = findDataFile(std::string("dnn/onnx/models/") + name + ".onnx");
+        Mat input;
+        if (std::string(name) == "mobilenetv4")
+        {
+            input.create(std::vector<int>{1, 3, 224, 224}, CV_32F);
+            theRNG().fill(input, RNG::UNIFORM, 0.f, 1.f);
+        }
+        else
+            input = blobFromNPY(findDataFile(std::string("dnn/onnx/data/input_") + name + ".npy"));
+        std::vector<Mat> sme2 = runModel(path, input, "1");
+        std::vector<Mat> sme;
+        {
+            ScopedEnv noSme2("OPENCV_CORE_GEMM_SME2", "0");
+            sme = runModel(path, input, "1");
+        }
+        ASSERT_EQ(sme2.size(), sme.size());
+        for (size_t i = 0; i < sme.size(); i++)
+            EXPECT_EQ(0., cvtest::norm(sme2[i], sme[i], NORM_INF)) << "output " << i;
+    }
+}
 
 // Models whose dense convs take a fused ReLU, Sigmoid or residual Add: the path forced
 // on must match the NCHWc kernels (path off) on the same random input. One thread and a
