@@ -50,6 +50,11 @@ parser.add_argument('--target', default="cpu", type=str, choices=targets,
                     "vulkan: Vulkan, "
                     "cuda: CUDA, "
                     "cuda_fp16: CUDA fp16 (half-float preprocess)")
+parser.add_argument('--engine', default="auto", type=str, choices=engines,
+                    help="Choose one of DNN engines: "
+                    "auto: automatically (by default), "
+                    "opencv: OpenCV DNN engine, "
+                    "ort: ONNX Runtime")
 parser.add_argument('--async', type=int, default=0,
                     dest='use_threads',
                     help='Choose 0 for synchronous mode and 1 for asynchronous mode')
@@ -78,10 +83,12 @@ if args.labels:
         labels = f.read().rstrip('\n').split('\n')
 
 # Load a network
-engine = cv.dnn.ENGINE_OPENCV
+engine = get_engine_id(args.engine)
+backend = get_backend_id(args.backend)
+target = get_target_id(args.target)
 net = cv.dnn.readNet(args.model, args.config, "", engine)
-net.setPreferableBackend(get_backend_id(args.backend))
-net.setPreferableTarget(get_target_id(args.target))
+net.setPreferableBackend(backend)
+net.setPreferableTarget(target)
 if hasattr(cv.dnn, 'DNN_PROFILE_SUMMARY'):
     net.setProfilingMode(cv.dnn.DNN_PROFILE_SUMMARY)
 outNames = net.getUnconnectedOutLayersNames()
@@ -281,6 +288,15 @@ predictionsQueue = QueueFPS()
 def processingThreadBody():
     global processedFramesQueue, predictionsQueue, args, process, asyncN
 
+    backend_reported = False
+
+    def queue_predictions(outputs):
+        nonlocal backend_reported
+        if not backend_reported:
+            print_backend_info(net)
+            backend_reported = True
+        predictionsQueue.put(copy.deepcopy(outputs))
+
     futureOutputs = []
     while process:
         # Get a next frame
@@ -315,11 +331,11 @@ def processingThreadBody():
             else:
                 outs = net.forward(outNames)
                 net.printPerfProfile()
-                predictionsQueue.put(copy.deepcopy(outs))
+                queue_predictions(outs)
 
         while futureOutputs and futureOutputs[0].wait_for(0):
             out = futureOutputs[0].get()
-            predictionsQueue.put(copy.deepcopy([out]))
+            queue_predictions([out])
 
             del futureOutputs[0]
 
@@ -368,6 +384,7 @@ if args.use_threads:
 
 else:
     # Non-threaded processing if --async is 0
+    backend_reported = False
     while cv.waitKey(1) < 0:
         hasFrame, frame = cap.read()
         if not hasFrame:
@@ -383,6 +400,9 @@ else:
 
         net.setInput(blob)
         outs = net.forward(outNames)
+        if not backend_reported:
+            print_backend_info(net)
+            backend_reported = True
         net.printPerfProfile()
 
         boxes, classIds, confidences, indices = postprocess(frame, outs)
