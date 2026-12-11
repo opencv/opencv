@@ -253,6 +253,11 @@ struct BufferAllocator
     void apply()
     {
         netimpl->bufidxs = bufidxs;
+        // a former view may now be a TEMP with a buffer, which argTensor() needs to find empty
+        std::vector<Mat>& tensors = netimpl->__tensors__;
+        for (size_t i = 0; i < netimpl->viewSources.size() && i < tensors.size(); i++)
+            if (netimpl->viewSources[i] >= 0)
+                tensors[i].release();
         netimpl->viewSources = viewSources;
         netimpl->buffers.assign(nbufs, Mat());
     }
