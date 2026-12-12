@@ -3871,6 +3871,22 @@ TEST_P(Test_ONNX_layers, Gelu)
 {
     testONNXModels("gelu");
     testONNXModels("gelu_approximation");
+    testONNXModels("gelu_value_float_swapped");
+    testONNXModels("gelu_approximation_swapped");
+    testONNXModels("gelu_approximation_not_gelu");
+    // A [1,1,1] constant broadcasts [2,3] to [1,2,3], so these must not be fused.
+    testONNXModels("gelu_rank3_constant");
+    testONNXModels("gelu_approximation_rank3_constant");
+}
+
+TEST_P(Test_ONNX_layers, FusionWrongConstants)
+{
+    testONNXModels("normalize_pow3_no_fusion");
+    testONNXModels("normalize_numerator2_no_fusion");
+    testONNXModels("mish_add2_no_fusion");
+    testONNXModels("batch_norm_numerator2_no_fusion");
+    testONNXModels("mish_rank4_constant_no_fusion");
+    testONNXModels("layer_norm_pow0_no_fusion");
 }
 
 TEST_P(Test_ONNX_layers, OpenAI_CLIP_head)
