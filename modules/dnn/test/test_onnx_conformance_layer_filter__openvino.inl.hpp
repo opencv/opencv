@@ -125,6 +125,10 @@ CASE(test_affine_grid_2d_align_corners)
     SKIP;
 CASE(test_affine_grid_2d_align_corners_expanded)
     SKIP;
+CASE(test_ai_onnx_ml_array_feature_extractor)
+    SKIP;
+CASE(test_ai_onnx_ml_binarizer)
+    SKIP;
 CASE(test_and2d)
     // no filter
 CASE(test_and3d)
