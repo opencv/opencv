@@ -965,8 +965,10 @@ public:
     {
         if (Subgraph::match(net, nodeId, matchedNodesIds))
         {
-            float pow_exp = extractConstant(net, matchedNodesIds[pow], 1).at<float>(0);
-            if (pow_exp - 2 > 1e-5) // not pow(2)
+            float pow_exp;
+            Mat pow_mat;
+            if (!tryExtractConstant(net, matchedNodesIds[pow], 1, pow_mat) || !extractScalar(pow_mat, pow_exp) ||
+                std::fabs(pow_exp - 2) > 1e-5)
                 return false;
 
             std::vector<int64_t> axes = extractAxis(net, matchedNodesIds[mean]);
