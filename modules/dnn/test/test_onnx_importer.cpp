@@ -4113,6 +4113,10 @@ TEST_P(Test_ONNX_nets, VitTrack) {
     normAssert(ref_output3, outputs[2], "VitTrack output3", 3e-4, 9e-4);
 }
 
+TEST_P(Test_ONNX_layers, LayerNormEpsValueFloat) {
+    testONNXModels("layer_norm_eps_value_float");
+}
+
 TEST_P(Test_ONNX_layers, LayerNormNoFusion) {
     testONNXModels("layer_norm_no_fusion");
 }

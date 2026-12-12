@@ -55,6 +55,7 @@ TEST_F(Test_Graph_Simplifier, GeluApproximationSubGraph) {
 TEST_F(Test_Graph_Simplifier, LayerNormSubGraph) {
     test("layer_norm_expanded", "LayerNormalization");
     test("layer_norm_expanded_with_initializers", "LayerNormalization");
+    test("layer_norm_eps_value_float", "LayerNormalization");
 }
 
 TEST_F(Test_Graph_Simplifier, LayerNormNoFusionSubGraph) {
