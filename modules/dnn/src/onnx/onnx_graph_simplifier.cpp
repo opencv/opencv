@@ -276,54 +276,63 @@ public:
     std::string basePath;
 };
 
-static Mat extractConstant(const Ptr<ImportGraphWrapper>& net, int node_id, int input_id)
+// Reads an initializer or a Constant node ("value" or "value_float") feeding the input.
+static bool tryExtractConstant(const Ptr<ImportGraphWrapper>& net, int node_id, int input_id, Mat& value)
 {
     auto onnx_net = net.dynamicCast<ONNXGraphWrapper>();
     int initializer_id = onnx_net->getInputInitializerId(node_id, input_id);
     if (initializer_id != -1)
     {
-        return onnx_net->getMatFromInitializer(initializer_id);
+        value = onnx_net->getMatFromInitializer(initializer_id);
+        return true;
     }
-    else
+    int constant_id = Subgraph::getInputNodeId(net, net->getNode(node_id), input_id);
+    if (constant_id < 0)
+        return false;
+    Ptr<ImportNodeWrapper> constant_ptr = net->getNode(constant_id);
+    if (constant_ptr->getType() != "Constant")
+        return false;
+    const opencv_onnx::NodeProto* constant_node = constant_ptr.dynamicCast<ONNXNodeWrapper>()->node;
+    for (int i = 0; i < constant_node->attribute_size(); ++i)
     {
-        const Ptr<ImportNodeWrapper> node = net->getNode(node_id);
-        int constant_id = Subgraph::getInputNodeId(net, node, input_id);
-        if (constant_id < 0)
-            return Mat();
-        Ptr<ImportNodeWrapper> constant_ptr = net->getNode(constant_id);
-        if (constant_ptr->getType() != "Constant")
-            return Mat();
-        opencv_onnx::NodeProto* constant_node = constant_ptr.dynamicCast<ONNXNodeWrapper>()->node;
-        for (int i = 0; i < constant_node->attribute_size(); ++i)
+        const opencv_onnx::AttributeProto& attr = constant_node->attribute(i);
+        if (attr.name() == "value")
         {
-            const opencv_onnx::AttributeProto& attr = constant_node->attribute(i);
-            if (attr.name() == "value")
-                return getMatFromTensor(attr.t(), false, onnx_net->basePath);
-            if (attr.name() == "value_float")
-                return Mat(std::vector<int>(), CV_32F, Scalar(attr.f()));  // a scalar, rank 0
+            value = getMatFromTensor(attr.t(), false, onnx_net->basePath);
+            return true;
         }
-        return Mat();
+        if (attr.name() == "value_float")
+        {
+            value = Mat(std::vector<int>(), CV_32F, Scalar(attr.f()));
+            return true;
+        }
     }
+    return false;
 }
 
-// Reads a one-element constant of rank 0 or 1 as float. A one-element tensor of higher
-// rank, e.g. [1,1,1], broadcasts the other operand to that rank, so a fused layer that
-// keeps the input shape would be wrong; such constants are rejected.
+static Mat extractConstant(const Ptr<ImportGraphWrapper>& net, int node_id, int input_id)
+{
+    Mat value;
+    tryExtractConstant(net, node_id, input_id, value);
+    return value;
+}
+
+// Rank above 1 (e.g. [1,1,1]) would broadcast the data to a higher rank, so it is not a scalar.
 static bool extractScalar(Mat m, float& value)
 {
-    if (m.total() != 1 || m.dims > 1)
+    if (m.empty() || m.total() != 1 || m.dims > 1)
         return false;
     m.convertTo(m, CV_32F);
     value = m.at<float>(0);
     return true;
 }
 
-// Reads a scalar constant operand of a binary node as float. `other_id` is the matched
-// producer of the non-constant operand, so commutative operands may come in either order.
+// `other_id` is the non-constant operand, so commutative operands may come in either order.
 static bool extractScalarOperand(const Ptr<ImportGraphWrapper>& net, int node_id, int other_id, float& value)
 {
     int input_id = Subgraph::getInputNodeId(net, net->getNode(node_id), 0) == other_id ? 1 : 0;
-    return extractScalar(extractConstant(net, node_id, input_id), value);
+    Mat m;
+    return tryExtractConstant(net, node_id, input_id, m) && extractScalar(m, value);
 }
 
 static std::string getInputName(const Ptr<ImportGraphWrapper>& net, int node_id, int input_id) {
@@ -811,7 +820,8 @@ public:
         if (Subgraph::match(net, nodeId, matchedNodesIds))
         {
             float divisor, add_const, mul_const;
-            if (!extractScalar(extractConstant(net, matchedNodesIds[div], 1), divisor) ||
+            Mat div_mat;
+            if (!tryExtractConstant(net, matchedNodesIds[div], 1, div_mat) || !extractScalar(div_mat, divisor) ||
                 !extractScalarOperand(net, matchedNodesIds[add], matchedNodesIds[erf], add_const) ||
                 !extractScalarOperand(net, matchedNodesIds[mul2], matchedNodesIds[mul], mul_const))
                 return false;
