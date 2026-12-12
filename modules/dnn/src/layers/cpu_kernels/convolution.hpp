@@ -52,6 +52,24 @@ enum { CONV_1D = 0, CONV_2D = 1, CONV_3D = 2 };
 namespace cv {
 namespace dnn {
 
+// === Function tables
+struct Winofunc
+{
+    void (*accum)(const uchar* inwptr, const uchar* wptr, uchar* outbuf, int Cg, int iblock, const int winoIblock, const int winoKblock, const int winoAtomF32, const int winoNatomF32);
+    void (*BtXB_8x8)(const float* inptr, int inpstep, uchar* outptr, int Cg, const int winoIblock, const int winoAtomF32);
+    void (*AtXA_8x8)(const uchar* inptr, int inpstep, float* bpptr, int bpstep, float* outptr, int outstep, float bias, float minval, float maxval, bool ifMinMaxAct);
+    int iblock;
+    int natom;
+    int esz;
+
+    bool isGood() const { return accum && BtXB_8x8 && AtXA_8x8 && iblock > 0 && natom > 0 && esz > 0; }
+    static Winofunc empty() { return {0, 0, 0, 0, 0, 0}; }
+};
+
+// === wrapper calls (implemented in .dispatch.cpp)
+Winofunc getWinofunc_F32();
+Winofunc getWinofunc_F16();
+
 struct FastConv
 {
     int ngroups;
@@ -89,6 +107,7 @@ struct FastConv
     bool useAVX   = checkHardwareSupport(CPU_AVX);
     bool useAVX2  = checkHardwareSupport(CPU_AVX2);
     bool useRVV   = checkHardwareSupport(CPU_RVV);
+    Winofunc winoFunc = Winofunc::empty();
 };
 
 // return a FastConv instance.
@@ -125,27 +144,6 @@ void convBlockMR1_F32(int np, const float* a, const float* b, float* c, const fl
                       const float minval, const float maxval, bool ifMinMaxAct, const int width, const int convNR);
 #endif // CV_NEON
 } // namespace opt_NEON.
-
-
-
-// === Function tables
-struct Winofunc
-{
-    void (*accum)(const uchar* inwptr, const uchar* wptr, uchar* outbuf, int Cg, int iblock, const int winoIblock, const int winoKblock, const int winoAtomF32, const int winoNatomF32);
-    void (*BtXB_8x8)(const float* inptr, int inpstep, uchar* outptr, int Cg, const int winoIblock, const int winoAtomF32);
-    void (*AtXA_8x8)(const uchar* inptr, int inpstep, float* bpptr, int bpstep, float* outptr, int outstep, float bias, float minval, float maxval, bool ifMinMaxAct);
-    int iblock;
-    int natom;
-    int esz;
-
-    bool isGood() const { return accum && BtXB_8x8 && AtXA_8x8 && iblock > 0 && natom > 0 && esz > 0; }
-    static Winofunc empty() { return {0, 0, 0, 0, 0, 0}; }
-};
-
-// === wrapper calls (implemented in .dispatch.cpp)
-Winofunc getWinofunc_F32();
-Winofunc getWinofunc_F16();
-
 
 } // namespace dnn
 } // namespace cv
