@@ -4426,6 +4426,304 @@ TEST(ConvolutionWinograd, Accuracy)
     normAssert(outLarge, refLarge, "Large input after small", 0.0, 0.0);
 }
 
+class ScopedUseOptimized
+{
+public:
+    explicit ScopedUseOptimized(bool enabled) : previous_(cv::useOptimized())
+    {
+        cv::setUseOptimized(enabled);
+    }
+    ~ScopedUseOptimized() { cv::setUseOptimized(previous_); }
+
+    ScopedUseOptimized(const ScopedUseOptimized&) = delete;
+    ScopedUseOptimized& operator=(const ScopedUseOptimized&) = delete;
+
+private:
+    bool previous_;
+};
+
+static Mat makeDeterministicTensor(const std::vector<int>& dims, uint32_t seed)
+{
+    Mat m(static_cast<int>(dims.size()), dims.data(), CV_32F);
+    float* data = m.ptr<float>();
+    uint32_t state = seed;
+    for (size_t i = 0; i < m.total(); ++i)
+    {
+        state = state * 1664525u + 1013904223u;
+        data[i] = (static_cast<float>(state & 0x3ff) / 512.0f) - 1.0f;
+    }
+    return m;
+}
+
+static Mat naiveConv3x3(const Mat& input, const Mat& weights,
+                        const Mat& bias, int pad, int group, bool relu)
+{
+    const int n = input.size[0];
+    const int in_c = input.size[1];
+    const int in_h = input.size[2];
+    const int in_w = input.size[3];
+    const int out_c = weights.size[0];
+    const int in_cg = in_c / group;
+    const int out_cg = out_c / group;
+    const int out_h = in_h + 2 * pad - 2;
+    const int out_w = in_w + 2 * pad - 2;
+
+    const int out_dims[] = {n, out_c, out_h, out_w};
+    Mat out(4, out_dims, CV_32F);
+    const float* in_ptr = input.ptr<float>();
+    const float* w_ptr = weights.ptr<float>();
+    const float* b_ptr = bias.empty() ? nullptr : bias.ptr<float>();
+    float* out_ptr = out.ptr<float>();
+
+    for (int b = 0; b < n; ++b)
+    {
+        for (int g = 0; g < group; ++g)
+        {
+            for (int ko = 0; ko < out_cg; ++ko)
+            {
+                const int oc = g * out_cg + ko;
+                const double bias_val = b_ptr ? static_cast<double>(b_ptr[oc]) : 0.0;
+                for (int oy = 0; oy < out_h; ++oy)
+                {
+                    for (int ox = 0; ox < out_w; ++ox)
+                    {
+                        double acc = bias_val;
+                        for (int ci = 0; ci < in_cg; ++ci)
+                        {
+                            const int ic = g * in_cg + ci;
+                            for (int ky = 0; ky < 3; ++ky)
+                            {
+                                const int iy = oy + ky - pad;
+                                if (iy < 0 || iy >= in_h) continue;
+                                for (int kx = 0; kx < 3; ++kx)
+                                {
+                                    const int ix = ox + kx - pad;
+                                    if (ix < 0 || ix >= in_w) continue;
+                                    const float iv = in_ptr[((b * in_c + ic) * in_h + iy) * in_w + ix];
+                                    const float wv = w_ptr[((oc * in_cg + ci) * 3 + ky) * 3 + kx];
+                                    acc += static_cast<double>(iv) * static_cast<double>(wv);
+                                }
+                            }
+                        }
+                        if (relu && acc < 0.0) acc = 0.0;
+                        out_ptr[((b * out_c + oc) * out_h + oy) * out_w + ox] = static_cast<float>(acc);
+                    }
+                }
+            }
+        }
+    }
+    return out;
+}
+
+static double maxAbsDiff(const Mat& a, const Mat& b)
+{
+    double max_diff = 0.0;
+    const float* pa = a.ptr<float>();
+    const float* pb = b.ptr<float>();
+    for (size_t i = 0; i < a.total(); ++i)
+    {
+        if (!std::isfinite(pa[i]) || !std::isfinite(pb[i]))
+            return std::numeric_limits<double>::infinity();
+        max_diff = std::max(max_diff, std::abs(static_cast<double>(pa[i]) - pb[i]));
+    }
+    return max_diff;
+}
+
+static Net buildConv3x3Net(const Mat& weights, const Mat& bias,
+                           int pad, int group, bool use_relu,
+                           bool enable_winograd,
+                           int target = DNN_TARGET_CPU)
+{
+    Net net;
+    LayerParams lp;
+    lp.name = "conv";
+    lp.type = "Convolution";
+    lp.set("kernel_h", 3);
+    lp.set("kernel_w", 3);
+    lp.set("pad_h", pad);
+    lp.set("pad_w", pad);
+    lp.set("stride_h", 1);
+    lp.set("stride_w", 1);
+    lp.set("group", group);
+    lp.set("num_output", weights.size[0]);
+    lp.set("bias_term", !bias.empty());
+    lp.blobs.push_back(weights.clone());
+    if (!bias.empty())
+        lp.blobs.push_back(bias.clone());
+    const int conv_id = net.addLayer(lp.name, lp.type, lp);
+    net.connect(0, 0, conv_id, 0);
+    if (use_relu)
+    {
+        LayerParams relu_lp;
+        relu_lp.name = "relu";
+        relu_lp.type = "ReLU";
+        const int relu_id = net.addLayer(relu_lp.name, relu_lp.type, relu_lp);
+        net.connect(conv_id, 0, relu_id, 0);
+    }
+    net.setPreferableBackend(DNN_BACKEND_OPENCV);
+    net.setPreferableTarget(target);
+    net.enableWinograd(enable_winograd);
+    return net;
+}
+
+TEST(ConvolutionWinograd, SetUseOptimizedMatchesReference)
+{
+    const Mat weights = makeDeterministicTensor({8, 4, 3, 3}, 101);
+    const Mat bias = makeDeterministicTensor({8}, 202);
+    // H, W >= 12 are required to enable the Winograd F(6x6, 3x3) path, and 17x19
+    // also exercises partial edge tiles (not multiples of 6).
+    const Mat input = makeDeterministicTensor({1, 4, 17, 19}, 303);
+    const Mat naive = naiveConv3x3(input, weights, bias, /*pad=*/0, /*group=*/1, /*relu=*/false);
+
+    Mat opt_out;
+    {
+        ScopedUseOptimized guard(true);
+        Net net = buildConv3x3Net(weights, bias, /*pad=*/0, /*group=*/1, /*use_relu=*/false, /*enable_winograd=*/true);
+        net.setInput(input);
+        opt_out = net.forward().clone();
+    }
+
+    Mat no_opt_out;
+    {
+        ScopedUseOptimized guard(false);
+        Net net = buildConv3x3Net(weights, bias, /*pad=*/0, /*group=*/1, /*use_relu=*/false, /*enable_winograd=*/true);
+        net.setInput(input);
+        no_opt_out = net.forward().clone();
+    }
+
+    Mat generic_out;
+    {
+        ScopedUseOptimized guard(false);
+        Net net = buildConv3x3Net(weights, bias, /*pad=*/0, /*group=*/1, /*use_relu=*/false, /*enable_winograd=*/false);
+        net.setInput(input);
+        generic_out = net.forward().clone();
+    }
+
+    ASSERT_EQ(opt_out.size, naive.size);
+    ASSERT_EQ(no_opt_out.size, naive.size);
+    ASSERT_EQ(generic_out.size, naive.size);
+
+    EXPECT_LE(maxAbsDiff(opt_out, naive), 1e-3);
+    EXPECT_LE(maxAbsDiff(generic_out, naive), 1e-4);
+    EXPECT_LE(maxAbsDiff(no_opt_out, naive), 1e-3);
+    EXPECT_LE(maxAbsDiff(no_opt_out, opt_out), 1e-3);
+
+    // Also cover 10 output tiles (12x30 -> 2x5 blocks), whose last Winograd
+    // batch has iblock=4 (> 3) with 2 zero-padded tail slots across Cg=4.
+    const Mat tail_in = makeDeterministicTensor({1, 4, 14, 32}, 353);
+    const Mat tail_ref = naiveConv3x3(tail_in, weights, bias, /*pad=*/0, /*group=*/1, /*relu=*/false);
+    for (bool optimized : {true, false})
+    {
+        SCOPED_TRACE(optimized ? "tail useOptimized=true" : "tail useOptimized=false");
+        ScopedUseOptimized guard(optimized);
+        Net net = buildConv3x3Net(weights, bias, /*pad=*/0, /*group=*/1, /*use_relu=*/false, /*enable_winograd=*/true);
+        net.setInput(tail_in);
+        const Mat tail_out = net.forward().clone();
+        ASSERT_EQ(tail_out.size, tail_ref.size);
+        EXPECT_LE(maxAbsDiff(tail_out, tail_ref), 1e-3);
+    }
+}
+
+TEST(ConvolutionWinograd, GroupedBatchedPaddedAndFusedRelu)
+{
+    // Out channels = 6 across 2 groups (3 per group, not a multiple of KBLOCK=4).
+    const Mat weights = makeDeterministicTensor({6, 3, 3, 3}, 404);
+    const Mat bias = makeDeterministicTensor({6}, 505);
+    const Mat input = makeDeterministicTensor({2, 6, 20, 15}, 606);
+    const Mat naive = naiveConv3x3(input, weights, bias, /*pad=*/1, /*group=*/2, /*relu=*/true);
+
+    for (bool optimized : {true, false})
+    {
+        SCOPED_TRACE(optimized ? "useOptimized=true" : "useOptimized=false");
+        ScopedUseOptimized guard(optimized);
+        Net net = buildConv3x3Net(weights, bias, /*pad=*/1, /*group=*/2, /*use_relu=*/true, /*enable_winograd=*/true);
+        net.setInput(input);
+        const Mat out = net.forward().clone();
+        ASSERT_EQ(out.size, naive.size);
+        EXPECT_LE(maxAbsDiff(out, naive), 1e-3);
+    }
+}
+
+TEST(ConvolutionWinograd, TogglingUseOptimizedAcrossForwardCalls)
+{
+    const Mat weights = makeDeterministicTensor({8, 4, 3, 3}, 707);
+    const Mat bias = makeDeterministicTensor({8}, 808);
+    const Mat input_a = makeDeterministicTensor({1, 4, 16, 16}, 909);
+    const Mat input_b = makeDeterministicTensor({1, 4, 16, 16}, 1010);
+    const Mat naive_a = naiveConv3x3(input_a, weights, bias, /*pad=*/1, /*group=*/1, /*relu=*/false);
+    const Mat naive_b = naiveConv3x3(input_b, weights, bias, /*pad=*/1, /*group=*/1, /*relu=*/false);
+
+    // Init while optimized=true, then reuse same Net with optimized=false.
+    ScopedUseOptimized guard(true);
+    Net net_opt_first = buildConv3x3Net(weights, bias, /*pad=*/1, /*group=*/1, /*use_relu=*/false, /*enable_winograd=*/true);
+    net_opt_first.setInput(input_a);
+    EXPECT_LE(maxAbsDiff(net_opt_first.forward().clone(), naive_a), 1e-3);
+
+    cv::setUseOptimized(false);
+    net_opt_first.setInput(input_b);
+    EXPECT_LE(maxAbsDiff(net_opt_first.forward().clone(), naive_b), 1e-3);
+
+    // Init while optimized=false, then reuse same Net with optimized=true.
+    cv::setUseOptimized(false);
+    Net net_unopt_first = buildConv3x3Net(weights, bias, /*pad=*/1, /*group=*/1, /*use_relu=*/false, /*enable_winograd=*/true);
+    net_unopt_first.setInput(input_a);
+    EXPECT_LE(maxAbsDiff(net_unopt_first.forward().clone(), naive_a), 1e-3);
+
+    cv::setUseOptimized(true);
+    net_unopt_first.setInput(input_b);
+    EXPECT_LE(maxAbsDiff(net_unopt_first.forward().clone(), naive_b), 1e-3);
+}
+
+TEST(ConvolutionWinograd, SwitchInputSizeUnderUnoptimized)
+{
+    const Mat weights = makeDeterministicTensor({4, 3, 3, 3}, 1111);
+    const Mat small_in = makeDeterministicTensor({1, 3, 6, 6}, 1212);
+    const Mat large_in = makeDeterministicTensor({1, 3, 21, 18}, 1313);
+    const Mat ref_small = naiveConv3x3(small_in, weights, Mat(), /*pad=*/0, /*group=*/1, /*relu=*/false);
+    const Mat ref_large = naiveConv3x3(large_in, weights, Mat(), /*pad=*/0, /*group=*/1, /*relu=*/false);
+
+    ScopedUseOptimized guard(false);
+    Net net = buildConv3x3Net(weights, Mat(), /*pad=*/0, /*group=*/1, /*use_relu=*/false, /*enable_winograd=*/true);
+    net.setInput(small_in);
+    EXPECT_LE(maxAbsDiff(net.forward().clone(), ref_small), 1e-3);
+
+    net.setInput(large_in);
+    EXPECT_LE(maxAbsDiff(net.forward().clone(), ref_large), 1e-3);
+
+    net.setInput(small_in);
+    EXPECT_LE(maxAbsDiff(net.forward().clone(), ref_small), 1e-3);
+}
+
+TEST(ConvolutionWinograd, Fp16TargetTogglingUseOptimized)
+{
+    const Mat weights = makeDeterministicTensor({8, 4, 3, 3}, 1414);
+    const Mat bias = makeDeterministicTensor({8}, 1515);
+    const Mat input = makeDeterministicTensor({1, 4, 16, 16}, 1616);
+    const Mat naive = naiveConv3x3(input, weights, bias, /*pad=*/1, /*group=*/1, /*relu=*/false);
+
+    ScopedUseOptimized guard(true);
+    Net net = buildConv3x3Net(weights, bias, /*pad=*/1, /*group=*/1, /*use_relu=*/false,
+                              /*enable_winograd=*/true, DNN_TARGET_CPU_FP16);
+    net.setInput(input);
+    const Mat out_opt = net.forward().clone();
+    ASSERT_EQ(out_opt.size, naive.size);
+    // On ARM64 FP16 Winograd rounds inputs/weights to float16; allow FP16 tol.
+    EXPECT_LE(maxAbsDiff(out_opt, naive), 0.25);
+
+    cv::setUseOptimized(false);
+    net.setInput(input);
+    const Mat out_toggled = net.forward().clone();
+    ASSERT_EQ(out_toggled.size, naive.size);
+    EXPECT_LE(maxAbsDiff(out_toggled, naive), 0.25);
+
+    Net net_unopt = buildConv3x3Net(weights, bias, /*pad=*/1, /*group=*/1, /*use_relu=*/false,
+                                    /*enable_winograd=*/true, DNN_TARGET_CPU_FP16);
+    net_unopt.setInput(input);
+    const Mat out_unopt = net_unopt.forward().clone();
+    ASSERT_EQ(out_unopt.size, naive.size);
+    EXPECT_LE(maxAbsDiff(out_unopt, naive), 0.25);
+}
+
 class TESTKVCache : public testing::TestWithParam<std::string>
 {
 public:
