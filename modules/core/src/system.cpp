@@ -711,30 +711,48 @@ struct HWFeatures
     #if defined __ARM_NEON
         have[CV_CPU_NEON] = true;
     #endif
-    #if (defined __ARM_FP  && (((__ARM_FP & 0x2) != 0) && defined __ARM_NEON))
-        have[CV_CPU_FP16] = have[CV_CPU_NEON_FP16] = true;
+    #if (defined __ARM_FP && (((__ARM_FP & 0x2) != 0) && defined __ARM_NEON))
+        // __ARM_FP & 0x2 only indicates half-precision conversion/storage (CV_CPU_FP16),
+        // which is baseline on AArch64. Native FP16 vector arithmetic (FEAT_FP16 /
+        // CV_CPU_NEON_FP16) is optional (Apple A11+) and checked via sysctl below.
+        have[CV_CPU_FP16] = true;
     #endif
-    // system.cpp may be compiled w/o special -march=armv8...+dotprod, -march=armv8...+bf16 etc.,
-    // so we check for the features in any case, no mater what are the compile flags.
-    // We check the real hardware capabilities here.
-    int has_feat_dotprod = 0;
-    size_t has_feat_dotprod_size = sizeof(has_feat_dotprod);
-    sysctlbyname("hw.optional.arm.FEAT_DotProd", &has_feat_dotprod, &has_feat_dotprod_size, NULL, 0);
-    if (has_feat_dotprod) {
-        have[CV_CPU_NEON_DOTPROD] = true;
-    }
-    int has_feat_bf16 = 0;
-    size_t has_feat_bf16_size = sizeof(has_feat_bf16);
-    sysctlbyname("hw.optional.arm.FEAT_BF16", &has_feat_bf16, &has_feat_bf16_size, NULL, 0);
-    if (has_feat_bf16) {
-        have[CV_CPU_NEON_BF16] = true;
-    }
-    int has_feat_sme = 0;
-    size_t has_feat_sme_size = sizeof(has_feat_sme);
-    sysctlbyname("hw.optional.arm.FEAT_SME", &has_feat_sme, &has_feat_sme_size, NULL, 0);
-    if (has_feat_sme) {
-        have[CV_CPU_SME] = true;
-    }
+    #if defined __MACH__ && (defined __aarch64__ || defined __arm64__)
+        // system.cpp may be compiled w/o special -march=armv8...+fp16, -march=armv8...+dotprod,
+        // -march=armv8...+bf16 etc., so check the real hardware capabilities via sysctlbyname
+        // regardless of compile flags.
+        const auto querySysctlBool = [](const char* name, bool& supported) -> bool {
+            int value = 0;
+            size_t size = sizeof(value);
+            if (sysctlbyname(name, &value, &size, nullptr, 0) != 0 || size != sizeof(value))
+                return false;
+            supported = (value != 0);
+            return true;
+        };
+        bool has_feat_fp16 = false;
+        // Prefer the modern FEAT_FP16 selector (iOS 15+ / macOS 12+); fall back to the
+        // deprecated hw.optional.neon_fp16 key only when FEAT_FP16 is unavailable.
+        if (querySysctlBool("hw.optional.arm.FEAT_FP16", has_feat_fp16) ||
+            querySysctlBool("hw.optional.neon_fp16", has_feat_fp16))
+        {
+            have[CV_CPU_NEON_FP16] = has_feat_fp16;
+        }
+        bool has_feat_dotprod = false;
+        if (querySysctlBool("hw.optional.arm.FEAT_DotProd", has_feat_dotprod))
+        {
+            have[CV_CPU_NEON_DOTPROD] = has_feat_dotprod;
+        }
+        bool has_feat_bf16 = false;
+        if (querySysctlBool("hw.optional.arm.FEAT_BF16", has_feat_bf16))
+        {
+            have[CV_CPU_NEON_BF16] = has_feat_bf16;
+        }
+        bool has_feat_sme = false;
+        if (querySysctlBool("hw.optional.arm.FEAT_SME", has_feat_sme))
+        {
+            have[CV_CPU_SME] = has_feat_sme;
+        }
+    #endif
     #elif (defined __clang__)
     #if defined __ARM_NEON
         have[CV_CPU_NEON] = true;
