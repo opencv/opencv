@@ -3871,6 +3871,12 @@ TEST_P(Test_ONNX_layers, Gelu)
 {
     testONNXModels("gelu");
     testONNXModels("gelu_approximation");
+    testONNXModels("gelu_value_float_swapped");
+    testONNXModels("gelu_approximation_swapped");
+    testONNXModels("gelu_approximation_not_gelu");
+    // A [1,1,1] constant broadcasts [2,3] to [1,2,3], so these must not be fused.
+    testONNXModels("gelu_rank3_constant");
+    testONNXModels("gelu_approximation_rank3_constant");
 }
 
 TEST_P(Test_ONNX_layers, OpenAI_CLIP_head)
@@ -4105,6 +4111,10 @@ TEST_P(Test_ONNX_nets, VitTrack) {
     normAssert(ref_output1, outputs[0], "VitTrack output1", 3e-5, 3e-4);
     normAssert(ref_output2, outputs[1], "VitTrack output2", 3e-5, 2e-4);
     normAssert(ref_output3, outputs[2], "VitTrack output3", 3e-4, 9e-4);
+}
+
+TEST_P(Test_ONNX_layers, LayerNormEpsValueFloat) {
+    testONNXModels("layer_norm_eps_value_float");
 }
 
 TEST_P(Test_ONNX_layers, LayerNormNoFusion) {

@@ -276,23 +276,67 @@ public:
     std::string basePath;
 };
 
-static Mat extractConstant(const Ptr<ImportGraphWrapper>& net, int node_id, int input_id)
+// Reads an initializer or a Constant node ("value" or "value_float") feeding the input.
+static bool tryExtractConstant(const Ptr<ImportGraphWrapper>& net, int node_id, int input_id, Mat& value)
 {
     auto onnx_net = net.dynamicCast<ONNXGraphWrapper>();
     int initializer_id = onnx_net->getInputInitializerId(node_id, input_id);
     if (initializer_id != -1)
     {
-        return onnx_net->getMatFromInitializer(initializer_id);
+        value = onnx_net->getMatFromInitializer(initializer_id);
+        return true;
     }
-    else
+    int constant_id = Subgraph::getInputNodeId(net, net->getNode(node_id), input_id);
+    if (constant_id < 0)
+        return false;
+    Ptr<ImportNodeWrapper> constant_ptr = net->getNode(constant_id);
+    if (constant_ptr->getType() != "Constant")
+        return false;
+    const opencv_onnx::NodeProto* constant_node = constant_ptr.dynamicCast<ONNXNodeWrapper>()->node;
+    for (int i = 0; i < constant_node->attribute_size(); ++i)
     {
-        const Ptr<ImportNodeWrapper> node = net->getNode(node_id);
-        int constant_id = Subgraph::getInputNodeId(net, node, input_id);
-        Ptr<ImportNodeWrapper> constant_ptr = net->getNode(constant_id);
-        opencv_onnx::NodeProto* constant_node = constant_ptr.dynamicCast<ONNXNodeWrapper>()->node;
-        opencv_onnx::TensorProto constant_proto = constant_node->attribute(0).t();
-        return getMatFromTensor(constant_proto, false, onnx_net->basePath);
+        const opencv_onnx::AttributeProto& attr = constant_node->attribute(i);
+        if (attr.name() == "value")
+        {
+            value = getMatFromTensor(attr.t(), false, onnx_net->basePath);
+            return true;
+        }
+        if (attr.name() == "value_float")
+        {
+            value = Mat(std::vector<int>(), CV_32F, Scalar(attr.f()));
+            return true;
+        }
     }
+    return false;
+}
+
+// Rank above 1 (e.g. [1,1,1]) would broadcast the data to a higher rank, so it is not a scalar.
+static bool extractScalar(Mat m, float& value)
+{
+    if (m.empty() || m.total() != 1 || m.dims > 1)
+        return false;
+    m.convertTo(m, CV_32F);
+    value = m.at<float>(0);
+    return true;
+}
+
+static bool extractInt64(const Ptr<ImportGraphWrapper>& net, int node_id, int input_id, int idx, int64_t& value)
+{
+    Mat m;
+    if (!tryExtractConstant(net, node_id, input_id, m) || (m.depth() != CV_32S && m.depth() != CV_64S) ||
+        (int)m.total() <= idx)
+        return false;
+    m.convertTo(m, CV_64S);
+    value = m.ptr<int64_t>()[idx];
+    return true;
+}
+
+// `other_id` is the non-constant operand, so commutative operands may come in either order.
+static bool extractScalarOperand(const Ptr<ImportGraphWrapper>& net, int node_id, int other_id, float& value)
+{
+    int input_id = Subgraph::getInputNodeId(net, net->getNode(node_id), 0) == other_id ? 1 : 0;
+    Mat m;
+    return tryExtractConstant(net, node_id, input_id, m) && extractScalar(m, value);
 }
 
 static std::string getInputName(const Ptr<ImportGraphWrapper>& net, int node_id, int input_id) {
@@ -567,24 +611,33 @@ class AttentionSubGraph : public Subgraph {
             // get attrs - qkv_hidden_sizes
             qkv_hidden_sizes.clear();
             auto fill_qkv_hidden_sizes = [&] (const int slice_node_id) {
-                int slice_start = extractConstant(net, matchedNodesIds[slice_node_id], 1).at<int64_t>(0);
-                int slice_end = extractConstant(net, matchedNodesIds[slice_node_id], 2).at<int64_t>(0);
+                int64_t start64, end64;
+                if (!extractInt64(net, matchedNodesIds[slice_node_id], 1, 0, start64) ||
+                    !extractInt64(net, matchedNodesIds[slice_node_id], 2, 0, end64))
+                    return false;
+                int slice_start = (int)start64, slice_end = (int)end64;
                 if (slice_end == std::numeric_limits<int>::max()) {
                     qkv_hidden_sizes.push_back(0); // workaround for Slice with end=INT_MAX
                 } else {
                     int64_t hidden_size = static_cast<int64_t>(slice_end - slice_start);
                     qkv_hidden_sizes.push_back(hidden_size);
                 }
+                return true;
             };
-            fill_qkv_hidden_sizes(slice_q);
-            fill_qkv_hidden_sizes(slice_k);
-            fill_qkv_hidden_sizes(slice_v); // TODO: take care of INT64_MAX
+            if (!fill_qkv_hidden_sizes(slice_q) || !fill_qkv_hidden_sizes(slice_k) ||
+                !fill_qkv_hidden_sizes(slice_v)) // TODO: take care of INT64_MAX
+                return false;
             CV_CheckEQ(qkv_hidden_sizes.size(), static_cast<size_t>(3), "ONNXSimplifier/Attention: invalid qkv hidden sizes");
             CV_CheckEQ(int(qkv_hidden_sizes[0]), int(qkv_hidden_sizes[1]), "ONNXSimplifier/Attention: invalid qkv hidden sizes, q_hidden_size == v_hidden_size is required");
             // get attrs - num_heads, scale
-            num_heads = extractConstant(net, matchedNodesIds[reshape_q], 1).at<int64_t>(1);
-            scale = extractConstant(net, matchedNodesIds[div_q], 1).at<float>(0);
-            output_ndims = extractConstant(net, matchedNodesIds[last_reshape], 1).size[0];
+            int64_t num_heads64;
+            Mat scale_mat, shape_mat;
+            if (!extractInt64(net, matchedNodesIds[reshape_q], 1, 1, num_heads64) ||
+                !tryExtractConstant(net, matchedNodesIds[div_q], 1, scale_mat) || !extractScalar(scale_mat, scale) ||
+                !tryExtractConstant(net, matchedNodesIds[last_reshape], 1, shape_mat) || shape_mat.empty())
+                return false;
+            num_heads = (int)num_heads64;
+            output_ndims = shape_mat.size[0];
 
             // get names
             weight_name = getInputName(net, matchedNodesIds[att_matmul], 1);
@@ -678,24 +731,31 @@ class AttentionSingleHeadSubGraph : public Subgraph {
             // get attrs - qkv_hidden_sizes
             qkv_hidden_sizes.clear();
             auto fill_qkv_hidden_sizes = [&] (const int slice_node_id) {
-                int slice_start = extractConstant(net, matchedNodesIds[slice_node_id], 1).at<int64_t>(0);
-                int slice_end = extractConstant(net, matchedNodesIds[slice_node_id], 2).at<int64_t>(0);
+                int64_t start64, end64;
+                if (!extractInt64(net, matchedNodesIds[slice_node_id], 1, 0, start64) ||
+                    !extractInt64(net, matchedNodesIds[slice_node_id], 2, 0, end64))
+                    return false;
+                int slice_start = (int)start64, slice_end = (int)end64;
                 if (slice_end == std::numeric_limits<int>::max()) {
                     qkv_hidden_sizes.push_back(0); // workaround for Slice with end=INT_MAX
                 } else {
                     int64_t hidden_size = static_cast<int64_t>(slice_end - slice_start);
                     qkv_hidden_sizes.push_back(hidden_size);
                 }
+                return true;
             };
-            fill_qkv_hidden_sizes(slice_q);
-            fill_qkv_hidden_sizes(slice_k);
-            fill_qkv_hidden_sizes(slice_v);
+            if (!fill_qkv_hidden_sizes(slice_q) || !fill_qkv_hidden_sizes(slice_k) ||
+                !fill_qkv_hidden_sizes(slice_v))
+                return false;
             CV_CheckEQ(qkv_hidden_sizes.size(), static_cast<size_t>(3), "ONNXSimplifier/Attention: invalid qkv hidden sizes");
             CV_CheckEQ(int(qkv_hidden_sizes[0]), int(qkv_hidden_sizes[1]), "ONNXSimplifier/Attention: invalid qkv hidden sizes, q_hidden_size == v_hidden_size is required");
             // get attrs - num_heads, scale
             num_heads = 1;
-            scale = extractConstant(net, matchedNodesIds[div_q], 1).at<float>(0);
-            output_ndims = extractConstant(net, matchedNodesIds[last_reshape], 1).size[0];
+            Mat scale_mat, shape_mat;
+            if (!tryExtractConstant(net, matchedNodesIds[div_q], 1, scale_mat) || !extractScalar(scale_mat, scale) ||
+                !tryExtractConstant(net, matchedNodesIds[last_reshape], 1, shape_mat) || shape_mat.empty())
+                return false;
+            output_ndims = shape_mat.size[0];
 
             // get names
             weight_name = getInputName(net, matchedNodesIds[att_matmul], 1);
@@ -766,9 +826,9 @@ public:
     {
         int input = addNodeToMatch("");
         div = addNodeToMatch("Div", input, addNodeToMatch("") /* B=sqrt(2) */ );
-        int erf = addNodeToMatch("Erf", div);
+        erf = addNodeToMatch("Erf", div);
         add = addNodeToMatch("Add", erf, addNodeToMatch("") /* B=1 */ );
-        int mul = addNodeToMatch("Mul", input, add);
+        mul = addNodeToMatch("Mul", input, add);
         mul2 = addNodeToMatch("Mul", mul, addNodeToMatch("") /* B=0.5 */) ;
 
         setFusedNode("Gelu", input);
@@ -779,28 +839,23 @@ public:
     {
         if (Subgraph::match(net, nodeId, matchedNodesIds))
         {
-            // Check Div[B=sqrt(2)]
-            float divisor = extractConstant(net, matchedNodesIds[div], 1).at<float>(0);
-            if (std::fabs(divisor - M_SQRT2) >= std::numeric_limits<float>::epsilon())
+            float divisor, add_const, mul_const;
+            Mat div_mat;
+            if (!tryExtractConstant(net, matchedNodesIds[div], 1, div_mat) || !extractScalar(div_mat, divisor) ||
+                !extractScalarOperand(net, matchedNodesIds[add], matchedNodesIds[erf], add_const) ||
+                !extractScalarOperand(net, matchedNodesIds[mul2], matchedNodesIds[mul], mul_const))
                 return false;
 
-            // Check Add[B=1]
-            float add_const = extractConstant(net, matchedNodesIds[add], 1).at<float>(0);
-            if (std::fabs(add_const - 1.f) >= std::numeric_limits<float>::epsilon())
-                return false;
-
-            // Check Mul[B=0.5]
-            float mul_const = extractConstant(net, matchedNodesIds[mul2], 1).at<float>(0);
-            if (std::fabs(mul_const - 0.5f) >= std::numeric_limits<float>::epsilon())
-                return false;
-
-            return true;
+            // Check Div[B=sqrt(2)], Add[B=1], Mul[B=0.5]
+            return std::fabs(divisor - M_SQRT2) < std::numeric_limits<float>::epsilon() &&
+                   std::fabs(add_const - 1.f) < std::numeric_limits<float>::epsilon() &&
+                   std::fabs(mul_const - 0.5f) < std::numeric_limits<float>::epsilon();
         }
         return false;
     }
 
 private:
-    int div, add, mul2;
+    int div, erf, add, mul, mul2;
 };
 
 /*  Fusion for GeluApproximation.
@@ -823,13 +878,13 @@ public:
     {
         int input = addNodeToMatch("");
         int mul0 = addNodeToMatch("Mul", input, input);
-        int mul1 = addNodeToMatch("Mul", input, mul0);
+        mul1 = addNodeToMatch("Mul", input, mul0);
         mul2 = addNodeToMatch("Mul", addNodeToMatch("") /* A=0.044714998453855515 */, mul1);
-        int add0 = addNodeToMatch("Add", input, mul2);
+        add0 = addNodeToMatch("Add", input, mul2);
         mul3 = addNodeToMatch("Mul", addNodeToMatch("") /* A=sqrt(2/pie) */, add0);
-        int tanh = addNodeToMatch("Tanh", mul3);
-        add1 = addNodeToMatch("Add", addNodeToMatch("") /* A=1 */, tanh);
-        int mul4 = addNodeToMatch("Mul", input, add1);
+        tanh0 = addNodeToMatch("Tanh", mul3);
+        add1 = addNodeToMatch("Add", addNodeToMatch("") /* A=1 */, tanh0);
+        mul4 = addNodeToMatch("Mul", input, add1);
         mul5 = addNodeToMatch("Mul", addNodeToMatch("") /* A=0.5 */, mul4);
 
         setFusedNode("GeluApproximation", input);
@@ -840,33 +895,24 @@ public:
     {
         if (Subgraph::match(net, nodeId, matchedNodesIds))
         {
-            // Check Mul[A=0.044714998453855515]
-            float coef = extractConstant(net, matchedNodesIds[mul2], 0).at<float>(0);
-            if (coef - 0.044714998453855515 >= 1e-6)
+            float coef, sqrt_2_pie, add_const, mul_const;
+            if (!extractScalarOperand(net, matchedNodesIds[mul2], matchedNodesIds[mul1], coef) ||
+                !extractScalarOperand(net, matchedNodesIds[mul3], matchedNodesIds[add0], sqrt_2_pie) ||
+                !extractScalarOperand(net, matchedNodesIds[add1], matchedNodesIds[tanh0], add_const) ||
+                !extractScalarOperand(net, matchedNodesIds[mul5], matchedNodesIds[mul4], mul_const))
                 return false;
 
-            // Check Mul[A=sqrt(2/pie)]
-            float sqrt_2_pie = extractConstant(net, matchedNodesIds[mul3], 0).at<float>(0);
-            if (sqrt_2_pie - 0.7978845834732056 >= 1e-6)
-                return false;
-
-            // Check Add[A=1]
-            float add_const = extractConstant(net, matchedNodesIds[add1], 0).at<float>(0);
-            if (add_const - 1.f >= 1e-6)
-                return false;
-
-            // Check Mul[A=0.5]
-            float mul_const = extractConstant(net, matchedNodesIds[mul5], 0).at<float>(0);
-            if (mul_const - 0.5f >= 1e-6)
-                return false;
-
-            return true;
+            // Check Mul[A=0.044714998453855515], Mul[A=sqrt(2/pie)], Add[A=1], Mul[A=0.5]
+            return std::fabs(coef - 0.044714998453855515) < 1e-6 &&
+                   std::fabs(sqrt_2_pie - 0.7978845834732056) < 1e-6 &&
+                   std::fabs(add_const - 1.f) < 1e-6 &&
+                   std::fabs(mul_const - 0.5f) < 1e-6;
         }
         return false;
     }
 
 private:
-    int mul2, mul3, add1, mul5;
+    int mul1, mul2, add0, mul3, tanh0, add1, mul4, mul5;
 };
 
 /*  Fusion for LayerNormalization.
@@ -932,8 +978,10 @@ public:
     {
         if (Subgraph::match(net, nodeId, matchedNodesIds))
         {
-            float pow_exp = extractConstant(net, matchedNodesIds[pow], 1).at<float>(0);
-            if (pow_exp - 2 > 1e-5) // not pow(2)
+            float pow_exp;
+            Mat pow_mat;
+            if (!tryExtractConstant(net, matchedNodesIds[pow], 1, pow_mat) || !extractScalar(pow_mat, pow_exp) ||
+                std::fabs(pow_exp - 2) > 1e-5)
                 return false;
 
             std::vector<int64_t> axes = extractAxis(net, matchedNodesIds[mean]);
@@ -987,7 +1035,9 @@ public:
             }
             axis = axes[0];
 
-            epsilon = extractConstant(net, matchedNodesIds[add], 1).at<float>(0);
+            Mat eps_mat;
+            if (!tryExtractConstant(net, matchedNodesIds[add], 1, eps_mat) || !extractScalar(eps_mat, epsilon))
+                return false;
 
             weight_name = getInputName(net, matchedNodesIds[mul], 1);
             bias_name = getInputName(net, matchedNodesIds[bias], 1);
@@ -1473,21 +1523,37 @@ public:
             if (!extractValue(net, matchedNodesIds[init], value_ConstantOfShape)) {
                 return false;
             }
-            std::vector<int> input_ConstantOfShape = extractConstant(net, matchedNodesIds[init], 0);
+            Mat input_ConstantOfShape_mat;
+            if (!tryExtractConstant(net, matchedNodesIds[init], 0, input_ConstantOfShape_mat)) {
+                return false;
+            }
+            std::vector<int> input_ConstantOfShape = input_ConstantOfShape_mat;
             if (input_ConstantOfShape.size() != static_cast<size_t>(1)) {
                 return false;
             }
-            std::vector<int> B_Mul = extractConstant(net, matchedNodesIds[mul], 1);
+            Mat B_Mul_mat;
+            if (!tryExtractConstant(net, matchedNodesIds[mul], 1, B_Mul_mat)) {
+                return false;
+            }
+            std::vector<int> B_Mul = B_Mul_mat;
             if (B_Mul.size() != static_cast<size_t>(1)) {
                 return false;
             }
 
-            std::vector<int> A_Equal = extractConstant(net, matchedNodesIds[condition], 0);
+            Mat A_Equal_mat;
+            if (!tryExtractConstant(net, matchedNodesIds[condition], 0, A_Equal_mat)) {
+                return false;
+            }
+            std::vector<int> A_Equal = A_Equal_mat;
             if (A_Equal.size() != static_cast<size_t>(input_ConstantOfShape[0])) {
                 return false;
             }
 
-            std::vector<int> Y_Where = extractConstant(net, matchedNodesIds[where], 2);
+            Mat Y_Where_mat;
+            if (!tryExtractConstant(net, matchedNodesIds[where], 2, Y_Where_mat)) {
+                return false;
+            }
+            std::vector<int> Y_Where = Y_Where_mat;
             if (Y_Where.size() != A_Equal.size()) {
                 return false;
             }
