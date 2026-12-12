@@ -105,6 +105,7 @@ TEST_F(Test_Graph_Simplifier, HardSwishSubgraph) {
 
 TEST_F(Test_Graph_Simplifier, CeluSubgraph) {
     test_conformance("test_celu_expanded", "Celu");
+    test("celu_mul_alpha_second", "Celu");
 }
 
 TEST_F(Test_Graph_Simplifier, NormalizeSubgraph) {

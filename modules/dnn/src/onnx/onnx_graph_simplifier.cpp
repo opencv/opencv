@@ -1240,55 +1240,15 @@ public:
         setFusedNode("Celu", input);
     }
 
-    // Reads a scalar float alpha from an initializer or a Constant node ("value" or "value_float").
-    // Returns false for anything else, e.g. CastLike as in the ONNX Celu function body.
-    // Alpha must have rank 0 or 1: a one-element tensor of higher rank, e.g. [1,1,1],
-    // broadcasts the data to that rank, which the fused Celu layer would not do.
-    static bool extractAlpha(const Ptr<ImportGraphWrapper>& net, int node_id, int input_id, float& alpha_value)
-    {
-        auto onnx_net = net.dynamicCast<ONNXGraphWrapper>();
-        Mat alpha_mat;
-        int initializer_id = onnx_net->getInputInitializerId(node_id, input_id);
-        if (initializer_id != -1)
-            alpha_mat = onnx_net->getMatFromInitializer(initializer_id);
-        else
-        {
-            int const_id = getInputNodeId(net, net->getNode(node_id), input_id);
-            if (const_id < 0)
-                return false;
-            Ptr<ImportNodeWrapper> alpha_ptr = net->getNode(const_id);
-            if (alpha_ptr->getType() != "Constant")
-                return false;
-            const opencv_onnx::NodeProto* alpha_node = alpha_ptr.dynamicCast<ONNXNodeWrapper>()->node;
-            for (int i = 0; i < alpha_node->attribute_size(); i++)
-            {
-                const opencv_onnx::AttributeProto& attr = alpha_node->attribute(i);
-                if (attr.name() == "value_float")
-                {
-                    alpha_value = attr.f();
-                    return true;
-                }
-                if (attr.name() == "value")
-                    alpha_mat = getMatFromTensor(attr.t(), false, onnx_net->basePath);
-            }
-        }
-        if (alpha_mat.total() != 1 || alpha_mat.dims > 1 || alpha_mat.depth() != CV_32F)
-            return false;
-        alpha_value = alpha_mat.at<float>(0);
-        return true;
-    }
-
     virtual bool match(const Ptr<ImportGraphWrapper>& net, int nodeId,
                        std::vector<int>& matchedNodesIds) CV_OVERRIDE
     {
         if (Subgraph::match(net, nodeId, matchedNodesIds))
         {
-            // Mul is commutative, so alpha may be either of its inputs.
-            const Ptr<ImportNodeWrapper> mul_node = net->getNode(matchedNodesIds[mul]);
-            int mul_alpha_input = getInputNodeId(net, mul_node, 0) == matchedNodesIds[elu] ? 1 : 0;
-            float alpha_div = 0.f, alpha_mul = 0.f;
-            if (!extractAlpha(net, matchedNodesIds[div], 1, alpha_div) ||
-                !extractAlpha(net, matchedNodesIds[mul], mul_alpha_input, alpha_mul))
+            float alpha_div, alpha_mul;
+            Mat div_mat;
+            if (!tryExtractConstant(net, matchedNodesIds[div], 1, div_mat) || !extractScalar(div_mat, alpha_div) ||
+                !extractScalarOperand(net, matchedNodesIds[mul], matchedNodesIds[elu], alpha_mul))
                 return false;
             float alpha_elu = 1.f;
 
