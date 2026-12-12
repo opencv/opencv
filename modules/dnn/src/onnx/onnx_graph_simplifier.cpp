@@ -310,13 +310,6 @@ static bool tryExtractConstant(const Ptr<ImportGraphWrapper>& net, int node_id, 
     return false;
 }
 
-static Mat extractConstant(const Ptr<ImportGraphWrapper>& net, int node_id, int input_id)
-{
-    Mat value;
-    tryExtractConstant(net, node_id, input_id, value);
-    return value;
-}
-
 // Rank above 1 (e.g. [1,1,1]) would broadcast the data to a higher rank, so it is not a scalar.
 static bool extractScalar(Mat m, float& value)
 {
@@ -324,6 +317,17 @@ static bool extractScalar(Mat m, float& value)
         return false;
     m.convertTo(m, CV_32F);
     value = m.at<float>(0);
+    return true;
+}
+
+static bool extractInt64(const Ptr<ImportGraphWrapper>& net, int node_id, int input_id, int idx, int64_t& value)
+{
+    Mat m;
+    if (!tryExtractConstant(net, node_id, input_id, m) || (m.depth() != CV_32S && m.depth() != CV_64S) ||
+        (int)m.total() <= idx)
+        return false;
+    m.convertTo(m, CV_64S);
+    value = m.ptr<int64_t>()[idx];
     return true;
 }
 
@@ -607,24 +611,33 @@ class AttentionSubGraph : public Subgraph {
             // get attrs - qkv_hidden_sizes
             qkv_hidden_sizes.clear();
             auto fill_qkv_hidden_sizes = [&] (const int slice_node_id) {
-                int slice_start = extractConstant(net, matchedNodesIds[slice_node_id], 1).at<int64_t>(0);
-                int slice_end = extractConstant(net, matchedNodesIds[slice_node_id], 2).at<int64_t>(0);
+                int64_t start64, end64;
+                if (!extractInt64(net, matchedNodesIds[slice_node_id], 1, 0, start64) ||
+                    !extractInt64(net, matchedNodesIds[slice_node_id], 2, 0, end64))
+                    return false;
+                int slice_start = (int)start64, slice_end = (int)end64;
                 if (slice_end == std::numeric_limits<int>::max()) {
                     qkv_hidden_sizes.push_back(0); // workaround for Slice with end=INT_MAX
                 } else {
                     int64_t hidden_size = static_cast<int64_t>(slice_end - slice_start);
                     qkv_hidden_sizes.push_back(hidden_size);
                 }
+                return true;
             };
-            fill_qkv_hidden_sizes(slice_q);
-            fill_qkv_hidden_sizes(slice_k);
-            fill_qkv_hidden_sizes(slice_v); // TODO: take care of INT64_MAX
+            if (!fill_qkv_hidden_sizes(slice_q) || !fill_qkv_hidden_sizes(slice_k) ||
+                !fill_qkv_hidden_sizes(slice_v)) // TODO: take care of INT64_MAX
+                return false;
             CV_CheckEQ(qkv_hidden_sizes.size(), static_cast<size_t>(3), "ONNXSimplifier/Attention: invalid qkv hidden sizes");
             CV_CheckEQ(int(qkv_hidden_sizes[0]), int(qkv_hidden_sizes[1]), "ONNXSimplifier/Attention: invalid qkv hidden sizes, q_hidden_size == v_hidden_size is required");
             // get attrs - num_heads, scale
-            num_heads = extractConstant(net, matchedNodesIds[reshape_q], 1).at<int64_t>(1);
-            scale = extractConstant(net, matchedNodesIds[div_q], 1).at<float>(0);
-            output_ndims = extractConstant(net, matchedNodesIds[last_reshape], 1).size[0];
+            int64_t num_heads64;
+            Mat scale_mat, shape_mat;
+            if (!extractInt64(net, matchedNodesIds[reshape_q], 1, 1, num_heads64) ||
+                !tryExtractConstant(net, matchedNodesIds[div_q], 1, scale_mat) || !extractScalar(scale_mat, scale) ||
+                !tryExtractConstant(net, matchedNodesIds[last_reshape], 1, shape_mat) || shape_mat.empty())
+                return false;
+            num_heads = (int)num_heads64;
+            output_ndims = shape_mat.size[0];
 
             // get names
             weight_name = getInputName(net, matchedNodesIds[att_matmul], 1);
@@ -718,24 +731,31 @@ class AttentionSingleHeadSubGraph : public Subgraph {
             // get attrs - qkv_hidden_sizes
             qkv_hidden_sizes.clear();
             auto fill_qkv_hidden_sizes = [&] (const int slice_node_id) {
-                int slice_start = extractConstant(net, matchedNodesIds[slice_node_id], 1).at<int64_t>(0);
-                int slice_end = extractConstant(net, matchedNodesIds[slice_node_id], 2).at<int64_t>(0);
+                int64_t start64, end64;
+                if (!extractInt64(net, matchedNodesIds[slice_node_id], 1, 0, start64) ||
+                    !extractInt64(net, matchedNodesIds[slice_node_id], 2, 0, end64))
+                    return false;
+                int slice_start = (int)start64, slice_end = (int)end64;
                 if (slice_end == std::numeric_limits<int>::max()) {
                     qkv_hidden_sizes.push_back(0); // workaround for Slice with end=INT_MAX
                 } else {
                     int64_t hidden_size = static_cast<int64_t>(slice_end - slice_start);
                     qkv_hidden_sizes.push_back(hidden_size);
                 }
+                return true;
             };
-            fill_qkv_hidden_sizes(slice_q);
-            fill_qkv_hidden_sizes(slice_k);
-            fill_qkv_hidden_sizes(slice_v);
+            if (!fill_qkv_hidden_sizes(slice_q) || !fill_qkv_hidden_sizes(slice_k) ||
+                !fill_qkv_hidden_sizes(slice_v))
+                return false;
             CV_CheckEQ(qkv_hidden_sizes.size(), static_cast<size_t>(3), "ONNXSimplifier/Attention: invalid qkv hidden sizes");
             CV_CheckEQ(int(qkv_hidden_sizes[0]), int(qkv_hidden_sizes[1]), "ONNXSimplifier/Attention: invalid qkv hidden sizes, q_hidden_size == v_hidden_size is required");
             // get attrs - num_heads, scale
             num_heads = 1;
-            scale = extractConstant(net, matchedNodesIds[div_q], 1).at<float>(0);
-            output_ndims = extractConstant(net, matchedNodesIds[last_reshape], 1).size[0];
+            Mat scale_mat, shape_mat;
+            if (!tryExtractConstant(net, matchedNodesIds[div_q], 1, scale_mat) || !extractScalar(scale_mat, scale) ||
+                !tryExtractConstant(net, matchedNodesIds[last_reshape], 1, shape_mat) || shape_mat.empty())
+                return false;
+            output_ndims = shape_mat.size[0];
 
             // get names
             weight_name = getInputName(net, matchedNodesIds[att_matmul], 1);
@@ -958,8 +978,10 @@ public:
     {
         if (Subgraph::match(net, nodeId, matchedNodesIds))
         {
-            float pow_exp = extractConstant(net, matchedNodesIds[pow], 1).at<float>(0);
-            if (pow_exp - 2 > 1e-5) // not pow(2)
+            float pow_exp;
+            Mat pow_mat;
+            if (!tryExtractConstant(net, matchedNodesIds[pow], 1, pow_mat) || !extractScalar(pow_mat, pow_exp) ||
+                std::fabs(pow_exp - 2) > 1e-5)
                 return false;
 
             std::vector<int64_t> axes = extractAxis(net, matchedNodesIds[mean]);
@@ -1013,7 +1035,9 @@ public:
             }
             axis = axes[0];
 
-            epsilon = extractConstant(net, matchedNodesIds[add], 1).at<float>(0);
+            Mat eps_mat;
+            if (!tryExtractConstant(net, matchedNodesIds[add], 1, eps_mat) || !extractScalar(eps_mat, epsilon))
+                return false;
 
             weight_name = getInputName(net, matchedNodesIds[mul], 1);
             bias_name = getInputName(net, matchedNodesIds[bias], 1);
@@ -1499,21 +1523,37 @@ public:
             if (!extractValue(net, matchedNodesIds[init], value_ConstantOfShape)) {
                 return false;
             }
-            std::vector<int> input_ConstantOfShape = extractConstant(net, matchedNodesIds[init], 0);
+            Mat input_ConstantOfShape_mat;
+            if (!tryExtractConstant(net, matchedNodesIds[init], 0, input_ConstantOfShape_mat)) {
+                return false;
+            }
+            std::vector<int> input_ConstantOfShape = input_ConstantOfShape_mat;
             if (input_ConstantOfShape.size() != static_cast<size_t>(1)) {
                 return false;
             }
-            std::vector<int> B_Mul = extractConstant(net, matchedNodesIds[mul], 1);
+            Mat B_Mul_mat;
+            if (!tryExtractConstant(net, matchedNodesIds[mul], 1, B_Mul_mat)) {
+                return false;
+            }
+            std::vector<int> B_Mul = B_Mul_mat;
             if (B_Mul.size() != static_cast<size_t>(1)) {
                 return false;
             }
 
-            std::vector<int> A_Equal = extractConstant(net, matchedNodesIds[condition], 0);
+            Mat A_Equal_mat;
+            if (!tryExtractConstant(net, matchedNodesIds[condition], 0, A_Equal_mat)) {
+                return false;
+            }
+            std::vector<int> A_Equal = A_Equal_mat;
             if (A_Equal.size() != static_cast<size_t>(input_ConstantOfShape[0])) {
                 return false;
             }
 
-            std::vector<int> Y_Where = extractConstant(net, matchedNodesIds[where], 2);
+            Mat Y_Where_mat;
+            if (!tryExtractConstant(net, matchedNodesIds[where], 2, Y_Where_mat)) {
+                return false;
+            }
+            std::vector<int> Y_Where = Y_Where_mat;
             if (Y_Where.size() != A_Equal.size()) {
                 return false;
             }
