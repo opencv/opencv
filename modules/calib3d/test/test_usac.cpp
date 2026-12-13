@@ -273,7 +273,10 @@ struct WeightedUsacScene
 
 static WeightedUsacScene makeWeightedUsacScene()
 {
+    cvtest::DefaultRngAuto rng_guard;
     cv::RNG& rng = cv::theRNG();
+    // Keep the input points independent of --test_seed.
+    rng.state = 809564;
     const double focal = 820.0;
     const double noise = 2.6;
     const double yaw = 0.075;
