@@ -1465,5 +1465,187 @@ TEST(Volume, issue_29763)
     ASSERT_EQ(points.total(), 0u) << "NaN projections must not touch any voxel";
 }
 
+
+// HashTSDF raycasting rasterizes the volume units into a depth buffer split across threads and
+// merges the partial buffers. The result must not depend on how the work is split.
+TEST(Volume, hashTsdfRaycastThreadIndependence)
+{
+    OpenCLStatusRevert oclStatus;
+    oclStatus.off();
+
+    struct ThreadsRestore
+    {
+        int saved = getNumThreads();
+        ~ThreadsRestore() { setNumThreads(saved); }
+    } threadsRestore;
+
+    VolumeSettings vs(VolumeType::HashTSDF);
+    // volume unit size = 16 * 0.00625 = 0.1, which has no exact binary representation
+    const float voxelSize = 0.00625f;
+    vs.setVoxelSize(voxelSize);
+    vs.setTsdfTruncateDistance(7 * voxelSize);
+    Volume volume(VolumeType::HashTSDF, vs);
+
+    Size frameSize(vs.getRaycastWidth(), vs.getRaycastHeight());
+    Matx33f intrIntegrate;
+    vs.getCameraIntegrateIntrinsics(intrIntegrate);
+    Ptr<Scene> scene = Scene::create(frameSize, intrIntegrate, vs.getDepthFactor(), false);
+    std::vector<Affine3f> poses = scene->getPoses();
+
+    // integrate once: integration itself is not required to be deterministic
+    volume.integrate(scene->depth(poses[0]), poses[0].matrix);
+
+    Mat refPoints, refNormals;
+    setNumThreads(1);
+    volume.raycast(poses[0].matrix, refPoints, refNormals);
+
+    Mat goods;
+    finiteMask(refPoints, goods);
+    const int valid = countNonZero(goods);
+    ASSERT_GT(valid, 0) << "the scene must produce some surface";
+    ASSERT_LT(valid, (int)refPoints.total()) << "the scene must also have background";
+
+    ASSERT_FALSE(refNormals.empty());
+    ASSERT_TRUE(refPoints.isContinuous() && refNormals.isContinuous());
+
+    // Test different thread counts, including uneven volume unit partitions
+    for (int threads : {2, 5, 11})
+    {
+        SCOPED_TRACE(cv::format("threads = %d", threads));
+
+        Mat points, normals;
+        setNumThreads(threads);
+        volume.raycast(poses[0].matrix, points, normals);
+
+        // sizes and types must match before comparing raw memory
+        ASSERT_EQ(refPoints.size(), points.size());
+        ASSERT_EQ(refPoints.type(), points.type());
+        ASSERT_EQ(refNormals.size(), normals.size());
+        ASSERT_EQ(refNormals.type(), normals.type());
+        ASSERT_TRUE(points.isContinuous() && normals.isContinuous());
+
+        // invalid pixels are filled with the same NaN pattern, so a bitwise comparison is enough
+        EXPECT_EQ(0, memcmp(refPoints.data, points.data, refPoints.total() * refPoints.elemSize()));
+        EXPECT_EQ(0, memcmp(refNormals.data, normals.data, refNormals.total() * refNormals.elemSize()));
+    }
+}
+
+// Small HashTSDF scenes for the rasterized raycasting start, volume unit size = 16 * 0.00625 = 0.1
+static VolumeSettings makeHashTsdfSettings(const Matx33f& intr, Size frameSize, float maxDepth)
+{
+    VolumeSettings vs(VolumeType::HashTSDF);
+    const float voxelSize = 0.00625f;
+    vs.setVoxelSize(voxelSize);
+    vs.setTsdfTruncateDistance(7 * voxelSize);
+    vs.setMaxDepth(maxDepth);
+    vs.setVolumePose(Matx44f::eye());
+    vs.setCameraIntegrateIntrinsics(intr);
+    vs.setIntegrateWidth(frameSize.width);
+    vs.setIntegrateHeight(frameSize.height);
+    return vs;
+}
+
+static void expectSurfaceDepth(const Mat& points, const Rect& roi, float expectedZ, float tolerance)
+{
+    int invalid = 0;
+    float maxError = 0.f;
+    for (int y = roi.y; y < roi.y + roi.height; y++)
+    {
+        for (int x = roi.x; x < roi.x + roi.width; x++)
+        {
+            const Vec4f p = points.at<Vec4f>(y, x);
+            if (!std::isfinite(p[2]))
+                invalid++;
+            else
+                maxError = std::max(maxError, std::abs(p[2] - expectedZ));
+        }
+    }
+    EXPECT_EQ(0, invalid) << "rays missed the surface";
+    EXPECT_LE(maxError, tolerance);
+}
+
+// A surface just inside maxDepth must not be classified as background.
+TEST(Volume, hashTsdfRaycastNearFarPlane)
+{
+    OpenCLStatusRevert oclStatus;
+    oclStatus.off();
+
+    const Matx33f intr(64, 0, 32, 0, 64, 24, 0, 0, 1);
+    VolumeSettings vs = makeHashTsdfSettings(intr, Size(64, 48), 4.f);
+    Volume volume(VolumeType::HashTSDF, vs);
+
+    // A plane with a vertical edge. The second frame adds volume units closer to the camera.
+    Mat depth(48, 64, CV_32F, Scalar(2.00615f * vs.getDepthFactor()));
+    depth.colRange(0, 9).setTo(0);
+    volume.integrate(depth, Matx44f::eye());
+    Matx44f second = Matx44f::eye();
+    second(0, 3) = -3.4f;
+    second(1, 3) = 3.f;
+    volume.integrate(depth, second);
+
+    // The camera looks along +X; the center ray hits the plane edge at z = 3.9924
+    const Matx44f view(0, 0, 1, -4.699997f,
+                       0, 1, 0, 0.03f,
+                       -1, 0, 0, 2.003f,
+                       0, 0, 0, 1);
+    Mat points, normals;
+    volume.raycast(view, 48, 64, intr, points, normals);
+
+    expectSurfaceDepth(points, Rect(32, 24, 1, 1), 3.9924f, vs.getVoxelSize());
+}
+
+// Volume units far to the side and just in front of the camera project far outside the image.
+// Raycasting must fall back to the original path instead of passing out-of-range coordinates
+// to the rasterizer: build with -fsanitize=float-cast-overflow to detect the overflow.
+TEST(Volume, hashTsdfRaycastProjectionRange)
+{
+    OpenCLStatusRevert oclStatus;
+    oclStatus.off();
+
+    const Matx33f intr(64, 0, 32, 0, 64, 24, 0, 0, 1);
+    VolumeSettings vs = makeHashTsdfSettings(intr, Size(64, 48), 2.1f);
+    Volume volume(VolumeType::HashTSDF, vs);
+
+    // Volume units with their nearest face at z = 1.9
+    Mat depth(48, 64, CV_32F, Scalar(2.f * vs.getDepthFactor()));
+    volume.integrate(depth, Matx44f::eye());
+
+    // The camera is 170 to the side and 0.000125 in front of that face, looking at another plane
+    Matx44f view = Matx44f::eye();
+    view(0, 3) = 170.f;
+    view(2, 3) = 1.9f - 0.000125f;
+    depth.setTo(1.55f * vs.getDepthFactor());
+    volume.integrate(depth, view);
+
+    const Matx33f raycastIntr(1700, 0, 15.5f, 0, 1700, 11.5f, 0, 0, 1);
+    Mat points, normals;
+    volume.raycast(view, 24, 32, raycastIntr, points, normals);
+
+    expectSurfaceDepth(points, Rect(0, 0, 32, 24), 1.55f, 2 * vs.getVoxelSize());
+}
+
+// The rasterized depth of a distant surface must be precise enough to start the rays before it.
+TEST(Volume, hashTsdfRaycastDistantSurface)
+{
+    OpenCLStatusRevert oclStatus;
+    oclStatus.off();
+
+    // A narrow field of view keeps the number of volume units small
+    const Size frameSize(64, 48);
+    const Matx33f intr(1280, 0, 31.5f, 0, 1280, 23.5f, 0, 0, 1);
+    VolumeSettings vs = makeHashTsdfSettings(intr, frameSize, 50.f);
+    Volume volume(VolumeType::HashTSDF, vs);
+
+    const float distance = 40.f;
+    Mat depth(frameSize, CV_32F, Scalar(distance * vs.getDepthFactor()));
+    volume.integrate(depth, Matx44f::eye());
+
+    Mat points, normals;
+    volume.raycast(Matx44f::eye(), frameSize.height, frameSize.width, intr, points, normals);
+
+    // Pixels at the edge of the integrated frustum may stay empty depending on the thread count
+    expectSurfaceDepth(points, Rect(2, 2, frameSize.width - 4, frameSize.height - 4), distance, 2 * vs.getVoxelSize());
+}
+
 }
 }  // namespace
