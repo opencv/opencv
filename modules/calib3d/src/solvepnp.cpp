@@ -255,9 +255,10 @@ bool solvePnPRansac(InputArray _opoints, InputArray _ipoints,
     CV_Assert((ipoints.rows == 1 && ipoints.channels() == 2) || ipoints.cols*ipoints.channels() == 2);
 
     // Read the guess before create(), which reallocates a CV_32F or 1x3 guess.
+    // As in solvePnPGeneric, only SOLVEPNP_ITERATIVE reads the guess.
     // An empty guess is treated as no guess.
     Mat rvec = Mat::zeros(3, 1, CV_64FC1), tvec = Mat::zeros(3, 1, CV_64FC1);
-    if (useExtrinsicGuess && (_rvec.empty() || _tvec.empty()))
+    if (flags != SOLVEPNP_ITERATIVE || _rvec.empty() || _tvec.empty())
         useExtrinsicGuess = false;
     if (useExtrinsicGuess)
     {

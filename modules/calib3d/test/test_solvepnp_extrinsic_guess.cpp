@@ -56,10 +56,31 @@ TEST(Calib3d_SolvePnPRansac, extrinsicGuess_invalid)
     std::vector<Point2d> img;
     projectPoints(obj, Vec3d(0.3, -0.2, 0.1), Vec3d(0.1, -0.2, 6.0), K, noArray(), img);
 
-    Mat r2 = Mat::zeros(2, 1, CV_64F), t3 = (Mat_<double>(3, 1) << 0, 0, 6);
+    Mat r2 = Mat::zeros(2, 1, CV_64F), t3 = (Mat_<double>(3, 1) << 0.0, 0.0, 6.0);
     EXPECT_THROW(solvePnPRansac(obj, img, K, noArray(), r2, t3, true), cv::Exception);
     Mat r3i = Mat::zeros(3, 1, CV_32S);
     EXPECT_THROW(solvePnPRansac(obj, img, K, noArray(), r3i, t3, true), cv::Exception);
+}
+
+TEST(Calib3d_SolvePnPRansac, extrinsicGuess_ignored_by_noniterative)
+{
+    // Only SOLVEPNP_ITERATIVE reads the guess, so other methods accept any preallocated output
+    const Matx33d K(800, 0, 320, 0, 800, 240, 0, 0, 1);
+    const std::vector<Point3d> obj = pnpTestCube(1.0, Point3d(0, 0, 0));
+    const Vec3d rGT(0.3, -0.2, 0.1), tGT(0.1, -0.2, 6.0);
+    std::vector<Point2d> img;
+    projectPoints(obj, rGT, tGT, K, noArray(), img);
+
+    const int methods[] = { SOLVEPNP_EPNP, SOLVEPNP_P3P };
+    for (int k = 0; k < 2; k++)
+    {
+        SCOPED_TRACE(cv::format("method=%d", methods[k]));
+        Mat rvec = Mat::zeros(2, 1, CV_64F), tvec = Mat::zeros(3, 1, CV_32S);
+        ASSERT_TRUE(solvePnPRansac(obj, img, K, noArray(), rvec, tvec, true, 100, 2.f, 0.99,
+                                   noArray(), methods[k]));
+        EXPECT_LE(rotationDistanceInf(rvec, rGT), 1e-5);
+        EXPECT_LE(cvtest::norm(tvec.reshape(1, 3), Mat(tGT), NORM_INF), 1e-4);
+    }
 }
 
 }} // namespace
