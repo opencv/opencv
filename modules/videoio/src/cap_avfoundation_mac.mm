@@ -73,7 +73,7 @@ public:
             return;
         CVPixelBufferRef pixelBuffer = static_cast<CVPixelBufferRef>(u->userdata);
         if (pixelBuffer) {
-            CVPixelBufferUnlockBaseAddress(pixelBuffer, kCVPixelBufferLock_ReadOnly);
+            CVPixelBufferUnlockBaseAddress(pixelBuffer, 0);
             CVBufferRelease(pixelBuffer);
         }
         delete u;
@@ -85,7 +85,8 @@ static CVPixelBufferMatAllocator g_CVPixelBufferMatAllocator;
 static cv::Mat wrapCVPixelBufferBGRA(CVPixelBufferRef pixelBuffer)
 {
     CVBufferRetain(pixelBuffer);
-    if (CVPixelBufferLockBaseAddress(pixelBuffer, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) {
+    // The returned Mat is writable, so lock the buffer for read/write access.
+    if (CVPixelBufferLockBaseAddress(pixelBuffer, 0) != kCVReturnSuccess) {
         CVBufferRelease(pixelBuffer);
         return cv::Mat();
     }
@@ -96,7 +97,7 @@ static cv::Mat wrapCVPixelBufferBGRA(CVPixelBufferRef pixelBuffer)
     const size_t rowBytes = CVPixelBufferGetBytesPerRow(pixelBuffer);
 
     if (!baseAddress || rowBytes == 0) {
-        CVPixelBufferUnlockBaseAddress(pixelBuffer, kCVPixelBufferLock_ReadOnly);
+        CVPixelBufferUnlockBaseAddress(pixelBuffer, 0);
         CVBufferRelease(pixelBuffer);
         return cv::Mat();
     }
