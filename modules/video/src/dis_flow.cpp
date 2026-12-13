@@ -41,7 +41,16 @@
 //M*/
 
 #include "precomp.hpp"
+// The patch-search kernels below only take the vector path when vlanes() <= 8.
+// AVX512_SKX's native 16-lane v_float32 would otherwise fall back to scalar,
+// so keep this file at 8 lanes there.
+#if CV_AVX512_SKX
+#define CV__SIMD_FORCE_WIDTH 256
+#endif
 #include "opencv2/core/hal/intrin.hpp"
+#if CV_AVX512_SKX
+#undef CV__SIMD_FORCE_WIDTH
+#endif
 #include "opencl_kernels_video.hpp"
 
 using namespace std;
