@@ -538,11 +538,28 @@ TEST(videoio_avfoundation, bgra_output_preserves_pixels_and_lifetime)
     EXPECT_EQ(firstRetrieve.data, secondRetrieve.data);
     EXPECT_EQ(0.0, cv::norm(firstReference, secondRetrieve, NORM_INF));
 
+    // The unrotated zero-copy Mat must permit in-place writes. Both aliases
+    // see the edit, but subsequent decoded frames must remain unchanged.
+    const Vec4b edited = Vec4b(255 - firstRetrieve.at<Vec4b>(0, 0)[0], 255 - firstRetrieve.at<Vec4b>(0, 0)[1],
+                              255 - firstRetrieve.at<Vec4b>(0, 0)[2], 255 - firstRetrieve.at<Vec4b>(0, 0)[3]);
+    firstRetrieve.at<Vec4b>(0, 0) = edited;
+    EXPECT_EQ(edited, secondRetrieve.at<Vec4b>(0, 0));
+    Mat thirdRetrieve;
+    ASSERT_TRUE(bgraCapture.retrieve(thirdRetrieve));
+    EXPECT_EQ(firstRetrieve.data, thirdRetrieve.data);
+    EXPECT_EQ(edited, thirdRetrieve.at<Vec4b>(0, 0));
+
     Mat heldFrame = firstRetrieve;
     Mat heldReference = firstRetrieve.clone();
     ASSERT_TRUE(bgraCapture.read(bgraFrame));
     ASSERT_EQ(CV_8UC4, bgraFrame.type());
     EXPECT_EQ(0.0, cv::norm(heldFrame, heldReference, NORM_INF));
+
+    // Compare the next frame against an independent, unmodified decoder.
+    ASSERT_TRUE(bgrCapture.grab());
+    ASSERT_TRUE(bgrCapture.read(bgrFrame));
+    cvtColor(bgraFrame, converted, COLOR_BGRA2BGR);
+    EXPECT_EQ(0.0, cv::norm(bgrFrame, converted, NORM_INF));
 
     UMat bgraUMat;
     ASSERT_TRUE(bgraCapture.grab());
@@ -563,6 +580,7 @@ TEST(videoio_avfoundation, bgra_output_preserves_pixels_and_lifetime)
     ASSERT_EQ(CV_8UC3, bgrFrame.type());
 
     bgraCapture.release();
+    EXPECT_EQ(0.0, cv::norm(heldFrame, heldReference, NORM_INF));
     bgrCapture.release();
     remove(videoFile.c_str());
 }
