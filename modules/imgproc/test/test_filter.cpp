@@ -1070,6 +1070,20 @@ TEST(Imgproc_Pyrdown, issue_12961)
 }
 
 
+typedef testing::TestWithParam<tuple<perf::MatDepth, int> > Imgproc_Laplacian_KernelType;
+
+// the 3x3 kernel used to be created with the source depth and filled with 9 doubles
+TEST_P(Imgproc_Laplacian_KernelType, unsupported_depth_throws)
+{
+    const int depth = get<0>(GetParam()), ksize = get<1>(GetParam());
+    Mat src(8, 8, CV_MAKETYPE(depth, 1), Scalar(1)), dst;
+    EXPECT_THROW(Laplacian(src, dst, -1, ksize), cv::Exception);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Imgproc_Laplacian_KernelType, testing::Combine(
+    testing::Values(CV_16F, CV_16BF, CV_Bool, CV_32U, CV_8F_E4M3FN, CV_8F_E4M3FNUZ),
+    testing::Values(1, 3)));
+
 // https://github.com/opencv/opencv/issues/16857
 TEST(Imgproc, filter_empty_src_16857)
 {
