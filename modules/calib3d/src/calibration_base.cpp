@@ -244,21 +244,18 @@ void cv::Rodrigues(InputArray _src, OutputArray _dst, OutputArray _jacobian)
         s = std::sqrt((r.x*r.x + r.y*r.y + r.z*r.z)*0.25);
         c = (R(0, 0) + R(1, 1) + R(2, 2) - 1)*0.5;
         c = c > 1. ? 1. : c < -1. ? -1. : c;
-        // atan2 keeps full accuracy near 0 and pi, where acos(c) loses up to half of the digits
         theta = std::atan2(s, c);
 
         if( s < 1e-5 )
         {
             if( c > 0 )
             {
-                // small angle: (R - R^T)/2 = sin(theta)*[n]_x and theta/sin(theta) = 1 + theta^2/6 + O(theta^4)
+                // theta/sin(theta) ~ 1 + theta^2/6
                 r *= 0.5*(1. + s*s/6.);
             }
             else
             {
-                // angle close to pi: the axis is read from the symmetric part
-                // (R + R^T)/2 - cos(theta)*I = (1 - cos(theta))*n*n^T,
-                // its sign from the skew-symmetric part R - R^T = 2*sin(theta)*[n]_x
+                // near pi: axis from the symmetric part, sign from r
                 Matx33d B = (R + R.t())*0.5 - c*Matx33d::eye();
                 int k = B(0, 0) >= B(1, 1) ? (B(0, 0) >= B(2, 2) ? 0 : 2) : (B(1, 1) >= B(2, 2) ? 1 : 2);
                 Point3d n(B(0, k), B(1, k), B(2, k));
@@ -270,12 +267,10 @@ void cv::Rodrigues(InputArray _src, OutputArray _dst, OutputArray _jacobian)
 
             if( jacobian.data )
             {
-                // dr = Jl^-1(r) * vee(dR*R^T), with the inverse left Jacobian of SO(3)
-                // Jl^-1(r) = I - [r]_x/2 + (1/theta^2 - sin(theta)/(2*theta*(1 - cos(theta))))*[r]_x^2
+                // dr = Jl^-1(r) * vee(dR*R^T)
                 double beta = c > 0 ? 1./12 : 1./(theta*theta) - s/(2*theta*(1 - c));
                 Matx33d rx(0, -r.z, r.y, r.z, 0, -r.x, -r.y, r.x, 0);
                 Matx33d Jinv = Matx33d::eye() - 0.5*rx + beta*(rx*rx);
-                // D(i, 3*a + b) = d vee(dR*R^T)_i / d R(a, b)
                 double D[3][9] = {{0}};
                 for( int b = 0; b < 3; b++ )
                 {

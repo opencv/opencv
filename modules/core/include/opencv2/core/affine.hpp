@@ -505,8 +505,7 @@ typename cv::Affine3<T>::Vec3 cv::Affine3<T>::rvec() const
             r *= 0.5*(1. + s*s/6.);
         else
         {
-            // Match Rodrigues: recover the axis from the symmetric part,
-            // and choose its sign using the skew-symmetric part.
+            // same as cv::Rodrigues near pi
             cv::Matx33d B = (R + R.t())*0.5 - c*cv::Matx33d::eye();
             int k = B(0, 0) >= B(1, 1) ? (B(0, 0) >= B(2, 2) ? 0 : 2) : (B(1, 1) >= B(2, 2) ? 1 : 2);
             cv::Vec3d n(B(0, k), B(1, k), B(2, k));
