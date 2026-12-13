@@ -437,11 +437,7 @@ TEST(Video_ECC_Test_Compute, properties) {
 
     testECCProperties(x, 1e-5f);
     testECCProperties(x_f64, 1e-5f);
-    // The former tolerance of 1 masked deviations as large as 0.51, and for the identities
-    // whose expected value is zero it accepted the whole documented range of ECC. What is
-    // left below comes from the saturation of the operands this test builds -- 2 * Y + X
-    // and X - R overflow the storage range -- rather than from the mean subtraction:
-    // 5.8e-3 for CV_8U and 2.0e-6 for CV_16U.
+    // Operands built here (2 * Y + X, X - R) saturate: up to 5.8e-3 for CV_8U, 2.0e-6 for CV_16U.
     testECCProperties(x_u8, 1e-2f);
     testECCProperties(x_u16, 1e-5f);
 }
@@ -453,9 +449,7 @@ static int triangleWave(int position, int period) {
     return position < period / 2 ? position : period - position;
 }
 
-// The coefficient must not depend on how the same pixel values are stored. Unsigned
-// multi-channel input used to skip the promotion that protected the mean subtraction and
-// returned roughly half of the correct coefficient (see the comment in computeECC).
+// The coefficient must not depend on how the same pixel values are stored.
 TEST(Video_ECC_Test_Compute, storage_type_invariance) {
     const int channelCounts[2] = {1, 3};
     const int storageDepths[3] = {CV_8U, CV_16U, CV_32F};
@@ -476,7 +470,7 @@ TEST(Video_ECC_Test_Compute, storage_type_invariance) {
             }
         }
 
-        // CV_64F avoids the unsigned saturation and integer-mean rounding paths
+        // reference: the same values stored as CV_64F
         const double expected = computeECC(templateImage, inputImage);
 
         for (int depthIndex = 0; depthIndex < 3; ++depthIndex) {
@@ -490,9 +484,7 @@ TEST(Video_ECC_Test_Compute, storage_type_invariance) {
     }
 }
 
-// computeECC(x, x) is 1 by definition, and the coefficient is bounded by [-1, 1].
-// Subtracting a mean that had been rounded to an integer work depth broke both: the
-// coefficient came out at 2.0 for this image.
+// computeECC(x, x) is 1, also when the mean falls halfway between two integer levels.
 TEST(Video_ECC_Test_Compute, self_correlation_unsigned) {
     const int channelCounts[2] = {1, 3};
     const int storageDepths[2] = {CV_8U, CV_16U};
