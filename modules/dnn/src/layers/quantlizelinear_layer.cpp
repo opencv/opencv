@@ -85,7 +85,10 @@ static void quantizeLinearChunk_f32_avx2(const float* src, _OutTp* dst,
 
 #endif
 
-#if !(defined(__x86_64__) || defined(_M_X64)) && (CV_SIMD || CV_SIMD_SCALABLE)
+// Not on 32-bit Arm: v_div there is a reciprocal estimate, which can flip a rounding tie.
+#if !(defined(__x86_64__) || defined(_M_X64)) && (CV_SIMD || CV_SIMD_SCALABLE) && \
+    !(CV_NEON && !CV_NEON_AARCH64)
+#define QUANTIZE_LINEAR_SIMD 1
 // Per-tensor float -> uint8/int8 with universal intrinsics; same math and clamping as the AVX2 path.
 static inline v_int32 quantizeLinearVec_f32(const float* src, const v_float32& vscale, const v_float32& vlo,
                                             const v_float32& vhi, const v_int32& vzp)
@@ -135,7 +138,7 @@ static bool quantizeLinearPerTensor_f32(const float* inp, _OutTp* out, float sca
         quantizeLinearChunk_f32_avx2(src, dst, scale, zp_i, lo_i, hi_i, len);
     });
     return true;
-#elif (CV_SIMD || CV_SIMD_SCALABLE)
+#elif defined(QUANTIZE_LINEAR_SIMD)
     // 64k elements per stripe: one stripe per 1k elements costs more in dispatch than the work
     quantizeLinearStriped(inp, out, total, (int64_t)1 << 16, [&](const float* src, _OutTp* dst, int64_t len) {
         quantizeLinearChunk_f32_simd(src, dst, scale, zp_i, lo_i, hi_i, len);
