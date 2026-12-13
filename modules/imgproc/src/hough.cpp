@@ -355,7 +355,7 @@ HoughLinesSDiv( InputArray image, OutputArray lines, int type,
     float istheta = 1 / stheta;
 
     int rn = std::max( cvFloor( std::sqrt( (double)w * w + (double)h * h ) * irho ), 1 );
-    int tn = cvFloor( 2 * CV_PI * itheta );
+    int tn = std::max( cvFloor( 2 * CV_PI * itheta ), 1 );
 
     lst.push_back(hough_index(threshold, -1.f, 0.f));
 
@@ -1002,8 +1002,9 @@ void HoughLinesP(InputArray _image, OutputArray _lines,
 {
     CV_INSTRUMENT_REGION();
 
-    CV_Check(rho, rho > 0 && !cvIsInf(rho), "rho must be positive and finite");
-    CV_Check(theta, theta > 0 && !cvIsInf(theta), "theta must be positive and finite");
+    // the steps are converted to float, so a value above FLT_MAX would become infinity
+    CV_Check(rho, rho > 0 && rho <= FLT_MAX, "rho must be positive and finite as a float");
+    CV_Check(theta, theta > 0 && theta <= FLT_MAX, "theta must be positive and finite as a float");
 
     CV_OCL_RUN(_image.isUMat() && _lines.isUMat(),
                ocl_HoughLinesP(_image, _lines, rho, theta, threshold, minLineLength, maxGap));

@@ -454,19 +454,19 @@ TEST(WeightedHoughLines, diagonal)
 TEST(HoughLinesP, regression_large_rho)
 {
     Mat image = Mat::zeros(64, 64, CV_8UC1);
-    line(image, Point(5, 5), Point(58, 58), Scalar(255), 1);
-    line(image, Point(5, 58), Point(58, 5), Scalar(255), 1);
+    line(image, Point(32, 5), Point(32, 58), Scalar(255), 1);
 
     const double rhos[] = {1000, 1e5, 1e9};
     for (size_t i = 0; i < sizeof(rhos) / sizeof(rhos[0]); i++)
     {
         std::vector<Vec4i> lines;
-        EXPECT_NO_THROW(HoughLinesP(image, lines, rhos[i], CV_PI / 180, 10, 10, 5)) << "rho " << rhos[i];
-        for (size_t j = 0; j < lines.size(); j++)
-        {
-            EXPECT_TRUE(lines[j][0] >= 0 && lines[j][0] < image.cols && lines[j][2] >= 0 && lines[j][2] < image.cols) << "rho " << rhos[i];
-            EXPECT_TRUE(lines[j][1] >= 0 && lines[j][1] < image.rows && lines[j][3] >= 0 && lines[j][3] < image.rows) << "rho " << rhos[i];
-        }
+        ASSERT_NO_THROW(HoughLinesP(image, lines, rhos[i], CV_PI / 180, 10, 10, 5)) << "rho " << rhos[i];
+        // the vertical line is found as one segment from (32, 5) to (32, 58), whatever the order of its ends
+        ASSERT_EQ(1u, lines.size()) << "rho " << rhos[i];
+        EXPECT_EQ(32, lines[0][0]) << "rho " << rhos[i];
+        EXPECT_EQ(32, lines[0][2]) << "rho " << rhos[i];
+        EXPECT_EQ(5, std::min(lines[0][1], lines[0][3])) << "rho " << rhos[i];
+        EXPECT_EQ(58, std::max(lines[0][1], lines[0][3])) << "rho " << rhos[i];
     }
 }
 
@@ -476,12 +476,13 @@ TEST(HoughLinesP, regression_few_rho_bins)
     Mat image(1000, 1, CV_8UC1, Scalar(255));
 
     std::vector<Vec4i> lines;
-    EXPECT_NO_THROW(HoughLinesP(image, lines, 1341.22, 1, 1, 10, 5));
-    for (size_t j = 0; j < lines.size(); j++)
-    {
-        EXPECT_TRUE(lines[j][0] >= 0 && lines[j][0] < image.cols && lines[j][2] >= 0 && lines[j][2] < image.cols);
-        EXPECT_TRUE(lines[j][1] >= 0 && lines[j][1] < image.rows && lines[j][3] >= 0 && lines[j][3] < image.rows);
-    }
+    ASSERT_NO_THROW(HoughLinesP(image, lines, 1341.22, 1, 1, 10, 5));
+    // the whole column is one segment from (0, 0) to (0, 999), whatever the order of its ends
+    ASSERT_EQ(1u, lines.size());
+    EXPECT_EQ(0, lines[0][0]);
+    EXPECT_EQ(0, lines[0][2]);
+    EXPECT_EQ(0, std::min(lines[0][1], lines[0][3]));
+    EXPECT_EQ(999, std::max(lines[0][1], lines[0][3]));
 }
 
 TEST(HoughLinesP, invalid_rho_or_theta)
@@ -491,7 +492,8 @@ TEST(HoughLinesP, invalid_rho_or_theta)
 
     const double inf = std::numeric_limits<double>::infinity();
     const double nan = std::numeric_limits<double>::quiet_NaN();
-    const double bad[] = {0, -1, nan, inf};
+    // 1e39 is finite as a double, but it becomes infinity as a float
+    const double bad[] = {0, -1, nan, inf, 1e39};
     for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
     {
         std::vector<Vec4i> lines;
@@ -504,13 +506,30 @@ TEST(HoughLinesP, invalid_rho_or_theta)
 TEST(HoughLines, regression_large_rho_multi_scale)
 {
     Mat image = Mat::zeros(64, 64, CV_8UC1);
-    line(image, Point(5, 5), Point(58, 58), Scalar(255), 1);
+    line(image, Point(32, 5), Point(32, 58), Scalar(255), 1);
 
     const double rhos[] = {1000, 1e5};
     for (size_t i = 0; i < sizeof(rhos) / sizeof(rhos[0]); i++)
     {
         std::vector<Vec2f> lines;
         EXPECT_NO_THROW(HoughLines(image, lines, rhos[i], CV_PI / 180, 1, 2, 2)) << "rho " << rhos[i];
+    }
+}
+
+// The same for theta: floor(2 * pi / theta) is 0 for a theta above 2 * pi. The vertical line x = 32 is rho 32, theta 0.
+TEST(HoughLines, regression_large_theta_multi_scale)
+{
+    Mat image = Mat::zeros(64, 64, CV_8UC1);
+    line(image, Point(32, 5), Point(32, 58), Scalar(255), 1);
+
+    const double thetas[] = {7, 100};
+    for (size_t i = 0; i < sizeof(thetas) / sizeof(thetas[0]); i++)
+    {
+        std::vector<Vec2f> lines;
+        ASSERT_NO_THROW(HoughLines(image, lines, 1, thetas[i], 1, 2, 2)) << "theta " << thetas[i];
+        ASSERT_EQ(1u, lines.size()) << "theta " << thetas[i];
+        EXPECT_NEAR(32, lines[0][0], 1e-3) << "theta " << thetas[i];
+        EXPECT_NEAR(0, lines[0][1], 1e-3) << "theta " << thetas[i];
     }
 }
 
