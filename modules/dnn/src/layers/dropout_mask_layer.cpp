@@ -109,6 +109,8 @@ public:
         case CV_64F: dropout<double>(x, outputs[0], mask, ratio, rng); break;
         case CV_16F: dropout<hfloat>(x, outputs[0], mask, ratio, rng); break;
         case CV_16BF: dropout<bfloat>(x, outputs[0], mask, ratio, rng); break;
+        case CV_8F_E4M3FN: dropout<fp8_t>(x, outputs[0], mask, ratio, rng); break;
+        case CV_8F_E4M3FNUZ: dropout<fp8a_t>(x, outputs[0], mask, ratio, rng); break;
         default:
             CV_Error(Error::StsNotImplemented, "Dropout: training mode supports only floating-point data");
         }
