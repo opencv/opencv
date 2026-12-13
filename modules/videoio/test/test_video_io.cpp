@@ -532,9 +532,11 @@ TEST(videoio_avfoundation, bgra_output_preserves_pixels_and_lifetime)
     ASSERT_TRUE(bgraCapture.grab());
     Mat firstRetrieve, secondRetrieve;
     ASSERT_TRUE(bgraCapture.retrieve(firstRetrieve));
+    Mat firstReference = firstRetrieve.clone();
     ASSERT_TRUE(bgraCapture.retrieve(secondRetrieve));
     ASSERT_EQ(CV_8UC4, secondRetrieve.type());
-    EXPECT_EQ(0.0, cv::norm(firstRetrieve, secondRetrieve, NORM_INF));
+    EXPECT_EQ(firstRetrieve.data, secondRetrieve.data);
+    EXPECT_EQ(0.0, cv::norm(firstReference, secondRetrieve, NORM_INF));
 
     Mat heldFrame = firstRetrieve;
     Mat heldReference = firstRetrieve.clone();
@@ -547,9 +549,53 @@ TEST(videoio_avfoundation, bgra_output_preserves_pixels_and_lifetime)
     ASSERT_TRUE(bgraCapture.retrieve(bgraUMat));
     ASSERT_EQ(CV_8UC4, bgraUMat.type());
 
+    // Switch between the existing conversion buffer and the BGRA cache.
+    const int bgrMode = VideoWriter::fourcc('B', 'G', 'R', '3');
+    ASSERT_TRUE(bgraCapture.set(CAP_PROP_POS_FRAMES, 0));
+    ASSERT_TRUE(bgraCapture.set(CAP_PROP_FOURCC, bgrMode));
+    ASSERT_TRUE(bgraCapture.read(bgrFrame));
+    ASSERT_EQ(CV_8UC3, bgrFrame.type());
+    ASSERT_TRUE(bgraCapture.set(CAP_PROP_FOURCC, bgraMode));
+    ASSERT_TRUE(bgraCapture.read(bgraFrame));
+    ASSERT_EQ(CV_8UC4, bgraFrame.type());
+    ASSERT_TRUE(bgraCapture.set(CAP_PROP_FOURCC, bgrMode));
+    ASSERT_TRUE(bgraCapture.read(bgrFrame));
+    ASSERT_EQ(CV_8UC3, bgrFrame.type());
+
     bgraCapture.release();
     bgrCapture.release();
     remove(videoFile.c_str());
+}
+
+TEST(videoio_avfoundation, bgra_metadata_rotation)
+{
+    if (!videoio_registry::hasBackend(CAP_AVFOUNDATION))
+        throw SkipTestException("AVFoundation backend is not available");
+
+    const string videoFile = string(cvtest::TS::ptr()->get_data_path()) + "video/rotated_metadata.mp4";
+    VideoCapture cap(videoFile, CAP_AVFOUNDATION);
+    ASSERT_TRUE(cap.isOpened());
+    ASSERT_TRUE(cap.set(CAP_PROP_FOURCC, VideoWriter::fourcc('B', 'G', 'R', 'A')));
+    const int angle = static_cast<int>(cap.get(CAP_PROP_ORIENTATION_META));
+    ASSERT_EQ(90, angle);
+    ASSERT_TRUE(cap.set(CAP_PROP_ORIENTATION_AUTO, false));
+    ASSERT_TRUE(cap.grab());
+    Mat raw, rawAgain;
+    ASSERT_TRUE(cap.retrieve(raw));
+    Mat rawReference = raw.clone();
+    ASSERT_TRUE(cap.retrieve(rawAgain));
+    ASSERT_EQ(raw.data, rawAgain.data);
+
+    ASSERT_TRUE(cap.set(CAP_PROP_ORIENTATION_AUTO, true));
+    Mat expected, first, second;
+    cv::rotate(rawReference, expected, ROTATE_90_CLOCKWISE);
+    ASSERT_TRUE(cap.retrieve(first));
+    ASSERT_TRUE(cap.retrieve(second));
+    ASSERT_EQ(expected.size(), first.size());
+    ASSERT_EQ(expected.size(), second.size());
+    EXPECT_EQ(0.0, cv::norm(expected, first, NORM_INF));
+    EXPECT_EQ(0.0, cv::norm(expected, second, NORM_INF));
+    EXPECT_EQ(0.0, cv::norm(rawReference, raw, NORM_INF));
 }
 #endif
 
