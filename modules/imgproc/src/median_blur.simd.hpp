@@ -538,12 +538,13 @@ struct MinMax16s
     }
 };
 
-struct MinMax32f
+template<typename T>
+struct MinMaxf
 {
-    typedef float value_type;
+    typedef T value_type;
     typedef float arg_type;
-    arg_type load(const float* ptr) { return *ptr; }
-    void store(float* ptr, arg_type val) { *ptr = val; }
+    arg_type load(const T* ptr) { return (float)*ptr; }
+    void store(T* ptr, arg_type val) { *ptr = (T)val; }
     void operator()(arg_type& a, arg_type& b) const
     {
         arg_type t = a;
@@ -551,20 +552,8 @@ struct MinMax32f
         b = std::max(b, t);
     }
 };
-
-struct MinMax16f
-{
-    typedef hfloat value_type;
-    typedef float arg_type;
-    arg_type load(const hfloat* ptr) { return (float)*ptr; }
-    void store(hfloat* ptr, arg_type val) { *ptr = hfloat(val); }
-    void operator()(arg_type& a, arg_type& b) const
-    {
-        arg_type t = a;
-        a = std::min(a, b);
-        b = std::max(b, t);
-    }
-};
+typedef MinMaxf<float> MinMax32f;
+typedef MinMaxf<hfloat> MinMax16f;
 
 #if (CV_SIMD || CV_SIMD_SCALABLE)
 

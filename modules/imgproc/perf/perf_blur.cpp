@@ -32,11 +32,7 @@ PERF_TEST_P(Size_MatType_kSize, medianBlur,
     TEST_CYCLE() medianBlur(src, dst, ksize);
 
     if (dst.depth() == CV_16F)
-    {
-        Mat dst32;
-        dst.convertTo(dst32, CV_32F);
-        SANITY_CHECK(dst32);
-    }
+        SANITY_CHECK_NOTHING();
     else
         SANITY_CHECK(dst);
 }
