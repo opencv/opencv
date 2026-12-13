@@ -2217,30 +2217,22 @@ double cv::compareHist( InputArray _H1, InputArray _H2, int method )
         const float* h2 = it.planes[1].ptr<float>();
         const int len = it.planes[0].rows*it.planes[0].cols*H1.channels();
 
-        const int nstripes = (len + stripe - 1) / stripe;
-        if( nstripes <= 1 )
-        {
-            CompareHistAccum acc = compareHistPlaneRange(h1, h2, 0, len, method);
-            result += acc.result;
-            s1 += acc.s1;
-            s2 += acc.s2;
-            s11 += acc.s11;
-            s12 += acc.s12;
-            s22 += acc.s22;
-            continue;
-        }
+        const int nstripes = len / stripe + (len % stripe != 0);
+        AutoBuffer<CompareHistAccum, 1> parts(nstripes);
 
-        std::vector<CompareHistAccum> parts(nstripes);
-
-        parallel_for_(Range(0, nstripes), [&](const Range& range)
+        auto body = [&](const Range& range)
         {
             for (int k = range.start; k < range.end; k++)
             {
                 int jstart = k * stripe;
-                int jend = std::min(jstart + stripe, len);
+                int jend = jstart + std::min(stripe, len - jstart);
                 parts[k] = compareHistPlaneRange(h1, h2, jstart, jend, method);
             }
-        });
+        };
+        if( nstripes > 1 )
+            parallel_for_(Range(0, nstripes), body);
+        else
+            body(Range(0, nstripes));
 
         for (int k = 0; k < nstripes; k++)
         {
