@@ -1034,6 +1034,282 @@ void raycastHashTsdfVolumeUnit(
 
     const int nstripes = -1;
 
+    // Calculate the vertical field of view.
+    const double fovY = 2.0 * std::atan(height / (2.0 * intrinsics.fy));
+    const float xScale = intrinsics.fx / intrinsics.fy;
+
+    const float cxOffset =  intrinsics.cx - (width - 1) / 2.0f;
+    const float cyOffset =  intrinsics.cy - (height - 1)/ 2.0f;
+
+    // Vertices of allocated volume units
+    std::vector<cv::Point3f> cubeVertices;
+    cubeVertices.reserve(volumeUnits.size() * 8);
+
+    // Triangles represented by vertex indices
+    std::vector<Vec3i> triangleIndices;
+    triangleIndices.reserve(volumeUnits.size() * 12);
+
+    const float emptyStep = 0.5f * volumeUnitSize;
+    const float zFar = maxDepth + emptyStep;
+    const float backgroundThreshold = maxDepth + 0.5f * emptyStep;
+    const float minZNear = 1e-4f;
+    bool canRasterize = std::isfinite(zFar) && maxDepth < backgroundThreshold &&
+                        backgroundThreshold < zFar && fovY > 0 && fovY < CV_PI;
+
+    // Match the rasterizer's projection with an identity view matrix.
+    const double projY = canRasterize ? 1.0 / std::tan(fovY * 0.5) : 0.0;
+    const double projX = projY / width * height;
+    canRasterize = canRasterize && projX <= FLT_MAX && projY <= FLT_MAX;
+    const float maxNdc = float(INT_MAX / 2) / std::max(width, height);
+
+    auto toRasterizerCoordinates = [&](const Point3f& vertex)
+    {
+        // Convert volume coordinates to camera coordinates
+        Point3f point = vol2cam * vertex;
+
+        // Compensate for the horizontal focal length.
+        point.x *= xScale;
+
+        // Compensate for the principal point offset.
+        const float metersPerPixel = point.z / intrinsics.fy;
+        point.x += cxOffset * metersPerPixel;
+        point.y += cyOffset * metersPerPixel;
+
+        // Bound the offset from the screen center to INT_MAX / 4 before dividing by Z.
+        // This leaves room for rounding and the rasterizer's integer bounding box + 1.
+        const float limit = maxNdc * point.z;
+        if (!(point.z > minZNear && std::isfinite(point.z) &&
+              std::abs(float(projX) * point.x) < limit &&
+              std::abs(float(projY) * point.y) < limit))
+        {
+            canRasterize = false;
+        }
+
+        // Reverse the Y and Z axes for the OpenGL convention
+        point.y = -point.y;
+        point.z = -point.z;
+
+        return point;
+    };
+
+    const Matx33f rotation = vol2cam.rotation();
+
+    // Calculate minDepthOffset
+    const float minDepthOffset = volumeUnitSize * (std::min(0.0f, rotation(2, 0)) + std::min(0.0f, rotation(2, 1)) + std::min(0.0f, rotation(2, 2)));
+
+    // Calculate maxDepthOffset
+    const float maxDepthOffset = volumeUnitSize * (std::max(0.0f, rotation(2, 0)) + std::max(0.0f, rotation(2, 1)) + std::max(0.0f, rotation(2, 2)));
+
+    float minSceneDepth = std::numeric_limits<float>::infinity();
+
+    for (const auto& unit : volumeUnits)
+    {
+        if (!canRasterize)
+            break;
+
+        const cv::Point3f unitOrigin = volumeUnitIdxToVolume(unit.first, volumeUnitSize);
+
+        // Calculate the depth range in camera coordinates
+        const cv::Point3f camOrigin = vol2cam * unitOrigin;
+        const float minUnitDepth = camOrigin.z + minDepthOffset;
+        const float maxUnitDepth = camOrigin.z + maxDepthOffset;
+
+        // Skip volume units completely behind the camera.
+        if (maxUnitDepth < 0.0f)
+        {
+            continue;
+        }
+        // Fall back to raycasting if a volume unit intersects
+        // or lies before the near clipping plane
+        if (minUnitDepth <= minZNear)
+        {
+            canRasterize = false;
+            break;
+        }
+        // Skip volume units beyond the maximum raycasting distance
+        if (minUnitDepth >= zFar)
+        {
+            continue;
+        }
+
+        minSceneDepth = std::min(minSceneDepth, minUnitDepth);
+
+        // Existing vertex and triangle generation
+        const float x = unitOrigin.x;
+        const float y = unitOrigin.y;
+        const float z = unitOrigin.z;
+        const float s = volumeUnitSize;
+
+        // Index of the first vertex of the current volume unit
+        const int baseIndex = (int)cubeVertices.size();
+
+        // Vertices on the maximum-Y face
+        cubeVertices.emplace_back(toRasterizerCoordinates(Point3f(x, y + s, z)));
+        cubeVertices.emplace_back(toRasterizerCoordinates(Point3f(x, y + s, z + s)));
+        cubeVertices.emplace_back(toRasterizerCoordinates(Point3f(x + s, y + s, z + s)));
+        cubeVertices.emplace_back(toRasterizerCoordinates(Point3f(x + s, y + s, z)));
+
+        // Vertices on the minimum-Y face
+        cubeVertices.emplace_back(toRasterizerCoordinates(Point3f(x, y, z)));
+        cubeVertices.emplace_back(toRasterizerCoordinates(Point3f(x, y, z + s)));
+        cubeVertices.emplace_back(toRasterizerCoordinates(Point3f(x + s, y, z + s)));
+        cubeVertices.emplace_back(toRasterizerCoordinates(Point3f(x + s, y, z)));
+
+        // Triangle indices
+        triangleIndices.emplace_back(baseIndex, baseIndex + 1, baseIndex + 2);
+        triangleIndices.emplace_back(baseIndex, baseIndex + 2, baseIndex + 3);
+        triangleIndices.emplace_back(baseIndex, baseIndex + 5, baseIndex + 1);
+        triangleIndices.emplace_back(baseIndex, baseIndex + 4, baseIndex + 5);
+        triangleIndices.emplace_back(baseIndex, baseIndex + 7, baseIndex + 4);
+        triangleIndices.emplace_back(baseIndex, baseIndex + 3, baseIndex + 7);
+        triangleIndices.emplace_back(baseIndex + 6, baseIndex + 5, baseIndex + 4);
+        triangleIndices.emplace_back(baseIndex + 6, baseIndex + 4, baseIndex + 7);
+        triangleIndices.emplace_back(baseIndex + 6, baseIndex + 1, baseIndex + 5);
+        triangleIndices.emplace_back(baseIndex + 6, baseIndex + 2, baseIndex + 1);
+        triangleIndices.emplace_back(baseIndex + 6, baseIndex + 7, baseIndex + 3);
+        triangleIndices.emplace_back(baseIndex + 6, baseIndex + 3, baseIndex + 2);
+    }
+    CV_Assert(cubeVertices.size() % 8 == 0);
+    CV_Assert(triangleIndices.size() == cubeVertices.size() / 8 * 12);
+
+    const float zNear = std::max(minZNear, 0.5f * minSceneDepth);
+    if (canRasterize)
+    {
+        // Allow for rounding on both sides of the background threshold.
+        const double depthMargin = std::min(double(backgroundThreshold) - maxDepth,
+                                            double(zFar) - backgroundThreshold);
+        const double scaledDepthError = 4.0 * std::numeric_limits<float>::epsilon() * zFar * zFar;
+        canRasterize = scaledDepthError < depthMargin * zNear;
+    }
+
+    Mat depthBuffer;
+
+    if (canRasterize && !triangleIndices.empty() && maxDepth > zNear)
+    {
+        depthBuffer = Mat(height, width, CV_32FC1, Scalar(zFar));
+
+        // Some parallel backends may return a non-positive thread count.
+        const int numThreads = std::max(1, cv::getNumThreads());
+
+        // Independent depth buffers for parallel rasterization
+        std::vector<Mat> partialDepthBuffers(numThreads);
+        const size_t unitCount = cubeVertices.size() / 8;
+
+        TriangleRasterizeSettings rasterSettings;
+        rasterSettings.setCullingMode(RASTERIZE_CULLING_NONE);
+        rasterSettings.setGlCompatibleMode(RASTERIZE_COMPAT_DISABLED);
+
+        parallel_for_(Range(0, numThreads), [&](const Range& range)
+        {
+            for (int i = range.start; i < range.end; ++i)
+            {
+                const size_t unitBegin = unitCount * i / numThreads;
+                const size_t unitEnd = unitCount * (i + 1) / numThreads;
+                if (unitBegin == unitEnd)
+                    continue;
+
+                const int vertexBegin = (int)(unitBegin * 8);
+                const int vertexEnd = (int)(unitEnd * 8);
+                const int triangleBegin = (int)(unitBegin * 12);
+                const int triangleEnd = (int)(unitEnd * 12);
+
+                const Mat localVertices(1, vertexEnd - vertexBegin, CV_32FC3, cubeVertices.data() + vertexBegin);
+                std::vector<Vec3i> localTriangles;
+                Mat localIndices;
+
+                if(vertexBegin == 0)
+                {
+                    // No index adjustment is needed.
+                    localIndices = Mat(
+                        1,
+                        triangleEnd - triangleBegin,
+                        CV_32SC3,
+                        triangleIndices.data() + triangleBegin
+                    );
+                }
+                else
+                {
+                    localTriangles.reserve(triangleEnd - triangleBegin);
+
+                    for (int j = triangleBegin; j < triangleEnd; ++j)
+                    {
+                        const Vec3i& triangle = triangleIndices[j];
+
+                        // Convert global vertex indices to local indices
+                        localTriangles.emplace_back(
+                            triangle[0] - vertexBegin,
+                            triangle[1] - vertexBegin,
+                            triangle[2] - vertexBegin
+                        );
+                    }
+
+                    localIndices = Mat(
+                        1,
+                        (int)localTriangles.size(),
+                        CV_32SC3,
+                        localTriangles.data()
+                    );
+                }
+
+                partialDepthBuffers[i] = Mat(height, width, CV_32FC1, Scalar(zFar));
+
+                triangleRasterizeDepth(
+                    localVertices,
+                    localIndices,
+                    partialDepthBuffers[i],
+                    Matx44f::eye(),
+                    fovY,
+                    zNear,
+                    zFar,
+                    rasterSettings
+                );
+            }
+        });
+
+        // Keep the nearest depth from all partial buffers
+        for (int i = 0; i < numThreads; ++i)
+        {
+            if (partialDepthBuffers[i].empty())
+                continue;
+
+            cv::min(depthBuffer, partialDepthBuffers[i], depthBuffer);
+        }
+
+        // Use neighboring depths to cover gaps along triangle edges.
+        cv::erode(depthBuffer, depthBuffer, Mat());
+
+        // Release partial depth buffers in parallel.
+        parallel_for_(Range(0, numThreads), [&](const Range& range)
+        {
+            for (int i = range.start; i < range.end; ++i)
+            {
+                partialDepthBuffers[i].release();
+            }
+        });
+    }
+
+    // Precompute the original empty-space sampling positions
+    std::vector<float> emptySamples;
+
+    emptySamples.emplace_back(0.0f);
+
+    const size_t maxSamples = depthBuffer.total();
+    if (!depthBuffer.empty())
+    {
+        for (float t = emptyStep; t < maxDepth; t += emptyStep)
+        {
+            // Fall back if the sample table grows too large or floating-point
+            // accumulation stops advancing.
+            if (emptySamples.size() >= maxSamples || t <= emptySamples.back())
+            {
+                depthBuffer.release();
+                emptySamples.resize(1);
+                break;
+            }
+            emptySamples.emplace_back(t);
+        }
+    }
+
     auto _HashRaycastInvoker = [&](const Range& range)
     {
         const Point3f cam2volTrans = cam2vol.translation();
@@ -1056,7 +1332,48 @@ void raycastHashTsdfVolumeUnit(
                 Point3f orig = cam2volTrans;
                 Point3f rayDirV = normalize(Vec3f(cam2volRot * reproj(Point3f(float(x), float(y), 1.f))));
 
-                float tmin = 0;
+                // Estimate the ray entry distance to the first volume unit
+                float tEntry = 0.0f;
+                bool isBackground = false;
+                if (!depthBuffer.empty())
+                {
+                    const float depth = depthBuffer.at<float>(y, x);
+                    // No volume unit along this ray: nothing to hit
+                    isBackground = std::isfinite(depth) && depth >= backgroundThreshold;
+
+                    const Point3f rayDirCamera = vol2camRot * rayDirV;
+                    if (std::isfinite(depth) && depth > 0.0f && depth < maxDepth && rayDirCamera.z > 0.0f)
+                    {
+                        const float entry = depth / rayDirCamera.z;
+
+                        if (std::isfinite(entry) && entry > 0.0f && entry < maxDepth)
+                        {
+                            tEntry = entry;
+                        }
+                    }
+                }
+                if (isBackground)
+                {
+                    ptsRow[x] = toPtype(point);
+                    nrmRow[x] = toPtype(normal);
+                    continue;
+                }
+
+                // Start one empty-space step before the estimated entry point.
+                const float targetStart  = std::max(
+                    0.0f,
+                    std::floor(tEntry / emptyStep) - 1.0f
+                ) * emptyStep;
+
+                const auto startSample = std::upper_bound(
+                    emptySamples.begin(),
+                    emptySamples.end(),
+                    targetStart
+                ) - 1;
+
+                const float tStart = *startSample;
+
+                float tmin = tStart;
                 float tmax = maxDepth;
                 float tcurr = tmin;
 
@@ -1064,7 +1381,10 @@ void raycastHashTsdfVolumeUnit(
                     cv::Vec3i(std::numeric_limits<int>::min(), std::numeric_limits<int>::min(),
                         std::numeric_limits<int>::min());
 
-                float tprev = tcurr;
+                float tprev = (startSample == emptySamples.begin())
+                  ? tcurr
+                  : *(startSample - 1);
+
                 float prevTsdf = truncDist;
                 float currTsdf = truncDist;
                 while (tcurr < tmax)
