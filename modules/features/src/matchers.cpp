@@ -760,6 +760,36 @@ Ptr<DescriptorMatcher> BFMatcher::clone( bool emptyTrainData ) const
     return matcher;
 }
 
+void BFMatcher::convertTrainDescCollectionToMat()
+{
+    if( utrainDescCollection.empty() )
+        return;
+
+    std::vector<Mat> trainDescCollectionInOrder;
+    trainDescCollectionInOrder.reserve(trainDescCollectionOrder.size());
+    std::vector<TrainDescInfo> trainDescCollectionOrderInOrder;
+    trainDescCollectionOrderInOrder.reserve(trainDescCollectionOrder.size());
+
+    for( size_t i = 0; i < trainDescCollectionOrder.size(); i++ )
+    {
+        const TrainDescInfo& info = trainDescCollectionOrder[i];
+        if( info.isUMat )
+        {
+            Mat descriptor;
+            utrainDescCollection[info.index].copyTo(descriptor);
+            trainDescCollectionInOrder.push_back(descriptor);
+        }
+        else
+            trainDescCollectionInOrder.push_back(trainDescCollection[info.index]);
+
+        trainDescCollectionOrderInOrder.push_back(TrainDescInfo{false, i});
+    }
+
+    trainDescCollection.swap(trainDescCollectionInOrder);
+    utrainDescCollection.clear();
+    trainDescCollectionOrder.swap(trainDescCollectionOrderInOrder);
+}
+
 #ifdef HAVE_OPENCL
 static bool ocl_match(InputArray query, InputArray _train, std::vector< std::vector<DMatch> > &matches, int dstType)
 {
@@ -990,6 +1020,7 @@ void BFMatcher::knnMatchImpl( InputArray _queryDescriptors, std::vector<std::vec
     }
 #endif
 
+    convertTrainDescCollectionToMat();
     Mat queryDescriptors = _queryDescriptors.getMat();
 
     matches.reserve(queryDescriptors.rows);
@@ -1102,6 +1133,7 @@ void BFMatcher::radiusMatchImpl( InputArray _queryDescriptors, std::vector<std::
     }
 #endif
 
+    convertTrainDescCollectionToMat();
     Mat queryDescriptors = _queryDescriptors.getMat();
 
     matches.resize(queryDescriptors.rows);

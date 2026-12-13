@@ -1315,6 +1315,9 @@ protected:
 
     int normType;
     bool crossCheck;
+
+private:
+    void convertTrainDescCollectionToMat();
 };
 
 #if defined(HAVE_OPENCV_FLANN) || defined(CV_DOXYGEN)
