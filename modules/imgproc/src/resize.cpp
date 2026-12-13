@@ -4438,7 +4438,8 @@ void resizeVolume(Mat src, const ResizeParams& params, OutputArray _dst)
 {
     const int dims = src.dims;
     const int axisZ = dims - (params.channelsLast ? 4 : 3), axisY = axisZ + 1, axisX = axisZ + 2;
-    CV_Assert(axisZ >= 0 && !src.empty());
+    CV_Assert(!src.empty());
+    CV_CheckGE(axisZ, 0, "Volumetric resize expects (D, H, W) or (D, H, W, C) with channelsLast; in Python pass (1, D, H, W), or (D, H, W, 1) with channelsLast");
     CV_Assert(!params.channelsLast || src.channels() == 1);
 
     const int inZ = src.size[axisZ];

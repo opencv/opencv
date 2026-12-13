@@ -2281,6 +2281,8 @@ A positive @ref ResizeParams::dsizeZ "dsizeZ" or @ref ResizeParams::fz "fz" sele
 resize of an N-D tensor. Its last three dimensions are depth, height and width and the channels are
 part of the Mat type; with @ref ResizeParams::channelsLast "channelsLast" the layout is depth,
 height, width, channels, with any number of channels. Leading dimensions are batch axes.
+In Python, a 3-D `(D, H, W)` NumPy array is converted to a 2-D multi-channel `Mat`; pass
+`(1, D, H, W)`, or `(D, H, W, 1)` with @ref ResizeParams::channelsLast "channelsLast" set.
 #INTER_NEAREST, #INTER_NEAREST_EXACT and #INTER_LINEAR (trilinear) are supported, for the depths
 the 2D resize accepts with the same flag. @ref ResizeParams::coordMode "coordMode" and
 @ref ResizeParams::nearestMode "nearestMode" apply to all three axes. The slices are resized in 2D

@@ -279,4 +279,49 @@ TEST(Resize_Volume, rejectsInvalidInputs)
     EXPECT_THROW(resize(Mat(3, Vec3i(4, 6, 8).val, CV_8U), dst, Point3i(4, 3, 0)), cv::Exception);
 }
 
+typedef testing::TestWithParam<tuple<int, ResizeCoord, ResizeNearest> > Resize_Volume_DepthModes;
+
+TEST_P(Resize_Volume_DepthModes, matches2D)
+{
+    const int interpolation = get<0>(GetParam());
+    const ResizeCoord coordMode = get<1>(GetParam());
+    const ResizeNearest nearestMode = get<2>(GetParam());
+
+    const int inD = 7, inW = 5, outD = 11, outW = 9;
+    const Mat plane(inD, inW, CV_32FC1);
+    theRNG().fill(plane, RNG::UNIFORM, -10.f, 10.f);
+    const int shape[] = {inD, 1, inW};
+    const Mat vol(3, shape, CV_32FC1, plane.data);
+
+    ResizeParams params3d(Size(outW, 1), 0, 0, interpolation);
+    params3d.dsizeZ = outD;
+    params3d.coordMode = coordMode;
+    params3d.nearestMode = nearestMode;
+
+    ResizeParams params2d(Size(outW, outD), 0, 0, interpolation);
+    params2d.coordMode = coordMode;
+    params2d.nearestMode = nearestMode;
+
+    Mat dst3d, dst2d;
+    resize(vol, dst3d, params3d);
+    resize(plane, dst2d, params2d);
+
+    EXPECT_LE(cvtest::norm(dst3d.reshape(1, outD), dst2d, NORM_INF), 1e-5);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Resize_Volume_DepthModes, testing::ValuesIn([] {
+    std::vector<tuple<int, ResizeCoord, ResizeNearest> > cases;
+    for (int interp : {(int)INTER_NEAREST, (int)INTER_LINEAR})
+        for (ResizeCoord coord : {ResizeCoord::PIXEL_CENTER, ResizeCoord::HALF_PIXEL,
+                                  ResizeCoord::PYTORCH_HALF_PIXEL, ResizeCoord::HALF_PIXEL_SYMMETRIC,
+                                  ResizeCoord::TF_HALF_PIXEL_FOR_NN})
+            for (ResizeNearest nearest : {ResizeNearest::ROUND_PREFER_FLOOR, ResizeNearest::ROUND_PREFER_CEIL,
+                                          ResizeNearest::FLOOR, ResizeNearest::CEIL})
+                cases.emplace_back(interp, coord, nearest);
+    for (ResizeNearest nearest : {ResizeNearest::ROUND_PREFER_FLOOR, ResizeNearest::ROUND_PREFER_CEIL,
+                                  ResizeNearest::FLOOR, ResizeNearest::CEIL})
+        cases.emplace_back((int)INTER_NEAREST_EXACT, ResizeCoord::PIXEL_CENTER, nearest);
+    return cases;
+}()));
+
 }} // namespace
