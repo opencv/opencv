@@ -686,6 +686,8 @@ TEST(Imgproc_minEnclosingTriangle, tiny_squares)
         ASSERT_NO_THROW(area = minEnclosingTriangle(square, triangle)) << "side " << side;
         ASSERT_EQ(3u, triangle.size()) << "side " << side;
         EXPECT_NEAR(2 * side * side, area, 2 * side * side * 1e-3) << "side " << side;
+        for (size_t j = 0; j < square.size(); j++)
+            EXPECT_GE(pointPolygonTest(triangle, square[j], true), -1e-4 * side) << "side " << side << " point " << j;
     }
 }
 

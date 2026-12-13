@@ -153,6 +153,9 @@ static bool findMinimumAreaEnclosingTriangle(const std::vector<cv::Point2f> &pol
 static bool findMinimumAreaEnclosingTriangleOfThinPolygon(const std::vector<cv::Point2f> &polygon,
                                                           std::vector<cv::Point2f> &triangle, double &area);
 
+static bool isTriangleEnclosingPolygon(const std::vector<cv::Point2f> &polygon,
+                                       const std::vector<cv::Point2f> &triangle);
+
 static cv::Point2f findVertexCOnSideB(const std::vector<cv::Point2f> &polygon, unsigned int nrOfPoints,
                                       unsigned int a, unsigned int c,
                                       const cv::Point2f &sideBStartVertex,
@@ -346,7 +349,8 @@ static void findMinEnclosingTriangle(const std::vector<cv::Point2f> &polygon,
         // no triangle is found for a polygon that is too small for them. Try again on a normalised polygon.
         if (!findMinimumAreaEnclosingTriangle(polygon, triangle, area) || triangle.empty()) {
             initialise(triangle, area);
-            if (!findMinimumAreaEnclosingTriangleOfThinPolygon(polygon, triangle, area)) {
+            if (!findMinimumAreaEnclosingTriangleOfThinPolygon(polygon, triangle, area) ||
+                !isTriangleEnclosingPolygon(polygon, triangle)) {
                 CV_Error(cv::Error::StsInternal, "minEnclosingTriangle did not converge");
             }
         }
@@ -437,6 +441,59 @@ static bool findMinimumAreaEnclosingTriangleOfThinPolygon(const std::vector<cv::
     // the area is scaled by the same factor as every other area, which is more precise than
     // recomputing it from the rounded vertices of a very thin triangle
     area = normalisedArea * longScale * shortScale;
+
+    return true;
+}
+
+//! Check that all the vertices of the polygon are inside the triangle
+/*!
+* The triangle is stored with float precision, so a vertex may be outside by a rounding error.
+*
+* @param polygon    The polygon representing the convex hull of the points
+* @param triangle   Triangle that should enclose the polygon
+* @return           True if the triangle encloses the polygon, false otherwise
+*/
+static bool isTriangleEnclosingPolygon(const std::vector<cv::Point2f> &polygon,
+                                       const std::vector<cv::Point2f> &triangle) {
+    if (triangle.size() != 3) {
+        return false;
+    }
+
+    // the rounding errors are relative to the size of the coordinates
+    double scale = 0;
+    for (size_t i = 0; i < polygon.size(); i++) {
+        scale = std::max(scale, (double)std::max(std::abs(polygon[i].x), std::abs(polygon[i].y)));
+    }
+    for (size_t i = 0; i < triangle.size(); i++) {
+        scale = std::max(scale, (double)std::max(std::abs(triangle[i].x), std::abs(triangle[i].y)));
+    }
+    const double tolerance = 1e-5 * scale;
+
+    // the inside is on the left of every side if the triangle is counter-clockwise and on the right otherwise
+    const double orientation = ((double)triangle[1].x - triangle[0].x) * ((double)triangle[2].y - triangle[0].y) -
+                               ((double)triangle[1].y - triangle[0].y) * ((double)triangle[2].x - triangle[0].x);
+    if (!(orientation != 0)) {
+        return false;
+    }
+    const double direction = orientation > 0 ? 1 : -1;
+
+    for (size_t side = 0; side < 3; side++) {
+        const cv::Point2f &start = triangle[side];
+        const cv::Point2f &end = triangle[(side + 1) % 3];
+        const double sideX = (double)end.x - start.x;
+        const double sideY = (double)end.y - start.y;
+        const double length = std::sqrt(sideX * sideX + sideY * sideY);
+        if (!(length > 0)) {
+            return false;
+        }
+        for (size_t i = 0; i < polygon.size(); i++) {
+            const double distance = direction * (sideX * ((double)polygon[i].y - start.y) -
+                                                 sideY * ((double)polygon[i].x - start.x)) / length;
+            if (!(distance >= -tolerance)) {
+                return false;
+            }
+        }
+    }
 
     return true;
 }
