@@ -513,6 +513,14 @@ TEST(Video_ECC_Test_Compute, self_correlation_unsigned) {
     }
 }
 
+// Near the top of the 16U range CV_32F cannot hold the mean of 65534 and a few 65535 exactly.
+TEST(Video_ECC_Test_Compute, self_correlation_high_16u) {
+    Mat image(64, 64, CV_16U, Scalar(65534));
+    for (int i = 0; i < 7; ++i)
+        image.at<ushort>(9 * i, 5 * i) = 65535;
+    EXPECT_NEAR(computeECC(image, image), 1.0, 1e-6);
+}
+
 TEST(Video_ECC_Test_Compute, accuracy) {
     Mat testImg = (Mat_<float>(3, 3) << 1, 0, 0, 1, 0, 0, 1, 0, 0);
     Mat warpedImage = (Mat_<float>(3, 3) << 0, 1, 0, 0, 1, 0, 0, 1, 0);

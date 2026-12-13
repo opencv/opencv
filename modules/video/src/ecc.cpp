@@ -297,31 +297,19 @@ double cv::computeECC(InputArray templateImage, InputArray inputImage, InputArra
     if (!(templateImage.type() == inputImage.type()))
         CV_Error(Error::StsUnmatchedFormats, "Both input images must have the same data type");
 
-    Scalar meanTemplate, sdTemplate;
-
-    int active_pixels = inputMask.empty() ? templateImage.size().area() : countNonZero(inputMask);
-
-    /*
-     * Form the zero-mean images in floating point: an integer destination rounds the mean
-     * that is subtracted, and an unsigned one also clamps every value below it to zero,
-     * while the norms below come from meanStdDev and are not rounded.
-     */
+    // Zero-mean images in floating point (an integer type rounds the mean, an unsigned one clamps);
+    // norms from the same images keep computeECC(x, x) at 1 even where the mean is rounded.
     const int workDepth = templateImage.depth() == CV_64F ? CV_64F : CV_32F;
     const int workType = CV_MAKETYPE(workDepth, templateImage.channels());
 
-    meanStdDev(templateImage, meanTemplate, sdTemplate, inputMask);
     Mat templateImage_zeromean = Mat::zeros(templateImage.size(), workType);
-    subtract(templateImage, meanTemplate, templateImage_zeromean, inputMask, workDepth);
-    double templateImagenorm = std::sqrt(active_pixels * cv::norm(sdTemplate, NORM_L2SQR));
-
-    Scalar meanInput, sdInput;
+    subtract(templateImage, mean(templateImage, inputMask), templateImage_zeromean, inputMask, workDepth);
 
     Mat inputImage_zeromean = Mat::zeros(inputImage.size(), workType);
-    meanStdDev(inputImage, meanInput, sdInput, inputMask);
-    subtract(inputImage, meanInput, inputImage_zeromean, inputMask, workDepth);
-    double inputImagenorm = std::sqrt(active_pixels * norm(sdInput, NORM_L2SQR));
+    subtract(inputImage, mean(inputImage, inputMask), inputImage_zeromean, inputMask, workDepth);
 
-    return templateImage_zeromean.dot(inputImage_zeromean) / (templateImagenorm * inputImagenorm);
+    return templateImage_zeromean.dot(inputImage_zeromean) /
+           (norm(templateImage_zeromean) * norm(inputImage_zeromean));
 }
 
 
