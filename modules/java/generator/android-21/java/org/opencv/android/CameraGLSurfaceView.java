@@ -1,5 +1,7 @@
 package org.opencv.android;
 
+import java.util.ArrayDeque;
+
 import org.opencv.R;
 
 import android.content.Context;
@@ -39,8 +41,10 @@ public class CameraGLSurfaceView extends GLSurfaceView {
         public boolean onCameraTexture(int texIn, int texOut, int width, int height);
     };
 
-    private CameraTextureListener mTexListener;
+    private volatile CameraTextureListener mTexListener;
     private CameraGLRendererBase mRenderer;
+    private final ArrayDeque<Runnable> mCameraEvents = new ArrayDeque<>();
+    private boolean mCameraThreadDetached;
 
     public CameraGLSurfaceView(Context context, AttributeSet attrs) {
         super(context, attrs);
@@ -54,11 +58,10 @@ public class CameraGLSurfaceView extends GLSurfaceView {
         else
             mRenderer = new CameraRenderer(this);
 
-        setCameraIndex(cameraIndex);
-
         setEGLContextClientVersion(2);
         setRenderer(mRenderer);
         setRenderMode(GLSurfaceView.RENDERMODE_WHEN_DIRTY);
+        setCameraIndex(cameraIndex);
     }
 
     public void setCameraTextureListener(CameraTextureListener texListener)
@@ -81,13 +84,53 @@ public class CameraGLSurfaceView extends GLSurfaceView {
 
     @Override
     public void surfaceCreated(SurfaceHolder holder) {
+        mRenderer.onWindowSurfaceCreated();
         super.surfaceCreated(holder);
     }
 
     @Override
     public void surfaceDestroyed(SurfaceHolder holder) {
-        mRenderer.mHaveSurface = false;
+        mRenderer.onWindowSurfaceDestroyed();
         super.surfaceDestroyed(holder);
+    }
+
+    // Keep commands posted while detached for the replacement rendering thread.
+    void queueCameraEvent(Runnable event) {
+        synchronized (mCameraEvents) {
+            mCameraEvents.addLast(event);
+            if (!mCameraThreadDetached)
+                queueEvent(this::runCameraEvent);
+        }
+    }
+
+    private void runCameraEvent() {
+        Runnable event;
+        synchronized (mCameraEvents) {
+            event = mCameraEvents.pollFirst();
+        }
+        if (event != null)
+            event.run();
+    }
+
+    @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        synchronized (mCameraEvents) {
+            mCameraThreadDetached = false;
+            for (int i = 0; i < mCameraEvents.size(); ++i)
+                queueEvent(this::runCameraEvent);
+        }
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        synchronized (mCameraEvents) {
+            mRenderer.onWindowSurfaceDestroyed();
+            mCameraThreadDetached = true;
+        }
+        // GLSurfaceView exits before draining its queue on detach. Pause it first.
+        super.onPause();
+        super.onDetachedFromWindow();
     }
 
     @Override
@@ -98,8 +141,8 @@ public class CameraGLSurfaceView extends GLSurfaceView {
     @Override
     public void onResume() {
         Log.i(LOGTAG, "onResume");
-        super.onResume();
         mRenderer.onResume();
+        super.onResume();
     }
 
     @Override
