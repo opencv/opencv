@@ -163,7 +163,7 @@ PERF_TEST_P(ImgProc_SepFilter3D_Perf, volume,
     const Mat srcFlat = src.reshape(1, 1), dstFlat = dst.reshape(1, 1);
     declare.in(srcFlat).out(dstFlat);
 
-    TEST_CYCLE() cv::sepFilter3D(src, dst, kernelZ, kernelY, kernelX);
+    TEST_CYCLE() cv::sepFilter3D(src, dst, -1, kernelX, kernelY, kernelZ);
 
     SANITY_CHECK_NOTHING();
 }

@@ -37,37 +37,60 @@ static inline void loadAsFloat(const float* in, v_float32& lo, v_float32& hi)
 #endif
 
 template<typename T>
-static inline void accumulateDepth(const T* in, float* out, int count, float weight)
-{
-    int i = 0;
-#if (CV_SIMD || CV_SIMD_SCALABLE)
-    const int lanes = VTraits<v_float32>::vlanes();
-    const v_float32 w = vx_setall_f32(weight);
-    for (; i <= count - 2 * lanes; i += 2 * lanes)
-    {
-        v_float32 lo, hi;
-        loadAsFloat(in + i, lo, hi);
-        v_store(out + i, v_fma(lo, w, vx_load(out + i)));
-        v_store(out + i + lanes, v_fma(hi, w, vx_load(out + i + lanes)));
-    }
-#endif
-    for (; i < count; ++i)
-        out[i] += weight * static_cast<float>(in[i]);
-}
-
-template<typename T>
 static void filterDepth_(const Mat& src, Mat& dst, const Mat& kernel, const std::vector<int>& planes,
                          int firstRow)
 {
     const float* weights = kernel.ptr<float>();
     const int rowSize = dst.cols * dst.channels();
+    std::vector<int> activePlanes;
+    std::vector<float> activeWeights;
+    activePlanes.reserve(planes.size());
+    activeWeights.reserve(planes.size());
+    for (size_t k = 0; k < planes.size(); ++k)
+    {
+        if (planes[k] >= 0)
+        {
+            activePlanes.push_back(planes[k]);
+            activeWeights.push_back(weights[k]);
+        }
+    }
+    const size_t activeCount = activePlanes.size();
+    std::vector<const T*> inPtrs(activeCount);
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+    const int lanes = VTraits<v_float32>::vlanes();
+    std::vector<v_float32> wVec(activeCount);
+    for (size_t k = 0; k < activeCount; ++k)
+        wVec[k] = vx_setall_f32(activeWeights[k]);
+#endif
+
     for (int y = 0; y < dst.rows; ++y)
     {
+        for (size_t k = 0; k < activeCount; ++k)
+            inPtrs[k] = src.ptr<T>(activePlanes[k], firstRow + y);
         float* out = dst.ptr<float>(y);
-        std::fill(out, out + rowSize, 0.f);
-        for (size_t k = 0; k < planes.size(); ++k)
-            if (planes[k] >= 0)
-                accumulateDepth(src.ptr<T>(planes[k], firstRow + y), out, rowSize, weights[k]);
+        int i = 0;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+        for (; i <= rowSize - 2 * lanes; i += 2 * lanes)
+        {
+            v_float32 sumLo = vx_setzero_f32(), sumHi = vx_setzero_f32();
+            for (size_t k = 0; k < activeCount; ++k)
+            {
+                v_float32 lo, hi;
+                loadAsFloat(inPtrs[k] + i, lo, hi);
+                sumLo = v_fma(lo, wVec[k], sumLo);
+                sumHi = v_fma(hi, wVec[k], sumHi);
+            }
+            v_store(out + i, sumLo);
+            v_store(out + i + lanes, sumHi);
+        }
+#endif
+        for (; i < rowSize; ++i)
+        {
+            float sum = 0.f;
+            for (size_t k = 0; k < activeCount; ++k)
+                sum += activeWeights[k] * static_cast<float>(inPtrs[k][i]);
+            out[i] = sum;
+        }
     }
     vx_cleanup();
 }

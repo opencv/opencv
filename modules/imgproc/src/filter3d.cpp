@@ -39,15 +39,17 @@ bool isIdentity(const Mat& kernel)
 
 } // namespace
 
-void sepFilter3D(InputArray _src, OutputArray _dst,
-                 InputArray _kernelZ, InputArray _kernelY, InputArray _kernelX, int borderType)
+void sepFilter3D(InputArray _src, OutputArray _dst, int ddepth,
+                 InputArray _kernelX, InputArray _kernelY, InputArray _kernelZ, int borderType)
 {
     CV_INSTRUMENT_REGION();
 
     Mat src = _src.getMat();
     const int depth = src.depth();
+    const int outDepth = ddepth < 0 ? depth : ddepth;
     CV_Assert(!src.empty() && (src.dims == 3 || (src.dims == 4 && src.channels() == 1)));
     CV_Assert(depth == CV_8U || depth == CV_16F || depth == CV_32F);
+    CV_Assert(outDepth == CV_8U || outDepth == CV_16F || outDepth == CV_32F);
     borderType &= ~BORDER_ISOLATED;
     CV_Assert(borderType == BORDER_CONSTANT || borderType == BORDER_REPLICATE ||
               borderType == BORDER_REFLECT || borderType == BORDER_REFLECT_101);
@@ -55,22 +57,27 @@ void sepFilter3D(InputArray _src, OutputArray _dst,
     const int cn = src.dims == 3 ? src.channels() : src.size[3];
     CV_Assert(cn <= CV_CN_MAX && src.size[2] <= INT_MAX / cn);
     const int srcType = CV_MAKETYPE(depth, cn);
-    const size_t pixelSize = CV_ELEM_SIZE(srcType);
+    const int dstType = CV_MAKETYPE(outDepth, cn);
+    const size_t srcPixelSize = CV_ELEM_SIZE(srcType);
+    const size_t dstPixelSize = CV_ELEM_SIZE(dstType);
     const int workType = CV_MAKETYPE(CV_32F, cn);
-    const Mat kernelZ = prepareKernel(_kernelZ);
-    const Mat kernelY = prepareKernel(_kernelY);
     const Mat kernelX = prepareKernel(_kernelX);
+    const Mat kernelY = prepareKernel(_kernelY);
+    const Mat kernelZ = prepareKernel(_kernelZ);
     const bool filterZ = !isIdentity(kernelZ);
     const bool filterXY = !isIdentity(kernelY) || !isIdentity(kernelX);
 
-    _dst.create(src.size, src.type());
+    _dst.create(src.size, CV_MAKETYPE(outDepth, src.channels()));
     Mat dst = _dst.getMat();
-    CV_Assert(dst.step[2] == pixelSize);
-    if (src.step[2] != pixelSize || (src.data < dst.dataend && dst.data < src.dataend))
+    CV_Assert(dst.step[2] == dstPixelSize);
+    if (src.step[2] != srcPixelSize || (src.data < dst.dataend && dst.data < src.dataend))
         src = src.clone();
     if (!filterZ && !filterXY)
     {
-        src.copyTo(dst);
+        if (depth == outDepth)
+            src.copyTo(dst);
+        else
+            src.convertTo(dst, outDepth);
         return;
     }
 
@@ -93,16 +100,16 @@ void sepFilter3D(InputArray _src, OutputArray _dst,
             const int y0 = static_cast<int>(static_cast<int64>(stripe) * rows / stripes);
             const int y1 = static_cast<int>(static_cast<int64>(stripe + 1) * rows / stripes);
             const int haloTop = std::max(0, y0 - halo), haloBottom = std::min(rows, y1 + halo);
-            Mat out = slice(dst, z, srcType).rowRange(y0, y1);
+            Mat out = slice(dst, z, dstType).rowRange(y0, y1);
             // Rows [y0, y1) of the float32 plane. sepFilter2D reads the rows around this ROI
             // from its parent and extrapolates only at the parent's edges.
             Mat work;
-            if (!filterZ && depth == CV_32F)
+            if (!filterZ && depth == CV_32F && outDepth == CV_32F)
                 work = slice(src, z, srcType).rowRange(y0, y1);
             else
             {
                 Mat buffer;
-                if (!filterXY && depth == CV_32F)
+                if (!filterXY && outDepth == CV_32F)
                     buffer = out;
                 else
                 {
@@ -123,12 +130,12 @@ void sepFilter3D(InputArray _src, OutputArray _dst,
 
             if (filterXY)
             {
-                Mat filtered = depth == CV_32F ? out : work;
+                Mat filtered = outDepth == CV_32F ? out : work;
                 sepFilter2D(work, filtered, CV_32F, kernelX, kernelY, Point(-1, -1), 0, borderType);
             }
 
-            if (depth != CV_32F)
-                work.convertTo(out, depth);
+            if (outDepth != CV_32F)
+                work.convertTo(out, outDepth);
         }
     });
 }

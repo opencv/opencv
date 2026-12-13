@@ -16,7 +16,7 @@ class SepFilter3DTest(NewOpenCVTests):
                     next_sample = np.array([0, 0, 1], np.float32)
                     expected = volume[[1, 2, 1]][:, :, [1, 2, 3, 4, 3]]
 
-                    result = cv.sepFilter3D(volume, next_sample, identity, next_sample)
+                    result = cv.sepFilter3D(volume, -1, next_sample, identity, next_sample)
 
                     self.assertEqual(result.dtype, dtype)
                     np.testing.assert_array_equal(result, expected)
