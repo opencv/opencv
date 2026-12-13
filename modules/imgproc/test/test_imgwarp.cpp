@@ -2000,25 +2000,21 @@ TEST_P(Imgproc_Remap_Cubic8U, accuracy)
 
     // Most rows meet the SIMD inlier condition (ix0 < width - 3, iy0 < height - 5) for every pixel,
     // so whole batches take the optimized path. Some rows stay inside the source but go below that
-    // limit, which sends their batches to the generic path. In the other modes, some rows also cross
-    // the border or lie entirely outside; with BORDER_TRANSPARENT the result there depends on the
-    // SIMD batch a pixel falls into, so that mode skips them.
+    // limit, which sends their batches to the generic path, and some rows cross the border or lie
+    // entirely outside.
     const bool transparent = borderType == BORDER_TRANSPARENT;
     Mat mapx(dstSize, CV_32F), mapy(dstSize, CV_32F);
     rng.fill(mapx, RNG::UNIFORM, 1.f, srcSize.width - 2.01f);
     rng.fill(mapy, RNG::UNIFORM, 1.f, srcSize.height - 4.01f);
     for (int y = 2; y < dstSize.height; y += 6)
         rng.fill(mapy.row(y), RNG::UNIFORM, srcSize.height - 4.f, srcSize.height - 2.01f);
-    if (!transparent)
+    for (int y = 1; y < dstSize.height; y += 5)
     {
-        for (int y = 1; y < dstSize.height; y += 5)
-        {
-            rng.fill(mapx.row(y), RNG::UNIFORM, -3.f, srcSize.width + 2.f);
-            rng.fill(mapy.row(y), RNG::UNIFORM, -3.f, srcSize.height + 2.f);
-        }
-        for (int y = 3; y < dstSize.height; y += 7)
-            mapy.row(y).setTo(Scalar(-100));
+        rng.fill(mapx.row(y), RNG::UNIFORM, -3.f, srcSize.width + 2.f);
+        rng.fill(mapy.row(y), RNG::UNIFORM, -3.f, srcSize.height + 2.f);
     }
+    for (int y = 3; y < dstSize.height; y += 7)
+        mapy.row(y).setTo(Scalar(-100));
 
     Mat dst0(dstSize, CV_8UC(cn));
     rng.fill(dst0, RNG::UNIFORM, 0, 256);
@@ -2051,6 +2047,8 @@ TEST_P(Imgproc_Remap_Cubic8U, accuracy)
                             v = src.ptr<uchar>(yy)[xx*cn + c];
                         else if (borderType == BORDER_REPLICATE)
                             v = src.ptr<uchar>(std::clamp(yy, 0, srcSize.height - 1))[std::clamp(xx, 0, srcSize.width - 1)*cn + c];
+                        else if (transparent)
+                            v = dst0.ptr<uchar>(y)[x*cn + c];
                         else
                             v = borderValue[c];
                         sum += wy[i]*wx[j]*v;
