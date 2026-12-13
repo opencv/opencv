@@ -2120,8 +2120,6 @@ TEST(Imgproc_Warp, per_channel_border_values)
     for (int channels : {1, 2, 3, 4, 5, 9, 20, CV_CN_MAX})
     for (int interpolation : {INTER_NEAREST, INTER_LINEAR, INTER_CUBIC, INTER_LANCZOS4})
     {
-        if (depth == CV_16F && interpolation == INTER_NEAREST)
-            continue;
         SCOPED_TRACE(depth);
         SCOPED_TRACE(channels);
         SCOPED_TRACE(interpolation);

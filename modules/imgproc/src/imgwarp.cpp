@@ -94,15 +94,18 @@ static WarpBorder prepareWarpBorder(InputArray input, int type, int borderType)
     WarpBorder result;
     if ((borderType & ~BORDER_ISOLATED) != BORDER_CONSTANT)
         return result;
-    raw.convertTo(values, CV_64F);
-    values = values.reshape(1, 1);
     if (channels <= 4)
     {
+        raw.convertTo(values, CV_64F);
+        values = values.reshape(1, 1);
         for (int channel = 0; channel < channels; ++channel)
             result.scalar[channel] = values.ptr<double>()[channel];
     }
     else
-        values.convertTo(result.values, CV_MAT_DEPTH(type));
+    {
+        raw.convertTo(values, CV_MAT_DEPTH(type));
+        result.values = values.reshape(1, 1);
+    }
     return result;
 }
 
@@ -1735,7 +1738,7 @@ static void remapImpl( InputArray _src, OutputArray _dst,
 
     int type = src.type(), depth = CV_MAT_DEPTH(type);
 
-    if (channelBorder.empty() && interpolation == INTER_NEAREST && map1.depth() == CV_32F) {
+    if (interpolation == INTER_NEAREST && map1.depth() == CV_32F) {
         const auto *src_data = src.ptr<const uchar>();
         auto *dst_data = dst.ptr<uchar>();
         size_t src_step = src.step, dst_step = dst.step,
@@ -1785,7 +1788,7 @@ static void remapImpl( InputArray _src, OutputArray _dst,
         }
     }
 
-    if (channelBorder.empty() && interpolation == INTER_LINEAR) {
+    if (interpolation == INTER_LINEAR) {
         if (map1.depth() == CV_32F) {
             const auto *src_data = src.ptr<const uint8_t>();
             auto *dst_data = dst.ptr<uint8_t>();
@@ -2574,7 +2577,7 @@ static void warpAffine(int src_type,
     Mat src(Size(src_width, src_height), src_type, const_cast<uchar*>(src_data), src_step);
     Mat dst(Size(dst_width, dst_height), src_type, dst_data, dst_step);
 
-    if (channelBorder.empty() && interpolation == INTER_NEAREST) {
+    if (interpolation == INTER_NEAREST) {
         switch (src_type) {
             case CV_8UC1: {
                 CV_CPU_DISPATCH(warpAffineNearestInvoker_8UC1, (src_data, src_step, src_height, src_width, dst_data, dst_step, dst_height, dst_width, M, borderType, borderValue), CV_CPU_DISPATCH_MODES_ALL);
@@ -2616,7 +2619,7 @@ static void warpAffine(int src_type,
         }
     }
 
-    if (channelBorder.empty() && interpolation == INTER_LINEAR) {
+    if (interpolation == INTER_LINEAR) {
         switch (src_type) {
             case CV_8UC1: {
                 if (hint == cv::ALGO_HINT_APPROX) {
@@ -3191,7 +3194,7 @@ static void warpPerspective(int src_type,
         CALL_HAL(warpPerspective, cv_hal_warpPerspective, src_type, src_data, src_step, src_width, src_height, dst_data, dst_step, dst_width, dst_height, M, interpolation, borderType, borderValue);
     }
 
-    if (channelBorder.empty() && interpolation == INTER_NEAREST) {
+    if (interpolation == INTER_NEAREST) {
         switch (src_type) {
             case CV_8UC1: {
                 CV_CPU_DISPATCH(warpPerspectiveNearestInvoker_8UC1, (src_data, src_step, src_height, src_width, dst_data, dst_step, dst_height, dst_width, M, borderType, borderValue), CV_CPU_DISPATCH_MODES_ALL);
@@ -3231,18 +3234,24 @@ static void warpPerspective(int src_type,
             }
             default: {
                 // Other types must pick the same pixels as the kernels above
-                const int cn = CV_MAT_CN(src_type);
-                Mat border64f(1, cn, CV_64F), border;
-                for (int k = 0; k < cn; k++)
-                    border64f.at<double>(k) = borderValue[k & 3];
-                border64f.convertTo(border, CV_MAT_DEPTH(src_type));
-                CV_CPU_DISPATCH(warpPerspectiveNearestInvoker_generic, (src_data, src_step, src_height, src_width, dst_data, dst_step, dst_height, dst_width, M, borderType, border.data, CV_ELEM_SIZE(src_type)), CV_CPU_DISPATCH_MODES_ALL);
+                const uint8_t* borderPtr = channelBorder.data;
+                Mat border;
+                if (channelBorder.empty())
+                {
+                    const int cn = CV_MAT_CN(src_type);
+                    Mat border64f(1, cn, CV_64F);
+                    for (int k = 0; k < cn; k++)
+                        border64f.at<double>(k) = borderValue[k & 3];
+                    border64f.convertTo(border, CV_MAT_DEPTH(src_type));
+                    borderPtr = border.data;
+                }
+                CV_CPU_DISPATCH(warpPerspectiveNearestInvoker_generic, (src_data, src_step, src_height, src_width, dst_data, dst_step, dst_height, dst_width, M, borderType, borderPtr, CV_ELEM_SIZE(src_type)), CV_CPU_DISPATCH_MODES_ALL);
                 break;
             }
         }
     }
 
-    if (channelBorder.empty() && interpolation == INTER_LINEAR) {
+    if (interpolation == INTER_LINEAR) {
         switch (src_type) {
             case CV_8UC1: {
                 if (hint == cv::ALGO_HINT_APPROX) {
