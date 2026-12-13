@@ -15,12 +15,12 @@
     v_float32 dst_x1 = v_add(dst_x0, vx_setall_f32(float(vlanes_32))); \
     v_float32 M0 = vx_setall_f32(M[0]), \
               M3 = vx_setall_f32(M[3]); \
-    v_float32 M_x = vx_setall_f32(static_cast<float>(y * M[1] + M[2])), \
-              M_y = vx_setall_f32(static_cast<float>(y * M[4] + M[5]));
+    v_float32 M_x = v_fma(vx_setall_f32(float(y)), vx_setall_f32(M[1]), vx_setall_f32(M[2])), \
+              M_y = v_fma(vx_setall_f32(float(y)), vx_setall_f32(M[4]), vx_setall_f32(M[5]));
 #define CV_WARPPERSPECTIVE_VECTOR_COMPUTE_MAPPED_COORD1() \
     CV_WARPAFFINE_VECTOR_COMPUTE_MAPPED_COORD1() \
     v_float32 M6 = vx_setall_f32(M[6]); \
-    v_float32 M_w = vx_setall_f32(static_cast<float>(y * M[7] + M[8]));
+    v_float32 M_w = v_fma(vx_setall_f32(float(y)), vx_setall_f32(M[7]), vx_setall_f32(M[8]));
 #define CV_REMAP_VECTOR_COMPUTE_MAPPED_COORD1() \
     v_float32 dst_x0 = vx_load(start_indices.data()); \
     v_float32 dst_x1 = v_add(dst_x0, vx_setall_f32(float(vlanes_32))); \
@@ -7076,6 +7076,23 @@ CV_ALWAYS_INLINE void warpStore4(float *p, const v_float32x4 &a) { v_store(p, a)
 template<typename T>
 CV_ALWAYS_INLINE void warpLinearPixel(const T *const *taps, T *dst, int cn, float alpha, float beta)
 {
+    const int vlanes = VTraits<v_float32>::vlanes();
+    if (cn >= 2 * vlanes) {
+        const v_float32 valpha = vx_setall_f32(alpha), vbeta = vx_setall_f32(beta);
+        auto block = [&](int c) {
+            v_float32 f00 = warpLoadF32(taps[0] + c), f10 = warpLoadF32(taps[2] + c);
+            f00 = v_fma(valpha, v_sub(warpLoadF32(taps[1] + c), f00), f00);
+            f10 = v_fma(valpha, v_sub(warpLoadF32(taps[3] + c), f10), f10);
+            return v_fma(vbeta, v_sub(f10, f00), f00);
+        };
+        const v_float32 last0 = block(cn - 2 * vlanes);
+        const v_float32 last1 = block(cn - vlanes);
+        for (int c = 0; c < cn - 2 * vlanes; c += 2 * vlanes) {
+            warpStorePair(dst + c, block(c), block(c + vlanes));
+        }
+        warpStorePair(dst + cn - 2 * vlanes, last0, last1);
+        return;
+    }
 #if CV_SIMD128
     const v_float32x4 valpha = v_setall_f32(alpha), vbeta = v_setall_f32(beta);
     auto block = [&](int c) {
@@ -7187,9 +7204,9 @@ void warpLinearGeneric(const T *src, size_t srcstep, int srcrows, int srccols,
             v_float32 dst_x0 = vx_load(start_indices.data());
             v_float32 dst_x1 = v_add(dst_x0, vx_setall_f32(float(vlanes_32)));
             v_float32 dst_y = vx_setall_f32(float(y));
-            v_float32 M_x = vx_setall_f32(static_cast<float>(y * M[1] + M[2])),
-                      M_y = vx_setall_f32(static_cast<float>(y * M[4] + M[5])),
-                      M_w = vx_setall_f32(static_cast<float>(y * M[7] + M[8]));
+            v_float32 M_x = v_fma(vx_setall_f32(float(y)), vx_setall_f32(M[1]), vx_setall_f32(M[2])),
+                      M_y = v_fma(vx_setall_f32(float(y)), vx_setall_f32(M[4]), vx_setall_f32(M[5])),
+                      M_w = v_fma(vx_setall_f32(float(y)), vx_setall_f32(M[7]), vx_setall_f32(M[8]));
 
             for (; x <= dstcols - uf; x += uf) {
                 v_float32 src_x0, src_y0, src_x1, src_y1;
