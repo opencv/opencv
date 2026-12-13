@@ -217,6 +217,7 @@ private:
     CMSampleBufferRef mCurrentSampleBuffer;
     CVImageBufferRef  mGrabbedPixels;
     cv::Mat mOutImage;
+    cv::Mat mBGRAFrame;
     size_t    currSize;
     uint32_t  mMode;
     int       mFormat;
@@ -783,6 +784,7 @@ CvCaptureFile::CvCaptureFile(const char* filename) {
 CvCaptureFile::~CvCaptureFile() {
     NSAutoreleasePool *localpool = [[NSAutoreleasePool alloc] init];
 
+    mBGRAFrame.release();
     mOutImage.release();
     [mAssetReader release];
     [mTrackOutput release];
@@ -861,7 +863,7 @@ bool CvCaptureFile::setupReadingAt(CMTime position) {
 bool CvCaptureFile::grabFrame() {
     NSAutoreleasePool *localpool = [[NSAutoreleasePool alloc] init];
 
-    mOutImage.release();
+    mBGRAFrame.release();
     CVBufferRelease(mGrabbedPixels);
     if ( mCurrentSampleBuffer ) {
         CFRelease(mCurrentSampleBuffer);
@@ -889,10 +891,10 @@ cv::Mat CvCaptureFile::retrieveFramePixelBuffer() {
     if (mMode == CV_CAP_MODE_BGRA && pixelFormat == kCVPixelFormatType_32BGRA) {
         // Keep the capture-owned pixel buffer until the next grab, and reuse
         // the same wrapped Mat for repeated retrieve calls on this frame.
-        if (mOutImage.empty())
-            mOutImage = wrapCVPixelBufferBGRA(mGrabbedPixels);
+        if (mBGRAFrame.empty())
+            mBGRAFrame = wrapCVPixelBufferBGRA(mGrabbedPixels);
         [localpool drain];
-        return mOutImage;
+        return mBGRAFrame;
     }
 
     CVPixelBufferLockBaseAddress(mGrabbedPixels, 0);
@@ -1051,9 +1053,14 @@ bool CvCaptureFile::retrieveFrame_(int, cv::OutputArray arr) {
     cv::Mat res = retrieveFramePixelBuffer();
     if (res.empty())
         return false;
-    if (mMode == CV_CAP_MODE_BGRA)
-        arr.assign(res);
-    else
+    if (mMode == CV_CAP_MODE_BGRA) {
+        // VideoCaptureBase may rotate the output in place. Never modify
+        // the shared pixel buffer when metadata rotation is enabled.
+        if (autorotate && getPreferredOrientationDegrees() % 360 != 0)
+            arr.assign(res.clone());
+        else
+            arr.assign(res);
+    } else
         res.copyTo(arr);
     return true;
 }
