@@ -458,6 +458,74 @@ OCL_TEST_P(Remap_INTER_LINEAR, Mat)
     }
 }
 
+OCL_TEST(Remap_Inplace, UMatAndBorderIsolated)
+{
+    RNG& rng = theRNG();
+    const int types[] = { CV_8UC1, CV_32FC1 };
+    const int interps[] = { INTER_NEAREST, INTER_LINEAR };
+    const int borders[] = {
+        BORDER_CONSTANT, BORDER_REFLECT_101,
+        BORDER_CONSTANT | BORDER_ISOLATED, BORDER_REFLECT_101 | BORDER_ISOLATED
+    };
+
+    for (int type : types)
+    {
+        const double tol = (type == CV_8UC1) ? 1.0 : 1e-4;
+        Mat full(64, 64, type);
+        rng.fill(full, RNG::UNIFORM, 0, 256);
+
+        Mat mapX(64, 64, CV_32FC1), mapY(64, 64, CV_32FC1);
+        for (int y = 0; y < 64; ++y)
+        {
+            for (int x = 0; x < 64; ++x)
+            {
+                mapX.at<float>(y, x) = static_cast<float>(63 - x) + 0.25f;
+                mapY.at<float>(y, x) = static_cast<float>(63 - y) + 0.25f;
+            }
+        }
+        UMat umapX, umapY;
+        mapX.copyTo(umapX);
+        mapY.copyTo(umapY);
+
+        const Rect roiRect(8, 8, 32, 32);
+        Mat mapRoiX(32, 32, CV_32FC1), mapRoiY(32, 32, CV_32FC1);
+        for (int y = 0; y < 32; ++y)
+        {
+            for (int x = 0; x < 32; ++x)
+            {
+                mapRoiX.at<float>(y, x) = static_cast<float>(31 - x);
+                mapRoiY.at<float>(y, x) = static_cast<float>(31 - y);
+            }
+        }
+        UMat umapRoiX, umapRoiY;
+        mapRoiX.copyTo(umapRoiX);
+        mapRoiY.copyTo(umapRoiY);
+
+        for (int interp : interps)
+        {
+            for (int border : borders)
+            {
+                Mat dstRef;
+                OCL_OFF(cv::remap(full, dstRef, mapX, mapY, interp, border, Scalar::all(17)));
+
+                UMat uFullInplace;
+                full.copyTo(uFullInplace);
+                OCL_ON(cv::remap(uFullInplace, uFullInplace, umapX, umapY, interp, border, Scalar::all(17)));
+                EXPECT_MAT_NEAR(dstRef, uFullInplace, tol);
+
+                Mat dstRoiRef;
+                OCL_OFF(cv::remap(full(roiRect), dstRoiRef, mapRoiX, mapRoiY, interp, border, Scalar::all(17)));
+
+                UMat uParent;
+                full.copyTo(uParent);
+                UMat uRoiInplace = uParent(roiRect);
+                OCL_ON(cv::remap(uRoiInplace, uRoiInplace, umapRoiX, umapRoiY, interp, border, Scalar::all(17)));
+                EXPECT_MAT_NEAR(dstRoiRef, uRoiInplace, tol);
+            }
+        }
+    }
+}
+
 /////////////////////////////////////////////////////////////////////////////////////////////////
 // remap relative
 
