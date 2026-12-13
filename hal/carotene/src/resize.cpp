@@ -1228,17 +1228,81 @@ struct Table32
     }
 #endif
 };
+#ifdef __aarch64__
+struct Table48
+{
+    enum { size = 48 };
+    typedef uint8x16x3_t type;
+    static type load(const u8 * p)
+    {
+        type t = {{ vld1q_u8(p), vld1q_u8(p + 16), vld1q_u8(p + 32) }};
+        return t;
+    }
+    static uint8x16_t lookup(const type & t, const u8 * i) { return vqtbl3q_u8(t, vld1q_u8(i)); }
+};
+struct Table64
+{
+    enum { size = 64 };
+    typedef uint8x16x4_t type;
+    static type load(const u8 * p)
+    {
+        type t = {{ vld1q_u8(p), vld1q_u8(p + 16), vld1q_u8(p + 32), vld1q_u8(p + 48) }};
+        return t;
+    }
+    static uint8x16_t lookup(const type & t, const u8 * i) { return vqtbl4q_u8(t, vld1q_u8(i)); }
+};
+#endif
 
-bool buildTables(const std::vector<s32> & ofs, size_t swidth, size_t tableSize,
-                 std::vector<s32> & base, std::vector<u8> & idx)
+template <typename T, size_t StackSize>
+struct SmallBuf
+{
+    T stack[StackSize];
+    std::vector<T> heap;
+    T * ptr;
+    size_t len;
+
+    explicit SmallBuf(size_t n = 0) : ptr(stack), len(n)
+    {
+        if (n > StackSize)
+        {
+            heap.resize(n);
+            ptr = &heap[0];
+        }
+    }
+    void resize(size_t n)
+    {
+        len = n;
+        if (n > StackSize)
+        {
+            heap.resize(n);
+            ptr = &heap[0];
+        }
+        else
+            ptr = stack;
+    }
+    size_t size() const { return len; }
+    T & operator[](size_t i) { return ptr[i]; }
+    const T & operator[](size_t i) const { return ptr[i]; }
+};
+
+template <typename OfsBuf, typename BaseBuf, typename IdxBuf>
+bool buildTables(const OfsBuf & ofs, size_t swidth, size_t tableSize,
+                 BaseBuf & base, IdxBuf & idx)
 {
     if (swidth < tableSize)
         return false;
 
     const size_t dwidth = ofs.size();
-    base.resize((dwidth + 7) / 8);
-    idx.resize(base.size() * 16);
-    for (size_t b = 0; b < base.size(); ++b)
+    const size_t nblocks = (dwidth + 7) / 8;
+    if (dwidth >= 8)
+    {
+        const s32 b0 = std::min(ofs[0], (s32)(swidth - tableSize));
+        if (ofs[7] + 1 - b0 >= (s32)tableSize)
+            return false;
+    }
+    base.resize(nblocks);
+    idx.resize(nblocks * 16);
+    for (size_t b = 0; b < nblocks; ++b)
     {
         size_t x = std::min(b * 8, dwidth - 8);
         base[b] = std::min(ofs[x], (s32)(swidth - tableSize));
@@ -1253,8 +1317,8 @@ bool buildTables(const std::vector<s32> & ofs, size_t swidth, size_t tableSize,
     return true;
 }
 
-template <typename Table>
-void resizeLinearHRowTable(const u8 * src, s16 * dst, const std::vector<s32> & base, const std::vector<u8> & idx,
+template <typename Table, typename BaseBuf, typename IdxBuf>
+void resizeLinearHRowTable(const u8 * src, s16 * dst, const BaseBuf & base, const IdxBuf & idx,
                            const s16 * weight, size_t dwidth)
 {
     for (size_t b = 0; b < base.size(); ++b)
@@ -1299,9 +1363,10 @@ struct ResizeLinearRows : public RowRangeBody
     u8 * dstBase;
     ptrdiff_t dstStride;
     f64 hr;
-    std::vector<s32> ofs, base;
-    std::vector<s16> weight;
-    std::vector<u8> idx;
+    SmallBuf<s32, 512> ofs;
+    SmallBuf<s32, 64> base;
+    SmallBuf<s16, 2048> weight;
+    SmallBuf<u8, 1024> idx;
     size_t table;
 
     ResizeLinearRows(const Size2D &_ssize, const Size2D &_dsize,
@@ -1340,13 +1405,19 @@ struct ResizeLinearRows : public RowRangeBody
                 table = Table16::size;
             else if (buildTables(ofs, ssize.width, Table32::size, base, idx))
                 table = Table32::size;
+#ifdef __aarch64__
+            else if (buildTables(ofs, ssize.width, Table48::size, base, idx))
+                table = Table48::size;
+            else if (buildTables(ofs, ssize.width, Table64::size, base, idx))
+                table = Table64::size;
+#endif
         }
     }
 
     void run(size_t begin, size_t end) const override
     {
         const size_t width = dsize.width * channels;
-        std::vector<s16> buf(width * 2);
+        SmallBuf<s16, 2048> buf(width * 2);
         s16 * rows[2] = { &buf[0], &buf[width] };
         ptrdiff_t cached[2] = { -1, -1 };
 
@@ -1373,6 +1444,12 @@ struct ResizeLinearRows : public RowRangeBody
                         resizeLinearHRowTable<Table16>(src, rows[k], base, idx, &weight[0], dsize.width);
                     else if (table == Table32::size)
                         resizeLinearHRowTable<Table32>(src, rows[k], base, idx, &weight[0], dsize.width);
+#ifdef __aarch64__
+                    else if (table == Table48::size)
+                        resizeLinearHRowTable<Table48>(src, rows[k], base, idx, &weight[0], dsize.width);
+                    else if (table == Table64::size)
+                        resizeLinearHRowTable<Table64>(src, rows[k], base, idx, &weight[0], dsize.width);
+#endif
                     else
                         resizeLinearHRow<channels>(src, rows[k], &ofs[0], &weight[0], dsize.width);
                     cached[k] = src_rows[k];
