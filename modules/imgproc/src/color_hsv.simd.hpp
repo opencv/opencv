@@ -262,10 +262,9 @@ struct RGB2HSV_b
 };
 
 
-template<typename _Tp>
 struct RGB2HSV_f
 {
-    typedef _Tp channel_type;
+    typedef float channel_type;
 
     RGB2HSV_f(int _srccn, int _blueIdx, float _hrange)
     : srccn(_srccn), blueIdx(_blueIdx), hrange(_hrange)
@@ -297,7 +296,7 @@ struct RGB2HSV_f
     }
     #endif
 
-    void operator()(const _Tp* src, _Tp* dst, int n) const
+    void operator()(const float* src, float* dst, int n) const
     {
         CV_INSTRUMENT_REGION();
 
@@ -306,38 +305,35 @@ struct RGB2HSV_f
         n *= 3;
 
 #if (CV_SIMD || CV_SIMD_SCALABLE)
-        if constexpr (std::is_same<_Tp, float>::value)
+        const int vsize = VTraits<v_float32>::vlanes();
+        const float* const src0 = src;
+        for ( ; i < n; i += 3*vsize, src += scn * vsize)
         {
-            const int vsize = VTraits<v_float32>::vlanes();
-            const float* const src0 = src;
-            for ( ; i < n; i += 3*vsize, src += scn * vsize)
-            {
-                if ( i > n - 3*vsize ) {
-                    if (i == 0 || src0 == dst) {
-                        break;
-                    }
-                    int backup = (i - (n - 3*vsize)) / 3;
-                    i = n - 3*vsize;
-                    src -= backup * scn;
+            if ( i > n - 3*vsize ) {
+                if (i == 0 || src0 == dst) {
+                    break;
                 }
-                v_float32 r, g, b, a;
-                if(scn == 4)
-                {
-                    v_load_deinterleave(src, r, g, b, a);
-                }
-                else // scn == 3
-                {
-                    v_load_deinterleave(src, r, g, b);
-                }
-
-                if(bidx)
-                    v_swap(b, r);
-
-                v_float32 h, s, v;
-                process(b, g, r, h, s, v, hscale);
-
-                v_store_interleave(dst + i, h, s, v);
+                int backup = (i - (n - 3*vsize)) / 3;
+                i = n - 3*vsize;
+                src -= backup * scn;
             }
+            v_float32 r, g, b, a;
+            if(scn == 4)
+            {
+                v_load_deinterleave(src, r, g, b, a);
+            }
+            else // scn == 3
+            {
+                v_load_deinterleave(src, r, g, b);
+            }
+
+            if(bidx)
+                v_swap(b, r);
+
+            v_float32 h, s, v;
+            process(b, g, r, h, s, v, hscale);
+
+            v_store_interleave(dst + i, h, s, v);
         }
 #endif
 
@@ -366,9 +362,9 @@ struct RGB2HSV_f
 
             if( h < 0 ) h += 360.f;
 
-            dst[i] = saturate_cast<_Tp>(h*hscale);
-            dst[i+1] = saturate_cast<_Tp>(s);
-            dst[i+2] = saturate_cast<_Tp>(v);
+            dst[i] = h*hscale;
+            dst[i+1] = s;
+            dst[i+2] = v;
         }
     }
 
@@ -465,16 +461,15 @@ inline void HSV2RGB_native(float h, float s, float v,
 }
 
 
-template<typename _Tp>
 struct HSV2RGB_f
 {
-    typedef _Tp channel_type;
+    typedef float channel_type;
 
     HSV2RGB_f(int _dstcn, int _blueIdx, float _hrange)
     : dstcn(_dstcn), blueIdx(_blueIdx), hscale(6.f/_hrange)
     { }
 
-    void operator()(const _Tp* src, _Tp* dst, int n) const
+    void operator()(const float* src, float* dst, int n) const
     {
         CV_INSTRUMENT_REGION();
 
@@ -484,37 +479,34 @@ struct HSV2RGB_f
         n *= 3;
 
 #if (CV_SIMD || CV_SIMD_SCALABLE)
-        if constexpr (std::is_same<_Tp, float>::value)
+        const int vsize = VTraits<v_float32>::vlanes();
+        v_float32 valpha = vx_setall_f32(alpha);
+        float* const dst0 = dst;
+        for (; i < n; i += vsize*3, dst += dcn * vsize)
         {
-            const int vsize = VTraits<v_float32>::vlanes();
-            v_float32 valpha = vx_setall_f32(alpha);
-            float* const dst0 = dst;
-            for (; i < n; i += vsize*3, dst += dcn * vsize)
+            if ( i > n - vsize*3 ) {
+                if (i == 0 || src == dst0) {
+                    break;
+                }
+                int backup = (i - (n - vsize*3)) / 3;
+                i = n - vsize*3;
+                dst -= backup * dcn;
+            }
+            v_float32 h, s, v, b, g, r;
+            v_load_deinterleave(src + i, h, s, v);
+
+            HSV2RGB_simd(h, s, v, b, g, r, hs);
+
+            if(bidx)
+                v_swap(b, r);
+
+            if(dcn == 4)
             {
-                if ( i > n - vsize*3 ) {
-                    if (i == 0 || src == dst0) {
-                        break;
-                    }
-                    int backup = (i - (n - vsize*3)) / 3;
-                    i = n - vsize*3;
-                    dst -= backup * dcn;
-                }
-                v_float32 h, s, v, b, g, r;
-                v_load_deinterleave(src + i, h, s, v);
-
-                HSV2RGB_simd(h, s, v, b, g, r, hs);
-
-                if(bidx)
-                    v_swap(b, r);
-
-                if(dcn == 4)
-                {
-                    v_store_interleave(dst, b, g, r, valpha);
-                }
-                else // dcn == 3
-                {
-                    v_store_interleave(dst, b, g, r);
-                }
+                v_store_interleave(dst, b, g, r, valpha);
+            }
+            else // dcn == 3
+            {
+                v_store_interleave(dst, b, g, r);
             }
         }
 #endif
@@ -524,11 +516,11 @@ struct HSV2RGB_f
             float b, g, r;
             HSV2RGB_native(h, s, v, b, g, r, hs);
 
-            dst[bidx] = saturate_cast<_Tp>(b);
-            dst[1] = saturate_cast<_Tp>(g);
-            dst[bidx^2] = saturate_cast<_Tp>(r);
+            dst[bidx] = b;
+            dst[1] = g;
+            dst[bidx^2] = r;
             if(dcn == 4)
-                dst[3] = saturate_cast<_Tp>(alpha);
+                dst[3] = alpha;
         }
     }
 
@@ -692,10 +684,9 @@ struct HSV2RGB_b
 
 ///////////////////////////////////// RGB <-> HLS ////////////////////////////////////////
 
-template<typename _Tp>
 struct RGB2HLS_f
 {
-    typedef _Tp channel_type;
+    typedef float channel_type;
 
     RGB2HLS_f(int _srccn, int _blueIdx, float _hrange)
     : srccn(_srccn), blueIdx(_blueIdx), hscale(_hrange/360.f)
@@ -735,49 +726,46 @@ struct RGB2HLS_f
     }
 #endif
 
-    void operator()(const _Tp* src, _Tp* dst, int n) const
+    void operator()(const float* src, float* dst, int n) const
     {
         CV_INSTRUMENT_REGION();
 
         int i = 0, bidx = blueIdx, scn = srccn;
 
 #if (CV_SIMD || CV_SIMD_SCALABLE)
-        if constexpr (std::is_same<_Tp, float>::value)
+        const int vsize = VTraits<v_float32>::vlanes();
+        v_float32 vhscale = vx_setall_f32(hscale);
+
+        for ( ; i < n;
+              i += vsize, src += scn * vsize, dst += 3 * vsize)
         {
-            const int vsize = VTraits<v_float32>::vlanes();
-            v_float32 vhscale = vx_setall_f32(hscale);
-
-            for ( ; i < n;
-                  i += vsize, src += scn * vsize, dst += 3 * vsize)
-            {
-                if ( i > n - vsize ) {
-                    if (i == 0 || src == dst) {
-                        break;
-                    }
-                    int backup = i - (n - vsize);
-                    i = n - vsize;
-                    src -= backup * scn;
-                    dst -= backup * 3;
+            if ( i > n - vsize ) {
+                if (i == 0 || src == dst) {
+                    break;
                 }
-                v_float32 r, g, b, h, l, s;
-
-                if(scn == 4)
-                {
-                    v_float32 a;
-                    v_load_deinterleave(src, b, g, r, a);
-                }
-                else // scn == 3
-                {
-                    v_load_deinterleave(src, b, g, r);
-                }
-
-                if(bidx)
-                    v_swap(r, b);
-
-                process(r, g, b, vhscale, h, l, s);
-
-                v_store_interleave(dst, h, l, s);
+                int backup = i - (n - vsize);
+                i = n - vsize;
+                src -= backup * scn;
+                dst -= backup * 3;
             }
+            v_float32 r, g, b, h, l, s;
+
+            if(scn == 4)
+            {
+                v_float32 a;
+                v_load_deinterleave(src, b, g, r, a);
+            }
+            else // scn == 3
+            {
+                v_load_deinterleave(src, b, g, r);
+            }
+
+            if(bidx)
+                v_swap(r, b);
+
+            process(r, g, b, vhscale, h, l, s);
+
+            v_store_interleave(dst, h, l, s);
         }
 #endif
 
@@ -811,9 +799,9 @@ struct RGB2HLS_f
                 if( h < 0.f ) h += 360.f;
             }
 
-            dst[0] = saturate_cast<_Tp>(h*hscale);
-            dst[1] = saturate_cast<_Tp>(l);
-            dst[2] = saturate_cast<_Tp>(s);
+            dst[0] = h*hscale;
+            dst[1] = l;
+            dst[2] = s;
         }
     }
 
@@ -996,14 +984,13 @@ struct RGB2HLS_b
     }
 
     int srccn;
-    RGB2HLS_f<float> cvt;
+    RGB2HLS_f cvt;
 };
 
 
-template<typename _Tp>
 struct HLS2RGB_f
 {
-    typedef _Tp channel_type;
+    typedef float channel_type;
 
     HLS2RGB_f(int _dstcn, int _blueIdx, float _hrange)
     : dstcn(_dstcn), blueIdx(_blueIdx), hscale(6.f/_hrange)
@@ -1045,7 +1032,7 @@ struct HLS2RGB_f
     }
 #endif
 
-    void operator()(const _Tp* src, _Tp* dst, int n) const
+    void operator()(const float* src, float* dst, int n) const
     {
         CV_INSTRUMENT_REGION();
 
@@ -1053,37 +1040,34 @@ struct HLS2RGB_f
         float alpha = ColorChannel<float>::max();
 
 #if (CV_SIMD || CV_SIMD_SCALABLE)
-        if constexpr (std::is_same<_Tp, float>::value)
+        static const int vsize = VTraits<v_float32>::vlanes();
+        for (; i < n; i += vsize, src += 3*vsize, dst += dcn*vsize)
         {
-            static const int vsize = VTraits<v_float32>::vlanes();
-            for (; i < n; i += vsize, src += 3*vsize, dst += dcn*vsize)
+            if ( i > n - vsize ) {
+                if (i == 0 || src == dst) {
+                    break;
+                }
+                int backup = i - (n - vsize);
+                i = n - vsize;
+                src -= backup * 3;
+                dst -= backup * dcn;
+            }
+            v_float32 h, l, s, r, g, b;
+            v_load_deinterleave(src, h, l, s);
+
+            process(h, l, s, b, g, r);
+
+            if(bidx)
+                v_swap(b, r);
+
+            if(dcn == 3)
             {
-                if ( i > n - vsize ) {
-                    if (i == 0 || src == dst) {
-                        break;
-                    }
-                    int backup = i - (n - vsize);
-                    i = n - vsize;
-                    src -= backup * 3;
-                    dst -= backup * dcn;
-                }
-                v_float32 h, l, s, r, g, b;
-                v_load_deinterleave(src, h, l, s);
-
-                process(h, l, s, b, g, r);
-
-                if(bidx)
-                    v_swap(b, r);
-
-                if(dcn == 3)
-                {
-                    v_store_interleave(dst, b, g, r);
-                }
-                else
-                {
-                    v_float32 a = vx_setall_f32(alpha);
-                    v_store_interleave(dst, b, g, r, a);
-                }
+                v_store_interleave(dst, b, g, r);
+            }
+            else
+            {
+                v_float32 a = vx_setall_f32(alpha);
+                v_store_interleave(dst, b, g, r, a);
             }
         }
 #endif
@@ -1118,11 +1102,11 @@ struct HLS2RGB_f
                 r = tab[sector_data[sector][2]];
             }
 
-            dst[bidx] = saturate_cast<_Tp>(b);
-            dst[1] = saturate_cast<_Tp>(g);
-            dst[bidx^2] = saturate_cast<_Tp>(r);
+            dst[bidx] = b;
+            dst[1] = g;
+            dst[bidx^2] = r;
             if( dcn == 4 )
-                dst[3] = saturate_cast<_Tp>(alpha);
+                dst[3] = alpha;
         }
     }
 
@@ -1308,7 +1292,40 @@ struct HLS2RGB_b
     }
 
     int dstcn;
-    HLS2RGB_f<float> cvt;
+    HLS2RGB_f cvt;
+};
+
+template<typename CvtFloat, int scn_fixed, int dcn_fixed>
+struct Cvt16fBlock
+{
+    typedef hfloat channel_type;
+
+    Cvt16fBlock(int _cn, int _blueIdx, float _hrange)
+        : scn(scn_fixed ? scn_fixed : _cn),
+          dcn(dcn_fixed ? dcn_fixed : _cn),
+          cvt(_cn, _blueIdx, _hrange)
+    {}
+
+    void operator()(const hfloat* src, hfloat* dst, int n) const
+    {
+        CV_INSTRUMENT_REGION();
+
+        const int BLOCK_SIZE = 256;
+        float sbuf[BLOCK_SIZE * 4];
+        float dbuf[BLOCK_SIZE * 4];
+        for (int i = 0; i < n; i += BLOCK_SIZE)
+        {
+            int dn = std::min(n - i, BLOCK_SIZE);
+            cvt16f32f(src, sbuf, dn * scn);
+            cvt(sbuf, dbuf, dn);
+            cvt32f16f(dbuf, dst, dn * dcn);
+            src += dn * scn;
+            dst += dn * dcn;
+        }
+    }
+
+    int scn, dcn;
+    CvtFloat cvt;
 };
 
 } // namespace anon
@@ -1328,18 +1345,18 @@ void cvtBGRtoHSV(const uchar * src_data, size_t src_step,
         if(depth == CV_8U)
             CvtColorLoop(src_data, src_step, dst_data, dst_step, width, height, RGB2HSV_b(scn, blueIdx, hrange));
         else if (depth == CV_16F)
-            CvtColorLoop(src_data, src_step, dst_data, dst_step, width, height, RGB2HSV_f<hfloat>(scn, blueIdx, static_cast<float>(hrange)));
+            CvtColorLoop(src_data, src_step, dst_data, dst_step, width, height, Cvt16fBlock<RGB2HSV_f, 0, 3>(scn, blueIdx, static_cast<float>(hrange)));
         else
-            CvtColorLoop(src_data, src_step, dst_data, dst_step, width, height, RGB2HSV_f<float>(scn, blueIdx, static_cast<float>(hrange)));
+            CvtColorLoop(src_data, src_step, dst_data, dst_step, width, height, RGB2HSV_f(scn, blueIdx, static_cast<float>(hrange)));
     }
     else
     {
         if( depth == CV_8U )
             CvtColorLoop(src_data, src_step, dst_data, dst_step, width, height, RGB2HLS_b(scn, blueIdx, hrange));
         else if (depth == CV_16F)
-            CvtColorLoop(src_data, src_step, dst_data, dst_step, width, height, RGB2HLS_f<hfloat>(scn, blueIdx, static_cast<float>(hrange)));
+            CvtColorLoop(src_data, src_step, dst_data, dst_step, width, height, Cvt16fBlock<RGB2HLS_f, 0, 3>(scn, blueIdx, static_cast<float>(hrange)));
         else
-            CvtColorLoop(src_data, src_step, dst_data, dst_step, width, height, RGB2HLS_f<float>(scn, blueIdx, static_cast<float>(hrange)));
+            CvtColorLoop(src_data, src_step, dst_data, dst_step, width, height, RGB2HLS_f(scn, blueIdx, static_cast<float>(hrange)));
     }
 }
 
@@ -1358,18 +1375,18 @@ void cvtHSVtoBGR(const uchar * src_data, size_t src_step,
         if( depth == CV_8U )
             CvtColorLoop(src_data, src_step, dst_data, dst_step, width, height, HSV2RGB_b(dcn, blueIdx, hrange));
         else if (depth == CV_16F)
-            CvtColorLoop(src_data, src_step, dst_data, dst_step, width, height, HSV2RGB_f<hfloat>(dcn, blueIdx, static_cast<float>(hrange)));
+            CvtColorLoop(src_data, src_step, dst_data, dst_step, width, height, Cvt16fBlock<HSV2RGB_f, 3, 0>(dcn, blueIdx, static_cast<float>(hrange)));
         else
-            CvtColorLoop(src_data, src_step, dst_data, dst_step, width, height, HSV2RGB_f<float>(dcn, blueIdx, static_cast<float>(hrange)));
+            CvtColorLoop(src_data, src_step, dst_data, dst_step, width, height, HSV2RGB_f(dcn, blueIdx, static_cast<float>(hrange)));
     }
     else
     {
         if( depth == CV_8U )
             CvtColorLoop(src_data, src_step, dst_data, dst_step, width, height, HLS2RGB_b(dcn, blueIdx, hrange));
         else if (depth == CV_16F)
-            CvtColorLoop(src_data, src_step, dst_data, dst_step, width, height, HLS2RGB_f<hfloat>(dcn, blueIdx, static_cast<float>(hrange)));
+            CvtColorLoop(src_data, src_step, dst_data, dst_step, width, height, Cvt16fBlock<HLS2RGB_f, 3, 0>(dcn, blueIdx, static_cast<float>(hrange)));
         else
-            CvtColorLoop(src_data, src_step, dst_data, dst_step, width, height, HLS2RGB_f<float>(dcn, blueIdx, static_cast<float>(hrange)));
+            CvtColorLoop(src_data, src_step, dst_data, dst_step, width, height, HLS2RGB_f(dcn, blueIdx, static_cast<float>(hrange)));
     }
 }
 

@@ -85,16 +85,18 @@ TEST(Core_HalfTransform, nonfinite_and_subnormal)
         Vec3f(inf, -inf, 0), Vec3f(nan, nan, nan)});
     src.convertTo(src, CV_16F);
     Mat matrix = Mat_<float>({3, 4}, {1, 0, 0, 0, 0, 2, 0, 0, 0, 0, -1, 0});
-    Mat represented, expected, actual;
-    src.convertTo(represented, CV_32F);
-    transform(represented, expected, matrix);
+    const float expected[12] = {
+        0.f, 0.f, -1.f / 16777216,
+        65504.f, -inf, -1.f,
+        inf, -inf, 0.f,
+        nan, nan, nan
+    };
+    Mat actual;
     transform(src, actual, matrix);
     actual.convertTo(actual, CV_32F);
-    expected.convertTo(expected, CV_16F);
-    expected.convertTo(expected, CV_32F);
-    for (int x = 0; x < src.cols * src.channels(); ++x)
+    for (int x = 0; x < 12; ++x)
     {
-        float a = actual.ptr<float>()[x], e = expected.ptr<float>()[x];
+        float a = actual.ptr<float>()[x], e = expected[x];
         if (cvIsNaN(e)) EXPECT_TRUE(cvIsNaN(a));
         else EXPECT_EQ(e, a);
     }
