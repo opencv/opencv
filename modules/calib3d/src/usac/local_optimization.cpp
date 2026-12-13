@@ -379,18 +379,17 @@ public:
         new_model_score = best_model_score;
         best_model.copyTo(new_model);
 
-        auto update_inliers = [&]() {
+        auto update_inliers = [&](const Mat& model) {
             if (weights.empty())
-                return Quality::getInliers(error, best_model, inliers, inlier_threshold_sqr);
-            const int count = weight_fnc->getInliersWeights(error->getErrors(best_model), inliers, weights);
-            // Non-minimal solvers expect weights[i] to correspond to sample[i].
-            // The full inlier weights can be misaligned with a random subset even on the first draw.
-            // Store weights by point ID so they can be gathered in sample order.
+                return Quality::getInliers(error, model, inliers, inlier_threshold_sqr);
+            const int count = weight_fnc->getInliersWeights(error->getErrors(model), inliers, weights);
+            // Weights come in inlier order. The solver needs them in sample order,
+            // which can differ on the first draw.
             for (int i = 0; i < count; ++i)
                 weights_by_point[inliers[i]] = weights[i];
             return count;
         };
-        int num_inliers = update_inliers();
+        int num_inliers = update_inliers(best_model);
         auto update_generator = [&] (int num_inls) {
             if (num_inls <= non_min_sample_size) {
                 // add new random generator if number of inliers is fewer than non-minimal sample size
@@ -432,8 +431,8 @@ public:
                         return true; // terminate LO if max number of iterations reached
                     if (score.inlier_number >= best_model_score.inlier_number ||
                         score.inlier_number > non_min_sample_size) {
-                        // update inliers if new model has more than previous best model
-                        num_inliers = update_inliers();
+                        // Refresh the inliers and weights for the improved model.
+                        num_inliers = update_inliers(new_model);
                         if (!update_generator(num_inliers))
                             return true;
                     }
