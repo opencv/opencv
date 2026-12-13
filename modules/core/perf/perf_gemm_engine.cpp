@@ -11,27 +11,32 @@ namespace opencv_test
 {
 using namespace perf;
 
-// m, n, k; B is packed once, outside the timed loop.
-typedef perf::TestBaseWithParam<tuple<int, int, int> > GemmPackedTest;
+// (m, n, k) and beta, with alpha 1; B is packed once, outside the timed loop. Beta 1 accumulates into C.
+typedef perf::TestBaseWithParam<tuple<tuple<int, int, int>, float> > GemmPackedTest;
 
 PERF_TEST_P(GemmPackedTest, gemm32fPacked,
-            testing::Values(
-                make_tuple(1, 1000, 1024),
-                make_tuple(8, 768, 768),
-                make_tuple(197, 768, 768),
-                make_tuple(196, 256, 1152),
-                make_tuple(1024, 1024, 1024)
+            testing::Combine(
+                testing::Values(
+                    make_tuple(1, 1000, 1024),
+                    make_tuple(8, 768, 768),
+                    make_tuple(197, 192, 192),
+                    make_tuple(197, 768, 768),
+                    make_tuple(196, 256, 1152),
+                    make_tuple(1024, 1024, 1024)),
+                testing::Values(0.f, 1.f)
             ))
 {
-    const int m = get<0>(GetParam()), n = get<1>(GetParam()), k = get<2>(GetParam());
+    const tuple<int, int, int> shape = get<0>(GetParam());
+    const int m = get<0>(shape), n = get<1>(shape), k = get<2>(shape);
+    const float beta = get<1>(GetParam());
     Mat A(m, k, CV_32F), B(k, n, CV_32F), C(m, n, CV_32F);
-    declare.in(A, B, WARMUP_RNG).out(C);
+    declare.in(A, B, C, WARMUP_RNG).out(C);
 
     std::vector<uchar> packed(hal::gemm32fPackBSize(n, k, 0));
     hal::gemm32fPackB(B.ptr<float>(), B.step, n, k, 0, packed.data());
 
     TEST_CYCLE() hal::gemm32fPacked(A.ptr<float>(), A.step, packed.data(), C.ptr<float>(), C.step,
-                                    m, n, k, 1.f, 0.f, 0);
+                                    m, n, k, 1.f, beta, 0);
 
     SANITY_CHECK_NOTHING();
 }
