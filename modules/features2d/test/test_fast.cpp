@@ -184,7 +184,7 @@ TEST(Features2d_FAST, outOfRangeThreshold)
         FAST(img, kpClamped, thresholds[i][1], nonmax != 0, types[t]);
 
         ASSERT_EQ(kpClamped.size(), kpRaw.size())
-            << "type=" << types[t] << " nonmax=" << nonmax << " threshold=" << thresholds[i][0];
+            << "type=" << (int)types[t] << " nonmax=" << nonmax << " threshold=" << thresholds[i][0];
         for (size_t k = 0; k < kpRaw.size(); k++)
         {
             ASSERT_EQ(kpClamped[k].pt, kpRaw[k].pt) << "k=" << k;
