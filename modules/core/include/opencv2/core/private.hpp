@@ -159,14 +159,19 @@ namespace hal {
 //! between them and MLAS.
 CV_EXPORTS bool gemm32fUsesSME();
 
-//! Rows per A panel for gemm32fPanelsA (2 SME vectors), or 0 when SME is not used.
-CV_EXPORTS int gemm32fPanelRowsA();
+//! Rows per A panel for gemm32fPanelsA (2 SME vectors) when packedB, from gemm32fPackB, is in SME
+//! panels; 0 otherwise.
+CV_EXPORTS int gemm32fPanelRowsA(const void* packedB);
 
 //! C = A*B + beta*C on the calling thread for columns [j0, j0+nc) of B. A is already in panels of
-//! gemm32fPanelRowsA() rows, each k x rows; B was packed by gemm32fPackB. C points at column j0.
+//! gemm32fPanelRowsA(packedB) rows, each k x rows; B was packed by gemm32fPackB. C points at column j0.
 //! Returns false (and computes nothing) when B is not in SME panels.
 CV_EXPORTS bool gemm32fPanelsA(const float* Apanels, int m, const void* packedB, int j0, int nc,
                                float* C, size_t C_step, float beta);
+
+//! Turns the SME2 kernels on or off (when the CPU has them) and returns the previous setting.
+//! For tests that compare them with the SME kernels; OPENCV_CORE_GEMM_SME2 sets the default.
+CV_EXPORTS bool gemm32fSetUseSME2(bool on);
 }
 
 } // namespace

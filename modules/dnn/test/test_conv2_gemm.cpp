@@ -6,9 +6,17 @@
 
 #include "test_precomp.hpp"
 #include "npy_blob.hpp"
+#include "opencv2/core/private.hpp"
 #include <cstdlib>
 
 namespace opencv_test { namespace {
+
+// Turns the SME2 GEMM kernels off for one scope.
+struct NoSME2
+{
+    bool prev = hal::gemm32fSetUseSME2(false);
+    ~NoSME2() { hal::gemm32fSetUseSME2(prev); }
+};
 
 // Sets an environment variable for the current scope and restores it afterwards.
 class ScopedEnv
@@ -93,7 +101,7 @@ INSTANTIATE_TEST_CASE_P(/**/, Test_Conv2Gemm_Reference, testing::Values(
     "convolution", "conv_asymmetric_pads", "two_convolution",
     "batchnorm_conv_dense", "batchnorm_conv_1x1_mlas", "conv_gemm_rule"));
 
-// Left to the size rule ("2"), the path is picked per conv: Cout 16, 24 and 40 sit around its bound.
+// Left to the size rule ("2"), the path is picked per conv: Cout 8 is below its bound, 16, 24 and 40 above.
 TEST(Test_Conv2Gemm, size_rule_matches_reference)
 {
     skipIfNotArm();
@@ -109,7 +117,7 @@ TEST(Test_Conv2Gemm, size_rule_matches_reference)
 }
 
 // On CPUs with SME2 the conv GEMM takes the SME2 kernels; they must match the SME ones
-// (OPENCV_CORE_GEMM_SME2=0) bit for bit. Elsewhere both runs take the same path.
+// (SME2 switched off) bit for bit. Elsewhere both runs take the same path.
 TEST(Test_Conv2Gemm, sme2_matches_sme)
 {
     skipIfNotArm();
@@ -128,7 +136,7 @@ TEST(Test_Conv2Gemm, sme2_matches_sme)
         std::vector<Mat> sme2 = runModel(path, input, "1");
         std::vector<Mat> sme;
         {
-            ScopedEnv noSme2("OPENCV_CORE_GEMM_SME2", "0");
+            NoSME2 noSme2;
             sme = runModel(path, input, "1");
         }
         ASSERT_EQ(sme2.size(), sme.size());

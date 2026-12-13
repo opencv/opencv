@@ -248,9 +248,8 @@ void conv2GemmForward(const Mat& inp, Mat& out, const float* residual, const Con
     const size_t outStride = (size_t)K1 * HWo * 8;
 
     // SME: im2col writes the A panels the SME kernel reads, so A is not packed a second time.
-    const int R = hal::gemm32fPanelRowsA();
-    const bool panels = R > 0 &&
-                        hal::gemm32fPanelsA(nullptr, 0, packed.data(0), 0, 0, nullptr, 0, 0.f);
+    const int R = hal::gemm32fPanelRowsA(packed.data(0));
+    const bool panels = R > 0;
     const int rowUnit = panels ? R : 32;
 
     // Many output pixels: each thread does im2col + GEMM + output for its own block of rows.

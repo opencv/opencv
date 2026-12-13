@@ -9,6 +9,7 @@
 #include "gemm_engine.hpp"
 #include "gemm_kernels.hpp"
 #include "gemm_sme.hpp"
+#include <atomic>
 
 namespace cv {
 namespace gemm_engine {
@@ -39,14 +40,20 @@ bool smeEnabled()
 #endif
 }
 
+// OPENCV_CORE_GEMM_SME2=0 turns the SME2 kernels off; read once, tests flip it with gemm32fSetUseSME2.
+static std::atomic<bool>& sme2Switch()
+{
+    static std::atomic<bool> on(utils::getConfigurationParameterBool("OPENCV_CORE_GEMM_SME2", true));
+    return on;
+}
+
 #if defined(CV_GEMM_HAVE_SME)
-// True when the SME2 kernels are built and the CPU has SME2. OPENCV_CORE_GEMM_SME2=0 turns them off;
-// it is read on every call, so tests can compare both kernel sets in one process.
+// True when the SME2 kernels are built, the CPU has SME2 and the switch is on.
 static bool sme2Enabled()
 {
 #if defined(CV_GEMM_HAVE_SME2)
     static const bool supported = smeEnabled() && checkHardwareSupport(CPU_SME2);
-    return supported && utils::getConfigurationParameterBool("OPENCV_CORE_GEMM_SME2", true);
+    return supported && sme2Switch().load(std::memory_order_relaxed);
 #else
     return false;
 #endif
@@ -520,20 +527,27 @@ bool gemm32fUsesSME()
     return smeEnabled();
 }
 
-int gemm32fPanelRowsA()
+bool gemm32fSetUseSME2(bool on)
 {
-    return 2 * smeVectorLength();
+    return sme2Switch().exchange(on);
+}
+
+int gemm32fPanelRowsA(const void* packedB)
+{
+    CV_Assert(packedB);
+    const PackedBHeader& hdr = *(const PackedBHeader*)packedB;
+    CV_Assert(hdr.magic == PACKED_MAGIC);
+    const int R = 2 * smeVectorLength();
+    return R > 0 && hdr.format == PACKED_PANELS && hdr.sme && hdr.width == R ? R : 0;
 }
 
 bool gemm32fPanelsA(const float* Apanels, int m, const void* packedB, int j0, int nc,
                     float* C, size_t C_step, float beta)
 {
-    CV_Assert(packedB);
-    const PackedBHeader& hdr = *(const PackedBHeader*)packedB;
-    CV_Assert(hdr.magic == PACKED_MAGIC);
-    const int R = gemm32fPanelRowsA();
-    if (R == 0 || hdr.format != PACKED_PANELS || !hdr.sme || hdr.width != R)
+    const int R = gemm32fPanelRowsA(packedB);
+    if (R == 0)
         return false;
+    const PackedBHeader& hdr = *(const PackedBHeader*)packedB;
     CV_Assert(j0 >= 0 && j0 % R == 0 && nc >= 0 && j0 + nc <= hdr.n && m >= 0);
     CV_Assert(C_step % sizeof(float) == 0);
 #if defined(CV_GEMM_HAVE_SME)
