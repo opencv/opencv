@@ -1008,9 +1008,9 @@ static int vecBinaryKernel(const void* src0_, size_t s0y, size_t s0x,
             }
         }
     }
-    // Wider rows run faster on the per-row loop below when it has narrower native Wvec1 lanes.
+    // Keep ordinary row broadcasts on the 4-vector per-row loop below.
     else if (int ewidth = 0, dy = 0;
-             width > 4 && (std::is_same_v<Wvec, Wvec1> || width < 4*VTraits<Wvec1>::vlanes()) &&
+             width > 4 && width <= 4*VTraits<Wvec1>::vlanes() &&
              s0x == 1 && s1x == 1 &&
              ((s0y == 0 && s1y == (size_t)width && src0_ != dst_) ||
               (s1y == 0 && s0y == (size_t)width && src1_ != dst_)) &&

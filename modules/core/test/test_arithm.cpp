@@ -5629,8 +5629,10 @@ TEST_P(Core_PatchNaNs_FP8, all_byte_values)
 
 INSTANTIATE_TEST_CASE_P(/**/, Core_PatchNaNs_FP8, testing::Values(CV_8F_E4M3FN, CV_8F_E4M3FNUZ));
 
+enum BinaryRowOp { BINARY_ROW_MUL = 0, BINARY_ROW_SUB = 1, BINARY_ROW_DIV = 2 };
+
 using Core_BinaryRow = testing::TestWithParam<std::tuple<int, int, Size, bool, bool, bool,
-                                                       std::tuple<bool, double>>>;
+                                                       std::tuple<int, double>>>;
 
 TEST_P(Core_BinaryRow, matchesExpanded)
 {
@@ -5640,7 +5642,7 @@ TEST_P(Core_BinaryRow, matchesExpanded)
     const bool roi = std::get<3>(GetParam());
     const bool inplace = std::get<4>(GetParam());
     const bool reverse = std::get<5>(GetParam());
-    const bool multiply = std::get<0>(std::get<6>(GetParam()));
+    const int op = std::get<0>(std::get<6>(GetParam()));
     const double scale = std::get<1>(std::get<6>(GetParam()));
     const int type = CV_MAKETYPE(depth, channels);
     Mat srcStorage(size.height, size.width + int(roi), type);
@@ -5648,13 +5650,26 @@ TEST_P(Core_BinaryRow, matchesExpanded)
     Mat dstStorage(size.height, size.width + int(roi), type);
     Mat dst = inplace ? src : dstStorage.colRange(0, size.width);
     Mat gain(1, 1, type), reference;
-    theRNG().fill(src, RNG::UNIFORM, -256.0, 256.0);
-    theRNG().fill(gain, RNG::UNIFORM, -16.0, 16.0);
+    if (op == BINARY_ROW_DIV)
+    {
+        theRNG().fill(src, RNG::UNIFORM, 1.0, 256.0);
+        theRNG().fill(gain, RNG::UNIFORM, 1.0, 16.0);
+    }
+    else
+    {
+        theRNG().fill(src, RNG::UNIFORM, -256.0, 256.0);
+        theRNG().fill(gain, RNG::UNIFORM, -16.0, 16.0);
+    }
     const Mat expanded = cv::repeat(gain, size.height, size.width);
-    if (multiply)
+    if (op == BINARY_ROW_MUL)
     {
         cv::multiply(reverse ? expanded : src, reverse ? src : expanded, reference, scale);
         cv::multiply(reverse ? gain : src, reverse ? src : gain, dst, scale);
+    }
+    else if (op == BINARY_ROW_DIV)
+    {
+        cv::divide(reverse ? expanded : src, reverse ? src : expanded, reference, scale);
+        cv::divide(reverse ? gain : src, reverse ? src : gain, dst, scale);
     }
     else
     {
@@ -5670,8 +5685,11 @@ INSTANTIATE_TEST_CASE_P(/**/, Core_BinaryRow,
     testing::Combine(testing::Values(CV_8U, CV_16S, CV_16F), testing::Values(1, 2, 3, 4, 5, 9, 16, 17, 129),
                      testing::Values(Size(1, 1), Size(7, 1), Size(65, 33), Size(257, 257)),
                      testing::Bool(), testing::Bool(), testing::Bool(),
-                     testing::Values(std::make_tuple(true, 1.0), std::make_tuple(true, -0.75),
-                                     std::make_tuple(false, 1.0))));
+                     testing::Values(std::make_tuple((int)BINARY_ROW_MUL, 1.0),
+                                     std::make_tuple((int)BINARY_ROW_MUL, -0.75),
+                                     std::make_tuple((int)BINARY_ROW_SUB, 1.0),
+                                     std::make_tuple((int)BINARY_ROW_DIV, 1.0),
+                                     std::make_tuple((int)BINARY_ROW_DIV, -0.75))));
 
 using Core_MultiplyHalfRow = testing::TestWithParam<std::tuple<int, bool, bool, double>>;
 
