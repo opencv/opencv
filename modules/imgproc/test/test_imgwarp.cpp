@@ -2134,7 +2134,10 @@ TEST_P(Imgproc_WarpLinear_ChannelParity, matches_3_channels)
         extractChannel(expected3, expected, 0);
         extractChannel(dst, actual, c);
         // Arm HALs round integer types differently by one
-        EXPECT_LE(cvtest::norm(actual, expected, NORM_INF), depth == CV_32F ? 1e-3 : 1) << "channel " << c;
+        if (depth == CV_32F)
+            EXPECT_EQ(0, cvtest::norm(actual, expected, NORM_INF)) << "channel " << c;
+        else
+            EXPECT_LE(cvtest::norm(actual, expected, NORM_INF), 1) << "channel " << c;
     }
     cv::ipp::setUseIPP(useIPP);
 }
