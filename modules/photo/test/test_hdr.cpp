@@ -486,7 +486,9 @@ TEST(Photo_CalibrateRobertson, exact_values_and_unseen_levels)
     for (int i = 0; i < 256; i++)
     {
         if (i != 64 && i != 128)
+        {
             EXPECT_EQ(0.0f, response.at<float>(i)) << "level=" << i;
+        }
     }
 }
 
@@ -515,7 +517,9 @@ TEST(Photo_CalibrateRobertson, unseen_levels_zero_without_iterations)
     for (int i = 0; i < 256; i++)
     {
         if (i != 64)
+        {
             EXPECT_EQ(0.0f, response.at<float>(i)) << "level=" << i;
+        }
     }
 }
 
