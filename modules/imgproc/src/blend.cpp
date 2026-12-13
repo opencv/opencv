@@ -44,6 +44,7 @@
 //M*/
 
 #include "precomp.hpp"
+#include "blend.hpp"
 #include "opencl_kernels_imgproc.hpp"
 #include "opencv2/core/hal/intrin.hpp"
 
@@ -309,7 +310,8 @@ public:
 
     virtual void operator() (const Range & range) const CV_OVERRIDE
     {
-        int cn = src1->channels(), width = src1->cols * cn;
+        int cn = src1->channels();
+        const int maxChunkPixels = detail::blendLinearGetMaxChunkPixels(cn);
 
         for (int y = range.start; y < range.end; ++y)
         {
@@ -319,19 +321,31 @@ public:
             const T * const src2_row = src2->ptr<T>(y);
             T * const dst_row = dst->ptr<T>(y);
 
-            int x = 0;
-            #if (CV_SIMD || CV_SIMD_SCALABLE)
-            x = blendLinearSimd(src1_row, src2_row, weights1_row, weights2_row, dst_row, x, width, cn);
-            #endif
-
-            for ( ; x < width; ++x)
+            int pixelOffset = 0;
+            detail::BlendLinearChunk chunk;
+            while (detail::blendLinearGetNextChunk(src1->cols, cn, maxChunkPixels, pixelOffset, chunk))
             {
-                int x1 = x / cn;
-                float w1 = weights1_row[x1], w2 = weights2_row[x1];
-                float den = (w1 + w2 + 1e-5f);
-                float num = (src1_row[x] * w1 + src2_row[x] * w2);
+                const T* const src1_chunk = src1_row + chunk.elementOffset;
+                const T* const src2_chunk = src2_row + chunk.elementOffset;
+                T* const dst_chunk = dst_row + chunk.elementOffset;
+                const float* const weights1_chunk = weights1_row + chunk.pixelOffset;
+                const float* const weights2_chunk = weights2_row + chunk.pixelOffset;
 
-                dst_row[x] = saturate_cast<T>(num / den);
+                int x = 0;
+                #if (CV_SIMD || CV_SIMD_SCALABLE)
+                x = blendLinearSimd(src1_chunk, src2_chunk, weights1_chunk, weights2_chunk, dst_chunk, x, chunk.width, cn);
+                #endif
+
+                for ( ; x < chunk.width; ++x)
+                {
+                    int x1 = x / cn;
+                    float w1 = weights1_chunk[x1], w2 = weights2_chunk[x1];
+                    float den = (w1 + w2 + 1e-5f);
+                    float num = (src1_chunk[x] * w1 + src2_chunk[x] * w2);
+
+                    dst_chunk[x] = saturate_cast<T>(num / den);
+                }
+
             }
         }
     }
