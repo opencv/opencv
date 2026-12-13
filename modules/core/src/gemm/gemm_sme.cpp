@@ -40,7 +40,8 @@ int vectorLength()
         }                                                                       \
     } while (0)
 
-// Writes one row of a ZA tile. With alpha 1 the row goes straight from ZA to memory: much faster than reading it out first.
+// Writes one row of a ZA tile. With alpha 1 and beta 0 or 1 it goes straight from ZA to memory, much faster
+// than reading it out; for beta 1, C was loaded into ZA first, so the sum starts from C.
 #define CV_SME_STORE(tile, slice, ptr, pc)                                      \
     do {                                                                        \
         if (direct)                                                             \
@@ -53,6 +54,34 @@ int vectorLength()
 
 // For beta 1 with a direct store, C is loaded into ZA instead of being added on the way out.
 #define CV_SME_LOAD(tile, slice, ptr, pc) svld1_hor_za32(tile, slice, pc, ptr)
+
+// Loads C rows [i, i+rows) at column j into ZA for the 2VL x 2VL kernels (tiles 0/1 top, 2/3 bottom).
+#define CV_SME_PRELOAD_2X2(C, ldc, i, j, rows, vl, pc0, pc1)                     \
+    for (int r = 0; r < (rows); r++)                                            \
+    {                                                                           \
+        const float* c_ = (C) + (size_t)((i) + r) * (ldc) + (j);                \
+        if (r < (vl))                                                           \
+        {                                                                       \
+            CV_SME_LOAD(0, r, c_, pc0);                                         \
+            CV_SME_LOAD(1, r, c_ + (vl), pc1);                                  \
+        }                                                                       \
+        else                                                                    \
+        {                                                                       \
+            CV_SME_LOAD(2, r - (vl), c_, pc0);                                  \
+            CV_SME_LOAD(3, r - (vl), c_ + (vl), pc1);                           \
+        }                                                                       \
+    }
+
+// Same for the VL x 4VL kernels: four tiles side by side.
+#define CV_SME_PRELOAD_1X4(C, ldc, i, j, rows, vl, pc0, pc1, pc2, pc3)           \
+    for (int r = 0; r < (rows); r++)                                            \
+    {                                                                           \
+        const float* c_ = (C) + (size_t)((i) + r) * (ldc) + (j);                \
+        CV_SME_LOAD(0, r, c_, pc0);                                             \
+        CV_SME_LOAD(1, r, c_ + (vl), pc1);                                      \
+        CV_SME_LOAD(2, r, c_ + 2 * (vl), pc2);                                  \
+        CV_SME_LOAD(3, r, c_ + 3 * (vl), pc3);                                  \
+    }
 
 // 2VL x 2VL tiles: A panels of 2VL rows times B panels of 2VL columns, all four ZA tiles.
 __arm_new("za") __arm_locally_streaming
@@ -75,20 +104,7 @@ static void kernel2x2(int m, int n, int k, const float* A, size_t aps, const flo
             svzero_za();
             if (direct && beta != 0.f)
             {
-                for (int r = 0; r < rows; r++)
-                {
-                    const float* c = C + (size_t)(i + r) * ldc + j;
-                    if (r < vl)
-                    {
-                        CV_SME_LOAD(0, r, c, pc0);
-                        CV_SME_LOAD(1, r, c + vl, pc1);
-                    }
-                    else
-                    {
-                        CV_SME_LOAD(2, r - vl, c, pc0);
-                        CV_SME_LOAD(3, r - vl, c + vl, pc1);
-                    }
-                }
+                CV_SME_PRELOAD_2X2(C, ldc, i, j, rows, vl, pc0, pc1);
             }
             for (int p = 0; p < k; p++, a += W, b += W)
             {
@@ -141,14 +157,7 @@ static void kernel1x4(int m, int n, int k, const float* A, size_t aps, const flo
             svzero_za();
             if (direct && beta != 0.f)
             {
-                for (int r = 0; r < rows; r++)
-                {
-                    const float* c = C + (size_t)(i + r) * ldc + j;
-                    CV_SME_LOAD(0, r, c, pc0);
-                    CV_SME_LOAD(1, r, c + vl, pc1);
-                    CV_SME_LOAD(2, r, c + W, pc2);
-                    CV_SME_LOAD(3, r, c + W + vl, pc3);
-                }
+                CV_SME_PRELOAD_1X4(C, ldc, i, j, rows, vl, pc0, pc1, pc2, pc3);
             }
             for (int p = 0; p < k; p++, a += vl, b0p += W, b1p += W)
             {
@@ -226,20 +235,7 @@ static void kernel2x2_sme2(int m, int n, int k, const float* A, size_t aps, cons
             svzero_za();
             if (direct && beta != 0.f)
             {
-                for (int r = 0; r < rows; r++)
-                {
-                    const float* c = C + (size_t)(i + r) * ldc + j;
-                    if (r < vl)
-                    {
-                        CV_SME_LOAD(0, r, c, pc0);
-                        CV_SME_LOAD(1, r, c + vl, pc1);
-                    }
-                    else
-                    {
-                        CV_SME_LOAD(2, r - vl, c, pc0);
-                        CV_SME_LOAD(3, r - vl, c + vl, pc1);
-                    }
-                }
+                CV_SME_PRELOAD_2X2(C, ldc, i, j, rows, vl, pc0, pc1);
             }
             for (int p = 0; p < k; p++, a += W, b += W)
             {
@@ -283,14 +279,7 @@ static void kernel1x4_sme2(int m, int n, int k, const float* A, size_t aps, cons
             {
                 const svbool_t pc0 = svwhilelt_b32(j, n), pc1 = svwhilelt_b32(j + vl, n);
                 const svbool_t pc2 = svwhilelt_b32(j + W, n), pc3 = svwhilelt_b32(j + W + vl, n);
-                for (int r = 0; r < rows; r++)
-                {
-                    const float* c = C + (size_t)(i + r) * ldc + j;
-                    CV_SME_LOAD(0, r, c, pc0);
-                    CV_SME_LOAD(1, r, c + vl, pc1);
-                    CV_SME_LOAD(2, r, c + W, pc2);
-                    CV_SME_LOAD(3, r, c + W + vl, pc3);
-                }
+                CV_SME_PRELOAD_1X4(C, ldc, i, j, rows, vl, pc0, pc1, pc2, pc3);
             }
             for (int p = 0; p < k; p++, a += vl, b0p += W, b1p += W)
             {
