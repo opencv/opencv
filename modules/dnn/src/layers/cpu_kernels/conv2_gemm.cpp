@@ -276,8 +276,9 @@ void conv2GemmForward(const Mat& inp, Mat& out, const float* residual, const Con
                 if (panels) {
                     im2colPanels(inp_n, C1, H, W, Cin, Wo, kh, kw, sy, sx, dy, dx,
                                  pt, pl, p0, M, R, 0, (M + R - 1) / R, Abuf, Kdim);
-                    hal::gemm32fPanelsA(Abuf, M, packed.data(0), 0, Cout, Cbuf,
-                                        (size_t)Cout * sizeof(float), 0.f);
+                    const bool ok = hal::gemm32fPanelsA(Abuf, M, packed.data(0), 0, Cout, Cbuf,
+                                                        (size_t)Cout * sizeof(float), 0.f);
+                    CV_Assert(ok);
                 } else {
                     im2colNCHWc8(inp_n, C1, H, W, Cin, Wo, kh, kw, sy, sx, dy, dx,
                                  pt, pl, p0, 0, M, Abuf, Kdim);
@@ -334,9 +335,11 @@ void conv2GemmForward(const Mat& inp, Mat& out, const float* residual, const Con
                     for (int t = r.start; t < r.end; t++) {
                         const int i0 = t / tN * rb * R, j0 = t % tN * cb * R;
                         const int mc = std::min(rb * R, M - i0), nc = std::min(cb * R, Cout - j0);
-                        hal::gemm32fPanelsA(A + (size_t)i0 * Kdim, mc, packed.data(0), j0, nc,
-                                            C + (size_t)i0 * Cout + j0,
-                                            (size_t)Cout * sizeof(float), 0.f);
+                        const bool ok = hal::gemm32fPanelsA(A + (size_t)i0 * Kdim, mc,
+                                                            packed.data(0), j0, nc,
+                                                            C + (size_t)i0 * Cout + j0,
+                                                            (size_t)Cout * sizeof(float), 0.f);
+                        CV_Assert(ok);
                         for (int k1 = j0 / 8; k1 < (j0 + nc + 7) / 8; k1++) {
                             const size_t ofs = ((size_t)k1 * HWo + p0) * 8;
                             ep.run(C, k1, i0, i0 + mc, out_n + ofs, res_n ? res_n + ofs : nullptr);

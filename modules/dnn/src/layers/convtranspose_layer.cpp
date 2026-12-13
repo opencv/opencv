@@ -11,6 +11,7 @@
 #include "cpu_kernels/mlas_gemm.hpp"
 #include "cpu_kernels/gemm_select.hpp"
 #include "opencv2/core/hal/intrin.hpp"
+#include <opencv2/core/private.hpp>
 #include <opencv2/core/utils/configuration.private.hpp>
 
 namespace cv
@@ -132,8 +133,8 @@ public:
         // exercise the fallback deconvBlock32f kernel instead.
         static const bool useGemm =
             utils::getConfigurationParameterBool("OPENCV_DNN_CONVTRANSPOSE_GEMM", true);
-        // On AArch64 the same GEMM runs on the core GEMM engine, like the other constant-B GEMMs.
-        const bool engine = gemmEngineEnabled();
+        // The core GEMM engine takes this GEMM only on SME; elsewhere MLAS is faster.
+        const bool engine = gemmEngineEnabled() && hal::gemm32fUsesSME();
         if (!useGemm || !(mlasAvailable() || engine) || !w.isContinuous() || w.type() != CV_32F ||
             w.dims < 3 || w.size[0] % ngroups != 0 || C0 % 4 != 0)
             return;
