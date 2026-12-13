@@ -923,10 +923,8 @@ int solvePnPGeneric( InputArray _opoints, InputArray _ipoints,
     }
     else if (flags == SOLVEPNP_ITERATIVE)
     {
-        // Work in an object frame centred on the points. The Levenberg-Marquardt stopping test in
-        // findExtrinsicCameraParams2 is relative to ||(rvec, tvec)||, and with a far-away object
-        // origin (e.g. georeferenced coordinates) ||tvec|| is huge, so refinement stops before it
-        // moves. R X + t = R (X - c) + (t + R c).
+        // Refine in a frame centred on the points: the LM stopping test is relative to ||tvec||,
+        // which is huge for a far-away object origin. R X + t = R (X - c) + (t + R c).
         Mat opoints64;
         opoints.convertTo(opoints64, CV_64F);
         Scalar c = mean(opoints64);
@@ -940,7 +938,7 @@ int solvePnPGeneric( InputArray _opoints, InputArray _ipoints,
             _tvec.getMat().reshape(1, 3).convertTo(tvec, CV_64F);
             Matx33d R;
             Rodrigues(rvec, R);
-            const Vec3d t0(tvec.at<double>(0), tvec.at<double>(1), tvec.at<double>(2));
+            const Vec3d t0 = tvec;
             Mat(Vec3d(t0 + R * centre)).copyTo(tvec);
         }
 
@@ -948,7 +946,7 @@ int solvePnPGeneric( InputArray _opoints, InputArray _ipoints,
 
         Matx33d R;
         Rodrigues(rvec, R);
-        const Vec3d tc(tvec.at<double>(0), tvec.at<double>(1), tvec.at<double>(2));
+        const Vec3d tc = tvec;
         Mat(Vec3d(tc - R * centre)).copyTo(tvec);
 
         vec_rvecs.push_back(rvec);
