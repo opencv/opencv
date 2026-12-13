@@ -103,9 +103,58 @@ public:
     void forward_impl(const Functor &reduce_operation, const Mat &input_mat, const Mat &indices_mat, const Mat &updates_mat, Mat &output_mat) {
         input_mat.copyTo(output_mat);
 
-        const int ndims = input_mat.dims;
+        const size_t total = indices_mat.total();
+        if (total == 0)
+            return;
 
-        const auto &input_mat_shape = shape(input_mat);
+        const int ndims = input_mat.dims;
+        const double nstripes = static_cast<double>(total) * ndims / 1024;
+        const int axis_size = input_mat.size[axis];
+        CV_Assert(axis_size > 0);
+        const auto getIndex = [axis_size](T value) {
+            int index = static_cast<int>(value);
+            index = (index + axis_size) % axis_size;
+            CV_Assert(index < axis_size && index >= 0);
+            return index;
+        };
+
+        if (reduction != REDUCTION::NONE)
+        {
+            // Only updates on the same line along the scatter axis can share a destination.
+            const int line_size = indices_mat.size[axis];
+            const size_t num_lines = total / line_size;
+            CV_Assert(num_lines <= INT_MAX);
+            const size_t indices_step = indices_mat.step1(axis);
+            const size_t updates_step = updates_mat.step1(axis);
+            const size_t output_step = output_mat.step1(axis);
+            parallel_for_(Range(0, static_cast<int>(num_lines)), [&](const Range& r) {
+                AutoBuffer<int> coord(ndims);
+                coord[axis] = 0;
+                for (int i = r.start; i < r.end; ++i)
+                {
+                    int line = i;
+                    for (int d = ndims - 1; d >= 0; --d)
+                    {
+                        if (d == axis)
+                            continue;
+                        coord[d] = line % indices_mat.size[d];
+                        line /= indices_mat.size[d];
+                    }
+
+                    const T* indices = indices_mat.ptr<T>(coord.data());
+                    const T* updates = updates_mat.ptr<T>(coord.data());
+                    T* output = output_mat.ptr<T>(coord.data());
+                    for (int j = 0; j < line_size; ++j)
+                    {
+                        const int index = getIndex(indices[j * indices_step]);
+                        T& dst = output[index * output_step];
+                        dst = reduce_operation(dst, updates[j * updates_step]);
+                    }
+                }
+            }, nstripes);
+            return;
+        }
+
         std::vector<size_t> input_mat_step(ndims);
 
         const auto &indices_mat_shape = shape(indices_mat);
@@ -142,9 +191,7 @@ public:
                 }
 
                 // get index and overwrite current indices
-                index = static_cast<int>(*(indices + indices_offset));
-                index = (index + input_mat_shape[axis]) % input_mat_shape[axis];
-                CV_Assert(index < input_mat_shape[axis] && index >= 0);
+                index = getIndex(indices[indices_offset]);
                 input_offset = input_offset - axis_offset + index * input_mat_step[axis];
 
                 updates += indices_offset;
@@ -153,14 +200,7 @@ public:
             }
         };
 
-        size_t total = indices_mat.total();
-        if (reduction == REDUCTION::NONE) {
-            double nstripes = (size_t)total * ndims * (1 / 1024.0);
-            parallel_for_(Range(0, total), fn, nstripes);
-        } else {
-            // Different updates can share the same destination.
-            fn(Range(0, total));
-        }
+        parallel_for_(Range(0, total), fn, nstripes);
     }
 
     template<typename... Args>

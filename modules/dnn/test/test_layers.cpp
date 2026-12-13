@@ -584,6 +584,42 @@ TEST_P(Layer_Test_ScatterRepeatedIndices, large_reductions)
 INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_ScatterRepeatedIndices,
     Combine(Values(1, 0, -1, -2), Values("add", "mul", "max", "min")));
 
+TEST(Layer_Scatter, reduces_independent_lines_in_order)
+{
+    Mat data(shape(9, 2, 65), CV_32F, Scalar(0));
+    Mat indices(shape(8, 3, 64), CV_32F);
+    Mat updates(shape(indices), CV_32F);
+    Mat expected = data.clone();
+    for (int n = 0; n < indices.size[0]; ++n)
+    {
+        for (int x = 0; x < indices.size[2]; ++x)
+        {
+            const int index = (n + x) % 2;
+            for (int j = 0; j < indices.size[1]; ++j)
+                indices.ptr<float>(n, j)[x] = static_cast<float>(index);
+
+            // The small update is lost if it is added before the large terms cancel.
+            const float value = static_cast<float>(n * indices.size[2] + x + 1);
+            updates.ptr<float>(n, 0)[x] = 1e20f;
+            updates.ptr<float>(n, 1)[x] = -1e20f;
+            updates.ptr<float>(n, 2)[x] = value;
+            expected.ptr<float>(n, index)[x] = value;
+        }
+    }
+
+    LayerParams params;
+    params.set("axis", 1);
+    params.set("reduction", "add");
+    Ptr<Layer> layer = LayerFactory::createLayerInstance("Scatter", params);
+    std::vector<Mat> inputs{data, indices, updates}, outputs;
+    runLayer(layer, inputs, outputs);
+
+    ASSERT_EQ(1u, outputs.size());
+    ASSERT_EQ(shape(data), shape(outputs[0]));
+    ASSERT_EQ(CV_32F, outputs[0].type());
+    EXPECT_EQ(0, cvtest::norm(expected, outputs[0], NORM_INF));
+}
+
 typedef testing::TestWithParam<tuple<int, Backend> > Layer_Test_ScatterNegativeAxis;
 
 TEST_P(Layer_Test_ScatterNegativeAxis, backend_execution)
