@@ -331,13 +331,14 @@ TEST(Core_CopyMakeBorder, empty_src_and_overflow)
     EXPECT_THROW(cv::copyMakeBorder(src, dst, 0, 0, INT_MAX, 1, cv::BORDER_CONSTANT, cv::Scalar(0)), cv::Exception);
 }
 
-typedef testing::TestWithParam<testing::tuple<int, int, bool> > Core_CopyMakeBorderValues;
+typedef testing::TestWithParam<testing::tuple<int, int, bool, bool> > Core_CopyMakeBorderValues;
 
 TEST_P(Core_CopyMakeBorderValues, matches_scalar_per_channel)
 {
     const int channels = get<0>(GetParam());
     const int depth = get<1>(GetParam());
     const bool stridedValues = get<2>(GetParam());
+    const bool useUMat = get<3>(GetParam());
     Mat1f sourceFloat(4, 7 * channels);
     theRNG().fill(sourceFloat, RNG::UNIFORM, 0, 128);
     Mat src;
@@ -351,7 +352,16 @@ TEST_P(Core_CopyMakeBorderValues, matches_scalar_per_channel)
         values = values.t();
 
     Mat dst;
-    copyMakeBorderWithBorderValues(src, dst, 1, 2, 2, 1, BORDER_CONSTANT, values);
+    if (useUMat)
+    {
+        UMat uSrc = src.getUMat(ACCESS_READ), uDst;
+        copyMakeBorderWithBorderValues(uSrc, uDst, 1, 2, 2, 1, BORDER_CONSTANT, values);
+        dst = uDst.getMat(ACCESS_READ).clone();
+    }
+    else
+    {
+        copyMakeBorderWithBorderValues(src, dst, 1, 2, 2, 1, BORDER_CONSTANT, values);
+    }
     ASSERT_EQ(Size(10, 7), dst.size());
     ASSERT_EQ(src.type(), dst.type());
 
@@ -370,6 +380,7 @@ TEST_P(Core_CopyMakeBorderValues, matches_scalar_per_channel)
 INSTANTIATE_TEST_CASE_P(/**/, Core_CopyMakeBorderValues,
                         testing::Combine(testing::Values(1, 3, 9),
                                          testing::Values(CV_8U, CV_16F, CV_32F),
+                                         testing::Bool(),
                                          testing::Bool()));
 
 typedef testing::TestWithParam<bool> Core_CopyMakeBorderValuesROI;
