@@ -782,7 +782,8 @@ bool  TiffDecoder::readData( Mat& _img )
     const int stored_width = (int)image_width;
     const int stored_height = (int)image_height;
 
-    Mat img = transposed ? Mat(stored_height, stored_width, _img.type()) : _img;
+    Mat img = transposed && stored_width != stored_height ?
+              Mat(stored_height, stored_width, _img.type()) : _img;
 
     uint16_t photometric = (uint16_t)-1;
     CV_TIFF_CHECK_CALL(TIFFGetField(tif, TIFFTAG_PHOTOMETRIC, &photometric));

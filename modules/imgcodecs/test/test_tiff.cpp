@@ -1732,7 +1732,7 @@ TEST_P(Imgcodecs_Tiff_Orientation, decode_orientation)
     }
 
     Mat decoded;
-    imdecode(file, IMREAD_ANYDEPTH | IMREAD_GRAYSCALE, &decoded);
+    imdecode(file, IMREAD_UNCHANGED, &decoded);
     ASSERT_EQ(expected.size(), decoded.size());
     EXPECT_PRED_FORMAT2(cvtest::MatComparator(0, 0), expected, decoded);
 
@@ -1741,18 +1741,39 @@ TEST_P(Imgcodecs_Tiff_Orientation, decode_orientation)
     ASSERT_TRUE(fp != NULL);
     ASSERT_EQ((size_t)1, fwrite(&file[0], file.size(), 1, fp));
     fclose(fp);
-    const Mat decodedFile = imread(filename, IMREAD_ANYDEPTH | IMREAD_GRAYSCALE);
+    const Mat decodedFile = imread(filename, IMREAD_UNCHANGED);
     EXPECT_PRED_FORMAT2(cvtest::MatComparator(0, 0), expected, decodedFile);
     EXPECT_EQ(0, remove(filename.c_str()));
 }
 
 INSTANTIATE_TEST_CASE_P(Orientations, Imgcodecs_Tiff_Orientation,
         testing::Combine(
-            testing::Values(perf::MatType(CV_8UC1), perf::MatType(CV_16UC1)),
+            testing::Values(perf::MatType(CV_8UC1), perf::MatType(CV_8UC3),
+                            perf::MatType(CV_16UC1), perf::MatType(CV_16UC3)),
             testing::Values(2, 3, 5, 6, 7, 8),
-            testing::Values(45, 0)
+            testing::Values(45, 16, 0)
         )
 );
+
+// Square images with orientation 5-8 are transposed in place.
+TEST(Imgcodecs_Tiff, orientation_square_in_place)
+{
+    const Mat truth = makePlanarTestMat(CV_8UC3, Size(32, 32));
+    std::vector<uchar> file;
+    size_t link = 0;
+    appendTiffPage(file, link, truth, TIFF_PLANARCONFIG_CONTIG, 32, Size(), 0, 6);
+
+    const string filename = tempfile(".tiff");
+    FILE* fp = fopen(filename.c_str(), "wb");
+    ASSERT_TRUE(fp != NULL);
+    ASSERT_EQ((size_t)1, fwrite(&file[0], file.size(), 1, fp));
+    fclose(fp);
+    Mat expected;
+    cv::rotate(truth, expected, ROTATE_90_CLOCKWISE);
+    const Mat decoded = imread(filename, IMREAD_UNCHANGED);
+    EXPECT_PRED_FORMAT2(cvtest::MatComparator(0, 0), expected, decoded);
+    EXPECT_EQ(0, remove(filename.c_str()));
+}
 
 typedef tuple<perf::MatType, int> PlanarSeparateParams;   // rowsPerStrip > 0, or 0 for 16x16 tiles
 typedef testing::TestWithParam<PlanarSeparateParams> Imgcodecs_Tiff_PlanarSeparate;
