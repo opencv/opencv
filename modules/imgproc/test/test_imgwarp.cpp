@@ -2625,7 +2625,7 @@ TEST_P(Imgproc_WarpHalfCubic, matches_float32)
     const int channels = get<0>(GetParam());
     const int border = get<1>(GetParam());
     const int mapWidth = get<2>(GetParam());
-    RNG rng(channels*131 + border*17 + mapWidth);
+    RNG& rng = theRNG();
     Mat wide(23, 29, CV_32FC(channels)), src, reference;
     rng.fill(wide, RNG::UNIFORM, 0., 1.);
     wide.convertTo(src, CV_16F);
@@ -2660,7 +2660,7 @@ TEST_P(Imgproc_WarpHalfLinear, matches_float32)
     const int channels = get<0>(GetParam());
     const int border = get<1>(GetParam());
     const int operation = get<2>(GetParam());
-    RNG rng(channels*131 + border*17 + operation);
+    RNG& rng = theRNG();
     Mat wide(23, 29, CV_32FC(channels)), src, reference;
     rng.fill(wide, RNG::UNIFORM, 0., 1.);
     wide.convertTo(src, CV_16F);

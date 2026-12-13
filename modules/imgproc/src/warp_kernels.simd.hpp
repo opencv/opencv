@@ -145,6 +145,12 @@ CV_CPU_OPTIMIZATION_NAMESPACE_BEGIN
 static constexpr bool sanitize_coords = false;
 
 #ifndef CV_CPU_OPTIMIZATION_DECLARATIONS_ONLY
+static inline double warpBorderPeriod(int size, int border_type)
+{
+    const int delta = (border_type == BORDER_REFLECT_101);
+    return border_type == BORDER_WRAP ? double(size) : 2.*std::max(size - delta, 1);
+}
+
 // Maps a coordinate that cannot be floored safely to one with the same border behavior.
 // Coordinates beyond the image are outside for constant borders; otherwise the value is
 // reduced modulo the period of the border mode, which keeps floats beyond 2^24 exact.
@@ -160,10 +166,7 @@ static inline float warpSanitizeCoordinate(float v, int size, int border_type)
         return v > 0 ? float(size) : 0.f;
     if (std::isinf(v))
         return 0.f;
-    double period = 2.*size*std::max(size - 1, 1);
-    if (period > 16777216.)
-        period = 2.*size;
-    return float(std::fmod(double(v), period));
+    return float(std::fmod(double(v), warpBorderPeriod(size, border_type)));
 }
 #endif
 
@@ -9190,7 +9193,7 @@ static inline BilinearHalfAxis bilinearHalfAxis(float value, int length, int bor
                 borderInterpolate_fast(index + 1, length, borderType), fraction};
     }
     const int delta = borderType == BORDER_REFLECT_101;
-    const double period = borderType == BORDER_WRAP ? double(length) : 2.*(length - delta);
+    const double period = warpBorderPeriod(length, borderType);
     double phase = std::fmod(base, period);
     if (phase < 0)
         phase += period;
@@ -9251,16 +9254,16 @@ static void bilinearWarpHalf(const float* x, const float* y, int len,
                 pixels[row*2 + column] = rowData && columns[column] >= 0 ?
                                          rowData + size_t(columns[column])*channels : nullptr;
         }
+        // Taps outside the image read the existing destination pixel under BORDER_TRANSPARENT, like float32.
+        const hfloat* borderPixel = borderType == BORDER_TRANSPARENT ? dst : fill;
+        const hfloat* p0 = pixels[0] ? pixels[0] : borderPixel;
+        const hfloat* p1 = pixels[1] ? pixels[1] : borderPixel;
+        const hfloat* p2 = pixels[2] ? pixels[2] : borderPixel;
+        const hfloat* p3 = pixels[3] ? pixels[3] : borderPixel;
         for (int channel = 0; channel < channels; ++channel)
         {
-            // Taps outside the image read the existing destination pixel under BORDER_TRANSPARENT, like float32.
-            const float border = borderType == BORDER_CONSTANT ? float(fill[channel]) :
-                                 borderType == BORDER_TRANSPARENT ? float(dst[channel]) : 0.f;
-            const float v0 = pixels[0] ? float(pixels[0][channel]) : border;
-            const float v1 = pixels[1] ? float(pixels[1][channel]) : border;
-            const float v2 = pixels[2] ? float(pixels[2][channel]) : border;
-            const float v3 = pixels[3] ? float(pixels[3][channel]) : border;
-            dst[channel] = hfloat(v0*weights[0] + v1*weights[1] + v2*weights[2] + v3*weights[3]);
+            dst[channel] = hfloat(float(p0[channel])*weights[0] + float(p1[channel])*weights[1] +
+                                  float(p2[channel])*weights[2] + float(p3[channel])*weights[3]);
         }
     }
 }
@@ -9409,73 +9412,7 @@ RemapBilinearHalfRGBFunc getRemapBilinearHalfRGB_(bool relative)
 #endif
 }
 
-#if CV_AVX2 && CV_FP16
-static inline void sumPackedLanczosRGB(const float* values, hfloat* dst)
-{
-    float red = values[0], green = values[1], blue = values[2];
-    for (int tap = 1; tap < 8; ++tap)
-    {
-        red += values[3*tap];
-        green += values[3*tap + 1];
-        blue += values[3*tap + 2];
-    }
-    storeThreeWarpHalf(v_float32x4(red, green, blue, 0.f), dst);
-}
-
-static inline void bicubicWarpHalfRGB(const hfloat* src, size_t step,
-                                      const float* wx, const float* wy, hfloat* dst)
-{
-    // Four RGB taps occupy 12 halves. The loads read exactly eight and four per row.
-    __m256 low = _mm256_setzero_ps();
-    __m128 high = _mm_setzero_ps();
-    for (int row = 0; row < 4; ++row)
-    {
-        const hfloat* samples = src + size_t(row)*step;
-        low = _mm256_add_ps(low, _mm256_mul_ps(loadEightWarpHalf(samples), _mm256_set1_ps(wy[row])));
-        high = _mm_add_ps(high, _mm_mul_ps(loadBilinearFourHalf(samples + 8).val, _mm_set1_ps(wy[row])));
-    }
-
-    const __m128 w = _mm_loadu_ps(wx);
-    const __m256 lowWeights = _mm256_permutevar8x32_ps(_mm256_castps128_ps256(w),
-                                                       _mm256_setr_epi32(0, 0, 0, 1, 1, 1, 2, 2));
-    const __m128 highWeights = _mm_shuffle_ps(w, w, _MM_SHUFFLE(3, 3, 3, 2));
-    low = _mm256_mul_ps(low, lowWeights);
-    high = _mm_mul_ps(high, highWeights);
-
-    // Shift the packed groups into RGB lanes before adding the four column taps.
-    const __m128i first = _mm_castps_si128(_mm256_castps256_ps128(low));
-    const __m128i middle = _mm_castps_si128(_mm256_extractf128_ps(low, 1));
-    const __m128i last = _mm_castps_si128(high);
-    const __m128 tap1 = _mm_castsi128_ps(_mm_alignr_epi8(middle, first, 12));
-    const __m128 tap2 = _mm_castsi128_ps(_mm_alignr_epi8(last, middle, 8));
-    const __m128 tap3 = _mm_castsi128_ps(_mm_srli_si128(last, 4));
-    const __m128 rgb = _mm_add_ps(_mm_add_ps(_mm_add_ps(_mm_castsi128_ps(first), tap1), tap2), tap3);
-    storeThreeWarpHalf(v_float32x4(rgb), dst);
-}
-
-static void remapLanczosHalfRGB(const hfloat* src, size_t step, const float* weights, hfloat* dst)
-{
-    // Three eight-half loads cover one row of eight RGB taps.
-    const __m256i taps0 = _mm256_setr_epi32(0, 0, 0, 1, 1, 1, 2, 2);
-    const __m256i taps1 = _mm256_setr_epi32(2, 3, 3, 3, 4, 4, 4, 5);
-    const __m256i taps2 = _mm256_setr_epi32(5, 5, 6, 6, 6, 7, 7, 7);
-    __m256 sum0 = _mm256_setzero_ps(), sum1 = _mm256_setzero_ps(), sum2 = _mm256_setzero_ps();
-    for (int row = 0; row < 8; ++row)
-    {
-        const hfloat* samples = src + size_t(row)*step;
-        const __m256 w = _mm256_loadu_ps(weights + 8*row);
-        sum0 = _mm256_add_ps(sum0, _mm256_mul_ps(loadEightWarpHalf(samples), _mm256_permutevar8x32_ps(w, taps0)));
-        sum1 = _mm256_add_ps(sum1, _mm256_mul_ps(loadEightWarpHalf(samples + 8), _mm256_permutevar8x32_ps(w, taps1)));
-        sum2 = _mm256_add_ps(sum2, _mm256_mul_ps(loadEightWarpHalf(samples + 16), _mm256_permutevar8x32_ps(w, taps2)));
-    }
-
-    float values[24];
-    _mm256_storeu_ps(values, sum0);
-    _mm256_storeu_ps(values + 8, sum1);
-    _mm256_storeu_ps(values + 16, sum2);
-    sumPackedLanczosRGB(values, dst);
-}
-#elif CV_NEON && CV_FP16 && CV_SIMD128
+#if CV_FP16 && CV_SIMD128 && (CV_AVX2 || CV_NEON)
 static inline void expandFourPackedRGBWeights(const float* w, v_float32x4* packed)
 {
     packed[0] = v_float32x4(w[0], w[0], w[0], w[1]);
@@ -9532,7 +9469,7 @@ static void remapLanczosHalfRGB(const hfloat* src, size_t step, const float* wei
 
 RemapLanczosHalfRGBFunc getRemapLanczosHalfRGB_()
 {
-#if CV_FP16 && (CV_AVX2 || (CV_NEON && CV_SIMD128))
+#if CV_FP16 && CV_SIMD128 && (CV_AVX2 || CV_NEON)
     return remapLanczosHalfRGB;
 #else
     return nullptr;
