@@ -392,4 +392,70 @@ TEST_F(fisheyeTest, stereoRectify)
     }
 }
 
+TEST(StereoGeometry, rectify3CollinearAlignedAndTilted)
+{
+    const Mat K(Matx33d(500.0, 0.0, 320.0,
+                        0.0, 500.0, 240.0,
+                        0.0, 0.0, 1.0));
+    const Mat D = Mat::zeros(5, 1, CV_64F);
+    const Size imageSize(640, 480);
+    const Mat eye33 = Mat::eye(3, 3, CV_64F);
+
+    // 1. Ideal horizontal collinear rig (nw == 0)
+    {
+        const Mat T12(Matx31d(-0.1, 0.0, 0.0));
+        const Mat T13(Matx31d(-0.2, 0.0, 0.0));
+        Mat R1, R2, R3, P1, P2, P3, Q;
+        float ratio = 0.f;
+        ASSERT_NO_THROW(ratio = rectify3Collinear(
+            K, D, K, D, K, D, noArray(), noArray(), imageSize,
+            eye33, T12, eye33, T13, R1, R2, R3, P1, P2, P3, Q,
+            -1.0, Size(), nullptr, nullptr, STEREO_ZERO_DISPARITY));
+
+        EXPECT_MAT_NEAR(R1, eye33, 1e-12);
+        EXPECT_MAT_NEAR(R2, eye33, 1e-12);
+        EXPECT_MAT_NEAR(R3, eye33, 1e-12);
+        EXPECT_NEAR(P3.at<double>(0, 3), 2.0 * P2.at<double>(0, 3), 1e-9);
+        EXPECT_NEAR(ratio, 2.0f, 1e-6f);
+    }
+
+    // 2. Ideal vertical collinear rig (nw == 0, idx == 1)
+    {
+        const Mat T12(Matx31d(0.0, -0.1, 0.0));
+        const Mat T13(Matx31d(0.0, -0.25, 0.0));
+        Mat R1, R2, R3, P1, P2, P3, Q;
+        float ratio = 0.f;
+        ASSERT_NO_THROW(ratio = rectify3Collinear(
+            K, D, K, D, K, D, noArray(), noArray(), imageSize,
+            eye33, T12, eye33, T13, R1, R2, R3, P1, P2, P3, Q,
+            -1.0, Size(), nullptr, nullptr, STEREO_ZERO_DISPARITY));
+
+        EXPECT_MAT_NEAR(R1, eye33, 1e-12);
+        EXPECT_MAT_NEAR(R2, eye33, 1e-12);
+        EXPECT_MAT_NEAR(R3, eye33, 1e-12);
+        EXPECT_NEAR(P3.at<double>(1, 3), 2.5 * P2.at<double>(1, 3), 1e-9);
+        EXPECT_NEAR(ratio, 2.5f, 1e-6f);
+    }
+
+    // 3. Tilted collinear rig (nw > 0)
+    {
+        Mat R12, R13;
+        Rodrigues(Mat(Matx31d(0.01, -0.02, 0.05)), R12);
+        Rodrigues(Mat(Matx31d(0.02, -0.04, 0.10)), R13);
+        const Mat T12(Matx31d(-0.1, 0.01, 0.005));
+        const Mat T13 = 2.0 * (R13 * R12.t() * T12);
+        Mat R1, R2, R3, P1, P2, P3, Q;
+        float ratio = 0.f;
+        ASSERT_NO_THROW(ratio = rectify3Collinear(
+            K, D, K, D, K, D, noArray(), noArray(), imageSize,
+            R12, T12, R13, T13, R1, R2, R3, P1, P2, P3, Q,
+            -1.0, Size(), nullptr, nullptr, STEREO_ZERO_DISPARITY));
+
+        EXPECT_MAT_NEAR(R1.t() * R1, eye33, 1e-10);
+        EXPECT_MAT_NEAR(R2.t() * R2, eye33, 1e-10);
+        EXPECT_MAT_NEAR(R3.t() * R3, eye33, 1e-10);
+        EXPECT_NEAR(ratio, 2.0f, 1e-5f);
+    }
+}
+
 }}
