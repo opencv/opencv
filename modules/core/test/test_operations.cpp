@@ -1500,7 +1500,7 @@ INSTANTIATE_TEST_CASE_P(Core, sortIdx, Combine(
         Values(CV_8U, CV_8S, CV_16U, CV_16S, CV_32S, CV_32F, CV_64F), // depth
         Values(SORT_EVERY_COLUMN, SORT_EVERY_ROW),
         Values(SORT_ASCENDING, SORT_DESCENDING),
-        Values(Size(3, 3), Size(16, 8), Size(100, 10), Size(300, 5)),
+        Values(Size(3, 3), Size(16, 8), Size(100, 10), Size(300, 5), Size(5, 300)),
         ::testing::Bool()
 ));
 
@@ -1526,14 +1526,26 @@ struct sort_accuracy : public ::testing::TestWithParam<sort_accuracy_params>
     void generateData()
     {
         cv::RNG& rng = cvtest::TS::ptr()->get_rng();
-        src.create(sz, depth);
         double lo = 0, hi = 256;
         if (depth == CV_8S || depth == CV_16U || depth == CV_16S)
         {
             lo = cvtest::getMinVal(depth);
             hi = cvtest::getMaxVal(depth) + 1;
         }
-        cvtest::randUni(rng, src, Scalar::all(lo), Scalar::all(hi));
+        if (useRoi)
+        {
+            Mat srcWhole(sz.height + 2, sz.width + 3, depth);
+            cvtest::randUni(rng, srcWhole, Scalar::all(lo), Scalar::all(hi));
+            src = srcWhole(Rect(1, 1, sz.width, sz.height));
+            Mat dstWhole(sz.height + 2, sz.width + 3, depth, Scalar::all(0));
+            dst = dstWhole(Rect(2, 1, sz.width, sz.height));
+        }
+        else
+        {
+            src.create(sz, depth);
+            cvtest::randUni(rng, src, Scalar::all(lo), Scalar::all(hi));
+            dst.release();
+        }
     }
 
     template<typename T>
@@ -1574,6 +1586,7 @@ TEST_P(sort_accuracy, simple)
         generateData();
         int flags = sortDir | sortOrder;
         cv::sort(src, dst, flags);
+        ASSERT_EQ(useRoi, dst.isSubmatrix());
         switch (depth)
         {
         case CV_8U:  validate<uchar>();  break;
@@ -1592,7 +1605,7 @@ INSTANTIATE_TEST_CASE_P(Core, sort_accuracy, Combine(
         Values(CV_8U, CV_8S, CV_16U, CV_16S, CV_32S, CV_32F, CV_64F),
         Values(SORT_EVERY_COLUMN, SORT_EVERY_ROW),
         Values(SORT_ASCENDING, SORT_DESCENDING),
-        Values(Size(3, 3), Size(16, 8), Size(100, 10), Size(300, 5)),
+        Values(Size(3, 3), Size(16, 8), Size(100, 10), Size(300, 5), Size(5, 300)),
         ::testing::Bool()
 ));
 
