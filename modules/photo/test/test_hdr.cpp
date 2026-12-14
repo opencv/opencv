@@ -344,7 +344,11 @@ INSTANTIATE_TEST_CASE_P(/**/, Photo_MergeMertens_Accuracy,
 static void checkMertensLowContrast(const vector<Mat>& images,
                                     float wcon = 1.0f, float wsat = 1.0f, float wexp = 0.0f)
 {
+    // IPP rounds the gray conversion differently, so the reference must use the plain code.
+    const bool useIPP = cv::ipp::useIPP();
+    cv::ipp::setUseIPP(false);
     Mat expected = mertensReference(images, wcon, wsat, wexp);
+    cv::ipp::setUseIPP(useIPP);
 
     Mat result;
     createMergeMertens(wcon, wsat, wexp)->process(images, result);
