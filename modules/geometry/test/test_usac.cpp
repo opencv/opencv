@@ -512,4 +512,21 @@ TEST(usac_solvePnPRansac, regression_21105) {
     EXPECT_EQ(inliers, inliers_copy);
 }
 
+
+TEST(usac_FM_8PTS, only_for_fundamental) {
+    // USAC_FM_8PTS selects the 8-point fundamental matrix solver, so other problems must reject it
+    cv::RNG &rng = cv::theRNG();
+    cv::Mat pts1(20, 2, CV_64F), pts2(20, 2, CV_64F), obj_pts(20, 3, CV_64F), rvec, tvec;
+    rng.fill(pts1, cv::RNG::UNIFORM, 0, 640);
+    rng.fill(pts2, cv::RNG::UNIFORM, 0, 640);
+    rng.fill(obj_pts, cv::RNG::UNIFORM, -1, 1);
+    const cv::Matx33d K(500, 0, 320, 0, 500, 240, 0, 0, 1);
+    EXPECT_THROW(cv::findHomography(pts1, pts2, cv::USAC_FM_8PTS), cv::Exception);
+    EXPECT_THROW(cv::findEssentialMat(pts1, pts2, K, cv::USAC_FM_8PTS), cv::Exception);
+    EXPECT_THROW(cv::estimateAffine2D(pts1, pts2, cv::noArray(), cv::USAC_FM_8PTS), cv::Exception);
+    EXPECT_THROW(cv::solvePnPRansac(obj_pts, pts1, K, cv::noArray(), rvec, tvec, false, 100, 8.f,
+                                    0.99, cv::noArray(), cv::USAC_FM_8PTS), cv::Exception);
+    EXPECT_NO_THROW(cv::findFundamentalMat(pts1, pts2, cv::USAC_FM_8PTS));
+}
+
 }}  // namespace
