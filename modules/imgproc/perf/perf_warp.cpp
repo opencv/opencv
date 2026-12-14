@@ -228,7 +228,7 @@ typedef TestBaseWithParam< tuple<Size, int, MatType> > TestWarpLinearOtherChanne
 PERF_TEST_P(TestWarpLinearOtherChannels, linear,
             Combine(Values(szVGA, sz1080p),
                     Values(0, 1, 2), // warpAffine, warpPerspective, remap
-                    Values(CV_8UC2, CV_8UC(5), CV_8UC(16), CV_16UC2, CV_16UC(5), CV_32FC2, CV_32FC(5), CV_32FC(16))))
+                    Values(CV_8UC2, CV_8UC(5), CV_8UC(9), CV_8UC(16), CV_16UC2, CV_16UC(5), CV_16UC(9), CV_32FC2, CV_32FC(5), CV_32FC(9), CV_32FC(16))))
 {
     const Size size = get<0>(GetParam());
     const int transform = get<1>(GetParam());
