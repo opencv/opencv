@@ -174,6 +174,16 @@ components:
         framework outputs not only rotation and translation vector but
         also calibration matrix.
 
+    6.  Rotation, rigid and similarity transformation of 2D or 3D point
+        sets – both minimal and non-minimal solvers use the weighted
+        Umeyama's algorithm @cite umeyama1991least, which never returns
+        a reflection. The minimal sample is 2 points in 2D and 3 points
+        in 3D, or 1 point in 2D and 2 points in 3D for the rotation about
+        the origin. The transformation is selected by `UsacParams::model`
+        (`MOTION_ROTATION`, `MOTION_EUCLIDEAN`, `MOTION_SIMILARITY` or
+        `MOTION_SCALED_ROTATION`) in `estimateAffinePartial2D(...)` and
+        `estimateAffine3D(...)` with `UsacParams`.
+
 Also, the framework can be run in parallel. The parallelization is done
 in the way that multiple RANSACs are created and they share two atomic
 variables `bool success` and `int num_hypothesis_tested` which
