@@ -328,6 +328,7 @@ typedef void (*ReduceSumFunc)(const Mat& src, Mat& dst);
 ReduceSumFunc getReduceCSumFunc(int sdepth, int ddepth);
 ReduceSumFunc getReduceRSumFunc(int sdepth, int ddepth);
 ReduceSumFunc getReduceRSum2Func(int sdepth, int ddepth);
+ReduceSumFunc getReduceRNarrow8uFunc(int op, int ddepth, int ncols);
 
 template <typename T, typename WT, typename Op>
 struct ReduceR_SIMD
@@ -1082,6 +1083,14 @@ void cv::reduce(InputArray _src, OutputArray _dst, int dim, int op, int dtype)
             else if(sdepth == CV_32S && ddepth == CV_64F)
                 func = reduceSum2C32s64f;
         }
+    }
+
+    if( dim == 0 && sdepth == CV_8U && src.isContinuous() && temp.depth() == ddepth )
+    {
+        // A few interleaved columns (per-channel statistics of a flattened image).
+        ReduceSumFunc narrow_func = getReduceRNarrow8uFunc(op, ddepth, src.cols*src.channels());
+        if( narrow_func )
+            func = (ReduceFunc)narrow_func;
     }
 
     if( !func )
