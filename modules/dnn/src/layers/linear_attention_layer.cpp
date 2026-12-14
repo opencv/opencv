@@ -91,11 +91,11 @@ public:
         const int seq   = inputs[0][1];
         // head_size comes from an exact division, so reject widths that do not split evenly
         CV_CheckEQ(inputs[0][2] % q_num_heads, 0, "LinearAttention: query last dimension must be a multiple of q_num_heads");
-        CV_CheckEQ(inputs[1][2] % kv_num_heads, 0, "LinearAttention: key last dimension must be a multiple of kv_num_heads");
         CV_CheckEQ(inputs[2][2] % kv_num_heads, 0, "LinearAttention: value last dimension must be a multiple of kv_num_heads");
         const int dk    = inputs[0][2] / q_num_heads;
         const int dv    = inputs[2][2] / kv_num_heads;
-        CV_CheckEQ(inputs[1][2] / kv_num_heads, dk, "LinearAttention: key head_size must equal query head_size");
+        // key is [batch, seq, kv_num_heads*head_size]: one check for both divisibility and head_size
+        CV_CheckEQ(inputs[1][2], kv_num_heads * dk, "LinearAttention: key last dimension must be kv_num_heads*head_size of the query");
         for (int i = 1; i <= 2; i++)
         {
             CV_CheckEQ(inputs[i][0], batch, "LinearAttention: key and value must have the query batch size");
