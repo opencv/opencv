@@ -224,6 +224,77 @@ TEST_P(Test_Caffe_layers, InnerProduct)
     testLayerUsingCaffeModels("layer_inner_product", true, true, l1, lInf);
 }
 
+class ScopedThreadsGuard
+{
+public:
+    ScopedThreadsGuard() : old_threads(getNumThreads()) {}
+    ~ScopedThreadsGuard() { setNumThreads(old_threads); }
+private:
+    int old_threads;
+};
+
+static Net makeInnerProductNet(const Mat& weights, const Mat& bias)
+{
+    LayerParams lp;
+    lp.type = "InnerProduct";
+    lp.name = "fc";
+    lp.set("num_output", weights.rows);
+    lp.set("bias_term", true);
+    lp.blobs.push_back(weights);
+    lp.blobs.push_back(bias);
+    Net net;
+    net.addLayerToPrev(lp.name, lp.type, lp);
+    return net;
+}
+
+// With one thread, each sample's whole output row goes to a single fastGEMM1T call,
+// so the number of outputs decides which of the kernel's row blocks and tails run.
+TEST(Layer_Test_InnerProduct, row_counts_single_thread)
+{
+    ScopedThreadsGuard threadsGuard;
+    setNumThreads(1);
+    for (int inputs : {60, 61})
+    for (int outputs : {13, 14, 15, 16, 20, 29, 30})
+    {
+        SCOPED_TRACE(cv::format("inputs=%d outputs=%d", inputs, outputs));
+        Mat input(2, inputs, CV_32F), weights(outputs, inputs, CV_32F), bias(1, outputs, CV_32F);
+        randu(input, -1.0f, 1.0f);
+        randu(weights, -1.0f, 1.0f);
+        randu(bias, -1.0f, 1.0f);
+
+        Net net = makeInnerProductNet(weights, bias);
+        net.setInput(input);
+        Mat out = net.forward();
+
+        Mat ref;
+        gemm(input, weights, 1.0, repeat(bias, input.rows, 1), 1.0, ref, GEMM_2_T);
+        normAssert(ref, out, "", 1e-5, 1e-4);
+    }
+}
+
+TEST(Layer_Test_InnerProduct, int8_row_counts_single_thread)
+{
+    ScopedThreadsGuard threadsGuard;
+    setNumThreads(1);
+    for (int outputs : {14, 15, 20, 29})
+    {
+        SCOPED_TRACE(cv::format("outputs=%d", outputs));
+        Mat input(2, 60, CV_32F), weights(outputs, 60, CV_32F), bias(1, outputs, CV_32F);
+        randu(input, -1.0f, 1.0f);
+        randu(weights, -1.0f, 1.0f);
+        randu(bias, -1.0f, 1.0f);
+
+        Net net = makeInnerProductNet(weights, bias);
+        net.setInput(input);
+        Mat ref = net.forward().clone();
+
+        Net qnet = net.quantize(input, CV_32F, CV_32F, false);
+        qnet.setInput(input);
+        Mat out = qnet.forward();
+        normAssert(ref, out, "", 0.03, 0.15);
+    }
+}
+
 TEST_P(Test_Caffe_layers, Pooling_max)
 {
     testLayerUsingCaffeModels("layer_pooling_max");
