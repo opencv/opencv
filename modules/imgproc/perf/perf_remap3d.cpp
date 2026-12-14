@@ -8,7 +8,7 @@ namespace opencv_test {
 
 typedef TestBaseWithParam<tuple<int, MatType, int> > Remap3DPerf;
 
-PERF_TEST_P(Remap3DPerf, volume, Combine(Values(32, 64),
+PERF_TEST_P(Remap3DPerf, volume, Combine(Values(64, 128),
             Values(CV_8UC1, CV_32FC1, CV_32FC3), Values(INTER_NEAREST, INTER_LINEAR)))
 {
     const int side = get<0>(GetParam()), type = get<1>(GetParam());

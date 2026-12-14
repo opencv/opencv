@@ -35,13 +35,13 @@ public:
                 for (int axis = 0; axis < 3; ++axis)
                 {
                     p[axis] = mapRow[x][axis];
-                    CV_Assert(std::isfinite(p[axis]));
-                    if (borderMode_ == BORDER_REPLICATE)
+                    // NaN is not clamped: it fails the range check below and gets borderValue.
+                    if (borderMode_ == BORDER_REPLICATE && !cvIsNaN(p[axis]))
                         p[axis] = std::max(0.0, std::min(p[axis], double(bounds[axis] - 1)));
                     if (interpolation_ == INTER_NEAREST)
                         p[axis] = std::floor(p[axis] + 0.5);
                     // Check in floating point before converting potentially huge coordinates.
-                    outside |= p[axis] <= -1.0 || p[axis] >= bounds[axis];
+                    outside |= !(p[axis] > -1.0 && p[axis] < bounds[axis]);
                 }
                 if (outside)
                 {
@@ -61,7 +61,7 @@ public:
                 double weight[3][2];
                 for (int axis = 0; axis < 3; ++axis)
                 {
-                    const int base = int(std::floor(p[axis]));
+                    const int base = cvFloor(p[axis]);
                     weight[axis][1] = p[axis] - base;
                     weight[axis][0] = 1.0 - weight[axis][1];
                     for (int i = 0; i < 2; ++i)
@@ -104,9 +104,11 @@ void remap3D(InputArray _src, OutputArray _dst, InputArray _map,
              int interpolation, int borderMode, const Scalar& borderValue)
 {
     CV_INSTRUMENT_REGION();
-    const Mat src = _src.getMat(), map = _map.getMat();
+    Mat src = _src.getMat(), map = _map.getMat();
+    const int depth = src.depth();
     CV_Assert(!src.empty() && src.dims == 3);
-    CV_Assert((src.depth() == CV_8U || src.depth() == CV_32F) && src.channels() <= 4);
+    CV_Assert((depth == CV_8U || depth == CV_16U || depth == CV_16S || depth == CV_32S ||
+               depth == CV_32F || depth == CV_64F) && src.channels() <= 4);
     CV_Assert(!map.empty() && map.dims == 3 && map.type() == CV_32FC3);
     CV_Assert(interpolation == INTER_NEAREST || interpolation == INTER_LINEAR);
     CV_Assert(borderMode == BORDER_CONSTANT || borderMode == BORDER_REPLICATE);
@@ -114,12 +116,34 @@ void remap3D(InputArray _src, OutputArray _dst, InputArray _map,
 
     _dst.create(map.size, src.type());
     Mat dst = _dst.getMat();
-    CV_Assert(dst.datastart != src.datastart && dst.datastart != map.datastart);
+    // Like cv::remap, support dst sharing storage with an input by reading from a copy.
+    if (dst.datastart == src.datastart)
+        src = src.clone();
+    if (dst.datastart == map.datastart)
+        map = map.clone();
+
     const Range rows(0, map.size[0] * map.size[1]);
-    if (src.depth() == CV_8U)
+    switch (depth)
+    {
+    case CV_8U:
         parallel_for_(rows, Remap3DInvoker<uchar>(src, dst, map, interpolation, borderMode, borderValue));
-    else
+        break;
+    case CV_16U:
+        parallel_for_(rows, Remap3DInvoker<ushort>(src, dst, map, interpolation, borderMode, borderValue));
+        break;
+    case CV_16S:
+        parallel_for_(rows, Remap3DInvoker<short>(src, dst, map, interpolation, borderMode, borderValue));
+        break;
+    case CV_32S:
+        parallel_for_(rows, Remap3DInvoker<int>(src, dst, map, interpolation, borderMode, borderValue));
+        break;
+    case CV_32F:
         parallel_for_(rows, Remap3DInvoker<float>(src, dst, map, interpolation, borderMode, borderValue));
+        break;
+    default: // CV_64F
+        parallel_for_(rows, Remap3DInvoker<double>(src, dst, map, interpolation, borderMode, borderValue));
+        break;
+    }
 }
 
 } // namespace cv

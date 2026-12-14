@@ -2225,11 +2225,13 @@ and the floating-point fractional coordinates (without interpolation-table quant
 #INTER_NEAREST rounds each coordinate to the nearest integer, with halfway values
 rounded toward positive infinity. #BORDER_CONSTANT substitutes borderValue for each
 out-of-bounds neighbor; #BORDER_REPLICATE clamps coordinates to the volume boundary.
-Destination storage must not overlap the source or the map.
+A destination voxel whose map entry contains NaN is set to borderValue in either mode.
+dst may share storage with src or map; the input is then copied before resampling.
 
-@param src Nonempty 3D volume of depth CV_8U or CV_32F, with one to four channels.
+@param src Nonempty 3D volume of depth CV_8U, CV_16U, CV_16S, CV_32S, CV_32F or CV_64F,
+with one to four channels.
 @param dst Output volume with the spatial dimensions of map and the type of src.
-@param map Nonempty 3D CV_32FC3 map containing finite `(x, y, z)` coordinates.
+@param map Nonempty 3D CV_32FC3 map containing `(x, y, z)` source coordinates.
 @param interpolation Either #INTER_NEAREST or #INTER_LINEAR.
 @param borderMode Either #BORDER_CONSTANT or #BORDER_REPLICATE.
 @param borderValue Per-channel constant border value, converted to the source type.

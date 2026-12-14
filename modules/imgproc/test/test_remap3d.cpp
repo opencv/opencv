@@ -7,6 +7,19 @@
 
 namespace opencv_test { namespace {
 
+static double saturateToDepth(double v, int depth)
+{
+    switch (depth)
+    {
+    case CV_8U:  return saturate_cast<uchar>(v);
+    case CV_16U: return saturate_cast<ushort>(v);
+    case CV_16S: return saturate_cast<short>(v);
+    case CV_32S: return saturate_cast<int>(v);
+    case CV_32F: return saturate_cast<float>(v);
+    default:     return v;
+    }
+}
+
 TEST(Imgproc_Remap3D, linear_ramp_and_depth_displacement)
 {
     const int size[] = {4, 5, 6}, outSize[] = {2, 3, 4};
@@ -44,7 +57,8 @@ TEST_P(Remap3DTest, reference_and_strides)
     Mat src = storage(roi), map = mapStorage(roi), dst = dstStorage(roi);
     uchar* dstData = dst.data;
     RNG rng(29768);
-    rng.fill(storage, RNG::UNIFORM, 0, 200);
+    const bool isSigned = depth != CV_8U && depth != CV_16U;
+    rng.fill(storage, RNG::UNIFORM, isSigned ? -200 : 0, 200);
     for (int z = 0; z < map.size[0]; ++z)
         for (int y = 0; y < map.size[1]; ++y)
             for (int x = 0; x < map.size[2]; ++x)
@@ -82,15 +96,15 @@ TEST_P(Remap3DTest, reference_and_strides)
                                     source64.ptr<double>(sz, sy)[sx * cn + c];
                                 expected += w * v;
                             }
-                    if (depth == CV_8U)
-                        expected = saturate_cast<uchar>(expected);
-                    EXPECT_NEAR(expected, actual64.ptr<double>(z, y)[x * cn + c], depth == CV_8U ? 0 : 2e-5);
+                    // Integer depths must round exactly like saturate_cast.
+                    const double tolerance = depth == CV_32F ? 2e-5 : depth == CV_64F ? 1e-9 : 0;
+                    EXPECT_NEAR(saturateToDepth(expected, depth), actual64.ptr<double>(z, y)[x * cn + c], tolerance);
                 }
             }
 }
 
 INSTANTIATE_TEST_CASE_P(Imgproc, Remap3DTest, testing::Combine(
-    testing::Values(CV_8U, CV_32F), testing::Values(1, 2, 3, 4),
+    testing::Values(CV_8U, CV_16U, CV_16S, CV_32S, CV_32F, CV_64F), testing::Values(1, 2, 3, 4),
     testing::Values(INTER_NEAREST, INTER_LINEAR), testing::Values(BORDER_CONSTANT, BORDER_REPLICATE)));
 
 TEST(Imgproc_Remap3D, singleton_borders_and_extreme_coordinates)
@@ -124,7 +138,8 @@ TEST(Imgproc_Remap3D, invalid_arguments)
     Mat src(3, size, CV_8U, Scalar(1)), map(3, size, CV_32FC3, Scalar(0)), dst;
     EXPECT_THROW(cv::remap3D(Mat(), dst, map, INTER_LINEAR), cv::Exception);
     EXPECT_THROW(cv::remap3D(Mat(3, 4, CV_8U), dst, map, INTER_LINEAR), cv::Exception);
-    EXPECT_THROW(cv::remap3D(Mat(3, size, CV_16U), dst, map, INTER_LINEAR), cv::Exception);
+    EXPECT_THROW(cv::remap3D(Mat(3, size, CV_8S), dst, map, INTER_LINEAR), cv::Exception);
+    EXPECT_THROW(cv::remap3D(Mat(3, size, CV_16F), dst, map, INTER_LINEAR), cv::Exception);
     EXPECT_THROW(cv::remap3D(Mat(3, size, CV_8UC(5)), dst, map, INTER_LINEAR), cv::Exception);
     EXPECT_THROW(cv::remap3D(src, dst, Mat(), INTER_LINEAR), cv::Exception);
     EXPECT_THROW(cv::remap3D(src, dst, Mat(3, 4, CV_32FC3), INTER_LINEAR), cv::Exception);
@@ -132,12 +147,71 @@ TEST(Imgproc_Remap3D, invalid_arguments)
     EXPECT_THROW(cv::remap3D(src, dst, Mat(3, size, CV_64FC3), INTER_LINEAR), cv::Exception);
     EXPECT_THROW(cv::remap3D(src, dst, map, INTER_CUBIC), cv::Exception);
     EXPECT_THROW(cv::remap3D(src, dst, map, INTER_LINEAR, BORDER_REFLECT), cv::Exception);
-    EXPECT_THROW(cv::remap3D(src, src, map, INTER_LINEAR), cv::Exception);
-    EXPECT_THROW(cv::remap3D(Mat(3, size, CV_32FC3), map, map, INTER_LINEAR), cv::Exception);
-    map.at<Vec3f>(0, 0, 0)[0] = std::numeric_limits<float>::quiet_NaN();
-    EXPECT_THROW(cv::remap3D(src, dst, map, INTER_LINEAR), cv::Exception);
-    map.at<Vec3f>(0, 0, 0)[0] = std::numeric_limits<float>::infinity();
-    EXPECT_THROW(cv::remap3D(src, dst, map, INTER_NEAREST, BORDER_REPLICATE), cv::Exception);
+}
+
+TEST(Imgproc_Remap3D, non_finite_coordinates)
+{
+    const int size[] = {2, 2, 2}, mapSize[] = {1, 1, 6};
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    Mat src(3, size, CV_32F, Scalar(80)), map(3, mapSize, CV_32FC3), dst;
+    map.at<Vec3f>(0, 0, 0) = Vec3f(nan, 0, 0);
+    map.at<Vec3f>(0, 0, 1) = Vec3f(0, nan, 0);
+    map.at<Vec3f>(0, 0, 2) = Vec3f(0, 0, nan);
+    map.at<Vec3f>(0, 0, 3) = Vec3f(inf, 0, 0);
+    map.at<Vec3f>(0, 0, 4) = Vec3f(0, -inf, 0);
+    map.at<Vec3f>(0, 0, 5) = Vec3f(0.5f, 0.5f, 0.5f);
+    for (int interpolation = INTER_NEAREST; interpolation <= INTER_LINEAR; ++interpolation)
+    {
+        // NaN gives borderValue in both modes; infinity is out of range (constant)
+        // or clamped to the edge (replicate).
+        const float constant[] = {8, 8, 8, 8, 8, 80};
+        const float replicate[] = {8, 8, 8, 80, 80, 80};
+        ASSERT_NO_THROW(cv::remap3D(src, dst, map, interpolation, BORDER_CONSTANT, Scalar(8)));
+        for (int i = 0; i < 6; ++i)
+            EXPECT_EQ(constant[i], dst.at<float>(0, 0, i)) << "interpolation=" << interpolation << " i=" << i;
+        ASSERT_NO_THROW(cv::remap3D(src, dst, map, interpolation, BORDER_REPLICATE, Scalar(8)));
+        for (int i = 0; i < 6; ++i)
+            EXPECT_EQ(replicate[i], dst.at<float>(0, 0, i)) << "interpolation=" << interpolation << " i=" << i;
+    }
+}
+
+TEST(Imgproc_Remap3D, dst_shares_storage_with_input)
+{
+    const int size[] = {3, 4, 5};
+    Mat src(3, size, CV_32F), map(3, size, CV_32FC3);
+    RNG rng(29903);
+    rng.fill(src, RNG::UNIFORM, 0, 200);
+    for (int z = 0; z < size[0]; ++z)
+        for (int y = 0; y < size[1]; ++y)
+            for (int x = 0; x < size[2]; ++x)
+                map.at<Vec3f>(z, y, x) = Vec3f(size[2] - 1 - x + 0.25f, y + 0.5f, z * 0.75f);
+
+    // dst is src
+    Mat expected, inplace = src.clone();
+    cv::remap3D(src, expected, map, INTER_LINEAR, BORDER_REPLICATE);
+    cv::remap3D(inplace, inplace, map, INTER_LINEAR, BORDER_REPLICATE);
+    EXPECT_EQ(0, cvtest::norm(expected, inplace, NORM_INF));
+
+    // dst is map
+    Mat src3(3, size, CV_32FC3), map3 = map.clone();
+    rng.fill(src3, RNG::UNIFORM, 0, 200);
+    cv::remap3D(src3, expected, map, INTER_LINEAR, BORDER_REPLICATE);
+    cv::remap3D(src3, map3, map3, INTER_LINEAR, BORDER_REPLICATE);
+    EXPECT_EQ(0, cvtest::norm(expected, map3, NORM_INF));
+
+    // dst and src are overlapping views of one buffer
+    const int storageSize[] = {3, 4, 6};
+    Mat storage(3, storageSize, CV_32F);
+    rng.fill(storage, RNG::UNIFORM, 0, 200);
+    const Range all = Range::all();
+    const Range srcRoi[] = {all, all, Range(0, 5)}, dstRoi[] = {all, all, Range(1, 6)};
+    Mat srcView = storage(srcRoi), dstView = storage(dstRoi);
+    uchar* dstData = dstView.data;
+    cv::remap3D(srcView.clone(), expected, map, INTER_LINEAR, BORDER_REPLICATE);
+    cv::remap3D(srcView, dstView, map, INTER_LINEAR, BORDER_REPLICATE);
+    EXPECT_EQ(dstData, dstView.data);
+    EXPECT_EQ(0, cvtest::norm(expected, dstView, NORM_INF));
 }
 
 TEST(Imgproc_Remap3D, constant_border_conversion)

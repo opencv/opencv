@@ -25,7 +25,7 @@ class Remap3DTest(NewOpenCVTests):
     def test_multichannel_identity(self):
         z, y, x = np.indices((2, 3, 4), dtype=np.float32)
         coordinates = cv.Mat(np.stack((x, y, z), axis=-1), wrap_channels=True)
-        for dtype in (np.uint8, np.float32):
+        for dtype in (np.uint8, np.uint16, np.int16, np.int32, np.float32, np.float64):
             for channels in (2, 3, 4):
                 data = np.arange(2 * 3 * 4 * channels, dtype=dtype).reshape(2, 3, 4, channels)
                 volume = cv.Mat(data, wrap_channels=True)
