@@ -1215,7 +1215,7 @@ INSTANTIATE_TEST_CASE_P(/**/, Core_ReduceFP16,
 
 // reduce(dim=0) over a continuous 8-bit matrix that is 2..4 values wide (per-channel statistics
 // of a flattened image) has a dedicated kernel; roi/shape/ddepth axes also reach the generic ones.
-typedef testing::TestWithParam<testing::tuple<Size, int, int, int, bool> > Core_ReduceNarrow8U;
+typedef testing::TestWithParam<testing::tuple<Size, int, int, int, bool, bool> > Core_ReduceNarrow8U;
 
 TEST_P(Core_ReduceNarrow8U, matches_reference)
 {
@@ -1224,6 +1224,7 @@ TEST_P(Core_ReduceNarrow8U, matches_reference)
     const int op = get<2>(GetParam());
     const int ddepth = get<3>(GetParam());
     const bool saturated = get<4>(GetParam());
+    const bool padded = get<5>(GetParam());
     const int cols = cols_channels.width, channels = cols_channels.height;
     const int values = cols * channels;
     const bool extrema = op == REDUCE_MIN || op == REDUCE_MAX;
@@ -1234,34 +1235,30 @@ TEST_P(Core_ReduceNarrow8U, matches_reference)
     else
         randu(storage, 0, 256);
     // A wider matrix cropped to its first columns is not continuous, so it takes the generic path.
-    Mat padded = storage.colRange(0, values);
-    Mat dense = padded.clone();
-    for (const Mat& view : {dense, padded})
-    {
-        Mat src = view.reshape(channels, rows);
-        ASSERT_EQ(src.cols, cols);
-        Mat dst;
-        cv::reduce(src, dst, 0, op, extrema ? -1 : ddepth);
+    const Mat view = padded ? storage.colRange(0, values) : storage.colRange(0, values).clone();
+    Mat src = view.reshape(channels, rows);
+    ASSERT_EQ(src.cols, cols);
+    Mat dst;
+    cv::reduce(src, dst, 0, op, extrema ? -1 : ddepth);
 
-        Mat1d expected(1, values);
-        for (int c = 0; c < values; c++)
+    Mat1d expected(1, values);
+    for (int c = 0; c < values; c++)
+    {
+        double acc = op == REDUCE_MIN ? 255 : 0;
+        for (int y = 0; y < rows; y++)
         {
-            double acc = op == REDUCE_MIN ? 255 : 0;
-            for (int y = 0; y < rows; y++)
-            {
-                const double v = view.at<uchar>(y, c);
-                acc = op == REDUCE_MAX ? std::max(acc, v) : op == REDUCE_MIN ? std::min(acc, v) : acc + v;
-            }
-            expected(0, c) = op == REDUCE_AVG ? acc / rows : acc;
+            const double v = view.at<uchar>(y, c);
+            acc = op == REDUCE_MAX ? std::max(acc, v) : op == REDUCE_MIN ? std::min(acc, v) : acc + v;
         }
-        ASSERT_EQ(dst.size(), Size(cols, 1));
-        ASSERT_EQ(dst.type(), CV_MAKETYPE(extrema ? CV_8U : ddepth, channels));
-        Mat actual;
-        dst.reshape(1, 1).convertTo(actual, CV_64F);
-        // AVG over an integer destination rounds the exact mean; a float32 sum is within half an ulp.
-        const double tol = op == REDUCE_AVG ? (ddepth == CV_32S ? 0.5 : 1e-4) : (ddepth == CV_32F ? 6e-8 * 255 * rows : 0.0);
-        EXPECT_LE(cvtest::norm(actual, expected, NORM_INF), tol);
+        expected(0, c) = op == REDUCE_AVG ? acc / rows : acc;
     }
+    ASSERT_EQ(dst.size(), Size(cols, 1));
+    ASSERT_EQ(dst.type(), CV_MAKETYPE(extrema ? CV_8U : ddepth, channels));
+    Mat actual;
+    dst.reshape(1, 1).convertTo(actual, CV_64F);
+    // AVG over an integer destination rounds the exact mean; a float32 sum is within half an ulp.
+    const double tol = op == REDUCE_AVG ? (ddepth == CV_32S ? 0.5 : 1e-4) : (ddepth == CV_32F ? 6e-8 * 255 * rows : 0.0);
+    EXPECT_LE(cvtest::norm(actual, expected, NORM_INF), tol);
 }
 
 INSTANTIATE_TEST_CASE_P(/**/, Core_ReduceNarrow8U,
@@ -1269,7 +1266,7 @@ INSTANTIATE_TEST_CASE_P(/**/, Core_ReduceNarrow8U,
                      testing::Values(1, 15, 16, 17, 255, 4099, 300001),
                      testing::Values(REDUCE_SUM, REDUCE_AVG, REDUCE_MAX, REDUCE_MIN),
                      testing::Values((int)CV_32S, (int)CV_32F, (int)CV_64F),
-                     testing::Bool()));
+                     testing::Bool(), testing::Bool()));
 
 TEST(Core_Reduce, fp16_vector_keeps_matrix_output)
 {
