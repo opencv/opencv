@@ -165,9 +165,8 @@ bool Octree::insertPoint(const Point3f& point, const Point3f &color)
 
 OctreeKey Octree::Impl::computeKey(const Point3f& point) const
 {
-    const size_t maxKey = (maxDepth >= (int)(sizeof(size_t) * 8))
-        ? std::numeric_limits<size_t>::max()
-        : ((size_t(1) << maxDepth) - 1);
+    CV_Assert(maxDepth > 0 && maxDepth < (int)(sizeof(size_t) * 8));
+    const size_t maxKey = (size_t(1) << maxDepth) - 1;
     auto axisKey = [&](float coord, float orig) -> size_t
     {
         double idx = std::floor((static_cast<double>(coord) - static_cast<double>(orig)) / resolution);
@@ -428,6 +427,7 @@ bool Octree::deletePoint(const Point3f& point)
     const float eps = 1e-9f;
 
     // we've found a leaf node and delete all verts equal to given one
+    CV_Assert(node->colorList.size() == node->pointList.size());
     size_t ctr = 0;
     while (!node->pointList.empty() && ctr < node->pointList.size())
     {
@@ -436,10 +436,7 @@ bool Octree::deletePoint(const Point3f& point)
             abs(point.z - node->pointList[ctr].z) < eps)
         {
             node->pointList.erase(node->pointList.begin() + ctr);
-            if (ctr < node->colorList.size())
-            {
-                node->colorList.erase(node->colorList.begin() + ctr);
-            }
+            node->colorList.erase(node->colorList.begin() + ctr);
         }
         else
         {

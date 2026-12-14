@@ -186,7 +186,7 @@ TEST(Octree, KNNSearchReturnsColors)
     }
 }
 
-TEST(Octree, CreateWithDepthAndBoundsEdgeCases)
+TEST(Octree, CreateWithDepthEdgeCases)
 {
     // Multi-point cloud with createWithDepth
     {
@@ -219,36 +219,76 @@ TEST(Octree, CreateWithDepthAndBoundsEdgeCases)
             {0.0f, 0.0f, 0.0f},
             {0.25f, 0.1f, 0.05f}
         };
-        Ptr<Octree> treeDepth, treeRes;
-        ASSERT_NO_THROW(treeDepth = Octree::createWithDepth(4, smallPts));
-        ASSERT_NO_THROW(treeRes = Octree::createWithResolution(0.05, smallPts));
+        Ptr<Octree> tree;
+        ASSERT_NO_THROW(tree = Octree::createWithDepth(4, smallPts));
 
-        for (const Ptr<Octree>& tree : {treeDepth, treeRes})
-        {
-            std::vector<Point3f> outPts;
-            std::vector<float> outDists;
-            tree->KNNSearch(smallPts[1], 2, outPts, outDists);
-            ASSERT_EQ(outPts.size(), 2u);
-            EXPECT_EQ(outPts[0], smallPts[1]);
-            EXPECT_EQ(outPts[1], smallPts[0]);
-        }
+        std::vector<Point3f> outPts;
+        std::vector<float> outDists;
+        tree->KNNSearch(smallPts[1], 2, outPts, outDists);
+        ASSERT_EQ(outPts.size(), 2u);
+        EXPECT_EQ(outPts[0], smallPts[1]);
+        EXPECT_EQ(outPts[1], smallPts[0]);
     }
 
     // Single-point (zero span) cloud
     {
         const std::vector<Point3f> singlePt = {{3.5f, -2.0f, 1.25f}};
-        Ptr<Octree> treeDepth, treeRes;
-        ASSERT_NO_THROW(treeDepth = Octree::createWithDepth(3, singlePt));
-        ASSERT_NO_THROW(treeRes = Octree::createWithResolution(0.5, singlePt));
+        Ptr<Octree> tree;
+        ASSERT_NO_THROW(tree = Octree::createWithDepth(3, singlePt));
 
-        for (const Ptr<Octree>& tree : {treeDepth, treeRes})
-        {
-            std::vector<Point3f> outPts;
-            std::vector<float> outDists;
-            tree->KNNSearch(singlePt[0], 1, outPts, outDists);
-            ASSERT_EQ(outPts.size(), 1u);
-            EXPECT_EQ(outPts[0], singlePt[0]);
-        }
+        std::vector<Point3f> outPts;
+        std::vector<float> outDists;
+        tree->KNNSearch(singlePt[0], 1, outPts, outDists);
+        ASSERT_EQ(outPts.size(), 1u);
+        EXPECT_EQ(outPts[0], singlePt[0]);
+    }
+
+    // Worst-case origin snapping with createWithDepth(1, ...)
+    {
+        const std::vector<Point3f> depth1Pts = {
+            {0.9f, 0.0f, 0.0f},
+            {2.8f, 0.0f, 0.0f}
+        };
+        Ptr<Octree> tree;
+        ASSERT_NO_THROW(tree = Octree::createWithDepth(1, depth1Pts));
+        std::vector<Point3f> outPts;
+        std::vector<float> outDists;
+        EXPECT_EQ(tree->radiusNNSearch(depth1Pts[1], 0.1f, outPts, outDists), 1);
+        ASSERT_EQ(outPts.size(), 1u);
+        EXPECT_EQ(outPts[0], depth1Pts[1]);
+    }
+}
+
+TEST(Octree, CreateWithResolutionEdgeCases)
+{
+    // Sub-unit span (< 1.0)
+    {
+        const std::vector<Point3f> smallPts = {
+            {0.0f, 0.0f, 0.0f},
+            {0.25f, 0.1f, 0.05f}
+        };
+        Ptr<Octree> tree;
+        ASSERT_NO_THROW(tree = Octree::createWithResolution(0.05, smallPts));
+
+        std::vector<Point3f> outPts;
+        std::vector<float> outDists;
+        tree->KNNSearch(smallPts[1], 2, outPts, outDists);
+        ASSERT_EQ(outPts.size(), 2u);
+        EXPECT_EQ(outPts[0], smallPts[1]);
+        EXPECT_EQ(outPts[1], smallPts[0]);
+    }
+
+    // Single-point (zero span) cloud
+    {
+        const std::vector<Point3f> singlePt = {{3.5f, -2.0f, 1.25f}};
+        Ptr<Octree> tree;
+        ASSERT_NO_THROW(tree = Octree::createWithResolution(0.5, singlePt));
+
+        std::vector<Point3f> outPts;
+        std::vector<float> outDists;
+        tree->KNNSearch(singlePt[0], 1, outPts, outDists);
+        ASSERT_EQ(outPts.size(), 1u);
+        EXPECT_EQ(outPts[0], singlePt[0]);
     }
 
     // Origin floor-snapping pushing maxBound beyond initial power-of-2 span
@@ -279,21 +319,6 @@ TEST(Octree, CreateWithDepthAndBoundsEdgeCases)
         EXPECT_EQ(tree->radiusNNSearch(boundaryPts[1], 0.1f, outPts, outDists), 1);
         ASSERT_EQ(outPts.size(), 1u);
         EXPECT_EQ(outPts[0], boundaryPts[1]);
-    }
-
-    // Worst-case origin snapping with createWithDepth(1, ...)
-    {
-        const std::vector<Point3f> depth1Pts = {
-            {0.9f, 0.0f, 0.0f},
-            {2.8f, 0.0f, 0.0f}
-        };
-        Ptr<Octree> tree;
-        ASSERT_NO_THROW(tree = Octree::createWithDepth(1, depth1Pts));
-        std::vector<Point3f> outPts;
-        std::vector<float> outDists;
-        EXPECT_EQ(tree->radiusNNSearch(depth1Pts[1], 0.1f, outPts, outDists), 1);
-        ASSERT_EQ(outPts.size(), 1u);
-        EXPECT_EQ(outPts[0], depth1Pts[1]);
     }
 }
 
