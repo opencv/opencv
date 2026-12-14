@@ -4001,9 +4001,7 @@ TEST(Core_MeanStdDev, regression_multichannel)
     }
 }
 
-// A constant CV_16F image has the exact mean of its half value and zero deviation. The float partial
-// sum used to run over 32768 values per channel, which needs more than the 24 bits a float holds
-// for an 11-bit half value, so the mean drifted and the deviation came out around 0.02.
+// Constant CV_16F images: mean, meanStdDev and sum must give the exact half value, zero deviation.
 TEST(Core_MeanStdDev, constant_16F)
 {
     const double values[] = { 0.7, 1.0, 0.1, 100.3, 1000.7 };
@@ -4011,6 +4009,7 @@ TEST(Core_MeanStdDev, constant_16F)
         for (int cn = 1; cn <= 4; cn++)
             for (int useMask = 0; useMask < 2; useMask++)
             {
+                SCOPED_TRACE(cv::format("v=%g cn=%d mask=%d", v, cn, useMask));
                 const double exact = (double)(float)cv::hfloat((float)v);
                 Mat src(512, 512, CV_MAKETYPE(CV_16F, cn), Scalar::all(v));
                 Mat mask;
@@ -4023,10 +4022,15 @@ TEST(Core_MeanStdDev, constant_16F)
                 }
                 Scalar m, sd;
                 meanStdDev(src, m, sd, mask);
+                const Scalar mean1 = mean(src, mask);
+                const Scalar total = sum(src);
                 for (int k = 0; k < cn; k++)
                 {
-                    EXPECT_NEAR(exact, m[k], 1e-12 * exact) << "v=" << v << " cn=" << cn << " mask=" << useMask;
-                    EXPECT_NEAR(0., sd[k], 1e-6 * exact) << "v=" << v << " cn=" << cn << " mask=" << useMask;
+                    EXPECT_NEAR(exact, m[k], 1e-12 * exact);
+                    EXPECT_NEAR(0., sd[k], 1e-6 * exact);
+                    EXPECT_NEAR(exact, mean1[k], 1e-12 * exact);
+                    if (!useMask)
+                        EXPECT_NEAR(exact * src.total(), total[k], 1e-12 * exact * src.total());
                 }
             }
 }
