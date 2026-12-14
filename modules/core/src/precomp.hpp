@@ -573,9 +573,9 @@ bool oclHasForeignBuffer(InputArray arr);
 //! given type, not held by another device. The kernel's vector width must then fit dst as well as the inputs.
 bool canReuseOclDst(OutputArray dst, InputArray src, int type);
 #endif
-//! True when another header sees the data of u: u is a region of a larger buffer, or another UMat or a Mat holds the
-//! same buffer. _OutputArray::create(like, ...) keeps such an output in place when its shape and type already match.
-bool isSharedUMat(const UMat& u);
+//! True when _OutputArray::create(like, shape, mtype, i) keeps u's existing buffer instead of moving it to like's
+//! memory: u is a region of a larger buffer or another UMat/Mat shares it, and its shape and type already match.
+bool willKeepUMat(const UMat& u, const MatShape& shape, int mtype, bool isSingleUMat);
 }
 
 #endif  // BUILD_PLUGIN

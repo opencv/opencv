@@ -1133,8 +1133,11 @@ TEST_F(Core_Accel, opencl_arithm_into_another_depth_matches_the_cpu)
 TEST_F(Core_Accel, merge_and_split_inplace_aliasing_umats)
 {
     const int devices[] = { EMU_DISCRETE, EMU_SHARED };
+    const char* deviceNames[] = { "EMU_DISCRETE", "EMU_SHARED" };
     for (int di = 0; di < 2; di++)
     {
+        const char* model = deviceNames[di];
+        SCOPED_TRACE(model);
         const accel::Device d = emuDevice(devices[di]);
         std::vector<Mat> hPlanes(3);
         std::vector<UMat> dPlanes(3);
@@ -1146,14 +1149,14 @@ TEST_F(Core_Accel, merge_and_split_inplace_aliasing_umats)
         cv::merge(dPlanes, dPlanes[0]);
         Mat expectedMerged;
         cv::merge(hPlanes, expectedMerged);
-        EXPECT_EQ(0, cvtest::norm(expectedMerged, toHost(dPlanes[0]), NORM_INF));
+        EXPECT_EQ(0, cvtest::norm(expectedMerged, toHost(dPlanes[0]), NORM_INF)) << model << " merge";
 
         std::vector<UMat> dSplit(1);
         dSplit[0] = expectedMerged.upload(d);
         cv::split(dSplit[0], dSplit);
-        ASSERT_EQ(3u, dSplit.size());
+        ASSERT_EQ(3u, dSplit.size()) << model << " split size";
         for (int i = 0; i < 3; i++)
-            EXPECT_EQ(0, cvtest::norm(hPlanes[i], toHost(dSplit[i]), NORM_INF));
+            EXPECT_EQ(0, cvtest::norm(hPlanes[i], toHost(dSplit[i]), NORM_INF)) << model << " split plane " << i;
     }
 }
 
@@ -1398,8 +1401,8 @@ TEST_F(Core_Accel, opencl_output_follows_opencl_inputs)
         EXPECT_EQ(alias.u, out.u) << "shared add";
         EXPECT_EQ(0, cvtest::norm(expected, toHost(alias), NORM_INF)) << "shared add";
     }
-    // Masked add reads its output: a pre-filled sentinel output on d stays there (CPU fallback) and keeps the
-    // unmasked pixels
+    // Masked add with an unshared foreign output migrates the output to OpenCL while preserving unmasked pixels;
+    // a shared foreign output or foreign ROI stays on d (CPU fallback).
     {
         const Mat a = randomMat(Size(33, 25), CV_8UC1), b = randomMat(Size(33, 25), CV_8UC1);
         const Mat sentinel(a.size(), CV_8UC1, Scalar(77));
@@ -1409,8 +1412,15 @@ TEST_F(Core_Accel, opencl_output_follows_opencl_inputs)
         cv::add(regular(a), regular(b), out, regular(mask));
         Mat expected = sentinel.clone();
         cv::add(a, b, expected, mask);
-        EXPECT_EQ(d, accel::getDevice(out)) << "masked add keeps its output";
+        EXPECT_TRUE(onOpenCL(out)) << "masked add migrates sole-owner foreign output to OpenCL";
         EXPECT_EQ(0, cvtest::norm(expected, toHost(out), NORM_INF)) << "masked add preserves unmasked";
+
+        // Shared masked foreign output: stays on d (CPU fallback) so alias sees the update
+        UMat outShared = sentinel.upload(d), alias = outShared;
+        cv::add(regular(a), regular(b), outShared, regular(mask));
+        EXPECT_EQ(alias.u, outShared.u) << "masked add shared foreign keeps buffer";
+        EXPECT_EQ(d, accel::getDevice(outShared)) << "masked add shared foreign stays on device";
+        EXPECT_EQ(0, cvtest::norm(expected, toHost(alias), NORM_INF)) << "masked add shared foreign preserves unmasked";
 
         // Masked add into foreign ROI on d: stays on d (CPU fallback) and preserves border + unmasked
         UMat bigDev = Mat(Size(50, 40), CV_8UC1, Scalar(99)).upload(d);
@@ -1522,8 +1532,14 @@ TEST_F(Core_Accel, opencl_output_follows_opencl_inputs)
         cv::bitwise_and(regular(a), regular(b), outMasked, regular(mask));
         Mat expected = sentinel.clone();
         cv::bitwise_and(a, b, expected, mask);
-        EXPECT_EQ(d, accel::getDevice(outMasked)) << "masked bitwise_and keeps its output";
+        EXPECT_TRUE(onOpenCL(outMasked)) << "masked bitwise_and migrates sole-owner foreign output to OpenCL";
         EXPECT_EQ(0, cvtest::norm(expected, toHost(outMasked), NORM_INF)) << "masked bitwise_and";
+
+        UMat outMaskedShared = sentinel.upload(d), aliasMasked = outMaskedShared;
+        cv::bitwise_and(regular(a), regular(b), outMaskedShared, regular(mask));
+        EXPECT_EQ(aliasMasked.u, outMaskedShared.u) << "masked bitwise_and shared keeps buffer";
+        EXPECT_EQ(d, accel::getDevice(outMaskedShared)) << "masked bitwise_and shared stays on device";
+        EXPECT_EQ(0, cvtest::norm(expected, toHost(aliasMasked), NORM_INF)) << "masked bitwise_and shared";
 
         Mat matOut = sentinel.clone();
         cv::bitwise_and(regular(a), regular(b), matOut, regular(mask));

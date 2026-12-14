@@ -215,8 +215,7 @@ static bool ocl_split( InputArray _m, OutputArrayOfArrays _mv )
         const std::vector<UMat>& outVec = _mv.getUMatVecRef();
         for (size_t i = 0, n = std::min((size_t)cn, outVec.size()); i < n; ++i)
         {
-            if (cv::isSharedUMat(outVec[i]) &&
-                outVec[i].shape() == src.shape() && outVec[i].type() == depth &&
+            if (cv::willKeepUMat(outVec[i], src.shape(), depth, false) &&
                 cv::oclHasForeignBuffer(outVec[i]))
                 return false;
         }

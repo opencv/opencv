@@ -1983,9 +1983,20 @@ void _OutputArray::fitSameSize(const _InputArray& arr, int mtype) const
     fit(arr.shape(), mtype);
 }
 
-bool isSharedUMat(const UMat& u)
+static bool isSharedUMat(const UMat& u)
 {
     return u.u && (u.isSubmatrix() || u.u->urefcount > 1 || u.u->refcount > 0);
+}
+
+bool willKeepUMat(const UMat& u, const MatShape& shape, int mtype, bool isSingleUMat)
+{
+    mtype = CV_MAT_TYPE(mtype);
+    if (!isSharedUMat(u) || u.type() != mtype)
+        return false;
+    const int size0 = shape.dims > 0 ? shape[0] : 1;
+    const int size1 = shape.dims > 1 ? shape[1] : 1;
+    return u.shape() == shape ||
+           (isSingleUMat && shape.dims <= 2 && u.dims <= 2 && u.rows == size0 && u.cols == size1);
 }
 
 // the allocator that holds a UMat's data, or that create() would allocate it with
@@ -2030,16 +2041,10 @@ void _OutputArray::create(const _InputArray& like, const MatShape& shape, int mt
 
     // create(shape, mtype, i) would keep this buffer: a region of it, or another UMat or Mat that shares it, sees
     // the result only if it stays
-    if (isSharedUMat(u) && u.type() == mtype)
+    if (willKeepUMat(u, shape, mtype, k == _InputArray::UMAT))
     {
-        const int size0 = shape.dims > 0 ? shape[0] : 1;
-        const int size1 = shape.dims > 1 ? shape[1] : 1;
-        if (u.shape() == shape ||
-            (k == _InputArray::UMAT && shape.dims <= 2 && u.dims <= 2 && u.rows == size0 && u.cols == size1))
-        {
-            create(shape, mtype, i);
-            return;
-        }
+        create(shape, mtype, i);
+        return;
     }
 
     const UMat ref = like.getUMat();
