@@ -645,6 +645,32 @@ TEST_F(Core_Accel, declined_call_runs_on_the_cpu_and_its_output_stays_on_the_dev
     EXPECT_EQ(0, cvtest::norm(expected, toHost(dst), NORM_INF));
 }
 
+TEST_F(Core_Accel, declined_normalize_keeps_the_cpu_semantics)
+{
+    // the emulator has no normalize: the CPU runs it, and its output is on the device
+    for (int dev : { (int)EMU_DISCRETE, (int)EMU_SHARED })
+    {
+        const accel::Device d = emuDevice(dev);
+        const Mat src = randomMat(Size(31, 17), CV_8UC1), maskHost = randomMat(src.size(), CV_8UC1) > 128;
+        const UMat u = src.upload(d), mask = maskHost.upload(d);
+
+        // masked into a new output: zero outside the mask, as the CPU leaves an output it allocates
+        UMat fresh;
+        cv::normalize(u, fresh, 10, 200, NORM_MINMAX, -1, mask);
+        EXPECT_EQ(d, accel::getDevice(fresh));
+        Mat expected;
+        cv::normalize(src, expected, 10, 200, NORM_MINMAX, -1, maskHost);
+        EXPECT_EQ(0, cvtest::norm(expected, toHost(fresh), NORM_INF)) << "device " << dev;
+
+        // masked into an output on the device: its values outside the mask stay
+        UMat kept = Mat(src.size(), src.type(), Scalar::all(7)).upload(d);
+        cv::normalize(u, kept, 10, 200, NORM_L2, -1, mask);
+        expected = Mat(src.size(), src.type(), Scalar::all(7));
+        cv::normalize(src, expected, 10, 200, NORM_L2, -1, maskHost);
+        EXPECT_EQ(0, cvtest::norm(expected, toHost(kept), NORM_INF)) << "device " << dev;
+    }
+}
+
 TEST_F(Core_Accel, cpu_fallback_does_not_upload_its_input_again)
 {
     const Mat src = randomMat(Size(20, 10), CV_64FC1);
@@ -1216,6 +1242,10 @@ TEST_P(Core_Accel_GPU, failed_jit_runs_on_the_cpu)
         EXPECT_EQ(0, cvtest::norm(expected, toHost(output), NORM_INF));
         EXPECT_NO_THROW(cv::transpose(u, output));
         EXPECT_EQ(0, cvtest::norm(src.t(), toHost(output), NORM_INF));
+        UMat normalized;
+        EXPECT_NO_THROW(cv::normalize(u, normalized, 0, 255, NORM_MINMAX));
+        cv::normalize(src, expected, 0, 255, NORM_MINMAX);
+        EXPECT_EQ(0, cvtest::norm(expected, toHost(normalized), NORM_INF));
     }
 }
 
@@ -1388,6 +1418,278 @@ TEST_P(Core_Accel_GPU, two_threads)
     int mismatches[2] = { 0, 0 };
     std::thread t0(flipOnDevice, std::cref(d), 0, std::ref(errors[0]), std::ref(mismatches[0]));
     std::thread t1(flipOnDevice, std::cref(d), 1, std::ref(errors[1]), std::ref(mismatches[1]));
+    t0.join();
+    t1.join();
+    for (int t = 0; t < 2; t++)
+    {
+        EXPECT_EQ(std::string(), errors[t]) << "thread " << t;
+        EXPECT_EQ(0, mismatches[t]) << "thread " << t;
+    }
+}
+
+//! the GPU of @p backend, when its backend has normalize's kernels (HIP)
+accel::Device normalizeDevice(const std::string& backend)
+{
+    if (backend != "hip")
+        throw SkipTestException("normalize has HIP kernels only");
+    return gpuDevice(backend);
+}
+
+//! random elements over most of the range of @p type's depth, for floats and CV_32S a wide one
+Mat randomData(Size size, int type)
+{
+    Mat m(size, type);
+    switch (CV_MAT_DEPTH(type))
+    {
+    case CV_8S: randu(m, -128, 128); break;
+    case CV_16U: randu(m, 0, 65536); break;
+    case CV_16S: randu(m, -32768, 32768); break;
+    case CV_32S: randu(m, -(1 << 30), 1 << 30); break;
+    case CV_32F: randu(m, -1000, 1000); break;
+    default: randu(m, 0, 256); break;
+    }
+    return m;
+}
+
+//! the CPU's cv::normalize into a copy of @p init, with IPP off: IPP sums floats in another order
+Mat normalizeOnCpu(const Mat& src, double a, double b, int normType, int rtype, const Mat& mask = Mat(),
+                   const Mat& init = Mat())
+{
+    const bool useIPP = cv::ipp::useIPP();
+    cv::ipp::setUseIPP(false);
+    Mat dst = init.clone();
+    cv::normalize(src, dst, a, b, normType, rtype, mask);
+    cv::ipp::setUseIPP(useIPP);
+    return dst;
+}
+
+/* NORM_MINMAX, NORM_INF and the norms of integer images but CV_32S squares are exact, and the conversion is
+   Mat::convertTo's fma, so those results are exact; float sums and CV_32S squares are summed in double in another
+   order than the CPU's, which may move the scale's last bit */
+bool normalizeExact(int depth, int normType)
+{
+    return normType == NORM_MINMAX || normType == NORM_INF || depth <= CV_16S ||
+           (depth == CV_32S && normType == NORM_L1);
+}
+
+::testing::AssertionResult normalizeMatches(const Mat& expected, const Mat& actual, bool exact)
+{
+    if (expected.size() != actual.size() || expected.type() != actual.type())
+        return ::testing::AssertionFailure() << "size or type differ";
+    const bool isFloat = actual.depth() == CV_32F || actual.depth() == CV_64F;
+    const double err = isFloat && !exact ? cvtest::norm(expected, actual, NORM_INF | NORM_RELATIVE)
+                                         : cvtest::norm(expected, actual, NORM_INF);
+    if (exact ? err != 0 : err > (isFloat ? 1e-6 : 1))
+        return ::testing::AssertionFailure() << "error " << err;
+    return ::testing::AssertionSuccess();
+}
+
+//! a and b for @p normType that put most results of @p src within the range of CV_8U
+void normalizeRange(int normType, const Mat& src, double& a, double& b)
+{
+    const double n = (double)src.total() * src.channels();
+    a = normType == NORM_L1 ? 100 * n : normType == NORM_L2 ? 100 * std::sqrt(n) : normType == NORM_INF ? 200 : -50;
+    b = 200;
+}
+
+TEST_P(Core_Accel_GPU, normalize_matches_cpu)
+{
+    const accel::Device d = normalizeDevice(GetParam());
+    const int depths[] = { CV_8U, CV_8S, CV_16U, CV_16S, CV_32S, CV_32F };
+    const int norms[] = { NORM_INF, NORM_L1, NORM_L2, NORM_MINMAX };
+    const int rtypes[] = { -1, CV_8U, CV_8S, CV_16U, CV_16S, CV_32S, CV_32F };
+    // rows of 640 elements start at multiples of 4 elements, rows of 641 do not
+    for (Size size : { Size(640, 480), Size(641, 479) })
+    {
+        const Mat maskHost = randomMat(size, CV_8UC1) > 100;
+        const UMat mask = maskHost.upload(d);
+        for (int depth : depths)
+            for (int cn : { 1, 3 })
+            {
+                const Mat src = randomData(size, CV_MAKETYPE(depth, cn));
+                const UMat u = src.upload(d);
+                for (int normType : norms)
+                    for (int rtype : rtypes)
+                        for (bool masked : { false, true })
+                        {
+                            if (masked && cn > 1)
+                                continue;
+                            double a, b;
+                            normalizeRange(normType, src, a, b);
+                            UMat dst;
+                            cv::normalize(u, dst, a, b, normType, rtype, masked ? mask : UMat());
+                            EXPECT_EQ(d, accel::getDevice(dst));
+                            EXPECT_TRUE(writtenByDevice(dst));
+                            EXPECT_TRUE(normalizeMatches(normalizeOnCpu(src, a, b, normType, rtype,
+                                                                        masked ? maskHost : Mat()),
+                                                         toHost(dst), normalizeExact(depth, normType)))
+                                << size << " " << typeToString(src.type()) << " norm " << normType << " rtype "
+                                << rtype << " masked " << masked;
+                        }
+            }
+    }
+}
+
+TEST_P(Core_Accel_GPU, normalize_in_place)
+{
+    const accel::Device d = normalizeDevice(GetParam());
+    for (int type : { CV_8UC1, CV_16SC3, CV_32FC1 })
+    {
+        const Mat src = randomData(Size(333, 117), type);
+        for (int normType : { NORM_L2, NORM_MINMAX })
+        {
+            double a, b;
+            normalizeRange(normType, src, a, b);
+            // the same type: the CPU's last elements of an in-place conversion skip its fma, so they may be one off
+            UMat u = src.upload(d);
+            cv::normalize(u, u, a, b, normType);
+            EXPECT_TRUE(writtenByDevice(u));
+            EXPECT_TRUE(normalizeMatches(normalizeOnCpu(src, a, b, normType, -1), toHost(u), false))
+                << typeToString(type) << " norm " << normType;
+            // another type: a new buffer on the device
+            UMat v = src.upload(d);
+            cv::normalize(v, v, a, b, normType, CV_32F);
+            EXPECT_EQ(d, accel::getDevice(v));
+            EXPECT_TRUE(writtenByDevice(v));
+            EXPECT_TRUE(normalizeMatches(normalizeOnCpu(src, a, b, normType, CV_32F), toHost(v),
+                                         normalizeExact(CV_MAT_DEPTH(type), normType)))
+                << typeToString(type) << " norm " << normType << " to CV_32F";
+        }
+    }
+}
+
+TEST_P(Core_Accel_GPU, normalize_masked_output)
+{
+    const accel::Device d = normalizeDevice(GetParam());
+    const Mat src = randomData(Size(301, 203), CV_16UC1), maskHost = randomMat(src.size(), CV_8UC1) > 128;
+    const Mat sevens(src.size(), CV_8UC1, Scalar::all(7));
+    const UMat u = src.upload(d), mask = maskHost.upload(d);
+
+    // a new output is zero outside the mask, an output on the device keeps its values there
+    UMat fresh, kept = sevens.upload(d);
+    cv::normalize(u, fresh, 0, 255, NORM_MINMAX, CV_8U, mask);
+    cv::normalize(u, kept, 0, 255, NORM_MINMAX, CV_8U, mask);
+    EXPECT_TRUE(writtenByDevice(fresh));
+    EXPECT_TRUE(writtenByDevice(kept));
+    EXPECT_TRUE(normalizeMatches(normalizeOnCpu(src, 0, 255, NORM_MINMAX, CV_8U, maskHost), toHost(fresh), true));
+    EXPECT_TRUE(normalizeMatches(normalizeOnCpu(src, 0, 255, NORM_MINMAX, CV_8U, maskHost, sevens), toHost(kept),
+                                 true));
+
+    // a mask of zeros selects nothing: NORM_MINMAX sees a range of 0, as cv::minMaxIdx gives 0 and 0, and
+    // writes nothing
+    const UMat none = Mat(Mat::zeros(src.size(), CV_8UC1)).upload(d);
+    UMat untouched = sevens.upload(d);
+    cv::normalize(u, untouched, 0, 255, NORM_MINMAX, CV_8U, none);
+    EXPECT_EQ(0, cvtest::norm(sevens, toHost(untouched), NORM_INF));
+
+    // a constant image has no range: every pixel becomes min(a, b)
+    const Mat flat(src.size(), CV_32FC1, Scalar::all(3.5));
+    UMat flatOut;
+    cv::normalize(flat.upload(d), flatOut, 9, -4, NORM_MINMAX);
+    EXPECT_TRUE(normalizeMatches(normalizeOnCpu(flat, 9, -4, NORM_MINMAX, -1), toHost(flatOut), true));
+}
+
+TEST_P(Core_Accel_GPU, normalize_regions_and_fallbacks)
+{
+    const accel::Device d = normalizeDevice(GetParam());
+    const Mat src = randomData(Size(320, 240), CV_8UC3);
+    const Rect r(3, 1, 201, 151);     // odd offset and width: rows that do not start on 4 elements
+    const UMat whole = src.upload(d);
+
+    UMat dst;
+    cv::normalize(whole(r), dst, 0, 255, NORM_MINMAX);
+    EXPECT_TRUE(writtenByDevice(dst));
+    EXPECT_TRUE(normalizeMatches(normalizeOnCpu(src(r), 0, 255, NORM_MINMAX, -1), toHost(dst), true)) << "input region";
+
+    // the output a region of another image: the rest left alone
+    UMat canvas = Mat(src.size(), CV_32FC3, Scalar::all(7)).upload(d), out = canvas(r);
+    cv::normalize(whole(r), out, 1, 0, NORM_L1, CV_32F);
+    EXPECT_TRUE(writtenByDevice(canvas));
+    Mat expectedCanvas(src.size(), CV_32FC3, Scalar::all(7));
+    normalizeOnCpu(src(r), 1, 0, NORM_L1, CV_32F).copyTo(expectedCanvas(r));
+    EXPECT_TRUE(normalizeMatches(expectedCanvas, toHost(canvas), true)) << "into a region";
+
+    // a region of the input's own buffer: normalized from a copy of the input
+    UMat shared = src.upload(d), inside = shared(Rect(0, 0, 201, 151));
+    cv::normalize(shared(r), inside, 0, 255, NORM_MINMAX);
+    EXPECT_TRUE(writtenByDevice(shared));
+    Mat expectedShared = src.clone();
+    normalizeOnCpu(src(r), 0, 255, NORM_MINMAX, -1).copyTo(expectedShared(Rect(0, 0, 201, 151)));
+    EXPECT_TRUE(normalizeMatches(expectedShared, toHost(shared), true)) << "overlapping region";
+
+    // what the kernels leave to the CPU, which may run IPP there: the output is still on the device
+    const Mat doubles = randomData(Size(40, 30), CV_64FC1), maskHost = randomMat(src.size(), CV_8UC1) > 128;
+    UMat cpu;
+    cv::normalize(doubles.upload(d), cpu, 0, 1, NORM_MINMAX);
+    EXPECT_EQ(d, accel::getDevice(cpu));
+    EXPECT_FALSE(writtenByDevice(cpu));
+    EXPECT_TRUE(normalizeMatches(normalizeOnCpu(doubles, 0, 1, NORM_MINMAX, -1), toHost(cpu), false)) << "doubles";
+    UMat masked3;
+    cv::normalize(whole, masked3, 1000, 0, NORM_L2, CV_32F, maskHost.upload(d));
+    EXPECT_EQ(d, accel::getDevice(masked3));
+    EXPECT_FALSE(writtenByDevice(masked3));
+    EXPECT_TRUE(normalizeMatches(normalizeOnCpu(src, 1000, 0, NORM_L2, CV_32F, maskHost), toHost(masked3), false))
+        << "3 channels with a mask";
+}
+
+TEST_P(Core_Accel_GPU, normalize_kernels_are_launched)
+{
+    // the operation's own result is true only once its kernels are queued
+    const accel::Device d = normalizeDevice(GetParam());
+    accel::CoreOps* ops = d.ops<accel::CoreOps>("core");
+    ASSERT_TRUE(ops != 0);
+    const Mat src = randomData(Size(97, 129), CV_8UC1), maskHost = randomMat(src.size(), CV_8UC1) > 128;
+    UMat input = src.upload(d), mask = maskHost.upload(d), minmax, l2;
+    minmax.createOn(d, src.size(), CV_8UC1);
+    l2.createOn(d, src.size(), CV_32FC1);
+    ASSERT_TRUE(ops->normalize(input, minmax, 0, 255, NORM_MINMAX, UMat(), false, d.threadStream()));
+    ASSERT_TRUE(ops->normalize(input, l2, 1, 0, NORM_L2, mask, true, d.threadStream()));
+    accel::synchronize(d);
+    EXPECT_TRUE(normalizeMatches(normalizeOnCpu(src, 0, 255, NORM_MINMAX, CV_8U), toHost(minmax), true));
+    EXPECT_TRUE(normalizeMatches(normalizeOnCpu(src, 1, 0, NORM_L2, CV_32F, maskHost), toHost(l2), true));
+}
+
+TEST_P(Core_Accel_GPU, normalize_tall_image)
+{
+    // taller than 65535 blocks of 8 rows, which the conversion covers with its loop over y
+    const accel::Device d = normalizeDevice(GetParam());
+    const Mat src = randomData(Size(3, 65535 * 8 + 13), CV_8UC1);
+    UMat dst;
+    cv::normalize(src.upload(d), dst, 0, 255, NORM_MINMAX);
+    EXPECT_TRUE(writtenByDevice(dst));
+    EXPECT_TRUE(normalizeMatches(normalizeOnCpu(src, 0, 255, NORM_MINMAX, -1), toHost(dst), true));
+    cv::normalize(src.upload(d), dst, 1, 0, NORM_L1, CV_32F);
+    EXPECT_TRUE(normalizeMatches(normalizeOnCpu(src, 1, 0, NORM_L1, CV_32F), toHost(dst), true));
+}
+
+void normalizeOnDevice(const accel::Device& d, int seed, std::string& error, int& mismatches)
+{
+    try
+    {
+        for (int i = 0; i < 20; i++)
+        {
+            const Mat src = randomData(Size(217 + seed, 189 + i), i % 2 ? CV_8UC3 : CV_32FC1);
+            UMat u = src.upload(d), minmax, l2;
+            cv::normalize(u, minmax, 0, 255, NORM_MINMAX, CV_8U);
+            cv::normalize(u, l2, 1, 0, NORM_L2, CV_32F);
+            if (!normalizeMatches(normalizeOnCpu(src, 0, 255, NORM_MINMAX, CV_8U), toHost(minmax), true) ||
+                !normalizeMatches(normalizeOnCpu(src, 1, 0, NORM_L2, CV_32F), toHost(l2), false))
+                mismatches++;
+        }
+    }
+    catch (const std::exception& e)
+    {
+        error = e.what();
+    }
+}
+
+TEST_P(Core_Accel_GPU, normalize_two_threads)
+{
+    const accel::Device d = normalizeDevice(GetParam());
+    std::string errors[2];
+    int mismatches[2] = { 0, 0 };
+    std::thread t0(normalizeOnDevice, std::cref(d), 0, std::ref(errors[0]), std::ref(mismatches[0]));
+    std::thread t1(normalizeOnDevice, std::cref(d), 1, std::ref(errors[1]), std::ref(mismatches[1]));
     t0.join();
     t1.join();
     for (int t = 0; t < 2; t++)
