@@ -3051,6 +3051,10 @@ TEST_F(FastFilterEngineTest, FullImage) {
 
 TEST(Imgproc_Integral, f32_sum_bitexact)
 {
+    // 32F sum-only is routed to IPP on x86, which never reaches the kernel under test.
+    const bool useIPP = cv::ipp::useIPP();
+    cv::ipp::setUseIPP(false);
+
     const Size sizes[] = { Size(1, 1), Size(3, 5), Size(4, 4), Size(17, 7), Size(64, 33), Size(641, 483) };
     RNG& rng = theRNG();
     for (size_t si = 0; si < sizeof(sizes) / sizeof(sizes[0]); si++)
@@ -3080,6 +3084,10 @@ TEST(Imgproc_Integral, f32_sum_bitexact)
 
             Mat sum;
             integral(src, sum, CV_32F);
+#ifdef __riscv
+            // The RVV HAL computes 32F sum-only for images with a side >= 256 itself, in a different order.
+            if (sz.width < 256 && sz.height < 256)
+#endif
             EXPECT_EQ(0, cvtest::norm(sum, ref, NORM_INF)) << sz << " roi=" << roi;
 
             Mat sum2, sqsum;
@@ -3091,6 +3099,8 @@ TEST(Imgproc_Integral, f32_sum_bitexact)
                 << sz << " roi=" << roi;
         }
     }
+
+    cv::ipp::setUseIPP(useIPP);
 }
 
 }} // namespace
