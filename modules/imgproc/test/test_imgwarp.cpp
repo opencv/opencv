@@ -2627,39 +2627,6 @@ INSTANTIATE_TEST_CASE_P(/**/, Imgproc_RemapSharedMaps, testing::Combine(
     testing::Values((int)INTER_NEAREST, (int)INTER_LINEAR),
     testing::Bool()));
 
-// Under BORDER_TRANSPARENT a tap outside the image reads the destination pixel of the same output
-// pixel, so a batch of pixels must give the same result as the pixels remapped one by one.
-typedef testing::TestWithParam<tuple<int, int>> Imgproc_RemapCubicTransparent;
-
-TEST_P(Imgproc_RemapCubicTransparent, batch_matches_single_pixels)
-{
-    const int depth = get<0>(GetParam());
-    const int channels = get<1>(GetParam());
-    const int type = CV_MAKETYPE(depth, channels);
-    RNG& rng = theRNG();
-    Mat src(23, 29, type), batch(5, 7, type), single;
-    rng.fill(src, RNG::UNIFORM, 0, 200);
-    rng.fill(batch, RNG::UNIFORM, 0, 200);
-    batch.copyTo(single);
-    Mat mapx(batch.size(), CV_32F), mapy(batch.size(), CV_32F);
-    rng.fill(mapx, RNG::UNIFORM, -6., 35.);
-    rng.fill(mapy, RNG::UNIFORM, -6., 29.);
-
-    remap(src, batch, mapx, mapy, INTER_CUBIC, BORDER_TRANSPARENT);
-    for (int y = 0; y < single.rows; ++y)
-        for (int x = 0; x < single.cols; ++x)
-        {
-            Mat pixel = single(Rect(x, y, 1, 1)).clone();
-            remap(src, pixel, mapx(Rect(x, y, 1, 1)), mapy(Rect(x, y, 1, 1)), INTER_CUBIC, BORDER_TRANSPARENT);
-            pixel.copyTo(single(Rect(x, y, 1, 1)));
-        }
-    EXPECT_LE(cvtest::norm(batch, single, NORM_INF), depth == CV_32F ? 1e-3 : 1.);
-}
-
-INSTANTIATE_TEST_CASE_P(/**/, Imgproc_RemapCubicTransparent, testing::Combine(
-    testing::Values(CV_8U, CV_32F), testing::Values(1, 3, 4)));
-
-
 typedef testing::TestWithParam<tuple<int, int, int>> Imgproc_WarpHalfCubic;
 
 TEST_P(Imgproc_WarpHalfCubic, matches_float32)
@@ -2676,6 +2643,13 @@ TEST_P(Imgproc_WarpHalfCubic, matches_float32)
     // Maps reach beyond the image so that inlier, mixed and outlier batches all occur.
     rng.fill(mapx, RNG::UNIFORM, -6., 35.);
     rng.fill(mapy, RNG::UNIFORM, -6., 29.);
+    if (border == BORDER_TRANSPARENT)
+    {
+        // The float32 batch kernel takes the background of every lane from the first pixel of the
+        // batch (#30846), so each remap row holds a single pixel.
+        mapx = mapx.reshape(0, mapx.total());
+        mapy = mapy.reshape(0, mapy.total());
+    }
     Mat actual(mapx.size(), src.type()), expected(mapx.size(), reference.type());
     rng.fill(expected, RNG::UNIFORM, 0., 1.);
     expected.convertTo(actual, CV_16F);

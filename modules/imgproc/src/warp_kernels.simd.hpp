@@ -7290,17 +7290,14 @@ CV_DISABLE_UBSAN
 static void bicubicFetchPixels(const _Tp* src, size_t srcstep, Size size, int cn,
                                const int32_t* tl_x, const int32_t* tl_y,
                                int32_t* goodx, int row, _Fp* pixbuf, int len,
-                               int borderType, const _Tp* defVal, int defStride = 0, int defLanes = 1)
+                               int borderType, const _Tp* defVal)
 {
     int width = size.width, height = size.height;
     srcstep /= sizeof(_Tp);
     if (borderType == BORDER_CONSTANT || borderType == BORDER_TRANSPARENT) {
+        _Tp defR = defVal[0], defG = cn > 1 ? defVal[1] : _Tp();
+        _Tp defB = cn > 2 ? defVal[2] : _Tp(), defA = cn > 3 ? defVal[3] : _Tp();
         for (int i = 0; i < len; i++) {
-            // BORDER_TRANSPARENT: every pixel falls back to its own destination value (defStride = cn);
-            // lanes past the end of the row repeat the last one rather than reading beyond dst.
-            const _Tp* def = defVal + size_t(std::min(i, defLanes - 1))*defStride;
-            const _Tp defR = def[0], defG = cn > 1 ? def[1] : _Tp();
-            const _Tp defB = cn > 2 ? def[2] : _Tp(), defA = cn > 3 ? def[3] : _Tp();
             int x0 = tl_x[i], y0 = tl_y[i] + row;
             int x1 = x0 + 1, x2 = x0 + 2, x3 = x0 + 3;
             int my = int((unsigned)y0 < (unsigned)height);
@@ -8534,8 +8531,7 @@ bicubicVec(const float* srcx, const float* srcy, int len,
 
             for (int row = 0; row < 4; row++) {
                 bicubicFetchPixels((const chtype*)src, srcstep, size, NCHANNELS, tl_x, tl_y,
-                                    goodx, row, &pixbuf[0][0], BATCH, borderType, defVal,
-                                    borderType == BORDER_TRANSPARENT ? NCHANNELS : 0, dlen);
+                                    goodx, row, &pixbuf[0][0], BATCH, borderType, defVal);
                 vecfptype wy = wys[row];
                 V0 = vx_load(&pixbuf[0][0]);
                 V1 = vx_load(&pixbuf[0][BATCH]);
