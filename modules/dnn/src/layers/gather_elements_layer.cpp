@@ -3,9 +3,8 @@
 // of this distribution and at http://opencv.org/license.html.
 
 #include "../precomp.hpp"
-#include "../op_inf_engine.hpp"
-#include "../ie_ngraph.hpp"
 #include <opencv2/dnn/shape_utils.hpp>
+#include <atomic>
 
 namespace cv { namespace dnn {
 
@@ -21,6 +20,17 @@ static inline int calculateOffset(int outer_dim, const MatShape &shape_indices, 
     return offset;
 }
 
+static inline bool normalizeGatherElementsIndex(int64_t index, int axis_dim, size_t& normalized)
+{
+    const int64_t dim = axis_dim;
+    if (index < -dim || index >= dim)
+        return false;
+    if (index < 0)
+        index += dim;
+    normalized = static_cast<size_t>(index);
+    return true;
+}
+
 class GatherElementsLayerImpl CV_FINAL : public GatherElementsLayer
 {
 public:
@@ -32,8 +42,7 @@ public:
 
     virtual bool supportBackend(int backendId) CV_OVERRIDE
     {
-        return backendId == DNN_BACKEND_OPENCV ||
-               backendId == DNN_BACKEND_INFERENCE_ENGINE_NGRAPH;
+        return backendId == DNN_BACKEND_OPENCV;
     }
 
     virtual bool getMemoryShapes(const std::vector<MatShape> &inputs,
@@ -115,29 +124,49 @@ public:
 
         bool innermost_axis = axis == static_cast<int>(shape_data.size() - 1);
 
+        // No elements need to be read or written. In particular, do not call
+        // calculateOffset(), which divides by the dimensions of indices.
+        if (out_.total() == 0)
+            return;
+
+        std::atomic<bool> globalOutOfRange(false);
+
         auto fn = [&](const Range &r) {
-            for (int i = r.start; i < r.end; i++) {
-                auto *data = ptr_data + static_cast<size_t>(calculateOffset(i, shape_indices, axis, step_data) / sizeof(T));
+            bool outOfRange = globalOutOfRange.load(std::memory_order_relaxed);
+            for (int i = r.start; i < r.end && !outOfRange; i++) {
                 auto *indices = ptr_indices + i * inner_most_dim;
                 auto *out = ptr_out + i * inner_most_dim;
 
-                if (innermost_axis) {
-                    for (int j = 0; j < inner_most_dim; j++) {
-                        int index = (indices[j] + axis_dim) % axis_dim; // TODO: Check out-of-range index
-                        out[j] = data[index];
-                    }
+                if (axis_dim == 0) {
+                    // A non-empty output with an empty gathered dimension
+                    // necessarily contains an invalid index.
+                    outOfRange = true;
                 } else {
+                    auto *data = ptr_data + static_cast<size_t>(calculateOffset(i, shape_indices, axis, step_data) / sizeof(T));
+
                     for (int j = 0; j < inner_most_dim; j++) {
-                        int index = (indices[j] + axis_dim) % axis_dim; // TODO: Check out-of-range index
-                        out[j] = data[index * axis_step + j];
+                        const int64_t index = static_cast<int64_t>(indices[j]);
+                        size_t normalizedIndex = 0;
+                        if (!normalizeGatherElementsIndex(index, axis_dim, normalizedIndex)) {
+                            outOfRange = true;
+                            break;
+                        }
+                        if (innermost_axis)
+                            out[j] = data[normalizedIndex];
+                        else
+                            out[j] = data[normalizedIndex * axis_step + j];
                     }
                 }
             }
+            if (outOfRange)
+                globalOutOfRange.store(true, std::memory_order_relaxed);
         };
 
         int outer_dims = total(shape_indices, 0, shape_indices.size() - 1);
         double nstripes = static_cast<size_t>(outer_dims * inner_most_dim * (1 / 1024.0));
         parallel_for_(Range(0, outer_dims), fn, nstripes);
+        if (globalOutOfRange.load(std::memory_order_relaxed))
+            CV_Error(Error::StsOutOfRange, "some of indices are outside of range");
     }
 
     template<typename... Args>
@@ -178,31 +207,6 @@ public:
                 CV_Error(cv::Error::BadDepth, "DNN/GatherElements: Unsupported type.");
         };
     }
-
-#ifdef HAVE_DNN_NGRAPH
-    virtual Ptr<BackendNode> initNgraph(const std::vector<Ptr<BackendWrapper> >& inputs,
-                                        const std::vector<Ptr<BackendNode> >& nodes) CV_OVERRIDE
-    {
-        int64_t indicesBoundInt64 = nodes[0].dynamicCast<InfEngineNgraphNode>()->node.get_shape()[axis];
-        int32_t indicesBoundInt32 = indicesBoundInt64;
-        std::shared_ptr<ov::op::v0::Constant> indicesBound;
-        if (nodes[1].dynamicCast<InfEngineNgraphNode>()->node.get_element_type() == ov::element::i32)
-            indicesBound = std::make_shared<ov::op::v0::Constant>(ov::element::i32, ov::Shape{}, &indicesBoundInt32);
-        else if (nodes[1].dynamicCast<InfEngineNgraphNode>()->node.get_element_type() == ov::element::i64)
-            indicesBound = std::make_shared<ov::op::v0::Constant>(ov::element::i64, ov::Shape{}, &indicesBoundInt64);
-        else
-            CV_Error(Error::StsNotImplemented, "");
-
-        auto indicesNonNegative = std::make_shared<ov::op::v1::Mod>(
-            std::make_shared<ov::op::v1::Add>(nodes[1].dynamicCast<InfEngineNgraphNode>()->node, indicesBound),
-            indicesBound);
-        auto gatherElements = std::make_shared<ov::op::v6::GatherElements>(
-            nodes[0].dynamicCast<InfEngineNgraphNode>()->node,
-            indicesNonNegative,
-            axis);
-        return Ptr<BackendNode>(new InfEngineNgraphNode(gatherElements));
-    }
-#endif  // HAVE_DNN_NGRAPH
 
 private:
     int axis;

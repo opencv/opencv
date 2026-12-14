@@ -2216,6 +2216,56 @@ TEST_P(Test_DLDT_layers, fused_output)
     LayerFactory::unregisterLayer("Unsupported");
 }
 
+TEST_P(Test_DLDT_layers, GatherElementsFallbackBounds)
+{
+    if (backend != DNN_BACKEND_INFERENCE_ENGINE_NGRAPH || target != DNN_TARGET_CPU)
+        throw SkipTestException("OpenVINO CPU fallback test");
+
+    float dataValues[] = {1.f, 2.f, 3.f, 4.f, 5.f, 6.f};
+    Mat data(2, 3, CV_32F, dataValues);
+    const int indexShape[] = {2, 2};
+    const int32_t indices32[] = {-1, -3, -3, -1};
+    const int64_t indices64[] = {-1, -3, -3, -1};
+    float expectedValues[] = {3.f, 1.f, 4.f, 6.f};
+
+    for (int indicesType : {CV_32S, CV_64S})
+    {
+        Net net;
+        LayerParams lp;
+        lp.type = "GatherElements";
+        lp.name = "gather_elements_fallback";
+        lp.set("axis", 1);
+        const int layerId = net.addLayer(lp.name, lp.type, lp);
+        net.connect(0, 0, layerId, 0);
+        net.connect(0, 1, layerId, 1);
+        net.setInputsNames({"data", "indices"});
+        net.setInput(data, "data");
+        Mat indices(2, indexShape, indicesType);
+        if (indicesType == CV_32S)
+            memcpy(indices.ptr<int32_t>(), indices32, sizeof(indices32));
+        else
+            memcpy(indices.ptr<int64_t>(), indices64, sizeof(indices64));
+        net.setInput(indices, "indices");
+        net.setPreferableBackend(backend);
+        net.setPreferableTarget(target);
+
+        Mat output = net.forward();
+        EXPECT_EQ(0, cvtest::norm(output, Mat(2, indexShape, CV_32F, expectedValues), NORM_INF));
+
+        const int64_t invalidIndices[] = {3, -4};
+        for (int64_t invalidIndex : invalidIndices)
+        {
+            SCOPED_TRACE(cv::format("indicesType=%d invalidIndex=%lld", indicesType, (long long)invalidIndex));
+            if (indicesType == CV_32S)
+                indices.ptr<int32_t>()[0] = static_cast<int32_t>(invalidIndex);
+            else
+                indices.ptr<int64_t>()[0] = invalidIndex;
+            net.setInput(indices, "indices");
+            EXPECT_ANY_THROW(net.forward());
+        }
+    }
+}
+
 TEST_P(Test_DLDT_layers, multiple_networks)
 {
     Net nets[2];
@@ -7057,6 +7107,136 @@ TEST(Layer_Test_Gather2, Int64IndexBoundsCheck)
         runLayer(layer1, inputs, outputs);
         ASSERT_EQ(outputs.size(), (size_t)1);
         EXPECT_EQ(0, cvtest::norm(outputs[0], Mat(3, 2, CV_32F, expectedVals), NORM_INF));
+    }
+}
+
+TEST(Layer_Test_GatherElements, IndexBoundsCheck)
+{
+    float dataVals[] = {1.f, 2.f, 3.f, 4.f, 5.f, 6.f};
+    Mat data(2, 3, CV_32F, dataVals);
+
+    // Valid negative indices, including -1 and -axis_dim, on innermost axis.
+    for (int idxType : {CV_32S, CV_64S})
+    {
+        SCOPED_TRACE(cv::format("innermost idxType=%d", idxType));
+        LayerParams lp;
+        lp.type = "GatherElements";
+        lp.name = "test_gather_elements_innermost";
+        lp.set("axis", 1);
+        Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+        ASSERT_TRUE(layer);
+
+        int idxDims[] = {2, 4};
+        int32_t idx32[] = {-1, -3, 0, -2, -3, -1, -2, 1};
+        int64_t idx64[] = {-1, -3, 0, -2, -3, -1, -2, 1};
+        Mat indices(2, idxDims, idxType);
+        if (idxType == CV_32S)
+            memcpy(indices.ptr<int32_t>(), idx32, sizeof(idx32));
+        else
+            memcpy(indices.ptr<int64_t>(), idx64, sizeof(idx64));
+        std::vector<Mat> inputs{data, indices}, outputs;
+        runLayer(layer, inputs, outputs);
+        ASSERT_EQ(outputs.size(), (size_t)1);
+        float expectedVals[] = {3.f, 1.f, 1.f, 2.f, 4.f, 6.f, 5.f, 5.f};
+        EXPECT_EQ(0, cvtest::norm(outputs[0], Mat(2, idxDims, CV_32F, expectedVals), NORM_INF));
+    }
+
+    // Valid negative indices on a non-innermost axis.
+    {
+        LayerParams lp;
+        lp.type = "GatherElements";
+        lp.name = "test_gather_elements_non_innermost";
+        lp.set("axis", 0);
+        Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+        ASSERT_TRUE(layer);
+        int idxDims[] = {2, 3};
+        int64_t idxVals[] = {-1, -1, -1, -2, -2, -2};
+        Mat indices(2, idxDims, CV_64S, idxVals);
+        std::vector<Mat> inputs{data, indices}, outputs;
+        runLayer(layer, inputs, outputs);
+        ASSERT_EQ(outputs.size(), (size_t)1);
+        float expectedVals[] = {4.f, 5.f, 6.f, 1.f, 2.f, 3.f};
+        EXPECT_EQ(0, cvtest::norm(outputs[0], Mat(2, idxDims, CV_32F, expectedVals), NORM_INF));
+    }
+
+    // Reject boundaries and extreme signed values for both index types and axes.
+    for (int axis : {0, 1})
+    {
+        const int axisDim = axis == 0 ? 2 : 3;
+        const int idxDims[] = {axis == 0 ? 1 : 2, axis == 0 ? 3 : 1};
+        const int64_t invalid64[] = {
+            axisDim, -axisDim - 1,
+            std::numeric_limits<int64_t>::min(), std::numeric_limits<int64_t>::max()
+        };
+        const int64_t invalid32[] = {
+            axisDim, -axisDim - 1,
+            std::numeric_limits<int32_t>::min(), std::numeric_limits<int32_t>::max()
+        };
+        for (int idxType : {CV_32S, CV_64S})
+        {
+            LayerParams lp;
+            lp.type = "GatherElements";
+            lp.name = "test_gather_elements_invalid_indices";
+            lp.set("axis", axis);
+            Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+            ASSERT_TRUE(layer);
+            const int64_t* badIndices = idxType == CV_32S ? invalid32 : invalid64;
+            for (int k = 0; k < 4; k++)
+            {
+                SCOPED_TRACE(cv::format("axis=%d idxType=%d badIdx=%lld", axis, idxType, (long long)badIndices[k]));
+                Mat indices(2, idxDims, idxType, Scalar(0));
+                if (idxType == CV_32S)
+                    indices.ptr<int32_t>()[0] = static_cast<int32_t>(badIndices[k]);
+                else
+                    indices.ptr<int64_t>()[0] = badIndices[k];
+                std::vector<Mat> inputs{data, indices}, outputs;
+                try
+                {
+                    runLayer(layer, inputs, outputs);
+                    FAIL() << "Expected StsOutOfRange";
+                }
+                catch (const cv::Exception& e)
+                {
+                    EXPECT_EQ(e.code, Error::StsOutOfRange);
+                }
+            }
+        }
+    }
+}
+
+TEST(Layer_Test_GatherElements, EmptyIndicesAndZeroAxis)
+{
+    LayerParams lp;
+    lp.type = "GatherElements";
+    lp.name = "test_gather_elements_empty";
+    lp.set("axis", 1);
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+
+    float dataVals[] = {1.f, 2.f, 3.f, 4.f, 5.f, 6.f};
+    Mat data(2, 3, CV_32F, dataVals);
+    int emptyDims[] = {2, 0};
+    Mat emptyIndices(2, emptyDims, CV_32S);
+    std::vector<Mat> inputs{data, emptyIndices}, outputs;
+    runLayer(layer, inputs, outputs);
+    ASSERT_EQ(outputs.size(), (size_t)1);
+    EXPECT_EQ(outputs[0].total(), (size_t)0);
+
+    // A non-empty index tensor cannot select from an empty gathered dimension.
+    int zeroAxisDataDims[] = {2, 0};
+    int nonEmptyIndexDims[] = {2, 1};
+    Mat zeroAxisData(2, zeroAxisDataDims, CV_32F);
+    Mat nonEmptyIndices(2, nonEmptyIndexDims, CV_64S, Scalar(0));
+    inputs = {zeroAxisData, nonEmptyIndices};
+    outputs.clear();
+    try
+    {
+        runLayer(layer, inputs, outputs);
+        FAIL() << "Expected StsOutOfRange for non-empty indices with zero axis";
+    }
+    catch (const cv::Exception& e)
+    {
+        EXPECT_EQ(e.code, Error::StsOutOfRange);
     }
 }
 
