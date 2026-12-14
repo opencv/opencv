@@ -1196,6 +1196,28 @@ void resizeLinearHRow<4>(const u8 * src, s16 * dst, const s32 * ofs, const s16 *
     }
 }
 
+// The same for count consecutive source rows, for the outputs from the pixel first to the pixel last. The rows
+// go to dst one after the other, dstStride apart, and dst[0] is the sample of the pixel first.
+void resizeLinearHRows4(const u8 * src, ptrdiff_t srcStride, s16 * dst, size_t dstStride, size_t count,
+                        const s32 * ofs, const s16 * weight, size_t dwidth, size_t first, size_t last)
+{
+    for (size_t i = first; i < last; i += 2)
+    {
+        size_t x = std::min(i, dwidth - 2);
+
+        const u8 * p0 = src + ofs[x];
+        const u8 * p1 = src + ofs[x + 1];
+        const int16x8_t v_weight = vld1q_s16(weight + x * 4);
+        s16 * q = dst + (x - first) * 4;
+        for (size_t r = 0; r < count; ++r, p0 += srcStride, p1 += srcStride, q += dstStride)
+        {
+            uint32x2x2_t v_src = vzip_u32(vreinterpret_u32_u8(vld1_u8(p0)), vreinterpret_u32_u8(vld1_u8(p1)));
+            vst1q_s16(q, resizeLinearMix(vshll_n_u8(vreinterpret_u8_u32(v_src.val[0]), 7),
+                                         vshll_n_u8(vreinterpret_u8_u32(v_src.val[1]), 7), v_weight));
+        }
+    }
+}
+
 // The same horizontal pass for one channel when the pixels of 8 outputs fit into one table:
 // block b reads the table at base[b] and takes the first and the second pixels at the offsets idx[16 * b].
 struct Table16
@@ -1204,11 +1226,11 @@ struct Table16
     enum { size = 16 };
     static type load(const u8 * p) { return vld1q_u8(p); }
 #ifdef __aarch64__
-    static uint8x16_t lookup(const type & t, const u8 * i) { return vqtbl1q_u8(t, vld1q_u8(i)); }
+    static uint8x16_t lookup(const type & t, uint8x16_t i) { return vqtbl1q_u8(t, i); }
 #else
-    static uint8x16_t lookup(const type & t, const u8 * i)
+    static uint8x16_t lookup(const type & t, uint8x16_t i)
     {
-        return vcombine_u8(internal::vqtbl1_u8(t, vld1_u8(i)), internal::vqtbl1_u8(t, vld1_u8(i + 8)));
+        return vcombine_u8(internal::vqtbl1_u8(t, vget_low_u8(i)), internal::vqtbl1_u8(t, vget_high_u8(i)));
     }
 #endif
 };
@@ -1218,13 +1240,13 @@ struct Table32
 #ifdef __aarch64__
     typedef uint8x16x2_t type;
     static type load(const u8 * p) { type t = {{ vld1q_u8(p), vld1q_u8(p + 16) }}; return t; }
-    static uint8x16_t lookup(const type & t, const u8 * i) { return vqtbl2q_u8(t, vld1q_u8(i)); }
+    static uint8x16_t lookup(const type & t, uint8x16_t i) { return vqtbl2q_u8(t, i); }
 #else
     typedef uint8x8x4_t type;
     static type load(const u8 * p) { type t = {{ vld1_u8(p), vld1_u8(p + 8), vld1_u8(p + 16), vld1_u8(p + 24) }}; return t; }
-    static uint8x16_t lookup(const type & t, const u8 * i)
+    static uint8x16_t lookup(const type & t, uint8x16_t i)
     {
-        return vcombine_u8(vtbl4_u8(t, vld1_u8(i)), vtbl4_u8(t, vld1_u8(i + 8)));
+        return vcombine_u8(vtbl4_u8(t, vget_low_u8(i)), vtbl4_u8(t, vget_high_u8(i)));
     }
 #endif
 };
@@ -1238,7 +1260,7 @@ struct Table48
         type t = {{ vld1q_u8(p), vld1q_u8(p + 16), vld1q_u8(p + 32) }};
         return t;
     }
-    static uint8x16_t lookup(const type & t, const u8 * i) { return vqtbl3q_u8(t, vld1q_u8(i)); }
+    static uint8x16_t lookup(const type & t, uint8x16_t i) { return vqtbl3q_u8(t, i); }
 };
 struct Table64
 {
@@ -1249,7 +1271,7 @@ struct Table64
         type t = {{ vld1q_u8(p), vld1q_u8(p + 16), vld1q_u8(p + 32), vld1q_u8(p + 48) }};
         return t;
     }
-    static uint8x16_t lookup(const type & t, const u8 * i) { return vqtbl4q_u8(t, vld1q_u8(i)); }
+    static uint8x16_t lookup(const type & t, uint8x16_t i) { return vqtbl4q_u8(t, i); }
 };
 #endif
 
@@ -1317,17 +1339,47 @@ bool buildTables(const OfsBuf & ofs, size_t swidth, size_t tableSize,
     return true;
 }
 
+// The buffers are read through plain pointers: the stores to dst could alias their members and force a reload per block
 template <typename Table, typename BaseBuf, typename IdxBuf>
 void resizeLinearHRowTable(const u8 * src, s16 * dst, const BaseBuf & base, const IdxBuf & idx,
                            const s16 * weight, size_t dwidth)
 {
-    for (size_t b = 0; b < base.size(); ++b)
+    const size_t nblocks = base.size();
+    const s32 * pbase = &base[0];
+    const u8 * pidx = &idx[0];
+    for (size_t b = 0; b < nblocks; ++b)
     {
         size_t x = std::min(b * 8, dwidth - 8);
 
-        typename Table::type v_table = Table::load(src + base[b]);
-        uint8x16_t v_src = Table::lookup(v_table, &idx[b * 16]);
+        typename Table::type v_table = Table::load(src + pbase[b]);
+        uint8x16_t v_src = Table::lookup(v_table, vld1q_u8(pidx + b * 16));
         resizeLinearStore(vget_low_u8(v_src), vget_high_u8(v_src), weight + x, dst + x);
+    }
+}
+
+// The same for count consecutive source rows, for the blocks from first to last. The rows go to dst one after
+// the other, dstStride apart, and dst[0] is the first sample of the block first. The offsets, the indices and
+// the weights of a block are loaded once for all the rows.
+template <typename Table, typename BaseBuf, typename IdxBuf>
+void resizeLinearHRowsTable(const u8 * src, ptrdiff_t srcStride, s16 * dst, size_t dstStride, size_t count,
+                            const BaseBuf & base, const IdxBuf & idx, const s16 * weight, size_t dwidth,
+                            size_t first, size_t last)
+{
+    const s32 * pbase = &base[0];
+    const u8 * pidx = &idx[0];
+    for (size_t b = first; b < last; ++b)
+    {
+        size_t x = std::min(b * 8, dwidth - 8);
+
+        const uint8x16_t v_idx = vld1q_u8(pidx + b * 16);
+        const int16x8_t v_weight = vld1q_s16(weight + x);
+        const u8 * p = src + pbase[b];
+        s16 * q = dst + (x - first * 8);
+        for (size_t r = 0; r < count; ++r, p += srcStride, q += dstStride)
+        {
+            uint8x16_t v_src = Table::lookup(Table::load(p), v_idx);
+            vst1q_s16(q, resizeLinearMix(vshll_n_u8(vget_low_u8(v_src), 7), vshll_n_u8(vget_high_u8(v_src), 7), v_weight));
+        }
     }
 }
 
@@ -1358,14 +1410,17 @@ template <typename Table, typename BaseBuf, typename IdxBuf>
 void resizeLinearRowTable2(const u8 * src0, const u8 * src1, u8 * dst, const BaseBuf & base, const IdxBuf & idx,
                            const s16 * weight, size_t dwidth, s16 beta0, s16 beta1)
 {
-    for (size_t b = 0; b < base.size(); ++b)
+    const size_t nblocks = base.size();
+    const s32 * pbase = &base[0];
+    const u8 * pidx = &idx[0];
+    for (size_t b = 0; b < nblocks; ++b)
     {
         size_t x = std::min(b * 8, dwidth - 8);
 
-        const u8 * indices = &idx[b * 16];
+        const uint8x16_t indices = vld1q_u8(pidx + b * 16);
         int16x8_t v_weight = vld1q_s16(weight + x);
-        typename Table::type v_table0 = Table::load(src0 + base[b]);
-        typename Table::type v_table1 = Table::load(src1 + base[b]);
+        typename Table::type v_table0 = Table::load(src0 + pbase[b]);
+        typename Table::type v_table1 = Table::load(src1 + pbase[b]);
         uint8x16_t v_pixels0 = Table::lookup(v_table0, indices);
         uint8x16_t v_pixels1 = Table::lookup(v_table1, indices);
         int16x8_t v_row0 = resizeLinearMix(vshll_n_u8(vget_low_u8(v_pixels0), 7),
@@ -1382,6 +1437,8 @@ void resizeLinearRowTable2(const u8 * src0, const u8 * src1, u8 * dst, const Bas
 template <int channels>
 struct ResizeLinearRows : public RowRangeBody
 {
+    enum { kBatchRows = 16, kTileWidth = 256, kTileStride = kTileWidth + 8 };
+
     Size2D ssize, dsize;
     const u8 * srcBase;
     ptrdiff_t srcStride;
@@ -1445,9 +1502,81 @@ struct ResizeLinearRows : public RowRangeBody
         SmallBuf<s16, 2048> buf(width * 2);
         s16 * rows[2] = { &buf[0], &buf[width] };
         ptrdiff_t cached[2] = { -1, -1 };
+        // the rows of a batch for one tile of columns, and the last of them for the whole width
+        std::vector<s16> batch;
+        std::vector<s16> tail;
+        ptrdiff_t previous_row = -1;
+        size_t batch_end = begin;
 
         for (size_t dy = begin; dy < end; ++dy)
         {
+            if (dy < batch_end)
+                continue;
+            // Upscaling reuses source rows: the horizontal pass of several output rows is done for all the
+            // source rows they need in one go, and the vertical pass then reads them back. It works on a
+            // narrow tile of columns at a time, so that all of it stays in the L1 cache.
+            const size_t count = std::min<size_t>(kBatchRows, end - dy);
+            if ((table || channels == 4) && hr <= 1.0 && count >= 2)
+            {
+                const ptrdiff_t first = std::max<ptrdiff_t>((ptrdiff_t)floorf((f32)((dy + 0.5) * hr - 0.5)), 0);
+                const ptrdiff_t last = std::min<ptrdiff_t>((ptrdiff_t)floorf((f32)((dy + count - 0.5) * hr - 0.5)) + 1,
+                                                           ssize.height - 1);
+                const size_t n = (size_t)(last - first + 1);
+                s16 beta[kBatchRows][2];
+                ptrdiff_t from[kBatchRows][2];
+                for (size_t j = 0; j < count; ++j)
+                {
+                    f32 fy = (f32)((dy + j + 0.5) * hr - 0.5);
+                    ptrdiff_t sy = (ptrdiff_t)floorf(fy);
+                    fy -= sy;
+                    from[j][0] = std::max<ptrdiff_t>(sy, 0) - first;
+                    from[j][1] = std::min<ptrdiff_t>(sy + 1, ssize.height - 1) - first;
+                    beta[j][0] = (s16)lrintf((1.f - fy) * RESIZE_COEF_SCALE);
+                    beta[j][1] = (s16)lrintf(fy * RESIZE_COEF_SCALE);
+                }
+                // the last source row of the previous batch is usually the first one of this batch
+                const size_t skip = previous_row == first ? 1 : 0;
+                batch.resize((kBatchRows + 2) * kTileStride);
+                tail.resize(width);
+                for (size_t x0 = 0; x0 < width; x0 += kTileWidth)
+                {
+                    // a tile has to keep at least a full vector of samples
+                    const size_t x1 = width - x0 < kTileWidth + 8 ? width : x0 + kTileWidth;
+                    const size_t tile = x1 - x0;
+                    if (skip)
+                        memcpy(&batch[0], &tail[x0], tile * sizeof(s16));
+                    const u8 * src = internal::getRowPtr(srcBase, srcStride, first + skip);
+                    s16 * out = &batch[skip * kTileStride];
+                    if (channels == 4)
+                        resizeLinearHRows4(src, srcStride, out, kTileStride, n - skip, &ofs[0], &weight[0],
+                                           dsize.width, x0 / 4, (x1 + 3) / 4);
+                    else if (table == Table16::size)
+                        resizeLinearHRowsTable<Table16>(src, srcStride, out, kTileStride, n - skip, base, idx, &weight[0],
+                                                        dsize.width, x0 / 8, (x1 + 7) / 8);
+                    else if (table == Table32::size)
+                        resizeLinearHRowsTable<Table32>(src, srcStride, out, kTileStride, n - skip, base, idx, &weight[0],
+                                                        dsize.width, x0 / 8, (x1 + 7) / 8);
+#ifdef __aarch64__
+                    else if (table == Table48::size)
+                        resizeLinearHRowsTable<Table48>(src, srcStride, out, kTileStride, n - skip, base, idx, &weight[0],
+                                                        dsize.width, x0 / 8, (x1 + 7) / 8);
+                    else
+                        resizeLinearHRowsTable<Table64>(src, srcStride, out, kTileStride, n - skip, base, idx, &weight[0],
+                                                        dsize.width, x0 / 8, (x1 + 7) / 8);
+#endif
+                    memcpy(&tail[x0], &batch[(n - 1) * kTileStride], tile * sizeof(s16));
+                    for (size_t j = 0; j < count; ++j)
+                        resizeLinearVRow(&batch[from[j][0] * kTileStride], &batch[from[j][1] * kTileStride],
+                                         internal::getRowPtr(dstBase, dstStride, dy + j) + x0,
+                                         beta[j][0], beta[j][1], tile);
+                    if (x1 == width)
+                        break;
+                }
+                batch_end = dy + count;
+                cached[0] = cached[1] = -1;
+                previous_row = last;
+                continue;
+            }
             f32 fy = (f32)((dy + 0.5) * hr - 0.5);
             ptrdiff_t sy = (ptrdiff_t)floorf(fy);
             fy -= sy;
@@ -1463,7 +1592,9 @@ struct ResizeLinearRows : public RowRangeBody
             const s16 beta0 = (s16)lrintf((1.f - fy) * RESIZE_COEF_SCALE);
             const s16 beta1 = (s16)lrintf(fy * RESIZE_COEF_SCALE);
             u8 * dst = internal::getRowPtr(dstBase, dstStride, dy);
-            if (table && src_rows[0] != cached[0] && src_rows[1] != cached[1] && src_rows[1] != cached[0])
+            // the fused kernel keeps no row, so it only pays when the next output row starts below this pair
+            const ptrdiff_t next_row = std::max<ptrdiff_t>((ptrdiff_t)floorf((f32)((dy + 1.5) * hr - 0.5)), 0);
+            if (table && next_row > src_rows[1] && src_rows[0] != cached[0] && src_rows[1] != cached[1] && src_rows[1] != cached[0])
             {
                 const u8 * src0 = internal::getRowPtr(srcBase, srcStride, src_rows[0]);
                 const u8 * src1 = internal::getRowPtr(srcBase, srcStride, src_rows[1]);
