@@ -1353,6 +1353,31 @@ void resizeLinearVRow(const s16 * src0, const s16 * src1, u8 * dst, s16 beta0, s
     }
 }
 
+// Both horizontal passes and the vertical pass in registers, when neither of the two source rows is reused
+template <typename Table, typename BaseBuf, typename IdxBuf>
+void resizeLinearRowTable2(const u8 * src0, const u8 * src1, u8 * dst, const BaseBuf & base, const IdxBuf & idx,
+                           const s16 * weight, size_t dwidth, s16 beta0, s16 beta1)
+{
+    for (size_t b = 0; b < base.size(); ++b)
+    {
+        size_t x = std::min(b * 8, dwidth - 8);
+
+        const u8 * indices = &idx[b * 16];
+        int16x8_t v_weight = vld1q_s16(weight + x);
+        typename Table::type v_table0 = Table::load(src0 + base[b]);
+        typename Table::type v_table1 = Table::load(src1 + base[b]);
+        uint8x16_t v_pixels0 = Table::lookup(v_table0, indices);
+        uint8x16_t v_pixels1 = Table::lookup(v_table1, indices);
+        int16x8_t v_row0 = resizeLinearMix(vshll_n_u8(vget_low_u8(v_pixels0), 7),
+                                           vshll_n_u8(vget_high_u8(v_pixels0), 7), v_weight);
+        int16x8_t v_row1 = resizeLinearMix(vshll_n_u8(vget_low_u8(v_pixels1), 7),
+                                           vshll_n_u8(vget_high_u8(v_pixels1), 7), v_weight);
+        int16x8_t v_sum = vaddq_s16(vshrq_n_s16(vqdmulhq_n_s16(v_row0, beta0), 1),
+                                    vshrq_n_s16(vqdmulhq_n_s16(v_row1, beta1), 1));
+        vst1_u8(dst + x, vqrshrun_n_s16(v_sum, 2));
+    }
+}
+
 // Resizes a range of destination rows with the tables that all ranges share
 template <int channels>
 struct ResizeLinearRows : public RowRangeBody
@@ -1435,6 +1460,25 @@ struct ResizeLinearRows : public RowRangeBody
                 std::swap(rows[0], rows[1]);
                 std::swap(cached[0], cached[1]);
             }
+            const s16 beta0 = (s16)lrintf((1.f - fy) * RESIZE_COEF_SCALE);
+            const s16 beta1 = (s16)lrintf(fy * RESIZE_COEF_SCALE);
+            u8 * dst = internal::getRowPtr(dstBase, dstStride, dy);
+            if (table && src_rows[0] != cached[0] && src_rows[1] != cached[1] && src_rows[1] != cached[0])
+            {
+                const u8 * src0 = internal::getRowPtr(srcBase, srcStride, src_rows[0]);
+                const u8 * src1 = internal::getRowPtr(srcBase, srcStride, src_rows[1]);
+                if (table == Table16::size)
+                    resizeLinearRowTable2<Table16>(src0, src1, dst, base, idx, &weight[0], dsize.width, beta0, beta1);
+                else if (table == Table32::size)
+                    resizeLinearRowTable2<Table32>(src0, src1, dst, base, idx, &weight[0], dsize.width, beta0, beta1);
+#ifdef __aarch64__
+                else if (table == Table48::size)
+                    resizeLinearRowTable2<Table48>(src0, src1, dst, base, idx, &weight[0], dsize.width, beta0, beta1);
+                else
+                    resizeLinearRowTable2<Table64>(src0, src1, dst, base, idx, &weight[0], dsize.width, beta0, beta1);
+#endif
+                continue;
+            }
             for (int k = 0; k < 2; ++k)
             {
                 if (src_rows[k] != cached[k])
@@ -1456,9 +1500,7 @@ struct ResizeLinearRows : public RowRangeBody
                 }
             }
 
-            resizeLinearVRow(rows[0], rows[1], internal::getRowPtr(dstBase, dstStride, dy),
-                             (s16)lrintf((1.f - fy) * RESIZE_COEF_SCALE),
-                             (s16)lrintf(fy * RESIZE_COEF_SCALE), width);
+            resizeLinearVRow(rows[0], rows[1], dst, beta0, beta1, width);
         }
     }
 };
