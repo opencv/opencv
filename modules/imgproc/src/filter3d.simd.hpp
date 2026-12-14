@@ -58,9 +58,6 @@ static void filterDepth_(const Mat& src, Mat& dst, const Mat& kernel, const std:
     std::vector<const T*> inPtrs(activeCount);
 #if (CV_SIMD || CV_SIMD_SCALABLE)
     const int lanes = VTraits<v_float32>::vlanes();
-    std::vector<v_float32> wVec(activeCount);
-    for (size_t k = 0; k < activeCount; ++k)
-        wVec[k] = vx_setall_f32(activeWeights[k]);
 #endif
 
     for (int y = 0; y < dst.rows; ++y)
@@ -77,8 +74,9 @@ static void filterDepth_(const Mat& src, Mat& dst, const Mat& kernel, const std:
             {
                 v_float32 lo, hi;
                 loadAsFloat(inPtrs[k] + i, lo, hi);
-                sumLo = v_fma(lo, wVec[k], sumLo);
-                sumHi = v_fma(hi, wVec[k], sumHi);
+                const v_float32 w = vx_setall_f32(activeWeights[k]);
+                sumLo = v_fma(lo, w, sumLo);
+                sumHi = v_fma(hi, w, sumHi);
             }
             v_store(out + i, sumLo);
             v_store(out + i + lanes, sumHi);
