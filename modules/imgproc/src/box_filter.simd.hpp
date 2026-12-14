@@ -1026,15 +1026,15 @@ struct ColumnSumOps<APPLY_SCALING, ushort, uchar>
     int divScale;
 };
 
-// double sums are added, scaled and narrowed to fp16 a vector at a time
-template<int SCALE_T>
-struct ColumnSumOps<SCALE_T, double, hfloat>
+// double sums are added, scaled and narrowed to fp16/bf16 a vector at a time
+template<int SCALE_T, typename T>
+struct ColumnSumOpsHalf
 {
-    explicit ColumnSumOps( double _scale ) : scale(SCALE_T == APPLY_SCALING ? _scale : 1.) {}
+    explicit ColumnSumOpsHalf( double _scale ) : scale(SCALE_T == APPLY_SCALING ? _scale : 1.) {}
 
     int accumulate( double*, const double*, int ) const { return 0; }
 
-    int vecRow( const double* Sp, const double* Sm, double* SUM, hfloat* D, int width ) const
+    int vecRow( const double* Sp, const double* Sm, double* SUM, T* D, int width ) const
     {
         int i = 0;
 #if CV_SIMD_64F || CV_SIMD_SCALABLE_64F
@@ -1054,18 +1054,23 @@ struct ColumnSumOps<SCALE_T, double, hfloat>
         return i;
     }
 
-    void scalarRow( const double* Sp, const double* Sm, double* SUM, hfloat* D, int i, int width ) const
+    void scalarRow( const double* Sp, const double* Sm, double* SUM, T* D, int i, int width ) const
     {
         for( ; i < width; i++ )
         {
             double s0 = SUM[i] + Sp[i];
-            D[i] = saturate_cast<hfloat>(s0*scale);
+            D[i] = saturate_cast<T>(s0*scale);
             SUM[i] = s0 - Sm[i];
         }
     }
 
     double scale;
 };
+
+template<int SCALE_T> struct ColumnSumOps<SCALE_T, double, hfloat> : ColumnSumOpsHalf<SCALE_T, hfloat>
+{ explicit ColumnSumOps( double _scale ) : ColumnSumOpsHalf<SCALE_T, hfloat>(_scale) {} };
+template<int SCALE_T> struct ColumnSumOps<SCALE_T, double, bfloat> : ColumnSumOpsHalf<SCALE_T, bfloat>
+{ explicit ColumnSumOps( double _scale ) : ColumnSumOpsHalf<SCALE_T, bfloat>(_scale) {} };
 
 template<int SCALE_T, typename ST, typename T>
 struct ColumnSum :
