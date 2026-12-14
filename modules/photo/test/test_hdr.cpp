@@ -142,7 +142,7 @@ TEST(Photo_Tonemap, reinhard_preserves_intensity)
 TEST(Photo_Tonemap, gamma_no_nan_at_minimum)
 {
     // the darkest pixel is mapped to 0 and must stay 0 (not NaN) after the gamma correction
-    RNG rng(20261211);
+    RNG& rng = theRNG();
     Ptr<Tonemap> tonemap = createTonemap(2.2f);
     for (int iter = 0; iter < 100; iter++) {
         Mat img(8, 8, CV_32FC3), result;
