@@ -87,7 +87,7 @@ static const Board g_boards[] = {
 PERF_TEST_P(GetRectSubPix_Test, getRectSubPix,
             testing::Combine(
                 testing::Values(Size(16, 16), Size(32, 32), Size(64, 64), Size(128, 128)),
-                testing::Values(CV_8UC1, CV_32FC1),
+                testing::Values(CV_8UC1, CV_32FC1, CV_8UC3, CV_32FC3),
                 PatchDepth::all()
                 )
             )
@@ -104,7 +104,7 @@ PERF_TEST_P(GetRectSubPix_Test, getRectSubPix,
     std::vector<Mat> srcs;
     for (size_t b = 0; b < nboards; b++)
     {
-        Mat image = imread(getDataPath(g_boards[b].path), IMREAD_GRAYSCALE);
+        Mat image = imread(getDataPath(g_boards[b].path), CV_MAT_CN(srcType) == 3 ? IMREAD_COLOR : IMREAD_GRAYSCALE);
         ASSERT_FALSE(image.empty());
         if (CV_MAT_DEPTH(srcType) == CV_32F)
         {
@@ -116,7 +116,7 @@ PERF_TEST_P(GetRectSubPix_Test, getRectSubPix,
             srcs.push_back(image);
     }
 
-    int patchType = CV_MAKETYPE(patchDepth, 1);
+    int patchType = CV_MAKETYPE(patchDepth, CV_MAT_CN(srcType));
     Mat patch(patchSize, patchType);
 
     declare.in(srcs[0]);

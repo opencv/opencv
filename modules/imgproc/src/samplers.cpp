@@ -174,10 +174,46 @@ static inline int bilinearRowF32(const _Tp* s0, const _Tp* s1, int cn, float* ds
     return j;
 }
 
-static inline int bilinearRow(const uchar* s0, const uchar* s1, int cn, float* dst, int n,
+static CV_ALWAYS_INLINE v_float32 bilinearFlt(const v_uint32& p00, const v_uint32& p01,
+                                              const v_uint32& p10, const v_uint32& p11,
+                                              const v_float32& w11, const v_float32& w12,
+                                              const v_float32& w21, const v_float32& w22)
+{
+    v_float32 r = v_mul(v_cvt_f32(v_reinterpret_as_s32(p00)), w11);
+    r = v_add(r, v_mul(v_cvt_f32(v_reinterpret_as_s32(p01)), w12));
+    r = v_add(r, v_mul(v_cvt_f32(v_reinterpret_as_s32(p10)), w21));
+    return v_add(r, v_mul(v_cvt_f32(v_reinterpret_as_s32(p11)), w22));
+}
+
+static CV_ALWAYS_INLINE int bilinearRow(const uchar* s0, const uchar* s1, int cn, float* dst, int n,
                               float a11, float a12, float a21, float a22)
 {
-    return bilinearRowF32(s0, s1, cn, dst, n, a11, a12, a21, a22);
+    const int VECSZ = VTraits<v_uint8>::vlanes(), FSZ = VTraits<v_float32>::vlanes();
+    const v_float32 w11 = vx_setall_f32(a11), w12 = vx_setall_f32(a12);
+    const v_float32 w21 = vx_setall_f32(a21), w22 = vx_setall_f32(a22);
+    int j = 0;
+    for( ; j <= n - VECSZ; j += VECSZ )
+    {
+        v_uint16 a0, a1, b0, b1, c0, c1, d0, d1;
+        v_expand(vx_load(s0 + j),      a0, a1);
+        v_expand(vx_load(s0 + j + cn), b0, b1);
+        v_expand(vx_load(s1 + j),      c0, c1);
+        v_expand(vx_load(s1 + j + cn), d0, d1);
+
+        v_uint32 x0, x1, x2, x3, y0, y1, y2, y3, z0, z1, z2, z3, t0, t1, t2, t3;
+        v_expand(a0, x0, x1); v_expand(a1, x2, x3);
+        v_expand(b0, y0, y1); v_expand(b1, y2, y3);
+        v_expand(c0, z0, z1); v_expand(c1, z2, z3);
+        v_expand(d0, t0, t1); v_expand(d1, t2, t3);
+
+        v_store(dst + j,         bilinearFlt(x0, y0, z0, t0, w11, w12, w21, w22));
+        v_store(dst + j + FSZ,   bilinearFlt(x1, y1, z1, t1, w11, w12, w21, w22));
+        v_store(dst + j + 2*FSZ, bilinearFlt(x2, y2, z2, t2, w11, w12, w21, w22));
+        v_store(dst + j + 3*FSZ, bilinearFlt(x3, y3, z3, t3, w11, w12, w21, w22));
+    }
+    if( j <= n - FSZ )
+        j += bilinearRowF32(s0 + j, s1 + j, cn, dst + j, n - j, a11, a12, a21, a22);
+    return j;
 }
 
 static inline int bilinearRow(const float* s0, const float* s1, int cn, float* dst, int n,
@@ -362,27 +398,7 @@ static void getRectSubPix_8u32f
 
         for( ; win_size.height--; src += src_step, dst += dst_step )
         {
-            int j = 0;
-#if (CV_SIMD || CV_SIMD_SCALABLE)
-            {
-                const int V = VTraits<v_float32>::vlanes();
-                const v_float32 va11 = vx_setall_f32(a11), va12 = vx_setall_f32(a12);
-                const v_float32 va21 = vx_setall_f32(a21), va22 = vx_setall_f32(a22);
-                for( ; j <= win_size.width - V; j += V )
-                {
-                    v_float32 s0 = v_cvt_f32(v_reinterpret_as_s32(vx_load_expand_q(src + j)));
-                    v_float32 s1 = v_cvt_f32(v_reinterpret_as_s32(vx_load_expand_q(src + j + 1)));
-                    v_float32 s2 = v_cvt_f32(v_reinterpret_as_s32(vx_load_expand_q(src + j + src_step)));
-                    v_float32 s3 = v_cvt_f32(v_reinterpret_as_s32(vx_load_expand_q(src + j + src_step + 1)));
-
-                    v_float32 s = v_mul(s0, va11);
-                    s = v_add(s, v_mul(s1, va12));
-                    s = v_add(s, v_mul(s2, va21));
-                    s = v_add(s, v_mul(s3, va22));
-                    v_store(dst + j, s);
-                }
-            }
-#endif
+            int j = bilinearRow(src, src + src_step, 1, dst, win_size.width, a11, a12, a21, a22);
             for( ; j < win_size.width; j++ )
                 dst[j] = a11*src[j] + a12*src[j+1] + a21*src[j+src_step] + a22*src[j+1+src_step];
         }
