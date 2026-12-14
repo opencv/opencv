@@ -256,12 +256,12 @@ void mertensConvertGray_(const uchar* src, size_t srcStep, float* img, size_t im
 #if CV_SIMD || CV_SIMD_SCALABLE
         const int n = VTraits<v_float32>::vlanes();
         const int n8 = VTraits<v_uint8>::vlanes();
+        const v_float32 vkr = vx_setall_f32(kr);
+        const v_float32 vkg = vx_setall_f32(kg);
+        const v_float32 vkb = vx_setall_f32(kb);
         if (n8 == 4 * n)
         {
             const v_float32 vscale = vx_setall_f32(scale);
-            const v_float32 vkr = vx_setall_f32(kr);
-            const v_float32 vkg = vx_setall_f32(kg);
-            const v_float32 vkb = vx_setall_f32(kb);
             for (; x <= cols - n8; x += n8)
             {
                 v_uint8 c0, c1, c2;
@@ -286,16 +286,24 @@ void mertensConvertGray_(const uchar* src, size_t srcStep, float* img, size_t im
             }
         }
 #endif
-        for (; x < cols; x++)
+        for (int i = x * 3; i < cols * 3; i++)
+            d[i] = s[i] * scale;
+#if CV_SIMD || CV_SIMD_SCALABLE
+        // Like cvtColor, re-run the last full vector instead of a scalar tail: the scalar
+        // expression may be FMA-contracted in a different order.
+        if (cols >= n)
         {
-            const float c0 = s[x * 3] * scale;
-            const float c1 = s[x * 3 + 1] * scale;
-            const float c2 = s[x * 3 + 2] * scale;
-            d[x * 3] = c0;
-            d[x * 3 + 1] = c1;
-            d[x * 3 + 2] = c2;
-            g[x] = c0 * kr + c1 * kg + c2 * kb;
+            for (; x < cols; x += n)
+            {
+                x = std::min(x, cols - n);
+                v_float32 f0, f1, f2;
+                v_load_deinterleave(d + x * 3, f0, f1, f2);
+                v_store(g + x, v_fma(f2, vkb, v_fma(f1, vkg, v_mul(f0, vkr))));
+            }
         }
+#endif
+        for (; x < cols; x++)
+            g[x] = d[x * 3] * kr + d[x * 3 + 1] * kg + d[x * 3 + 2] * kb;
     }
 }
 

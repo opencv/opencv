@@ -427,6 +427,42 @@ TEST(Photo_MergeMertens_LowContrast, achromatic_ramp_stack_vs_reference)
     checkMertensAchromatic(images);
 }
 
+// Tinted ramp: contrast is pure gray-conversion rounding error.
+static vector<Mat> makeMertensTintedRamp(Size size)
+{
+    vector<Mat> images(3);
+    for (int i = 0; i < 3; i++)
+    {
+        images[i].create(size, CV_8UC3);
+        for (int y = 0; y < size.height; y++)
+            for (int x = 0; x < size.width; x++)
+            {
+                const int v = (i + 1) * (16 + x) + y;
+                const int tint = (x % 7 != 0) ? 1 : 0;
+                images[i].at<Vec3b>(y, x) = Vec3b(saturate_cast<uchar>(v),
+                                                  saturate_cast<uchar>(v + 5 * tint),
+                                                  saturate_cast<uchar>(v + 11 * tint));
+            }
+    }
+    return images;
+}
+
+TEST(Photo_MergeMertens_LowContrast, tinted_ramp_row_vs_reference)
+{
+    vector<Mat> images = makeMertensTintedRamp(Size(31, 1));
+    checkMertensLowContrast(images, 1.0f, 0.0f, 0.0f);
+    checkMertensLowContrast(images, 1.0f, 1.0f, 1.0f);
+    images = makeMertensTintedRamp(Size(13, 1));
+    checkMertensLowContrast(images, 1.0f, 0.0f, 0.0f);
+}
+
+TEST(Photo_MergeMertens_LowContrast, tinted_ramp_stack_vs_reference)
+{
+    vector<Mat> images = makeMertensTintedRamp(Size(75, 9));
+    checkMertensLowContrast(images, 1.0f, 0.0f, 0.0f);
+    checkMertensLowContrast(images, 1.0f, 1.0f, 1.0f);
+}
+
 TEST(Photo_MergeDebevec, regression)
 {
     string test_path = string(cvtest::TS::ptr()->get_data_path()) + "hdr/";
