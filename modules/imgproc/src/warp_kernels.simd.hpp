@@ -7054,6 +7054,15 @@ CV_ALWAYS_INLINE v_float32 warpLoadF32(const float *p) { return vx_load(p); }
 CV_ALWAYS_INLINE void warpStorePair(uint8_t *p, const v_float32 &a, const v_float32 &b) { v_pack_u_store(p, v_pack(v_round(a), v_round(b))); }
 CV_ALWAYS_INLINE void warpStorePair(uint16_t *p, const v_float32 &a, const v_float32 &b) { v_store(p, v_pack_u(v_round(a), v_round(b))); }
 CV_ALWAYS_INLINE void warpStorePair(float *p, const v_float32 &a, const v_float32 &b) { v_store(p, a); v_store(p + VTraits<v_float32>::vlanes(), b); }
+CV_ALWAYS_INLINE void warpStoreOne(uint8_t *p, const v_float32 &a)
+{
+    uint8_t tmp[VTraits<v_uint8>::max_nlanes];
+    const v_int16 s = v_pack(v_round(a), v_round(a));
+    v_store(tmp, v_pack_u(s, s));
+    memcpy(p, tmp, VTraits<v_float32>::vlanes());
+}
+CV_ALWAYS_INLINE void warpStoreOne(uint16_t *p, const v_float32 &a) { v_pack_u_store(p, v_round(a)); }
+CV_ALWAYS_INLINE void warpStoreOne(float *p, const v_float32 &a) { v_store(p, a); }
 #endif
 #if CV_SIMD128
 CV_ALWAYS_INLINE v_float32x4 warpLoad4(const uint8_t *p) { return v_cvt_f32(v_reinterpret_as_s32(v_load_expand_q(p))); }
@@ -7070,21 +7079,21 @@ CV_ALWAYS_INLINE void warpStore4(float *p, const v_float32x4 &a) { v_store(p, a)
 #endif
 
 #if (CV_SIMD || CV_SIMD_SCALABLE)
-// One destination pixel with more than 4 channels, 4 channels at a time. The last block
-// overlaps its neighbour, and is computed first because a tap may be the pixel itself
-// (BORDER_TRANSPARENT).
+// One destination pixel with more than 4 channels, a register at a time (4 channels at a time
+// below one register). The last block overlaps its neighbour, and all blocks that overlap are
+// computed before any store because a tap may be the pixel itself (BORDER_TRANSPARENT).
 template<typename T>
 CV_ALWAYS_INLINE void warpLinearPixel(const T *const *taps, T *dst, int cn, float alpha, float beta)
 {
     const int vlanes = VTraits<v_float32>::vlanes();
+    const v_float32 valpha = vx_setall_f32(alpha), vbeta = vx_setall_f32(beta);
+    auto block = [&](int c) {
+        v_float32 f00 = warpLoadF32(taps[0] + c), f10 = warpLoadF32(taps[2] + c);
+        f00 = v_fma(valpha, v_sub(warpLoadF32(taps[1] + c), f00), f00);
+        f10 = v_fma(valpha, v_sub(warpLoadF32(taps[3] + c), f10), f10);
+        return v_fma(vbeta, v_sub(f10, f00), f00);
+    };
     if (cn >= 2 * vlanes) {
-        const v_float32 valpha = vx_setall_f32(alpha), vbeta = vx_setall_f32(beta);
-        auto block = [&](int c) {
-            v_float32 f00 = warpLoadF32(taps[0] + c), f10 = warpLoadF32(taps[2] + c);
-            f00 = v_fma(valpha, v_sub(warpLoadF32(taps[1] + c), f00), f00);
-            f10 = v_fma(valpha, v_sub(warpLoadF32(taps[3] + c), f10), f10);
-            return v_fma(vbeta, v_sub(f10, f00), f00);
-        };
         const v_float32 last0 = block(cn - 2 * vlanes);
         const v_float32 last1 = block(cn - vlanes);
         for (int c = 0; c < cn - 2 * vlanes; c += 2 * vlanes) {
@@ -7093,17 +7102,23 @@ CV_ALWAYS_INLINE void warpLinearPixel(const T *const *taps, T *dst, int cn, floa
         warpStorePair(dst + cn - 2 * vlanes, last0, last1);
         return;
     }
+    if (cn >= vlanes) {
+        const v_float32 first = block(0), last = block(cn - vlanes);
+        warpStoreOne(dst, first);
+        warpStoreOne(dst + cn - vlanes, last);
+        return;
+    }
 #if CV_SIMD128
-    const v_float32x4 valpha = v_setall_f32(alpha), vbeta = v_setall_f32(beta);
-    auto block = [&](int c) {
+    const v_float32x4 valpha4 = v_setall_f32(alpha), vbeta4 = v_setall_f32(beta);
+    auto block4 = [&](int c) {
         v_float32x4 f00 = warpLoad4(taps[0] + c), f10 = warpLoad4(taps[2] + c);
-        f00 = v_fma(valpha, v_sub(warpLoad4(taps[1] + c), f00), f00);
-        f10 = v_fma(valpha, v_sub(warpLoad4(taps[3] + c), f10), f10);
-        return v_fma(vbeta, v_sub(f10, f00), f00);
+        f00 = v_fma(valpha4, v_sub(warpLoad4(taps[1] + c), f00), f00);
+        f10 = v_fma(valpha4, v_sub(warpLoad4(taps[3] + c), f10), f10);
+        return v_fma(vbeta4, v_sub(f10, f00), f00);
     };
-    const v_float32x4 last = block(cn - 4);
+    const v_float32x4 last = block4(cn - 4);
     for (int c = 0; c < cn - 4; c += 4) {
-        warpStore4(dst + c, block(c));
+        warpStore4(dst + c, block4(c));
     }
     warpStore4(dst + cn - 4, last);
 #else
