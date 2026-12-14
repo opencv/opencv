@@ -1207,6 +1207,9 @@ void morphologyEx( InputArray _src, OutputArray _dst, int op,
     CV_INSTRUMENT_REGION();
 
     CV_Assert(!_src.empty());
+    CV_Check(op, _src.depth() != CV_16F || op == MORPH_ERODE || op == MORPH_DILATE ||
+                 op == MORPH_OPEN || op == MORPH_CLOSE,
+             "CV_16F supports only MORPH_ERODE, MORPH_DILATE, MORPH_OPEN and MORPH_CLOSE");
 
     Mat kernel = _kernel.getMat();
     if (kernel.empty())

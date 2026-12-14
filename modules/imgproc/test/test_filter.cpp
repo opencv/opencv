@@ -3316,6 +3316,33 @@ INSTANTIATE_TEST_CASE_P(Imgproc, Imgproc_Morphology16f, testing::Combine(
     testing::Values(1, 3, 5),
     testing::Values(BORDER_CONSTANT, BORDER_REPLICATE, BORDER_REFLECT_101)));
 
+typedef testing::TestWithParam<int> Imgproc_Morphology16fUnsupported;
+
+TEST_P(Imgproc_Morphology16fUnsupported, throws_before_writing)
+{
+    Mat source(9, 11, CV_16F, Scalar::all(1)), destination(source.size(), CV_16F, Scalar::all(7));
+    const Mat before = destination.clone();
+    EXPECT_THROW(morphologyEx(source, destination, GetParam(), Mat()), cv::Exception);
+    expectMorphologyEqual(before, destination);
+}
+
+INSTANTIATE_TEST_CASE_P(Imgproc, Imgproc_Morphology16fUnsupported,
+                        testing::Values(MORPH_GRADIENT, MORPH_TOPHAT, MORPH_BLACKHAT));
+
+TEST(Imgproc_Morphology16fUMat, matches_mat)
+{
+    Mat values(23, 29, CV_32FC3);
+    theRNG().fill(values, RNG::UNIFORM, -100.f, 100.f);
+    Mat source;
+    values.convertTo(source, CV_16F);
+    const Mat kernel = getStructuringElement(MORPH_ELLIPSE, Size(3, 5));
+    Mat expected, actual;
+    morphologyEx(source, expected, MORPH_CLOSE, kernel);
+    UMat usource = source.getUMat(ACCESS_READ), udestination;
+    morphologyEx(usource, udestination, MORPH_CLOSE, kernel);
+    udestination.copyTo(actual);
+    expectMorphologyEqual(expected, actual);
+}
 
 typedef testing::TestWithParam<tuple<int, int, int, int> > Imgproc_MorphologyParallel;
 
