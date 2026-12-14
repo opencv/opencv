@@ -396,9 +396,10 @@ INSTANTIATE_TEST_CASE_P(/**/, RowMultiply,
     testing::Combine(testing::Values(Size(320, 240), Size(1024, 768), Size(1920, 1080)),
                      testing::Values(1, 2, 3, 4, 5, 9, 16), testing::Values(CV_8U, CV_16F), testing::Bool()));
 
-enum RowBroadcastOp { ROW_ADD, ROW_SUB, ROW_MIN, ROW_MAX, ROW_ABSDIFF, ROW_AND, ROW_MUL, ROW_DIV };
+enum { ROW_ADD, ROW_SUB, ROW_MIN, ROW_MAX, ROW_ABSDIFF, ROW_AND, ROW_MUL, ROW_DIV };
+CV_ENUM(RowBroadcastOp, ROW_ADD, ROW_SUB, ROW_MIN, ROW_MAX, ROW_ABSDIFF, ROW_AND, ROW_MUL, ROW_DIV)
 
-using RowBroadcast = perf::TestBaseWithParam<std::tuple<int, perf::MatDepth, int>>;
+using RowBroadcast = perf::TestBaseWithParam<std::tuple<RowBroadcastOp, perf::MatDepth, int>>;
 
 PERF_TEST_P_(RowBroadcast, row)
 {
@@ -426,8 +427,7 @@ PERF_TEST_P_(RowBroadcast, row)
 }
 
 INSTANTIATE_TEST_CASE_P(/**/, RowBroadcast,
-    testing::Combine(testing::Values((int)ROW_ADD, (int)ROW_SUB, (int)ROW_MIN, (int)ROW_MAX,
-                                     (int)ROW_ABSDIFF, (int)ROW_AND, (int)ROW_MUL, (int)ROW_DIV),
+    testing::Combine(testing::Values(ROW_ADD, ROW_SUB, ROW_MIN, ROW_MAX, ROW_ABSDIFF, ROW_AND, ROW_MUL, ROW_DIV),
                      testing::Values(CV_16F, CV_32F),
                      testing::Values(5, 8, 9, 16, 17, 32, 33, 64, 65)));
 

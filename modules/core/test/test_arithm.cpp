@@ -5629,7 +5629,8 @@ TEST_P(Core_PatchNaNs_FP8, all_byte_values)
 
 INSTANTIATE_TEST_CASE_P(/**/, Core_PatchNaNs_FP8, testing::Values(CV_8F_E4M3FN, CV_8F_E4M3FNUZ));
 
-enum BinaryRowOp { BINARY_ROW_MUL = 0, BINARY_ROW_SUB = 1, BINARY_ROW_DIV = 2 };
+enum BinaryRowOp { BINARY_ROW_MUL, BINARY_ROW_SUB, BINARY_ROW_DIV, BINARY_ROW_ADD, BINARY_ROW_MIN,
+                   BINARY_ROW_MAX, BINARY_ROW_ABSDIFF, BINARY_ROW_AND };
 
 // rowGain: the operand is a 1 x size.width row (ordinary row broadcast, kernel width size.width*channels);
 // otherwise a 1x1 pixel (compact per-channel broadcast, kernel width channels).
@@ -5648,6 +5649,7 @@ TEST_P(Core_BinaryRow, matchesExpanded)
     const double scale = std::get<1>(std::get<6>(GetParam()));
     const bool rowGain = std::get<7>(GetParam());
     const int type = CV_MAKETYPE(depth, channels);
+    ASSERT_EQ(channels, CV_MAT_CN(type));
     Mat srcStorage(size.height, size.width + int(roi), type);
     Mat src = srcStorage.colRange(0, size.width);
     Mat dstStorage(size.height, size.width + int(roi), type);
@@ -5664,28 +5666,31 @@ TEST_P(Core_BinaryRow, matchesExpanded)
         theRNG().fill(gain, RNG::UNIFORM, -16.0, 16.0);
     }
     const Mat expanded = cv::repeat(gain, size.height, size.width / gain.cols);
-    if (op == BINARY_ROW_MUL)
+    auto apply = [&](const Mat& operand, Mat& out)
     {
-        cv::multiply(reverse ? expanded : src, reverse ? src : expanded, reference, scale);
-        cv::multiply(reverse ? gain : src, reverse ? src : gain, dst, scale);
-    }
-    else if (op == BINARY_ROW_DIV)
-    {
-        cv::divide(reverse ? expanded : src, reverse ? src : expanded, reference, scale);
-        cv::divide(reverse ? gain : src, reverse ? src : gain, dst, scale);
-    }
-    else
-    {
-        cv::subtract(reverse ? expanded : src, reverse ? src : expanded, reference);
-        cv::subtract(reverse ? gain : src, reverse ? src : gain, dst);
-    }
+        const Mat& a = reverse ? operand : src;
+        const Mat& b = reverse ? src : operand;
+        switch (op)
+        {
+        case BINARY_ROW_MUL: cv::multiply(a, b, out, scale); break;
+        case BINARY_ROW_DIV: cv::divide(a, b, out, scale); break;
+        case BINARY_ROW_SUB: cv::subtract(a, b, out); break;
+        case BINARY_ROW_ADD: cv::add(a, b, out); break;
+        case BINARY_ROW_MIN: cv::min(a, b, out); break;
+        case BINARY_ROW_MAX: cv::max(a, b, out); break;
+        case BINARY_ROW_ABSDIFF: cv::absdiff(a, b, out); break;
+        default: cv::bitwise_and(a, b, out); break;
+        }
+    };
+    apply(expanded, reference);
+    apply(gain, dst);
 
     for (int y = 0; y < size.height; ++y)
         EXPECT_EQ(0, std::memcmp(reference.ptr(y), dst.ptr(y), size.width * dst.elemSize())) << y;
 }
 
 INSTANTIATE_TEST_CASE_P(/**/, Core_BinaryRow,
-    testing::Combine(testing::Values(CV_8U, CV_16S, CV_16F), testing::Values(1, 2, 3, 4, 5, 9, 16, 17, 129),
+    testing::Combine(testing::Values(CV_8U, CV_16S, CV_16F), testing::Values(1, 2, 3, 4, 5, 9, 16, 17, CV_CN_MAX),
                      testing::Values(Size(1, 1), Size(7, 1), Size(5, 64), Size(9, 64), Size(17, 64), Size(65, 33),
                                      Size(257, 257)),
                      testing::Bool(), testing::Bool(), testing::Bool(),
@@ -5694,6 +5699,18 @@ INSTANTIATE_TEST_CASE_P(/**/, Core_BinaryRow,
                                      std::make_tuple((int)BINARY_ROW_SUB, 1.0),
                                      std::make_tuple((int)BINARY_ROW_DIV, 1.0),
                                      std::make_tuple((int)BINARY_ROW_DIV, -0.75)),
+                     testing::Bool()));
+
+// The other operations served by the same compact-broadcast branch.
+INSTANTIATE_TEST_CASE_P(OtherOps, Core_BinaryRow,
+    testing::Combine(testing::Values(CV_8U, CV_16S, CV_16F), testing::Values(1, 3, 5, 9, 17, CV_CN_MAX),
+                     testing::Values(Size(7, 1), Size(9, 64), Size(65, 33)),
+                     testing::Bool(), testing::Bool(), testing::Bool(),
+                     testing::Values(std::make_tuple((int)BINARY_ROW_ADD, 1.0),
+                                     std::make_tuple((int)BINARY_ROW_MIN, 1.0),
+                                     std::make_tuple((int)BINARY_ROW_MAX, 1.0),
+                                     std::make_tuple((int)BINARY_ROW_ABSDIFF, 1.0),
+                                     std::make_tuple((int)BINARY_ROW_AND, 1.0)),
                      testing::Bool()));
 
 using Core_MultiplyHalfRow = testing::TestWithParam<std::tuple<int, bool, bool, double>>;

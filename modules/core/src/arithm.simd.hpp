@@ -1008,10 +1008,10 @@ static int vecBinaryKernel(const void* src0_, size_t s0y, size_t s0x,
             }
         }
     }
-    // Short row broadcast (5..4*VLANES elements): per-channel pixels collapsed to one row and ordinary 1xW rows alike.
+    // Short row broadcast (5..4*VLANES-1 elements; wider rows already run whole native vectors per row): per-channel pixels collapsed to one row and ordinary 1xW rows alike.
     // Expand the row to a whole number of 2-vector blocks and process that many rows per iteration.
     else if (int ewidth = 0, dy = 0;
-             width > 4 && width <= 4*VTraits<Wvec1>::vlanes() &&
+             width > 4 && width < 4*VTraits<Wvec1>::vlanes() &&
              s0x == 1 && s1x == 1 &&
              ((s0y == 0 && s1y == (size_t)width && src0_ != dst_) ||
               (s1y == 0 && s0y == (size_t)width && src1_ != dst_)) &&
