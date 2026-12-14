@@ -101,14 +101,29 @@ SIZE_LIKE_ARG_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Bound scale-like floating-point arguments (e.g. cv::resize fx/fy or
+# fontScale/scaleFactor) to avoid OOMs on huge output dimensions.
+BOUNDED_FLOAT_DOMAINS = {
+    "float": "fuzztest::InRange(-16.0f, 16.0f)",
+    "double": "fuzztest::InRange(-16.0, 16.0)",
+}
+
+SCALE_LIKE_ARG_RE = re.compile(
+    r"scale|^(?:fx|fy|fz)$",
+    re.IGNORECASE,
+)
+
 
 def domain_for_arg(ctype, arg_name):
     if ctype in BOUNDED_INT_DOMAINS and SIZE_LIKE_ARG_RE.search(arg_name):
         return BOUNDED_INT_DOMAINS[ctype]
+    if ctype in BOUNDED_FLOAT_DOMAINS and SCALE_LIKE_ARG_RE.search(arg_name):
+        return BOUNDED_FLOAT_DOMAINS[ctype]
     return TYPE_SPECS[ctype][1]
 
-# Process-wide state setters and functions with filesystem/GUI side effects
-# that are not tagged with /PATH by hdr_parser.
+# Process-wide state setters, functions with filesystem/GUI side effects
+# that are not tagged with /PATH by hdr_parser, and functions covered by
+# dedicated hand-written harnesses under modules/*/fuzz/.
 SKIP_FUNCTIONS = {
     "cv.setNumThreads",
     "cv.setUseOptimized",
@@ -126,9 +141,10 @@ SKIP_FUNCTIONS = {
     "cv.samples.findFileOrKeep",
     "cv.samples.addSamplesDataSearchPath",
     "cv.samples.addSamplesDataSearchSubDirectory",
-    "cv.DISK.create",
-    "cv.XFeat.create",
-    "cv.LightGlueMatcher.create",
+    # Covered by hand-written raw-byte harnesses in modules/imgcodecs/fuzz/fuzz_imdecode.cpp.
+    "cv.imdecode",
+    "cv.imdecodemulti",
+    "cv.imdecodeWithMetadata",
 }
 
 SKIP_FUNCTION_PREFIXES = (

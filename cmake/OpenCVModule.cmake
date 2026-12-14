@@ -1397,7 +1397,8 @@ function(ocv_add_fuzz_tests)
   )
     __ocv_parse_test_sources(FUZZ ${ARGN})
 
-    set(fuzz_deps opencv_ts ${the_module} ${OPENCV_MODULE_${the_module}_DEPS} ${OPENCV_MODULE_opencv_ts_DEPS})
+    set(fuzz_deps opencv_core ${the_module} ${OPENCV_MODULE_${the_module}_DEPS})
+    list(REMOVE_DUPLICATES fuzz_deps)
     ocv_check_dependencies(${fuzz_deps})
 
     if(OCV_DEPENDENCIES_FOUND)
@@ -1454,6 +1455,7 @@ function(ocv_add_fuzz_tests)
       source_group("Src" FILES "${${the_target}_pch}")
       ocv_add_executable(${the_target} ${OPENCV_FUZZ_${the_module}_SOURCES} ${${the_target}_pch})
       ocv_target_include_modules(${the_target} ${fuzz_deps})
+      target_include_directories(${the_target} PRIVATE "${OpenCV_SOURCE_DIR}/modules/ts/include")
       ocv_target_link_libraries(${the_target} PRIVATE ${fuzz_deps} fuzztest::fuzztest fuzztest::fuzztest_gtest_main ${OPENCV_MODULE_${the_module}_DEPS} ${OPENCV_LINKER_LIBS} ${OPENCV_FUZZ_${the_module}_DEPS})
 
       add_dependencies(opencv_fuzz_tests ${the_target})
