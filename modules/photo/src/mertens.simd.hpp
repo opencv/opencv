@@ -12,7 +12,7 @@
 //   mertensBlendAcc_:    interleaved img * weight, stored or added into the accumulator.
 // The Laplacian pyrUp step uses cv::pyrUp directly (see merge.cpp).
 //
-// mertensWeightRow_ fuses cv::Laplacian ksize=1 (BORDER_REFLECT_101), abs, and the weight:
+// mertensWeightRow_ fuses cv::Laplacian ksize=1 (BORDER_REFLECT_101, same tap order), abs, and the weight:
 //   weight = pow(|lap|, wcon) * pow(saturation, wsat) * pow(well-exposedness, wexp) + 1e-12.
 // grayUp/grayMid/grayDn are the three gray rows; the caller reflects the vertical border.
 // Horizontal borders are applied here. Saturation is applied only for 3-channel images.
@@ -32,24 +32,30 @@ void mertensBlendAcc_(const float* img, size_t imgStep, const float* weight, siz
 
 #ifndef CV_CPU_OPTIMIZATION_DECLARATIONS_ONLY
 
-// |g[y-1][x] + g[y+1][x] + g[y][x-1] + g[y][x+1] - 4*g[y][x]|, with reflect-101 in x.
+// |g[y-1][x] + g[y][x-1] - 4*g[y][x] + g[y][x+1] + g[y+1][x]|, with reflect-101 in x.
+// The taps are summed left to right in cv::filter2D's (row-major kernel) order. On smooth
+// input the Laplacian is pure rounding noise, and the contrast weight is that noise, so any
+// other order changes the blend.
 static inline float mertensContrastAt(const float* up, const float* mid, const float* dn, int x, int cols)
 {
     const int xm = (x == 0) ? (cols > 1 ? 1 : 0) : x - 1;
     const int xp = (x + 1 == cols) ? (cols > 1 ? cols - 2 : 0) : x + 1;
-    const float lap = up[x] + dn[x] + mid[xm] + mid[xp] - 4.f * mid[x];
+    float lap = up[x] + mid[xm];
+    lap = lap - 4.f * mid[x];
+    lap = lap + mid[xp];
+    lap = lap + dn[x];
     return std::fabs(lap);
 }
 
 #if CV_SIMD || CV_SIMD_SCALABLE
 // Interior only: x >= 1 and x + vlanes <= cols - 1, so both neighbors are in range.
+// Same tap order as mertensContrastAt.
 static inline v_float32 mertensContrast(const float* up, const float* mid, const float* dn, int x)
 {
-    const v_float32 center = vx_load(mid + x);
-    v_float32 lap = v_add(vx_load(mid + x - 1), vx_load(mid + x + 1));
-    lap = v_add(lap, vx_load(up + x));
+    v_float32 lap = v_add(vx_load(up + x), vx_load(mid + x - 1));
+    lap = v_sub(lap, v_mul(vx_load(mid + x), vx_setall_f32(4.f)));
+    lap = v_add(lap, vx_load(mid + x + 1));
     lap = v_add(lap, vx_load(dn + x));
-    lap = v_sub(lap, v_mul(center, vx_setall_f32(4.f)));
     return v_abs(lap);
 }
 #endif

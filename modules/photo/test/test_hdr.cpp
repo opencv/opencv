@@ -339,6 +339,47 @@ INSTANTIATE_TEST_CASE_P(/**/, Photo_MergeMertens_Accuracy,
         testing::Values(CV_8UC3, CV_8UC1, CV_16UC3, CV_16UC1, CV_32FC3, CV_32FC1),
         testing::Range(0, (int)(sizeof(kMertensWeights) / sizeof(kMertensWeights[0])))));
 
+// Linear ramps have a Laplacian that is zero up to float rounding, so the contrast weight is
+// pure rounding noise and only matches the reference if the taps are summed in the same order.
+static void checkMertensLowContrast(const vector<Mat>& images)
+{
+    Mat expected = mertensReference(images, 1.0f, 1.0f, 0.0f);
+
+    Mat result;
+    createMergeMertens()->process(images, result);
+
+    ASSERT_EQ(expected.type(), result.type());
+    ASSERT_EQ(expected.size(), result.size());
+    EXPECT_LE(cvtest::norm(result, expected, NORM_INF), kMertensTolerance);
+}
+
+TEST(Photo_MergeMertens_LowContrast, ramp_row_vs_reference)
+{
+    vector<Mat> images(2);
+    images[0].create(1, 31, CV_8UC1);
+    images[1].create(1, 31, CV_8UC1);
+    for (int x = 0; x < 31; x++)
+    {
+        images[0].at<uchar>(0, x) = saturate_cast<uchar>(16 + x);
+        images[1].at<uchar>(0, x) = saturate_cast<uchar>(32 + 2 * x);
+    }
+    checkMertensLowContrast(images);
+}
+
+TEST(Photo_MergeMertens_LowContrast, ramp_stack_vs_reference)
+{
+    const Size size(41, 37);
+    vector<Mat> images(3);
+    for (int i = 0; i < 3; i++)
+    {
+        images[i].create(size, CV_8UC1);
+        for (int y = 0; y < size.height; y++)
+            for (int x = 0; x < size.width; x++)
+                images[i].at<uchar>(y, x) = saturate_cast<uchar>(16 * (i + 1) + (i + 1) * x + y);
+    }
+    checkMertensLowContrast(images);
+}
+
 TEST(Photo_MergeDebevec, regression)
 {
     string test_path = string(cvtest::TS::ptr()->get_data_path()) + "hdr/";
