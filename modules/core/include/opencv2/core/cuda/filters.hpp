@@ -155,21 +155,29 @@ namespace cv { namespace cuda { namespace device
 
         __device__ elem_type operator ()(float y, float x) const
         {
-            const float xmin = ::ceilf(x - 2.0f);
-            const float xmax = ::floorf(x + 2.0f);
+            // Return zero for non-finite coordinates or unsafe sampling ranges.
+            // This bypasses border handling and keeps neighbor indices in int32 range.
+            if (!(fabsf(x) < 2147483648.0f && fabsf(y) < 2147483648.0f))
+            {
+                return saturate_cast<elem_type>(VecTraits<work_type>::all(0));
+            }
 
-            const float ymin = ::ceilf(y - 2.0f);
-            const float ymax = ::floorf(y + 2.0f);
+            const int ix = __float2int_rd(x);
+            const int iy = __float2int_rd(y);
+            const float dx = x - static_cast<float>(ix);
+            const float dy = y - static_cast<float>(iy);
 
             work_type sum = VecTraits<work_type>::all(0);
             float wsum = 0.0f;
 
-            for (float cy = ymin; cy <= ymax; cy += 1.0f)
+            // Use integer offsets so large float coordinates cannot stall (c + 1.0f == c).
+            for (int j = -1; j <= 2; ++j)
             {
-                for (float cx = xmin; cx <= xmax; cx += 1.0f)
+                for (int i = -1; i <= 2; ++i)
                 {
-                    const float w = bicubicCoeff(x - cx) * bicubicCoeff(y - cy);
-                    sum = sum + w * src(__float2int_rd(cy), __float2int_rd(cx));
+                    const float w = bicubicCoeff(dx - static_cast<float>(i)) *
+                                    bicubicCoeff(dy - static_cast<float>(j));
+                    sum = sum + w * src(iy + j, ix + i);
                     wsum += w;
                 }
             }
