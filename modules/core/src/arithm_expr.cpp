@@ -100,11 +100,13 @@ static bool isFloatDepth(int d)
     return d == CV_16F || d == CV_16BF || d == CV_32F || d == CV_64F;
 }
 
-// Can `depth` hold `v` exactly? Floats: yes (close enough for our promotion). Integers: only if v
+// Can `depth` hold `v` exactly? Floats: yes (close enough for our promotion), except that a finite
+// value beyond the CV_16F range would become inf. Integers: only if v
 // is integral and in range. Used so a const operand (e.g. 2.5 in a*2.5) is NOT quantized into a
 // narrow-integer direct kernel - such an op must fall back to the float working type instead.
 static bool depthRepresents(double v, int depth)
 {
+    if (depth == CV_16F) return !std::isfinite(v) || std::abs(v) <= 65504.;
     if (isFloatDepth(depth)) return true;
     if (v != std::floor(v)) return false;
     switch (depth)
