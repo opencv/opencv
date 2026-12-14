@@ -2036,6 +2036,7 @@ TEST(Imgproc_Hist_Calc, IPP_ranges_with_nonequal_exponent_21595)
 
 void equalizeHistReference(const Mat& src, Mat& dst)
 {
+    dst.create(src.size(), CV_8U);
     std::vector<int> hist(256, 0);
     for (int y = 0; y < src.rows; y++)
     {
@@ -2067,22 +2068,31 @@ void equalizeHistReference(const Mat& src, Mat& dst)
         lut[i] = saturate_cast<uchar>(sum * scale);
     }
 
-    cv::LUT(src, lut, dst);
+    for (int y = 0; y < src.rows; y++)
+    {
+        const uchar* srow = src.ptr(y);
+        uchar* drow = dst.ptr(y);
+        for (int x = 0; x < src.cols; x++)
+            drow[x] = lut[srow[x]];
+    }
 }
 
-typedef ::testing::TestWithParam<std::tuple<cv::Size, int>> Imgproc_Equalize_Hist;
+typedef ::testing::TestWithParam<std::tuple<cv::Size, int, bool>> Imgproc_Equalize_Hist;
 
 TEST_P(Imgproc_Equalize_Hist, accuracy)
 {
     auto p = GetParam();
     cv::Size size = std::get<0>(p);
     int idx = std::get<1>(p);
+    bool roi = std::get<2>(p);
 
     RNG &rng = cvtest::TS::ptr()->get_rng();
     rng.state += idx;
 
-    cv::Mat src(size, CV_8U);
-    cvtest::randUni(rng, src, Scalar::all(0), Scalar::all(255));
+    cv::Mat src_buf(roi ? size + cv::Size(3, 2) : size, CV_8U);
+    cvtest::randUni(rng, src_buf, Scalar::all(0), Scalar::all(255));
+    cv::Mat src = src_buf(cv::Rect(roi ? cv::Point(1, 1) : cv::Point(), size));
+    ASSERT_EQ(roi, !src.isContinuous());
 
     cv::Mat dst, gold;
 
@@ -2098,8 +2108,9 @@ TEST_P(Imgproc_Equalize_Hist, accuracy)
 }
 
 INSTANTIATE_TEST_CASE_P(Imgproc_Hist, Imgproc_Equalize_Hist, ::testing::Combine(
-                        ::testing::Values(cv::Size(123, 321), cv::Size(256, 256), cv::Size(1024, 768)),
-                        ::testing::Range(0, 10)));
+                        ::testing::Values(cv::Size(127, 61), cv::Size(123, 321), cv::Size(256, 256), cv::Size(1024, 768)),
+                        ::testing::Range(0, 10),
+                        ::testing::Bool()));
 
 // See https://github.com/opencv/opencv/issues/24757
 TEST(Imgproc_Hist_Compare, intersect_regression_24757)
