@@ -15,10 +15,7 @@ import time
 from datetime import datetime
 
 import cv2 as cv
-import joblib
-import matplotlib.pyplot as plt
 import numpy as np
-import yaml
 import math
 import warnings
 import numbers
@@ -103,6 +100,8 @@ def getDimBox(pts):
 
 
 def plotCamerasPosition(R, t, image_sizes, pairs, pattern, frame_idx, cam_ids, detection_mask):
+    import matplotlib.pyplot as plt
+
     cam_box = np.array([
         [ 1,  1, 3],
         [ 1, -1, 3],
@@ -212,6 +211,8 @@ def plotCamerasPosition(R, t, image_sizes, pairs, pattern, frame_idx, cam_ids, d
 
 # [plot_detection]
 def plotDetection(image_sizes, image_points):
+    import matplotlib.pyplot as plt
+
     num_cameras = len(image_sizes)
     num_frames = len(image_points[0])
 
@@ -241,6 +242,8 @@ def plotDetection(image_sizes, image_points):
 # [plot_detection]
 
 def showUndistorted(image_points, Ks, distortions, image_names, cam_ids):
+    import matplotlib.pyplot as plt
+
     detection_mask = getDetectionMask(image_points)
     for cam in range(len(image_points)):
         detected_imgs = np.where(detection_mask[cam])[0]
@@ -281,6 +284,7 @@ def showUndistorted(image_points, Ks, distortions, image_names, cam_ids):
 def plotProjection(points_2d, pattern_points, rvec0, tvec0, rvec1, tvec1,
                    K, dist_coeff, model, cam_idx, frame_idx, per_acc,
                    image=None):
+    import matplotlib.pyplot as plt
 
     rvec2, tvec2 = cv.composeRT(rvec0, tvec0, rvec1, tvec1)[:2]
 
@@ -482,6 +486,8 @@ def calibrateFromPoints(
 def visualizeResults(detection_mask, Rs, Ts, Ks, distortions, models,
                      image_points, errors_per_frame, rvecs0, tvecs0,
                      pattern_points, image_sizes, output_pairs, image_names, cam_ids):
+    import matplotlib.pyplot as plt
+
     def _as_rvec(x):
         x = np.asarray(x)
         return cv.Rodrigues(x)[0] if x.shape == (3, 3) else x
@@ -602,6 +608,7 @@ def saveToFile(path_to_save, **kwargs):
 def compareGT(gt_file, detection_mask, Rs, Ts, Ks, distortions, models,
                      image_points, errors_per_frame, rvecs0, tvecs0,
                      pattern_points, image_sizes, output_pairs, image_names, cam_ids):
+    import matplotlib.pyplot as plt
 
     # Load the gt file
     Ks_gt, distortions_gt, rvecs_gt, tvecs_gt, rvecs0_gt, tvecs0_gt = read_gt_rig(gt_file, len(cam_ids), detection_mask[0].shape[0])
@@ -825,8 +832,10 @@ def calibrateFromImages(files_with_images, grid_size, pattern_type, models,
         raise NotImplementedError("Pattern type is not implemented!")
 
     if pattern_type.lower() == 'charuco':
-        assert (board_dict_path is not None) and os.path.exists(board_dict_path)
-        board_dict = json.load(open(board_dict_path, 'r'))
+        if board_dict_path is None or not os.path.isfile(board_dict_path):
+            raise ValueError(f"Expected an existing ChArUco board file, got {board_dict_path!r}")
+        with open(board_dict_path, 'r') as board_file:
+            board_dict = json.load(board_file)
     else:
         board_dict = None
 
@@ -838,18 +847,19 @@ def calibrateFromImages(files_with_images, grid_size, pattern_type, models,
     all_images_names, input_data = [], []
     criteria = (cv.TERM_CRITERIA_EPS + cv.TERM_CRITERIA_MAX_ITER, 50, 0.001)
     for cam_idx, filename in enumerate(files_with_images):
-        assert os.path.exists(filename), filename
+        if not os.path.exists(filename):
+            raise FileNotFoundError(f"Image list file does not exist: {filename}")
         print('cam_id:', cam_ids[cam_idx])
 
-        images_names = open(filename, 'r').readlines()
+        with open(filename, 'r') as image_list:
+            images_names = image_list.readlines()
+        if cam_idx > 0 and len(images_names) != len(all_images_names[0]):
+            raise ValueError(f"Expected {len(all_images_names[0])} images in {filename}, got {len(images_names)}")
         for i in range(len(images_names)):
             images_names[i] = images_names[i].strip()
             if images_names[i] != "":
                 images_names[i] = "/".join(filename.split("/")[:-1] + [images_names[i]])
         all_images_names.append(images_names)
-        if cam_idx > 0:
-            # same number of images per file
-            assert len(images_names) == len(all_images_names[0])
         for frame_idx, img_name in enumerate(images_names):
             input_data.append([cam_idx, frame_idx, img_name])
 
@@ -857,6 +867,8 @@ def calibrateFromImages(files_with_images, grid_size, pattern_type, models,
     image_points_cameras = [[np.array([], dtype=np.float32)] * len(images_names) for _ in files_with_images]
 
     if is_parallel_detection:
+        import joblib
+
         parallel_job = joblib.Parallel(n_jobs=multiprocessing.cpu_count())
         output = parallel_job(
             joblib.delayed(detect)(
@@ -882,6 +894,8 @@ def calibrateFromImages(files_with_images, grid_size, pattern_type, models,
                 image_sizes[cam_idx] = img_size
 
     if debug_corners:
+        import matplotlib.pyplot as plt
+
         # plots random image frames with detected points
         num_random_plots = 5
         visible_frames = []
