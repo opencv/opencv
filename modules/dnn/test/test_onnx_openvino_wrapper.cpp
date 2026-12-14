@@ -321,7 +321,8 @@ INSTANTIATE_TEST_CASE_P(/**/, Test_ONNX_OpenVINO_Wrapper_Target, testing::Values
     cv::dnn::DNN_TARGET_CPU, cv::dnn::DNN_TARGET_OPENCL, cv::dnn::DNN_TARGET_OPENCL_FP16, cv::dnn::DNN_TARGET_NPU));
 
 // A target set after forward() compiles the model again for the new device, keeping the inputs
-// already set. Devices that are not available fall back to the CPU, so this runs on any machine.
+// already set. The first forward() runs on AUTO, so switching to DNN_TARGET_CPU recompiles on any
+// machine. The other targets recompile where their device exists and fall back to the CPU otherwise.
 TEST(Test_ONNX_OpenVINO_Wrapper, TargetSwitch)
 {
     const std::string basename = "convolution";
@@ -329,9 +330,13 @@ TEST(Test_ONNX_OpenVINO_Wrapper, TargetSwitch)
     cv::Mat ref = blobFromNPY(_tf("data/output_" + basename + ".npy"));
 
     cv::dnn::Net net = readNetFromONNX_OpenVINO(_tf("models/" + basename + ".onnx"));
-    net.setPreferableTarget(cv::dnn::DNN_TARGET_CPU);
     net.setInput(input);
-    normAssert(ref, net.forward(), "on CPU", 1e-5, 1e-4);
+    // AUTO runs at the device's default precision (BF16 on CPUs with AMX, FP16 on a GPU)
+    normAssert(ref, net.forward(), "on AUTO", 4e-3, 2e-2);
+
+    // AUTO -> CPU drops the compiled model on every machine; the input set above is kept
+    net.setPreferableTarget(cv::dnn::DNN_TARGET_CPU);
+    normAssert(ref, net.forward(), "after switching from AUTO to CPU", 1e-5, 1e-4);
 
     const int targets[] = {cv::dnn::DNN_TARGET_OPENCL, cv::dnn::DNN_TARGET_OPENCL_FP16,
                            cv::dnn::DNN_TARGET_NPU, cv::dnn::DNN_TARGET_CPU};
