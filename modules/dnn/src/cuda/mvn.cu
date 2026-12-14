@@ -17,7 +17,6 @@
 
 #include <opencv2/core.hpp>
 
-#include <algorithm>
 #include <cstddef>
 
 using namespace cv::dnn::cuda4dnn::csl;
@@ -34,7 +33,7 @@ namespace raw {
         }
     }
 
-    constexpr int MEAN_SQR_SUM_BLOCK_SIZE = 256;
+    constexpr int MEAN_SQ_DIFF_BLOCK_SIZE = 256;
 
     template <int BLOCK_SIZE>
     __device__ __forceinline__ float block_reduce_sum(float (&sdata)[BLOCK_SIZE], float val) {
@@ -51,38 +50,41 @@ namespace raw {
         return total;
     }
 
+    // one block per row: compensated two-pass centered reduction avoids E[x^2] - mean^2 cancellation
     template <class T>
-    __global__ void reduce_mean_sqr_sum(Span<float> means, Span<float> sum_sqrs, View<T> input, size_type inner_size) {
-        __shared__ float sdata[MEAN_SQR_SUM_BLOCK_SIZE];
+    __global__ __launch_bounds__(MEAN_SQ_DIFF_BLOCK_SIZE)
+    void reduce_mean_sq_diff(Span<float> means, Span<float> sum_sq_diffs, View<T> input, size_type inner_size) {
+        __shared__ float sdata[MEAN_SQ_DIFF_BLOCK_SIZE];
 
-        const size_type outer_size = means.size();
-        for (index_type outer_idx = blockIdx.x; outer_idx < outer_size; outer_idx += gridDim.x) {
-            const index_type row_start = outer_idx * inner_size;
+        const index_type outer_idx = blockIdx.x;
+        const index_type row_start = outer_idx * inner_size;
 
-            float sum = 0.f;
-            for (auto i : block_stride_range<MEAN_SQR_SUM_BLOCK_SIZE>(inner_size))
-                sum += static_cast<float>(input[row_start + i]);
+        float sum = 0.f;
+        for (auto i : block_stride_range<MEAN_SQ_DIFF_BLOCK_SIZE>(inner_size))
+            sum += static_cast<float>(input[row_start + i]);
 
-            const float mean = block_reduce_sum(sdata, sum) / inner_size;
-            if (threadIdx.x == 0)
-                means[outer_idx] = mean;
+        const float mean0 = block_reduce_sum(sdata, sum) / inner_size;
 
-            float sqr = 0.f;
-            for (auto i : block_stride_range<MEAN_SQR_SUM_BLOCK_SIZE>(inner_size)) {
-                const float diff = static_cast<float>(input[row_start + i]) - mean;
-                sqr += diff * diff;
-            }
+        float diff_sum = 0.f, sqr_sum = 0.f;
+        for (auto i : block_stride_range<MEAN_SQ_DIFF_BLOCK_SIZE>(inner_size)) {
+            const float diff = static_cast<float>(input[row_start + i]) - mean0;
+            diff_sum += diff;
+            sqr_sum += diff * diff;
+        }
 
-            const float sqr_sum = block_reduce_sum(sdata, sqr);
-            if (threadIdx.x == 0)
-                sum_sqrs[outer_idx] = sqr_sum;
+        const float dsum = block_reduce_sum(sdata, diff_sum);
+        const float m2_raw = block_reduce_sum(sdata, sqr_sum);
+        if (threadIdx.x == 0) {
+            const float dmean = dsum / inner_size;
+            means[outer_idx] = mean0 + dmean;
+            const float m2 = m2_raw - dsum * dmean;
+            sum_sq_diffs[outer_idx] = m2 < 0.f ? 0.f : m2;
         }
     }
 
-    __global__ void compute_normalization_scale(Span<float> scale, View<float> means, View<float> sums_sqr, size_type inner_size, float eps) {
-        (void)means;
+    __global__ void compute_normalization_scale(Span<float> scale, View<float> sum_sq_diffs, size_type inner_size, float eps) {
         for (auto idx : grid_stride_range(scale.size())) {
-            auto var = sums_sqr[idx] / inner_size;
+            auto var = sum_sq_diffs[idx] / inner_size;
             using device::rsqrt;
             scale[idx] = rsqrt(eps + var);
         }
@@ -165,33 +167,32 @@ template void reduce_mean(const Stream&, Span<float>, View<__half>, std::size_t)
 template void reduce_mean(const Stream&, Span<float>, View<float>, std::size_t);
 
 template <class T>
-void reduce_mean_sqr_sum(const Stream& stream, Span<float> means, Span<float> sum_sqrs, View<T> input, std::size_t inner_size)
+void reduce_mean_sq_diff(const Stream& stream, Span<float> means, Span<float> sum_sq_diffs, View<T> input, std::size_t inner_size)
 {
     CV_Assert(input.size() / inner_size == means.size());
-    CV_Assert(input.size() / inner_size == sum_sqrs.size());
+    CV_Assert(input.size() / inner_size == sum_sq_diffs.size());
 
     if (means.size() == 0)
         return;
 
-    auto kernel = raw::reduce_mean_sqr_sum<T>;
-    const unsigned int grid_size = static_cast<unsigned int>(std::min<std::size_t>(means.size(), 2147483647ULL));
-    auto policy = execution_policy(dim3(grid_size), dim3(raw::MEAN_SQR_SUM_BLOCK_SIZE), 0, stream);
-    launch_kernel(kernel, policy, means, sum_sqrs, input, inner_size);
+    auto kernel = raw::reduce_mean_sq_diff<T>;
+    auto policy = execution_policy(dim3(static_cast<unsigned int>(means.size())),
+                                   dim3(raw::MEAN_SQ_DIFF_BLOCK_SIZE), 0, stream);
+    launch_kernel(kernel, policy, means, sum_sq_diffs, input, inner_size);
 }
 
 #if !defined(__CUDA_ARCH__) || (__CUDA_ARCH__ >= 530)
-template void reduce_mean_sqr_sum(const Stream&, Span<float>, Span<float>, View<__half>, std::size_t);
+template void reduce_mean_sq_diff(const Stream&, Span<float>, Span<float>, View<__half>, std::size_t);
 #endif
-template void reduce_mean_sqr_sum(const Stream&, Span<float>, Span<float>, View<float>, std::size_t);
+template void reduce_mean_sq_diff(const Stream&, Span<float>, Span<float>, View<float>, std::size_t);
 
-void compute_normalization_scale(const Stream& stream, Span<float> scale, View<float> means, View<float> sum_sqrs, std::size_t inner_size, float eps)
+void compute_normalization_scale(const Stream& stream, Span<float> scale, View<float> sum_sq_diffs, std::size_t inner_size, float eps)
 {
-    CV_Assert(scale.size() == means.size());
-    CV_Assert(scale.size() == sum_sqrs.size());
+    CV_Assert(scale.size() == sum_sq_diffs.size());
 
     auto kernel = raw::compute_normalization_scale;
     auto policy = make_policy(kernel, scale.size(), 0, stream);
-    launch_kernel(kernel, policy, scale, means, sum_sqrs, inner_size, eps);
+    launch_kernel(kernel, policy, scale, sum_sq_diffs, inner_size, eps);
 }
 
 template <class T>

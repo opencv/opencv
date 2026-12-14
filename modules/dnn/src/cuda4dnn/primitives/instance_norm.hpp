@@ -62,8 +62,8 @@ namespace cv { namespace dnn { namespace cuda4dnn {
                 auto mean = ws_allocator.get_span<float>(loops);
                 auto stdev = ws_allocator.get_span<float>(loops);
 
-                kernels::reduce_mean_sqr_sum<T>(stream, mean, stdev, input, norm_size);
-                kernels::compute_normalization_scale(stream, stdev, mean, stdev, norm_size, epsilon);
+                kernels::reduce_mean_sq_diff<T>(stream, mean, stdev, input, norm_size);
+                kernels::compute_normalization_scale(stream, stdev, stdev, norm_size, epsilon);
                 kernels::normalize_mean_variance_channelwise<T>(stream, output, input, scale, bias, mean, stdev, norm_size, C);
             }
         }
