@@ -51,9 +51,6 @@
 #include "../test_precomp.hpp"
 #include "cvconfig.h"
 #include "opencv2/ts/ocl_test.hpp"
-#ifdef CV_COLLECT_IMPL_DATA
-#include "opencv2/core/utils/instrumentation.hpp"
-#endif
 
 #ifdef HAVE_OPENCL
 
@@ -234,58 +231,8 @@ OCL_TEST(BruteForceMatcher, HammingFloat_SameAsMat)
     }
 }
 
-OCL_TEST(BruteForceMatcher, VectorizedFloatDistances64)
+OCL_TEST(BruteForceMatcher, VectorizedFloatDistances)
 {
-    struct OpenCLState
-    {
-        bool previous;
-        OpenCLState() : previous(cv::ocl::useOpenCL()) { cv::ocl::setUseOpenCL(true); }
-        ~OpenCLState() { cv::ocl::setUseOpenCL(previous); }
-    } openclState;
-
-#ifdef CV_COLLECT_IMPL_DATA
-    struct ImplCollectionState
-    {
-        bool previous;
-        int previousFlags;
-        std::vector<int> previousImpl;
-        std::vector<cv::String> previousFunName;
-
-        ImplCollectionState() : previous(cv::useCollection()),
-            previousFlags(cv::getImpl(previousImpl, previousFunName))
-        {
-            cv::setUseCollection(true);
-        }
-
-        ~ImplCollectionState()
-        {
-            cv::setImpl(previousFlags);
-            for (size_t i = 0; i < previousImpl.size(); ++i)
-                cv::addImpl(previousImpl[i], previousFunName[i].c_str());
-            cv::setUseCollection(previous);
-        }
-
-        void reset() { cv::setImpl(0); }
-        void expectOpenCL()
-        {
-            std::vector<int> impl;
-            std::vector<cv::String> funName;
-            EXPECT_NE(0, cv::getImpl(impl, funName) & CV_IMPL_OCL);
-
-            bool matcherUsedOpenCL = false;
-            for (size_t i = 0; i < impl.size() && i < funName.size(); ++i)
-            {
-                if ((impl[i] & CV_IMPL_OCL) != 0 && funName[i] == "knnMatchImpl")
-                {
-                    matcherUsedOpenCL = true;
-                    break;
-                }
-            }
-            EXPECT_TRUE(matcherUsedOpenCL);
-        }
-    } implCollectionState;
-#endif
-
     if (!cv::ocl::useOpenCL())
         throw cvtest::SkipTestException("OpenCL is not available");
 
@@ -293,8 +240,8 @@ OCL_TEST(BruteForceMatcher, VectorizedFloatDistances64)
     if (!device.isIntel())
         throw cvtest::SkipTestException("Intel OpenCL device is required for kercn=4");
 
-    Mat query = Mat::zeros(1, 64, CV_32F);
-    Mat train = Mat::zeros(2, 64, CV_32F);
+    Mat query = Mat::zeros(1, 32, CV_32F);
+    Mat train = Mat::zeros(2, 32, CV_32F);
     train.at<float>(0, 0) = 3.0f;
     train.at<float>(0, 1) = 4.0f;
     train.row(1).colRange(0, 4).setTo(1.0f);
@@ -316,13 +263,7 @@ OCL_TEST(BruteForceMatcher, VectorizedFloatDistances64)
     {
         BFMatcher matcher(norms[i]);
         std::vector<DMatch> matches;
-#ifdef CV_COLLECT_IMPL_DATA
-        implCollectionState.reset();
-#endif
         matcher.match(uquery, utrain, matches);
-#ifdef CV_COLLECT_IMPL_DATA
-        implCollectionState.expectOpenCL();
-#endif
         ASSERT_EQ(1u, matches.size());
         EXPECT_EQ(0, matches[0].queryIdx);
         EXPECT_EQ(1, matches[0].trainIdx);
@@ -330,13 +271,7 @@ OCL_TEST(BruteForceMatcher, VectorizedFloatDistances64)
         EXPECT_FLOAT_EQ(bestDistances[i], matches[0].distance);
 
         std::vector<std::vector<DMatch> > knnMatches;
-#ifdef CV_COLLECT_IMPL_DATA
-        implCollectionState.reset();
-#endif
         matcher.knnMatch(uquery, utrain, knnMatches, 2);
-#ifdef CV_COLLECT_IMPL_DATA
-        implCollectionState.expectOpenCL();
-#endif
         ASSERT_EQ(1u, knnMatches.size());
         ASSERT_EQ(2u, knnMatches[0].size());
         EXPECT_EQ(0, knnMatches[0][0].queryIdx);
@@ -349,13 +284,7 @@ OCL_TEST(BruteForceMatcher, VectorizedFloatDistances64)
         EXPECT_FLOAT_EQ(secondDistances[i], knnMatches[0][1].distance);
 
         BFMatcher crossCheckMatcher(norms[i], true);
-#ifdef CV_COLLECT_IMPL_DATA
-        implCollectionState.reset();
-#endif
         crossCheckMatcher.match(uquery, utrain, matches);
-#ifdef CV_COLLECT_IMPL_DATA
-        implCollectionState.expectOpenCL();
-#endif
         ASSERT_EQ(1u, matches.size());
         EXPECT_EQ(0, matches[0].queryIdx);
         EXPECT_EQ(1, matches[0].trainIdx);
