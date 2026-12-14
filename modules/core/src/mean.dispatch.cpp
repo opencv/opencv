@@ -14,6 +14,10 @@
 
 namespace cv {
 
+// CV_16F sums run in float between flushes into the double result. A half value has an 11-bit
+// significand, so the float sum of up to 4096 equal-magnitude values stays exact in its 24 bits.
+static const int halfBlockSize = 1 << 12;
+
 // serial implementation, also used for the pieces of the parallel version
 static Scalar mean_(const Mat& src, const Mat& mask)
 {
@@ -59,7 +63,7 @@ static Scalar mean_(const Mat& src, const Mat& mask)
 
     if( blockSum )
     {
-        partialBlockSize = depth <= CV_8S ? (1 << 23) : (1 << 15);
+        partialBlockSize = depth <= CV_8S ? (1 << 23) : depth == CV_16F ? halfBlockSize : (1 << 15);
         blockSize = std::min(blockSize, partialBlockSize);
         buf = _buf;
         for( k = 0; k < cn; k++ )
@@ -370,7 +374,7 @@ static void meanStdDev_(InputArray _src, OutputArray _mean, OutputArray _sdv, In
 
     if( blockSum )
     {
-        partialBlockSize = 1 << 15;
+        partialBlockSize = depth == CV_16F ? halfBlockSize : (1 << 15);
         blockSize = std::min(blockSize, partialBlockSize);
         sbuf = (int*)(sq + cn);
         if( blockSqSum )

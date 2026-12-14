@@ -4020,6 +4020,36 @@ TEST(Core_MeanStdDev, four_channels_zero_mask)
     EXPECT_EQ(Scalar::all(0), sd);
 }
 
+// A constant CV_16F image has the exact mean of its half value and zero deviation. The float partial
+// sum used to run over 32768 values per channel, which needs more than the 24 bits a float holds
+// for an 11-bit half value, so the mean drifted and the deviation came out around 0.02.
+TEST(Core_MeanStdDev, constant_16F)
+{
+    const double values[] = { 0.7, 1.0, 0.1, 100.3, 1000.7 };
+    for (double v : values)
+        for (int cn = 1; cn <= 4; cn++)
+            for (int useMask = 0; useMask < 2; useMask++)
+            {
+                const double exact = (double)(float)cv::hfloat((float)v);
+                Mat src(512, 512, CV_MAKETYPE(CV_16F, cn), Scalar::all(v));
+                Mat mask;
+                if (useMask)
+                {
+                    mask.create(src.size(), CV_8U);
+                    for (int y = 0; y < mask.rows; y++)
+                        for (int x = 0; x < mask.cols; x++)
+                            mask.at<uchar>(y, x) = (uchar)((x + y) % 3 != 0);
+                }
+                Scalar m, sd;
+                meanStdDev(src, m, sd, mask);
+                for (int k = 0; k < cn; k++)
+                {
+                    EXPECT_NEAR(exact, m[k], 1e-12 * exact) << "v=" << v << " cn=" << cn << " mask=" << useMask;
+                    EXPECT_NEAR(0., sd[k], 1e-6 * exact) << "v=" << v << " cn=" << cn << " mask=" << useMask;
+                }
+            }
+}
+
 TEST(Core_MeanStdDev, bool_input)
 {
     uchar src_buf[] = { 0, 1, 0, 255, 1, 0 };   // any non-zero byte means true
