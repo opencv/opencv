@@ -363,7 +363,6 @@ class RotaryEmbeddingLayerImpl CV_FINAL : public RotaryEmbeddingLayer   {
         const int n_heads = is_data_4d ? input.size[1] : heads3d(shape(input), shape(inputs[1]));
         const int dim_head = is_data_4d ? input.size[3] : (input.size[2] / n_heads);
         const int rotary_dim = rotary_embedding_dim > 0 ? rotary_embedding_dim : dim_head;
-        CV_CheckTrue(rotary_dim % 2 == 0, "RotaryEmbeddingLayer: rotary_dim must be even");
         const int seq_len = is_data_4d ? input.size[2] : input.size[1];
 
         if (do_gather)

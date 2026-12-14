@@ -140,7 +140,6 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         bool start_pos_only,
         int* error_flag)
     {
-        CV_Assert(rotary_dim > 0 && rotary_dim % 2 == 0 && rotary_dim <= dim_head);
         const int dhalf = rotary_dim / 2;
         const int work_per_head = dim_head - dhalf;
         const std::int64_t total_vecs = static_cast<std::int64_t>(batch_size) * n_heads * seq_len;

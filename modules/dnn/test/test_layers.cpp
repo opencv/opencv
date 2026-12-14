@@ -1561,6 +1561,42 @@ TEST_P(Layer_Test_RotaryEmbedding, OddRotaryDim)
     net.setInput(Sn, "SIN");
     EXPECT_THROW(net.forward(), cv::Exception);
 }
+
+TEST_P(Layer_Test_RotaryEmbedding, SubgraphOutOfRange)
+{
+    const Backend backend = get<0>(GetParam());
+    const Target target = get<1>(GetParam());
+    requireRotaryEmbeddingSupport(backend, target);
+
+    const int B = 2, H = 4, S = 11, D = 32, Smax = 32;
+    const std::string modelPath = findDataFile("dnn/onnx/models/rotary_embedding_if_subgraph.onnx", true);
+    Mat X(MatShape{B, H, S, D}, CV_32F);
+    Mat Cos(MatShape{Smax, D / 2}, CV_32F);
+    Mat Sin(MatShape{Smax, D / 2}, CV_32F);
+    randu(X, -1.f, 1.f);
+    randu(Cos, -1.f, 1.f);
+    randu(Sin, -1.f, 1.f);
+
+    Mat condTrue(1, 1, CV_BoolC1, Scalar(1));
+    Mat badPos(MatShape{B, S}, CV_64S, Scalar(0));
+    badPos.at<int64_t>(0, S - 1) = Smax;  // out of [0, Smax)
+
+    Net net = readNetFromONNX(modelPath, ENGINE_OPENCV);
+    net.setPreferableBackend(backend);
+    net.setPreferableTarget(target);
+    net.setInput(condTrue, "COND");
+    net.setInput(X, "X");
+    net.setInput(Cos, "COS");
+    net.setInput(Sin, "SIN");
+    net.setInput(badPos, "POS");
+    expectRotaryEmbeddingOutOfRange(net, backend);
+
+    // Follow-up valid run confirms errorFlag was cleared after throwing from the subgraph
+    Mat goodPos(MatShape{B, S}, CV_64S, Scalar(0));
+    net.setInput(goodPos, "POS");
+    Mat out = net.forward();
+    EXPECT_EQ(shape(out), shape(X));
+}
 INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_RotaryEmbedding, rotaryEmbeddingBackendsAndTargets());
 
 TEST(Layer_Attention, rank4_input_matches_rank3)
