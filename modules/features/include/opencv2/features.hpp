@@ -1265,12 +1265,6 @@ protected:
     //! Collection of descriptors from train images.
     std::vector<Mat> trainDescCollection;
     std::vector<UMat> utrainDescCollection;
-    struct TrainDescInfo
-    {
-        bool isUMat;
-        size_t index;
-    };
-    std::vector<TrainDescInfo> trainDescCollectionOrder;
 };
 
 /** @brief Brute-force descriptor matcher.
@@ -1289,6 +1283,9 @@ public:
     CV_WRAP BFMatcher( int normType=NORM_L2, bool crossCheck=false );
 
     virtual ~BFMatcher() {}
+
+    virtual void add( InputArrayOfArrays descriptors ) CV_OVERRIDE;
+    virtual void clear() CV_OVERRIDE;
 
     virtual bool isMaskSupported() const CV_OVERRIDE { return !crossCheck; }
 
@@ -1315,6 +1312,15 @@ protected:
 
     int normType;
     bool crossCheck;
+
+    struct TrainDescInfo
+    {
+        bool isUMat;
+        size_t index;
+    };
+    std::vector<TrainDescInfo> trainDescCollectionOrder;
+
+    void checkTrainMasks( InputArrayOfArrays masks, int queryDescriptorsCount ) const;
 
 private:
     void convertTrainDescCollectionToMat();

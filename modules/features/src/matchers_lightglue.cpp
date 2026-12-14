@@ -197,7 +197,6 @@ protected:
         {
             matcher->trainDescCollection = trainDescCollection;
             matcher->utrainDescCollection = utrainDescCollection;
-            matcher->trainDescCollectionOrder = trainDescCollectionOrder;
         }
         return matcher;
     }

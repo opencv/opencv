@@ -544,36 +544,67 @@ void DescriptorMatcher::add( InputArrayOfArrays _descriptors )
     {
         std::vector<UMat> descriptors;
         _descriptors.getUMatVector( descriptors );
-        const size_t firstIndex = utrainDescCollection.size();
         utrainDescCollection.insert( utrainDescCollection.end(), descriptors.begin(), descriptors.end() );
-        for( size_t i = 0; i < descriptors.size(); i++ )
-            trainDescCollectionOrder.push_back( TrainDescInfo{true, firstIndex + i} );
     }
     else if( _descriptors.isUMat() )
     {
-        const size_t index = utrainDescCollection.size();
         utrainDescCollection.push_back( _descriptors.getUMat() );
-        trainDescCollectionOrder.push_back( TrainDescInfo{true, index} );
     }
     else if( _descriptors.isMatVector() )
     {
         std::vector<Mat> descriptors;
         _descriptors.getMatVector(descriptors);
-        const size_t firstIndex = trainDescCollection.size();
         trainDescCollection.insert( trainDescCollection.end(), descriptors.begin(), descriptors.end() );
-        for( size_t i = 0; i < descriptors.size(); i++ )
-            trainDescCollectionOrder.push_back( TrainDescInfo{false, firstIndex + i} );
     }
     else if( _descriptors.isMat() )
     {
-        const size_t index = trainDescCollection.size();
         trainDescCollection.push_back( _descriptors.getMat() );
-        trainDescCollectionOrder.push_back( TrainDescInfo{false, index} );
     }
     else
     {
         CV_Assert( _descriptors.isUMat() || _descriptors.isUMatVector() || _descriptors.isMat() || _descriptors.isMatVector() );
     }
+}
+
+void BFMatcher::add( InputArrayOfArrays _descriptors )
+{
+    std::vector<TrainDescInfo> addedOrder;
+    const size_t firstMatIndex = trainDescCollection.size();
+    const size_t firstUMatIndex = utrainDescCollection.size();
+
+    if( _descriptors.isUMatVector() )
+    {
+        std::vector<UMat> descriptors;
+        _descriptors.getUMatVector( descriptors );
+        addedOrder.reserve( descriptors.size() );
+        for( size_t i = 0; i < descriptors.size(); i++ )
+            addedOrder.push_back( TrainDescInfo{true, firstUMatIndex + i} );
+    }
+    else if( _descriptors.isUMat() )
+    {
+        addedOrder.push_back( TrainDescInfo{true, firstUMatIndex} );
+    }
+    else if( _descriptors.isMatVector() )
+    {
+        std::vector<Mat> descriptors;
+        _descriptors.getMatVector( descriptors );
+        addedOrder.reserve( descriptors.size() );
+        for( size_t i = 0; i < descriptors.size(); i++ )
+            addedOrder.push_back( TrainDescInfo{false, firstMatIndex + i} );
+    }
+    else if( _descriptors.isMat() )
+    {
+        addedOrder.push_back( TrainDescInfo{false, firstMatIndex} );
+    }
+    else
+    {
+        CV_Assert( _descriptors.isUMat() || _descriptors.isUMatVector() ||
+                   _descriptors.isMat() || _descriptors.isMatVector() );
+    }
+
+    trainDescCollectionOrder.reserve( trainDescCollectionOrder.size() + addedOrder.size() );
+    DescriptorMatcher::add( _descriptors );
+    trainDescCollectionOrder.insert( trainDescCollectionOrder.end(), addedOrder.begin(), addedOrder.end() );
 }
 
 const std::vector<Mat>& DescriptorMatcher::getTrainDescriptors() const
@@ -585,6 +616,11 @@ void DescriptorMatcher::clear()
 {
     utrainDescCollection.clear();
     trainDescCollection.clear();
+}
+
+void BFMatcher::clear()
+{
+    DescriptorMatcher::clear();
     trainDescCollectionOrder.clear();
 }
 
@@ -649,22 +685,28 @@ void DescriptorMatcher::checkMasks( InputArrayOfArrays _masks, int queryDescript
     if( isMaskSupported() && !masks.empty() )
     {
         // Check masks
-        const size_t imageCount = trainDescCollectionOrder.size();
+        const size_t imageCount = trainDescCollection.size() + utrainDescCollection.size();
         CV_Assert( masks.size() == imageCount );
+        const bool matOnly = utrainDescCollection.empty();
+        const bool umatOnly = trainDescCollection.empty();
+        if( !matOnly && !umatOnly )
+            return;
+
         for( size_t i = 0; i < imageCount; i++ )
         {
             if (masks[i].empty())
                 continue;
-            const TrainDescInfo& info = trainDescCollectionOrder[i];
-            const bool hasTrainDesc = info.isUMat ? !utrainDescCollection[info.index].empty() :
-                !trainDescCollection[info.index].empty();
-            if( !hasTrainDesc )
+
+            if( matOnly && trainDescCollection[i].empty() )
                 continue;
-            const int rows = info.isUMat ? (int)utrainDescCollection[info.index].rows :
-                trainDescCollection[info.index].rows;
-            CV_Assert(masks[i].type() == CV_8UC1
-                && masks[i].rows == queryDescriptorsCount
-                && masks[i].cols == rows);
+            if( umatOnly && utrainDescCollection[i].empty() )
+                continue;
+
+            CV_Assert( masks[i].type() == CV_8UC1 && masks[i].rows == queryDescriptorsCount );
+            if( matOnly )
+                CV_Assert( masks[i].cols == trainDescCollection[i].rows );
+            else if( umatOnly )
+                CV_Assert( masks[i].cols == utrainDescCollection[i].rows );
         }
     }
 }
@@ -758,6 +800,37 @@ Ptr<DescriptorMatcher> BFMatcher::clone( bool emptyTrainData ) const
         matcher->trainDescCollectionOrder = trainDescCollectionOrder;
     }
     return matcher;
+}
+
+void BFMatcher::checkTrainMasks( InputArrayOfArrays masks, int queryDescriptorsCount ) const
+{
+    DescriptorMatcher::checkMasks( masks, queryDescriptorsCount );
+    CV_Assert( trainDescCollectionOrder.size() == trainDescCollection.size() + utrainDescCollection.size() );
+
+    if( !isMaskSupported() )
+        return;
+
+    std::vector<Mat> matMasks;
+    masks.getMatVector( matMasks );
+    if( matMasks.empty() )
+        return;
+
+    for( size_t i = 0; i < trainDescCollectionOrder.size(); i++ )
+    {
+        if( matMasks[i].empty() )
+            continue;
+
+        const TrainDescInfo& info = trainDescCollectionOrder[i];
+        const bool hasTrainDesc = info.isUMat ? !utrainDescCollection[info.index].empty() :
+            !trainDescCollection[info.index].empty();
+        if( !hasTrainDesc )
+            continue;
+
+        CV_Assert( matMasks[i].type() == CV_8UC1 && matMasks[i].rows == queryDescriptorsCount );
+        const int rows = info.isUMat ? (int)utrainDescCollection[info.index].rows :
+            trainDescCollection[info.index].rows;
+        CV_Assert( matMasks[i].cols == rows );
+    }
 }
 
 void BFMatcher::convertTrainDescCollectionToMat()
@@ -971,6 +1044,8 @@ void BFMatcher::knnMatchImpl( InputArray _queryDescriptors, std::vector<std::vec
         trainDescCollection[firstTrain.index].type();
     CV_Assert( _queryDescriptors.type() == trainDescType );
 
+    checkTrainMasks( _masks, _queryDescriptors.size().height );
+
     std::vector<Mat> masks;
     _masks.getMatVector(masks);
 
@@ -1100,6 +1175,8 @@ void BFMatcher::radiusMatchImpl( InputArray _queryDescriptors, std::vector<std::
     const int trainDescType = firstTrain.isUMat ? utrainDescCollection[firstTrain.index].type() :
         trainDescCollection[firstTrain.index].type();
     CV_Assert( _queryDescriptors.type() == trainDescType );
+
+    checkTrainMasks( _masks, _queryDescriptors.size().height );
 
     std::vector<Mat> masks;
     _masks.getMatVector(masks);
