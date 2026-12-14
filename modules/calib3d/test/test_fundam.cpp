@@ -1694,6 +1694,20 @@ TEST(Calib3d_Rodrigues, small_and_near_pi_angles)
         }
     }
 }
+
+// Float pi is slightly above pi, so R carries a sine at the float rounding level.
+// The result keeps the previous sign convention instead of following that sine.
+TEST(Calib3d_Rodrigues, float_pi_keeps_axis_sign)
+{
+    for (int i = 0; i < 3; i++)
+    {
+        Mat r = Mat::zeros(3, 1, CV_32F), R, r2;
+        r.at<float>(i) = (float)CV_PI;
+        cv::Rodrigues(r, R);
+        cv::Rodrigues(R, r2);
+        EXPECT_LE(cvtest::norm(r, r2, NORM_INF), 1e-6) << "axis " << i << ", r2 = " << r2.t();
+    }
+}
 TEST(Calib3d_FindFundamentalMat, accuracy) { CV_FundamentalMatTest test; test.safe_run(); }
 TEST(Calib3d_ConvertHomogeneoous, accuracy) { CV_ConvertHomogeneousTest test; test.safe_run(); }
 TEST(Calib3d_ComputeEpilines, accuracy) { CV_ComputeEpilinesTest test; test.safe_run(); }

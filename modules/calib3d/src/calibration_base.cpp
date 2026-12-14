@@ -255,12 +255,18 @@ void cv::Rodrigues(InputArray _src, OutputArray _dst, OutputArray _jacobian)
             }
             else
             {
-                // near pi: axis from the symmetric part, sign from r
+                // near pi: axis from the symmetric part, sign from r.
+                // When r is at the rounding level of the input (e.g. float pi), keep the
+                // previous convention: the first non-zero component of the axis is positive.
                 Matx33d B = (R + R.t())*0.5 - c*Matx33d::eye();
                 int k = B(0, 0) >= B(1, 1) ? (B(0, 0) >= B(2, 2) ? 0 : 2) : (B(1, 1) >= B(2, 2) ? 1 : 2);
                 Point3d n(B(0, k), B(1, k), B(2, k));
                 n *= 1./norm(n);
-                if( n.dot(r) < 0 )
+                double d = n.dot(r), noise = 4*(depth == CV_32F ? FLT_EPSILON : DBL_EPSILON);
+                const double tol = 1e-6;
+                bool flip = std::abs(d) > noise ? d < 0 :
+                    std::abs(n.x) > tol ? n.x < 0 : std::abs(n.y) > tol ? n.y < 0 : n.z < 0;
+                if( flip )
                     n = -n;
                 r = n*theta;
             }
