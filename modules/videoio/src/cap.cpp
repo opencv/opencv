@@ -521,9 +521,21 @@ void VideoCapture::release()
     icap.release();
 }
 
+// Replace a PrefetchCapture that has nothing left to deliver with its backend.
+static void unwrapIdlePrefetch(Ptr<IVideoCapture>& icap, bool currentConsumed)
+{
+    Ptr<PrefetchCapture> prefetch = icap.dynamicCast<PrefetchCapture>();
+    if (!prefetch)
+        return;
+    Ptr<IVideoCapture> backend = prefetch->idleBackend(currentConsumed);
+    if (backend)
+        icap = backend;
+}
+
 bool VideoCapture::grab()
 {
     CV_INSTRUMENT_REGION();
+    unwrapIdlePrefetch(icap, true);
     bool ret = !icap.empty() ? icap->grabFrame() : false;
     if (!ret && throwOnFail)
     {
@@ -636,10 +648,12 @@ bool VideoCapture::set(int propId, double value)
             return false;
         if (depth == 0)
         {
-            // Keep the decorator in place so frames already decoded are still
-            // delivered; it becomes a pass-through once its queue drains.
+            // Frames already decoded are still delivered; grab() unwraps once they are read.
             if (prefetch)
+            {
                 prefetch->disablePrefetch();
+                unwrapIdlePrefetch(icap, false);
+            }
             return true;
         }
         if (!isPrefetchSupported(icap))
@@ -700,8 +714,8 @@ bool VideoCapture::waitAny(const std::vector<VideoCapture>& streams,
 
     for (size_t i = 0; i < streams.size(); ++i)
     {
-        Ptr<PrefetchCapture> prefetch = streams[i].icap.dynamicCast<PrefetchCapture>();
-        if (prefetch && prefetch->isPrefetching())
+        // Also covers a disabled capture whose queued frames have not been read yet.
+        if (streams[i].icap.dynamicCast<PrefetchCapture>())
             CV_Error(Error::StsBadArg, "VideoCapture::waitAny() is not supported with CAP_PROP_PREFETCH_FRAMES enabled");
     }
 

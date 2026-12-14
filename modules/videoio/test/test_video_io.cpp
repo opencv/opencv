@@ -706,7 +706,7 @@ static void openBunnyOrSkip(VideoCapture& cap, VideoCaptureAPIs apiPref)
     if (!videoio_registry::hasBackend(apiPref))
         throw SkipTestException(cv::String("Backend is not available/disabled: ") + cv::videoio_registry::getBackendName(apiPref));
 
-    const String video_file = BunnyParameters::getFilename(String(".avi"));
+    const String video_file = BunnyParameters::getFilename(apiPref == CAP_OPENCV_MJPEG ? String(".mjpg.avi") : String(".avi"));
     EXPECT_NO_THROW(cap.open(video_file, apiPref));
     if (!cap.isOpened())
         throw SkipTestException(cv::String("Backend can't open the video: ") + video_file);
@@ -848,10 +848,23 @@ TEST_P(prefetch_capture, disable_resumes_direct_read)
 
     ASSERT_TRUE(cap.set(CAP_PROP_PREFETCH_FRAMES, 0));
 
-    for (int i = 0; i < 5; i++)
+    // At most depth + 1 frames stay queued, so depth + 2 reads drain them and unwrap the backend.
+    for (int i = 0; i < 6; i++)
     {
         ASSERT_NO_THROW(cap >> frame);
         ASSERT_FALSE(frame.empty()) << i;
+    }
+
+    // waitAny() now reaches the backend instead of rejecting a leftover PrefetchCapture.
+    std::vector<VideoCapture> streams(1, cap);
+    std::vector<int> ready;
+    try
+    {
+        VideoCapture::waitAny(streams, ready, 1000000);
+    }
+    catch (const cv::Exception& e)
+    {
+        EXPECT_NE(Error::StsBadArg, e.code) << e.what();
     }
 }
 
@@ -964,6 +977,7 @@ TEST_P(prefetch_capture, seek_discards_queued_frames)
     openBunnyOrSkip(direct, apiPref);
     if (!direct.set(CAP_PROP_POS_FRAMES, target))
         throw SkipTestException("Backend cannot seek");
+    const int posAfterSeek = (int)direct.get(CAP_PROP_POS_FRAMES);
     Mat expected;
     ASSERT_NO_THROW(direct >> expected);
     ASSERT_FALSE(expected.empty());
@@ -980,6 +994,7 @@ TEST_P(prefetch_capture, seek_discards_queued_frames)
     }
 
     ASSERT_TRUE(cap.set(CAP_PROP_POS_FRAMES, target));
+    EXPECT_EQ(posAfterSeek, (int)cap.get(CAP_PROP_POS_FRAMES)) << "worker read past the seek target";
     ASSERT_NO_THROW(cap >> frame);
     ASSERT_FALSE(frame.empty());
     EXPECT_EQ(0, cv::norm(expected, frame, NORM_INF)) << "stale pre-seek frame returned";
@@ -1134,9 +1149,10 @@ TEST_P(prefetch_capture, hw_acceleration_is_rejected)
     EXPECT_FALSE(cap.set(CAP_PROP_PREFETCH_FRAMES, 4));
 }
 
-static VideoCaptureAPIs thread_affine_apis[] = {CAP_MSMF, CAP_DSHOW, CAP_OBSENSOR, CAP_AVFOUNDATION};
+static VideoCaptureAPIs prefetch_unsupported_apis[] = {CAP_MSMF, CAP_DSHOW, CAP_OBSENSOR, CAP_AVFOUNDATION, CAP_GSTREAMER};
 
-static VideoCaptureAPIs prefetch_apis[] = {CAP_FFMPEG};
+// CAP_IMAGES is covered in test_images.cpp, it needs a generated image sequence.
+static VideoCaptureAPIs prefetch_apis[] = {CAP_FFMPEG, CAP_OPENCV_MJPEG};
 
 typedef testing::TestWithParam<VideoCaptureAPIs> prefetch_unsupported;
 
@@ -1154,7 +1170,7 @@ inline static std::string prefetch_unsupported_name_printer(const testing::TestP
     return os.str();
 }
 
-INSTANTIATE_TEST_CASE_P(videoio, prefetch_unsupported, testing::ValuesIn(thread_affine_apis), prefetch_unsupported_name_printer);
+INSTANTIATE_TEST_CASE_P(videoio, prefetch_unsupported, testing::ValuesIn(prefetch_unsupported_apis), prefetch_unsupported_name_printer);
 
 INSTANTIATE_TEST_CASE_P(videoio, prefetch_capture, testing::ValuesIn(prefetch_apis), safe_capture_name_printer);
 

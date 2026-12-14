@@ -212,12 +212,20 @@ public:
 
     ~PrefetchCapture() CV_OVERRIDE { stopWorker(); }
 
-    // Stops the worker but keeps serving queued frames until the queue is empty,
-    // then reads straight from the backend. Unwrapping here would lose those frames.
+    // Stops the worker; queued frames are still served until VideoCapture unwraps the backend.
     void disablePrefetch()
     {
         stopWorker();
         prefetchDepth = 0;
+    }
+
+    // The backend once prefetching is off and nothing queued is left to deliver, otherwise null.
+    Ptr<IVideoCapture> idleBackend(bool currentConsumed) const
+    {
+        std::unique_lock<std::mutex> lock(prefetchMutex);
+        if (prefetchDepth != 0 || !prefetchQueue.empty() || (currentIsQueued && !currentConsumed))
+            return Ptr<IVideoCapture>();
+        return inner;
     }
 
     // Prefetching is active while the worker runs or frames are still queued.
@@ -244,7 +252,8 @@ public:
 
     bool setProperty(int propId, double value) CV_OVERRIDE
     {
-        Pause pause(*this);
+        // The next grabFrame() restarts the worker, so position reads stay on the seek target until then.
+        stopWorker();
         switch (propId)
         {
             case cv::CAP_PROP_PREFETCH_FRAMES:
@@ -346,30 +355,6 @@ private:
                 return static_cast<int>(i);
         return -1;
     }
-
-    struct Pause
-    {
-        PrefetchCapture& cap;
-        Pause(PrefetchCapture& c) : cap(c)
-        {
-            cap.stopWorker();
-        }
-        ~Pause()
-        {
-            try
-            {
-                cap.startWorker();
-            }
-            catch (const std::exception& e)
-            {
-                CV_LOG_WARNING(NULL, "VIDEOIO: can't restart prefetch worker: " << e.what());
-            }
-            catch (...)
-            {
-                CV_LOG_WARNING(NULL, "VIDEOIO: can't restart prefetch worker: unknown C++ exception");
-            }
-        }
-    };
 
     bool ensureWorker()
     {
