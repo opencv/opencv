@@ -2623,6 +2623,44 @@ TEST_P(Calib_CalibrateCameraWeighted, weightLayouts)
     }
 }
 
+TEST_P(Calib_CalibrateCameraWeighted, robustLossUnequalWeights)
+{
+    std::vector<std::vector<cv::Point3f>> objectPoints;
+    std::vector<std::vector<cv::Point2f>> imagePoints;
+    makeWeightedCalibViews(objectPoints, imagePoints);
+
+    std::vector<std::vector<cv::Point2f>> weights(imagePoints.size()), weights2(imagePoints.size());
+    for (size_t i = 0; i < imagePoints.size(); i++)
+    {
+        weights[i].assign(imagePoints[i].size(), cv::Point2f(1.f, 2.f));
+        weights2[i].assign(imagePoints[i].size(), cv::Point2f(2.f, 4.f));
+    }
+    cv::CalibrationLossParams huber;
+    huber.lossType = cv::DIST_HUBER;
+
+    // noise is ~0.1 px, below lossScale, so Huber should not move the minimum
+    cv::Matx33d Kw, Kh;
+    cv::Mat sw, sh;
+    calibrateWeighted(objectPoints, imagePoints, GetParam(), weights, Kw, sw);
+    calibrateWeighted(objectPoints, imagePoints, GetParam(), weights, Kh, sh, huber);
+    EXPECT_LE(cv::norm(Kw, Kh, NORM_INF), 1e-2);
+    EXPECT_LE(cv::norm(sw, sh, NORM_INF), 1e-5);
+
+    addWeightedCalibOutliers(imagePoints);
+    cv::Matx33d Kplain, Krobust, Krobust2;
+    cv::Mat splain, srobust, srobust2;
+    calibrateWeighted(objectPoints, imagePoints, GetParam(), weights, Kplain, splain);
+    calibrateWeighted(objectPoints, imagePoints, GetParam(), weights, Krobust, srobust, huber);
+    calibrateWeighted(objectPoints, imagePoints, GetParam(), weights2, Krobust2, srobust2, huber);
+
+    double errPlain = cv::norm(Kplain, Kh, NORM_INF);
+    double errRobust = cv::norm(Krobust, Kh, NORM_INF);
+    EXPECT_GT(errPlain, 1.0);
+    EXPECT_LT(errRobust, 1.0) << "plain: " << errPlain;
+    EXPECT_TRUE(cv::checkRange(srobust));
+    EXPECT_LE(cv::norm(Krobust, Krobust2, NORM_INF), 1e-6);
+}
+
 INSTANTIATE_TEST_CASE_P(/**/, Calib_CalibrateCameraWeighted,
                         testing::Values(0, (int)cv::CALIB_DISABLE_SCHUR_COMPLEMENT));
 
