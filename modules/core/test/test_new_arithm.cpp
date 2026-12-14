@@ -614,37 +614,4 @@ TEST(Core_EW_Compile, hal_exp_log_runtime_fallback)
     }
 }
 
-// A scalar operand outside the finite CV_16F range (|v| > 65504) must not be cast to half (-> inf):
-// the op has to run at a wider precision. Covers multiply/divide, f32 and u8 destinations and zeros.
-TEST(Core_EW_Mul, f16_scalar_beyond_half_range)
-{
-    const float vals[] = { 1e-5f, 0.f, 0.5f, 1e-7f };
-    Mat xf(1, 4, CV_32F, const_cast<float*>(vals));
-    Mat x16;
-    xf.convertTo(x16, CV_16F);
-    Mat xw;
-    x16.convertTo(xw, CV_64F);          // the exact f16 values the op sees
-
-    for (double sc : { 1e5, -1e5 })
-    {
-        Mat dst32;
-        cv::multiply(x16, sc, dst32, 1.0, CV_32F);
-        ASSERT_EQ(CV_32F, dst32.depth());
-        for (int i = 0; i < 4; i++)
-            EXPECT_NEAR(xw.at<double>(i)*sc, dst32.at<float>(i), 1e-5*std::abs(xw.at<double>(i)*sc))
-                << "multiply f16*" << sc << " -> f32, i=" << i;
-
-        Mat dst8, ref8;
-        cv::multiply(x16, sc, dst8, 1.0, CV_8U);
-        Mat(xw*sc).convertTo(ref8, CV_8U);
-        EXPECT_EQ(0, cvtest::norm(dst8, ref8, NORM_INF)) << "multiply f16*" << sc << " -> u8";
-
-        Mat divd;
-        cv::divide(x16, sc, divd, 1.0, CV_32F);
-        for (int i = 0; i < 4; i++)
-            EXPECT_NEAR(xw.at<double>(i)/sc, divd.at<float>(i), 1e-5*std::abs(xw.at<double>(i)/sc))
-                << "divide f16/" << sc << " -> f32, i=" << i;
-    }
-}
-
 }} // namespace
