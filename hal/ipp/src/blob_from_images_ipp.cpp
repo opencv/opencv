@@ -435,8 +435,9 @@ int ipp_hal_blobFromImages(const uchar* const* src_data, const size_t* src_step,
     const bool needResize = g.rsize != cv::Size(width, height);
 
 #if !defined(IPP_CALLS_ENFORCED)
-    // Left to the OpenCV implementation: a single channel NCHW blob with mean or scale, and the LANCZOS4 resize
-    if ((layout == cv::DATA_LAYOUT_NCHW && channels == 1 && needMeanScale) ||
+    // Left to the OpenCV implementation: an NCHW blob with mean or scale (any image without a resize, a single channel
+    // image also with a resize), and the LANCZOS4 resize
+    if ((layout == cv::DATA_LAYOUT_NCHW && needMeanScale && (channels == 1 || !needResize)) ||
         (needResize && (interpolation & cv::INTER_MAX) == cv::INTER_LANCZOS4))
         return CV_HAL_ERROR_NOT_IMPLEMENTED;
 #endif
