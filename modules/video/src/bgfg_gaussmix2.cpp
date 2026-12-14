@@ -340,6 +340,7 @@ protected:
     UMat u_bgmodelUsedModes;
 
     mutable ocl::Kernel kernel_apply;
+    mutable ocl::Kernel kernel_apply_known_fg;
     mutable ocl::Kernel kernel_getBg;
 #endif
 
@@ -399,8 +400,8 @@ protected:
 
 #ifdef HAVE_OPENCL
     bool ocl_getBackgroundImage(OutputArray backgroundImage) const;
-    bool ocl_apply(InputArray _image, OutputArray _fgmask, double learningRate=-1);
-    void create_ocl_apply_kernel();
+    bool ocl_apply(InputArray _image, InputArray _knownForegroundMask, OutputArray _fgmask, double learningRate=-1);
+    void create_ocl_apply_kernel(bool withKnownFg = false);
 #endif
 };
 
@@ -786,12 +787,30 @@ public:
 
 #ifdef HAVE_OPENCL
 
-bool BackgroundSubtractorMOG2Impl::ocl_apply(InputArray _image, OutputArray _fgmask, double learningRate)
+bool BackgroundSubtractorMOG2Impl::ocl_apply(InputArray _image, InputArray _knownForegroundMask, OutputArray _fgmask, double learningRate)
 {
+    UMat knownFgMask;
+    if (!_knownForegroundMask.empty())
+    {
+        CV_Assert(_knownForegroundMask.type() == CV_8UC1);
+        CV_Assert(_knownForegroundMask.size() == _image.size());
+        knownFgMask = _knownForegroundMask.getUMat();
+    }
+
     bool needToInitialize = nframes == 0 || learningRate >= 1 || _image.size() != frameSize || _image.type() != frameType;
 
     if( needToInitialize )
+    {
         initialize(_image.size(), _image.type());
+        if (!opencl_ON)
+            return false;
+    }
+
+    ocl::Kernel& kernel = knownFgMask.empty() ? kernel_apply : kernel_apply_known_fg;
+    if (kernel.empty() && !knownFgMask.empty())
+        create_ocl_apply_kernel(true);
+    if (kernel.empty())
+        return false;
 
     ++nframes;
     learningRate = learningRate >= 0 && nframes > 1 ? learningRate : 1./std::min( 2*nframes, history );
@@ -808,29 +827,31 @@ bool BackgroundSubtractorMOG2Impl::ocl_apply(InputArray _image, OutputArray _fgm
     float varMin = MIN(fVarMin, fVarMax);
 
     int idxArg = 0;
-    idxArg = kernel_apply.set(idxArg, ocl::KernelArg::ReadOnly(frame));
-    idxArg = kernel_apply.set(idxArg, ocl::KernelArg::PtrReadWrite(u_bgmodelUsedModes));
-    idxArg = kernel_apply.set(idxArg, ocl::KernelArg::PtrReadWrite(u_weight));
-    idxArg = kernel_apply.set(idxArg, ocl::KernelArg::PtrReadWrite(u_mean));
-    idxArg = kernel_apply.set(idxArg, ocl::KernelArg::PtrReadWrite(u_variance));
-    idxArg = kernel_apply.set(idxArg, ocl::KernelArg::WriteOnlyNoSize(fgmask));
+    idxArg = kernel.set(idxArg, ocl::KernelArg::ReadOnly(frame));
+    idxArg = kernel.set(idxArg, ocl::KernelArg::PtrReadWrite(u_bgmodelUsedModes));
+    idxArg = kernel.set(idxArg, ocl::KernelArg::PtrReadWrite(u_weight));
+    idxArg = kernel.set(idxArg, ocl::KernelArg::PtrReadWrite(u_mean));
+    idxArg = kernel.set(idxArg, ocl::KernelArg::PtrReadWrite(u_variance));
+    idxArg = kernel.set(idxArg, ocl::KernelArg::WriteOnlyNoSize(fgmask));
 
-    idxArg = kernel_apply.set(idxArg, (float)learningRate);        //alphaT
-    idxArg = kernel_apply.set(idxArg, (float)alpha1);
-    idxArg = kernel_apply.set(idxArg, (float)(-learningRate*fCT));   //prune
+    idxArg = kernel.set(idxArg, (float)learningRate);        //alphaT
+    idxArg = kernel.set(idxArg, (float)alpha1);
+    idxArg = kernel.set(idxArg, (float)(-learningRate*fCT));   //prune
 
-    idxArg = kernel_apply.set(idxArg, (float)varThreshold); //c_Tb
-    idxArg = kernel_apply.set(idxArg, backgroundRatio);     //c_TB
-    idxArg = kernel_apply.set(idxArg, varThresholdGen);     //c_Tg
-    idxArg = kernel_apply.set(idxArg, varMin);
-    idxArg = kernel_apply.set(idxArg, varMax);
-    idxArg = kernel_apply.set(idxArg, fVarInit);
-    idxArg = kernel_apply.set(idxArg, fTau);
+    idxArg = kernel.set(idxArg, (float)varThreshold); //c_Tb
+    idxArg = kernel.set(idxArg, backgroundRatio);     //c_TB
+    idxArg = kernel.set(idxArg, varThresholdGen);     //c_Tg
+    idxArg = kernel.set(idxArg, varMin);
+    idxArg = kernel.set(idxArg, varMax);
+    idxArg = kernel.set(idxArg, fVarInit);
+    idxArg = kernel.set(idxArg, fTau);
     if (bShadowDetection)
-        kernel_apply.set(idxArg, nShadowDetection);
+        idxArg = kernel.set(idxArg, nShadowDetection);
+    if (!knownFgMask.empty())
+        kernel.set(idxArg, ocl::KernelArg::ReadOnlyNoSize(knownFgMask));
 
     size_t globalsize[] = {(size_t)frame.cols, (size_t)frame.rows, 1};
-    return kernel_apply.run(2, globalsize, NULL, true);
+    return kernel.run(2, globalsize, NULL, true);
 }
 
 bool BackgroundSubtractorMOG2Impl::ocl_getBackgroundImage(OutputArray _backgroundImage) const
@@ -850,12 +871,20 @@ bool BackgroundSubtractorMOG2Impl::ocl_getBackgroundImage(OutputArray _backgroun
     return kernel_getBg.run(2, globalsize, NULL, false);
 }
 
-void BackgroundSubtractorMOG2Impl::create_ocl_apply_kernel()
+void BackgroundSubtractorMOG2Impl::create_ocl_apply_kernel(bool withKnownFg)
 {
     int nchannels = CV_MAT_CN(frameType);
     bool isFloat = CV_MAKETYPE(CV_32F,nchannels) == frameType;
-    String opts = format("-D CN=%d -D FL=%d -D NMIXTURES=%d%s", nchannels, isFloat, nmixtures, bShadowDetection ? " -D SHADOW_DETECT" : "");
-    kernel_apply.create("mog2_kernel", ocl::video::bgfg_mog2_oclsrc, opts);
+    String opts = format("-D CN=%d -D FL=%d -D NMIXTURES=%d%s%s", nchannels, isFloat, nmixtures,
+                         bShadowDetection ? " -D SHADOW_DETECT" : "",
+                         withKnownFg ? " -D KNOWN_FG_MASK" : "");
+    if (withKnownFg)
+        kernel_apply_known_fg.create("mog2_kernel", ocl::video::bgfg_mog2_oclsrc, opts);
+    else
+    {
+        kernel_apply.create("mog2_kernel", ocl::video::bgfg_mog2_oclsrc, opts);
+        kernel_apply_known_fg = ocl::Kernel();
+    }
 }
 
 #endif
@@ -872,7 +901,7 @@ void BackgroundSubtractorMOG2Impl::apply(InputArray _image, InputArray _knownFor
 #ifdef HAVE_OPENCL
     if (opencl_ON)
     {
-        CV_OCL_RUN(_knownForegroundMask.empty() && _fgmask.isUMat(), ocl_apply(_image, _fgmask, learningRate))
+        CV_OCL_RUN(_fgmask.isUMat(), ocl_apply(_image, _knownForegroundMask, _fgmask, learningRate))
 
         opencl_ON = false;
         nframes = 0;

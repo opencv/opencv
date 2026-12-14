@@ -49,6 +49,9 @@ __kernel void mog2_kernel(__global const uchar* frame, int frame_step, int frame
 #ifdef SHADOW_DETECT
                           , uchar c_shadowVal
 #endif
+#ifdef KNOWN_FG_MASK
+                          , __global const uchar* knownFg, int knownFg_step, int knownFg_offset
+#endif
                           )
 {
     int x = get_global_id(0);
@@ -56,6 +59,13 @@ __kernel void mog2_kernel(__global const uchar* frame, int frame_step, int frame
 
     if( x < frame_col && y < frame_row)
     {
+#ifdef KNOWN_FG_MASK
+        if (knownFg[mad24(y, knownFg_step, x + knownFg_offset)] > 0)
+        {
+            fgmask[mad24(y, fgmask_step, x + fgmask_offset)] = 255;
+            return;
+        }
+#endif
         #if FL==0
         __global const uchar* _frame = (frame + mad24(y, frame_step, mad24(x, CN, frame_offset)));
         #else

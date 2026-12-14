@@ -332,6 +332,7 @@ protected:
     UMat u_nNextLongUpdate;
 
     mutable ocl::Kernel kernel_apply;
+    mutable ocl::Kernel kernel_apply_known_fg;
     mutable ocl::Kernel kernel_getBg;
 #endif
 
@@ -339,8 +340,8 @@ protected:
 
 #ifdef HAVE_OPENCL
     bool ocl_getBackgroundImage(OutputArray backgroundImage) const;
-    bool ocl_apply(InputArray _image, OutputArray _fgmask, double learningRate=-1);
-    void create_ocl_apply_kernel();
+    bool ocl_apply(InputArray _image, InputArray _knownForegroundMask, OutputArray _fgmask, double learningRate=-1);
+    void create_ocl_apply_kernel(bool withKnownFg = false);
 #endif
 };
 
@@ -645,12 +646,30 @@ public:
 };
 
 #ifdef HAVE_OPENCL
-bool BackgroundSubtractorKNNImpl::ocl_apply(InputArray _image, OutputArray _fgmask, double learningRate)
+bool BackgroundSubtractorKNNImpl::ocl_apply(InputArray _image, InputArray _knownForegroundMask, OutputArray _fgmask, double learningRate)
 {
+    UMat knownFgMask;
+    if (!_knownForegroundMask.empty())
+    {
+        CV_Assert(_knownForegroundMask.type() == CV_8UC1);
+        CV_Assert(_knownForegroundMask.size() == _image.size());
+        knownFgMask = _knownForegroundMask.getUMat();
+    }
+
     bool needToInitialize = nframes == 0 || learningRate >= 1 || _image.size() != frameSize || _image.type() != frameType;
 
     if( needToInitialize )
+    {
         initialize(_image.size(), _image.type());
+        if (!opencl_ON)
+            return false;
+    }
+
+    ocl::Kernel& kernel = knownFgMask.empty() ? kernel_apply : kernel_apply_known_fg;
+    if (kernel.empty() && !knownFgMask.empty())
+        create_ocl_apply_kernel(true);
+    if (kernel.empty())
+        return false;
 
     ++nframes;
     learningRate = learningRate >= 0 && nframes > 1 ? learningRate : 1./std::min( 2*nframes, history );
@@ -675,28 +694,30 @@ bool BackgroundSubtractorKNNImpl::ocl_apply(InputArray _image, OutputArray _fgma
     int nLongUpdate = (Klong/nN)+1;
 
     int idxArg = 0;
-    idxArg = kernel_apply.set(idxArg, ocl::KernelArg::ReadOnly(frame));
-    idxArg = kernel_apply.set(idxArg, ocl::KernelArg::PtrReadOnly(u_nNextLongUpdate));
-    idxArg = kernel_apply.set(idxArg, ocl::KernelArg::PtrReadOnly(u_nNextMidUpdate));
-    idxArg = kernel_apply.set(idxArg, ocl::KernelArg::PtrReadOnly(u_nNextShortUpdate));
-    idxArg = kernel_apply.set(idxArg, ocl::KernelArg::PtrReadWrite(u_aModelIndexLong));
-    idxArg = kernel_apply.set(idxArg, ocl::KernelArg::PtrReadWrite(u_aModelIndexMid));
-    idxArg = kernel_apply.set(idxArg, ocl::KernelArg::PtrReadWrite(u_aModelIndexShort));
-    idxArg = kernel_apply.set(idxArg, ocl::KernelArg::PtrReadWrite(u_flag));
-    idxArg = kernel_apply.set(idxArg, ocl::KernelArg::PtrReadWrite(u_sample));
-    idxArg = kernel_apply.set(idxArg, ocl::KernelArg::WriteOnlyNoSize(fgmask));
+    idxArg = kernel.set(idxArg, ocl::KernelArg::ReadOnly(frame));
+    idxArg = kernel.set(idxArg, ocl::KernelArg::PtrReadOnly(u_nNextLongUpdate));
+    idxArg = kernel.set(idxArg, ocl::KernelArg::PtrReadOnly(u_nNextMidUpdate));
+    idxArg = kernel.set(idxArg, ocl::KernelArg::PtrReadOnly(u_nNextShortUpdate));
+    idxArg = kernel.set(idxArg, ocl::KernelArg::PtrReadWrite(u_aModelIndexLong));
+    idxArg = kernel.set(idxArg, ocl::KernelArg::PtrReadWrite(u_aModelIndexMid));
+    idxArg = kernel.set(idxArg, ocl::KernelArg::PtrReadWrite(u_aModelIndexShort));
+    idxArg = kernel.set(idxArg, ocl::KernelArg::PtrReadWrite(u_flag));
+    idxArg = kernel.set(idxArg, ocl::KernelArg::PtrReadWrite(u_sample));
+    idxArg = kernel.set(idxArg, ocl::KernelArg::WriteOnlyNoSize(fgmask));
 
-    idxArg = kernel_apply.set(idxArg, nLongCounter);
-    idxArg = kernel_apply.set(idxArg, nMidCounter);
-    idxArg = kernel_apply.set(idxArg, nShortCounter);
-    idxArg = kernel_apply.set(idxArg, fTb);
-    idxArg = kernel_apply.set(idxArg, nkNN);
-    idxArg = kernel_apply.set(idxArg, fTau);
+    idxArg = kernel.set(idxArg, nLongCounter);
+    idxArg = kernel.set(idxArg, nMidCounter);
+    idxArg = kernel.set(idxArg, nShortCounter);
+    idxArg = kernel.set(idxArg, fTb);
+    idxArg = kernel.set(idxArg, nkNN);
+    idxArg = kernel.set(idxArg, fTau);
     if (bShadowDetection)
-        kernel_apply.set(idxArg, nShadowDetection);
+        idxArg = kernel.set(idxArg, nShadowDetection);
+    if (!knownFgMask.empty())
+        kernel.set(idxArg, ocl::KernelArg::ReadOnlyNoSize(knownFgMask));
 
     size_t globalsize[2] = {(size_t)frame.cols, (size_t)frame.rows};
-    if(!kernel_apply.run(2, globalsize, NULL, true))
+    if(!kernel.run(2, globalsize, NULL, true))
         return false;
 
     nShortCounter++;//0,1,...,nShortUpdate-1
@@ -735,11 +756,19 @@ bool BackgroundSubtractorKNNImpl::ocl_getBackgroundImage(OutputArray _background
     return kernel_getBg.run(2, globalsize, NULL, false);
 }
 
-void BackgroundSubtractorKNNImpl::create_ocl_apply_kernel()
+void BackgroundSubtractorKNNImpl::create_ocl_apply_kernel(bool withKnownFg)
 {
     int nchannels = CV_MAT_CN(frameType);
-    String opts = format("-D CN=%d -D NSAMPLES=%d%s", nchannels, nN, bShadowDetection ? " -D SHADOW_DETECT" : "");
-    kernel_apply.create("knn_kernel", ocl::video::bgfg_knn_oclsrc, opts);
+    String opts = format("-D CN=%d -D NSAMPLES=%d%s%s", nchannels, nN,
+                         bShadowDetection ? " -D SHADOW_DETECT" : "",
+                         withKnownFg ? " -D KNOWN_FG_MASK" : "");
+    if (withKnownFg)
+        kernel_apply_known_fg.create("knn_kernel", ocl::video::bgfg_knn_oclsrc, opts);
+    else
+    {
+        kernel_apply.create("knn_kernel", ocl::video::bgfg_knn_oclsrc, opts);
+        kernel_apply_known_fg = ocl::Kernel();
+    }
 }
 
 #endif
@@ -757,11 +786,11 @@ void BackgroundSubtractorKNNImpl::apply(InputArray _image, InputArray _knownFore
     if (opencl_ON)
     {
 #ifndef __APPLE__
-        CV_OCL_RUN(_knownForegroundMask.empty() && _fgmask.isUMat() && OCL_PERFORMANCE_CHECK(!ocl::Device::getDefault().isIntel() || _image.channels() == 1),
-                   ocl_apply(_image, _fgmask, learningRate))
+        CV_OCL_RUN(_fgmask.isUMat() && OCL_PERFORMANCE_CHECK(!ocl::Device::getDefault().isIntel() || _image.channels() == 1),
+                   ocl_apply(_image, _knownForegroundMask, _fgmask, learningRate))
 #else
-        CV_OCL_RUN(_knownForegroundMask.empty() && _fgmask.isUMat() && OCL_PERFORMANCE_CHECK(!ocl::Device::getDefault().isIntel()),
-                   ocl_apply(_image, _fgmask, learningRate))
+        CV_OCL_RUN(_fgmask.isUMat() && OCL_PERFORMANCE_CHECK(!ocl::Device::getDefault().isIntel()),
+                   ocl_apply(_image, _knownForegroundMask, _fgmask, learningRate))
 #endif
 
         opencl_ON = false;
