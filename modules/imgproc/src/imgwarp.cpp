@@ -1571,7 +1571,11 @@ void cv::remap( InputArray _src, OutputArray _dst,
 
     CV_Assert( dst.cols < SHRT_MAX && dst.rows < SHRT_MAX && src.cols < SHRT_MAX && src.rows < SHRT_MAX );
 
-    if( dst.data == src.data )
+    const size_t srcSpan = (src.rows > 0 && src.cols > 0) ? (size_t)(src.rows - 1) * src.step + src.cols * src.elemSize() : 0;
+    const size_t dstSpan = (dst.rows > 0 && dst.cols > 0) ? (size_t)(dst.rows - 1) * dst.step + dst.cols * dst.elemSize() : 0;
+    std::less<const uchar*> ptrLess;
+    if (dst.data == src.data ||
+        (srcSpan > 0 && dstSpan > 0 && ptrLess(src.data, dst.data + dstSpan) && ptrLess(dst.data, src.data + srcSpan)))
         src = src.clone();
 
     if ((map1.type() == CV_32FC1) && (map2.type() == CV_32FC1))
