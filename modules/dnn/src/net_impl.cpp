@@ -1699,6 +1699,8 @@ void Net::Impl::setParam(int layer, int numParam, const Mat& blob)
                       ("DNN: layer #%d has fewer than %d params", layer, numParam + 1));
         markLayerWeightsChanged(l);
 #ifdef HAVE_CUDA
+        if (preferableBackend == DNN_BACKEND_CUDA && !l->supportBackend(DNN_BACKEND_CUDA))
+            finalized = false;
         cudaGraphReset();
 #endif
         return;
@@ -1748,6 +1750,9 @@ void Net::Impl::setParam(const std::string& outputTensorName, int numParam, cons
                 if (updateGraphLayerParam(layer, numParam, blob, defaultC0, accuracy)) {
                     markLayerWeightsChanged(layer);
 #ifdef HAVE_CUDA
+                    Ptr<Layer> l = layer.dynamicCast<Layer>();
+                    if (preferableBackend == DNN_BACKEND_CUDA && l && !l->supportBackend(DNN_BACKEND_CUDA))
+                        finalized = false;
                     cudaGraphReset();
 #endif
                     return;

@@ -894,13 +894,15 @@ TEST_P(Net_CudaGraphCoherence, SetParamInvalidatesCapturedGraph)
     double l1 = 0.0, lInf = 0.0;
     DNNTestLayer::getDefaultThresholds(backendId, targetId, &l1, &lInf);
 
-    // Reference: a fresh CPU net from the same model, with the weight set before its first forward()
-    auto cpuRef = [](const std::string& model, const Mat& inp, const Mat& w) {
+    // Reference: a fresh CPU net from the same model, with params set before its first forward()
+    auto cpuRef = [](const std::string& model, const Mat& inp, const Mat& w, const Mat& b = Mat()) {
         Net refNet = readNetFromONNX(model, ENGINE_OPENCV);
         refNet.setPreferableBackend(DNN_BACKEND_OPENCV);
         refNet.setPreferableTarget(DNN_TARGET_CPU);
         if (!w.empty())
             refNet.setParam("Y", 0, w);
+        if (!b.empty())
+            refNet.setParam("Y", 1, b);
         refNet.setInput(inp);
         return refNet.forward().clone();
     };
@@ -941,6 +943,33 @@ TEST_P(Net_CudaGraphCoherence, SetParamInvalidatesCapturedGraph)
     normAssert(refW3, net.forward(), "call5_after_replay_setParam_W3", l1, lInf);
     normAssert(refW3, net.forward(), "call6_record_W3", l1, lInf);
     normAssert(refW3, net.forward(), "call7_replay_W3", l1, lInf);
+
+    // Replace bias with a scalar [1] bias: Gemm flips from CUDA-supported to CPU fallback.
+    // setParam() must clear finalized so the graph re-selects the CPU executor instead of
+    // keeping the stale CUDA node.
+    const float scalarBias = 2.5f;
+    Mat B4(std::vector<int>{1}, CV_32F, Scalar(scalarBias));
+    const Mat refW3ScalarBias = cpuRef(gemmModel, X, W3, B4);
+    ASSERT_GT(cvtest::norm(refW3, refW3ScalarBias, NORM_INF), 0.1)
+        << "the reference does not see scalar bias set by setParam()";
+    net.setParam("Y", 1, B4);
+    normAssert(refW3ScalarBias, net.forward(), "call8_W3_scalar_bias_fallback", l1, lInf);
+    normAssert(refW3ScalarBias, net.forward(), "call9_W3_scalar_bias_repeat", l1, lInf);
+
+    // Exercise the layer-ID overload on the same CUDA-to-CPU fallback transition.
+    Net netById = readNetFromONNX(gemmModel, ENGINE_OPENCV);
+    netById.setPreferableBackend(backendId);
+    netById.setPreferableTarget(targetId);
+    netById.setInput(X);
+    normAssert(refW1, netById.forward(), "byId_call1_W1", l1, lInf);
+    normAssert(refW1, netById.forward(), "byId_call2_record_W1", l1, lInf);
+    normAssert(refW1, netById.forward(), "byId_call3_replay_W1", l1, lInf);
+    const int gemmId2 = netById.getLayerId("gemm_setparam");
+    ASSERT_GE(gemmId2, 0);
+    const Mat refW1ScalarBias = cpuRef(gemmModel, X, Mat(), B4);
+    ASSERT_GT(cvtest::norm(refW1, refW1ScalarBias, NORM_INF), 0.1);
+    netById.setParam(gemmId2, 1, B4);
+    normAssert(refW1ScalarBias, netById.forward(), "byId_call4_scalar_bias_fallback", l1, lInf);
 
     // Also check Conv2 setParam before and after CUDA Graph capture and replay
     const std::string convModel = findDataFile("dnn/onnx/models/conv_setparam.onnx");
