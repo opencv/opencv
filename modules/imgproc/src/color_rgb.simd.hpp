@@ -814,21 +814,30 @@ struct RGB2Gray<uchar>
                 _mm_storeu_si128((__m128i*)d, _mm512_cvtusepi32_epi8(y));
             };
             // Four independent 16-pixel groups (192 source bytes) per iteration.
-            for (; i <= n - 64; i += 64)
+            auto gray64 = [&](const uchar* s, int j)
+            {
+                __m512i s0 = _mm512_maskz_loadu_epi8(m48, s);
+                __m512i s1 = _mm512_maskz_loadu_epi8(m48, s + 48);
+                __m512i s2 = _mm512_maskz_loadu_epi8(m48, s + 96);
+                __m512i s3 = _mm512_maskz_loadu_epi8(m48, s + 144);
+                gray16(s0, dst + j);
+                gray16(s1, dst + j + 16);
+                gray16(s2, dst + j + 32);
+                gray16(s3, dst + j + 48);
+            };
+            // Prefetch up to 320 bytes ahead, only while those bytes are still inside the
+            // source: (n - i) * 3 >= 321 needs n - i >= 107. The loop guarantees only the 192
+            // bytes of the current group, and the buffer may have no padding after the row.
+            for (; i <= n - 107; i += 64)
             {
                 const uchar* s = src + (size_t)i * 3;
                 _mm_prefetch(reinterpret_cast<const char*>(s + 192), _MM_HINT_T0);
                 _mm_prefetch(reinterpret_cast<const char*>(s + 256), _MM_HINT_T0);
                 _mm_prefetch(reinterpret_cast<const char*>(s + 320), _MM_HINT_T0);
-                __m512i s0 = _mm512_maskz_loadu_epi8(m48, s);
-                __m512i s1 = _mm512_maskz_loadu_epi8(m48, s + 48);
-                __m512i s2 = _mm512_maskz_loadu_epi8(m48, s + 96);
-                __m512i s3 = _mm512_maskz_loadu_epi8(m48, s + 144);
-                gray16(s0, dst + i);
-                gray16(s1, dst + i + 16);
-                gray16(s2, dst + i + 32);
-                gray16(s3, dst + i + 48);
+                gray64(s, i);
             }
+            for (; i <= n - 64; i += 64)
+                gray64(src + (size_t)i * 3, i);
             for (; i <= n - 16; i += 16)
                 gray16(_mm512_maskz_loadu_epi8(m48, src + (size_t)i * 3), dst + i);
             // Overlapping tail: pixels [n-16, n) are recomputed and never written past n.
