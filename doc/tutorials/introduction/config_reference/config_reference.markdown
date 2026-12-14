@@ -565,7 +565,7 @@ cmake --build . --target install/strip
 
 ## Components and locations {#tutorial_config_reference_install_comp}
 
-Options cane be used to control whether or not a part of the library will be installed:
+Options can be used to control whether or not a part of the library will be installed:
 
 | Option | Default | Description |
 | ------ | ------- | ----------- |
@@ -648,23 +648,23 @@ Following build options are utilized in `opencv_contrib` modules, as stated [pre
 
 # Other non-documented options
 
-`BUILD_ANDROID_PROJECTS`
-`BUILD_ANDROID_EXAMPLES`
-`ANDROID_HOME`
-`ANDROID_SDK`
-`ANDROID_NDK`
-`ANDROID_SDK_ROOT`
+- `BUILD_ANDROID_PROJECTS`
+- `BUILD_ANDROID_EXAMPLES`
+- `ANDROID_HOME`
+- `ANDROID_SDK`
+- `ANDROID_NDK`
+- `ANDROID_SDK_ROOT`
 
-`CMAKE_TOOLCHAIN_FILE`
+- `CMAKE_TOOLCHAIN_FILE`
 
-`WITH_CAROTENE`
-`WITH_KLEIDICV`
-`WITH_CPUFEATURES`
-`WITH_EIGEN`
-`WITH_DIRECTX`
-`WITH_VA`
-`WITH_LAPACK`
-`BUILD_ZLIB`
-`BUILD_ITT`
-`WITH_IPP`
-`BUILD_IPP_IW`
+- `WITH_CAROTENE`
+- `WITH_KLEIDICV`
+- `WITH_CPUFEATURES`
+- `WITH_EIGEN`
+- `WITH_DIRECTX`
+- `WITH_VA`
+- `WITH_LAPACK`
+- `BUILD_ZLIB`
+- `BUILD_ITT`
+- `WITH_IPP`
+- `BUILD_IPP_IW`
