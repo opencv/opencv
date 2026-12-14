@@ -78,11 +78,31 @@ namespace cv { namespace dnn { namespace cuda4dnn {
                 builder.require<T>(B * N * S * (cfg.qkv_hidden_sizes[i] / N)); // headMajor[i]
             builder.require<T>(B * N * qTile * S);      // tiled scores [B*N, qTile, S]
             builder.require<T>(B * N * S * headV);      // context [B*N, S, headV]
-            const auto& ms = cfg.mask_shape;            // right-aligned to [mB, mN, mQ, mK]
-            auto maskAxis = [&](std::size_t i) { return ms.size() + i >= 4 ? ms[ms.size() + i - 4] : 1; };
-            maskRowsElems = maskRowsSize(maskAxis(0), maskAxis(1), maskAxis(2), maskAxis(3), B, N, S, qTile);
-            if (maskRowsElems)
-                builder.require<T>(maskRowsElems);      // mask rows of one tile [mB, mN, qTile, mK]
+            hasMask = !cfg.mask_shape.empty();
+            if (hasMask) {
+                const auto& ms = cfg.mask_shape;        // right-aligned to [mB, mN, mQ, mK]
+                for (std::size_t i = 0; i + 4 < ms.size(); ++i)
+                    CV_CheckEQ(ms[i], static_cast<std::size_t>(1),
+                               "DNN/CUDA Attention: mask leading axes beyond rank 4 must be 1");
+                auto maskAxis = [&](std::size_t i) { return ms.size() + i >= 4 ? ms[ms.size() + i - 4] : 1; };
+                maskDims[0] = maskAxis(0);
+                maskDims[1] = maskAxis(1);
+                maskDims[2] = maskAxis(2);
+                maskDims[3] = maskAxis(3);
+                // the tiles index the mask by these sizes, so each must broadcast onto [B, N, S, S], as on CPU
+                CV_Check(maskDims[0], maskDims[0] == 1 || maskDims[0] == B, "DNN/CUDA Attention: the mask batch axis must be 1 or the batch size");
+                CV_Check(maskDims[1], maskDims[1] == 1 || maskDims[1] == N, "DNN/CUDA Attention: the mask head axis must be 1 or the number of heads");
+                CV_Check(maskDims[2], maskDims[2] == 1 || maskDims[2] == S, "DNN/CUDA Attention: the mask query axis must be 1 or the sequence length");
+                CV_Check(maskDims[3], maskDims[3] == 1 || maskDims[3] == S, "DNN/CUDA Attention: the mask key axis must be 1 or the sequence length");
+                // a mask the size of the scores: the first GEMM of each tile adds onto a copy of the tile's mask rows
+                maskAsScores = (maskDims[0] == B && maskDims[1] == N && maskDims[2] == S && maskDims[3] == S);
+                // needed when the mask has a row per query and more than one [S, S] slice, is smaller than the scores,
+                // and the sequence spans more than one tile
+                maskRowsElems = (!maskAsScores && maskDims[2] != 1 && maskDims[0] * maskDims[1] > 1 && S > qTile)
+                              ? maskDims[0] * maskDims[1] * qTile * maskDims[3] : 0;
+                if (maskRowsElems)
+                    builder.require<T>(maskRowsElems);  // mask rows of one tile [mB, mN, qTile, mK]
+            }
             scratch_mem_in_bytes = builder.required_workspace_size();
         }
 
@@ -94,10 +114,24 @@ namespace cv { namespace dnn { namespace cuda4dnn {
             CV_Check(inputs.size(), inputs.size() == 1 || inputs.size() == 2,
                      "DNN/CUDA Attention: rotary and non-constant weight inputs are not supported");
             CV_Assert(outputs.size() == 1);
+            CV_Assert((inputs.size() == 2) == hasMask);
 
             const std::size_t B = config.batch_size, S = config.seq_len, N = config.num_heads;
             if (B == 0 || S == 0)
                 return;
+
+            csl::TensorView<T> mask;
+            if (hasMask) {
+                mask = csl::viewOf<T>(inputs[1]);
+                if (mask.rank() > 4)
+                    mask.squeeze_to(4);  // extra leading dims must be 1
+                while (mask.rank() < 4)
+                    mask.unsqueeze();
+                CV_Assert(mask.get_axis_size(0) == maskDims[0] &&
+                          mask.get_axis_size(1) == maskDims[1] &&
+                          mask.get_axis_size(2) == maskDims[2] &&
+                          mask.get_axis_size(3) == maskDims[3]);
+            }
 
             auto input = csl::viewOf<T>(inputs[0]);
             auto output = csl::spanOf<T>(outputs[0]);
@@ -136,29 +170,11 @@ namespace cv { namespace dnn { namespace cuda4dnn {
                 kernels::permute<T>(stream, headMajor[i], asHeads, { 0, 2, 1, 3 });
             }
 
-            csl::TensorView<T> mask;
-            std::size_t mB = 1, mN = 1, mQ = 1, mK = 1;
-            if (inputs.size() == 2) {
-                mask = csl::viewOf<T>(inputs[1]);
-                if (mask.rank() > 4)
-                    mask.squeeze_to(4);  // extra leading dims must be 1
-                while (mask.rank() < 4)
-                    mask.unsqueeze();
-                mB = mask.get_axis_size(0);
-                mN = mask.get_axis_size(1);
-                mQ = mask.get_axis_size(2);
-                mK = mask.get_axis_size(3);
-                // the tiles index the mask by these sizes, so each must broadcast onto [B, N, S, S], as on CPU
-                CV_Check(mB, mB == 1 || mB == B, "DNN/CUDA Attention: the mask batch axis must be 1 or the batch size");
-                CV_Check(mN, mN == 1 || mN == N, "DNN/CUDA Attention: the mask head axis must be 1 or the number of heads");
-                CV_Check(mQ, mQ == 1 || mQ == S, "DNN/CUDA Attention: the mask query axis must be 1 or the sequence length");
-                CV_Check(mK, mK == 1 || mK == S, "DNN/CUDA Attention: the mask key axis must be 1 or the sequence length");
-            }
-            // a mask the size of the scores: the first GEMM of each tile adds onto a copy of the tile's mask rows
-            const bool maskAsScores = inputs.size() == 2 && mB == B && mN == N && mQ == S && mK == S;
             csl::Span<T> maskRows;
             if (maskRowsElems)
                 maskRows = allocator.get_span<T>(maskRowsElems);
+
+            const std::size_t mB = maskDims[0], mN = maskDims[1], mQ = maskDims[2], mK = maskDims[3];
 
             const std::size_t dQK = headSize[0], dV = headSize[2];
             const std::size_t batchCount = B * N;
@@ -183,7 +199,7 @@ namespace cv { namespace dnn { namespace cuda4dnn {
                     scoresBuf.data(), S, qlen * S,
                     batchCount);
 
-                if (inputs.size() == 2 && !maskAsScores) {
+                if (hasMask && !maskAsScores) {
                     // one add per tile: the whole mask when it has one query row or the tile covers them all, else
                     // the tile's rows, in place when they are contiguous and copied side by side when they are not
                     csl::TensorView<T> maskTile = mask;
@@ -242,21 +258,14 @@ namespace cv { namespace dnn { namespace cuda4dnn {
             return (S + tiles - 1) / tiles;
         }
 
-        // Elements of the buffer that holds one tile's mask rows side by side. Needed when the mask has a row per
-        // query and more than one [S, S] slice, is smaller than the scores, and the sequence spans more than one tile.
-        static std::size_t maskRowsSize(std::size_t mB, std::size_t mN, std::size_t mQ, std::size_t mK,
-                                        std::size_t B, std::size_t N, std::size_t S, std::size_t qTile)
-        {
-            const bool asScores = mB == B && mN == N && mQ == S && mK == S;
-            return (!asScores && mQ != 1 && mB * mN > 1 && S > qTile) ? mB * mN * qTile * mK : 0;
-        }
-
         csl::Stream stream;
         csl::cublas::Handle cublasHandle;
         csl::Tensor<T> weightTensor[3], biasTensor[3];
         AttentionConfiguration config;
-        // the workspace plan, made once in the constructor and followed by forward()
+        // the workspace and mask plan, made once in the constructor and followed by forward()
         std::size_t maxProjWidth = 0, qTile = 0, maskRowsElems = 0;
+        std::size_t maskDims[4] = { 1, 1, 1, 1 };
+        bool hasMask = false, maskAsScores = false;
         std::size_t scratch_mem_in_bytes = 0;
     };
 
