@@ -51,9 +51,12 @@
     v_int32 src_ix0 = v_round(src_x0), src_iy0 = v_round(src_y0); \
     v_int32 src_ix1 = v_round(src_x1), src_iy1 = v_round(src_y1); \
 
-// Half-precision warps sanitize coordinates that cannot be floored safely (NaN, infinity, beyond int range)
+// Half-precision warps sanitize coordinates that cannot be floored safely (NaN, infinity, beyond int range).
+// The invoker's source pointer type selects it, so no local flag shadows a namespace-scope one.
+#define CV_WARP_SANITIZE_COORDS_ENABLED \
+    std::is_same_v<std::remove_cv_t<std::remove_pointer_t<decltype(src_data)>>, hfloat>
 #define CV_WARP_VECTOR_SANITIZE_COORDS() \
-    if constexpr (sanitize_coords) { \
+    if constexpr (CV_WARP_SANITIZE_COORDS_ENABLED) { \
         const v_float32 coord_limit = vx_setall_f32(2147483648.f); \
         v_float32 coord_ok = v_and(v_and(v_lt(v_abs(src_x0), coord_limit), v_lt(v_abs(src_y0), coord_limit)), \
                                   v_and(v_lt(v_abs(src_x1), coord_limit), v_lt(v_abs(src_y1), coord_limit))); \
@@ -74,7 +77,7 @@
         } \
     }
 #define CV_WARP_SCALAR_SANITIZE_COORDS() \
-    if constexpr (sanitize_coords) { \
+    if constexpr (CV_WARP_SANITIZE_COORDS_ENABLED) { \
         sx = warpSanitizeCoordinate(sx, srccols, border_type); \
         sy = warpSanitizeCoordinate(sy, srcrows, border_type); \
     }
@@ -140,9 +143,6 @@
 
 namespace cv{
 CV_CPU_OPTIMIZATION_NAMESPACE_BEGIN
-
-// Only the half-precision invokers override this
-static constexpr bool sanitize_coords = false;
 
 #ifndef CV_CPU_OPTIMIZATION_DECLARATIONS_ONLY
 static inline double warpBorderPeriod(int size, int border_type)
@@ -3799,8 +3799,6 @@ static void warpAffineLinearInvokerFT_C1(const T *src_data, size_t src_step, int
                                   const double dM[6], int border_type, const double border_value[4]) {
     auto worker = [&](const Range &r) {
         CV_INSTRUMENT_REGION();
-        constexpr bool sanitize_coords = std::is_same_v<T, hfloat>;
-
         const auto *src = src_data;
         auto *dst = dst_data;
         size_t srcstep = src_step/sizeof(T), dststep = dst_step/sizeof(T);
@@ -4002,8 +4000,6 @@ static void warpAffineLinearInvokerFT_C4(const T *src_data, size_t src_step, int
                                   const double dM[6], int border_type, const double border_value[4]) {
     auto worker = [&](const Range &r) {
         CV_INSTRUMENT_REGION();
-        constexpr bool sanitize_coords = std::is_same_v<T, hfloat>;
-
         const auto *src = src_data;
         auto *dst = dst_data;
         size_t srcstep = src_step/sizeof(T), dststep = dst_step/sizeof(T);
@@ -5089,8 +5085,6 @@ static void warpPerspectiveLinearInvokerFT_C1(const T *src_data, size_t src_step
                                         const double dM[9], int border_type, const double border_value[4]) {
     auto worker = [&](const Range &r) {
         CV_INSTRUMENT_REGION();
-        constexpr bool sanitize_coords = std::is_same_v<T, hfloat>;
-
         const auto *src = src_data;
         auto *dst = dst_data;
         size_t srcstep = src_step/sizeof(T), dststep = dst_step/sizeof(T);
@@ -5296,8 +5290,6 @@ static void warpPerspectiveLinearInvokerFT_C4(const T *src_data, size_t src_step
                                         const double dM[9], int border_type, const double border_value[4]) {
     auto worker = [&](const Range &r) {
         CV_INSTRUMENT_REGION();
-        constexpr bool sanitize_coords = std::is_same_v<T, hfloat>;
-
         const auto *src = src_data;
         auto *dst = dst_data;
         size_t srcstep = src_step/sizeof(T), dststep = dst_step/sizeof(T);
@@ -6486,8 +6478,6 @@ static void remapLinearInvokerFT_C1(const T *src_data, size_t src_step, int src_
                               const float *map1_data, size_t map1_step, const float *map2_data, size_t map2_step, bool is_relative) {
     auto worker = [&](const Range &r) {
         CV_INSTRUMENT_REGION();
-        constexpr bool sanitize_coords = std::is_same_v<T, hfloat>;
-
         const auto *src = src_data;
         auto *dst = dst_data;
         auto *map1 = map1_data, *map2 = map2_data;
@@ -6729,8 +6719,6 @@ static void remapLinearInvokerFT_C4(const T *src_data, size_t src_step, int src_
                               const float *map1_data, size_t map1_step, const float *map2_data, size_t map2_step, bool is_relative) {
     auto worker = [&](const Range &r) {
         CV_INSTRUMENT_REGION();
-        constexpr bool sanitize_coords = std::is_same_v<T, hfloat>;
-
         const auto *src = src_data;
         auto *dst = dst_data;
         auto *map1 = map1_data, *map2 = map2_data;
@@ -9269,14 +9257,7 @@ static void bilinearWarpHalf(const float* x, const float* y, int len,
 }
 
 
-#if CV_AVX2 && CV_FP16
-static inline __m256 loadEightWarpHalf(const hfloat* src)
-{
-    return _mm256_cvtph_ps(_mm_loadu_si128(reinterpret_cast<const __m128i*>(src)));
-}
-#endif
-
-#if CV_FP16 && (CV_AVX2 || (CV_NEON && CV_SIMD128))
+#if CV_FP16 && CV_SIMD && CV_SIMD128 && (CV_AVX2 || CV_NEON)
 static inline void storeThreeWarpHalf(const v_float32x4& rgb, hfloat* dst)
 {
     hfloat packed[4];
@@ -9284,89 +9265,88 @@ static inline void storeThreeWarpHalf(const v_float32x4& rgb, hfloat* dst)
     std::memcpy(dst, packed, 3*sizeof(hfloat));
 }
 
-#endif
+static constexpr int warpHalfBlock = VTraits<v_float32>::max_nlanes;
 
-#if CV_AVX2 && CV_FP16 && CV_SIMD_WIDTH == 32
-static inline void storeWarpWeights8(__m256 w0, __m256 w1, __m256 w2, __m256 w3,
-                                    float (&weights)[8][4])
+// Transposes four weight vectors into one four-weight row per lane.
+static inline void storeWarpWeights(const v_float32& w0, const v_float32& w1, const v_float32& w2, const v_float32& w3,
+                                    float (&weights)[warpHalfBlock][4])
 {
-    __m128 lower0 = _mm256_castps256_ps128(w0), lower1 = _mm256_castps256_ps128(w1);
-    __m128 lower2 = _mm256_castps256_ps128(w2), lower3 = _mm256_castps256_ps128(w3);
-    __m128 upper0 = _mm256_extractf128_ps(w0, 1), upper1 = _mm256_extractf128_ps(w1, 1);
-    __m128 upper2 = _mm256_extractf128_ps(w2, 1), upper3 = _mm256_extractf128_ps(w3, 1);
-    _MM_TRANSPOSE4_PS(lower0, lower1, lower2, lower3);
-    _MM_TRANSPOSE4_PS(upper0, upper1, upper2, upper3);
-    _mm_storeu_ps(weights[0], lower0);
-    _mm_storeu_ps(weights[1], lower1);
-    _mm_storeu_ps(weights[2], lower2);
-    _mm_storeu_ps(weights[3], lower3);
-    _mm_storeu_ps(weights[4], upper0);
-    _mm_storeu_ps(weights[5], upper1);
-    _mm_storeu_ps(weights[6], upper2);
-    _mm_storeu_ps(weights[7], upper3);
+    float planes[4][warpHalfBlock];
+    v_store(planes[0], w0);
+    v_store(planes[1], w1);
+    v_store(planes[2], w2);
+    v_store(planes[3], w3);
+    for (int lane = 0; lane < warpHalfBlock; lane += 4)
+    {
+        v_float32x4 p0, p1, p2, p3;
+        v_transpose4x4(v_load(planes[0] + lane), v_load(planes[1] + lane),
+                       v_load(planes[2] + lane), v_load(planes[3] + lane), p0, p1, p2, p3);
+        v_store(weights[lane], p0);
+        v_store(weights[lane + 1], p1);
+        v_store(weights[lane + 2], p2);
+        v_store(weights[lane + 3], p3);
+    }
 }
 
-static inline bool fullWarpFootprints8(__m256 x, __m256 y, __m256 minimum, __m256 maxX, __m256 maxY)
+static inline bool fullWarpFootprints(const v_float32& x, const v_float32& y, const v_float32& minimum,
+                                      const v_float32& maxX, const v_float32& maxY)
 {
-    const __m256 validX = _mm256_and_ps(_mm256_cmp_ps(x, minimum, _CMP_GE_OQ),
-                                        _mm256_cmp_ps(x, maxX, _CMP_LT_OQ));
-    const __m256 validY = _mm256_and_ps(_mm256_cmp_ps(y, minimum, _CMP_GE_OQ),
-                                        _mm256_cmp_ps(y, maxY, _CMP_LT_OQ));
-    return _mm256_movemask_ps(_mm256_and_ps(validX, validY)) == 0xff;
+    const v_float32 inX = v_and(v_ge(x, minimum), v_lt(x, maxX));
+    const v_float32 inY = v_and(v_ge(y, minimum), v_lt(y, maxY));
+    return v_check_all(v_and(inX, inY));
 }
 
-static inline void bilinearWarpHalfRGBWide(const hfloat* top, size_t step, const float* weights, hfloat* dst)
+static inline void bilinearWarpHalfRGBWide(const hfloat* top, size_t step, const float (&weights)[4][warpHalfBlock],
+                                           int lane, hfloat* dst)
 {
-    const __m256 row0 = loadEightWarpHalf(top), row1 = loadEightWarpHalf(top + step);
-    const __m128 tl = _mm256_castps256_ps128(row0), bl = _mm256_castps256_ps128(row1);
-    const __m128 tr = _mm_castsi128_ps(_mm_alignr_epi8(_mm_castps_si128(_mm256_extractf128_ps(row0, 1)),
-                                                     _mm_castps_si128(tl), 12));
-    const __m128 br = _mm_castsi128_ps(_mm_alignr_epi8(_mm_castps_si128(_mm256_extractf128_ps(row1, 1)),
-                                                     _mm_castps_si128(bl), 12));
-    __m128 sum = _mm_add_ps(_mm_mul_ps(tl, _mm_set1_ps(weights[0])), _mm_mul_ps(tr, _mm_set1_ps(weights[1])));
-    sum = _mm_add_ps(sum, _mm_mul_ps(bl, _mm_set1_ps(weights[2])));
-    sum = _mm_add_ps(sum, _mm_mul_ps(br, _mm_set1_ps(weights[3])));
-    storeThreeWarpHalf(v_float32x4(sum), dst);
+    const v_float32x4 tl = v_load_expand(top), tr = v_load_expand(top + 3);
+    const v_float32x4 bl = v_load_expand(top + step), br = v_load_expand(top + step + 3);
+    v_float32x4 sum = v_add(v_mul(tl, v_setall_f32(weights[0][lane])), v_mul(tr, v_setall_f32(weights[1][lane])));
+    sum = v_add(sum, v_mul(bl, v_setall_f32(weights[2][lane])));
+    sum = v_add(sum, v_mul(br, v_setall_f32(weights[3][lane])));
+    storeThreeWarpHalf(sum, dst);
 }
 
 static void bilinearWarpHalfRGBBlocks(const float* x, const float* y, int len,
                                       const void* source, size_t step, Size size, void* destination,
                                       const float* params, int borderType, const void* borderValue, int channels)
 {
-    const __m256 zero = _mm256_setzero_ps();
-    const __m256 one = _mm256_set1_ps(1.f);
-    // Each load covers eight halves. A third source pixel must be available at the right.
-    const __m256 maxX = _mm256_set1_ps(float(size.width - 2));
-    const __m256 maxY = _mm256_set1_ps(float(size.height - 1));
+    const v_float32 zero = vx_setzero_f32();
+    const v_float32 one = vx_setall_f32(1.f);
+    // The second pixel is read as a four-half vector, so a third source pixel must be available at the right.
+    const v_float32 maxX = vx_setall_f32(float(size.width - 2));
+    const v_float32 maxY = vx_setall_f32(float(size.height - 1));
     const size_t halfStep = step/sizeof(hfloat);
     const hfloat* src = static_cast<const hfloat*>(source);
     hfloat* dst = static_cast<hfloat*>(destination);
-    const int block = 8;
+    constexpr int block = warpHalfBlock;
     int i = 0;
     for (; i + block <= len; i += block, dst += 3*block)
     {
-        const __m256 sx = _mm256_loadu_ps(x + i), sy = _mm256_loadu_ps(y + i);
-        if (!fullWarpFootprints8(sx, sy, zero, maxX, maxY))
+        const v_float32 sx = vx_load(x + i), sy = vx_load(y + i);
+        if (!fullWarpFootprints(sx, sy, zero, maxX, maxY))
         {
             bilinearWarpHalf(x + i, y + i, block, source, step, size, dst, params,
                                    borderType, borderValue, channels);
             continue;
         }
 
-        const __m256i ix = _mm256_cvttps_epi32(sx), iy = _mm256_cvttps_epi32(sy);
+        const v_int32 ix = v_trunc(sx), iy = v_trunc(sy);
         int ixValues[block], iyValues[block];
-        _mm256_storeu_si256(reinterpret_cast<__m256i*>(ixValues), ix);
-        _mm256_storeu_si256(reinterpret_cast<__m256i*>(iyValues), iy);
-        const __m256 ax = _mm256_sub_ps(sx, _mm256_cvtepi32_ps(ix));
-        const __m256 ay = _mm256_sub_ps(sy, _mm256_cvtepi32_ps(iy));
-        const __m256 nx = _mm256_sub_ps(one, ax), ny = _mm256_sub_ps(one, ay);
-        float weights[block][4];
-        storeWarpWeights8(_mm256_mul_ps(nx, ny), _mm256_mul_ps(ax, ny),
-                          _mm256_mul_ps(nx, ay), _mm256_mul_ps(ax, ay), weights);
+        v_store(ixValues, ix);
+        v_store(iyValues, iy);
+        const v_float32 ax = v_sub(sx, v_cvt_f32(ix));
+        const v_float32 ay = v_sub(sy, v_cvt_f32(iy));
+        const v_float32 nx = v_sub(one, ax), ny = v_sub(one, ay);
+        float weights[4][block];
+        v_store(weights[0], v_mul(nx, ny));
+        v_store(weights[1], v_mul(ax, ny));
+        v_store(weights[2], v_mul(nx, ay));
+        v_store(weights[3], v_mul(ax, ay));
         for (int lane = 0; lane < block; ++lane)
         {
             const hfloat* top = src + size_t(iyValues[lane])*halfStep + 3*size_t(ixValues[lane]);
-            bilinearWarpHalfRGBWide(top, halfStep, weights[lane], dst + 3*lane);
+            bilinearWarpHalfRGBWide(top, halfStep, weights, lane, dst + 3*lane);
         }
     }
 
@@ -9378,7 +9358,7 @@ static void bilinearWarpHalfRGBBlocks(const float* x, const float* y, int len,
 
 ImgWarpFunc getBilinearHalfWarpFunc_()
 {
-#if CV_AVX2 && CV_FP16 && CV_SIMD_WIDTH == 32
+#if CV_FP16 && CV_SIMD && CV_SIMD128 && (CV_AVX2 || CV_NEON)
     return bilinearWarpHalfRGBBlocks;
 #else
     return bilinearWarpHalf;
@@ -9574,12 +9554,12 @@ static void bicubicWarpChannels(const float* x, const float* y, int len,
     }
 }
 
-#if CV_AVX2 && CV_FP16 && CV_SIMD_WIDTH == 32
-static inline void cubicRGBBlockWeights(__m256 fraction, float coefficient, float (&weights)[8][4])
+#if CV_FP16 && CV_SIMD && CV_SIMD128 && (CV_AVX2 || CV_NEON)
+static inline void cubicRGBBlockWeights(const v_float32& fraction, float coefficient, float (&weights)[warpHalfBlock][4])
 {
     v_float32 w0, w1, w2, w3;
-    bicubicWeights(v_float32(fraction), coefficient, w0, w1, w2, w3);
-    storeWarpWeights8(w0.val, w1.val, w2.val, w3.val, weights);
+    bicubicWeights(fraction, coefficient, w0, w1, w2, w3);
+    storeWarpWeights(w0, w1, w2, w3, weights);
 }
 
 static void bicubicWarpHalfRGBBlocks(const float* x, const float* y, int len,
@@ -9587,18 +9567,18 @@ static void bicubicWarpHalfRGBBlocks(const float* x, const float* y, int len,
                                      const float* params, int borderType, const void* borderValue, int channels)
 {
     const float coefficient = params ? *params : -0.75f;
-    const __m256 minimum = _mm256_set1_ps(1.f);
-    const __m256 maxX = _mm256_set1_ps(float(size.width - 2));
-    const __m256 maxY = _mm256_set1_ps(float(size.height - 2));
+    const v_float32 minimum = vx_setall_f32(1.f);
+    const v_float32 maxX = vx_setall_f32(float(size.width - 2));
+    const v_float32 maxY = vx_setall_f32(float(size.height - 2));
     const size_t halfStep = step/sizeof(hfloat);
     const hfloat* src = static_cast<const hfloat*>(source);
     hfloat* dst = static_cast<hfloat*>(destination);
-    const int block = 8;
+    constexpr int block = warpHalfBlock;
     int i = 0;
     for (; i + block <= len; i += block, dst += 3*block)
     {
-        const __m256 sx = _mm256_loadu_ps(x + i), sy = _mm256_loadu_ps(y + i);
-        if (!fullWarpFootprints8(sx, sy, minimum, maxX, maxY))
+        const v_float32 sx = vx_load(x + i), sy = vx_load(y + i);
+        if (!fullWarpFootprints(sx, sy, minimum, maxX, maxY))
         {
             bicubicWarpChannels<hfloat>(x + i, y + i, block, source, step, size, dst, params,
                                        borderType, borderValue, channels);
@@ -9606,64 +9586,7 @@ static void bicubicWarpHalfRGBBlocks(const float* x, const float* y, int len,
         }
 
         // Complete footprints have positive coordinates, so truncation gives the floor.
-        const __m256i ix = _mm256_cvttps_epi32(sx), iy = _mm256_cvttps_epi32(sy);
-        int ixValues[block], iyValues[block];
-        _mm256_storeu_si256(reinterpret_cast<__m256i*>(ixValues), ix);
-        _mm256_storeu_si256(reinterpret_cast<__m256i*>(iyValues), iy);
-        float wx[block][4], wy[block][4];
-        cubicRGBBlockWeights(_mm256_sub_ps(sx, _mm256_cvtepi32_ps(ix)), coefficient, wx);
-        cubicRGBBlockWeights(_mm256_sub_ps(sy, _mm256_cvtepi32_ps(iy)), coefficient, wy);
-
-        for (int lane = 0; lane < block; ++lane)
-        {
-            const hfloat* top = src + size_t(iyValues[lane] - 1)*halfStep + 3*size_t(ixValues[lane] - 1);
-            bicubicWarpHalfRGB(top, halfStep, wx[lane], wy[lane], dst + 3*lane);
-        }
-    }
-
-    if (i < len)
-        bicubicWarpChannels<hfloat>(x + i, y + i, len - i, source, step, size, dst, params,
-                                   borderType, borderValue, channels);
-}
-#elif CV_NEON && CV_FP16 && CV_SIMD128 && CV_SIMD_WIDTH == 16
-static inline void cubicRGBBlockWeights(const v_float32x4& fraction, float coefficient, float (&weights)[4][4])
-{
-    v_float32x4 w0, w1, w2, w3;
-    v_float32x4 p0, p1, p2, p3;
-    bicubicWeights(fraction, coefficient, w0, w1, w2, w3);
-    v_transpose4x4(w0, w1, w2, w3, p0, p1, p2, p3);
-    v_store(weights[0], p0);
-    v_store(weights[1], p1);
-    v_store(weights[2], p2);
-    v_store(weights[3], p3);
-}
-
-static void bicubicWarpHalfRGBBlocks(const float* x, const float* y, int len,
-                                     const void* source, size_t step, Size size, void* destination,
-                                     const float* params, int borderType, const void* borderValue, int channels)
-{
-    const float coefficient = params ? *params : -0.75f;
-    const v_float32x4 minimum = v_setall_f32(1.f);
-    const v_float32x4 maxX = v_setall_f32(float(size.width - 2));
-    const v_float32x4 maxY = v_setall_f32(float(size.height - 2));
-    const size_t halfStep = step/sizeof(hfloat);
-    const hfloat* src = static_cast<const hfloat*>(source);
-    hfloat* dst = static_cast<hfloat*>(destination);
-    const int block = 4;
-    int i = 0;
-    for (; i + block <= len; i += block, dst += 3*block)
-    {
-        const v_float32x4 sx = v_load(x + i), sy = v_load(y + i);
-        const v_float32x4 inX = v_and(v_ge(sx, minimum), v_lt(sx, maxX));
-        const v_float32x4 inY = v_and(v_ge(sy, minimum), v_lt(sy, maxY));
-        if (!v_check_all(v_and(inX, inY)))
-        {
-            bicubicWarpChannels<hfloat>(x + i, y + i, block, source, step, size, dst, params,
-                                       borderType, borderValue, channels);
-            continue;
-        }
-
-        const v_int32x4 ix = v_trunc(sx), iy = v_trunc(sy);
+        const v_int32 ix = v_trunc(sx), iy = v_trunc(sy);
         int ixValues[block], iyValues[block];
         v_store(ixValues, ix);
         v_store(iyValues, iy);
@@ -9692,7 +9615,7 @@ static void bicubicWarpWrap(const float* x, const float* y, int len, const void*
 
 ImgWarpFunc getBicubicWarpFunc_(int type)
 {
-#if CV_FP16 && ((CV_AVX2 && CV_SIMD_WIDTH == 32) || (CV_NEON && CV_SIMD128 && CV_SIMD_WIDTH == 16))
+#if CV_FP16 && CV_SIMD && CV_SIMD128 && (CV_AVX2 || CV_NEON)
     if (type == CV_16FC3)
         return bicubicWarpHalfRGBBlocks;
 #endif
