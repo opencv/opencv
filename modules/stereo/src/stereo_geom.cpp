@@ -607,8 +607,8 @@ float rectify3Collinear( InputArray _cameraMatrix1, InputArray _distCoeffs1,
     // calculate global Z rotation
     Mat_<double> ww = t12.cross(uu), wR;
     double nw = norm(ww, NORM_L2);
-    CV_Assert(fabs(nw) > 0);
-    ww *= std::acos(fabs(c)/nt)/nw;
+    if (nw > 0.0)
+        ww *= std::acos(std::min(fabs(c)/nt, 1.0))/nw;
     Rodrigues(ww, wR);
 
     // now rotate camera 3 to make its optical axis parallel to cameras 1 and 2.
