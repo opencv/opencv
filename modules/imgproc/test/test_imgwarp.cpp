@@ -1910,14 +1910,18 @@ TEST(Imgproc_Warp, float16_tight_channel_storage)
     }
 }
 
-typedef testing::TestWithParam<tuple<int, int>> Imgproc_RemapHalfRGB;
+typedef testing::TestWithParam<tuple<int, int, bool>> Imgproc_RemapHalfRGB;
 
 TEST_P(Imgproc_RemapHalfRGB, tight_footprint)
 {
     const int interpolation = get<0>(GetParam());
     const int mapType = get<1>(GetParam());
+    // wideRow: a 4x2 source whose block fast path accepts all eight lanes, so the guarded last row
+    // is read by the block kernel rather than the scalar fallback.
+    const bool wideRow = get<2>(GetParam());
     const int side = interpolation == INTER_LINEAR ? 2 : interpolation == INTER_CUBIC ? 4 : 8;
-    const size_t samples = 3*side*side;
+    const Size sourceSize = wideRow ? Size(4, 2) : Size(side, side);
+    const size_t samples = 3*sourceSize.area();
     std::vector<hfloat> source(samples);
     hfloat* pixels = source.data();
 #if defined(__linux__) || defined(__APPLE__)
@@ -1934,11 +1938,12 @@ TEST_P(Imgproc_RemapHalfRGB, tight_footprint)
     // The source is exactly one footprint and its final row ends at the guard page.
     for (size_t i = 0; i < samples; ++i)
         pixels[i] = hfloat(float(4*(i/3) + i%3)/256.f);
-    const Mat src(side, side, CV_16FC3, pixels);
-    const int center = side/2 - 1;
+    const Mat src(sourceSize, CV_16FC3, pixels);
+    const int center = wideRow ? 0 : side/2 - 1;
+    const int centerX = wideRow ? 1 : center;
     // Eight destinations also exercise the wide-load guard on this two-pixel RGB row.
     const int width = interpolation == INTER_LINEAR ? 8 : 1;
-    const Mat mapX(1, width, CV_32F, Scalar(center + 0.25)), mapY(1, width, CV_32F, Scalar(center + 0.5));
+    const Mat mapX(1, width, CV_32F, Scalar(centerX + 0.25)), mapY(1, width, CV_32F, Scalar(center + 0.5));
     Mat map1 = mapX, map2 = mapY;
     if (mapType != CV_32FC1)
         convertMaps(mapX, mapY, map1, map2, mapType);
@@ -1960,7 +1965,11 @@ TEST_P(Imgproc_RemapHalfRGB, tight_footprint)
 
 INSTANTIATE_TEST_CASE_P(ImgProc, Imgproc_RemapHalfRGB,
                         testing::Combine(testing::Values(INTER_LINEAR, INTER_CUBIC, INTER_LANCZOS4),
-                                         testing::Values(CV_32FC1, CV_32FC2, CV_16SC2)));
+                                         testing::Values(CV_32FC1, CV_32FC2, CV_16SC2), testing::Values(false)));
+
+INSTANTIATE_TEST_CASE_P(ImgProcWideRow, Imgproc_RemapHalfRGB,
+                        testing::Combine(testing::Values(INTER_LINEAR),
+                                         testing::Values(CV_32FC1, CV_32FC2, CV_16SC2), testing::Values(true)));
 
 typedef testing::TestWithParam<tuple<int, int, int>> Imgproc_RemapHalfRGBBlocks;
 
@@ -2617,6 +2626,39 @@ INSTANTIATE_TEST_CASE_P(/**/, Imgproc_RemapSharedMaps, testing::Combine(
     testing::Values(CV_8UC1, CV_8UC3, CV_8UC4, CV_16UC1, CV_16UC3, CV_16UC4, CV_32FC1, CV_32FC3, CV_32FC4),
     testing::Values((int)INTER_NEAREST, (int)INTER_LINEAR),
     testing::Bool()));
+
+// Under BORDER_TRANSPARENT a tap outside the image reads the destination pixel of the same output
+// pixel, so a batch of pixels must give the same result as the pixels remapped one by one.
+typedef testing::TestWithParam<tuple<int, int>> Imgproc_RemapCubicTransparent;
+
+TEST_P(Imgproc_RemapCubicTransparent, batch_matches_single_pixels)
+{
+    const int depth = get<0>(GetParam());
+    const int channels = get<1>(GetParam());
+    const int type = CV_MAKETYPE(depth, channels);
+    RNG& rng = theRNG();
+    Mat src(23, 29, type), batch(5, 7, type), single;
+    rng.fill(src, RNG::UNIFORM, 0, 200);
+    rng.fill(batch, RNG::UNIFORM, 0, 200);
+    batch.copyTo(single);
+    Mat mapx(batch.size(), CV_32F), mapy(batch.size(), CV_32F);
+    rng.fill(mapx, RNG::UNIFORM, -6., 35.);
+    rng.fill(mapy, RNG::UNIFORM, -6., 29.);
+
+    remap(src, batch, mapx, mapy, INTER_CUBIC, BORDER_TRANSPARENT);
+    for (int y = 0; y < single.rows; ++y)
+        for (int x = 0; x < single.cols; ++x)
+        {
+            Mat pixel = single(Rect(x, y, 1, 1)).clone();
+            remap(src, pixel, mapx(Rect(x, y, 1, 1)), mapy(Rect(x, y, 1, 1)), INTER_CUBIC, BORDER_TRANSPARENT);
+            pixel.copyTo(single(Rect(x, y, 1, 1)));
+        }
+    EXPECT_LE(cvtest::norm(batch, single, NORM_INF), depth == CV_32F ? 1e-3 : 1.);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Imgproc_RemapCubicTransparent, testing::Combine(
+    testing::Values(CV_8U, CV_32F), testing::Values(1, 3, 4)));
+
 
 typedef testing::TestWithParam<tuple<int, int, int>> Imgproc_WarpHalfCubic;
 
