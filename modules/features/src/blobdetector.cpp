@@ -451,6 +451,7 @@ void SimpleBlobDetectorImpl::detect(InputArray image, std::vector<cv::KeyPoint>&
         }
     }
 
+    size_t keptContours = 0;
     for (size_t i = 0; i < centers.size(); i++)
     {
         if (centers[i].size() < params.minRepeatability)
@@ -465,7 +466,15 @@ void SimpleBlobDetectorImpl::detect(InputArray image, std::vector<cv::KeyPoint>&
         sumPoint *= (1. / normalizer);
         KeyPoint kpt(sumPoint, (float)(centers[i][centers[i].size() / 2].radius) * 2.0f);
         keypoints.push_back(kpt);
+        if (params.collectContours)
+        {
+            if (keptContours != i)
+                blobContours[keptContours] = std::move(blobContours[i]);
+            keptContours++;
+        }
     }
+    if (params.collectContours)
+        blobContours.resize(keptContours);
 
     if (!mask.empty())
     {

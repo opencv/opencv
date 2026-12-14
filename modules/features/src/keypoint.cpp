@@ -176,6 +176,7 @@ void runByPixelsMask2(std::vector<KeyPoint> &keypoints, std::vector<T> &removeFr
     if (mask.empty())
         return;
 
+    CV_Assert(keypoints.size() == removeFrom.size());
     MaskPredicate maskPredicate(mask);
     removeFrom.erase(std::remove_if(removeFrom.begin(), removeFrom.end(),
                                     [&](const T &x)
