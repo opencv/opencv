@@ -317,6 +317,12 @@ class Arguments(NewOpenCVTests):
         cv.copyTo(src, None, dst)
         np.testing.assert_array_equal(dst, src)
 
+    def test_InputArray_int64_output_narrowing_message(self):
+        src = np.array([[1, 2], [3, 4]], dtype=np.int32)
+        dst = np.zeros((2, 2), dtype=np.int64)
+        with self.assertRaisesRegex(Exception, "setUseExactNumpyDtypes"):
+            cv.copyTo(src, None, dst)
+
     def test_InputArrayOfArrays(self):
         res1 = cv.utils.dumpInputArrayOfArrays(None)
         # self.assertEqual(res1, "InputArray: noArray()")  # not supported

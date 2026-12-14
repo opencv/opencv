@@ -164,8 +164,10 @@ bool pyopencv_to(PyObject* o, Mat& m, const ArgInfo& info)
 
     // int64 is numpy's default int dtype: narrow for CV_32S APIs, but only losslessly and
     // unless the process asked for exact dtypes.
+    bool narrowedInt64 = false;
     if( type == CV_64S && !useExactNumpyDtypes() && int64ArrayFitsInt32(oarr) )
     {
+        narrowedInt64 = true;
         needcopy = needcast = true;
         new_typenum = NPY_INT;
         type = CV_32S;
@@ -237,6 +239,13 @@ bool pyopencv_to(PyObject* o, Mat& m, const ArgInfo& info)
 
     if (needcopy)
     {
+        if (info.outputarg && narrowedInt64)
+        {
+            failmsg("Output array %s is int64, which is narrowed to int32 by default; call "
+                    "cv2.setUseExactNumpyDtypes(True) or pass an int32 array", info.name);
+            return false;
+        }
+
         if (info.outputarg)
         {
             failmsg("Layout of the output array %s is incompatible with cv::Mat", info.name);
