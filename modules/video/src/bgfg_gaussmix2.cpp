@@ -872,7 +872,7 @@ void BackgroundSubtractorMOG2Impl::apply(InputArray _image, InputArray _knownFor
 #ifdef HAVE_OPENCL
     if (opencl_ON)
     {
-        CV_OCL_RUN(_fgmask.isUMat(), ocl_apply(_image, _fgmask, learningRate))
+        CV_OCL_RUN(_knownForegroundMask.empty() && _fgmask.isUMat(), ocl_apply(_image, _fgmask, learningRate))
 
         opencl_ON = false;
         nframes = 0;

@@ -572,6 +572,17 @@ public:
 
             for ( int x = 0; x < ncols; x++ )
             {
+                // Check that foreground mask exists
+                if (!knownForegroundMask.empty()) {
+                    // If input mask states pixel is foreground
+                    if (knownForegroundMask.at<uchar>(y, x) > 0)
+                    {
+                        mask[x] = 255; // ensure output mask marks this pixel as FG
+                        data += nchannels;
+                        m_aModel += m_nN*3*ndata;
+                        continue;
+                    }
+                }
 
                 //update model+ background subtract
                 uchar include=0;
@@ -591,17 +602,6 @@ public:
                         m_nShortCounter,
                         include
                         );
-                // Check that foreground mask exists
-                if (!knownForegroundMask.empty()) {
-                    // If input mask states pixel is foreground
-                    if (knownForegroundMask.at<uchar>(y, x) > 0)
-                    {
-                        mask[x] = 255; // ensure output mask marks this pixel as FG
-                        data += nchannels;
-                        m_aModel += m_nN*3*ndata;
-                        continue;
-                    }
-                }
                 switch (result)
                 {
                     case 0:
@@ -757,10 +757,10 @@ void BackgroundSubtractorKNNImpl::apply(InputArray _image, InputArray _knownFore
     if (opencl_ON)
     {
 #ifndef __APPLE__
-        CV_OCL_RUN(_fgmask.isUMat() && OCL_PERFORMANCE_CHECK(!ocl::Device::getDefault().isIntel() || _image.channels() == 1),
+        CV_OCL_RUN(_knownForegroundMask.empty() && _fgmask.isUMat() && OCL_PERFORMANCE_CHECK(!ocl::Device::getDefault().isIntel() || _image.channels() == 1),
                    ocl_apply(_image, _fgmask, learningRate))
 #else
-        CV_OCL_RUN(_fgmask.isUMat() && OCL_PERFORMANCE_CHECK(!ocl::Device::getDefault().isIntel()),
+        CV_OCL_RUN(_knownForegroundMask.empty() && _fgmask.isUMat() && OCL_PERFORMANCE_CHECK(!ocl::Device::getDefault().isIntel()),
                    ocl_apply(_image, _fgmask, learningRate))
 #endif
 

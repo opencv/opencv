@@ -104,5 +104,50 @@ TEST(BackgroundSubtractorKNN, KnownForegroundMaskShadowsFalse)
     }
 }
 
+TEST(BackgroundSubtractorKNN, KnownForegroundMaskDoesNotUpdateModel)
+{
+    const Size sz(16, 16);
+    const Rect fgRect(4, 4, 8, 8);
+    const Vec3b bgColor(50, 50, 50);
+    const Vec3b fgColor(200, 200, 200);
+
+    Mat bgFrame(sz, CV_8UC3, Scalar(bgColor[0], bgColor[1], bgColor[2]));
+    Mat fgFrame = bgFrame.clone();
+    fgFrame(fgRect).setTo(Scalar(fgColor[0], fgColor[1], fgColor[2]));
+
+    Mat knownFG = Mat::zeros(sz, CV_8UC1);
+    knownFG(fgRect).setTo(255);
+
+    Ptr<BackgroundSubtractorKNN> knn = createBackgroundSubtractorKNN(20, 400.0, false);
+    Mat fgmask;
+    for (int i = 0; i < 15; ++i)
+        knn->apply(bgFrame, fgmask);
+
+    for (int i = 0; i < 30; ++i)
+        knn->apply(fgFrame, knownFG, fgmask, 0.2);
+
+    Mat bgImg;
+    knn->getBackgroundImage(bgImg);
+    EXPECT_EQ(bgImg.at<Vec3b>(8, 8), bgColor);
+    EXPECT_EQ(bgImg.at<Vec3b>(0, 0), bgColor);
+
+    // Without knownFG and with learningRate=0, masked region must still be detected as foreground.
+    knn->apply(fgFrame, fgmask, 0.0);
+    EXPECT_EQ(countNonZero(fgmask(fgRect)), fgRect.area());
+    EXPECT_EQ(fgmask.at<uchar>(0, 0), 0);
+
+    // UMat output must also honor knownForegroundMask (avoiding unsupported OpenCL fast path).
+    for (Ptr<BackgroundSubtractor> bgsub : {
+            Ptr<BackgroundSubtractor>(createBackgroundSubtractorKNN(20, 400.0, false)),
+            Ptr<BackgroundSubtractor>(createBackgroundSubtractorMOG2(20, 16.0, false))})
+    {
+        UMat fgmaskUMat;
+        bgsub->apply(bgFrame, fgmaskUMat);
+        bgsub->apply(bgFrame, knownFG, fgmaskUMat);
+        Mat fgmaskMat = fgmaskUMat.getMat(ACCESS_READ);
+        EXPECT_EQ(countNonZero(fgmaskMat(fgRect)), fgRect.area());
+    }
+}
+
 }} // namespace
 /* End of file. */
