@@ -7412,6 +7412,13 @@ bicubicOutliers(const v_int32& x, const v_int32& y, Size size)
                 v_ge(v_reinterpret_as_u32(v_add(y, last)), height));
 }
 
+static CV_ALWAYS_INLINE bool
+bicubicOutside(int x, int y, Size size)
+{
+    return unsigned(x + BICUBIC_LAST_TAP) >= unsigned(size.width + BICUBIC_LAST_TAP) ||
+           unsigned(y + BICUBIC_LAST_TAP) >= unsigned(size.height + BICUBIC_LAST_TAP);
+}
+
 static CV_ALWAYS_INLINE int
 bicubicCoeffs(const float* srcx, const float* srcy,
               size_t srcstep, Size size, int bpp, float A,
@@ -7432,10 +7439,12 @@ bicubicCoeffs(const float* srcx, const float* srcy,
     ix0 = v_sub(ix0, one_i);
     iy0 = v_sub(iy0, one_i);
 
+    bool mixed = false;
     if (bordertype == BORDER_CONSTANT || bordertype == BORDER_TRANSPARENT) {
         const v_uint32 outliers = bicubicOutliers(ix0, iy0, size);
-        if (v_check_any(outliers))
-            return v_check_all(outliers) ? -1 : BICUBIC_MIXED_OUTLIERS;
+        if (v_check_all(outliers))
+            return -1;
+        mixed = v_check_any(outliers);
     }
 
     v_uint32 width_inner = vx_setall_u32((uint32_t)std::max(width - BICUBIC_LAST_TAP, 0));
@@ -7454,7 +7463,7 @@ bicubicCoeffs(const float* srcx, const float* srcy,
     bicubicWeights(alpha, A, wx0, wx1, wx2, wx3);
     bicubicWeights(beta, A, wy0, wy1, wy2, wy3);
 
-    return int(all_inliers);
+    return mixed ? BICUBIC_MIXED_OUTLIERS : int(all_inliers);
 }
 
 #if CV_SIMD_FP16
@@ -7507,11 +7516,13 @@ bicubicCoeffs(const float* srcx, const float* srcy,
     ix1 = v_sub(ix1, one_i);
     iy1 = v_sub(iy1, one_i);
 
+    bool mixed = false;
     if (bordertype == BORDER_CONSTANT || bordertype == BORDER_TRANSPARENT) {
         const v_uint32 outliers0 = bicubicOutliers(ix0, iy0, size);
         const v_uint32 outliers1 = bicubicOutliers(ix1, iy1, size);
-        if (v_check_any(v_or(outliers0, outliers1)))
-            return v_check_all(v_and(outliers0, outliers1)) ? -1 : BICUBIC_MIXED_OUTLIERS;
+        if (v_check_all(v_and(outliers0, outliers1)))
+            return -1;
+        mixed = v_check_any(v_or(outliers0, outliers1));
     }
 
     v_uint32 width_inner = vx_setall_u32((uint32_t)std::max(width - BICUBIC_LAST_TAP, 0));
@@ -7546,7 +7557,7 @@ bicubicCoeffs(const float* srcx, const float* srcy,
     bicubicWeights(alpha, A, wx0, wx1, wx2, wx3);
     bicubicWeights(beta, A, wy0, wy1, wy2, wy3);
 
-    return int(all_inliers);
+    return mixed ? BICUBIC_MIXED_OUTLIERS : int(all_inliers);
 }
 
 CV_ALWAYS_INLINE v_float16 v_mul(const v_int16& a, const v_float16& b)
@@ -8242,11 +8253,15 @@ bicubicVec(const float* srcx, const float* srcy, int len,
         int code = bicubicCoeffs(xptr, yptr, srcstep, size, BPP, A,
                                  borderType, tl_x, tl_y, tl_ofs,
                                  wx0, wx1, wx2, wx3, wy0, wy1, wy2, wy3);
-        if (code == BICUBIC_MIXED_OUTLIERS) {
-            // Fully outside lanes need per-pixel handling for exact border values.
-            bicubicRef<chtype, NCHANNELS>(xptr, yptr, dlen, src, srcstep, size,
-                                          dst, params, borderType, borderVal);
-            continue;
+        const bool mixed = code == BICUBIC_MIXED_OUTLIERS;
+        if (mixed) {
+            if (borderType == BORDER_TRANSPARENT) {
+                // Fully outside pixels must leave dst untouched.
+                bicubicRef<chtype, NCHANNELS>(xptr, yptr, dlen, src, srcstep, size,
+                                              dst, params, borderType, borderVal);
+                continue;
+            }
+            code = 0;
         }
 
         if (code > 0) {
@@ -8363,7 +8378,7 @@ bicubicVec(const float* srcx, const float* srcy, int len,
                 v_int16 wacc_r = v_pack(iacc_r, iacc_r);
             #endif
                 v_uint8 bacc_r = v_pack_u(wacc_r, wacc_r);
-                if (i + BATCH*4 <= savestorelen) {
+                if (!mixed && i + BATCH*4 <= savestorelen) {
                     v_store(dst, bacc_r);
                     continue;
                 }
@@ -8371,13 +8386,13 @@ bicubicVec(const float* srcx, const float* srcy, int len,
             } else if constexpr (std::is_same_v<chtype, uint16_t>) {
                 v_int32 iacc_r = v_round(acc_r);
                 v_uint16 wacc_r = v_pack_u(iacc_r, iacc_r);
-                if (i + BATCH*2 <= savestorelen) {
+                if (!mixed && i + BATCH*2 <= savestorelen) {
                     v_store(dst, wacc_r);
                     continue;
                 }
                 v_store(outbuf, wacc_r);
             } else if constexpr (std::is_same_v<chtype, float>) {
-                if (i + BATCH <= savestorelen) {
+                if (!mixed && i + BATCH <= savestorelen) {
                     v_store(dst, acc_r);
                     continue;
                 }
@@ -8400,7 +8415,7 @@ bicubicVec(const float* srcx, const float* srcy, int len,
                 v_uint8 bacc_r = v_pack_u(wacc_r, wacc_r);
                 v_uint8 bacc_g = v_pack_u(wacc_g, wacc_g);
                 v_uint8 bacc_b = v_pack_u(wacc_b, wacc_b);
-                if (i + BATCH*4 <= savestorelen) {
+                if (!mixed && i + BATCH*4 <= savestorelen) {
                     v_store_interleave(dst, bacc_r, bacc_g, bacc_b);
                     continue;
                 }
@@ -8410,13 +8425,13 @@ bicubicVec(const float* srcx, const float* srcy, int len,
                 v_uint16 wacc_r = v_pack_u(iacc_r, iacc_r);
                 v_uint16 wacc_g = v_pack_u(iacc_g, iacc_g);
                 v_uint16 wacc_b = v_pack_u(iacc_b, iacc_b);
-                if (i + BATCH*2 <= savestorelen) {
+                if (!mixed && i + BATCH*2 <= savestorelen) {
                     v_store_interleave(dst, wacc_r, wacc_g, wacc_b);
                     continue;
                 }
                 v_store_interleave(outbuf, wacc_r, wacc_g, wacc_b);
             } else if constexpr (std::is_same_v<chtype, float>) {
-                if (i + BATCH <= savestorelen) {
+                if (!mixed && i + BATCH <= savestorelen) {
                     v_store_interleave(dst, acc_r, acc_g, acc_b);
                     continue;
                 }
@@ -8443,7 +8458,7 @@ bicubicVec(const float* srcx, const float* srcy, int len,
                 v_uint8 bacc_g = v_pack_u(wacc_g, wacc_g);
                 v_uint8 bacc_b = v_pack_u(wacc_b, wacc_b);
                 v_uint8 bacc_a = v_pack_u(wacc_a, wacc_a);
-                if (i + BATCH*4 <= savestorelen) {
+                if (!mixed && i + BATCH*4 <= savestorelen) {
                     v_store_interleave(dst, bacc_r, bacc_g, bacc_b, bacc_a);
                     continue;
                 }
@@ -8455,13 +8470,13 @@ bicubicVec(const float* srcx, const float* srcy, int len,
                 v_uint16 wacc_g = v_pack_u(iacc_g, iacc_g);
                 v_uint16 wacc_b = v_pack_u(iacc_b, iacc_b);
                 v_uint16 wacc_a = v_pack_u(iacc_a, iacc_a);
-                if (i + BATCH*2 <= savestorelen) {
+                if (!mixed && i + BATCH*2 <= savestorelen) {
                     v_store_interleave(dst, wacc_r, wacc_g, wacc_b, wacc_a);
                     continue;
                 }
                 v_store_interleave(outbuf, wacc_r, wacc_g, wacc_b, wacc_a);
             } else if constexpr (std::is_same_v<chtype, float>) {
-                if (i + BATCH <= savestorelen) {
+                if (!mixed && i + BATCH <= savestorelen) {
                     v_store_interleave(dst, acc_r, acc_g, acc_b, acc_a);
                     continue;
                 }
@@ -8469,6 +8484,13 @@ bicubicVec(const float* srcx, const float* srcy, int len,
             }
         }
 
+        if (mixed) {
+            // Lanes whose whole 4x4 window is outside the source take the fill value exactly.
+            for (int j = 0; j < dlen; j++) {
+                if (bicubicOutside(tl_x[j], tl_y[j], size))
+                    ((pixtype*)outbuf)[j] = bval;
+            }
+        }
         memcpy(dst, outbuf, dlen*NCHANNELS*sizeof(dst[0]));
     }
 }
@@ -8731,8 +8753,7 @@ bicubic64fC4(const float* srcx, const float* srcy, int len,
 }
 
 #if (CV_SIMD || CV_SIMD_SCALABLE)
-// LSX and LASX use a 16-byte load even when expanding fewer bytes.
-constexpr size_t BICUBIC_EXPAND_LOAD_BYTES = (CV_LSX || CV_LASX) ? 16 : VTraits<v_uint8>::max_nlanes;
+constexpr size_t BICUBIC_EXPAND_LOAD_BYTES = VTraits<v_uint8>::max_nlanes;
 
 // Near the end of the source, copy the channels into zero-padded scratch so the
 // expanding load cannot read past the buffer, whatever width the backend loads.
@@ -8954,6 +8975,8 @@ static void bicubicWarpChannels(const float* x, const float* y, int len,
             columns[tap] = borderInterpolate(left + tap, size.width, sampleBorder);
             rows[tap] = borderInterpolate(top + tap, size.height, sampleBorder);
         }
+        // Taps outside the source read the fill pixel (the untouched destination for BORDER_TRANSPARENT).
+        const T* outside = borderType == BORDER_TRANSPARENT ? dst : fill;
         const T* pixels[4][4];
         for (int row = 0; row < 4; ++row)
         {
@@ -8961,19 +8984,15 @@ static void bicubicWarpChannels(const float* x, const float* y, int len,
             const T* rowData = sourceRow < 0 ? nullptr : reinterpret_cast<const T*>(
                 static_cast<const uchar*>(source) + size_t(sourceRow)*step);
             for (int column = 0; column < 4; ++column)
-                pixels[row][column] = rowData && columns[column] >= 0 ? rowData + columns[column]*channels : nullptr;
+                pixels[row][column] = rowData && columns[column] >= 0 ? rowData + columns[column]*channels : outside;
         }
         for (int channel = 0; channel < channels; ++channel)
         {
-            const Acc border = Acc(borderType == BORDER_TRANSPARENT ? dst[channel] : fill[channel]);
             Acc sum = 0;
             for (int row = 0; row < 4; ++row)
             {
-                const Acc v0 = pixels[row][0] ? Acc(pixels[row][0][channel]) : border;
-                const Acc v1 = pixels[row][1] ? Acc(pixels[row][1][channel]) : border;
-                const Acc v2 = pixels[row][2] ? Acc(pixels[row][2][channel]) : border;
-                const Acc v3 = pixels[row][3] ? Acc(pixels[row][3][channel]) : border;
-                sum += (v0*wx[0] + v1*wx[1] + v2*wx[2] + v3*wx[3])*wy[row];
+                sum += (Acc(pixels[row][0][channel])*wx[0] + Acc(pixels[row][1][channel])*wx[1] +
+                        Acc(pixels[row][2][channel])*wx[2] + Acc(pixels[row][3][channel])*wx[3])*wy[row];
             }
             dst[channel] = saturate_cast<T>(sum);
         }
