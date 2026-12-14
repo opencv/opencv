@@ -1444,8 +1444,9 @@ TEST(Imgproc_WarpAffine, NearUnitScaleKeepsRequestedInterpolation)
     }
 }
 
-// Shifts below 1/INTER_TAB_SIZE px fall into the zero-fraction table bin, so only
-// shifts of at least 1/32 px can be told apart from an integer translation by value.
+// CV_32F interpolates in floating point, so even a 0.01 px shift is not an integer translation.
+// The other depths use the 1/INTER_TAB_SIZE table, where smaller shifts fall into the zero bin.
+// Either way warpAffine must match remap, and must change the data when the shift is resolved.
 typedef testing::TestWithParam<tuple<int, double>> Imgproc_WarpAffineSmallShift;
 
 TEST_P(Imgproc_WarpAffineSmallShift, KeepsRequestedInterpolation)
@@ -1468,7 +1469,7 @@ TEST_P(Imgproc_WarpAffineSmallShift, KeepsRequestedInterpolation)
     remap(src, expected, map, Mat(), INTER_LINEAR, BORDER_REPLICATE);
     EXPECT_EQ(0., cvtest::norm(expected, actual, NORM_INF));
 
-    if (shift >= 1. / INTER_TAB_SIZE)
+    if (depth == CV_32F || shift >= 1. / INTER_TAB_SIZE)
         EXPECT_GT(cvtest::norm(src, actual, NORM_INF), 0.);
 }
 
