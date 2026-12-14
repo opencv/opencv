@@ -4548,6 +4548,8 @@ protected:
         modelDir = utils::fs::join(root, "model");
         ASSERT_TRUE(utils::fs::createDirectories(utils::fs::join(modelDir, "data")));
         secretPath = utils::fs::join(root, "secret.bin");
+        hubBlobDir = utils::fs::join(root, "hub/blobs");
+        hubSnapshotDir = utils::fs::join(root, "hub/snapshots/rev");
         escapePath = utils::fs::join(modelDir, "escape.onnx");
         escapeTensorPath = utils::fs::join(modelDir, "escape.pb");
         writeTestFile(secretPath, secret);
@@ -4564,6 +4566,8 @@ protected:
         // remove_all() would follow a link that leaves the model directory, so unlink first.
         remove(utils::fs::join(modelDir, "w.bin").c_str());
         remove(utils::fs::join(modelDir, "up").c_str());
+        remove(utils::fs::join(hubSnapshotDir, "m.onnx").c_str());
+        remove(utils::fs::join(hubSnapshotDir, "w.bin").c_str());
 #endif
         utils::fs::remove_all(root);
     }
@@ -4571,6 +4575,7 @@ protected:
     const std::string secret = "not part of the model";
     const std::string weights = "weights";
     std::string root, modelDir, secretPath, escapePath, escapeTensorPath;
+    std::string hubBlobDir, hubSnapshotDir;
 };
 
 // A location below the model directory still loads.
@@ -4648,6 +4653,32 @@ TEST_F(Test_ONNX_external_data, symlinked_location_rejected)
         for (bool mapExternalData : { true, false })
             expectExternalDataRejected([&] { readNetFromONNX(escapePath, ENGINE_AUTO, mapExternalData); },
                                        "outside the model directory");
+    }
+}
+
+// A Hugging Face hub snapshot is a directory of links into a sibling blobs/ directory, the
+// model among them, so its weights sit beside the model file rather than beside the link that
+// named it. TearDown() drops both links.
+TEST_F(Test_ONNX_external_data, hub_snapshot_location_loads)
+{
+    ASSERT_TRUE(utils::fs::createDirectories(hubBlobDir));
+    ASSERT_TRUE(utils::fs::createDirectories(hubSnapshotDir));
+    writeTestFile(utils::fs::join(hubBlobDir, "blob.onnx"),
+                  externalDataModel("w.bin", weights.size()));
+    writeTestFile(utils::fs::join(hubBlobDir, "blob.bin"), weights);
+    ASSERT_EQ(0, symlink("../../blobs/blob.onnx",
+                         utils::fs::join(hubSnapshotDir, "m.onnx").c_str()));
+    ASSERT_EQ(0, symlink("../../blobs/blob.bin",
+                         utils::fs::join(hubSnapshotDir, "w.bin").c_str()));
+
+    const std::string modelPath = utils::fs::join(hubSnapshotDir, "m.onnx");
+    for (bool mapExternalData : { true, false })
+    {
+        SCOPED_TRACE(mapExternalData);
+        Net net = readNetFromONNX(modelPath, ENGINE_AUTO, mapExternalData);
+        ASSERT_FALSE(net.empty());
+        Mat out = net.forward();
+        EXPECT_EQ(weights, std::string(out.ptr<char>(), out.total()));
     }
 }
 #endif

@@ -1229,9 +1229,10 @@ CV__DNN_INLINE_NS_BEGIN
      *  @param onnxFile path to the .onnx file with text description of the network architecture.
      *  @param engine select DNN engine to be used. ENGINE_AUTO (the default) resolves to ENGINE_OPENCV; ENGINE_ORT selects the ONNX Runtime wrapper (ONNX models only, requires WITH_ONNXRUNTIME=ON).
      *  Please pay attention that the new DNN does not support non-CPU back-ends for now.
-     *  @note Initializers held in external data files are read from the directory of @p onnxFile.
-     *  A location that leaves that directory, through "..", an absolute path or a symlink, is
-     *  rejected with an exception, as is one that does not name an existing file.
+     *  @note Initializers held in external data files are read from the directory of @p onnxFile,
+     *  or from the directory @p onnxFile itself resolves into when it is a symlink, as in a
+     *  Hugging Face hub snapshot. A location that leaves both, through "..", an absolute path or
+     *  a symlink, is rejected with an exception, as is one that does not name an existing file.
      *  @returns Network object that ready to do forward, throw an exception in failure cases.
      */
     CV_EXPORTS_W Net readNetFromONNX(CV_WRAP_FILE_PATH const String &onnxFile, int engine=ENGINE_AUTO);
