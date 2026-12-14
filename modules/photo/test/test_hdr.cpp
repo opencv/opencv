@@ -341,16 +341,18 @@ INSTANTIATE_TEST_CASE_P(/**/, Photo_MergeMertens_Accuracy,
 
 // Linear ramps have a Laplacian that is zero up to float rounding, so the contrast weight is
 // pure rounding noise and only matches the reference if the taps are summed in the same order.
-static void checkMertensLowContrast(const vector<Mat>& images)
+static void checkMertensLowContrast(const vector<Mat>& images,
+                                    float wcon = 1.0f, float wsat = 1.0f, float wexp = 0.0f)
 {
-    Mat expected = mertensReference(images, 1.0f, 1.0f, 0.0f);
+    Mat expected = mertensReference(images, wcon, wsat, wexp);
 
     Mat result;
-    createMergeMertens()->process(images, result);
+    createMergeMertens(wcon, wsat, wexp)->process(images, result);
 
     ASSERT_EQ(expected.type(), result.type());
     ASSERT_EQ(expected.size(), result.size());
-    EXPECT_LE(cvtest::norm(result, expected, NORM_INF), kMertensTolerance);
+    EXPECT_LE(cvtest::norm(result, expected, NORM_INF), kMertensTolerance)
+        << "weights=(" << wcon << ", " << wsat << ", " << wexp << ")";
 }
 
 TEST(Photo_MergeMertens_LowContrast, ramp_row_vs_reference)
@@ -378,6 +380,51 @@ TEST(Photo_MergeMertens_LowContrast, ramp_stack_vs_reference)
                 images[i].at<uchar>(y, x) = saturate_cast<uchar>(16 * (i + 1) + (i + 1) * x + y);
     }
     checkMertensLowContrast(images);
+}
+
+// Equal channels: saturation is pure mean rounding error. Test with and without contrast.
+static void checkMertensAchromatic(const vector<Mat>& images)
+{
+    static const float weights[][3] = {
+        { 0.0f, 1.0f, 0.0f },
+        { 1.0f, 1.0f, 0.0f },
+        { 0.0f, 1.0f, 1.0f },
+        { 1.0f, 1.0f, 1.0f },
+    };
+    for (size_t k = 0; k < sizeof(weights) / sizeof(weights[0]); k++)
+        checkMertensLowContrast(images, weights[k][0], weights[k][1], weights[k][2]);
+}
+
+TEST(Photo_MergeMertens_LowContrast, achromatic_ramp_row_vs_reference)
+{
+    vector<Mat> images(3);
+    for (int i = 0; i < 3; i++)
+    {
+        images[i].create(1, 31, CV_8UC3);
+        for (int x = 0; x < 31; x++)
+        {
+            const uchar v = saturate_cast<uchar>((i + 1) * (16 + x));
+            images[i].at<Vec3b>(0, x) = Vec3b(v, v, v);
+        }
+    }
+    checkMertensAchromatic(images);
+}
+
+TEST(Photo_MergeMertens_LowContrast, achromatic_ramp_stack_vs_reference)
+{
+    const Size size(41, 37);
+    vector<Mat> images(3);
+    for (int i = 0; i < 3; i++)
+    {
+        images[i].create(size, CV_8UC3);
+        for (int y = 0; y < size.height; y++)
+            for (int x = 0; x < size.width; x++)
+            {
+                const uchar v = saturate_cast<uchar>((i + 1) * (16 + x) + y);
+                images[i].at<Vec3b>(y, x) = Vec3b(v, v, v);
+            }
+    }
+    checkMertensAchromatic(images);
 }
 
 TEST(Photo_MergeDebevec, regression)

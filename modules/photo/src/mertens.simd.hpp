@@ -60,6 +60,19 @@ static inline v_float32 mertensContrast(const float* up, const float* mid, const
 }
 #endif
 
+// Keeps GCC from fusing the mean multiply into the subtraction (an FMA).
+static inline float mertensRoundf(float x)
+{
+    return x + 0.0f;
+}
+
+#if CV_SIMD || CV_SIMD_SCALABLE
+static inline v_float32 mertensRound(const v_float32& x)
+{
+    return v_add(x, vx_setall_f32(0.0f));
+}
+#endif
+
 static inline float mertensPowf(float x, float p)
 {
     if (p == 0.0f)
@@ -106,6 +119,7 @@ void mertensWeightRow_(const float* grayUp, const float* grayMid, const float* g
                        float wcon, float wsat, float wexp, float* sum)
 {
     const float eps = 1e-12f;
+    const float invChannels = static_cast<float>(1.0 / 3.0);
     int x = 0;
 
     const bool applySat = channels == 3 && wsat != 0.0f;
@@ -120,9 +134,7 @@ void mertensWeightRow_(const float* grayUp, const float* grayMid, const float* g
             const float c0 = src[i * 3], c1 = src[i * 3 + 1], c2 = src[i * 3 + 2];
             if (applySat)
             {
-                // Divide (not * 1/3) like the unfused code: a gray pixel must give exactly
-                // zero saturation, and pow(sat, wsat < 1) magnifies a 1-ulp mean error.
-                const float mean = (c0 + c1 + c2) / 3.0f;
+                const float mean = mertensRoundf((c0 + c1 + c2) * invChannels);
                 const float d0 = c0 - mean, d1 = c1 - mean, d2 = c2 - mean;
                 weight *= mertensPowf(std::sqrt(d0 * d0 + d1 * d1 + d2 * d2), wsat);
             }
@@ -155,7 +167,7 @@ void mertensWeightRow_(const float* grayUp, const float* grayMid, const float* g
     const v_float32 vexpScale = vx_setall_f32(expScale);
     if (channels == 3)
     {
-        const v_float32 vthree = vx_setall_f32(3.0f);
+        const v_float32 vinvChannels = vx_setall_f32(invChannels);
         for (; x <= cols - n - 1; x += n)
         {
             v_float32 c0, c1, c2;
@@ -163,7 +175,7 @@ void mertensWeightRow_(const float* grayUp, const float* grayMid, const float* g
             v_float32 weight = mertensPow(mertensContrast(grayUp, grayMid, grayDn, x), wcon);
             if (applySat)
             {
-                const v_float32 mean = v_div(v_add(v_add(c0, c1), c2), vthree);
+                const v_float32 mean = mertensRound(v_mul(v_add(v_add(c0, c1), c2), vinvChannels));
                 const v_float32 d0 = v_sub(c0, mean);
                 const v_float32 d1 = v_sub(c1, mean);
                 const v_float32 d2 = v_sub(c2, mean);
