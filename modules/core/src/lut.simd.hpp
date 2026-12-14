@@ -46,7 +46,7 @@ void LUT8u_( const uchar* src, const uchar* lut, uchar* dst, int len, int cn, in
 #if CV_LUT8U_SIMD
         const int nlanes = VTraits<v_uint8>::vlanes();
 #if CV_LUT8U_LOCAL_TABLE
-        if( total >= 512 && nlanes <= 256 )
+        if( total >= (1 << 14) && nlanes <= 256 )
         {
             uchar CV_DECL_ALIGNED(CV_SIMD_WIDTH) tab[256];
             for( int j = 0; j < 256; j += nlanes )
