@@ -1480,6 +1480,8 @@ CV_EXPORTS_W double calibrate(InputArrayOfArrays objectPoints, InputArrayOfArray
 /** @brief Performs stereo calibration
 
 @param objectPoints Vector of vectors of the calibration pattern points.
+The number of points may vary between views. Within each view, objectPoints, imagePoints1
+and imagePoints2 must contain the same nonzero number of points in corresponding order.
 @param imagePoints1 Vector of vectors of the projections of the calibration pattern points,
 observed by the first camera.
 @param imagePoints2 Vector of vectors of the projections of the calibration pattern points,

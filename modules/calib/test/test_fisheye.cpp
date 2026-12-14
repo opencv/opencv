@@ -694,6 +694,47 @@ TEST_F(fisheyeTest, StereoCalibrateRejectsMismatchedViewCounts)
     CV_TEST_EXPECT_EXCEPTION_MESSAGE(calibrate(), "objectPoints.total()");
 }
 
+TEST_F(fisheyeTest, StereoCalibrateVariablePointCounts)
+{
+    std::vector<std::vector<cv::Point3d> > objects;
+    std::vector<std::vector<cv::Point2d> > left, right;
+    const cv::Vec3d baseline(-0.12, 0, 0);
+    for (int i = 0; i < 6; ++i)
+    {
+        // The first view is neither the largest nor the smallest.
+        const int rows = 4 + (i + 1) % 3;
+        std::vector<cv::Point3d> board;
+        for (int y = 0; y < rows; ++y)
+            for (int x = 0; x < 8; ++x)
+                board.emplace_back(0.04 * x, 0.04 * y, 0);
+        const cv::Vec3d r(0.06 * i, 0.2 - 0.07 * i, 0.03 * i);
+        const cv::Vec3d t(-0.1, -0.09, 0.8 + 0.05 * i);
+        objects.push_back(board);
+        left.emplace_back();
+        right.emplace_back();
+        cv::fisheye::projectPoints(board, left.back(), r, t, K, D);
+        cv::fisheye::projectPoints(board, right.back(), r, t + baseline, K, D);
+    }
+
+    cv::Matx33d K1 = K, K2 = K, rotation;
+    cv::Vec4d D1 = D, D2 = D;
+    cv::Vec3d translation;
+    const auto calibrate = [&]() {
+        return cv::fisheye::stereoCalibrate(objects, left, right, K1, D1, K2, D2,
+                                             imageSize, rotation, translation, cv::CALIB_FIX_INTRINSIC);
+    };
+    EXPECT_LT(calibrate(), 1e-7);
+    EXPECT_LT(cv::norm(rotation - cv::Matx33d::eye()), 1e-8);
+    EXPECT_LT(cv::norm(translation - baseline), 1e-8);
+
+    right[1].pop_back();
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(calibrate(), "view 1");
+    objects[1].clear();
+    left[1].clear();
+    right[1].clear();
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(calibrate(), "view 1");
+}
+
 TEST_F(fisheyeTest, stereoCalibrate)
 {
     const int n_images = 34;

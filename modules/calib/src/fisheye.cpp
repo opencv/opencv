@@ -420,8 +420,17 @@ double cv::fisheye::stereoCalibrate(InputArrayOfArrays objectPoints, InputArrayO
     const double thresh_cond = 1e6;
     const int check_cond = flags & CALIB_CHECK_COND ? 1 : 0;
 
-    int n_points = (int)objectPoints.getMat(0).total();
-    int n_images = (int)objectPoints.total();
+    const int n_images = (int)objectPoints.total();
+    int totalRows = 0;
+    for (int i = 0; i < n_images; ++i)
+    {
+        const size_t count = objectPoints.getMat(i).total();
+        if (count == 0 || count != imagePoints1.getMat(i).total() || count != imagePoints2.getMat(i).total())
+            CV_Error_(Error::StsBadArg, ("Expected equal nonzero object, left and right point counts in view %d", i));
+        // Two residual coordinates per camera for each correspondence.
+        CV_Assert(count <= (size_t)(INT_MAX - totalRows) / 4);
+        totalRows += 4 * (int)count;
+    }
 
     double change = 1;
 
@@ -503,8 +512,7 @@ double cv::fisheye::stereoCalibrate(InputArrayOfArrays objectPoints, InputArrayO
     Vec3d omcur = cv::internal::median3d(om_list);
     Vec3d Tcur  = cv::internal::median3d(T_list);
 
-    Mat J = Mat::zeros(4 * n_points * n_images, 18 + 6 * (n_images + 1), CV_64FC1),
-            e = Mat::zeros(4 * n_points * n_images, 1, CV_64FC1), Jkk, ekk;
+    Mat J, e = Mat::zeros(totalRows, 1, CV_64F);
 
     for(int iter = 0; ; ++iter)
     {
@@ -513,18 +521,19 @@ double cv::fisheye::stereoCalibrate(InputArrayOfArrays objectPoints, InputArrayO
             (criteria.type == 3 && (change <= criteria.epsilon || iter >= criteria.maxCount)))
             break;
 
-        J.create(4 * n_points * n_images, 18 + 6 * (n_images + 1), CV_64FC1);
-        e.create(4 * n_points * n_images, 1, CV_64FC1);
-        Jkk.create(4 * n_points, 18 + 6 * (n_images + 1), CV_64FC1);
-        ekk.create(4 * n_points, 1, CV_64FC1);
+        J = Mat::zeros(totalRows, 18 + 6 * (n_images + 1), CV_64F);
+        int row = 0;
 
         Mat omr, Tr, domrdomckk, domrdTckk, domrdom, domrdT, dTrdomckk, dTrdTckk, dTrdom, dTrdT;
 
         for (int image_idx = 0; image_idx < n_images; ++image_idx)
         {
-            Jkk = Mat::zeros(4 * n_points, 18 + 6 * (n_images + 1), CV_64FC1);
-
             Mat object  = objectPoints.getMat(image_idx).clone();
+            const int n_points = (int)object.total();
+            const Range rows(row, row + 4 * n_points);
+            Mat Jkk = J.rowRange(rows), ekk = e.rowRange(rows);
+            row = rows.end;
+
             Mat imageLeft  = imagePoints1.getMat(image_idx).clone();
             Mat imageRight  = imagePoints2.getMat(image_idx).clone();
             Mat jacobians, projected;
@@ -578,9 +587,6 @@ double cv::fisheye::stereoCalibrate(InputArrayOfArrays objectPoints, InputArrayO
             }
 
             CV_Assert(abs_max < threshold); // bad stereo pair
-
-            Jkk.copyTo(J.rowRange(image_idx * 4 * n_points, (image_idx + 1) * 4 * n_points));
-            ekk.copyTo(e.rowRange(image_idx * 4 * n_points, (image_idx + 1) * 4 * n_points));
         }
 
         Vec6d oldTom(Tcur[0], Tcur[1], Tcur[2], omcur[0], omcur[1], omcur[2]);
