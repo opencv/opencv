@@ -1770,6 +1770,44 @@ INSTANTIATE_TEST_CASE_P(, Imgproc_SepFilter3D,
                      testing::Bool(), testing::Values(BORDER_CONSTANT, BORDER_REPLICATE,
                                                        BORDER_REFLECT, BORDER_REFLECT_101)));
 
+// A submatrix, including one cut along the channel axis, must filter exactly like its clone.
+typedef testing::TestWithParam<tuple<int, int, int, int> > Imgproc_SepFilter3D_Submatrix;
+
+TEST_P(Imgproc_SepFilter3D_Submatrix, matchesClone)
+{
+    const int dims = get<0>(GetParam());
+    const int sdepth = get<1>(GetParam());
+    const int ddepth = get<2>(GetParam());
+    const int borderType = get<3>(GetParam());
+    const int shape[] = {6, 9, 11, 7};
+    Mat base8u(dims, shape, CV_8U), base;
+    theRNG().fill(base8u, RNG::UNIFORM, 0, 200);
+    base8u.convertTo(base, sdepth);
+
+    std::vector<Range> ranges = {Range(1, 5), Range(2, 8), Range(3, 10)};
+    if (dims == 4)
+        ranges.push_back(Range(2, 6));
+    const Mat roi = base(ranges.data());
+    ASSERT_FALSE(roi.isContinuous());
+
+    const Mat1f kernelX({1, 3}, {-0.5f, 1.f, 0.5f});
+    const Mat1f kernelY({3, 1}, {0.25f, 0.25f, 0.5f});
+    const Mat1f kernelZ({1, 5}, {0.0625f, 0.125f, 0.25f, 0.5f, 0.0625f});
+    Mat expected, actual;
+    sepFilter3D(roi.clone(), expected, ddepth, kernelX, kernelY, kernelZ, borderType);
+    sepFilter3D(roi, actual, ddepth, kernelX, kernelY, kernelZ, borderType);
+
+    ASSERT_EQ(expected.depth(), actual.depth());
+    ASSERT_TRUE(expected.size == actual.size);
+    EXPECT_EQ(0., cvtest::norm(expected, actual, NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(, Imgproc_SepFilter3D_Submatrix,
+    testing::Combine(testing::Values(3, 4),
+                     testing::Values(CV_8U, CV_16F, CV_32F),
+                     testing::Values(-1, CV_8U, CV_16F, CV_32F),
+                     testing::Values(BORDER_CONSTANT, BORDER_REFLECT_101)));
+
 TEST(Imgproc_SepFilter3D_Kernel, convertsToFloat)
 {
     const int shape[] = {3, 4, 5};
