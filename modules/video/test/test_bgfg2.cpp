@@ -161,6 +161,7 @@ static void verifyKnownForegroundMaskUMat(const Ptr<Subtractor>& bgsub)
         bgsub->apply(fgFrame, knownFG, fgmaskUMat, 0.2);
         Mat fgmaskMat = fgmaskUMat.getMat(ACCESS_READ);
         ASSERT_EQ(countNonZero(fgmaskMat(fgRect)), fgRect.area());
+        ASSERT_EQ(fgmaskMat.at<uchar>(0, 0), 0);
     }
 
     Mat bgImg;
