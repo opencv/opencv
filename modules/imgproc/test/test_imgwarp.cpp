@@ -1275,6 +1275,49 @@ TEST(Imgproc_resize_area, regression)
     check_resize_area<ushort>(expected, actual, 1.0);
 }
 
+TEST(Imgproc_resize_area, mixed_axis_matches_sequential)
+{
+    const cv::Size sourceSizes[] = {
+        cv::Size(127, 83), cv::Size(193, 109), cv::Size(151, 97), cv::Size(211, 137)
+    };
+    cv::RNG rng(0x5a17);
+
+    for (size_t i = 0; i < sizeof(sourceSizes) / sizeof(sourceSizes[0]); ++i)
+    {
+        const cv::Size srcSize = sourceSizes[i];
+        cv::Mat src(srcSize, CV_32FC3);
+        rng.fill(src, cv::RNG::UNIFORM, -1.0f, 1.0f);
+
+        // Shrink horizontally and enlarge vertically with non-integer ratios.
+        const cv::Size horizontalShrink(
+            (srcSize.width * (i + 2)) / (2 * i + 5),
+            static_cast<int>(srcSize.height * (1.35 + 0.11 * i)));
+        cv::Mat horizontalThenVertical, horizontalIntermediate;
+        cv::resize(src, horizontalIntermediate,
+                   cv::Size(horizontalShrink.width, srcSize.height), 0, 0, cv::INTER_AREA);
+        cv::resize(horizontalIntermediate, horizontalThenVertical,
+                   horizontalShrink, 0, 0, cv::INTER_AREA);
+        cv::Mat horizontalMixed;
+        cv::resize(src, horizontalMixed, horizontalShrink, 0, 0, cv::INTER_AREA);
+        EXPECT_LE(cv::norm(horizontalMixed, horizontalThenVertical, cv::NORM_INF), 2e-5)
+            << "horizontal shrink source=" << srcSize << " destination=" << horizontalShrink;
+
+        // Shrink vertically and enlarge horizontally with non-integer ratios.
+        const cv::Size verticalShrink(
+            static_cast<int>(srcSize.width * (1.42 + 0.09 * i)),
+            (srcSize.height * (i + 2)) / (2 * i + 5));
+        cv::Mat verticalThenHorizontal, verticalIntermediate;
+        cv::resize(src, verticalIntermediate,
+                   cv::Size(srcSize.width, verticalShrink.height), 0, 0, cv::INTER_AREA);
+        cv::resize(verticalIntermediate, verticalThenHorizontal,
+                   verticalShrink, 0, 0, cv::INTER_AREA);
+        cv::Mat verticalMixed;
+        cv::resize(src, verticalMixed, verticalShrink, 0, 0, cv::INTER_AREA);
+        EXPECT_LE(cv::norm(verticalMixed, verticalThenHorizontal, cv::NORM_INF), 2e-5)
+            << "vertical shrink source=" << srcSize << " destination=" << verticalShrink;
+    }
+}
+
 CV_ENUM(MultiChannelResizeInter, cv::INTER_LINEAR, cv::INTER_AREA);
 typedef testing::TestWithParam<testing::tuple<MultiChannelResizeInter, int>> Imgproc_ResizeMultiChannel;
 

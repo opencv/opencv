@@ -3843,9 +3843,11 @@ void resize(int src_type,
         if( interpolation == INTER_LINEAR && is_area_fast && iscale_x == 2 && iscale_y == 2 )
             interpolation = INTER_AREA;
 
-        // true "area" interpolation is only implemented for the case (scale_x >= 1 && scale_y >= 1).
-        // In other cases it is emulated using some variant of bilinear interpolation
-        if( interpolation == INTER_AREA && scale_x >= 1 && scale_y >= 1 )
+        // Use area weights on shrinking axes and the fallback's two-tap weights
+        // on enlarging axes. Enlargement-only cases retain the fallback below.
+        if( interpolation == INTER_AREA &&
+            ((scale_x >= 1 && scale_y >= 1) ||
+             (scale_x > 1 && scale_y < 1) || (scale_y > 1 && scale_x < 1)) )
         {
             if( is_area_fast )
             {
@@ -3873,36 +3875,6 @@ void resize(int src_type,
                 return;
             }
 
-            ResizeAreaFunc func = area_tab[depth];
-            CV_Assert( func != 0 );
-
-            AutoBuffer<DecimateAlpha> _xytab((src_width + src_height)*2);
-            DecimateAlpha* xtab = _xytab.data(), *ytab = xtab + src_width*2;
-
-            int xtab_size = computeResizeAreaTab(src_width, dsize.width, cn, scale_x, xtab);
-            int ytab_size = computeResizeAreaTab(src_height, dsize.height, 1, scale_y, ytab);
-
-            AutoBuffer<int> _tabofs(dsize.height + 1);
-            int* tabofs = _tabofs.data();
-            for( k = 0, dy = 0; k < ytab_size; k++ )
-            {
-                if( k == 0 || ytab[k].di != ytab[k-1].di )
-                {
-                    CV_Assert( ytab[k].di == dy );
-                    tabofs[dy++] = k;
-                }
-            }
-            tabofs[dy] = ytab_size;
-
-            func( src, dst, xtab, xtab_size, ytab, ytab_size, tabofs );
-            return;
-        }
-
-        // For mixed scaling, use area weights on the shrinking axis and the
-        // fallback's two-tap weights on the enlarging axis.
-        if( interpolation == INTER_AREA &&
-            (scale_x > 1 || scale_y > 1) )
-        {
             ResizeAreaFunc func = area_tab[depth];
             CV_Assert( func != 0 );
 
