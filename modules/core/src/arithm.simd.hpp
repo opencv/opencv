@@ -962,6 +962,9 @@ static int vecBinaryKernel(const void* src0_, size_t s0y, size_t s0x,
     [[maybe_unused]] Wvec vscalar;
     vx_setall_as(&scalar, vscalar);
     constexpr int SCBUF_SIZE = 4096 / sizeof(Wlane);
+    // Rows this wide already run whole native vectors per row. Widened storage (8/16-bit, FP16) needs
+    // two further expansion steps per vector, so it keeps the compact path up to twice as wide.
+    const int COMPACT_ROW_LANES = (sizeof(T) < sizeof(Wlane) ? 4 : 2) * VTraits<Wvec1>::vlanes();
     if (height > 1 && width <= 4 &&
         ((s0y == 0 && s1y == width*s1x) ||
          (s1y == 0 && s0y == width*s0x)) &&
@@ -1008,10 +1011,10 @@ static int vecBinaryKernel(const void* src0_, size_t s0y, size_t s0x,
             }
         }
     }
-    // Short row broadcast (5..4*VLANES-1 elements; wider rows already run whole native vectors per row): per-channel pixels collapsed to one row and ordinary 1xW rows alike.
+    // Short row broadcast (5..COMPACT_ROW_LANES-1 elements): per-channel pixels collapsed to one row and ordinary 1xW rows alike.
     // Expand the row to a whole number of 2-vector blocks and process that many rows per iteration.
     else if (int ewidth = 0, dy = 0;
-             width > 4 && width < 4*VTraits<Wvec1>::vlanes() &&
+             width > 4 && width < COMPACT_ROW_LANES &&
              s0x == 1 && s1x == 1 &&
              ((s0y == 0 && s1y == (size_t)width && src0_ != dst_) ||
               (s1y == 0 && s0y == (size_t)width && src1_ != dst_)) &&
