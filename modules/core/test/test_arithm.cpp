@@ -5631,8 +5631,10 @@ INSTANTIATE_TEST_CASE_P(/**/, Core_PatchNaNs_FP8, testing::Values(CV_8F_E4M3FN, 
 
 enum BinaryRowOp { BINARY_ROW_MUL = 0, BINARY_ROW_SUB = 1, BINARY_ROW_DIV = 2 };
 
+// rowGain: the operand is a 1 x size.width row (ordinary row broadcast, kernel width size.width*channels);
+// otherwise a 1x1 pixel (compact per-channel broadcast, kernel width channels).
 using Core_BinaryRow = testing::TestWithParam<std::tuple<int, int, Size, bool, bool, bool,
-                                                       std::tuple<int, double>>>;
+                                                       std::tuple<int, double>, bool>>;
 
 TEST_P(Core_BinaryRow, matchesExpanded)
 {
@@ -5644,12 +5646,13 @@ TEST_P(Core_BinaryRow, matchesExpanded)
     const bool reverse = std::get<5>(GetParam());
     const int op = std::get<0>(std::get<6>(GetParam()));
     const double scale = std::get<1>(std::get<6>(GetParam()));
+    const bool rowGain = std::get<7>(GetParam());
     const int type = CV_MAKETYPE(depth, channels);
     Mat srcStorage(size.height, size.width + int(roi), type);
     Mat src = srcStorage.colRange(0, size.width);
     Mat dstStorage(size.height, size.width + int(roi), type);
     Mat dst = inplace ? src : dstStorage.colRange(0, size.width);
-    Mat gain(1, 1, type), reference;
+    Mat gain(1, rowGain ? size.width : 1, type), reference;
     if (op == BINARY_ROW_DIV)
     {
         theRNG().fill(src, RNG::UNIFORM, 1.0, 256.0);
@@ -5660,7 +5663,7 @@ TEST_P(Core_BinaryRow, matchesExpanded)
         theRNG().fill(src, RNG::UNIFORM, -256.0, 256.0);
         theRNG().fill(gain, RNG::UNIFORM, -16.0, 16.0);
     }
-    const Mat expanded = cv::repeat(gain, size.height, size.width);
+    const Mat expanded = cv::repeat(gain, size.height, size.width / gain.cols);
     if (op == BINARY_ROW_MUL)
     {
         cv::multiply(reverse ? expanded : src, reverse ? src : expanded, reference, scale);
@@ -5683,13 +5686,15 @@ TEST_P(Core_BinaryRow, matchesExpanded)
 
 INSTANTIATE_TEST_CASE_P(/**/, Core_BinaryRow,
     testing::Combine(testing::Values(CV_8U, CV_16S, CV_16F), testing::Values(1, 2, 3, 4, 5, 9, 16, 17, 129),
-                     testing::Values(Size(1, 1), Size(7, 1), Size(65, 33), Size(257, 257)),
+                     testing::Values(Size(1, 1), Size(7, 1), Size(5, 64), Size(9, 64), Size(17, 64), Size(65, 33),
+                                     Size(257, 257)),
                      testing::Bool(), testing::Bool(), testing::Bool(),
                      testing::Values(std::make_tuple((int)BINARY_ROW_MUL, 1.0),
                                      std::make_tuple((int)BINARY_ROW_MUL, -0.75),
                                      std::make_tuple((int)BINARY_ROW_SUB, 1.0),
                                      std::make_tuple((int)BINARY_ROW_DIV, 1.0),
-                                     std::make_tuple((int)BINARY_ROW_DIV, -0.75))));
+                                     std::make_tuple((int)BINARY_ROW_DIV, -0.75)),
+                     testing::Bool()));
 
 using Core_MultiplyHalfRow = testing::TestWithParam<std::tuple<int, bool, bool, double>>;
 
