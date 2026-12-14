@@ -97,9 +97,9 @@ static CV_ALWAYS_INLINE void remapCorners(const float* S0, size_t sstep, const i
 
 // 16f / 16bf: gather the raw corners, then widen each with one vector convert
 template<typename T>
-static CV_ALWAYS_INLINE void remapCornersHalf(const T* S0, size_t sstep, const int* ofs,
-                                              v_float32& s0, v_float32& s1,
-                                              v_float32& s2, v_float32& s3)
+static CV_ALWAYS_INLINE void remapCorners(const T* S0, size_t sstep, const int* ofs,
+                                          v_float32& s0, v_float32& s1,
+                                          v_float32& s2, v_float32& s3)
 {
     ushort CV_DECL_ALIGNED(CV_SIMD_WIDTH) buf[4][VTraits<v_float32>::max_nlanes];
     const ushort* S = (const ushort*)S0;
@@ -116,20 +116,6 @@ static CV_ALWAYS_INLINE void remapCornersHalf(const T* S0, size_t sstep, const i
     s1 = vx_load_expand((const T*)buf[1]);
     s2 = vx_load_expand((const T*)buf[2]);
     s3 = vx_load_expand((const T*)buf[3]);
-}
-
-static CV_ALWAYS_INLINE void remapCorners(const hfloat* S0, size_t sstep, const int* ofs,
-                                          v_float32& s0, v_float32& s1,
-                                          v_float32& s2, v_float32& s3)
-{
-    remapCornersHalf(S0, sstep, ofs, s0, s1, s2, s3);
-}
-
-static CV_ALWAYS_INLINE void remapCorners(const bfloat* S0, size_t sstep, const int* ofs,
-                                          v_float32& s0, v_float32& s1,
-                                          v_float32& s2, v_float32& s3)
-{
-    remapCornersHalf(S0, sstep, ofs, s0, s1, s2, s3);
 }
 
 static inline void remapStoreC1(float* D, const v_float32& res)

@@ -866,9 +866,9 @@ TEST_P(Remap_HalfFloat, warps_exact_transforms)
     rng.fill(src32, cv::RNG::UNIFORM, Scalar::all(0), Scalar::all(1));
     src32.convertTo(src, depth);
 
-    const int interps[] = { INTER_NEAREST, INTER_LINEAR };
+    const int interps[] = { INTER_NEAREST, INTER_LINEAR, INTER_LANCZOS4 };
 
-    for (int ii = 0; ii < 2; ii++)
+    for (int ii = 0; ii < (int)(sizeof(interps)/sizeof(interps[0])); ii++)
     {
         const int interp = interps[ii];
         SCOPED_TRACE(cv::format("depth=%d interp=%d", depth, interp));
@@ -892,6 +892,12 @@ TEST_P(Remap_HalfFloat, warps_exact_transforms)
         ASSERT_EQ(depth, persp.depth());
         EXPECT_EQ(0, cvtest::norm(persp, src, NORM_INF));
     }
+
+    Mat dst;
+    EXPECT_THROW(cv::warpAffine(src, dst, Mat(Matx23d(1, 0, 0, 0, 1, 0)), size, INTER_CUBIC),
+                 cv::Exception);
+    EXPECT_THROW(cv::warpPerspective(src, dst, Mat(Matx33d::eye()), size, INTER_CUBIC),
+                 cv::Exception);
 }
 
 // delete when the gen-3 bicubic kernels gain half specialisations

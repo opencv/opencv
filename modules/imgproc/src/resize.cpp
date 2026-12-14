@@ -1203,13 +1203,12 @@ static inline v_float32 vresizeVecChain(const float** S, const float* beta, int 
         return v_muladd(s, bK, vresizeVecChain<K + 1, N, Aligned>(S, beta, x));
 }
 
-struct VPackF32  // 32f, and 16f / 16bf rounded once on store
+struct VPackF32
 {
+    typedef float DT;
     enum { groups = 1 };
     static int step() { return VTraits<v_float32>::vlanes(); }
-    static void store(float* dst, const v_float32& a0) { v_store(dst, a0); }
-    static void store(hfloat* dst, const v_float32& a0) { v_pack_store(dst, a0); }
-    static void store(bfloat* dst, const v_float32& a0) { v_pack_store(dst, a0); }
+    static void store(DT* dst, const v_float32& a0) { v_store(dst, a0); }
 };
 
 template <typename DT_, bool Unsigned>
@@ -1222,8 +1221,8 @@ struct VPack16  // 16u (v_pack_u) / 16s (v_pack) - selected at compile time
     static void store_low(DT* dst, const v_int32& t0) { if constexpr (Unsigned) v_store_low(dst, v_pack_u(t0, t0)); else v_store_low(dst, v_pack(t0, t0)); }
 };
 
-template <int N, typename Pack, bool Aligned, typename DT>
-static inline void vresizeVecStore(DT* dst, const float** src, const float* beta, int x)
+template <int N, typename Pack, bool Aligned>
+static inline void vresizeVecStore(typename Pack::DT* dst, const float** src, const float* beta, int x)
 {
     if constexpr (Pack::groups == 1)
         Pack::store(dst, vresizeVecChain<0, N, Aligned>(src, beta, x));
@@ -1235,8 +1234,7 @@ static inline void vresizeVecStore(DT* dst, const float** src, const float* beta
 template <int N, typename Pack>
 struct VResizeVec_32f
 {
-    template <typename DT>
-    int operator()(const float** src, DT* dst, const float* beta, int width) const
+    int operator()(const float** src, typename Pack::DT* dst, const float* beta, int width) const
     {
         int x = 0;
         const int step = Pack::step();
@@ -1826,6 +1824,22 @@ static inline int clip(int x, int a, int b)
 
 static const int MAX_ESIZE=16;
 
+// row converters; the hal ones are dispatched in core, so F16C is used even on baseline builds
+static inline void cvtRow(const hfloat* src, float* dst, int len) { hal::cvt16f32f(src, dst, len); }
+static inline void cvtRow(const bfloat* src, float* dst, int len)
+{
+    // hal::cvt16bf32f is declared but not defined in core; bf16 widening is a shift anyway
+    int x = 0;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+    for( ; x <= len - VTraits<v_float32>::vlanes(); x += VTraits<v_float32>::vlanes() )
+        v_store(dst + x, vx_load_expand(src + x));
+#endif
+    for( ; x < len; x++ )
+        dst[x] = (float)src[x];
+}
+static inline void cvtRow(const float* src, hfloat* dst, int len) { hal::cvt32f16f(src, dst, len); }
+static inline void cvtRow(const float* src, bfloat* dst, int len) { hal::cvt32f16bf(src, dst, len); }
+
 // widens 16f / 16bf source rows to float once, then runs the float horizontal kernel
 template<typename T, class HResizeF>
 struct HResizeHalf
@@ -1842,18 +1856,29 @@ struct HResizeHalf
         buf.allocate((size_t)swidth*count);
         for( int k = 0; k < count; k++ )
         {
-            const T* S = src[k];
             float* D = buf.data() + (size_t)swidth*k;
-            int x = 0;
-#if (CV_SIMD || CV_SIMD_SCALABLE)
-            for( ; x <= swidth - VTraits<v_float32>::vlanes(); x += VTraits<v_float32>::vlanes() )
-                v_store(D + x, vx_load_expand(S + x));
-#endif
-            for( ; x < swidth; x++ )
-                D[x] = (float)S[x];
+            cvtRow(src[k], D, swidth);
             rows[k] = D;
         }
         HResizeF()(rows, dst, count, xofs, alpha, swidth, dwidth, cn, xmin, xmax);
+    }
+
+    mutable AutoBuffer<float> buf;
+};
+
+// runs the float vertical kernel into a float row, then narrows it to 16f / 16bf once
+template<typename T, class VResizeF>
+struct VResizeHalf
+{
+    typedef T value_type;
+    typedef float buf_type;
+    typedef float alpha_type;
+
+    void operator()(const float** src, T* dst, const float* beta, int width) const
+    {
+        buf.allocate(width);
+        VResizeF()(src, buf.data(), beta, width);
+        cvtRow(buf.data(), dst, width);
     }
 
     mutable AutoBuffer<float> buf;
@@ -2764,16 +2789,6 @@ inline void saturate_store(const float* src, short* dst) {
     v_store(dst, v_pack(tmp0, tmp1));
 }
 
-inline void saturate_store(const float* src, hfloat* dst) {
-    v_pack_store(dst, vx_load(src + 0 * VTraits<v_float32>::vlanes()));
-    v_pack_store(dst + VTraits<v_float32>::vlanes(), vx_load(src + 1 * VTraits<v_float32>::vlanes()));
-}
-
-inline void saturate_store(const float* src, bfloat* dst) {
-    v_pack_store(dst, vx_load(src + 0 * VTraits<v_float32>::vlanes()));
-    v_pack_store(dst + VTraits<v_float32>::vlanes(), vx_load(src + 1 * VTraits<v_float32>::vlanes()));
-}
-
 static inline v_float32 vx_setall(float coeff) { return vx_setall_f32(coeff); }
 
 template <typename T>
@@ -2825,6 +2840,14 @@ inline void saturate_store(const WT* sum, int width, T* D) {
 template <typename WT>
 inline void saturate_store(const WT* sum, int width, WT* D) {
     std::copy(sum, sum + width, D);
+}
+
+inline void saturate_store(const float* sum, int width, hfloat* D) {
+    cvtRow(sum, D, width);
+}
+
+inline void saturate_store(const float* sum, int width, bfloat* D) {
+    cvtRow(sum, D, width);
 }
 
 template <typename WT>
@@ -3737,13 +3760,13 @@ SeparableKernel::SeparableKernel(int _type, Size _ssize, Size _dsize, int interp
         resizeGeneric_<
             HResizeHalf<hfloat, HResizeLinear<float, float, float, 1,
                 HResizeLinearVec_32f> >,
-            VResizeLinear<hfloat, float, float, Cast<float, hfloat>,
-                VResizeLinearVec_32f> >,
+            VResizeHalf<hfloat, VResizeLinear<float, float, float, Cast<float, float>,
+                VResizeLinearVec_32f> > >,
         resizeGeneric_<
             HResizeHalf<bfloat, HResizeLinear<float, float, float, 1,
                 HResizeLinearVec_32f> >,
-            VResizeLinear<bfloat, float, float, Cast<float, bfloat>,
-                VResizeLinearVec_32f> >,
+            VResizeHalf<bfloat, VResizeLinear<float, float, float, Cast<float, float>,
+                VResizeLinearVec_32f> > >,
         0
     };
 
@@ -3774,13 +3797,13 @@ SeparableKernel::SeparableKernel(int _type, Size _ssize, Size _dsize, int interp
             VResizeNoVec> >,
         resizeGeneric_<
             HResizeHalf<hfloat, HResizeCubic<float, float, float> >,
-            VResizeCubic<hfloat, float, float, Cast<float, hfloat>,
-            VResizeCubicVec_32f> >,
+            VResizeHalf<hfloat, VResizeCubic<float, float, float, Cast<float, float>,
+            VResizeCubicVec_32f> > >,
         resizeGeneric_<
             HResizeHalf<bfloat, HResizeCubic<float, float, float> >,
-            VResizeCubic<bfloat, float, float, Cast<float, bfloat>,
-            VResizeCubicVec_32f> >,
-            0
+            VResizeHalf<bfloat, VResizeCubic<float, float, float, Cast<float, float>,
+            VResizeCubicVec_32f> > >,
+        0
     };
 
     static ResizeFunc lanczos4_tab[CV_DEPTH_MAX] =
@@ -3804,17 +3827,16 @@ SeparableKernel::SeparableKernel(int _type, Size _ssize, Size _dsize, int interp
             VResizeLanczos4<double, double, float, Cast<double, double>,
             VResizeNoVec> >,
         resizeGeneric_<HResizeHalf<hfloat, HResizeLanczos4<float, float, float> >,
-            VResizeLanczos4<hfloat, float, float, Cast<float, hfloat>,
-            VResizeLanczos4Vec_32f> >,
+            VResizeHalf<hfloat, VResizeLanczos4<float, float, float, Cast<float, float>,
+            VResizeLanczos4Vec_32f> > >,
         resizeGeneric_<HResizeHalf<bfloat, HResizeLanczos4<float, float, float> >,
-            VResizeLanczos4<bfloat, float, float, Cast<float, bfloat>,
-            VResizeLanczos4Vec_32f> >,
+            VResizeHalf<bfloat, VResizeLanczos4<float, float, float, Cast<float, float>,
+            VResizeLanczos4Vec_32f> > >,
         0
     };
 
     const int depth = CV_MAT_DEPTH(type), cn = CV_MAT_CN(type);
     const double scale_x = 1./inv_scale_x, scale_y = 1./inv_scale_y;
-
     int k, sx, sy, dx, dy;
     // The tables and row kernels index samples times taps with int.
     CV_Assert((int64)dsize.width*cn*separableTaps(interpolation) <= INT_MAX &&
