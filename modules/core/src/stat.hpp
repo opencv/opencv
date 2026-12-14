@@ -10,6 +10,10 @@
 
 namespace cv {
 
+// CV_16F sums run in float between flushes into the double result. A half value has an 11-bit
+// significand, so the float sum of up to 4096 equal-magnitude values stays exact in its 24 bits.
+static const int halfBlockSize = 1 << 12;
+
 #ifdef HAVE_OPENCL
 
 enum { OCL_OP_SUM = 0, OCL_OP_SUM_ABS =  1, OCL_OP_SUM_SQR = 2 };

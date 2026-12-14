@@ -162,7 +162,7 @@ static Scalar sum_(const Mat& src)
 
     if( blockSum )
     {
-        partialBlockSize = depth <= CV_8S ? (1 << 23) : (1 << 15);
+        partialBlockSize = depth <= CV_8S ? (1 << 23) : depth == CV_16F ? halfBlockSize : (1 << 15);
         blockSize = std::min(blockSize, partialBlockSize);
         buf = _buf;
         for( k = 0; k < cn; k++ )
