@@ -392,6 +392,88 @@ TEST_P(Layer_Test_LogSoftmax, DoesNotUnderflow)
 INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_LogSoftmax,
     dnnBackendsAndTargets(false, false, true, false, false, false, false, false));
 
+class ScopedThreadsGuard
+{
+public:
+    ScopedThreadsGuard() : old_threads(getNumThreads()) {}
+    ~ScopedThreadsGuard() { setNumThreads(old_threads); }
+private:
+    int old_threads;
+};
+
+// With one thread, each sample's whole output row goes to a single fastGEMM1T call,
+// so the number of outputs decides which of the kernel's row blocks and tails run.
+TEST(Layer_Test_InnerProduct, row_counts_single_thread)
+{
+    ScopedThreadsGuard threadsGuard;
+    setNumThreads(1);
+    for (int inputs : {60, 61})
+    for (int outputs : {13, 14, 15, 16, 20, 29, 30})
+    {
+        SCOPED_TRACE(cv::format("inputs=%d outputs=%d", inputs, outputs));
+        Mat input(2, inputs, CV_32F), weights(outputs, inputs, CV_32F), bias(1, outputs, CV_32F);
+        randu(input, -1.0f, 1.0f);
+        randu(weights, -1.0f, 1.0f);
+        randu(bias, -1.0f, 1.0f);
+
+        LayerParams lp;
+        lp.type = "InnerProduct";
+        lp.name = "fc";
+        lp.set("num_output", outputs);
+        lp.set("bias_term", true);
+        lp.blobs.push_back(weights);
+        lp.blobs.push_back(bias);
+        Net net;
+        net.addLayerToPrev(lp.name, lp.type, lp);
+        net.setInput(input);
+        Mat out = net.forward();
+
+        Mat ref;
+        gemm(input, weights, 1.0, repeat(bias, input.rows, 1), 1.0, ref, GEMM_2_T);
+        normAssert(ref, out, "", 1e-5, 1e-4);
+    }
+}
+
+TEST(Layer_Test_InnerProduct, int8_row_counts_single_thread)
+{
+    ScopedThreadsGuard threadsGuard;
+    setNumThreads(1);
+    for (int outputs : {14, 15, 20, 29})
+    {
+        SCOPED_TRACE(cv::format("outputs=%d", outputs));
+        const int inputs = 60;
+        Mat input(2, inputs, CV_8S), weights(outputs, inputs, CV_8S), bias(1, outputs, CV_32S);
+        Mat multiplier(1, outputs, CV_32F);
+        randu(input, -10, 10);
+        randu(weights, -10, 10);
+        randu(bias, -100, 100);
+        randu(multiplier, 0.02f, 0.05f);
+
+        LayerParams lp;
+        lp.type = "InnerProductInt8";
+        lp.name = "fc";
+        lp.set("num_output", outputs);
+        lp.blobs.push_back(weights);
+        lp.blobs.push_back(bias);
+        lp.blobs.push_back(multiplier);
+        Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+        std::vector<Mat> inps(1, input), outs;
+        runLayer(layer, inps, outs);
+
+        Mat ref(input.rows, outputs, CV_8S);
+        for (int i = 0; i < input.rows; i++)
+            for (int j = 0; j < outputs; j++)
+            {
+                int s = bias.at<int>(j);
+                for (int k = 0; k < inputs; k++)
+                    s += input.at<int8_t>(i, k) * weights.at<int8_t>(j, k);
+                ref.at<int8_t>(i, j) = saturate_cast<int8_t>(cvRound(s * multiplier.at<float>(j)));
+            }
+        // The kernels may round ties differently from cvRound, so allow an error of 1.
+        EXPECT_LE(cvtest::norm(ref, outs[0], NORM_INF), 1) << ref << std::endl << outs[0];
+    }
+}
+
 TEST(Layer_Test_Reshape, Accuracy)
 {
     {
