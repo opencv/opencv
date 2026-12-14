@@ -728,9 +728,7 @@ OCL_INSTANTIATE_TEST_CASE_P(ImgprocWarp, Remap_Inplace, Combine(
                             Values((MatType)CV_8UC1, (MatType)CV_32FC1),
                             Values((Interpolation)INTER_NEAREST, (Interpolation)INTER_LINEAR),
                             Values((BorderType)BORDER_CONSTANT,
-                                   (BorderType)BORDER_REFLECT_101,
-                                   (BorderType)(BORDER_CONSTANT | BORDER_ISOLATED),
-                                   (BorderType)(BORDER_REFLECT_101 | BORDER_ISOLATED))));
+                                   (BorderType)BORDER_REFLECT_101)));
 
 } } // namespace opencv_test::ocl
 

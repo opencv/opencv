@@ -1453,10 +1453,8 @@ static bool ocl_remap(InputArray _src, OutputArray _dst, InputArray _map1, Input
     if(!dev.hasFP64() && depth == CV_64F)
         return false;
 
-    borderType &= ~BORDER_ISOLATED;
-    if (borderType < 0 || borderType >= BORDER_TRANSPARENT ||
-        !(interpolation == INTER_LINEAR || interpolation == INTER_NEAREST) ||
-        _map1.type() == CV_16SC1 || _map2.type() == CV_16SC1)
+    if (borderType == BORDER_TRANSPARENT || !(interpolation == INTER_LINEAR || interpolation == INTER_NEAREST)
+            || _map1.type() == CV_16SC1 || _map2.type() == CV_16SC1)
         return false;
 
     UMat src = _src.getUMat(), map1 = _map1.getUMat(), map2 = _map2.getUMat();
