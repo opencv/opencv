@@ -1916,14 +1916,32 @@ static bool isRelativeLocation(const std::string& location)
     return true;
 }
 
+// Canonical paths are split the way the filesystem itself does it: a backslash separates
+// components on Windows, while on POSIX it is an ordinary character in a name, so a sibling
+// literally named "models\\x" is not an entry of the directory "models".
+#ifdef _WIN32
+static const char* const pathSeparators = "/\\";
+#else
+static const char* const pathSeparators = "/";
+#endif
+
+static bool isPathSeparator(char c)
+{
+#ifdef _WIN32
+    return c == '/' || c == '\\';
+#else
+    return c == '/';
+#endif
+}
+
 // A filesystem root is the one directory that already ends in the separator its entries follow,
 // so an entry below it is the root and a name rather than the root, a separator and a name.
 static bool isRootDir(const std::string& dir)
 {
-    if (dir.size() == 1 && (dir[0] == '/' || dir[0] == '\\'))
+    if (dir.size() == 1 && isPathSeparator(dir[0]))
         return true;
 #ifdef _WIN32
-    if (dir.size() == 3 && dir[1] == ':' && (dir[2] == '/' || dir[2] == '\\'))
+    if (dir.size() == 3 && dir[1] == ':' && isPathSeparator(dir[2]))
         return true;
 #endif
     return false;
@@ -1935,14 +1953,14 @@ static bool isPathInsideDir(const std::string& dir, const std::string& path)
 {
     if (dir.empty() || path.size() <= dir.size() || path.compare(0, dir.size(), dir) != 0)
         return false;
-    return isRootDir(dir) || path[dir.size()] == '/' || path[dir.size()] == '\\';
+    return isRootDir(dir) || isPathSeparator(path[dir.size()]);
 }
 
 // The directory an external "location" resolves against: the one that holds the model file.
 // A bare filename sits in the current directory, which is then that directory.
 static std::string externalDataDir(const std::string& model_path)
 {
-    const size_t sep = model_path.find_last_of("/\\");
+    const size_t sep = model_path.find_last_of(pathSeparators);
     if (sep == std::string::npos)
         return std::string(".");
     // A root directory is the separator itself, so it has to be kept: dropping it leaves "" for

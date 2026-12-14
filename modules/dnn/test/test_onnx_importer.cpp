@@ -4656,6 +4656,23 @@ TEST_F(Test_ONNX_external_data, symlinked_location_rejected)
     }
 }
 
+// A backslash is an ordinary character in a POSIX name, so a sibling literally named
+// "model\\secret.bin" is not an entry of the "model" directory, though it shares its prefix.
+// TearDown() drops the link that reaches it.
+TEST_F(Test_ONNX_external_data, backslash_sibling_location_rejected)
+{
+    const std::string sibling = modelDir + "\\secret.bin";
+    writeTestFile(sibling, secret);
+    ASSERT_EQ(0, symlink(sibling.c_str(), utils::fs::join(modelDir, "w.bin").c_str()));
+    writeTestFile(escapePath, externalDataModel("w.bin", secret.size()));
+    for (bool mapExternalData : { true, false })
+    {
+        SCOPED_TRACE(mapExternalData);
+        expectExternalDataRejected([&] { readNetFromONNX(escapePath, ENGINE_AUTO, mapExternalData); },
+                                   "outside the model directory");
+    }
+}
+
 // A Hugging Face hub snapshot is a directory of links into a sibling blobs/ directory, the
 // model among them, so its weights sit beside the model file rather than beside the link that
 // named it. TearDown() drops both links.
