@@ -1,7 +1,8 @@
 # The script detects Intel(R) OpenVINO(TM) runtime installation
 #
 # Result:
-# - target ocv.3rdparty.openvino
+# - target ocv.3rdparty.openvino: OpenVINO with the definitions of DNN_BACKEND_INFERENCE_ENGINE
+# - target ocv.3rdparty.openvino_runtime: the same libraries without them, for ENGINE_OPENVINO
 
 if(WITH_OPENVINO)
   if(DOWNLOAD_OPENVINO)
@@ -16,6 +17,7 @@ if(WITH_OPENVINO)
       ocv_openvino_deploy_download(_ov_link)
     endif()
     ocv_add_external_target(openvino "" "${_ov_link}" "INF_ENGINE_RELEASE=${ver};HAVE_NGRAPH;HAVE_DNN_NGRAPH;HAVE_INF_ENGINE")
+    ocv_add_external_target(openvino_runtime "" "${_ov_link}" "")
     set(HAVE_OPENVINO 1)
     return()
   endif()

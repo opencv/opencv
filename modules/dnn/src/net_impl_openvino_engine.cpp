@@ -14,6 +14,11 @@
 
 #ifdef OPENCV_DNN_OPENVINO_ENGINE
 
+#if defined(__GNUC__)
+#pragma GCC diagnostic ignored "-Wsuggest-override"
+#endif
+#include <openvino/openvino.hpp>
+
 #include <algorithm>
 #include <cctype>
 #include <climits>
@@ -66,9 +71,47 @@ static bool widenPath(const std::string& path, std::wstring& wide)
 }
 #endif
 
+// ENGINE_OPENVINO keeps its own ov::Core instead of the backend's getCore(), so that it does not
+// depend on DNN_BACKEND_INFERENCE_ENGINE, which may be a plugin or not built. The core is never
+// destroyed, as the backend does on Windows, so OpenVINO's plugins stay loaded until the end.
+static ov::Core& engineCore()
+{
+    static ov::Core* core = new ov::Core();
+    return *core;
+}
+
+// Own copies of the backend's ovTypeToCvType() and getShape(), which are not in opencv_dnn when
+// the backend is built as a plugin
+static int engineCvType(const ov::element::Type& type)
+{
+    switch (type)
+    {
+    case ov::element::f32:     return CV_32F;
+    case ov::element::u8:      return CV_8U;
+    case ov::element::i8:      return CV_8S;
+    case ov::element::i32:     return CV_32S;
+    case ov::element::i64:     return CV_64S;
+    case ov::element::boolean: return CV_Bool;
+    case ov::element::f16:     return CV_16F;
+    case ov::element::bf16:    return CV_16BF;
+    case ov::element::f64:     return CV_64F;
+    default:
+        CV_Error_(Error::StsNotImplemented, ("DNN/OpenVINO: unsupported element type %s",
+                                             type.get_type_name().c_str()));
+    }
+}
+
+static ov::Shape engineShape(const Mat& m)
+{
+    ov::Shape shape((size_t)m.dims);
+    for (int i = 0; i < m.dims; i++)
+        shape[i] = (size_t)m.size[i];
+    return shape;
+}
+
 static std::shared_ptr<ov::Model> readOpenVINOModel(const std::string& path)
 {
-    ov::Core& core = getCore("CPU");
+    ov::Core& core = engineCore();
     try
     {
 #if defined(_WIN32) && defined(OPENVINO_ENABLE_UNICODE_PATH_SUPPORT)
@@ -152,18 +195,24 @@ static bool openVINODevice(int target, std::string& device)
     }
 }
 
-// openvino::checkTarget() accepts any GPU that OpenVINO lists, and the GPU plugin lists
-// non-Intel GPUs too, through OpenCL. "GPU" without an index is the plugin's first device,
+// The device of the target must be one that OpenVINO lists (CPU, GPU.0, NPU, ...). The GPU plugin
+// lists non-Intel GPUs too, through OpenCL. "GPU" without an index is the plugin's first device,
 // which is an Intel GPU whenever the machine has one, so that is the device to check.
 static bool isOpenVINOTargetAvailable(int target)
 {
     try
     {
-        if (!openvino::checkTarget((Target)target))
+        std::string device;
+        if (!openVINODevice(target, device))
             return false;
-        if (target == DNN_TARGET_OPENCL || target == DNN_TARGET_OPENCL_FP16)
+        bool found = false;
+        for (const std::string& name : engineCore().get_available_devices())
+            found = found || name.compare(0, device.size(), device) == 0;
+        if (!found)
+            return false;
+        if (device == "GPU")
         {
-            const std::string arch = getCore("GPU").get_property("GPU", ov::device::architecture);
+            const std::string arch = engineCore().get_property("GPU", ov::device::architecture);
             if (arch.find("vendor=0x8086") == std::string::npos)
             {
                 CV_LOG_INFO(NULL, "DNN/OpenVINO: the first OpenVINO GPU is not an Intel GPU (" << arch << ")");
@@ -394,7 +443,7 @@ void Net::Impl::finalizeOpenVINO()
     // for f32; AUTO, DNN_TARGET_OPENCL_FP16 and DNN_TARGET_NPU keep OpenVINO's default precision.
     // A precision passed in the engine settings is kept, as emplace() does not replace it.
     const std::string device = eng.device;
-    ov::Core& core = getCore(device);
+    ov::Core& core = engineCore();
     ov::AnyMap properties = compileProperties(core, device);  // a bad setting throws here
     if (device == "CPU" || (device == "GPU" && eng.gpuF32))
         properties.emplace(ov::hint::inference_precision.name(), ov::element::f32);
@@ -445,7 +494,7 @@ void Net::Impl::setOpenVINOInput(const Mat& blob, const std::string& name)
     }
 
     // forwardOpenVINO() hands this copy to OpenVINO as is, so make it in the model's element type
-    const int depth = ovTypeToCvType(eng.inputTypes[idx]);
+    const int depth = engineCvType(eng.inputTypes[idx]);
     if (blob.depth() == depth)
         blob.copyTo(eng.inputs[idx]);
     else
@@ -529,7 +578,7 @@ void Net::Impl::forwardOpenVINO(OutputArrayOfArrays outBlobs, const std::vector<
         for (size_t i = 0; i < eng.inputs.size(); i++)
         {
             Mat& m = eng.inputs[i];
-            eng.request.set_input_tensor(i, ov::Tensor(eng.inputTypes[i], ov::Shape(getShape<size_t>(m)), m.data));
+            eng.request.set_input_tensor(i, ov::Tensor(eng.inputTypes[i], engineShape(m), m.data));
         }
         eng.request.infer();
     }
@@ -568,7 +617,7 @@ void Net::Impl::forwardOpenVINO(OutputArrayOfArrays outBlobs, const std::vector<
         }
         const void* data = tensor.data();
         // OpenVINO writes the next result into the same buffer, so hand out a copy
-        outs.push_back(Mat(dims, ovTypeToCvType(tensor.get_element_type()), const_cast<void*>(data)).clone());
+        outs.push_back(Mat(dims, engineCvType(tensor.get_element_type()), const_cast<void*>(data)).clone());
     }
     assignOpenVINOOutputs(outBlobs, outs);
 }
