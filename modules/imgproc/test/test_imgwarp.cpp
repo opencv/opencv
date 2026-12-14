@@ -1418,6 +1418,64 @@ TEST(Imgproc_WarpAffine, FractionalTranslationKeepsRequestedInterpolation)
     EXPECT_EQ(0., cvtest::norm(expected, actual, NORM_INF));
 }
 
+TEST(Imgproc_WarpAffine, NearUnitScaleKeepsRequestedInterpolation)
+{
+    const Size size(20000, 1);
+    const Matx23f matrix(1.000001f, 0.f, 0.f, 0.f, 1.f, 0.f);
+    Mat src(size, CV_8UC1);
+    for (int x = 0; x < src.cols; ++x)
+        src.at<uchar>(0, x) = (x & 1) ? 255 : 0;
+
+    const int sampleX = 18000;
+    for (bool inverse : {false, true})
+    {
+        const double scale = inverse ? matrix(0, 0) : 1. / matrix(0, 0);
+        Mat map(size, CV_32FC2);
+        for (int x = 0; x < size.width; ++x)
+            map.at<Vec2f>(0, x) = Vec2f(static_cast<float>(scale * x), 0.f);
+
+        Mat expected, actual;
+        remap(src, expected, map, Mat(), INTER_LINEAR, BORDER_CONSTANT);
+        warpAffine(src, actual, matrix, size,
+                   INTER_LINEAR | (inverse ? WARP_INVERSE_MAP : 0), BORDER_CONSTANT);
+
+        EXPECT_EQ(expected.at<uchar>(0, sampleX), actual.at<uchar>(0, sampleX));
+        EXPECT_NE(src.at<uchar>(0, sampleX), actual.at<uchar>(0, sampleX));
+    }
+}
+
+// Shifts below 1/INTER_TAB_SIZE px fall into the zero-fraction table bin, so only
+// shifts of at least 1/32 px can be told apart from an integer translation by value.
+typedef testing::TestWithParam<tuple<int, double>> Imgproc_WarpAffineSmallShift;
+
+TEST_P(Imgproc_WarpAffineSmallShift, KeepsRequestedInterpolation)
+{
+    const int depth = get<0>(GetParam());
+    const double shift = get<1>(GetParam());
+
+    Mat src(1, 8, depth);
+    RNG& rng = theRNG();
+    for (int x = 0; x < src.cols; ++x)
+        src.row(0).col(x).setTo(Scalar(100 * x + rng.uniform(0, 10)));
+
+    const Matx23d matrix(1, 0, shift, 0, 1, 0);
+    Mat map(src.size(), CV_32FC2);
+    for (int x = 0; x < src.cols; ++x)
+        map.at<Vec2f>(0, x) = Vec2f(static_cast<float>(x + shift), 0.f);
+
+    Mat actual, expected;
+    warpAffine(src, actual, matrix, src.size(), INTER_LINEAR | WARP_INVERSE_MAP, BORDER_REPLICATE);
+    remap(src, expected, map, Mat(), INTER_LINEAR, BORDER_REPLICATE);
+    EXPECT_EQ(0., cvtest::norm(expected, actual, NORM_INF));
+
+    if (shift >= 1. / INTER_TAB_SIZE)
+        EXPECT_GT(cvtest::norm(src, actual, NORM_INF), 0.);
+}
+
+INSTANTIATE_TEST_CASE_P(ImgProc, Imgproc_WarpAffineSmallShift, testing::Combine(
+    testing::Values(CV_32F, CV_64F),
+    testing::Values(0.01, 1. / INTER_TAB_SIZE, 0.1, 0.25)));
+
 TEST(Imgproc_WarpAffine, IntegerTranslation)
 {
     const Scalar border(13, 57, 131, 231);
