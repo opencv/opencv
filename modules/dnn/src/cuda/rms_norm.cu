@@ -26,18 +26,6 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
 
 namespace rms_norm_detail {
 
-    template <class T> __device__ __forceinline__ float to_f32(T x);
-    template <> __device__ __forceinline__ float to_f32<float>(float x) { return x; }
-#if !defined(__CUDA_ARCH__) || (__CUDA_ARCH__ >= 530)
-    template <> __device__ __forceinline__ float to_f32<__half>(__half x) { return __half2float(x); }
-#endif
-
-    template <class T> __device__ __forceinline__ T from_f32(float x);
-    template <> __device__ __forceinline__ float from_f32<float>(float x) { return x; }
-#if !defined(__CUDA_ARCH__) || (__CUDA_ARCH__ >= 530)
-    template <> __device__ __forceinline__ __half from_f32<__half>(float x) { return __float2half_rn(x); }
-#endif
-
     __device__ __forceinline__ float block_reduce_sum(float val, float* smem) {
         const int tid = threadIdx.x;
         const int lane = tid & 31;
@@ -95,7 +83,7 @@ namespace rms_norm_detail {
                     device::v_load(xv, in_v[vc]);
 #pragma unroll
                     for (int j = 0; j < V; ++j) {
-                        const float fx = to_f32(xv.data[j]);
+                        const float fx = static_cast<float>(xv.data[j]);
                         reg[i][j] = fx;
                         sq += fx * fx;
                     }
@@ -111,7 +99,7 @@ namespace rms_norm_detail {
                     device::v_load(sv, s_v[vc]);
 #pragma unroll
                     for (int j = 0; j < V; ++j)
-                        ov.data[j] = from_f32<T>(reg[i][j] * inv_rms * to_f32(sv.data[j]));
+                        ov.data[j] = static_cast<T>(reg[i][j] * inv_rms * static_cast<float>(sv.data[j]));
                     device::v_store(out_v[vc], ov);
                 }
             }
@@ -133,13 +121,13 @@ namespace rms_norm_detail {
 
             float sq = 0.f;
             for (std::size_t c = tid; c < norm_size; c += blockDim.x) {
-                const float fx = to_f32(in_r[c]);
+                const float fx = static_cast<float>(in_r[c]);
                 sq += fx * fx;
             }
             const float inv_rms = rsqrtf(block_reduce_sum(sq, smem) / static_cast<float>(norm_size) + eps);
 
             for (std::size_t c = tid; c < norm_size; c += blockDim.x)
-                out_r[c] = from_f32<T>(to_f32(in_r[c]) * inv_rms * to_f32(scale[c]));
+                out_r[c] = static_cast<T>(static_cast<float>(in_r[c]) * inv_rms * static_cast<float>(scale[c]));
         }
     }
 
