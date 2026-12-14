@@ -1722,6 +1722,7 @@ TEST_P(Imgcodecs_Tiff_Orientation, decode_orientation)
     {
     case 2: cv::flip(truth, expected, 1); break;
     case 3: cv::flip(truth, expected, -1); break;
+    case 4: cv::flip(truth, expected, 0); break;
     case 5: cv::transpose(truth, expected); break;
     case 6: cv::rotate(truth, expected, ROTATE_90_CLOCKWISE); break;
     case 7:
@@ -1750,7 +1751,7 @@ INSTANTIATE_TEST_CASE_P(Orientations, Imgcodecs_Tiff_Orientation,
         testing::Combine(
             testing::Values(perf::MatType(CV_8UC1), perf::MatType(CV_8UC3),
                             perf::MatType(CV_16UC1), perf::MatType(CV_16UC3)),
-            testing::Values(2, 3, 5, 6, 7, 8),
+            testing::Values(2, 3, 4, 5, 6, 7, 8),
             testing::Values(45, 16, 0)
         )
 );
