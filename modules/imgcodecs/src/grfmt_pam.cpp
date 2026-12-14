@@ -245,7 +245,7 @@ basic_conversion (void *src, const struct channel_layout *layout, int src_sample
  * Swaps the first and the third sample of every pixel of a row with 3 or 4
  * channels in place: RGB(A) <-> BGR(A).
  */
-static void swap_red_blue_row(uchar* row, int width, int channels, int depth)
+static void swapRedBlueRow(uchar* row, int width, int channels, int depth)
 {
     const Size size(width, 1);
     if (channels == 3)
@@ -677,7 +677,7 @@ bool PAMDecoder::readData(Mat& img)
     if (m_channels >= 3 && target_channels == m_channels && !bit_mode && rgb_order != m_use_rgb)
     {
         for (int y = 0; y < m_height; y++)
-            swap_red_blue_row(img.ptr(y), m_width, target_channels, img.depth());
+            swapRedBlueRow(img.ptr(y), m_width, target_channels, img.depth());
     }
     return true;
 }
@@ -784,7 +784,7 @@ bool PAMEncoder::write( const Mat& img, const std::vector<int>& params )
         if (swap_rb) {
             for( y = 0; y < height; y++ ) {
                 memcpy( buffer, img.ptr(y), stride );
-                swap_red_blue_row( (uchar*)buffer, width, img.channels(), CV_8U );
+                swapRedBlueRow( (uchar*)buffer, width, img.channels(), CV_8U );
                 strm.putBytes( buffer, stride );
             }
         } else
@@ -795,7 +795,7 @@ bool PAMEncoder::write( const Mat& img, const std::vector<int>& params )
             for( y = 0; y < height; y++ ) {
                 memcpy( buffer, img.ptr(y), stride );
                 if (swap_rb)
-                    swap_red_blue_row( (uchar*)buffer, width, img.channels(), CV_16U );
+                    swapRedBlueRow( (uchar*)buffer, width, img.channels(), CV_16U );
                 if (!isBigEndian())
                     for( x = 0; x < stride; x += 2 )
                     {
