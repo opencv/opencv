@@ -94,7 +94,7 @@ PERF_TEST_P(TestWarpPerspective, WarpPerspectiveManyChannels,
 }
 
 PERF_TEST_P(TestWarpCubicLanczos, WarpAffine,
-            Combine(Values(Size(256, 256), Size(512, 512)),
+            Combine(Values(Size(256, 256), Size(512, 512), sz1080p),
                     CubicLanczosInterType::all(), BorderMode::all(),
                     Values(CV_8UC1, CV_8UC3, CV_8UC4, CV_8UC(5), CV_8UC(20),
                            CV_32FC1, CV_32FC3, CV_32FC4, CV_32FC(5), CV_32FC(20))))

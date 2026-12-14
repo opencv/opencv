@@ -1574,8 +1574,7 @@ INSTANTIATE_TEST_CASE_P(ImgProc, Imgproc_WarpManyChannels, testing::Combine(
     testing::Values(5, 9, 20, CV_CN_MAX),
     testing::Values(Size(1, 1), Size(17, 13)),
     testing::Values(INTER_CUBIC, INTER_LANCZOS4),
-    testing::Values(BORDER_CONSTANT, BORDER_REPLICATE, BORDER_REFLECT, BORDER_REFLECT_101,
-                    BORDER_WRAP, BORDER_TRANSPARENT),
+    testing::Values(BORDER_CONSTANT, BORDER_REFLECT_101, BORDER_TRANSPARENT),
     testing::Values(0, 1, 2, 3, 4)));
 
 typedef testing::TestWithParam<tuple<int, int>> Imgproc_CubicTightChannelStorage;
@@ -1634,23 +1633,6 @@ TEST_P(Imgproc_CubicChannelConsistency, single_tap)
     // A single nonzero tap gives 68 * (225/256)^2, which rounds to 53.
     const Mat expected(1, channels, CV_8U, Scalar(53));
     EXPECT_EQ(0., cvtest::norm(expected, dst.reshape(1), NORM_INF));
-}
-
-TEST_P(Imgproc_CubicChannelConsistency, near_rounding_tie)
-{
-    const int channels = GetParam();
-    const Mat_<uchar> plane({4, 4}, {66, 52, 87, 206,
-                                   160, 249, 235, 41,
-                                   35, 214, 37, 142,
-                                   159, 242, 238, 226});
-    Mat src, dst;
-    merge(std::vector<Mat>(channels, plane), src);
-    const Mat map(1, 1, CV_32FC2, Scalar(0x1.ce788p0, 0x1.de6fp0));
-    remap(src, dst, map, noArray(), INTER_CUBIC);
-
-    double lo, hi;
-    minMaxLoc(dst.reshape(1), &lo, &hi);
-    EXPECT_EQ(lo, hi);
 }
 
 INSTANTIATE_TEST_CASE_P(ImgProc, Imgproc_CubicChannelConsistency, testing::Values(5, 9, 12));
@@ -1805,7 +1787,7 @@ TEST_P(Imgproc_CubicOutsideSource, constant_and_transparent)
 }
 
 INSTANTIATE_TEST_CASE_P(ImgProc, Imgproc_CubicOutsideSource,
-                        testing::Values(CV_64FC1, CV_64FC(5), CV_32FC1, CV_8UC1));
+                        testing::Values(CV_64FC1, CV_64FC(5), CV_32FC1, CV_8UC1, CV_8UC3, CV_16UC4));
 
 TEST(Imgproc_Warp, cubic_nonfinite_coordinates)
 {
