@@ -370,4 +370,32 @@ TEST(TrainDataGet, layout_COL_SAMPLE)  // Details: #12236
     EXPECT_EQ(3, tsamples.at<float>(test.rows - 1, 14)) << tsamples;
 }
 
+TEST(TrainDataLoadCSV, spaces_and_repeated_delimiters)
+{
+    // Spaces and the delimiter both split values, and empty fields are skipped
+    const std::string filename = cv::tempfile(".csv");
+    {
+        std::ofstream f(filename.c_str());
+        f << "1,2,3\n"
+          << "  4 ,5 , 6\n"
+          << "7,8,,9,\n"
+          << "10 11 12\n";
+    }
+    Ptr<TrainData> data = TrainData::loadFromCSV(filename, 0);
+    remove(filename.c_str());
+    ASSERT_FALSE(data.empty());
+
+    const Mat samples = data->getSamples();
+    const Mat responses = data->getResponses();
+    ASSERT_EQ(4, samples.rows);
+    ASSERT_EQ(2, samples.cols);
+    ASSERT_EQ(4, (int)responses.total());
+    for (int i = 0; i < 4; i++)
+    {
+        EXPECT_EQ(3 * i + 1, samples.at<float>(i, 0)) << "row " << i;
+        EXPECT_EQ(3 * i + 2, samples.at<float>(i, 1)) << "row " << i;
+        EXPECT_EQ(3 * i + 3, responses.at<float>(i)) << "row " << i;
+    }
+}
+
 }} // namespace

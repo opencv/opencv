@@ -50,6 +50,20 @@ namespace cv { namespace ml {
 static const float MISSED_VAL = TrainData::missingValue();
 static const int VAR_MISSED = VAR_ORDERED;
 
+// Splits a string in place, like strtok(), but keeps its position in 'pos' instead of a global.
+// strtok() is deprecated in the Android NDK, and strtok_r() is not available with MSVC.
+static char* nextToken(char*& pos, const char* delimiters)
+{
+    pos += strspn(pos, delimiters);
+    if (*pos == '\0')
+        return NULL;
+    char* token = pos;
+    pos += strcspn(pos, delimiters);
+    if (*pos != '\0')
+        *pos++ = '\0';
+    return token;
+}
+
 TrainData::~TrainData() {}
 
 Mat TrainData::getSubVector(const Mat& vec, const Mat& idx)
@@ -554,7 +568,8 @@ public:
             rowvals.clear();
             rowtypes.clear();
 
-            char* token = strtok(buf, delimiters);
+            char* tokenPos = buf;
+            char* token = nextToken(tokenPos, delimiters);
             if (!token)
                 break;
 
@@ -566,7 +581,7 @@ public:
                     haveMissed = true;
                 rowvals.push_back(val);
                 rowtypes.push_back((uchar)tp);
-                token = strtok(NULL, delimiters);
+                token = nextToken(tokenPos, delimiters);
                 if (!token)
                     break;
             }
