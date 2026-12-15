@@ -7327,4 +7327,261 @@ TEST(Layer_Test_ScatterND, IndexBoundsCheck)
     }
 }
 
+static void runDFTThroughNetWithConsts(const Mat& data, const Mat& dftLengthConst, const Mat& axisConst,
+                                         bool inverse, bool onesided, Mat& out)
+{
+    Net net;
+    LayerParams lpLen;
+    lpLen.type = "Const";
+    lpLen.name = "const_dft_len";
+    lpLen.blobs.push_back(dftLengthConst);
+    int lenId = net.addLayer(lpLen.name, lpLen.type, lpLen);
+
+    int axisId = -1;
+    if (!axisConst.empty())
+    {
+        LayerParams lpAx;
+        lpAx.type = "Const";
+        lpAx.name = "const_dft_axis";
+        lpAx.blobs.push_back(axisConst);
+        axisId = net.addLayer(lpAx.name, lpAx.type, lpAx);
+    }
+
+    LayerParams lp;
+    lp.type = "DFT";
+    lp.name = "dft";
+    lp.set("axis", -2);
+    lp.set("inverse", inverse ? 1 : 0);
+    lp.set("onesided", onesided ? 1 : 0);
+    int dftId = net.addLayer(lp.name, lp.type, lp);
+
+    net.connect(0, 0, dftId, 0);
+    net.connect(lenId, 0, dftId, 1);
+    if (axisId >= 0)
+        net.connect(axisId, 0, dftId, 2);
+
+    net.setInput(data);
+    out = net.forward().clone();
+}
+
+TEST(Layer_Test_DFT, TruncateAndZeroPad)
+{
+    RNG rng(12345);
+
+    // 1. Real inputs (fp32 & fp64) with dft_length < signal_len (truncation), dft_length > signal_len (zero-pad),
+    //    and onesided = 1.
+    for (int depth : {CV_32F, CV_64F})
+    {
+        SCOPED_TRACE(cv::format("real depth=%d", depth));
+        Mat src({2, 10, 1}, depth);
+        rng.fill(src, RNG::UNIFORM, -2.0, 2.0);
+
+        for (bool onesided : {false, true})
+        {
+            for (int targetLen : {4, 16})
+            {
+                SCOPED_TRACE(cv::format("onesided=%d targetLen=%d", (int)onesided, targetLen));
+                LayerParams lp;
+                lp.type = "DFT";
+                lp.name = "dft_real";
+                lp.set("axis", 1);
+                lp.set("inverse", 0);
+                lp.set("onesided", onesided ? 1 : 0);
+                Ptr<Layer> layer = DFTLayer::create(lp);
+
+                Mat dftLen(1, 1, CV_64S, Scalar::all((double)targetLen));
+                std::vector<Mat> inputs = {src, dftLen}, outputs;
+                runLayer(layer, inputs, outputs);
+                ASSERT_EQ(outputs.size(), (size_t)1);
+
+                const int outBins = onesided ? (targetLen / 2 + 1) : targetLen;
+                MatShape expectedShape({2, outBins, 2});
+                EXPECT_EQ(shape(outputs[0]), expectedShape);
+
+                // Independent reference using cv::dft on each 1D slice
+                Mat ref(expectedShape, depth);
+                const int copyLen = std::min(10, targetLen);
+                for (int b = 0; b < 2; ++b)
+                {
+                    Mat row(1, targetLen, depth, Scalar::all(0));
+                    for (int n = 0; n < copyLen; ++n)
+                    {
+                        if (depth == CV_32F)
+                            row.at<float>(0, n) = src.ptr<float>(b, n)[0];
+                        else
+                            row.at<double>(0, n) = src.ptr<double>(b, n)[0];
+                    }
+                    Mat rowOut;
+                    cv::dft(row, rowOut, DFT_COMPLEX_OUTPUT);
+                    for (int k = 0; k < outBins; ++k)
+                    {
+                        if (depth == CV_32F)
+                        {
+                            const Vec2f& c = rowOut.at<Vec2f>(0, k);
+                            ref.ptr<float>(b, k)[0] = c[0];
+                            ref.ptr<float>(b, k)[1] = c[1];
+                        }
+                        else
+                        {
+                            const Vec2d& c = rowOut.at<Vec2d>(0, k);
+                            ref.ptr<double>(b, k)[0] = c[0];
+                            ref.ptr<double>(b, k)[1] = c[1];
+                        }
+                    }
+                }
+                double tol = (depth == CV_32F) ? 1e-4 : 1e-10;
+                normAssert(ref, outputs[0], "", tol, tol);
+            }
+        }
+    }
+
+    // 2. Complex input with dft_length < signal_len (both forward and inverse).
+    {
+        Mat src({1, 8, 2}, CV_32F);
+        rng.fill(src, RNG::UNIFORM, -2.f, 2.f);
+        const int targetLen = 5;
+        Mat dftLen(1, 1, CV_64S, Scalar::all((double)targetLen));
+
+        for (bool inverse : {false, true})
+        {
+            SCOPED_TRACE(cv::format("complex inverse=%d", (int)inverse));
+            LayerParams lp;
+            lp.type = "DFT";
+            lp.name = "dft_complex";
+            lp.set("axis", 1);
+            lp.set("inverse", inverse ? 1 : 0);
+            lp.set("onesided", 0);
+            Ptr<Layer> layer = DFTLayer::create(lp);
+
+            std::vector<Mat> inputs = {src, dftLen}, outputs;
+            runLayer(layer, inputs, outputs);
+            ASSERT_EQ(outputs.size(), (size_t)1);
+
+            MatShape expectedShape({1, targetLen, 2});
+            EXPECT_EQ(shape(outputs[0]), expectedShape);
+
+            Mat row(1, targetLen, CV_32FC2, Scalar::all(0));
+            for (int n = 0; n < targetLen; ++n)
+                row.at<Vec2f>(0, n) = Vec2f(src.ptr<float>(0, n)[0], src.ptr<float>(0, n)[1]);
+            Mat rowOut;
+            cv::dft(row, rowOut, inverse ? (DFT_INVERSE | DFT_SCALE) : 0);
+            Mat ref(expectedShape, CV_32F);
+            for (int k = 0; k < targetLen; ++k)
+            {
+                const Vec2f& c = rowOut.at<Vec2f>(0, k);
+                ref.ptr<float>(0, k)[0] = c[0];
+                ref.ptr<float>(0, k)[1] = c[1];
+            }
+            normAssert(ref, outputs[0], "", 1e-4, 1e-4);
+        }
+    }
+
+    // 3. Constant dft_length + axis via Net (covers getMemoryShapes const helpers as well).
+    {
+        Mat src({2, 10, 1}, CV_32F);
+        rng.fill(src, RNG::UNIFORM, -1.f, 1.f);
+        Mat dftLen(1, 1, CV_64S);
+        dftLen.at<int64_t>(0, 0) = 4;
+        Mat axMat(1, 1, CV_64S);
+        axMat.at<int64_t>(0, 0) = -2;
+
+        Mat netOut;
+        runDFTThroughNetWithConsts(src, dftLen, axMat, false, false, netOut);
+        EXPECT_EQ(shape(netOut), MatShape({2, 4, 2}));
+    }
+}
+
+TEST(Layer_Test_DFT, Int64AndInvalidInputGuards)
+{
+    Mat src({2, 6, 1}, CV_32F, Scalar::all(1.f));
+    LayerParams lp;
+    lp.type = "DFT";
+    lp.name = "dft_guard";
+    lp.set("axis", 1);
+    Ptr<Layer> layer = DFTLayer::create(lp);
+
+    // Invalid dft_length values (non-positive, int64 truncation, INT64_MAX, non-scalar, float)
+    const int64_t badLen64[] = {
+        0,
+        -1,
+        -4,
+        ((int64_t)1 << 32) | 4,
+        std::numeric_limits<int64_t>::max(),
+        std::numeric_limits<int64_t>::min()
+    };
+    for (int64_t v : badLen64)
+    {
+        SCOPED_TRACE(cv::format("runtime badLen64=%lld", (long long)v));
+        Mat lenMat(1, 1, CV_64S);
+        lenMat.at<int64_t>(0, 0) = v;
+        std::vector<Mat> inputs = {src, lenMat}, outputs;
+        EXPECT_THROW(runLayer(layer, inputs, outputs), cv::Exception);
+
+        Mat netOut;
+        EXPECT_THROW(runDFTThroughNetWithConsts(src, lenMat, Mat(), false, false, netOut), cv::Exception);
+    }
+
+    for (uint64_t uv : {((uint64_t)1 << 32) | 4ULL, std::numeric_limits<uint64_t>::max()})
+    {
+        SCOPED_TRACE(cv::format("badLen64U=%llu", (unsigned long long)uv));
+        Mat lenMat(1, 1, CV_64U);
+        lenMat.at<uint64_t>(0, 0) = uv;
+        std::vector<Mat> inputs = {src, lenMat}, outputs;
+        EXPECT_THROW(runLayer(layer, inputs, outputs), cv::Exception);
+
+        Mat netOut;
+        EXPECT_THROW(runDFTThroughNetWithConsts(src, lenMat, Mat(), false, false, netOut), cv::Exception);
+    }
+
+    {
+        Mat vecLen(1, 2, CV_64S);
+        vecLen.at<int64_t>(0, 0) = 4;
+        vecLen.at<int64_t>(0, 1) = 4;
+        std::vector<Mat> inputs = {src, vecLen}, outputs;
+        EXPECT_THROW(runLayer(layer, inputs, outputs), cv::Exception);
+
+        Mat fltLen(1, 1, CV_32F, Scalar::all(4.f));
+        std::vector<Mat> fltInputs = {src, fltLen}, fltOutputs;
+        EXPECT_THROW(runLayer(layer, fltInputs, fltOutputs), cv::Exception);
+    }
+
+    // Invalid axis values (including 32-bit truncation to valid axis 0/1 and INT_MIN sentinel)
+    Mat validLen(1, 1, CV_64S);
+    validLen.at<int64_t>(0, 0) = 4;
+    const int64_t badAxis64[] = {
+        3,
+        -4,
+        ((int64_t)1 << 32) | 1,
+        -((int64_t)1 << 32),
+        (int64_t)std::numeric_limits<int>::min(),
+        std::numeric_limits<int64_t>::max(),
+        std::numeric_limits<int64_t>::min()
+    };
+    for (int64_t ax : badAxis64)
+    {
+        SCOPED_TRACE(cv::format("runtime badAxis64=%lld", (long long)ax));
+        Mat axMat(1, 1, CV_64S);
+        axMat.at<int64_t>(0, 0) = ax;
+        std::vector<Mat> inputs = {src, validLen, axMat}, outputs;
+        EXPECT_THROW(runLayer(layer, inputs, outputs), cv::Exception);
+
+        Mat netOut;
+        EXPECT_THROW(runDFTThroughNetWithConsts(src, validLen, axMat, false, false, netOut), cv::Exception);
+    }
+
+    {
+        Mat axMat64U(1, 1, CV_64U);
+        axMat64U.at<uint64_t>(0, 0) = ((uint64_t)1 << 32) | 1ULL;
+        std::vector<Mat> inputs = {src, validLen, axMat64U}, outputs;
+        EXPECT_THROW(runLayer(layer, inputs, outputs), cv::Exception);
+
+        Mat netOut;
+        EXPECT_THROW(runDFTThroughNetWithConsts(src, validLen, axMat64U, false, false, netOut), cv::Exception);
+
+        Mat fltAx(1, 1, CV_32F, Scalar::all(1.f));
+        std::vector<Mat> fltInputs = {src, validLen, fltAx}, fltOutputs;
+        EXPECT_THROW(runLayer(layer, fltInputs, fltOutputs), cv::Exception);
+    }
+}
+
 }} // namespace

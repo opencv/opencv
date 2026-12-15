@@ -100,14 +100,15 @@ static void runTypedDFT(const Mat& src,
             matTypeComplex, 0, inverse,
             [&](Mat& inRow, const T* in, int origLen, int len, size_t stride){
                 ComplexVec* ptr = inRow.ptr<ComplexVec>(0);
-                for (int n = 0; n < origLen; ++n)
+                const int copyLen = std::min(origLen, len);
+                for (int n = 0; n < copyLen; ++n)
                 {
                     size_t offSrc = (size_t)n * stride;
                     ptr[n][0] = in[offSrc + 0];
                     ptr[n][1] = in[offSrc + 1];
                 }
                 const ComplexVec zeroVal(T(0), T(0));
-                for (int n = origLen; n < len; ++n) ptr[n] = zeroVal;
+                for (int n = copyLen; n < len; ++n) ptr[n] = zeroVal;
             }
         );
     }
@@ -120,12 +121,13 @@ static void runTypedDFT(const Mat& src,
             matTypeReal, DFT_COMPLEX_OUTPUT, inverse,
             [&](Mat& inRow, const T* in, int origLen, int len, size_t stride){
                 T* ptr = inRow.ptr<T>(0);
-                for (int n = 0; n < origLen; ++n)
+                const int copyLen = std::min(origLen, len);
+                for (int n = 0; n < copyLen; ++n)
                 {
                     size_t offSrc = (size_t)n * stride;
                     ptr[n] = in[offSrc];
                 }
-                for (int n = origLen; n < len; ++n) ptr[n] = T(0);
+                for (int n = copyLen; n < len; ++n) ptr[n] = T(0);
             }
         );
     }
@@ -232,57 +234,71 @@ public:
     }
 
 private:
+    static int64_t readDftInt64Scalar(const Mat& t, const char* fieldName)
+    {
+        if (t.total() != 1)
+            CV_Error_(Error::StsBadArg, ("DFT: %s must be a scalar (got %zu elements)", fieldName, t.total()));
+        const int d = t.depth();
+        if (d != CV_8U && d != CV_8S && d != CV_16U && d != CV_16S &&
+            d != CV_32U && d != CV_32S && d != CV_64U && d != CV_64S)
+            CV_Error_(Error::BadDepth, ("DFT: %s must have an integer dtype", fieldName));
+        if (d == CV_64U)
+        {
+            uint64_t uval = 0;
+            tensorToScalar(t, CV_64U, &uval);
+            if (uval > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()))
+                CV_Error_(Error::StsOutOfRange, ("DFT: %s exceeds int64_t range", fieldName));
+            return static_cast<int64_t>(uval);
+        }
+        int64_t val = 0;
+        tensorToScalar(t, CV_64S, &val);
+        return val;
+    }
+
+    static int readDftLength(const Mat& t)
+    {
+        int64_t val = readDftInt64Scalar(t, "dft_length");
+        if (val <= 0 || val > static_cast<int64_t>(INT_MAX))
+            CV_Error_(Error::StsOutOfRange, ("DFT: dft_length=%lld is out of range [1, %d]",
+                                             static_cast<long long>(val), INT_MAX));
+        return static_cast<int>(val);
+    }
+
+    static int readDftAxis(const Mat& t, int ndims)
+    {
+        int64_t ax64 = readDftInt64Scalar(t, "axis");
+        if (ax64 < static_cast<int64_t>(-ndims) || ax64 >= static_cast<int64_t>(ndims))
+            CV_Error_(Error::StsOutOfRange, ("DFT: axis=%lld is out of range [-%d, %d)",
+                                             static_cast<long long>(ax64), ndims, ndims));
+        int ax = static_cast<int>(ax64);
+        if (ax < 0) ax += ndims;
+        return ax;
+    }
+
+    Mat getConstOptionalInput(size_t idx) const
+    {
+        if (this->inputs.size() <= idx || this->inputs[idx].idx <= 0)
+            return Mat();
+        Net::Impl* netimpl_ = getNetImpl(const_cast<DFTLayerImpl*>(this));
+        if (!netimpl_ || !netimpl_->isConstArg(this->inputs[idx]))
+            return Mat();
+        return netimpl_->argTensor(this->inputs[idx]);
+    }
+
     int getDftLengthFromConstant() const
     {
-        if (this->inputs.size() < 2)
-        {
-            return -1;
-        }
-
-        Net::Impl* netimpl_ = getNetImpl(const_cast<DFTLayerImpl*>(this));
-        if (!netimpl_)
-        {
-            return -1;
-        }
-
-        Mat dft_length_tensor = netimpl_->argTensor(this->inputs[1]);
-        if (dft_length_tensor.empty() || dft_length_tensor.total() != 1)
-        {
-            return -1;
-        }
-
-        int64_t dft_length64 = 0;
-        tensorToScalar(dft_length_tensor, CV_64S, &dft_length64);
-        if (dft_length64 > 0)
-        {
-            return static_cast<int>(dft_length64);
-        }
-        return -1;
+        Mat t = getConstOptionalInput(1);
+        return t.empty() ? -1 : readDftLength(t);
     }
 
     // Read the opset-20 axis input when it is a constant.
-    int getAxisFromConstant() const
+    bool getAxisFromConstant(int ndims, int& axisOut) const
     {
-        if (this->inputs.size() < 3 || this->inputs[2].idx <= 0)
-        {
-            return INT_MIN;   // no axis input, or empty optional input
-        }
-
-        Net::Impl* netimpl_ = getNetImpl(const_cast<DFTLayerImpl*>(this));
-        if (!netimpl_ || !netimpl_->isConstArg(this->inputs[2]))
-        {
-            return INT_MIN;
-        }
-
-        Mat axis_tensor = netimpl_->argTensor(this->inputs[2]);
-        if (axis_tensor.empty() || axis_tensor.total() != 1)
-        {
-            return INT_MIN;
-        }
-
-        int64_t axis64 = 0;
-        tensorToScalar(axis_tensor, CV_64S, &axis64);
-        return static_cast<int>(axis64);
+        Mat t = getConstOptionalInput(2);
+        if (t.empty())
+            return false;
+        axisOut = readDftAxis(t, ndims);
+        return true;
     }
 
 public:
@@ -305,10 +321,10 @@ public:
         if (ax < 0) ax += ndims_in;
 
         // A constant opset-20 axis input overrides the attribute (matches forward()).
-        int ax_const = getAxisFromConstant();
-        if (ax_const != INT_MIN)
+        int ax_const = 0;
+        if (getAxisFromConstant(ndims_in, ax_const))
         {
-            ax = ax_const < 0 ? ax_const + ndims_in : ax_const;
+            ax = ax_const;
         }
 
         // Inverse real DFT (irfft): real output, axis restored to full length N.
@@ -369,11 +385,7 @@ public:
         // opset-20 provides the axis as the 3rd input tensor.
         if (inputs.size() >= 3 && !inputs[2].empty())
         {
-            CV_Assert(inputs[2].total() == 1);
-            int64_t ax64 = 0;
-            tensorToScalar(inputs[2], CV_64S, &ax64);
-            axis = static_cast<int>(ax64);
-            if (axis < 0) axis += ndims;
+            axis = readDftAxis(inputs[2], ndims);
         }
         CV_Assert(axis >= 0 && axis < (srcHasComplex ? ndims - 1 : ndims));
 
@@ -389,10 +401,7 @@ public:
         int dft_length = -1;
         if (inputs.size() >= 2 && !inputs[1].empty())
         {
-            CV_Assert(inputs[1].total() == 1);
-            int64_t dft_length64 = -1;
-            tensorToScalar(inputs[1], CV_64S, &dft_length64);
-            dft_length = static_cast<int>(dft_length64);
+            dft_length = readDftLength(inputs[1]);
         }
 
         if (irfft)
