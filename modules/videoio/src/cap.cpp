@@ -271,7 +271,9 @@ bool VideoCapture::open(const String& filename, int apiPreference, const std::ve
                                                         info.name, icap->isOpened()));
                         if (icap->isOpened())
                         {
-                            return applyPrefetchParams(icap, prefetchParams, throwOnFail);
+                            if (applyPrefetchParams(icap, prefetchParams, throwOnFail))
+                                return true;
+                            continue;
                         }
                         icap.release();
                     }
@@ -537,7 +539,9 @@ bool VideoCapture::open(int cameraNum, int apiPreference, const std::vector<int>
                                                         info.name, icap->isOpened()));
                         if (icap->isOpened())
                         {
-                            return applyPrefetchParams(icap, prefetchParams, throwOnFail);
+                            if (applyPrefetchParams(icap, prefetchParams, throwOnFail))
+                                return true;
+                            continue;
                         }
                         icap.release();
                     }
@@ -730,7 +734,9 @@ bool VideoCapture::set(int propId, double value)
         if (propId == CAP_PROP_PREFETCH_FRAMES || propId == CAP_PROP_PREFETCH_DROP)
             ret = setPrefetchProperty(icap, propId, value);
         else if (propId == CAP_PROP_FORMAT && value == -1 && prefetch && prefetch->isPrefetching())
+        {
             CV_LOG_WARNING(NULL, "VIDEOIO: raw mode (CAP_PROP_FORMAT = -1) is not supported while CAP_PROP_PREFETCH_FRAMES is enabled");
+        }
         else
             ret = icap->setProperty(propId, value);
     }
