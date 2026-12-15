@@ -145,7 +145,11 @@ public:
         double dmax;
         minMaxLoc(gray_img, NULL, &dmax);
         float max = static_cast<float>(dmax);
-        CV_Assert(max > 0);
+        if (max <= FLT_EPSILON)
+        {
+            img.setTo(Scalar::all(0));
+            return;
+        }
 
         Mat map;
         log(gray_img + 1.0f, map);
@@ -232,7 +236,8 @@ public:
         float log_min = static_cast<float>(dlog_min);
         log_img.release();
 
-        float key = (log_max - log_mean) / (log_max - log_min);
+        float log_range = log_max - log_min;
+        float key = (log_range > FLT_EPSILON) ? ((log_max - log_mean) / log_range) : 0.5f;
         float map_key = 0.3f + 0.7f * std::pow(key, 1.4f);
         const float intensity_scale = std::exp(-intensity);
         Scalar chan_mean = mean(img);
@@ -246,7 +251,9 @@ public:
             Mat adapt = color_adapt * channels[i] + (1.0f - color_adapt) * gray_img;
             adapt = light_adapt * adapt + (1.0f - light_adapt) * global;
             pow(intensity_scale * adapt, map_key, adapt);
-            channels[i] = channels[i].mul(1.0f / (adapt + channels[i]));
+            Mat denom;
+            max(adapt + channels[i], Scalar::all(FLT_EPSILON), denom);
+            channels[i] = channels[i].mul(1.0f / denom);
         }
         gray_img.release();
         merge(channels, img);
@@ -332,7 +339,7 @@ public:
             mapContrast(y_contrast[i]);
         }
 
-        Mat right(src.size(), CV_32F);
+        Mat right = Mat::zeros(src.size(), CV_32F);
         calculateSum(x_contrast, y_contrast, right);
 
         Mat p, r, product, x = log_img;
@@ -347,22 +354,22 @@ public:
 
         for(int i = 0; i < max_iterations; i++)
         {
+            if (rr <= target_norm || rr <= FLT_EPSILON) {
+                break;
+            }
             calculateProduct(p, product);
             double dprod = p.dot(product);
-            CV_Assert(fabs(dprod) > 0);
+            if (fabs(dprod) <= DBL_EPSILON) {
+                break;
+            }
             float alpha = rr / static_cast<float>(dprod);
 
             r -= alpha * product;
             x += alpha * p;
 
             float new_rr = static_cast<float>(r.dot(r));
-            CV_Assert(fabs(rr) > 0);
             p = r + (new_rr / rr) * p;
             rr = new_rr;
-
-            if(rr < target_norm) {
-                break;
-            }
         }
         exp(x, x);
         mapLuminance(img, img, gray_img, x, saturation);
@@ -465,6 +472,11 @@ protected:
     {
         std::vector<Mat> x_contrast, y_contrast;
         getContrast(src, x_contrast, y_contrast);
+        if (x_contrast.empty())
+        {
+            dst = Mat::zeros(src.size(), CV_32F);
+            return;
+        }
         calculateSum(x_contrast, y_contrast, dst);
     }
 };

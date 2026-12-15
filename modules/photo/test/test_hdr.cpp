@@ -152,6 +152,109 @@ TEST(Photo_Tonemap, gamma_no_nan_at_minimum)
     }
 }
 
+TEST(Photo_Tonemap, drago_uniform_and_zero)
+{
+    Ptr<TonemapDrago> drago = createTonemapDrago(2.2f);
+    Mat uniform(16, 16, CV_32FC3, Scalar(0.5f, 0.5f, 0.5f));
+    Mat zero(16, 16, CV_32FC3, Scalar(0.0f, 0.0f, 0.0f));
+    Mat dst;
+
+    ASSERT_NO_THROW(drago->process(uniform, dst));
+    EXPECT_EQ(dst.size(), uniform.size());
+    EXPECT_EQ(dst.type(), CV_32FC3);
+    EXPECT_TRUE(cv::checkRange(dst));
+
+    ASSERT_NO_THROW(drago->process(zero, dst));
+    EXPECT_EQ(dst.size(), zero.size());
+    EXPECT_EQ(dst.type(), CV_32FC3);
+    EXPECT_TRUE(cv::checkRange(dst));
+    EXPECT_NEAR(cv::norm(dst, NORM_INF), 0.0, 1e-6);
+
+    // Mixed black and non-black pixels must not produce NaN in mapLuminance.
+    Mat mixed = zero.clone();
+    mixed.rowRange(0, 8).setTo(Scalar(0.8f, 0.6f, 0.4f));
+    ASSERT_NO_THROW(drago->process(mixed, dst));
+    EXPECT_TRUE(cv::checkRange(dst));
+    EXPECT_EQ(dst.at<Vec3f>(12, 12), Vec3f(0.0f, 0.0f, 0.0f));
+}
+
+TEST(Photo_Tonemap, reinhard_uniform_zero_and_small)
+{
+    Ptr<TonemapReinhard> reinhard = createTonemapReinhard(2.2f);
+    Mat uniform(16, 16, CV_32FC3, Scalar(0.5f, 0.5f, 0.5f));
+    Mat zero(16, 16, CV_32FC3, Scalar(0.0f, 0.0f, 0.0f));
+    Mat single(1, 1, CV_32FC3, Scalar(0.25f, 0.5f, 0.75f));
+    Mat dst;
+
+    ASSERT_NO_THROW(reinhard->process(uniform, dst));
+    EXPECT_EQ(dst.size(), uniform.size());
+    EXPECT_EQ(dst.type(), CV_32FC3);
+    EXPECT_TRUE(cv::checkRange(dst));
+
+    ASSERT_NO_THROW(reinhard->process(zero, dst));
+    EXPECT_EQ(dst.size(), zero.size());
+    EXPECT_EQ(dst.type(), CV_32FC3);
+    EXPECT_TRUE(cv::checkRange(dst));
+    EXPECT_NEAR(cv::norm(dst, NORM_INF), 0.0, 1e-6);
+
+    ASSERT_NO_THROW(reinhard->process(single, dst));
+    EXPECT_EQ(dst.size(), single.size());
+    EXPECT_EQ(dst.type(), CV_32FC3);
+    EXPECT_TRUE(cv::checkRange(dst));
+}
+
+TEST(Photo_Tonemap, mantiuk_uniform_zero_and_small)
+{
+    Ptr<TonemapMantiuk> mantiuk = createTonemapMantiuk(2.2f);
+    Mat uniform(16, 16, CV_32FC3, Scalar(0.5f, 0.5f, 0.5f));
+    Mat zero(16, 16, CV_32FC3, Scalar(0.0f, 0.0f, 0.0f));
+    Mat single(1, 1, CV_32FC3, Scalar(0.25f, 0.5f, 0.75f));
+    Mat strip(1, 8, CV_32FC3);
+    for (int x = 0; x < 8; ++x)
+        strip.at<Vec3f>(0, x) = Vec3f::all(0.1f * (x + 1));
+    Mat dst;
+
+    ASSERT_NO_THROW(mantiuk->process(uniform, dst));
+    EXPECT_EQ(dst.size(), uniform.size());
+    EXPECT_EQ(dst.type(), CV_32FC3);
+    EXPECT_TRUE(cv::checkRange(dst));
+
+    ASSERT_NO_THROW(mantiuk->process(zero, dst));
+    EXPECT_EQ(dst.size(), zero.size());
+    EXPECT_EQ(dst.type(), CV_32FC3);
+    EXPECT_TRUE(cv::checkRange(dst));
+    EXPECT_NEAR(cv::norm(dst, NORM_INF), 0.0, 1e-6);
+
+    ASSERT_NO_THROW(mantiuk->process(single, dst));
+    EXPECT_EQ(dst.size(), single.size());
+    EXPECT_EQ(dst.type(), CV_32FC3);
+    EXPECT_TRUE(cv::checkRange(dst));
+
+    ASSERT_NO_THROW(mantiuk->process(strip, dst));
+    EXPECT_EQ(dst.size(), strip.size());
+    EXPECT_EQ(dst.type(), CV_32FC3);
+    EXPECT_TRUE(cv::checkRange(dst));
+
+    // Odd sizes (both flat and non-flat).
+    for (Size oddSize : {Size(7, 1), Size(5, 3)})
+    {
+        Mat flatOdd(oddSize, CV_32FC3, Scalar(0.5f, 0.5f, 0.5f));
+        ASSERT_NO_THROW(mantiuk->process(flatOdd, dst)) << "flat oddSize=" << oddSize;
+        EXPECT_EQ(dst.size(), oddSize);
+        EXPECT_EQ(dst.type(), CV_32FC3);
+        EXPECT_TRUE(cv::checkRange(dst, true, NULL, 0.0, 1.0 + 1e-5)) << "flat oddSize=" << oddSize;
+
+        Mat gradOdd(oddSize, CV_32FC3);
+        for (int y = 0; y < oddSize.height; ++y)
+            for (int x = 0; x < oddSize.width; ++x)
+                gradOdd.at<Vec3f>(y, x) = Vec3f::all(0.1f * (y * oddSize.width + x + 1));
+        ASSERT_NO_THROW(mantiuk->process(gradOdd, dst)) << "grad oddSize=" << oddSize;
+        EXPECT_EQ(dst.size(), oddSize);
+        EXPECT_EQ(dst.type(), CV_32FC3);
+        EXPECT_TRUE(cv::checkRange(dst, true, NULL, 0.0, 1.0 + 1e-5)) << "grad oddSize=" << oddSize;
+    }
+}
+
 TEST(Photo_AlignMTB, regression)
 {
     const int TESTS_COUNT = 100;
