@@ -306,6 +306,23 @@ static bool tryExtractConstant(const Ptr<ImportGraphWrapper>& net, int node_id, 
             value = Mat(std::vector<int>(), CV_32F, Scalar(attr.f()));
             return true;
         }
+        if (attr.name() == "value_int")
+        {
+            value.create(std::vector<int>(), CV_64S);
+            value.at<int64_t>(0) = attr.i();
+            return true;
+        }
+        if (attr.name() == "value_floats")
+        {
+            value = Mat(std::vector<float>(attr.floats().begin(), attr.floats().end()), true).reshape(1, std::vector<int>{attr.floats_size()});
+            return true;
+        }
+        if (attr.name() == "value_ints")
+        {
+            // ONNX ints are int64, like in ONNXImporter2::parseConstant
+            value = Mat(std::vector<int64_t>(attr.ints().begin(), attr.ints().end()), true).reshape(1, std::vector<int>{attr.ints_size()});
+            return true;
+        }
     }
     return false;
 }
@@ -1035,8 +1052,7 @@ public:
             }
             axis = axes[0];
 
-            Mat eps_mat;
-            if (!tryExtractConstant(net, matchedNodesIds[add], 1, eps_mat) || !extractScalar(eps_mat, epsilon))
+            if (!extractScalarOperand(net, matchedNodesIds[add], matchedNodesIds[mean1], epsilon))
                 return false;
 
             weight_name = getInputName(net, matchedNodesIds[mul], 1);

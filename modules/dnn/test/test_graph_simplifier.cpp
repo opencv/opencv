@@ -56,6 +56,7 @@ TEST_F(Test_Graph_Simplifier, LayerNormSubGraph) {
     test("layer_norm_expanded", "LayerNormalization");
     test("layer_norm_expanded_with_initializers", "LayerNormalization");
     test("layer_norm_eps_value_float", "LayerNormalization");
+    test("layer_norm_eps_first", "LayerNormalization");
 }
 
 TEST_F(Test_Graph_Simplifier, LayerNormNoFusionSubGraph) {
@@ -151,6 +152,7 @@ TEST_F(Test_Graph_Simplifier, AttentionSubgraph) {
     */
     test("attention", "Attention");
     test("attention_single_head", "Attention");
+    test("attention_int32_slice", "Attention");
 }
 
 TEST_F(Test_Graph_Simplifier, BiasedMatMulSubgraph) {

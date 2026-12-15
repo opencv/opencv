@@ -3963,6 +3963,12 @@ TEST_P(Test_ONNX_layers, Attention) {
     else
         testONNXModels("attention");
 }
+TEST_P(Test_ONNX_layers, AttentionInt32Slice) {
+    if (target == DNN_TARGET_CUDA_FP16)
+        testONNXModels("attention_int32_slice", npy, 0.01, 0.07);
+    else
+        testONNXModels("attention_int32_slice");
+}
 TEST_P(Test_ONNX_layers, AttentionSingleHead) {
     testONNXModels("attention_single_head");
 }
@@ -4115,6 +4121,10 @@ TEST_P(Test_ONNX_nets, VitTrack) {
 
 TEST_P(Test_ONNX_layers, LayerNormEpsValueFloat) {
     testONNXModels("layer_norm_eps_value_float");
+}
+
+TEST_P(Test_ONNX_layers, LayerNormEpsFirst) {
+    testONNXModels("layer_norm_eps_first");
 }
 
 TEST_P(Test_ONNX_layers, LayerNormNoFusion) {
