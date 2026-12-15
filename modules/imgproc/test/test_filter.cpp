@@ -1805,6 +1805,54 @@ INSTANTIATE_TEST_CASE_P(Imgproc, Imgproc_Morphology16f, testing::Combine(
     testing::Values(1, 3, 5),
     testing::Values(BORDER_CONSTANT, BORDER_REPLICATE, BORDER_REFLECT_101)));
 
+// Widths around the SIMD block sizes and 1xN, Nx1 and 2D kernels exercise the row, column and generic paths and their tails.
+typedef testing::TestWithParam<tuple<int, int, int, int> > Imgproc_Morphology16fWidths;
+
+TEST_P(Imgproc_Morphology16fWidths, matches_float32)
+{
+    const int op = get<0>(GetParam()), width = get<1>(GetParam());
+    const int cn = get<2>(GetParam()), kernelCase = get<3>(GetParam());
+    const Size kernelSizes[] = {Size(1, 1), Size(7, 1), Size(1, 7), Size(3, 3), Size(5, 3)};
+    const Mat kernel = Mat::ones(kernelSizes[kernelCase], CV_8U);
+    Mat values(9, width, CV_MAKETYPE(CV_32F, cn));
+    theRNG().fill(values, RNG::UNIFORM, -100.f, 100.f);
+    Mat source, wide, expected32f, expected, actual;
+    values.convertTo(source, CV_16F);
+    source.convertTo(wide, CV_32F);
+    morphologyEx(wide, expected32f, op, kernel);
+    expected32f.convertTo(expected, CV_16F);
+    morphologyEx(source, actual, op, kernel);
+    expectMorphologyEqual(expected, actual);
+}
+
+INSTANTIATE_TEST_CASE_P(Imgproc, Imgproc_Morphology16fWidths, testing::Combine(
+    testing::Values(MORPH_ERODE, MORPH_DILATE),
+    testing::Values(1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 64, 65, 129),
+    testing::Values(1, 3),
+    testing::Range(0, 5)));
+
+typedef testing::TestWithParam<tuple<int, int> > Imgproc_Morphology16fUMat;
+
+TEST_P(Imgproc_Morphology16fUMat, matches_mat)
+{
+    const int op = get<0>(GetParam()), shape = get<1>(GetParam());
+    Mat values(23, 41, CV_32FC3), source;
+    theRNG().fill(values, RNG::UNIFORM, -100.f, 100.f);
+    values.convertTo(source, CV_16F);
+    const Mat kernel = getStructuringElement(shape, Size(5, 3));
+    Mat expected, actual;
+    UMat usrc, udst;
+    source.copyTo(usrc);
+    morphologyEx(source, expected, op, kernel);
+    morphologyEx(usrc, udst, op, kernel);
+    udst.copyTo(actual);
+    expectMorphologyEqual(expected, actual);
+}
+
+INSTANTIATE_TEST_CASE_P(Imgproc, Imgproc_Morphology16fUMat, testing::Combine(
+    testing::Values(MORPH_ERODE, MORPH_DILATE, MORPH_GRADIENT),
+    testing::Values(MORPH_RECT, MORPH_ELLIPSE)));
+
 
 typedef testing::TestWithParam<tuple<int, int, int, int> > Imgproc_MorphologyParallel;
 
