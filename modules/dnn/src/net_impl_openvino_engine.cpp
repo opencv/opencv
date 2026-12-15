@@ -95,6 +95,10 @@ static int engineCvType(const ov::element::Type& type)
     case ov::element::f16:     return CV_16F;
     case ov::element::bf16:    return CV_16BF;
     case ov::element::f64:     return CV_64F;
+    case ov::element::u16:     return CV_16U;
+    case ov::element::i16:     return CV_16S;
+    case ov::element::u32:     return CV_32U;
+    case ov::element::u64:     return CV_64U;
     default:
         CV_Error_(Error::StsNotImplemented, ("DNN/OpenVINO: unsupported element type %s",
                                              type.get_type_name().c_str()));
