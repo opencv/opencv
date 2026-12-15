@@ -258,6 +258,20 @@ PERF_TEST_P_(BinaryOpTest, addScalarDouble)
     SANITY_CHECK_NOTHING();
 }
 
+PERF_TEST_P_(BinaryOpTest, addScalarUniformFractional)
+{
+    Size sz = get<0>(GetParam());
+    int type = get<1>(GetParam());
+    cv::Mat a = Mat(sz, type);
+    cv::Mat c = Mat(sz, type);
+
+    declare.in(a, WARMUP_RNG).out(c);
+
+    TEST_CYCLE() cv::add(a, cv::Scalar::all(1.5), c);
+
+    SANITY_CHECK_NOTHING();
+}
+
 PERF_TEST_P_(BinaryOpTest, addScalarSameType)
 {
     Size sz = get<0>(GetParam());
