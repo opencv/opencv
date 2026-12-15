@@ -12,6 +12,7 @@
 //
 // Copyright (C) 2000-2008, Intel Corporation, all rights reserved.
 // Copyright (C) 2009, Willow Garage Inc., all rights reserved.
+// Copyright (C) 2025, Advanced Micro Devices, all rights reserved.
 // Third party copyrights are property of their respective owners.
 //
 // Redistribution and use in source and binary forms, with or without modification,
@@ -113,7 +114,7 @@ Ptr<FilterEngine> createMorphologyFilter(
             borderValue == morphologyDefaultBorderValue() )
     {
         int depth = CV_MAT_DEPTH(type);
-        CV_Assert( depth == CV_8U || depth == CV_16U || depth == CV_16S ||
+        CV_Assert( depth == CV_8U || depth == CV_16U || depth == CV_16S || depth == CV_16F ||
                    depth == CV_32F || depth == CV_64F );
         if( op == MORPH_ERODE )
             borderValue = Scalar::all( depth == CV_8U ? (double)UCHAR_MAX :
@@ -127,7 +128,7 @@ Ptr<FilterEngine> createMorphologyFilter(
                                        depth == CV_32F ? (double)-FLT_MAX : -DBL_MAX);
     }
 
-    return makePtr<FilterEngine>(filter2D, rowFilter, columnFilter,
+    return makePtr<FilterEngine>(filter2D, rowFilter, columnFilter, Ptr<BaseRowColumnFilter>(),
                                  type, type, type, _rowBorderType, _columnBorderType, borderValue );
 }
 
@@ -797,7 +798,8 @@ static bool ocl_morphOp(InputArray _src, OutputArray _dst, InputArray _kernel,
     Size ksize = !kernel.empty() ? kernel.size() : Size(3, 3), ssize = _src.size();
 
     bool doubleSupport = dev.doubleFPConfig() > 0;
-    if ((depth == CV_64F && !doubleSupport) || borderType != BORDER_CONSTANT)
+    // no OpenCL kernel handles CV_16F, so fall back to the CPU path
+    if ((depth == CV_64F && !doubleSupport) || borderType != BORDER_CONSTANT || depth == CV_16F)
         return false;
 
     bool haveExtraMat = !_extraMat.empty();
@@ -1205,6 +1207,9 @@ void morphologyEx( InputArray _src, OutputArray _dst, int op,
     CV_INSTRUMENT_REGION();
 
     CV_Assert(!_src.empty());
+    CV_Check(op, _src.depth() != CV_16F || op == MORPH_ERODE || op == MORPH_DILATE ||
+                 op == MORPH_OPEN || op == MORPH_CLOSE,
+             "CV_16F supports only MORPH_ERODE, MORPH_DILATE, MORPH_OPEN and MORPH_CLOSE");
 
     Mat kernel = _kernel.getMat();
     if (kernel.empty())

@@ -1954,11 +1954,33 @@ TEST(Imgproc_SpatialGradient, fused_accuracy)
                     EXPECT_LE(cvtest::norm(dy, dyRef, NORM_INF), 0.0) << "ROI dy ksize=" << ks << " border=" << b << " ddepth=" << ddepth;
                 }
     }
-
-    // invalid aperture sizes must be rejected
-    Mat src(16, 16, CV_8UC1), dx, dy;
-    EXPECT_ANY_THROW(spatialGradient(src, dx, dy, 2));
 }
+
+TEST(Imgproc_SpatialGradient, invalid_ksize)
+{
+    Mat src(16, 16, CV_8UC1, Scalar::all(0)), dx, dy;
+    EXPECT_ANY_THROW(spatialGradient(src, dx, dy, 0));
+    EXPECT_ANY_THROW(spatialGradient(src, dx, dy, 2));
+    EXPECT_ANY_THROW(spatialGradient(src, dx, dy, 33));
+}
+
+typedef testing::TestWithParam<int> Imgproc_SpatialGradient_KSize;
+
+TEST_P(Imgproc_SpatialGradient_KSize, matches_Sobel)
+{
+    const int ksize = GetParam();
+    Mat src(64, 64, CV_8UC1);
+    randu(src, 0, 256);
+    Mat dx, dy, dxRef, dyRef;
+    spatialGradient(src, dx, dy, ksize, BORDER_DEFAULT, CV_32F);
+    Sobel(src, dxRef, CV_32F, 1, 0, ksize, 1, 0, BORDER_DEFAULT);
+    Sobel(src, dyRef, CV_32F, 0, 1, ksize, 1, 0, BORDER_DEFAULT);
+    EXPECT_LE(cvtest::norm(dx, dxRef, NORM_INF), 0.0);
+    EXPECT_LE(cvtest::norm(dy, dyRef, NORM_INF), 0.0);
+}
+
+// ksize 5 takes the fused path, 9 the Sobel fallback.
+INSTANTIATE_TEST_CASE_P(/**/, Imgproc_SpatialGradient_KSize, testing::Values(5, 9));
 
 // Reproduces parallelCanny's per-slice row splitting and checks each slice's
 // spatialGradient output matches the whole-image gradient (i.e. multi-threaded == single).
@@ -2160,6 +2182,32 @@ TEST(Imgproc_Blur, borderTypes)
     EXPECT_EQ(expected_dst.type(), dst.type());
     EXPECT_EQ(expected_dst.size(), dst.size());
     EXPECT_DOUBLE_EQ(0.0, cvtest::norm(expected_dst, dst, NORM_INF));
+}
+
+TEST(Imgproc_Blur, inplace_roi)
+{
+    const int types[] = { CV_8UC1, CV_8UC3, CV_16UC1, CV_16SC1, CV_32SC1 };
+    const Rect rois[] = { Rect(0, 0, 64, 64), Rect(1, 0, 64, 64), Rect(0, 1, 64, 64), Rect(3, 2, 64, 64) };
+    for (int type : types)
+    {
+        for (int ksize = 3; ksize <= 5; ksize += 2)
+        {
+            for (const Rect& r : rois)
+            {
+                Mat img(80, 80, type);
+                randu(img, 0, 200);
+
+                Mat expected;
+                blur(img(r), expected, Size(ksize, ksize));
+
+                Mat roi = img(r);
+                blur(roi, roi, Size(ksize, ksize));
+
+                EXPECT_EQ(0, cvtest::norm(expected, roi, NORM_INF))
+                    << "type=" << typeToString(type) << " ksize=" << ksize << " roi=" << r;
+            }
+        }
+    }
 }
 
 TEST(Imgproc_GaussianBlur, borderTypes)
@@ -2520,6 +2568,87 @@ TEST(Imgproc_MedianBlur, arbitrary_channel_count_29592)
         }
     }
 }
+
+// medianBlur with ksize == 5 against a sort-based reference: the border is
+// replicated and the result is the 13th smallest of the 25 window values.
+// Imgproc_MedianBlur.accuracy only covers 8-bit input, and the OpenCL test
+// compares two implementations that share the same compare-exchange network.
+enum { MEDIAN5_RANDOM, MEDIAN5_FEW_VALUES, MEDIAN5_ROI };
+CV_ENUM(Median5Input, MEDIAN5_RANDOM, MEDIAN5_FEW_VALUES, MEDIAN5_ROI)
+
+typedef tuple<perf::MatDepth, Size, int, Median5Input> MedianBlurKsize5Params;
+typedef TestWithParam<MedianBlurKsize5Params> Imgproc_MedianBlur_Ksize5;
+
+TEST_P(Imgproc_MedianBlur_Ksize5, accuracy)
+{
+    const int depth = get<0>(GetParam());
+    const Size sz = get<1>(GetParam());
+    const int cn = get<2>(GetParam());
+    const int mode = get<3>(GetParam());
+    const int type = CV_MAKETYPE(depth, cn);
+
+    // MEDIAN5_FEW_VALUES draws from five values, so windows hold many duplicates
+    const double palette8u[] = { 0, 1, 2, 254, 255 };
+    const double palette16u[] = { 0, 1, 2, 65534, 65535 };
+    const double palette16s[] = { -32768, -1, 0, 1, 32767 };
+    const double palette32f[] = { -0.0, 0.0, -1.5, 3e38, -3e38 };
+    const double* palette = depth == CV_8U ? palette8u : depth == CV_16U ? palette16u :
+                            depth == CV_16S ? palette16s : palette32f;
+
+    // MEDIAN5_ROI filters a submatrix, so the input is not continuous
+    const Point roi = mode == MEDIAN5_ROI ? Point(3, 2) : Point(0, 0);
+    const Size full(sz.width + roi.x*2, sz.height + roi.y*2);
+
+    // values are generated as doubles, which hold all of 8U, 16U, 16S and 32F exactly
+    RNG& rng = theRNG();
+    Mat vals(full, CV_64FC(cn));
+    for (int i = 0; i < full.height; i++)
+        for (int j = 0; j < full.width*cn; j++)
+        {
+            double v;
+            if (mode == MEDIAN5_FEW_VALUES)
+                v = palette[rng.uniform(0, 5)];
+            else if (depth == CV_32F)
+                v = (double)(float)(rng.uniform(-1., 1.) * (rng.uniform(0, 4) ? 1e3 : 1e30));
+            else if (depth == CV_8U)
+                v = rng.uniform(0, 256);
+            else
+                v = depth == CV_16U ? rng.uniform(0, 65536) : rng.uniform(-32768, 32768);
+            vals.ptr<double>(i)[j] = v;
+        }
+    Mat big;
+    vals.convertTo(big, type);
+    Mat src = big(Rect(roi, sz)), s64 = vals(Rect(roi, sz));
+
+    Mat expected(sz, CV_64FC(cn)), dst;
+    for (int y = 0; y < sz.height; y++)
+        for (int x = 0; x < sz.width; x++)
+            for (int c = 0; c < cn; c++)
+            {
+                double w[25];
+                for (int dy = -2; dy <= 2; dy++)
+                    for (int dx = -2; dx <= 2; dx++)
+                        w[(dy + 2)*5 + dx + 2] = s64.ptr<double>(std::min(std::max(y + dy, 0), sz.height - 1))
+                                                     [std::min(std::max(x + dx, 0), sz.width - 1)*cn + c];
+                std::nth_element(w, w + 12, w + 25);
+                expected.ptr<double>(y)[x*cn + c] = w[12];
+            }
+    expected.convertTo(expected, type);
+
+    medianBlur(src, dst, 5);
+    EXPECT_EQ(0.0, cvtest::norm(dst, expected, NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Imgproc_MedianBlur_Ksize5,
+    testing::Combine(
+        testing::Values(CV_8U, CV_16U, CV_16S, CV_32F),
+        // a single column, smaller than the kernel in both directions,
+        // an odd width that leaves a SIMD tail, and a moderate size
+        testing::Values(Size(1, 9), Size(4, 3), Size(33, 17), Size(97, 71)),
+        testing::Values(1, 2, 3, 4),
+        Median5Input::all()
+    )
+);
 
 TEST(Imgproc_Sobel, s16_regression_13506)
 {
@@ -3048,6 +3177,202 @@ TEST_F(FastFilterEngineTest, FullImage) {
         EXPECT_EQ(img.at<uchar>(0, 0), 100);
     }
 }
+
+
+TEST(Imgproc_BoxFilter, small_roi_parent_border)
+{
+    const int borders[] = { BORDER_CONSTANT, BORDER_REPLICATE, BORDER_REFLECT, BORDER_REFLECT_101 };
+    const Rect rois[] = { Rect(7, 4, 1, 4), Rect(0, 6, 2, 2), Rect(6, 7, 2, 1),
+                          Rect(3, 0, 2, 4), Rect(3, 3, 2, 4) };
+    const Size ksizes[] = { Size(5, 3), Size(3, 5), Size(3, 3), Size(5, 5), Size(2, 4) };
+    for (int type : { CV_32FC1, CV_32FC3, CV_64FC1 })
+    for (int border : borders)
+    for (const Rect& r : rois)
+    for (const Size& k : ksizes)
+    for (int ay = 0; ay < k.height; ay++)
+    for (int ax = 0; ax < k.width; ax++)
+    for (int inplace = 0; inplace < 2; inplace++)
+    {
+        SCOPED_TRACE(testing::Message() << "type=" << typeToString(type) << " border=" << border
+                     << " roi=" << r << " ksize=" << k << " anchor=" << Point(ax, ay)
+                     << " inplace=" << inplace);
+        Mat img(8, 8, type);
+        randu(img, 0, 100);
+        const int cn = img.channels();
+        Mat img64;
+        img.convertTo(img64, CV_64F);
+        Mat expected(r.size(), CV_MAKETYPE(CV_64F, cn));
+        for (int y = 0; y < r.height; y++)
+        for (int x = 0; x < r.width; x++)
+        for (int c = 0; c < cn; c++)
+        {
+            double s = 0;
+            for (int i = 0; i < k.height; i++)
+            for (int j = 0; j < k.width; j++)
+            {
+                int py = borderInterpolate(r.y + y - ay + i, img.rows, border);
+                int px = borderInterpolate(r.x + x - ax + j, img.cols, border);
+                if (py >= 0 && px >= 0)
+                    s += img64.ptr<double>(py)[px*cn + c];
+            }
+            expected.ptr<double>(y)[x*cn + c] = s;
+        }
+
+        Mat dst;
+        if (inplace)
+        {
+            dst = img(r);
+            boxFilter(dst, dst, -1, k, Point(ax, ay), false, border);
+        }
+        else
+            boxFilter(img(r), dst, -1, k, Point(ax, ay), false, border);
+        Mat dst64;
+        dst.convertTo(dst64, CV_64F);
+        EXPECT_LE(cvtest::norm(expected, dst64, NORM_INF), 1e-3);
+    }
+}
+
+
+static void expectMorphologyEqual(const Mat& expected, const Mat& actual)
+{
+    ASSERT_EQ(expected.type(), actual.type());
+    ASSERT_EQ(expected.size(), actual.size());
+    for (int row = 0; row < expected.rows; ++row)
+        EXPECT_EQ(0, memcmp(expected.ptr(row), actual.ptr(row), expected.cols * expected.elemSize())) << row;
+}
+
+
+typedef testing::TestWithParam<tuple<int, int, int> > Imgproc_Morphology16fConstant;
+
+TEST_P(Imgproc_Morphology16fConstant, extrema)
+{
+    const ushort bits = (ushort)get<0>(GetParam());
+    const int op = get<1>(GetParam()), shape = get<2>(GetParam());
+    Mat source(7, 9, CV_16F, Scalar::all(0));
+    for (int row = 0; row < source.rows; ++row)
+        for (int col = 0; col < source.cols; ++col)
+            source.at<hfloat>(row, col) = hfloatFromBits(bits);
+    Mat wide, expected32f, expected, actual;
+    source.convertTo(wide, CV_32F);
+    const Mat kernel = getStructuringElement(shape, Size(3, 3));
+    morphologyEx(wide, expected32f, op, kernel);
+    expected32f.convertTo(expected, CV_16F);
+    morphologyEx(source, actual, op, kernel);
+    expectMorphologyEqual(expected, actual);
+}
+
+INSTANTIATE_TEST_CASE_P(Imgproc, Imgproc_Morphology16fConstant, testing::Combine(
+    testing::Values(0, 0x8000, 1, 0x8001, 0x7bff, 0xfbff, 0x7c00, 0xfc00),
+    testing::Values(MORPH_ERODE, MORPH_DILATE),
+    testing::Values(MORPH_RECT, MORPH_ELLIPSE)));
+
+typedef testing::TestWithParam<tuple<int, int, int, int> > Imgproc_Morphology16f;
+
+TEST_P(Imgproc_Morphology16f, accuracy)
+{
+    const int op = get<0>(GetParam()), shape = get<1>(GetParam());
+    const int cn = get<2>(GetParam()), border = get<3>(GetParam());
+    const Rect roi(2, 2, 17, 13);
+    Mat values(roi.height + 4, roi.width + 4, CV_MAKETYPE(CV_32F, cn));
+    RNG& rng = theRNG();
+    rng.fill(values, RNG::UNIFORM, -100.f, 100.f);
+    Mat storage, wide;
+    values.convertTo(storage, CV_16F);
+    storage.convertTo(wide, CV_32F);
+    const Mat original = storage.clone();
+    const Mat kernel = getStructuringElement(shape, Size(3, 5));
+    Mat expected32f, expected, actual;
+    morphologyEx(wide(roi), expected32f, op, kernel, Point(-1, -1), 2, border);
+    expected32f.convertTo(expected, CV_16F);
+
+    Mat src = storage(roi);
+    morphologyEx(src, actual, op, kernel, Point(-1, -1), 2, border);
+    expectMorphologyEqual(expected, actual);
+    expectMorphologyEqual(original, storage);
+
+    Mat destination(storage.size(), storage.type());
+    destination.reshape(1).setTo(Scalar::all(-123));
+    Mat wideDestination(storage.size(), wide.type()), expectedStorage;
+    wideDestination.reshape(1).setTo(Scalar::all(-123));
+    Mat wideDestinationROI = wideDestination(roi);
+    morphologyEx(wide(roi), wideDestinationROI, op, kernel, Point(-1, -1), 2, border);
+    wideDestination.convertTo(expectedStorage, CV_16F);
+    actual = destination(roi);
+    morphologyEx(src, actual, op, kernel, Point(-1, -1), 2, border);
+    ASSERT_EQ(destination(roi).data, actual.data);
+    expectMorphologyEqual(expectedStorage, destination);
+    expectMorphologyEqual(original, storage);
+
+    Mat wideInPlace = wide.clone(), wideInPlaceROI = wideInPlace(roi);
+    morphologyEx(wideInPlaceROI, wideInPlaceROI, op, kernel, Point(-1, -1), 2, border);
+    wideInPlace.convertTo(expectedStorage, CV_16F);
+    morphologyEx(src, src, op, kernel, Point(-1, -1), 2, border);
+    expectMorphologyEqual(expectedStorage, storage);
+}
+
+INSTANTIATE_TEST_CASE_P(Imgproc, Imgproc_Morphology16f, testing::Combine(
+    testing::Values(MORPH_ERODE, MORPH_DILATE, MORPH_OPEN, MORPH_CLOSE),
+    testing::Values(MORPH_RECT, MORPH_ELLIPSE),
+    testing::Values(1, 3, 5),
+    testing::Values(BORDER_CONSTANT, BORDER_REPLICATE, BORDER_REFLECT_101)));
+
+typedef testing::TestWithParam<int> Imgproc_Morphology16fUnsupported;
+
+TEST_P(Imgproc_Morphology16fUnsupported, throws_before_writing)
+{
+    Mat source(9, 11, CV_16F, Scalar::all(1)), destination(source.size(), CV_16F, Scalar::all(7));
+    const Mat before = destination.clone();
+    EXPECT_THROW(morphologyEx(source, destination, GetParam(), Mat()), cv::Exception);
+    expectMorphologyEqual(before, destination);
+}
+
+INSTANTIATE_TEST_CASE_P(Imgproc, Imgproc_Morphology16fUnsupported,
+                        testing::Values(MORPH_GRADIENT, MORPH_TOPHAT, MORPH_BLACKHAT));
+
+TEST(Imgproc_Morphology16fUMat, matches_mat)
+{
+    Mat values(23, 29, CV_32FC3);
+    theRNG().fill(values, RNG::UNIFORM, -100.f, 100.f);
+    Mat source;
+    values.convertTo(source, CV_16F);
+    const Mat kernel = getStructuringElement(MORPH_ELLIPSE, Size(3, 5));
+    Mat expected, actual;
+    morphologyEx(source, expected, MORPH_CLOSE, kernel);
+    UMat usource = source.getUMat(ACCESS_READ), udestination;
+    morphologyEx(usource, udestination, MORPH_CLOSE, kernel);
+    udestination.copyTo(actual);
+    expectMorphologyEqual(expected, actual);
+}
+
+typedef testing::TestWithParam<tuple<int, int, int, int> > Imgproc_MorphologyParallel;
+
+TEST_P(Imgproc_MorphologyParallel, accuracy)
+{
+    const int op = get<0>(GetParam()), shape = get<1>(GetParam());
+    const int type = get<2>(GetParam()), border = get<3>(GetParam());
+    Mat values(1024, 1024, CV_MAKETYPE(CV_32F, CV_MAT_CN(type)));
+    RNG& rng = theRNG();
+    rng.fill(values, RNG::UNIFORM, op == MORPH_ERODE ? 1.f : -100.f,
+                                  op == MORPH_ERODE ? 100.f : -1.f);
+    Mat source, wide, expected32f, expected, actual;
+    values.convertTo(source, CV_MAT_DEPTH(type));
+    source.convertTo(wide, CV_32F);
+    const Mat kernel = getStructuringElement(shape, Size(3, 3));
+    ScopedThreadsGuard threadsGuard;
+    threadsGuard.set(1);
+    morphologyEx(wide, expected32f, op, kernel, Point(-1, -1), 1, border);
+    expected32f.convertTo(expected, CV_MAT_DEPTH(type));
+
+    threadsGuard.set(2);
+    morphologyEx(source, actual, op, kernel, Point(-1, -1), 1, border);
+    expectMorphologyEqual(expected, actual);
+}
+
+INSTANTIATE_TEST_CASE_P(Imgproc, Imgproc_MorphologyParallel, testing::Combine(
+    testing::Values(MORPH_ERODE, MORPH_DILATE),
+    testing::Values(MORPH_RECT, MORPH_ELLIPSE),
+    testing::Values(CV_16FC(5), CV_16FC(7), CV_32FC(5)),
+    testing::Values(BORDER_CONSTANT, BORDER_REPLICATE, BORDER_REFLECT_101)));
 
 
 }} // namespace

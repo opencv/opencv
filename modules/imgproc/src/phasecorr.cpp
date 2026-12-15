@@ -162,12 +162,18 @@ static void magSpectrums( InputArray _src, OutputArray _dst)
 void divSpectrums( InputArray _srcA, InputArray _srcB, OutputArray _dst, int flags, bool conjB)
 {
     Mat srcA = _srcA.getMat(), srcB = _srcB.getMat();
+    if (srcA.empty() && srcB.empty())
+    {
+        _dst.release();
+        return;
+    }
     int depth = srcA.depth(), cn = srcA.channels(), type = srcA.type();
     int rows = srcA.rows, cols = srcA.cols;
     int j, k;
 
     CV_Assert( type == srcB.type() && srcA.size() == srcB.size() );
     CV_Assert( type == CV_32FC1 || type == CV_32FC2 || type == CV_64FC1 || type == CV_64FC2 );
+    CV_Assert( !srcA.empty() && !srcB.empty() );
 
     _dst.create( srcA.rows, srcA.cols, type );
     Mat dst = _dst.getMat();
@@ -377,18 +383,17 @@ static void fftShift(InputOutputArray _out)
 
     if(is_1d)
     {
-        int is_odd = (xMid > 0 && out.cols % 2 == 1) || (yMid > 0 && out.rows % 2 == 1);
-        xMid = xMid + yMid;
+        const int length = out.cols == 1 ? out.rows : out.cols;
+        const int mid = length / 2;
+        const int firstLength = length - mid;
 
         for(size_t i = 0; i < planes.size(); i++)
         {
+            Mat row = planes[i].reshape(0, 1);
             Mat tmp;
-            Mat half0(planes[i], Rect(0, 0, xMid + is_odd, 1));
-            Mat half1(planes[i], Rect(xMid + is_odd, 0, xMid, 1));
-
-            half0.copyTo(tmp);
-            half1.copyTo(planes[i](Rect(0, 0, xMid, 1)));
-            tmp.copyTo(planes[i](Rect(xMid, 0, xMid + is_odd, 1)));
+            row.colRange(0, firstLength).copyTo(tmp);
+            row.colRange(firstLength, length).copyTo(row.colRange(0, mid));
+            tmp.copyTo(row.colRange(mid, length));
         }
     }
     else
@@ -478,8 +483,8 @@ static Point2d weightedCentroid(InputArray _src, cv::Point peakLocation, cv::Siz
         {
             for(int x = minc; x <= maxc; x++)
             {
-                centroid.x   += (double)x*dataIn[x];
-                centroid.y   += (double)y*dataIn[x];
+                centroid.x   += (double)(x - peakLocation.x)*dataIn[x];
+                centroid.y   += (double)(y - peakLocation.y)*dataIn[x];
                 sumIntensity += (double)dataIn[x];
             }
 
@@ -494,8 +499,8 @@ static Point2d weightedCentroid(InputArray _src, cv::Point peakLocation, cv::Siz
         {
             for(int x = minc; x <= maxc; x++)
             {
-                centroid.x   += (double)x*dataIn[x];
-                centroid.y   += (double)y*dataIn[x];
+                centroid.x   += (double)(x - peakLocation.x)*dataIn[x];
+                centroid.y   += (double)(y - peakLocation.y)*dataIn[x];
                 sumIntensity += dataIn[x];
             }
 
@@ -506,12 +511,21 @@ static Point2d weightedCentroid(InputArray _src, cv::Point peakLocation, cv::Siz
     if(response)
         *response = sumIntensity;
 
-    sumIntensity += DBL_EPSILON; // prevent div0 problems...
+    if (!std::isfinite(sumIntensity) || sumIntensity < 0.0)
+        return peakLocation;
+    if (sumIntensity == 0.0)
+    {
+        const double peak = type == CV_32FC1 ? src.at<float>(peakLocation) : src.at<double>(peakLocation);
+        // Preserve the legacy result for a zero-weight neighborhood.
+        return peak == 0.0 ? Point2d() : Point2d(peakLocation);
+    }
 
     centroid.x /= sumIntensity;
     centroid.y /= sumIntensity;
-
-    return centroid;
+    if (!(std::abs(centroid.x) <= (weightBoxSize.width >> 1) &&
+          std::abs(centroid.y) <= (weightBoxSize.height >> 1)))
+        return peakLocation;
+    return Point2d(peakLocation) + centroid;
 }
 
 }
@@ -600,7 +614,7 @@ cv::Point2d cv::phaseCorrelate(InputArray _src1, InputArray _src2, InputArray _w
         *response /= M*N;
 
     // adjust shift relative to image center...
-    Point2d center((double)padded1.cols / 2.0, (double)padded1.rows / 2.0);
+    Point2d center(padded1.cols / 2, padded1.rows / 2);
 
     return (center - t);
 }

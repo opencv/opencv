@@ -254,11 +254,31 @@ bool solvePnPRansac(InputArray _opoints, InputArray _ipoints,
     CV_Assert(ipoints.depth() == CV_32F || ipoints.depth() == CV_64F);
     CV_Assert((ipoints.rows == 1 && ipoints.channels() == 2) || ipoints.cols*ipoints.channels() == 2);
 
+    // Read the guess before create(), which reallocates a CV_32F or 1x3 guess.
+    // As in solvePnPGeneric, only SOLVEPNP_ITERATIVE reads the guess.
+    // An empty guess is treated as no guess.
+    Mat rvec = Mat::zeros(3, 1, CV_64FC1), tvec = Mat::zeros(3, 1, CV_64FC1);
+    if (flags != SOLVEPNP_ITERATIVE || _rvec.empty() || _tvec.empty())
+        useExtrinsicGuess = false;
+    if (useExtrinsicGuess)
+    {
+        int rtype = _rvec.type(), ttype = _tvec.type();
+        Size rsize = _rvec.size(), tsize = _tvec.size();
+        CV_Assert( (rtype == CV_32FC1 || rtype == CV_64FC1) &&
+                   (ttype == CV_32FC1 || ttype == CV_64FC1) );
+        CV_Assert( (rsize == Size(1, 3) || rsize == Size(3, 1)) &&
+                   (tsize == Size(1, 3) || tsize == Size(3, 1)) );
+        _rvec.getMat().reshape(1, 3).convertTo(rvec, CV_64F);
+        _tvec.getMat().reshape(1, 3).convertTo(tvec, CV_64F);
+    }
+
     _rvec.create(3, 1, CV_64FC1);
     _tvec.create(3, 1, CV_64FC1);
-
-    Mat rvec = useExtrinsicGuess ? _rvec.getMat() : Mat(3, 1, CV_64FC1);
-    Mat tvec = useExtrinsicGuess ? _tvec.getMat() : Mat(3, 1, CV_64FC1);
+    if (useExtrinsicGuess)
+    {
+        rvec.copyTo(_rvec);
+        tvec.copyTo(_tvec);
+    }
     Mat cameraMatrix = _cameraMatrix.getMat(), distCoeffs = _distCoeffs.getMat();
 
     int model_points = 5;
@@ -910,6 +930,39 @@ int solvePnPGeneric( InputArray _opoints, InputArray _ipoints,
         Mat rvec, tvec, R;
         PnP.compute_pose(R, tvec);
         Rodrigues(R, rvec);
+
+        // EPnP is not reliable with exactly 4 points. Also try P3P, which solves from 3 points and
+        // uses the 4th one only to rank its solutions, with each of the 4 points in turn as the 4th
+        // one, and keep the pose with the smallest reprojection error. The result does not depend
+        // on the order of the points, and it is never worse than EPnP alone.
+        if (npoints == 4)
+        {
+            std::vector<Point3d> object;
+            std::vector<Point2d> image;
+            opoints.convertTo(object, CV_64F);
+            ipoints.convertTo(image, CV_64F);
+
+            double bestError = squaredReprojectionError(object, image, cameraMatrix, distCoeffs, rvec, tvec);
+            for (int first = 0; first < 4; first++)
+            {
+                std::vector<Mat> rvecs, tvecs;
+                solveP3P(object, image, cameraMatrix, distCoeffs, rvecs, tvecs, SOLVEPNP_P3P);
+                if (!rvecs.empty())
+                {
+                    const double error = squaredReprojectionError(object, image, cameraMatrix, distCoeffs, rvecs[0], tvecs[0]);
+                    if (!cvIsNaN(error) && (error < bestError || cvIsNaN(bestError)))
+                    {
+                        bestError = error;
+                        rvec = rvecs[0];
+                        tvec = tvecs[0];
+                    }
+                }
+
+                // the next pass uses the next point as the 4th one
+                std::rotate(object.begin(), object.begin() + 1, object.end());
+                std::rotate(image.begin(), image.begin() + 1, image.end());
+            }
+        }
 
         vec_rvecs.push_back(rvec);
         vec_tvecs.push_back(tvec);

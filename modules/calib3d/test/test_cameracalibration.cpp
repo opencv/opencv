@@ -1934,6 +1934,77 @@ TEST(Calib3d_CalibrateCamera_CPP, nonContinuousPointVectors)
     }
 }
 
+TEST(Calib3d_CalibrateCamera_CPP, deterministic_across_threads)
+{
+    const int nviews = 20;
+    cv::RNG& rng = cv::theRNG();
+    cv::Matx33d cameraMatrix(1000, 0, 640, 0, 1000, 360, 0, 0, 1);
+    cv::Vec<double, 5> distCoeffs(-0.2, 0.1, 0.001, -0.001, 0);
+    std::vector<cv::Point3f> board;
+    for (int y = 0; y < 6; y++)
+        for (int x = 0; x < 9; x++)
+            board.push_back(cv::Point3f(x * 0.03f, y * 0.03f, 0.f));
+
+    std::vector<std::vector<cv::Point3f>> objectPoints(nviews, board);
+    std::vector<std::vector<cv::Point2f>> imagePoints(nviews);
+    for (int i = 0; i < nviews; i++)
+    {
+        cv::Vec3d rvec(rng.uniform(-0.5, 0.5), rng.uniform(-0.5, 0.5), rng.uniform(-0.3, 0.3));
+        cv::Vec3d tvec(rng.uniform(-0.2, 0.0), rng.uniform(-0.15, 0.0), rng.uniform(0.5, 1.0));
+        cv::projectPoints(board, rvec, tvec, cameraMatrix, distCoeffs, imagePoints[i]);
+        for (cv::Point2f& p : imagePoints[i])
+            p += cv::Point2f((float)rng.gaussian(0.2), (float)rng.gaussian(0.2));
+    }
+
+    struct CvNThreadScope
+    {
+        int nprev;
+        CvNThreadScope(int n) { nprev = cv::getNumThreads(); cv::setNumThreads(n); }
+        ~CvNThreadScope() { cv::setNumThreads(nprev); }
+    };
+
+    for (bool releaseObject : {false, true})
+    {
+        const int iFixedPoint = releaseObject ? 8 : -1;
+        cv::Mat reference;
+        for (int threads : {1, 8})
+        {
+            CvNThreadScope threadScope(threads);
+            for (int k = 0; k < 2; k++)
+            {
+                cv::Mat K, D, stdIntr, stdExtr, perViewErr, newObj, stdObj;
+                std::vector<cv::Mat> rvecs, tvecs;
+                cv::calibrateCameraRO(objectPoints, imagePoints, cv::Size(1280, 720), iFixedPoint,
+                                      K, D, rvecs, tvecs, newObj,
+                                      stdIntr, stdExtr, stdObj, perViewErr);
+
+                std::vector<cv::Mat> parts = { K.reshape(1, 1), D.reshape(1, 1),
+                                               stdIntr.reshape(1, 1), stdExtr.reshape(1, 1) };
+                for (int i = 0; i < nviews; i++)
+                {
+                    parts.push_back(rvecs[i].reshape(1, 1));
+                    parts.push_back(tvecs[i].reshape(1, 1));
+                }
+                if (releaseObject)
+                {
+                    cv::Mat obj;
+                    newObj.reshape(1, 1).convertTo(obj, CV_64F);
+                    parts.push_back(obj);
+                    parts.push_back(stdObj.reshape(1, 1));
+                }
+                cv::Mat result;
+                cv::hconcat(parts, result);
+
+                if (reference.empty())
+                    reference = result;
+                else
+                    EXPECT_EQ(0, cv::norm(result, reference, NORM_INF))
+                        << "releaseObject=" << releaseObject << " threads=" << threads << " call=" << k;
+            }
+        }
+    }
+}
+
 TEST(Calib3d_CalibrationMatrixValues_CPP, accuracy) { CV_CalibrationMatrixValuesTest_CPP test; test.safe_run(); }
 TEST(Calib3d_ProjectPoints_CPP, regression) { CV_ProjectPointsTest_CPP test; test.safe_run(); }
 
@@ -2376,6 +2447,76 @@ TEST(Calib3d_Triangulate, accuracy)
     cout << "\tres: " << res << endl;
 
     ASSERT_LE(cvtest::norm(res, res0, NORM_INF), 2);
+    }
+}
+
+template<typename T>
+static void checkTriangulateColumnRoi(double pointTolerance)
+{
+    using Pixel = Vec<T, 2>;
+    const Matx<T, 3, 4> p1(512, 0, 320, 0, 0, 512, 240, 0, 0, 0, 1, 0);
+    const Matx<T, 3, 4> p2(512, 0, 320, -256, 0, 512, 240, 0, 0, 0, 1, 0);
+    // Z = 256 / (u_left - u_right). X and Y follow by inverting the left projection.
+    const Point3d expected[] = {{0.25, 0.125, 2}, {-0.5, -0.25, 4}};
+    Pixel left[] = {{384, 272}, {256, 208}};
+    Pixel right[] = {{256, 272}, {192, 208}};
+    const Mat_<Pixel> packed1(2, 1, left), packed2(2, 1, right);
+
+    // The adjacent cells are a consistent observation of a different 3D point.
+    Pixel paddedLeft[] = {left[0], {368, 264}, left[1], {368, 264}};
+    Pixel paddedRight[] = {{0, 0}, right[0], {336, 264}, {0, 0}, right[1], {336, 264}};
+    const Mat_<Pixel> parent1(2, 2, paddedLeft), parent2(2, 3, paddedRight);
+    const Mat roi1 = parent1.col(0), roi2 = parent2.col(1);
+    ASSERT_FALSE(roi1.isContinuous());
+    ASSERT_FALSE(roi2.isContinuous());
+    ASSERT_NE(roi1.step1(), roi2.step1());
+
+    Mat_<T> planarParent1(2, 4), planarParent2(2, 5);
+    Mat planar1 = planarParent1.colRange(1, 3);
+    Mat planar2 = planarParent2.colRange(2, 4);
+    cv::transpose(packed1.reshape(1), planar1);
+    cv::transpose(packed2.reshape(1), planar2);
+    ASSERT_FALSE(planar1.isContinuous());
+    ASSERT_FALSE(planar2.isContinuous());
+
+    const auto check = [&](const char* layout, const Mat& a, const Mat& b, int first, int count)
+    {
+        SCOPED_TRACE(layout);
+        Mat h;
+        triangulatePoints(p1, p2, a, b, h);
+        ASSERT_EQ(Size(count, 4), h.size());
+        ASSERT_EQ(traits::Depth<T>::value, h.type());
+        for (int i = 0; i < count; ++i)
+        {
+            const int j = first + i;
+            SCOPED_TRACE(j);
+            const double w = h.at<T>(3, i);
+            ASSERT_TRUE(std::isfinite(w));
+            ASSERT_NE(0.0, w);
+            const Point3d point(h.at<T>(0, i) / w, h.at<T>(1, i) / w, h.at<T>(2, i) / w);
+            EXPECT_LE(cv::norm(point - expected[j]), pointTolerance) << point;
+        }
+    };
+
+    check("packed column", packed1, packed2, 0, 2);
+    check("both column ROIs", roi1, roi2, 0, 2);
+    check("cloned columns", roi1.clone(), roi2.clone(), 0, 2);
+    check("packed row", packed1.reshape(2, 1), packed2.reshape(2, 1), 0, 2);
+    check("padded single-channel rows", planar1, planar2, 0, 2);
+    check("left column ROI", roi1, packed2, 0, 2);
+    check("right column ROI", packed1, roi2, 0, 2);
+    check("single point", roi1.row(1), roi2.row(1), 1, 1);
+}
+
+TEST(Calib3d_Triangulate, column_roi_stride)
+{
+    {
+        SCOPED_TRACE("CV_32F");
+        checkTriangulateColumnRoi<float>(1e-5);
+    }
+    {
+        SCOPED_TRACE("CV_64F");
+        checkTriangulateColumnRoi<double>(1e-12);
     }
 }
 

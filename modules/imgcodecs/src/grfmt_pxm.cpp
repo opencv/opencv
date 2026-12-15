@@ -92,7 +92,15 @@ static int ReadNumber(RLByteStream& strm, int maxdigits = 0)
         CV_Assert(val <= INT_MAX && "PXM: ReadNumber(): result is too large");
         digits++;
         if (maxdigits != 0 && digits >= maxdigits) break;
-        code = strm.getByte();
+        // ReadNumber(): input may end right after the last digit (no trailing whitespace).
+        try
+        {
+            code = strm.getByte();
+        }
+        catch (const RBS_THROW_EOS_Exception&)
+        {
+            break;
+        }
     }
     while (isdigit(code));
 
@@ -299,6 +307,11 @@ bool PxMDecoder::readData( Mat& img )
                 else
                 {
                     m_strm.getBytes( src, src_pitch );
+                    if( bit_depth == 8 && m_maxval < 255 )
+                    {
+                        for (int x = 0; x < width3; x++)
+                            src[x] = gray_palette[std::min<int>(src[x], m_maxval)];
+                    }
                     if( bit_depth == 16 && !isBigEndian() )
                     {
                         for (int x = 0; x < width3; x++)

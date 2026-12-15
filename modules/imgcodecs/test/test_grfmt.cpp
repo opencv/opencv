@@ -584,6 +584,119 @@ TEST(Imgcodecs_Pam, read_write_without_tupltype)
     }
 }
 
+// PAM stores 3 and 4 channel samples as RGB(A). imread must return OpenCV's
+// BGR(A) order (RGB with IMREAD_COLOR_RGB) and imwrite must store RGB(A).
+static std::vector<uchar> makePamBuffer(int depth, int maxval, const char* tupltype,
+                                        const std::vector<uchar>& pixel)
+{
+    std::string header = cv::format("P7\nWIDTH 1\nHEIGHT 1\nDEPTH %d\nMAXVAL %d\n", depth, maxval);
+    if (tupltype)
+        header += cv::format("TUPLTYPE %s\n", tupltype);
+    header += "ENDHDR\n";
+    std::vector<uchar> buf(header.begin(), header.end());
+    buf.insert(buf.end(), pixel.begin(), pixel.end());
+    return buf;
+}
+
+TEST(Imgcodecs_Pam, decode_rgb_channel_order)
+{
+    // red = 10, green = 20, blue = 30
+    const std::vector<uchar> rgb = makePamBuffer(3, 255, "RGB", {10, 20, 30});
+    for (int flags : {IMREAD_COLOR, IMREAD_UNCHANGED})
+    {
+        Mat m = imdecode(rgb, flags);
+        ASSERT_FALSE(m.empty());
+        ASSERT_EQ(CV_8UC3, m.type());
+        EXPECT_EQ(Vec3b(30, 20, 10), m.at<Vec3b>(0, 0)) << "flags=" << flags;
+    }
+    {
+        Mat m = imdecode(rgb, IMREAD_COLOR_RGB);
+        ASSERT_FALSE(m.empty());
+        EXPECT_EQ(Vec3b(10, 20, 30), m.at<Vec3b>(0, 0));
+    }
+
+    const std::vector<uchar> rgba = makePamBuffer(4, 255, "RGB_ALPHA", {10, 20, 30, 40});
+    {
+        Mat m = imdecode(rgba, IMREAD_UNCHANGED);
+        ASSERT_FALSE(m.empty());
+        ASSERT_EQ(CV_8UC4, m.type());
+        EXPECT_EQ(Vec4b(30, 20, 10, 40), m.at<Vec4b>(0, 0));
+    }
+    {
+        Mat m = imdecode(rgba, IMREAD_COLOR);
+        ASSERT_FALSE(m.empty());
+        EXPECT_EQ(Vec3b(30, 20, 10), m.at<Vec3b>(0, 0));
+    }
+    {
+        Mat m = imdecode(rgba, IMREAD_COLOR_RGB);
+        ASSERT_FALSE(m.empty());
+        EXPECT_EQ(Vec3b(10, 20, 30), m.at<Vec3b>(0, 0));
+    }
+
+    // 16-bit samples are big endian: red = 0x0100, green = 0x0200, blue = 0x0300
+    const std::vector<uchar> rgb16 = makePamBuffer(3, 65535, "RGB", {1, 0, 2, 0, 3, 0});
+    {
+        Mat m = imdecode(rgb16, IMREAD_UNCHANGED);
+        ASSERT_FALSE(m.empty());
+        ASSERT_EQ(CV_16UC3, m.type());
+        EXPECT_EQ(Vec3w(768, 512, 256), m.at<Vec3w>(0, 0));
+    }
+    {
+        Mat m = imdecode(rgb16, IMREAD_COLOR);  // 16 bit -> 8 bit
+        ASSERT_FALSE(m.empty());
+        EXPECT_EQ(Vec3b(3, 2, 1), m.at<Vec3b>(0, 0));
+    }
+}
+
+// Files without a TUPLTYPE line were written by older OpenCV versions, which
+// stored the samples in BGR(A) order. They keep being read as before.
+TEST(Imgcodecs_Pam, decode_without_tupltype_keeps_stored_order)
+{
+    {
+        Mat m = imdecode(makePamBuffer(4, 255, NULL, {30, 20, 10, 40}), IMREAD_UNCHANGED);
+        ASSERT_FALSE(m.empty());
+        EXPECT_EQ(Vec4b(30, 20, 10, 40), m.at<Vec4b>(0, 0));
+    }
+    {
+        Mat m = imdecode(makePamBuffer(3, 255, NULL, {30, 20, 10}), IMREAD_COLOR);
+        ASSERT_FALSE(m.empty());
+        EXPECT_EQ(Vec3b(30, 20, 10), m.at<Vec3b>(0, 0));
+    }
+}
+
+TEST(Imgcodecs_Pam, encode_rgb_channel_order)
+{
+    const std::string endhdr = "ENDHDR\n";
+    struct Case { Mat img; std::vector<uchar> payload; const char* tupltype; };
+    std::vector<Case> cases;
+    cases.push_back({Mat(1, 1, CV_8UC3, Scalar(30, 20, 10)), {10, 20, 30}, "TUPLTYPE RGB\n"});
+    cases.push_back({Mat(1, 1, CV_8UC4, Scalar(30, 20, 10, 40)), {10, 20, 30, 40}, "TUPLTYPE RGB_ALPHA\n"});
+    cases.push_back({Mat(1, 1, CV_16UC3, Scalar(768, 512, 256)), {1, 0, 2, 0, 3, 0}, "TUPLTYPE RGB\n"});
+    for (const Case& c : cases)
+    {
+        std::vector<uchar> buf;
+        ASSERT_TRUE(imencode(".pam", c.img, buf)) << typeToString(c.img.type());
+        const std::string s(buf.begin(), buf.end());
+        const size_t pos = s.find(endhdr);
+        ASSERT_NE(std::string::npos, pos);
+        EXPECT_NE(std::string::npos, s.find(c.tupltype)) << typeToString(c.img.type());
+        const std::vector<uchar> payload(buf.begin() + pos + endhdr.size(), buf.end());
+        EXPECT_EQ(c.payload, payload) << typeToString(c.img.type());
+
+        Mat decoded = imdecode(buf, IMREAD_UNCHANGED);
+        ASSERT_FALSE(decoded.empty());
+        EXPECT_EQ(c.img.type(), decoded.type());
+        EXPECT_EQ(0, cvtest::norm(c.img, decoded, NORM_INF)) << typeToString(c.img.type());
+    }
+
+    // single channel images are not affected
+    std::vector<uchar> buf;
+    ASSERT_TRUE(imencode(".pam", Mat(1, 1, CV_8UC1, Scalar(7)), buf));
+    const std::string s(buf.begin(), buf.end());
+    EXPECT_EQ(std::string::npos, s.find("TUPLTYPE"));
+    EXPECT_EQ(7, buf.back());
+}
+
 // Regression test: a 2-channel (GRAYSCALE_ALPHA) PAM decoded as single channel
 // used to overflow the output row in basic_conversion() (3 bytes written per
 // source pixel into a 1-channel row). Verify it decodes safely and correctly.
@@ -711,6 +824,89 @@ TEST(Imgcodecs, imdecode_user_buffer)
     result = cv::imdecode(encoded, IMREAD_ANYCOLOR);
     EXPECT_TRUE(result.empty());
 }
+
+#ifdef HAVE_IMGCODEC_PXM
+typedef testing::TestWithParam<tuple<int, int, int> > Imgcodecs_Pxm_Maxval;
+
+TEST_P(Imgcodecs_Pxm_Maxval, binary_matches_ascii_maxval)
+{
+    const int channels = get<0>(GetParam());
+    const int maxval = get<1>(GetParam());
+    const int mode = get<2>(GetParam());
+
+    // The final sample exceeds maxval where an 8-bit value permits it.
+    const int samples[] = {0, maxval / 2, maxval, std::min(maxval + 1, 255)};
+    const uchar midpoint = maxval == 1 ? 0 : maxval == 15 ? 119 : 127;
+    const uchar expected[] = {0, midpoint, 255, 255};
+    const std::string header = cv::format("\n4 1\n%d\n", maxval);
+    std::string ascii = std::string(channels == 1 ? "P2" : "P3") + header;
+    const std::string binaryHeader = std::string(channels == 1 ? "P5" : "P6") + header;
+    std::vector<uchar> binary(binaryHeader.begin(), binaryHeader.end());
+
+    for (int x = 0; x < 4; ++x)
+    {
+        for (int c = 0; c < channels; ++c)
+        {
+            ascii += cv::format("%d ", samples[x]);
+            binary.push_back(static_cast<uchar>(samples[x]));
+        }
+    }
+
+    const std::vector<uchar> plain(ascii.begin(), ascii.end());
+    const Mat decoded[] = {imdecode(plain, mode), imdecode(binary, mode)};
+    const int outputChannels = mode == IMREAD_UNCHANGED ? channels :
+                               mode == IMREAD_GRAYSCALE ? 1 : 3;
+    for (int encoding = 0; encoding < 2; ++encoding)
+    {
+        SCOPED_TRACE(encoding == 0 ? "ASCII" : "binary");
+        const Mat& image = decoded[encoding];
+        ASSERT_FALSE(image.empty());
+        ASSERT_EQ(CV_MAKETYPE(CV_8U, outputChannels), image.type());
+        ASSERT_EQ(Size(4, 1), image.size());
+        for (int x = 0; x < 4; ++x)
+            for (int c = 0; c < outputChannels; ++c)
+                EXPECT_EQ(expected[x], image.ptr<uchar>(0)[x * outputChannels + c])
+                    << "x=" << x << " channel=" << c;
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(Encodings, Imgcodecs_Pxm_Maxval,
+    testing::Combine(testing::Values(1, 3), testing::Values(1, 15, 100, 255),
+                     testing::Values(IMREAD_UNCHANGED, IMREAD_GRAYSCALE,
+                                     IMREAD_COLOR, IMREAD_COLOR_RGB)));
+
+TEST(Imgcodecs_Pxm, ascii_without_trailing_newline)
+{
+    // The last sample is the last byte of the file.
+    const std::string pgm = "P2\n3 2\n255\n1 2 3\n4 5 6";
+    const std::string ppm = "P3\n2 1\n255\n1 2 3 4 5 6";
+
+    Mat gray = imdecode(std::vector<uchar>(pgm.begin(), pgm.end()), IMREAD_UNCHANGED);
+    ASSERT_FALSE(gray.empty());
+    ASSERT_EQ(CV_8UC1, gray.type());
+    ASSERT_EQ(Size(3, 2), gray.size());
+    const uchar grayRef[] = {1, 2, 3, 4, 5, 6};
+    for (int i = 0; i < 6; ++i)
+        EXPECT_EQ(grayRef[i], gray.ptr<uchar>(i / 3)[i % 3]) << "i=" << i;
+
+    Mat color = imdecode(std::vector<uchar>(ppm.begin(), ppm.end()), IMREAD_UNCHANGED);
+    ASSERT_FALSE(color.empty());
+    ASSERT_EQ(CV_8UC3, color.type());
+    ASSERT_EQ(Size(2, 1), color.size());
+    const uchar colorRef[] = {3, 2, 1, 6, 5, 4};  // BGR order
+    for (int i = 0; i < 6; ++i)
+        EXPECT_EQ(colorRef[i], color.ptr<uchar>(0)[i]) << "i=" << i;
+}
+
+TEST(Imgcodecs_Pxm, ascii_truncated_still_fails)
+{
+    // Fewer samples than the header promises must still be rejected.
+    const std::string pgm = "P2\n3 2\n255\n1 2 3\n4 5";
+    Mat img = imdecode(std::vector<uchar>(pgm.begin(), pgm.end()), IMREAD_UNCHANGED);
+    EXPECT_TRUE(img.empty());
+}
+
+#endif
 
 }} // namespace
 

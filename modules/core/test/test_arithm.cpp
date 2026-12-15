@@ -4,6 +4,9 @@
 #include "test_precomp.hpp"
 #include "ref_reduce_arg.impl.hpp"
 #include <algorithm>
+#include <cstdint>
+#include <cstring>
+#include <utility>
 
 namespace opencv_test { namespace {
 
@@ -1014,6 +1017,15 @@ struct RotateOp : public BaseElemWiseOp
 
 typedef testing::TestWithParam<tuple<int, Size, int> > RotatePaddedTest;
 
+static void expectRotateBytes(const Mat& expected, const Mat& actual)
+{
+    ASSERT_EQ(expected.size(), actual.size());
+    ASSERT_EQ(expected.type(), actual.type());
+    for (int y = 0; y < expected.rows; ++y)
+        ASSERT_EQ(0, std::memcmp(expected.ptr(y), actual.ptr(y),
+                                expected.cols * expected.elemSize())) << "row " << y;
+}
+
 TEST_P(RotatePaddedTest, accuracy)
 {
     const int type = get<0>(GetParam());
@@ -1023,22 +1035,53 @@ TEST_P(RotatePaddedTest, accuracy)
 
     Mat storage(size.height + 2, size.width + 2, type);
     Mat src = storage(Rect(1, 1, size.width, size.height));
-    rng.fill(src, RNG::UNIFORM, Scalar::all(0), Scalar::all(255));
+    // Rotation must preserve every bit, including NaN payloads and signed zeros.
+    Mat storageBytes(storage.rows, static_cast<int>(storage.cols * storage.elemSize()),
+                     CV_8U, storage.data, storage.step);
+    rng.fill(storageBytes, RNG::UNIFORM, 0, 256);
+    if (type == CV_32FC3)
+    {
+        const uint32_t bits[] = { 0x80000000U, 0x7fc01234U, 0x7f800001U };
+        std::memcpy(src.ptr(), bits, sizeof(bits));
+    }
+    else if (type == CV_64FC3)
+    {
+        const uint64_t bits[] = { 0x8000000000000000ULL, 0x7ff8000000001234ULL,
+                                  0x7ff0000000000001ULL };
+        std::memcpy(src.ptr(), bits, sizeof(bits));
+    }
+    const Mat originalStorage = storage.clone();
     const Size dstSize = rotateCode == ROTATE_180 ? size : Size(size.height, size.width);
     Mat dstStorage(dstSize.height + 2, dstSize.width + 2, type, Scalar::all(0));
     Mat actual = dstStorage(Rect(1, 1, dstSize.width, dstSize.height));
     Mat expected;
     reference::rotate(src, expected, rotateCode);
     cv::rotate(src, actual, rotateCode);
-    EXPECT_EQ(0, cvtest::norm(expected, actual, NORM_INF));
+    expectRotateBytes(expected, actual);
     Mat expectedStorage(dstStorage.size(), type, Scalar::all(0));
     expected.copyTo(expectedStorage(Rect(1, 1, dstSize.width, dstSize.height)));
-    EXPECT_EQ(0, cvtest::norm(expectedStorage, dstStorage, NORM_INF));
+    expectRotateBytes(expectedStorage, dstStorage);
+    expectRotateBytes(originalStorage, storage);
+
+    Mat packed = src.clone(), packedResult;
+    cv::rotate(packed, packedResult, rotateCode);
+    expectRotateBytes(expected, packedResult);
+
+    Mat inplaceStorage = storage.clone();
+    Mat inplace = inplaceStorage(Rect(1, 1, size.width, size.height));
+    cv::rotate(inplace, inplace, rotateCode);
+    expectRotateBytes(expected, inplace);
+    Mat expectedInplaceStorage = originalStorage.clone();
+    if (rotateCode == ROTATE_180 || size.width == size.height)
+        expected.copyTo(expectedInplaceStorage(Rect(1, 1, size.width, size.height)));
+    expectRotateBytes(expectedInplaceStorage, inplaceStorage);
 }
 
 INSTANTIATE_TEST_CASE_P(Core_Rotate, RotatePaddedTest, testing::Combine(
-    testing::Values(CV_8UC1, CV_16UC1, CV_32SC1, CV_64FC1),
-    testing::Values(Size(3550, 3), Size(513, 7), Size(1025, 9), Size(17, 19)),
+    testing::Values(CV_8UC1, CV_16UC1, CV_32SC1, CV_64FC1,
+                    CV_8UC3, CV_16UC3, CV_32FC3, CV_64FC3),
+    testing::Values(Size(3550, 3), Size(513, 7), Size(1025, 9), Size(17, 19),
+                    Size(1, 1), Size(1, 19), Size(17, 1), Size(32, 8)),
     testing::Values(ROTATE_90_CLOCKWISE, ROTATE_180, ROTATE_90_COUNTERCLOCKWISE)));
 
 typedef testing::TestWithParam<tuple<Size, int, bool, bool> > FlipWideTest;
@@ -1786,6 +1829,43 @@ INSTANTIATE_TEST_CASE_P(Core_Norm, ElemWiseTest, ::testing::Values(ElemWiseOpPtr
 INSTANTIATE_TEST_CASE_P(Core_MinMaxLoc, ElemWiseTest, ::testing::Values(ElemWiseOpPtr(new MinMaxLocOp)));
 INSTANTIATE_TEST_CASE_P(Core_reduceArgMinMax, ElemWiseTest, ::testing::Values(ElemWiseOpPtr(new reduceArgMinMaxOp)));
 INSTANTIATE_TEST_CASE_P(Core_CartToPolarToCart, ElemWiseTest, ::testing::Values(ElemWiseOpPtr(new CartToPolarToCartOp)));
+
+TEST(Core_Reduce, wideAccumulatorFor8u)
+{
+    const int sumLength = INT_MAX / UCHAR_MAX + 1;
+    const int sum2Length = INT_MAX / (UCHAR_MAX * UCHAR_MAX) + 1;
+    const int64 sum = static_cast<int64>(sumLength) * UCHAR_MAX;
+    const int64 sum2 = static_cast<int64>(sum2Length) * UCHAR_MAX * UCHAR_MAX;
+    for (int dim : {0, 1, 2})
+    {
+        SCOPED_TRACE(dim);
+        Mat src(dim == 0 ? sumLength : 1, dim == 0 ? 1 : sumLength, CV_8U, Scalar::all(UCHAR_MAX));
+        Mat dst;
+        cv::reduce(src, dst, dim, REDUCE_SUM, CV_32F);
+        EXPECT_EQ(static_cast<float>(sum), dst.at<float>(0, 0));
+        cv::reduce(src, dst, dim, REDUCE_SUM, CV_64F);
+        EXPECT_EQ(static_cast<double>(sum), dst.at<double>(0, 0));
+
+        const Mat src2 = dim == 0 ? src.rowRange(0, sum2Length) : src.colRange(0, sum2Length);
+        cv::reduce(src2, dst, dim, REDUCE_SUM2, CV_32F);
+        EXPECT_EQ(static_cast<float>(sum2), dst.at<float>(0, 0));
+        cv::reduce(src2, dst, dim, REDUCE_SUM2, CV_64F);
+        EXPECT_EQ(static_cast<double>(sum2), dst.at<double>(0, 0));
+
+        // Rounding the sum to float before division changes the float average.
+        src.at<uchar>(0, 0) = UCHAR_MAX - 64;
+        const double avg = static_cast<double>(sum - 64) / sumLength;
+        cv::reduce(src, dst, dim, REDUCE_AVG, CV_32F);
+        EXPECT_EQ(static_cast<float>(avg), dst.at<float>(0, 0));
+        cv::reduce(src, dst, dim, REDUCE_AVG, CV_64F);
+        EXPECT_NEAR(avg, dst.at<double>(0, 0), 1e-9);
+        cv::reduce(src, dst, dim, REDUCE_AVG, CV_32S);
+        EXPECT_EQ(cvRound(avg), dst.at<int>(0, 0));
+        cv::reduce(src, dst, dim, REDUCE_AVG);
+        ASSERT_EQ(CV_8UC1, dst.type());
+        EXPECT_EQ(cvRound(avg), dst.at<uchar>(0, 0));
+    }
+}
 
 // Mixed Type Arithmetic Operations
 
@@ -2883,6 +2963,81 @@ TEST(Core_MinMaxIdx, MatND)
     EXPECT_EQ(1, maxIdx[2]);
 }
 
+typedef testing::TestWithParam<int> MinMaxIdxEmptyMask2D;
+
+TEST_P(MinMaxIdxEmptyMask2D, empty_mask)
+{
+    Mat src(4, 5, GetParam(), Scalar(3)), mask(4, 5, CV_8U, Scalar(0));
+    double minVal = -1, maxVal = -1;
+    int minIdx[2] = {77, 77}, maxIdx[2] = {77, 77};
+    cv::minMaxIdx(src, &minVal, &maxVal, minIdx, maxIdx, mask);
+    EXPECT_EQ(0, minVal);
+    EXPECT_EQ(0, maxVal);
+    EXPECT_EQ(-1, minIdx[0]);
+    EXPECT_EQ(-1, minIdx[1]);
+    EXPECT_EQ(-1, maxIdx[0]);
+    EXPECT_EQ(-1, maxIdx[1]);
+
+    minVal = maxVal = -1;
+    Point minLoc(77, 77), maxLoc(77, 77);
+    cv::minMaxLoc(src, &minVal, &maxVal, &minLoc, &maxLoc, mask);
+    EXPECT_EQ(0, minVal);
+    EXPECT_EQ(0, maxVal);
+    EXPECT_EQ(Point(-1, -1), minLoc);
+    EXPECT_EQ(Point(-1, -1), maxLoc);
+}
+
+INSTANTIATE_TEST_CASE_P(Core, MinMaxIdxEmptyMask2D,
+    testing::Values(CV_8U, CV_8S, CV_16U, CV_16S, CV_32S, CV_32F, CV_64F));
+
+typedef testing::TestWithParam<int> MinMaxIdxEmptyMask3D;
+
+TEST_P(MinMaxIdxEmptyMask3D, empty_mask)
+{
+    // Exercise both RVV helpers on the flattened 3D path.
+    const int sz[3] = {2, 3, 4};
+    Mat src(3, sz, GetParam(), Scalar(3)), mask(3, sz, CV_8U, Scalar(0));
+    Vec3i minIdx(77, 77, 77), maxIdx(77, 77, 77);
+    cv::minMaxIdx(src, NULL, NULL, minIdx.val, maxIdx.val, mask);
+    EXPECT_EQ(Vec3i(-1, -1, -1), minIdx);
+    EXPECT_EQ(Vec3i(-1, -1, -1), maxIdx);
+}
+
+INSTANTIATE_TEST_CASE_P(Core, MinMaxIdxEmptyMask3D,
+    testing::Values(CV_8U, CV_32F));
+
+typedef std::pair<int, double> MinMaxTypeLimit;
+typedef testing::TestWithParam<tuple<MinMaxTypeLimit, bool> > MinMaxIdxTypeLimit;
+
+TEST_P(MinMaxIdxTypeLimit, all_values_at_type_limit)
+{
+    const MinMaxTypeLimit& limit = get<0>(GetParam());
+    const bool masked = get<1>(GetParam());
+    Mat src(2, 3, limit.first, Scalar(limit.second));
+    Mat mask(src.size(), CV_8U, Scalar(0));
+    const Point selected(2, 1);
+    mask.at<uchar>(selected) = 255;
+
+    double minVal = 0, maxVal = 0;
+    int minIdx[2] = {77, 77}, maxIdx[2] = {77, 77};
+    cv::minMaxIdx(src, &minVal, &maxVal, minIdx, maxIdx, masked ? mask : Mat());
+    const Point expected = masked ? selected : Point(0, 0);
+    EXPECT_EQ(limit.second, minVal);
+    EXPECT_EQ(limit.second, maxVal);
+    EXPECT_EQ(expected.y, minIdx[0]);
+    EXPECT_EQ(expected.x, minIdx[1]);
+    EXPECT_EQ(expected.y, maxIdx[0]);
+    EXPECT_EQ(expected.x, maxIdx[1]);
+}
+
+static const double minMaxInf = std::numeric_limits<double>::infinity();
+
+INSTANTIATE_TEST_CASE_P(Core, MinMaxIdxTypeLimit, testing::Combine(
+    testing::Values(MinMaxTypeLimit(CV_32S, INT_MAX), MinMaxTypeLimit(CV_32S, INT_MIN),
+                    MinMaxTypeLimit(CV_32F, minMaxInf), MinMaxTypeLimit(CV_32F, -minMaxInf),
+                    MinMaxTypeLimit(CV_64F, minMaxInf), MinMaxTypeLimit(CV_64F, -minMaxInf)),
+    testing::Bool()));
+
 TEST(Core_Set, regression_11044)
 {
     Mat testFloat(Size(3, 3), CV_32FC1);
@@ -2962,6 +3117,30 @@ TEST(Core_Norm, NORM_L2SQR_16SC4_large)
     Mat src(3, sizes, CV_16SC4, Scalar::all(16384));
     const double expected = static_cast<double>(src.total()) * src.channels() * 16384.0 * 16384.0;
     EXPECT_EQ(expected, cv::norm(src, NORM_L2SQR));
+}
+
+TEST(Core_Norm, NORM_L2SQR_16S_min_value)
+{
+    // (-32768)^2 + (-32768)^2 does not fit into int32
+    for (int cn = 1; cn <= 4; cn++)
+    {
+        Mat src(4, 64, CV_16SC(cn), Scalar::all(SHRT_MIN));
+        const double expected = static_cast<double>(src.total()) * cn * 32768.0 * 32768.0;
+        EXPECT_EQ(expected, cv::norm(src, NORM_L2SQR)) << "cn=" << cn;
+        EXPECT_EQ(std::sqrt(expected), cv::norm(src, NORM_L2)) << "cn=" << cn;
+    }
+}
+
+TEST(Core_Norm, NORM_L2SQR_32S_min_value)
+{
+    // INT_MIN^2 + INT_MIN^2 does not fit into int64
+    for (int cn = 1; cn <= 4; cn++)
+    {
+        Mat src(4, 64, CV_32SC(cn), Scalar::all(INT_MIN));
+        const double expected = static_cast<double>(src.total()) * cn * 2147483648.0 * 2147483648.0;
+        EXPECT_EQ(expected, cv::norm(src, NORM_L2SQR)) << "cn=" << cn;
+        EXPECT_EQ(std::sqrt(expected), cv::norm(src, NORM_L2)) << "cn=" << cn;
+    }
 }
 
 TEST(Core_ConvertTo, regression_12121)
@@ -3086,6 +3265,42 @@ TEST_P(Core_SumWide, no_32bit_wraparound)
 
 INSTANTIATE_TEST_CASE_P(/**/, Core_SumWide,
     testing::Combine(testing::Values(1, 2, 3, 4), testing::Values(4, 7, 127)));
+
+typedef testing::TestWithParam<tuple<int, int>> Core_Sum3C;
+
+TEST_P(Core_Sum3C, accuracy)
+{
+    int depth = get<0>(GetParam());
+    int npix  = get<1>(GetParam());
+    int type  = CV_MAKETYPE(depth, 3);
+
+    RNG rng(42 + depth * 1000 + npix);
+    Mat src(1, npix, type);
+    double lo = (depth == CV_8U || depth == CV_16U) ? 0 : (depth == CV_8S ? -128 : -32768);
+    double hi = depth == CV_8U ? 255 : (depth == CV_8S ? 127 : (depth == CV_16U ? 65535 : 32767));
+    rng.fill(src, RNG::UNIFORM, lo, hi + 1);
+
+    Scalar got = cv::sum(src);
+
+    Mat srcf;
+    src.convertTo(srcf, CV_64FC3);
+    Scalar ref = cv::sum(srcf);
+
+    for (int c = 0; c < 3; c++)
+        EXPECT_DOUBLE_EQ(ref[c], got[c]) << "depth=" << depth << " npix=" << npix << " channel=" << c;
+
+    for (double v : {lo, hi})
+    {
+        Scalar sum_v = cv::sum(Mat(1, npix, type, Scalar::all(v)));
+        for (int c = 0; c < 3; c++)
+            EXPECT_EQ(npix * v, sum_v[c]) << "depth=" << depth << " npix=" << npix << " value=" << v << " channel=" << c;
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(Core, Core_Sum3C,
+    testing::Combine(
+        testing::Values(CV_8U, CV_8S, CV_16U, CV_16S),
+        testing::Values(15, 16, 64, 300, 9600)));
 
 TEST(Core_MeanStdDev, regression_multichannel)
 {
@@ -3691,6 +3906,34 @@ TEST_P(Core_LUT, accuracy_multi2)
 
 INSTANTIATE_TEST_CASE_P(/**/, Core_LUT, testing::Combine( LutIdxType::all(), LutMatType::all()));
 
+typedef testing::TestWithParam<Size> Core_LUT_8UC1;
+
+TEST_P(Core_LUT_8UC1, accuracy_inplace)
+{
+    const Size sz = GetParam();
+
+    Mat input(sz, CV_8UC1);
+    randu(input, 0, 256);
+    Mat table(1, 256, CV_8UC1);
+    randu(table, 0, 256);
+
+    Mat gt(sz, CV_8UC1);
+    for (int i = 0; i < sz.height; i++)
+        for (int j = 0; j < sz.width; j++)
+            gt.at<uchar>(i, j) = table.at<uchar>(input.at<uchar>(i, j));
+
+    Mat output;
+    cv::LUT(input, table, output);
+    EXPECT_EQ(0, cv::norm(output, gt, cv::NORM_INF));
+
+    const uchar* data = input.data;
+    cv::LUT(input, table, input);
+    ASSERT_EQ(data, input.data);
+    EXPECT_EQ(0, cv::norm(input, gt, cv::NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_LUT_8UC1, testing::Values(Size(117, 113), Size(499, 33)));
+
 TEST(Core_Arithm, mul_overflow_28557)
 {
     uint16_t data[] = {5000, 60000, 5000, 60000, 5000, 60000};
@@ -3709,5 +3952,96 @@ TEST(Core_InRange, unsupported_depth_throws)
     EXPECT_THROW(cv::inRange(src, Scalar(0), Scalar(2), dst), cv::Exception);
     EXPECT_THROW(cv::inRange(src, lower, upper, dst), cv::Exception);
 }
+
+// Products of two int values with a scale that is not a power of two. Operands are even in
+// [-80000, 80000], so most products exceed 2^31 and are divisible by 4: x * y * 0.3, 0.2 and -0.3
+// are never exact ties, and every scaled result fits in an int (at most 1.92e9).
+typedef testing::TestWithParam<double> Core_MulScale32S;
+
+TEST_P(Core_MulScale32S, large_products)
+{
+    RNG& rng = theRNG();
+    const double scale = GetParam();
+    Mat a(2, 37, CV_32S), b(2, 37, CV_32S), dst;
+    rng.fill(a, RNG::UNIFORM, -40000, 40001);
+    rng.fill(b, RNG::UNIFORM, -40000, 40001);
+    a *= 2;
+    b *= 2;
+    cv::multiply(a, b, dst, scale);
+    ASSERT_EQ(CV_32S, dst.type());
+    for (int y = 0; y < a.rows; y++)
+        for (int x = 0; x < a.cols; x++)
+        {
+            int expected = saturate_cast<int>((double)a.at<int>(y, x) * b.at<int>(y, x) * scale);
+            ASSERT_EQ(expected, dst.at<int>(y, x))
+                << "a=" << a.at<int>(y, x) << " b=" << b.at<int>(y, x);
+        }
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_MulScale32S, testing::Values(0.3, -0.3, 0.2));
+
+// Power-of-two scales of 2^-14 .. 2^-20: 2^-16 and smaller used to index past the shift table.
+typedef testing::TestWithParam< tuple<int, int> > Core_MulTinyPowerOfTwoScale;
+
+TEST_P(Core_MulTinyPowerOfTwoScale, result_within_one)
+{
+    RNG& rng = theRNG();
+    const int depth = get<0>(GetParam());
+    const double scale = std::ldexp(1.0, -get<1>(GetParam()));
+    const int maxValue = depth == CV_16U ? 32000 : depth == CV_16S ? 22000 : 100000;
+
+    Mat a(2, 37, depth), b(2, 37, depth), dst;
+    rng.fill(a, RNG::UNIFORM, 1, maxValue);
+    rng.fill(b, RNG::UNIFORM, 1, maxValue);
+    cv::multiply(a, b, dst, scale);
+    ASSERT_EQ(depth, dst.depth());
+
+    // exact value is at most one away from the result, whatever the rounding
+    Mat a64, b64, dst64;
+    a.convertTo(a64, CV_64F);
+    b.convertTo(b64, CV_64F);
+    dst.convertTo(dst64, CV_64F);
+    Mat exact = a64.mul(b64) * scale;
+    EXPECT_LE(cvtest::norm(exact, dst64, NORM_INF), 1.0);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_MulTinyPowerOfTwoScale,
+    testing::Combine(testing::Values((int)CV_16U, (int)CV_16S, (int)CV_32S), testing::Range(14, 21)));
+
+// For signed types the largest absolute product is min() * min(), not max() * max(). Widths cover
+// the 128-bit and 64-bit vector bodies and the scalar tail of the Carotene kernels.
+typedef testing::TestWithParam<int> Core_MulScale;
+
+template <typename T>
+static void checkMulLargestProduct(int width, T a, T b, double scale, T expected)
+{
+    Mat src1(2, width, DataType<T>::type, Scalar::all((double)a));
+    Mat src2(2, width, DataType<T>::type, Scalar::all((double)b));
+    Mat dst;
+    cv::multiply(src1, src2, dst, scale);
+    ASSERT_EQ(src1.type(), dst.type());
+    Mat ref(src1.size(), src1.type(), Scalar::all((double)expected));
+    EXPECT_EQ(0, cvtest::norm(ref, dst, NORM_INF))
+        << "width=" << width << " a=" << (double)a << " b=" << (double)b << " scale=" << scale;
+}
+
+TEST_P(Core_MulScale, signed_min_times_min_is_not_rounded_to_zero)
+{
+    const int width = GetParam();
+    checkMulLargestProduct<schar>(width, -128, -128, std::ldexp(1.0, -14), 1);
+    checkMulLargestProduct<short>(width, -32768, -32768, std::ldexp(1.0, -30), 1);
+    checkMulLargestProduct<int>(width, INT_MIN, INT_MIN, std::ldexp(1.0, -62), 1);
+}
+
+// An exact 0.5 result rounds to even, i.e. to 0, like saturate_cast does
+TEST_P(Core_MulScale, signed_min_times_min_exact_half_rounds_to_even)
+{
+    const int width = GetParam();
+    checkMulLargestProduct<schar>(width, -128, -128, std::ldexp(1.0, -15), 0);
+    checkMulLargestProduct<short>(width, -32768, -32768, std::ldexp(1.0, -31), 0);
+    checkMulLargestProduct<int>(width, INT_MIN, INT_MIN, std::ldexp(1.0, -63), 0);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_MulScale, testing::Values(1, 7, 8, 15, 16, 37, 64));
 
 }} // namespace

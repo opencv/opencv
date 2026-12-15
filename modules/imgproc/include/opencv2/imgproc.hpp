@@ -1833,8 +1833,8 @@ column-offset/partial-width ROI) fall back to the two equivalent #Sobel passes.
 @param dx output image with the first-order derivative in x (depth @p ddepth, same size as src).
 @param dy output image with the first-order derivative in y (depth @p ddepth, same size as src).
 @param ksize size of the Sobel kernel; fused fast paths require 3 or 5 (other sizes use the Sobel
-            fallback). Also accepts 1, -1 (Scharr), and 7 for Sobel-compatible callers such as
-            #HoughCircles and #cv::segmentation::IntelligentScissorsMB.
+            fallback). Also accepts -1 (#FILTER_SCHARR) and odd sizes up to 31 for Sobel-compatible
+            callers such as #HoughCircles and #cv::segmentation::IntelligentScissorsMB.
 @param borderType pixel extrapolation method, see #BorderTypes. #BORDER_WRAP is not supported.
 @param ddepth output image depth; CV_16S or CV_32F.
 @param scale optional scale factor applied to the computed derivatives.
@@ -2347,7 +2347,7 @@ The function supports the in-place mode. Erosion can be applied several ( iterat
 case of multi-channel images, each channel is processed independently.
 
 @param src input image; the number of channels can be arbitrary, but the depth should be one of
-CV_8U, CV_16U, CV_16S, CV_32F or CV_64F.
+CV_8U, CV_16U, CV_16S, CV_16F, CV_32F or CV_64F.
 @param dst output image of the same size and type as src.
 @param kernel structuring element used for erosion; if `kernel=Mat()`, a `3 x 3` rectangular
 structuring element is used. Kernel can be created using #getStructuringElement.
@@ -2379,7 +2379,7 @@ The function supports the in-place mode. Dilation can be applied several ( itera
 case of multi-channel images, each channel is processed independently.
 
 @param src input image; the number of channels can be arbitrary, but the depth should be one of
-CV_8U, CV_16U, CV_16S, CV_32F or CV_64F.
+CV_8U, CV_16U, CV_16S, CV_16F, CV_32F or CV_64F.
 @param dst output image of the same size and type as src.
 @param kernel structuring element used for dilation; if `kernel=Mat()`, a `3 x 3` rectangular
 structuring element is used. Kernel can be created using #getStructuringElement
@@ -2404,7 +2404,8 @@ Any of the operations can be done in-place. In case of multi-channel images, eac
 processed independently.
 
 @param src Source image. The number of channels can be arbitrary. The depth should be one of
-CV_8U, CV_16U, CV_16S, CV_32F or CV_64F.
+CV_8U, CV_16U, CV_16S, CV_16F, CV_32F or CV_64F.
+CV_16F supports #MORPH_ERODE, #MORPH_DILATE, #MORPH_OPEN and #MORPH_CLOSE.
 @param dst Destination image of the same size and type as source image.
 @param op Type of a morphological operation, see #MorphTypes
 @param kernel Structuring element. It can be created using #getStructuringElement.
@@ -2490,6 +2491,14 @@ borderMode=#BORDER_TRANSPARENT, it means that the pixels in the destination imag
 the "outliers" in the source image are not modified by the function.
 @param borderValue value used in case of a constant border; by default, it is 0.
 
+@note The interpolation coordinates are rounded to a fixed-point grid of INTER_BITS
+fractional bits, that is to 1/32 of a pixel, before the source is sampled, so the
+interpolation weights are quantized to 32 steps. This is usually invisible, but it shows
+up as banding when the source is strongly upscaled, and it bounds the accuracy of the
+result: for an 8-bit image the output can differ by up to 8 levels from an
+implementation that interpolates at full precision, so a HAL replacing this function may
+legitimately return slightly different values.
+
 @sa  warpPerspective, resize, remap, getRectSubPix, transform
  */
 CV_EXPORTS_W void warpAffine( InputArray src, OutputArray dst,
@@ -2521,6 +2530,14 @@ optional flag #WARP_INVERSE_MAP, that sets M as the inverse transformation (
 \f$\texttt{dst}\rightarrow\texttt{src}\f$ ).
 @param borderMode pixel extrapolation method (#BORDER_CONSTANT or #BORDER_REPLICATE).
 @param borderValue value used in case of a constant border; by default, it equals 0.
+
+@note The interpolation coordinates are rounded to a fixed-point grid of INTER_BITS
+fractional bits, that is to 1/32 of a pixel, before the source is sampled, so the
+interpolation weights are quantized to 32 steps. This is usually invisible, but it shows
+up as banding when the source is strongly upscaled, and it bounds the accuracy of the
+result: for an 8-bit image the output can differ by up to 8 levels from an
+implementation that interpolates at full precision, so a HAL replacing this function may
+legitimately return slightly different values.
 
 @sa  warpAffine, resize, remap, getRectSubPix, perspectiveTransform
  */
@@ -2569,6 +2586,14 @@ corresponds to the "outliers" in the source image are not modified by the functi
 @param borderValue Value used in case of a constant border. By default, it is 0.
 @note
 Due to current implementation limitations the size of an input and output images should be less than 32767x32767.
+
+@note The interpolation coordinates are rounded to a fixed-point grid of INTER_BITS
+fractional bits, that is to 1/32 of a pixel, before the source is sampled, so the
+interpolation weights are quantized to 32 steps. This is usually invisible, but it shows
+up as banding when the source is strongly upscaled, and it bounds the accuracy of the
+result: for an 8-bit image the output can differ by up to 8 levels from an
+implementation that interpolates at full precision, so a HAL replacing this function may
+legitimately return slightly different values.
  */
 CV_EXPORTS_W void remap( InputArray src, OutputArray dst,
                          InputArray map1, InputArray map2,
@@ -2884,6 +2909,7 @@ In addiction, to calculate the original coordinate from a polar mapped coordinat
             - Add #WARP_POLAR_LINEAR to select linear polar mapping (default)
             - Add #WARP_POLAR_LOG to select semilog polar mapping
             - Add #WARP_INVERSE_MAP for reverse mapping.
+            - Add #WARP_FILL_OUTLIERS to fill all destination image pixels (outliers are set to zero). Without this flag, #BORDER_TRANSPARENT is used: outlier pixels in a pre-allocated `dst` of matching size and type are left unchanged, whereas a newly allocated or reallocated `dst` is zero-initialized.
 @note
 -  The function can not operate in-place.
 -  To calculate magnitude and angle in degrees #cartToPolar is used internally thus angles are measured from 0 to 360 with accuracy about 0.3 degrees.
@@ -2918,21 +2944,42 @@ up-right or rotated rectangular region of the image in a constant time, for exam
 It makes possible to do a fast blurring or fast block correlation with a variable window size, for
 example. In case of multi-channel images, sums for each channel are accumulated independently.
 
+@anchor integral_depths
+Supported depth combinations:
+Input depth (src.depth()) | sdepth    | sqdepth
+--------------------------|-----------|---------------------------
+CV_8U                     | -1/CV_32S | -1/CV_32S/CV_32F/CV_64F
+CV_8U                     | CV_32F    | -1/CV_32F/CV_64F
+CV_8U                     | CV_64F    | -1/CV_64F
+CV_16U/CV_16S             | -1/CV_64F | -1/CV_64F
+CV_32F                    | CV_32F    | -1/CV_32F/CV_64F
+CV_32F                    | -1/CV_64F | -1/CV_64F
+CV_64F                    | -1/CV_64F | -1/CV_64F
+
+When sdepth is -1, it means CV_32S for CV_8U input and CV_64F otherwise. When sqdepth is -1, it
+means CV_64F. Other combinations raise an error, except in the OpenCL case below.
+
+@note When src is CV_8UC1, sum is a UMat, OpenCL is used and tilted is not requested, any sdepth and
+sqdepth from CV_32S, CV_32F and CV_64F are accepted (CV_64F needs a device with double precision
+support). Without OpenCL, the combinations missing from the table raise an error, so portable
+code should stick to the table.
+
 As a practical example, the next figure shows the calculation of the integral of a straight
 rectangle Rect(4,4,3,2) and of a tilted rectangle Rect(5,1,2,3) . The selected pixels in the
 original image are shown, as well as the relative pixels in the integral images sum and tilted .
 
 ![integral calculation example](pics/integral.png)
 
-@param src input image as \f$W \times H\f$, 8-bit or floating-point (32f or 64f).
+@param src input image as \f$W \times H\f$, 8-bit, 16-bit or floating-point (32f or 64f).
 @param sum integral image as \f$(W+1)\times (H+1)\f$ , 32-bit integer or floating-point (32f or 64f).
-@param sqsum integral image for squared pixel values; it is \f$(W+1)\times (H+1)\f$, double-precision
-floating-point (64f) array.
+@param sqsum integral image for squared pixel values; it is \f$(W+1)\times (H+1)\f$ array of depth
+sqdepth (double-precision floating-point (64f) by default).
 @param tilted integral for the image rotated by 45 degrees; it is \f$(W+1)\times (H+1)\f$ array with
 the same data type as sum.
 @param sdepth desired depth of the integral and the tilted integral images, CV_32S, CV_32F, or
-CV_64F.
-@param sqdepth desired depth of the integral image of squared pixel values, CV_32F or CV_64F.
+CV_64F; see @ref integral_depths "combinations".
+@param sqdepth desired depth of the integral image of squared pixel values, CV_32S, CV_32F or
+CV_64F; see @ref integral_depths "combinations".
  */
 CV_EXPORTS_AS(integral3) void integral( InputArray src, OutputArray sum,
                                         OutputArray sqsum, OutputArray tilted,
@@ -3155,7 +3202,7 @@ CV_EXPORTS_W double threshold( InputArray src, OutputArray dst,
 If the mask is not empty, dst *must* be of the same size and type as src, so that
 outliers pixels are left as-is
 
-@param src input array (multiple-channel, 8-bit or 32-bit floating point).
+@param src input array (multiple-channel, CV_8U, CV_16S, CV_16U, CV_32F or CV_64F).
 @param dst output array of the same size  and type and the same number of channels as src.
 @param mask optional mask (same size as src, 8-bit).
 @param thresh threshold value.
@@ -4179,6 +4226,8 @@ so that the difference between the contour area of the original contour and the 
 It uses a greedy algorithm for contracting two vertices into one in such a way that the additional area is minimal.
 Straight lines formed by each edge of the convex contour are drawn and the areas of the resulting triangles are considered.
 Each vertex will lie either on the original contour or outside it.
+If the two edges next to an edge are parallel (for example, opposite sides of a rectangle), the edge cannot be contracted.
+If no edge can be contracted any more, the algorithm stops and returns more than nsides vertices.
 
 The algorithm based on the paper @cite LowIlie2003 .
 

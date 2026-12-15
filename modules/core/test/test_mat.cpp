@@ -306,6 +306,21 @@ void Core_ReduceTest::run( int )
 
 #define CHECK_C
 
+TEST(Core_PCA, retained_variance_with_one_component)
+{
+    float values[] = { 1.f, 2.f, 3.f };
+    Mat samples(3, 1, CV_32F, values);
+
+    PCA rowPCA(samples, Mat(), PCA::DATA_AS_ROW, 0.9);
+    EXPECT_EQ(1, rowPCA.eigenvectors.rows);
+    EXPECT_EQ(1, rowPCA.eigenvalues.rows);
+
+    Mat columnSamples = samples.t();
+    PCA colPCA(columnSamples, Mat(), PCA::DATA_AS_COL, 0.9);
+    EXPECT_EQ(1, colPCA.eigenvectors.rows);
+    EXPECT_EQ(1, colPCA.eigenvalues.rows);
+}
+
 TEST(Core_PCA, accuracy)
 {
     const Size sz(200, 500);
@@ -1506,6 +1521,33 @@ TEST(Core_Mat, copyMakeBoderUndefinedBehavior)
     EXPECT_EQ(0, cv::norm(src.col(1), dst(Rect(0,1,1,4))));
     EXPECT_EQ(0, cv::norm(src.col(2), dst(Rect(5,1,1,4))));
 }
+
+typedef testing::TestWithParam< tuple<int, Size> > Core_Mat_copyMakeBorder_empty;
+
+TEST_P(Core_Mat_copyMakeBorder_empty, border_types)
+{
+    const int borderType = get<0>(GetParam());
+    const Size srcSize = get<1>(GetParam());
+    Mat src(srcSize, CV_8UC1), dst;
+
+    if ((borderType & ~BORDER_ISOLATED) == BORDER_CONSTANT)
+    {
+        ASSERT_NO_THROW(cv::copyMakeBorder(src, dst, 2, 3, 4, 1, borderType, Scalar(7)));
+        EXPECT_EQ(Size(srcSize.width + 5, srcSize.height + 5), dst.size());
+        EXPECT_EQ(dst.total(), (size_t)countNonZero(dst == 7));
+    }
+    else
+    {
+        // nothing to replicate, reflect or wrap from a source without rows or columns
+        EXPECT_THROW(cv::copyMakeBorder(src, dst, 2, 3, 4, 1, borderType), cv::Exception);
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(/*nothing*/, Core_Mat_copyMakeBorder_empty, testing::Combine(
+    testing::Values(BORDER_CONSTANT, BORDER_CONSTANT | BORDER_ISOLATED, BORDER_REPLICATE,
+                    BORDER_REFLECT, BORDER_WRAP, BORDER_REFLECT_101),
+    testing::Values(Size(0, 0), Size(0, 5), Size(5, 0))
+));
 
 TEST(Core_Mat, zeros)
 {
@@ -2999,6 +3041,68 @@ TEST(Core_InputOutputArray, std_vector_vector)
     double err2 = cvtest::norm(m2, Mat(cn_d[2]).t(), NORM_INF);
     EXPECT_EQ(m2.ptr<double>(), &cn_d[2][0]);
     EXPECT_EQ(0., err2);
+}
+
+
+TEST(Mat, copyTo_GpuMat_destination)
+{
+    if (cv::cuda::getCudaEnabledDeviceCount() < 1)
+        throw SkipTestException("No CUDA devices");
+
+    Mat src(4, 5, CV_8UC3);
+    randu(src, Scalar::all(0), Scalar::all(256));
+    Mat res;
+
+    cuda::GpuMat dst;  // empty destination
+    src.copyTo(dst);
+    ASSERT_EQ(src.size(), dst.size());
+    ASSERT_EQ(src.type(), dst.type());
+    dst.download(res);
+    EXPECT_EQ(0, cvtest::norm(src, res, NORM_INF));
+
+    dst.create(2, 2, CV_32FC1);  // destination of another size and type
+    src.copyTo(dst);
+    ASSERT_EQ(src.size(), dst.size());
+    ASSERT_EQ(src.type(), dst.type());
+    dst.download(res);
+    EXPECT_EQ(0, cvtest::norm(src, res, NORM_INF));
+
+    UMat usrc;
+    src.copyTo(usrc);
+    cuda::GpuMat udst;  // UMat source, empty destination
+    usrc.copyTo(udst);
+    ASSERT_EQ(src.size(), udst.size());
+    ASSERT_EQ(src.type(), udst.type());
+    udst.download(res);
+    EXPECT_EQ(0, cvtest::norm(src, res, NORM_INF));
+
+    const Rect roi(1, 1, 5, 4);
+    cuda::GpuMat big(6, 7, CV_8UC3, Scalar::all(0));
+    src.copyTo(big(roi));  // ROI of the same size is written in place, the rest is untouched
+    Mat expected(big.size(), big.type(), Scalar::all(0));
+    src.copyTo(expected(roi));
+    big.download(res);
+    EXPECT_EQ(0, cvtest::norm(expected, res, NORM_INF));
+
+    // ROI of another size or type must throw instead of silently allocating a temporary header
+    EXPECT_THROW(src.copyTo(big(Rect(0, 0, 2, 2))), cv::Exception);
+    EXPECT_THROW(Mat(src.size(), CV_32FC1, Scalar::all(1)).copyTo(big(roi)), cv::Exception);
+    big.download(res);
+    EXPECT_EQ(0, cvtest::norm(expected, res, NORM_INF));
+
+    Mat().copyTo(dst);  // empty source releases the destination, as for a Mat destination
+    EXPECT_TRUE(dst.empty());
+    dst.upload(src);
+    UMat().copyTo(dst);
+    EXPECT_TRUE(dst.empty());
+
+    const int sz3[] = {2, 3, 4};  // cuda::GpuMat holds 2D data only: rejected, destination untouched
+    dst.upload(src);
+    EXPECT_THROW(Mat(3, sz3, CV_8UC1, Scalar::all(1)).copyTo(dst), cv::Exception);
+    EXPECT_THROW(UMat(3, sz3, CV_8UC1, Scalar::all(1)).copyTo(dst), cv::Exception);
+    ASSERT_EQ(src.size(), dst.size());
+    dst.download(res);
+    EXPECT_EQ(0, cvtest::norm(src, res, NORM_INF));
 }
 
 }} // namespace

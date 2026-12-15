@@ -297,40 +297,19 @@ double cv::computeECC(InputArray templateImage, InputArray inputImage, InputArra
     if (!(templateImage.type() == inputImage.type()))
         CV_Error(Error::StsUnmatchedFormats, "Both input images must have the same data type");
 
-    Scalar meanTemplate, sdTemplate;
+    // Zero-mean images in floating point (an integer type rounds the mean, an unsigned one clamps);
+    // norms from the same images keep computeECC(x, x) at 1 even where the mean is rounded.
+    const int workDepth = templateImage.depth() == CV_64F ? CV_64F : CV_32F;
+    const int workType = CV_MAKETYPE(workDepth, templateImage.channels());
 
-    int active_pixels = inputMask.empty() ? templateImage.size().area() : countNonZero(inputMask);
-    int type = templateImage.type();
-    meanStdDev(templateImage, meanTemplate, sdTemplate, inputMask);
-    Mat templateImage_zeromean = Mat::zeros(templateImage.size(), templateImage.type());
-    Mat templateMat = templateImage.getMat();
-    Mat inputMat = inputImage.getMat();
+    Mat templateImage_zeromean = Mat::zeros(templateImage.size(), workType);
+    subtract(templateImage, mean(templateImage, inputMask), templateImage_zeromean, inputMask, workDepth);
 
-    /*
-     * For unsigned ints, when the mean is computed and subtracted, any values less than the mean
-     * will be set to 0 (since there are no negatives values). This impacts the norm and dot product, which
-     * ultimately results in an incorrect ECC. To circumvent this problem, if unsigned ints are provided,
-     * we convert them to a signed ints with larger resolution for the subtraction step.
-     */
-    if (type == CV_8U || type == CV_16U) {
-        int newType = type == CV_8U ? CV_16S : CV_32S;
-        Mat templateMatConverted, inputMatConverted;
-        templateMat.convertTo(templateMatConverted, newType);
-        cv::swap(templateMat, templateMatConverted);
-        inputMat.convertTo(inputMatConverted, newType);
-        cv::swap(inputMat, inputMatConverted);
-    }
-    subtract(templateMat, meanTemplate, templateImage_zeromean, inputMask);
-    double templateImagenorm = std::sqrt(active_pixels * cv::norm(sdTemplate, NORM_L2SQR));
+    Mat inputImage_zeromean = Mat::zeros(inputImage.size(), workType);
+    subtract(inputImage, mean(inputImage, inputMask), inputImage_zeromean, inputMask, workDepth);
 
-    Scalar meanInput, sdInput;
-
-    Mat inputImage_zeromean = Mat::zeros(inputImage.size(), inputImage.type());
-    meanStdDev(inputImage, meanInput, sdInput, inputMask);
-    subtract(inputMat, meanInput, inputImage_zeromean, inputMask);
-    double inputImagenorm = std::sqrt(active_pixels * norm(sdInput, NORM_L2SQR));
-
-    return templateImage_zeromean.dot(inputImage_zeromean) / (templateImagenorm * inputImagenorm);
+    return templateImage_zeromean.dot(inputImage_zeromean) /
+           (norm(templateImage_zeromean) * norm(inputImage_zeromean));
 }
 
 

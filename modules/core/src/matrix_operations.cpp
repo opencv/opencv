@@ -360,18 +360,22 @@ class ReduceR_Invoker : public ParallelLoopBody
 {
 public:
   ReduceR_Invoker(const Mat& aSrcmat, Mat& aDstmat, Op& aOp, OpInit& aOpInit)
-                 :srcmat(aSrcmat),dstmat(aDstmat),op(aOp),opInit(aOpInit),buffer(srcmat.size().width*srcmat.channels())
+                 :srcmat(aSrcmat),dstmat(aDstmat),op(aOp),opInit(aOpInit)
   {
   }
   void operator()(const Range& range) const CV_OVERRIDE
   {
-    const T* src = srcmat.ptr<T>();
+    const int len = range.end - range.start;
+    const T* src = srcmat.ptr<T>() + range.start;
     const size_t srcstep = srcmat.step/sizeof(src[0]);
+    // Private to this call: one accumulator shared between stripes puts two threads on the
+    // same cache line wherever a stripe boundary falls mid-line, once per source row.
+    AutoBuffer<WT> buffer(len);
     WT* buf = buffer.data();
-    ST* dst = dstmat.ptr<ST>();
+    ST* dst = dstmat.ptr<ST>() + range.start;
     int i = 0;
 
-    for( i = range.start ; i < range.end; i++ )
+    for( i = 0 ; i < len; i++ )
         buf[i] = opInit(src[i]);
 
     int height = srcmat.size().height;
@@ -379,9 +383,9 @@ public:
     {
         src += srcstep;
         ReduceR_SIMD<T, WT, Op> simd_op;
-        i = simd_op(src, range.start, range.end, buf, op);
+        i = simd_op(src, 0, len, buf, op);
         #if CV_ENABLE_UNROLLED
-        for(; i <= range.end - 4; i += 4 )
+        for(; i <= len - 4; i += 4 )
         {
             WT s0, s1;
             s0 = op(buf[i], (WT)src[i]);
@@ -393,11 +397,11 @@ public:
             buf[i+2] = s0; buf[i+3] = s1;
         }
         #endif
-        for( ; i < range.end; i++ )
+        for( ; i < len; i++ )
             buf[i] = op(buf[i], (WT)src[i]);
     }
 
-    for( i = range.start ; i < range.end; i++ )
+    for( i = 0 ; i < len; i++ )
         dst[i] = (ST)buf[i];
   }
 private:
@@ -405,7 +409,6 @@ private:
   Mat& dstmat;
   Op& op;
   OpInit& opInit;
-  mutable AutoBuffer<WT> buffer;
 };
 
 template<typename T, typename ST, class Op, class OpInit = OpNop<ST> > static void
@@ -667,6 +670,33 @@ REDUCE_OP(32f, Min, float, float)
 #endif
 #define reduceMinC64f reduceC_<double,double,OpMin<double> >
 
+namespace cv {
+
+// 8-bit REDUCE_SUM and REDUCE_SUM2 kernels accumulate in int, which overflows once the
+// reduced length exceeds INT_MAX / UCHAR_MAX or INT_MAX / (UCHAR_MAX * UCHAR_MAX) elements.
+// These variants accumulate in int64 for floating-point destinations.
+static ReduceFunc getReduceWide8uFunc(int op, int dim, int ddepth)
+{
+    static const ReduceFunc tab[2][2][2] =
+    {
+        {
+            { reduceR_<uchar, float,  OpAdd<int64>, OpNop<int64> >,
+              reduceR_<uchar, double, OpAdd<int64>, OpNop<int64> > },
+            { reduceC_<uchar, float,  OpAdd<int64>, OpNop<int64> >,
+              reduceC_<uchar, double, OpAdd<int64>, OpNop<int64> > }
+        },
+        {
+            { reduceR_<uchar, float,  OpAddSqr<int64>, OpSqr<int64> >,
+              reduceR_<uchar, double, OpAddSqr<int64>, OpSqr<int64> > },
+            { reduceC_<uchar, float,  OpAddSqr<int64>, OpSqr<int64> >,
+              reduceC_<uchar, double, OpAddSqr<int64>, OpSqr<int64> > }
+        }
+    };
+    return tab[op == REDUCE_SUM2][dim != 0][ddepth == CV_64F];
+}
+
+}
+
 #ifdef HAVE_OPENCL
 
 namespace cv {
@@ -803,19 +833,27 @@ void cv::reduce(InputArray _src, OutputArray _dst, int dim, int op, int dtype)
     Mat src = _src.getMat();
     _dst.create(dim == 0 ? 1 : src.rows, dim == 0 ? src.cols : 1, dtype);
     Mat dst = _dst.getMat(), temp = dst;
+    const int len = dim == 0 ? src.rows : src.cols;
 
     if( op == REDUCE_AVG )
     {
         op = REDUCE_SUM;
-        if( sdepth < CV_32S && ddepth < CV_32S )
+        const bool wide = sdepth == CV_8U && len > INT_MAX / UCHAR_MAX;
+        if( wide || (sdepth < CV_32S && ddepth < CV_32S) )
         {
-            temp.create(dst.rows, dst.cols, CV_32SC(cn));
-            ddepth = CV_32S;
+            ddepth = wide ? CV_64F : CV_32S;
+            temp.create(dst.rows, dst.cols, CV_MAKETYPE(ddepth, cn));
         }
     }
 
     ReduceFunc func = 0;
-    if( dim == 0 )
+    if (sdepth == CV_8U && (ddepth == CV_32F || ddepth == CV_64F) &&
+        ((op == REDUCE_SUM && len > INT_MAX / UCHAR_MAX) ||
+         (op == REDUCE_SUM2 && len > INT_MAX / (UCHAR_MAX * UCHAR_MAX))))
+    {
+        func = getReduceWide8uFunc(op, dim, ddepth);
+    }
+    else if( dim == 0 )
     {
         if( op == REDUCE_SUM )
         {
@@ -999,6 +1037,110 @@ void cv::reduce(InputArray _src, OutputArray _dst, int dim, int op, int dtype)
 namespace cv
 {
 
+static const int HIST_SORT_MIN_LEN_8  = 16;
+static const int HIST_SORT_MIN_LEN_16 = 256;
+
+template<typename T>
+static void histSort(T* ptr, int len, bool desc)
+{
+    const int signBit = std::numeric_limits<T>::is_signed ? 0x80 : 0;
+    int hist[256] = {};
+    for (int j = 0; j < len; j++)
+        hist[(uchar)ptr[j] ^ signBit]++;
+
+    int k = 0;
+    if (!desc)
+    {
+        for (int v = 0; v < 256; v++)
+        {
+            memset(ptr + k, v ^ signBit, hist[v]);
+            k += hist[v];
+        }
+    }
+    else
+    {
+        for (int v = 255; v >= 0; v--)
+        {
+            memset(ptr + k, v ^ signBit, hist[v]);
+            k += hist[v];
+        }
+    }
+}
+
+template<typename T>
+static void histSort(T* ptr, T* tmp, int len, bool desc)
+{
+    const int signBit = std::numeric_limits<T>::is_signed ? 0x8000 : 0;
+    int hist[256], off[256];
+
+    memset(hist, 0, sizeof(hist));
+    for (int j = 0; j < len; j++)
+        hist[(uchar)ptr[j]]++;
+    off[0] = 0;
+    for (int v = 1; v < 256; v++)
+        off[v] = off[v - 1] + hist[v - 1];
+    for (int j = 0; j < len; j++)
+        tmp[off[(uchar)ptr[j]]++] = ptr[j];
+
+    memset(hist, 0, sizeof(hist));
+    for (int j = 0; j < len; j++)
+        hist[((ushort)tmp[j] ^ signBit) >> 8]++;
+    off[0] = 0;
+    for (int v = 1; v < 256; v++)
+        off[v] = off[v - 1] + hist[v - 1];
+    for (int j = 0; j < len; j++)
+        ptr[off[((ushort)tmp[j] ^ signBit) >> 8]++] = tmp[j];
+
+    if (desc)
+        std::reverse(ptr, ptr + len);
+}
+
+template<typename T>
+static void histSortIdx(const T* src, int* iptr, int len, bool desc)
+{
+    const int signBit = std::numeric_limits<T>::is_signed ? 0x80 : 0;
+    int hist[256] = {}, off[256];
+    for (int j = 0; j < len; j++)
+        hist[(uchar)src[j] ^ signBit]++;
+    off[0] = 0;
+    for (int v = 1; v < 256; v++)
+        off[v] = off[v - 1] + hist[v - 1];
+
+    for (int j = 0; j < len; j++)
+        iptr[off[(uchar)src[j] ^ signBit]++] = j;
+
+    if (desc)
+        std::reverse(iptr, iptr + len);
+}
+
+template<typename T>
+static void histSortIdx(const T* src, int* iptr, int* tmp_idx, int len, bool desc)
+{
+    const int signBit = std::numeric_limits<T>::is_signed ? 0x8000 : 0;
+    int hist[256], off[256];
+
+    memset(hist, 0, sizeof(hist));
+    for (int j = 0; j < len; j++)
+        hist[(uchar)src[j]]++;
+    off[0] = 0;
+    for (int v = 1; v < 256; v++)
+        off[v] = off[v - 1] + hist[v - 1];
+    for (int j = 0; j < len; j++)
+        tmp_idx[off[(uchar)src[j]]++] = j;
+
+    memset(hist, 0, sizeof(hist));
+    for (int j = 0; j < len; j++)
+        hist[((ushort)src[tmp_idx[j]] ^ signBit) >> 8]++;
+    off[0] = 0;
+    for (int v = 1; v < 256; v++)
+        off[v] = off[v - 1] + hist[v - 1];
+    for (int j = 0; j < len; j++)
+        iptr[off[((ushort)src[tmp_idx[j]] ^ signBit) >> 8]++] = tmp_idx[j];
+
+    if (desc)
+        std::reverse(iptr, iptr + len);
+}
+
 template<typename T> static void sort_( const Mat& src, Mat& dst, int flags )
 {
     int n, len;
@@ -1016,6 +1158,12 @@ template<typename T> static void sort_( const Mat& src, Mat& dst, int flags )
         if( !sortRows )
             buf.allocate(len);
         T* bptr = buf.data();
+
+        const bool use_hist8  = (std::is_same<T, uchar>::value || std::is_same<T, schar>::value) && len >= HIST_SORT_MIN_LEN_8;
+        const bool use_hist16 = (std::is_same<T, ushort>::value || std::is_same<T, short>::value) && len >= HIST_SORT_MIN_LEN_16;
+        AutoBuffer<T> htmp;
+        if (use_hist16)
+            htmp.allocate(len);
 
         for( int i = range.start; i < range.end; i++ )
         {
@@ -1036,11 +1184,18 @@ template<typename T> static void sort_( const Mat& src, Mat& dst, int flags )
                     ptr[j] = src.ptr<T>(j)[i];
             }
 
-            std::sort( ptr, ptr + len );
-            if( sortDescending )
+            if (use_hist8)
+                histSort(ptr, len, sortDescending);
+            else if (use_hist16)
+                histSort(ptr, htmp.data(), len, sortDescending);
+            else
             {
-                for( int j = 0; j < len/2; j++ )
-                    std::swap(ptr[j], ptr[len-1-j]);
+                std::sort( ptr, ptr + len );
+                if( sortDescending )
+                {
+                    for( int j = 0; j < len/2; j++ )
+                        std::swap(ptr[j], ptr[len-1-j]);
+                }
             }
 
             if( !sortRows )
@@ -1172,6 +1327,12 @@ template<typename T> static void sortIdxRange_( const Mat& src, Mat& dst, int fl
     T* bptr = buf.data();
     int* _iptr = ibuf.data();
 
+    const bool use_hist8  = (std::is_same<T, uchar>::value || std::is_same<T, schar>::value) && len >= HIST_SORT_MIN_LEN_8;
+    const bool use_hist16 = (std::is_same<T, ushort>::value || std::is_same<T, short>::value) && len >= HIST_SORT_MIN_LEN_16;
+    AutoBuffer<int> idx_tmp;
+    if (use_hist16)
+        idx_tmp.allocate(len);
+
     for( int i = range.start; i < range.end; i++ )
     {
         T* ptr = bptr;
@@ -1187,14 +1348,21 @@ template<typename T> static void sortIdxRange_( const Mat& src, Mat& dst, int fl
             for( int j = 0; j < len; j++ )
                 ptr[j] = src.ptr<T>(j)[i];
         }
-        for( int j = 0; j < len; j++ )
-            iptr[j] = j;
 
-        std::sort( iptr, iptr + len, LessThanIdx<T>(ptr) );
-        if( sortDescending )
+        if (use_hist8)
+            histSortIdx(ptr, iptr, len, sortDescending);
+        else if (use_hist16)
+            histSortIdx(ptr, iptr, idx_tmp.data(), len, sortDescending);
+        else
         {
-            for( int j = 0; j < len/2; j++ )
-                std::swap(iptr[j], iptr[len-1-j]);
+            for( int j = 0; j < len; j++ )
+                iptr[j] = j;
+            std::sort( iptr, iptr + len, LessThanIdx<T>(ptr) );
+            if( sortDescending )
+            {
+                for( int j = 0; j < len/2; j++ )
+                    std::swap(iptr[j], iptr[len-1-j]);
+            }
         }
 
         if( !sortRows )
@@ -1342,6 +1510,8 @@ void cv::sortIdx( InputArray _src, OutputArray _dst, int flags )
         _dst.release();
     _dst.create( src.size(), CV_32S );
     dst = _dst.getMat();
+    if( src.empty() )
+        return;
 
 #if !IPP_DISABLE_SORT
     CV_IPP_RUN_FAST(ipp_sortIdx(src, dst, flags));

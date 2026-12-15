@@ -176,6 +176,11 @@ class QRCodeEncoderImpl : public QRCodeEncoder
 public:
     QRCodeEncoderImpl(const QRCodeEncoder::Params& parameters) : params(parameters)
     {
+        CV_CheckGE(parameters.version, 0, "The QR code version must be in the range [0, 40], where 0 selects it automatically");
+        CV_CheckLE(parameters.version, MAX_VERSION, "The QR code version must be in the range [0, 40], where 0 selects it automatically");
+        CV_Check((int)parameters.correction_level,
+                 parameters.correction_level >= CORRECT_LEVEL_L && parameters.correction_level <= CORRECT_LEVEL_H,
+                 "Unknown error correction level");
         version_level = parameters.version;
         ecc_level = parameters.correction_level;
         mode_type = parameters.mode;
@@ -581,10 +586,10 @@ bool QRCodeEncoderImpl::encodeKanji(const std::string& input, vector<uint8_t>& o
     writeDecNumber(MODE_KANJI, MODE_BITS_NUM, output);
 
     int length_bits_num = 8;
-    if (version_level >= 10)
-        length_bits_num = 10;
-    else if (version_level >= 27)
+    if (version_level >= 27)
         length_bits_num = 12;
+    else if (version_level >= 10)
+        length_bits_num = 10;
 
     int str_len = int(input.length()) / 2;
     writeDecNumber(str_len, length_bits_num, output);
