@@ -82,14 +82,7 @@ public:
         if (spec.dims < 0) {
             CV_CheckGT(inputs.size(), (size_t)6,
                        "DNN/MatMulInteger: the folded Reshape has no shape");
-            const Mat& t = getNetImpl(this)->argTensor(inputs[6]);
-            CV_CheckType(t.depth(), t.depth() == CV_32S || t.depth() == CV_64S,
-                         "DNN/MatMulInteger: the Reshape shape must be int32 or int64");
-            std::vector<int> v((size_t)t.total());
-            for (size_t i = 0; i < v.size(); i++)
-                v[i] = t.depth() == CV_32S ? t.ptr<int>()[i]
-                                           : saturate_cast<int>(t.ptr<int64_t>()[i]);
-            spec = MatShape(v);
+            spec = tensorToShape(getNetImpl(this)->argTensor(inputs[6]));
         }
         MatShape target = x.reshape(spec);
         CV_CheckEQ(target.dims, 4, "DNN/MatMulInteger: the folded Transpose needs a 4-D Reshape");

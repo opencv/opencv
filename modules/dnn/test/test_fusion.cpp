@@ -1026,6 +1026,14 @@ TEST(Fusion, MatMulIntegerHeadSplitNotASplit)
                              matMulIntegerHeadSplitFused);
 }
 
+// Under allowzero a 0 in the shape is a zero-size axis, so the Reshape and Transpose stay
+TEST(Fusion, MatMulIntegerHeadSplitAllowZeroIsNotFused)
+{
+    checkMatMulIntegerFusion("matmulinteger_fusion_head_split_allowzero",
+                             {{"MatMulInt8", 1}, {"Cast2", 0}, {"NaryEltwise", 0},
+                              {"DynamicQuantizeLinear", 0}, {"Reshape2", 1}, {"Transpose", 1}});
+}
+
 // A per-row A zero point is applied after the int32 store, so the dequantization stays unfused
 TEST(Fusion, MatMulIntegerPerRowZeroPointIsNotFused)
 {

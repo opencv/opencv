@@ -341,7 +341,8 @@ struct ModelFusionMatMulIntegerDequant
                 continue;
             const Ptr<LayerInfo>& rs = prog[ri];
             Reshape2Layer* reshape = dynamic_cast<Reshape2Layer*>(rs.get());
-            if (!reshape || rs->outputs.size() != 1 || rs->inputs.empty() ||
+            // under allowzero a 0 is a zero-size axis, but the fused layer copies the input's
+            if (!reshape || reshape->allowZero || rs->outputs.size() != 1 || rs->inputs.empty() ||
                 rs->inputs.size() > 2 || rs->inputs[0].idx != layer->outputs[0].idx ||
                 (rs->inputs.size() == 1 && reshape->newShapeDesc.dims < 0))
                 continue;

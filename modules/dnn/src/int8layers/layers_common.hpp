@@ -43,6 +43,8 @@ void getConvPoolOutParams(const std::vector<int>& inp, const std::vector<size_t>
 // Front-insert neutral values so that they cover nspatial dims.
 void expandGlobalPoolingParams(std::vector<size_t>& pads_begin, std::vector<size_t>& pads_end,
                                std::vector<size_t>& strides, size_t nspatial);
+
+MatShape tensorToShape(const Mat& shapeTensor);
 }
 }
 
