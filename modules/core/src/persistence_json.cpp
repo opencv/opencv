@@ -512,6 +512,8 @@ public:
 
         if( ptr == beg )
             CV_PARSE_ERROR_CPP( "Key is empty" );
+        if( key_name.find('\0') != std::string::npos )
+            CV_PARSE_ERROR_CPP( "NUL character in key" );
         value_placeholder = fs->addNode(collection, key_name, FileNode::NONE);
 
         ptr++;

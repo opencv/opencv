@@ -1820,18 +1820,31 @@ TEST(Core_InputOutput, FileStorage_json_invalid_escape)
     const char* invalid[] = {
         R"({"a\qb":1})",          // unknown escape in a key
         R"({"a\u12g4":1})",       // non-hex digit in a key
+        R"({"\u12":1})",           // truncated \u in a key
         R"({"\udc00":1})",        // unpaired low surrogate in a key
         R"({"\ud83d":1})",        // high surrogate without the low half in a key
         R"({"\ud83d\u0041":1})",  // high surrogate followed by a non-surrogate in a key
         R"({"k":"a\qb"})",        // unknown escape in a value
+        R"({"k":"\u12g4"})",      // non-hex digit in a value
         R"({"k":"\u12"})",        // truncated \u in a value
         R"({"k":"\udc00"})",      // unpaired low surrogate in a value
+        R"({"k":"\ud83d"})",      // high surrogate without the low half in a value
+        R"({"k":"\ud83d\u0041"})", // high surrogate followed by a non-surrogate in a value
     };
     for (const char* json : invalid)
     {
         EXPECT_THROW(FileStorage(json, FileStorage::READ | FileStorage::MEMORY | FileStorage::FORMAT_JSON),
                      cv::Exception) << json;
     }
+}
+
+TEST(Core_InputOutput, FileStorage_json_embedded_nul)
+{
+    const int flags = FileStorage::READ | FileStorage::MEMORY | FileStorage::FORMAT_JSON;
+    EXPECT_THROW(FileStorage(R"({"a\u0000b":1})", flags), cv::Exception);
+
+    FileStorage fs(R"({"a\\u0000b":"a\u0000b"})", flags);
+    EXPECT_EQ(fs[R"(a\u0000b)"].string(), std::string("a\0b", 3));
 }
 
 TEST(Core_InputOutput, FileStorage_json_named_nodes)
