@@ -945,8 +945,18 @@ TEST_P(Net_CudaGraphCoherence, SetParamInvalidatesCapturedGraph)
     normAssert(refW3, net.forward(), "call7_replay_W3", l1, lInf);
 
     // Replace bias with a scalar [1] bias: Gemm flips from CUDA-supported to CPU fallback.
-    // setParam() must clear finalized so the graph re-selects the CPU executor instead of
-    // keeping the stale CUDA node.
+    // Restoring a vector [N] bias flips it back to CUDA. setParam() must clear finalized on
+    // either transition so the graph re-selects the matching executor.
+    auto expectOpBackend = [&](Net& n, int expected) {
+        if (backendId != DNN_BACKEND_CUDA)
+            return;
+        Ptr<Graph> mg = n.getMainGraph();
+        ASSERT_TRUE(mg);
+        ASSERT_GT(mg->prog().size(), 0u);
+        EXPECT_EQ(expected, mg->opBackend(0));
+    };
+    expectOpBackend(net, DNN_BACKEND_CUDA);
+
     const float scalarBias = 2.5f;
     Mat B4(std::vector<int>{1}, CV_32F, Scalar(scalarBias));
     const Mat refW3ScalarBias = cpuRef(gemmModel, X, W3, B4);
@@ -954,9 +964,22 @@ TEST_P(Net_CudaGraphCoherence, SetParamInvalidatesCapturedGraph)
         << "the reference does not see scalar bias set by setParam()";
     net.setParam("Y", 1, B4);
     normAssert(refW3ScalarBias, net.forward(), "call8_W3_scalar_bias_fallback", l1, lInf);
+    expectOpBackend(net, DNN_BACKEND_OPENCV);
     normAssert(refW3ScalarBias, net.forward(), "call9_W3_scalar_bias_repeat", l1, lInf);
 
-    // Exercise the layer-ID overload on the same CUDA-to-CPU fallback transition.
+    Mat B5(std::vector<int>{N}, CV_32F);
+    randu(B5, -1.f, 1.f);
+    const Mat refW3VecBias = cpuRef(gemmModel, X, W3, B5);
+    ASSERT_GT(cvtest::norm(refW3ScalarBias, refW3VecBias, NORM_INF), 0.1)
+        << "the reference does not see restored vector bias set by setParam()";
+    net.setParam("Y", 1, B5);
+    normAssert(refW3VecBias, net.forward(), "call10_W3_vector_bias_restore", l1, lInf);
+    expectOpBackend(net, DNN_BACKEND_CUDA);
+    normAssert(refW3VecBias, net.forward(), "call11_W3_vector_bias_record", l1, lInf);
+    normAssert(refW3VecBias, net.forward(), "call12_W3_vector_bias_replay", l1, lInf);
+    expectOpBackend(net, DNN_BACKEND_CUDA);
+
+    // Exercise the layer-ID overload on the same CUDA -> CPU -> CUDA round-trip.
     Net netById = readNetFromONNX(gemmModel, ENGINE_OPENCV);
     netById.setPreferableBackend(backendId);
     netById.setPreferableTarget(targetId);
@@ -964,12 +987,23 @@ TEST_P(Net_CudaGraphCoherence, SetParamInvalidatesCapturedGraph)
     normAssert(refW1, netById.forward(), "byId_call1_W1", l1, lInf);
     normAssert(refW1, netById.forward(), "byId_call2_record_W1", l1, lInf);
     normAssert(refW1, netById.forward(), "byId_call3_replay_W1", l1, lInf);
+    expectOpBackend(netById, DNN_BACKEND_CUDA);
     const int gemmId2 = netById.getLayerId("gemm_setparam");
     ASSERT_GE(gemmId2, 0);
     const Mat refW1ScalarBias = cpuRef(gemmModel, X, Mat(), B4);
     ASSERT_GT(cvtest::norm(refW1, refW1ScalarBias, NORM_INF), 0.1);
     netById.setParam(gemmId2, 1, B4);
     normAssert(refW1ScalarBias, netById.forward(), "byId_call4_scalar_bias_fallback", l1, lInf);
+    expectOpBackend(netById, DNN_BACKEND_OPENCV);
+
+    const Mat refW1VecBias = cpuRef(gemmModel, X, Mat(), B5);
+    ASSERT_GT(cvtest::norm(refW1ScalarBias, refW1VecBias, NORM_INF), 0.1);
+    netById.setParam(gemmId2, 1, B5);
+    normAssert(refW1VecBias, netById.forward(), "byId_call5_vector_bias_restore", l1, lInf);
+    expectOpBackend(netById, DNN_BACKEND_CUDA);
+    normAssert(refW1VecBias, netById.forward(), "byId_call6_vector_bias_record", l1, lInf);
+    normAssert(refW1VecBias, netById.forward(), "byId_call7_vector_bias_replay", l1, lInf);
+    expectOpBackend(netById, DNN_BACKEND_CUDA);
 
     // Also check Conv2 setParam before and after CUDA Graph capture and replay
     const std::string convModel = findDataFile("dnn/onnx/models/conv_setparam.onnx");
@@ -1066,12 +1100,22 @@ TEST_P(Net_CudaGraphCoherence, ClassicNetSetParamRebuildsBackendNode)
 
     // Replace bias with a scalar [1] bias: Gemm flips from CUDA-supported to CPU fallback.
     // initCUDABackend() must drop the stale CUDABackendNode rather than re-running old weights.
+    // Restoring a vector [N] bias flips it back to CUDA.
     const float scalarBias = 2.5f;
     Mat B4(std::vector<int>{1}, CV_32F, Scalar(scalarBias));
     const Mat ref4 = X * W3 + scalarBias;
     ASSERT_GT(cvtest::norm(ref3, ref4, NORM_INF), 0.1);
     net.setParam(id, 1, B4);
     normAssert(ref4, net.forward(), "classic_W3_scalar_bias_fallback", l1, lInf);
+
+    Mat B5(std::vector<int>{N}, CV_32F);
+    randu(B5, -1.f, 1.f);
+    Mat ref5 = X * W3;
+    for (int r = 0; r < M; ++r)
+        ref5.row(r) += B5.reshape(1, 1);
+    ASSERT_GT(cvtest::norm(ref4, ref5, NORM_INF), 0.1);
+    net.setParam(id, 1, B5);
+    normAssert(ref5, net.forward(), "classic_W3_vector_bias_restore", l1, lInf);
 }
 INSTANTIATE_TEST_CASE_P(/**/, Net_CudaGraphCoherence, dnnBackendsAndTargets());
 

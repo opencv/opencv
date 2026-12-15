@@ -1694,12 +1694,16 @@ void Net::Impl::setParam(int layer, int numParam, const Mat& blob)
     if (mainGraph) {
         Ptr<Layer> l = getLayer(layer);
         CV_Assert(l);
+#ifdef HAVE_CUDA
+        const bool checkCuda = preferableBackend == DNN_BACKEND_CUDA;
+        const bool hadCuda = checkCuda && l->supportBackend(DNN_BACKEND_CUDA);
+#endif
         if (!updateGraphLayerParam(l, numParam, blob, defaultC0, accuracy))
             CV_Error_(Error::StsOutOfRange,
                       ("DNN: layer #%d has fewer than %d params", layer, numParam + 1));
         markLayerWeightsChanged(l);
 #ifdef HAVE_CUDA
-        if (preferableBackend == DNN_BACKEND_CUDA && !l->supportBackend(DNN_BACKEND_CUDA))
+        if (checkCuda && hadCuda != l->supportBackend(DNN_BACKEND_CUDA))
             finalized = false;
         cudaGraphReset();
 #endif
@@ -1747,11 +1751,15 @@ void Net::Impl::setParam(const std::string& outputTensorName, int numParam, cons
                 if (!produces)
                     continue;
 
+#ifdef HAVE_CUDA
+                Ptr<Layer> l = layer.dynamicCast<Layer>();
+                const bool checkCuda = preferableBackend == DNN_BACKEND_CUDA && l;
+                const bool hadCuda = checkCuda && l->supportBackend(DNN_BACKEND_CUDA);
+#endif
                 if (updateGraphLayerParam(layer, numParam, blob, defaultC0, accuracy)) {
                     markLayerWeightsChanged(layer);
 #ifdef HAVE_CUDA
-                    Ptr<Layer> l = layer.dynamicCast<Layer>();
-                    if (preferableBackend == DNN_BACKEND_CUDA && l && !l->supportBackend(DNN_BACKEND_CUDA))
+                    if (checkCuda && hadCuda != l->supportBackend(DNN_BACKEND_CUDA))
                         finalized = false;
                     cudaGraphReset();
 #endif
