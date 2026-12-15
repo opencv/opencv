@@ -1470,7 +1470,9 @@ TEST_P(Imgproc_WarpAffineSmallShift, KeepsRequestedInterpolation)
     EXPECT_EQ(0., cvtest::norm(expected, actual, NORM_INF));
 
     if (depth == CV_32F || shift >= 1. / INTER_TAB_SIZE)
+    {
         EXPECT_GT(cvtest::norm(src, actual, NORM_INF), 0.);
+    }
 }
 
 INSTANTIATE_TEST_CASE_P(ImgProc, Imgproc_WarpAffineSmallShift, testing::Combine(
