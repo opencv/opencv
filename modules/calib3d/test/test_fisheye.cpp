@@ -1739,15 +1739,16 @@ TEST_F(fisheyeTest, estimateNewCameraMatrixForUndistortRectify)
     K_fullhd.at<double>(2, 1) = 0.0;
     K_fullhd.at<double>(2, 2) = 1.0;
 
+    // Reference obtained by inverting the fisheye distortion polynomial by bisection at the four edge midpoints.
     cv::Mat K_new_truth(3, 3, cv::DataType<double>::type);
 
-    K_new_truth.at<double>(0, 0) = 641.69292128749862;
+    K_new_truth.at<double>(0, 0) = 641.692922067267;
     K_new_truth.at<double>(0, 1) = 0.0;
-    K_new_truth.at<double>(0, 2) = 1009.8891525391858;
+    K_new_truth.at<double>(0, 2) = 1009.889177917602;
 
     K_new_truth.at<double>(1, 0) = 0.0;
-    K_new_truth.at<double>(1, 1) = 642.35778961920551;
-    K_new_truth.at<double>(1, 2) = 823.82526541741015;
+    K_new_truth.at<double>(1, 1) = 642.357790399782;
+    K_new_truth.at<double>(1, 2) = 823.825273906473;
 
     K_new_truth.at<double>(2, 0) = 0.0;
     K_new_truth.at<double>(2, 1) = 0.0;
