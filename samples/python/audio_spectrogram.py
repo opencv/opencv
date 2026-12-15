@@ -203,6 +203,7 @@ class AudioDrawing:
         audio = np.array(0)
         audio = cv.resize(inputAudio, (1, frameVectorCols), interpolation=cv.INTER_LINEAR)
         reshapeAudio = np.reshape(audio, (-1))
+        reshapeAudio = reshapeAudio.astype(np.int32)
 
         # normalization data by maximum element
         minCv, maxCv, _, _ = cv.minMaxLoc(reshapeAudio)
