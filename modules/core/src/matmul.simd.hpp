@@ -1438,138 +1438,22 @@ transform_( const T* src, T* dst, const WT* m, int len, int scn, int dcn )
     }
 }
 
-#if CV_NEON && defined(__aarch64__)
-class ParallelTransform8u : public cv::ParallelLoopBody
+#if CV_NEON
+template<int bits> static inline v_int16
+transform8uHalf(const v_uint16& b, const v_uint16& g, const v_int32& r0, const v_int32& r1,
+                const v_int16& mb, const v_int16& mg, const v_int32& mr, const v_int32& bias)
 {
-public:
-    ParallelTransform8u(const uchar* src, uchar* dst,
-                        int16_t m0, int16_t m1, int32x4_t vm2, int32x4_t vm3,
-                        int16_t m4, int16_t m5, int32x4_t vm6, int32x4_t vm7,
-                        int16_t m8, int16_t m9, int32x4_t vm10, int32x4_t vm11)
-        : src_(src), dst_(dst),
-          m0_(m0), m1_(m1), vm2_(vm2), vm3_(vm3),
-          m4_(m4), m5_(m5), vm6_(vm6), vm7_(vm7),
-          m8_(m8), m9_(m9), vm10_(vm10), vm11_(vm11) {}
-
-    void operator()(const cv::Range& range) const CV_OVERRIDE
-    {
-        const int BITS = 10;
-        int i = (range.start / 16) * 16;
-        int end = (range.end / 16) * 16;
-        for (; i < end; i += 16)
-        {
-            uint8x16x3_t v_src = vld3q_u8(src_ + i * 3);
-            uint8x16_t vb = v_src.val[0];
-            uint8x16_t vg = v_src.val[1];
-            uint8x16_t vr = v_src.val[2];
-
-            int16x8_t bl = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(vb)));
-            int16x8_t bh = vreinterpretq_s16_u16(vmovl_high_u8(vb));
-            int16x8_t gl = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(vg)));
-            int16x8_t gh = vreinterpretq_s16_u16(vmovl_high_u8(vg));
-            uint16x8_t rl = vmovl_u8(vget_low_u8(vr));
-            uint16x8_t rh = vmovl_high_u8(vr);
-            int32x4_t rl_low = vreinterpretq_s32_u32(vmovl_u16(vget_low_u16(rl)));
-            int32x4_t rl_high = vreinterpretq_s32_u32(vmovl_high_u16(rl));
-            int32x4_t rh_low = vreinterpretq_s32_u32(vmovl_u16(vget_low_u16(rh)));
-            int32x4_t rh_high = vreinterpretq_s32_u32(vmovl_high_u16(rh));
-
-            auto calc_chn = [&](int16_t c0, int16_t c1, int32x4_t c2, int32x4_t c3_bias) {
-                int32x4_t res_l_0 = c3_bias;
-                int32x4_t res_l_1 = c3_bias;
-                int32x4_t res_h_0 = c3_bias;
-                int32x4_t res_h_1 = c3_bias;
-
-                res_l_0 = vmlal_n_s16(res_l_0, vget_low_s16(bl), c0);
-                res_l_1 = vmlal_high_n_s16(res_l_1, bl, c0);
-                res_h_0 = vmlal_n_s16(res_h_0, vget_low_s16(bh), c0);
-                res_h_1 = vmlal_high_n_s16(res_h_1, bh, c0);
-
-                res_l_0 = vmlal_n_s16(res_l_0, vget_low_s16(gl), c1);
-                res_l_1 = vmlal_high_n_s16(res_l_1, gl, c1);
-                res_h_0 = vmlal_n_s16(res_h_0, vget_low_s16(gh), c1);
-                res_h_1 = vmlal_high_n_s16(res_h_1, gh, c1);
-
-                res_l_0 = vmlaq_s32(res_l_0, rl_low, c2);
-                res_l_1 = vmlaq_s32(res_l_1, rl_high, c2);
-                res_h_0 = vmlaq_s32(res_h_0, rh_low, c2);
-                res_h_1 = vmlaq_s32(res_h_1, rh_high, c2);
-
-                uint16x8_t res_l_u16 = vqrshrun_high_n_s32(vqrshrun_n_s32(res_l_0, BITS), res_l_1, BITS);
-                uint16x8_t res_h_u16 = vqrshrun_high_n_s32(vqrshrun_n_s32(res_h_0, BITS), res_h_1, BITS);
-                return vqmovn_high_u16(vqmovn_u16(res_l_u16), res_h_u16);
-            };
-            uint8x16x3_t v_dst;
-            v_dst.val[0] = calc_chn(m0_, m1_, vm2_, vm3_);
-            v_dst.val[1] = calc_chn(m4_, m5_, vm6_, vm7_);
-            v_dst.val[2] = calc_chn(m8_, m9_, vm10_, vm11_);
-
-            vst3q_u8(dst_ + i * 3, v_dst);
-        }
-    }
-
-private:
-    const uchar* src_;
-    uchar* dst_;
-    int16_t m0_, m1_;
-    int32x4_t vm2_, vm3_;
-    int16_t m4_, m5_;
-    int32x4_t vm6_, vm7_;
-    int16_t m8_, m9_;
-    int32x4_t vm10_, vm11_;
-};
+    v_int32 b0, b1, g0, g1;
+    v_mul_expand(v_reinterpret_as_s16(b), mb, b0, b1);
+    v_mul_expand(v_reinterpret_as_s16(g), mg, g0, g1);
+    return v_rshr_pack<bits>(v_add(v_muladd(r0, mr, bias), v_add(b0, g0)),
+                            v_add(v_muladd(r1, mr, bias), v_add(b1, g1)));
+}
 #endif
 
 static void
 transform_8u( const uchar* src, uchar* dst, const float* m, int len, int scn, int dcn )
 {
-#if CV_NEON && defined(__aarch64__)
-    const int neon_len_threshold = 4000;
-    if (len > neon_len_threshold) {
-        const int BITS = 10, SCALE = 1 << BITS;
-        const float MAX_M = (float)(1 << (15 - BITS));
-
-        if( scn == 3 && dcn == 3 &&
-            std::abs(m[0]) < MAX_M && std::abs(m[1]) < MAX_M && std::abs(m[2]) < MAX_M*256 && std::abs(m[3]) < MAX_M*256 &&
-            std::abs(m[4]) < MAX_M && std::abs(m[5]) < MAX_M && std::abs(m[6]) < MAX_M*256 && std::abs(m[7]) < MAX_M*256 &&
-            std::abs(m[8]) < MAX_M && std::abs(m[9]) < MAX_M && std::abs(m[10]) < MAX_M*256 && std::abs(m[11]) < MAX_M*256 )
-        {
-            int16_t m0 = saturate_cast<short>(m[0] * SCALE);
-            int16_t m1 = saturate_cast<short>(m[1] * SCALE);
-            int32x4_t vm2 = vdupq_n_s32(saturate_cast<int>(m[2] * SCALE));
-            int32x4_t vm3 = vdupq_n_s32(saturate_cast<int>(m[3] * SCALE));
-
-            int16_t m4 = saturate_cast<short>(m[4] * SCALE);
-            int16_t m5 = saturate_cast<short>(m[5] * SCALE);
-            int32x4_t vm6 = vdupq_n_s32(saturate_cast<int>(m[6] * SCALE));
-            int32x4_t vm7 = vdupq_n_s32(saturate_cast<int>(m[7] * SCALE));
-
-            int16_t m8 = saturate_cast<short>(m[8] * SCALE);
-            int16_t m9 = saturate_cast<short>(m[9] * SCALE);
-            int32x4_t vm10 = vdupq_n_s32(saturate_cast<int>(m[10] * SCALE));
-            int32x4_t vm11 = vdupq_n_s32(saturate_cast<int>(m[11] * SCALE));
-
-            int aligned_len = (len / 16) * 16;
-            ParallelTransform8u body(src, dst, m0, m1, vm2, vm3, m4, m5, vm6, vm7, m8, m9, vm10, vm11);
-            parallel_for_(cv::Range(0, aligned_len), body);
-
-            int x = aligned_len;
-            const int ROUND_DELTA = 512;
-            for(; x < len; x++)
-            {
-                int b = src[x * 3];
-                int g = src[x * 3 + 1];
-                int r = src[x * 3 + 2];
-
-                dst[x * 3]     = saturate_cast<uchar>((m0 * b + m1 * g + saturate_cast<int>(m[2] * SCALE) * r + saturate_cast<int>(m[3] * SCALE) + ROUND_DELTA) >> BITS);
-                dst[x * 3 + 1] = saturate_cast<uchar>((m4 * b + m5 * g + saturate_cast<int>(m[6] * SCALE) * r + saturate_cast<int>(m[7] * SCALE) + ROUND_DELTA) >> BITS);
-                dst[x * 3 + 2] = saturate_cast<uchar>((m8 * b + m9 * g + saturate_cast<int>(m[10] * SCALE) * r + saturate_cast<int>(m[11] * SCALE) + ROUND_DELTA) >> BITS);
-            }
-            return ;
-        }
-    }
-#endif
-
 #if (CV_SIMD || CV_SIMD_SCALABLE)
     const int BITS = 10, SCALE = 1 << BITS;
     const float MAX_M = (float)(1 << (15 - BITS));
@@ -1591,50 +1475,114 @@ transform_8u( const uchar* src, uchar* dst, const float* m, int len, int scn, in
         int m32[] = {saturate_cast<int>(m[ 2] * SCALE), saturate_cast<int>(m[ 3] * SCALE),
                      saturate_cast<int>(m[ 6] * SCALE), saturate_cast<int>(m[ 7] * SCALE),
                      saturate_cast<int>(m[10] * SCALE), saturate_cast<int>(m[11] * SCALE)};
-        v_int16 m01 = v_reinterpret_as_s16(vx_setall_s32(m16.p[0]));
-        v_int32 m2 = vx_setall_s32(m32[0]);
-        v_int32 m3 = vx_setall_s32(m32[1]);
-        v_int16 m45 = v_reinterpret_as_s16(vx_setall_s32(m16.p[1]));
-        v_int32 m6 = vx_setall_s32(m32[2]);
-        v_int32 m7 = vx_setall_s32(m32[3]);
-        v_int16 m89 = v_reinterpret_as_s16(vx_setall_s32(m16.p[2]));
-        v_int32 m10 = vx_setall_s32(m32[4]);
-        v_int32 m11 = vx_setall_s32(m32[5]);
-        int x = 0;
-        for (; x <= (len - VTraits<v_uint8>::vlanes()) * nChannels; x += VTraits<v_uint8>::vlanes() * nChannels)
+        const int rounding = SCALE / 2;
+        for (int c = 0; c < nChannels; ++c)
         {
-            v_uint8 b, g, r;
-            v_load_deinterleave(src + x, b, g, r);
-            v_uint8 bgl, bgh;
-            v_zip(b, g, bgl, bgh);
-            v_uint16 rl, rh;
-            v_expand(r, rl, rh);
-
-            v_int16 dbl, dbh, dgl, dgh, drl, drh;
-            v_uint16 p0, p2;
-            v_int32 p1, p3;
-            v_expand(bgl, p0, p2);
-            v_expand(v_reinterpret_as_s16(rl), p1, p3);
-            dbl = v_rshr_pack<BITS>(v_add(v_add(v_dotprod(v_reinterpret_as_s16(p0), m01), v_mul(p1, m2)), m3),
-                                    v_add(v_add(v_dotprod(v_reinterpret_as_s16(p2), m01), v_mul(p3, m2)), m3));
-            dgl = v_rshr_pack<BITS>(v_add(v_add(v_dotprod(v_reinterpret_as_s16(p0), m45), v_mul(p1, m6)), m7),
-                                    v_add(v_add(v_dotprod(v_reinterpret_as_s16(p2), m45), v_mul(p3, m6)), m7));
-            drl = v_rshr_pack<BITS>(v_add(v_add(v_dotprod(v_reinterpret_as_s16(p0), m89), v_mul(p1, m10)), m11),
-                                    v_add(v_add(v_dotprod(v_reinterpret_as_s16(p2), m89), v_mul(p3, m10)), m11));
-            v_expand(bgh, p0, p2);
-            v_expand(v_reinterpret_as_s16(rh), p1, p3);
-            dbh = v_rshr_pack<BITS>(v_add(v_add(v_dotprod(v_reinterpret_as_s16(p0), m01), v_mul(p1, m2)), m3),
-                                    v_add(v_add(v_dotprod(v_reinterpret_as_s16(p2), m01), v_mul(p3, m2)), m3));
-            dgh = v_rshr_pack<BITS>(v_add(v_add(v_dotprod(v_reinterpret_as_s16(p0), m45), v_mul(p1, m6)), m7),
-                                    v_add(v_add(v_dotprod(v_reinterpret_as_s16(p2), m45), v_mul(p3, m6)), m7));
-            drh = v_rshr_pack<BITS>(v_add(v_add(v_dotprod(v_reinterpret_as_s16(p0), m89), v_mul(p1, m10)), m11),
-                                    v_add(v_add(v_dotprod(v_reinterpret_as_s16(p2), m89), v_mul(p3, m10)), m11));
-            v_store_interleave(dst + x, v_pack_u(dbl, dbh), v_pack_u(dgl, dgh), v_pack_u(drl, drh));
+            // The signed 32-bit sum and its rounding offset must both fit.
+            const int64 maxSum = int64(255) * (std::abs(m16.s[c * 2]) +
+                    std::abs(m16.s[c * 2 + 1]) + std::abs(m32[c * 2]));
+            if (maxSum + std::abs(m32[c * 2 + 1]) + rounding > INT_MAX)
+            {
+                transform_(src, dst, m, len, scn, dcn);
+                return;
+            }
         }
-        m32[1] = saturate_cast<int>((m[3] + 0.5f)*SCALE);
-        m32[3] = saturate_cast<int>((m[7] + 0.5f)*SCALE);
-        m32[5] = saturate_cast<int>((m[11] + 0.5f)*SCALE);
-        for( ; x < len * nChannels; x += nChannels )
+
+        const int lanes = VTraits<v_uint8>::vlanes();
+        const int blocks = len / lanes;
+        auto process = [&](const Range& range)
+        {
+#if CV_NEON
+            // Widen each channel independently on NEON to use widening multiplies.
+            const v_int16 mb0 = vx_setall_s16(m16.s[0]);
+            const v_int16 mg0 = vx_setall_s16(m16.s[1]);
+            const v_int32 mr0 = vx_setall_s32(m32[0]);
+            const v_int32 bias0 = vx_setall_s32(m32[1]);
+            const v_int16 mb1 = vx_setall_s16(m16.s[2]);
+            const v_int16 mg1 = vx_setall_s16(m16.s[3]);
+            const v_int32 mr1 = vx_setall_s32(m32[2]);
+            const v_int32 bias1 = vx_setall_s32(m32[3]);
+            const v_int16 mb2 = vx_setall_s16(m16.s[4]);
+            const v_int16 mg2 = vx_setall_s16(m16.s[5]);
+            const v_int32 mr2 = vx_setall_s32(m32[4]);
+            const v_int32 bias2 = vx_setall_s32(m32[5]);
+#else
+            v_int16 m01 = v_reinterpret_as_s16(vx_setall_s32(m16.p[0]));
+            v_int32 m2 = vx_setall_s32(m32[0]);
+            v_int32 m3 = vx_setall_s32(m32[1]);
+            v_int16 m45 = v_reinterpret_as_s16(vx_setall_s32(m16.p[1]));
+            v_int32 m6 = vx_setall_s32(m32[2]);
+            v_int32 m7 = vx_setall_s32(m32[3]);
+            v_int16 m89 = v_reinterpret_as_s16(vx_setall_s32(m16.p[2]));
+            v_int32 m10 = vx_setall_s32(m32[4]);
+            v_int32 m11 = vx_setall_s32(m32[5]);
+#endif
+            size_t x = size_t(range.start) * lanes * nChannels;
+            const size_t end = size_t(range.end) * lanes * nChannels;
+            for (; x < end; x += lanes * nChannels)
+            {
+                v_uint8 b, g, r;
+                v_load_deinterleave(src + x, b, g, r);
+#if CV_NEON
+                v_uint16 bl, bh, gl, gh, rl, rh;
+                v_expand(b, bl, bh);
+                v_expand(g, gl, gh);
+                v_expand(r, rl, rh);
+
+                v_int32 r0, r1, r2, r3;
+                v_expand(v_reinterpret_as_s16(rl), r0, r1);
+                v_expand(v_reinterpret_as_s16(rh), r2, r3);
+
+                const v_int16 dbl = transform8uHalf<BITS>(bl, gl, r0, r1, mb0, mg0, mr0, bias0);
+                const v_int16 dbh = transform8uHalf<BITS>(bh, gh, r2, r3, mb0, mg0, mr0, bias0);
+                const v_int16 dgl = transform8uHalf<BITS>(bl, gl, r0, r1, mb1, mg1, mr1, bias1);
+                const v_int16 dgh = transform8uHalf<BITS>(bh, gh, r2, r3, mb1, mg1, mr1, bias1);
+                const v_int16 drl = transform8uHalf<BITS>(bl, gl, r0, r1, mb2, mg2, mr2, bias2);
+                const v_int16 drh = transform8uHalf<BITS>(bh, gh, r2, r3, mb2, mg2, mr2, bias2);
+#else
+                v_uint8 bgl, bgh;
+                v_zip(b, g, bgl, bgh);
+                v_uint16 rl, rh;
+                v_expand(r, rl, rh);
+
+                v_int16 dbl, dbh, dgl, dgh, drl, drh;
+                v_uint16 p0, p2;
+                v_int32 p1, p3;
+                v_expand(bgl, p0, p2);
+                v_expand(v_reinterpret_as_s16(rl), p1, p3);
+                dbl = v_rshr_pack<BITS>(v_muladd(p1, m2, v_dotprod(v_reinterpret_as_s16(p0), m01, m3)),
+                                        v_muladd(p3, m2, v_dotprod(v_reinterpret_as_s16(p2), m01, m3)));
+                dgl = v_rshr_pack<BITS>(v_muladd(p1, m6, v_dotprod(v_reinterpret_as_s16(p0), m45, m7)),
+                                        v_muladd(p3, m6, v_dotprod(v_reinterpret_as_s16(p2), m45, m7)));
+                drl = v_rshr_pack<BITS>(v_muladd(p1, m10, v_dotprod(v_reinterpret_as_s16(p0), m89, m11)),
+                                        v_muladd(p3, m10, v_dotprod(v_reinterpret_as_s16(p2), m89, m11)));
+                v_expand(bgh, p0, p2);
+                v_expand(v_reinterpret_as_s16(rh), p1, p3);
+                dbh = v_rshr_pack<BITS>(v_muladd(p1, m2, v_dotprod(v_reinterpret_as_s16(p0), m01, m3)),
+                                        v_muladd(p3, m2, v_dotprod(v_reinterpret_as_s16(p2), m01, m3)));
+                dgh = v_rshr_pack<BITS>(v_muladd(p1, m6, v_dotprod(v_reinterpret_as_s16(p0), m45, m7)),
+                                        v_muladd(p3, m6, v_dotprod(v_reinterpret_as_s16(p2), m45, m7)));
+                drh = v_rshr_pack<BITS>(v_muladd(p1, m10, v_dotprod(v_reinterpret_as_s16(p0), m89, m11)),
+                                        v_muladd(p3, m10, v_dotprod(v_reinterpret_as_s16(p2), m89, m11)));
+#endif
+                v_store_interleave(dst + x, v_pack_u(dbl, dbh), v_pack_u(dgl, dgh), v_pack_u(drl, drh));
+            }
+            vx_cleanup();
+        };
+
+        // Give each worker enough work to amortize scheduling, in whole SIMD blocks.
+        const int pixelsPerStripe = 1 << 16;
+        const int stripes = len >= 2 * pixelsPerStripe ? std::min(getNumThreads(), len / pixelsPerStripe) : 1;
+        if (stripes > 1)
+            parallel_for_(Range(0, blocks), process, stripes);
+        else
+            process(Range(0, blocks));
+
+        size_t x = size_t(blocks) * lanes * nChannels;
+        m32[1] += rounding;
+        m32[3] += rounding;
+        m32[5] += rounding;
+        for( ; x < size_t(len) * nChannels; x += nChannels )
         {
             int v0 = src[x], v1 = src[x+1], v2 = src[x+2];
             uchar t0 = saturate_cast<uchar>((m16.s[0] * v0 + m16.s[1] * v1 + m32[0] * v2 + m32[1]) >> BITS);
@@ -1642,7 +1590,6 @@ transform_8u( const uchar* src, uchar* dst, const float* m, int len, int scn, in
             uchar t2 = saturate_cast<uchar>((m16.s[4] * v0 + m16.s[5] * v1 + m32[4] * v2 + m32[5]) >> BITS);
             dst[x] = t0; dst[x+1] = t1; dst[x+2] = t2;
         }
-        vx_cleanup();
         return;
     }
 #endif
@@ -1952,9 +1899,106 @@ TransformFunc getDiagTransformFunc(int depth)
 *                                  Perspective Transform                                 *
 \****************************************************************************************/
 
+#if (CV_SIMD_64F || CV_SIMD_SCALABLE_64F)
+template<int scn, bool fused = false> static inline v_float64
+perspectiveTransformRow(const v_float64& x, const v_float64& y, const v_float64& z,
+                        const double* m)
+{
+    const v_float64 first = v_mul(x, vx_setall_f64(m[0]));
+    v_float64 sum = fused ? v_muladd(y, vx_setall_f64(m[1]), first)
+                          : v_add(first, v_mul(y, vx_setall_f64(m[1])));
+    if (scn == 3)
+        sum = fused ? v_muladd(z, vx_setall_f64(m[2]), sum)
+                    : v_add(sum, v_mul(z, vx_setall_f64(m[2])));
+    return v_add(sum, vx_setall_f64(m[scn]));
+}
+
+template<int scn, int dcn> static inline void
+perspectiveTransformBlock(const v_float64& x, const v_float64& y, const v_float64& z,
+                          const double* m, v_float64& dx, v_float64& dy, v_float64& dz)
+{
+    const v_float64 zero = vx_setzero_f64();
+    const v_float64 one = vx_setall_f64(1.);
+    // Preserve the denominator expression at the epsilon cutoff.
+    const v_float64 w = perspectiveTransformRow<scn>(x, y, z, m + dcn * (scn + 1));
+    const v_float64 valid = v_gt(v_abs(w), vx_setall_f64(FLT_EPSILON));
+    const v_float64 inv = v_div(one, v_select(valid, w, one));
+
+    // Mask the result so invalid denominators yield zero even with nonfinite numerators.
+    dx = v_select(valid, v_mul(perspectiveTransformRow<scn, true>(x, y, z, m), inv), zero);
+    dy = v_select(valid, v_mul(perspectiveTransformRow<scn, true>(x, y, z, m + scn + 1), inv), zero);
+    if (dcn == 3)
+        dz = v_select(valid, v_mul(perspectiveTransformRow<scn, true>(x, y, z, m + 2 * (scn + 1)), inv), zero);
+}
+
+template<int scn, int dcn> static int
+perspectiveTransformSIMD(const float* src, float* dst, const double* m, int len)
+{
+    const int lanes = VTraits<v_float32>::vlanes();
+    int i = 0;
+    for (; i <= len - lanes; i += lanes, src += lanes * scn, dst += lanes * dcn)
+    {
+        v_float32 x, y, z = vx_setzero_f32();
+        if (scn == 2)
+            v_load_deinterleave(src, x, y);
+        else
+            v_load_deinterleave(src, x, y, z);
+
+        v_float64 dx0, dy0, dz0, dx1, dy1, dz1;
+        perspectiveTransformBlock<scn, dcn>(v_cvt_f64(x), v_cvt_f64(y), v_cvt_f64(z),
+                                            m, dx0, dy0, dz0);
+        perspectiveTransformBlock<scn, dcn>(v_cvt_f64_high(x), v_cvt_f64_high(y), v_cvt_f64_high(z),
+                                            m, dx1, dy1, dz1);
+        if (dcn == 2)
+            v_store_interleave(dst, v_cvt_f32(dx0, dx1), v_cvt_f32(dy0, dy1));
+        else
+            v_store_interleave(dst, v_cvt_f32(dx0, dx1), v_cvt_f32(dy0, dy1), v_cvt_f32(dz0, dz1));
+    }
+    vx_cleanup();
+    return i;
+}
+
+template<int scn, int dcn> static int
+perspectiveTransformSIMD(const double* src, double* dst, const double* m, int len)
+{
+    const int lanes = VTraits<v_float64>::vlanes();
+    int i = 0;
+    for (; i <= len - lanes; i += lanes, src += lanes * scn, dst += lanes * dcn)
+    {
+        v_float64 x, y, z = vx_setzero_f64();
+        if (scn == 2)
+            v_load_deinterleave(src, x, y);
+        else
+            v_load_deinterleave(src, x, y, z);
+
+        v_float64 dx, dy, dz;
+        perspectiveTransformBlock<scn, dcn>(x, y, z, m, dx, dy, dz);
+        if (dcn == 2)
+            v_store_interleave(dst, dx, dy);
+        else
+            v_store_interleave(dst, dx, dy, dz);
+    }
+    vx_cleanup();
+    return i;
+}
+#endif
+
 template<typename T> static void
 perspectiveTransform_( const T* src, T* dst, const double* m, int len, int scn, int dcn )
 {
+#if (CV_SIMD_64F || CV_SIMD_SCALABLE_64F)
+    int processed = 0;
+    if (scn == 2 && dcn == 2)
+        processed = perspectiveTransformSIMD<2, 2>(src, dst, m, len);
+    else if (scn == 3 && dcn == 3)
+        processed = perspectiveTransformSIMD<3, 3>(src, dst, m, len);
+    else if (scn == 3 && dcn == 2)
+        processed = perspectiveTransformSIMD<3, 2>(src, dst, m, len);
+
+    src += size_t(processed) * scn;
+    dst += size_t(processed) * dcn;
+    len -= processed;
+#endif
     const double eps = FLT_EPSILON;
     int i;
 
@@ -2037,443 +2081,16 @@ perspectiveTransform_( const T* src, T* dst, const double* m, int len, int scn, 
     }
 }
 
-#if CV_NEON && defined(__aarch64__)
-static void perspectiveTransform_f32(const float *src, float *dst, const double *m, int len, int scn, int dcn)
-{
-    const double eps = FLT_EPSILON;
-    int i = 0;
-
-    if (scn == 2 && dcn == 2) {
-        float64x2_t m0 = vdupq_n_f64(m[0]);
-        float64x2_t m1 = vdupq_n_f64(m[1]);
-        float64x2_t m2 = vdupq_n_f64(m[2]);
-        float64x2_t m3 = vdupq_n_f64(m[3]);
-        float64x2_t m4 = vdupq_n_f64(m[4]);
-        float64x2_t m5 = vdupq_n_f64(m[5]);
-        float64x2_t m6 = vdupq_n_f64(m[6]);
-        float64x2_t m7 = vdupq_n_f64(m[7]);
-        float64x2_t m8 = vdupq_n_f64(m[8]);
-        float64x2_t eps_vec = vdupq_n_f64(eps);
-        float64x2_t one_vec = vdupq_n_f64(1.0);
-
-        for (i = 0; i < len * 2 - 4; i += 4) {
-            float32x2x2_t points = vld2_f32(src + i);
-            float64x2_t x_vec = vcvt_f64_f32(points.val[0]);
-            float64x2_t y_vec = vcvt_f64_f32(points.val[1]);
-
-            float64x2_t w = vmulq_f64(x_vec, m6);
-            w = vmlaq_f64(w, y_vec, m7);
-            w = vaddq_f64(w, m8);
-            float64x2_t abs_w = vabsq_f64(w);
-            uint64x2_t mask = vcgtq_f64(abs_w, eps_vec);
-            float64x2_t w_inv = vdivq_f64(one_vec, w);
-            w_inv = vreinterpretq_f64_u64(vandq_u64(vreinterpretq_u64_f64(w_inv), mask));
-
-            float64x2_t x_transformed = vmulq_f64(x_vec, m0);
-            float64x2_t y_transformed = vmulq_f64(x_vec, m3);
-            x_transformed = vmlaq_f64(x_transformed, y_vec, m1);
-            y_transformed = vmlaq_f64(y_transformed, y_vec, m4);
-            x_transformed = vaddq_f64(x_transformed, m2);
-            y_transformed = vaddq_f64(y_transformed, m5);
-            x_transformed = vmulq_f64(x_transformed, w_inv);
-            y_transformed = vmulq_f64(y_transformed, w_inv);
-
-            float32x2_t x_transformed_f32 = vcvt_f32_f64(x_transformed);
-            float32x2_t y_transformed_f32 = vcvt_f32_f64(y_transformed);
-            float32x2x2_t result = {x_transformed_f32, y_transformed_f32};
-            vst2_f32(dst + i, result);
-        }
-
-        for (; i < len * 2; i += 2) {
-            float x = src[i], y = src[i + 1];
-            double w = x * m[6] + y * m[7] + m[8];
-
-            if (fabs(w) > eps) {
-                w = 1. / w;
-                dst[i] = (float)((x * m[0] + y * m[1] + m[2]) * w);
-                dst[i + 1] = (float)((x * m[3] + y * m[4] + m[5]) * w);
-            } else
-                dst[i] = dst[i + 1] = (float)0;
-        }
-
-    } else if (scn == 3 && dcn == 3) {
-        float64x2_t m0 = vdupq_n_f64(m[0]);
-        float64x2_t m1 = vdupq_n_f64(m[1]);
-        float64x2_t m2 = vdupq_n_f64(m[2]);
-        float64x2_t m3 = vdupq_n_f64(m[3]);
-        float64x2_t m4 = vdupq_n_f64(m[4]);
-        float64x2_t m5 = vdupq_n_f64(m[5]);
-        float64x2_t m6 = vdupq_n_f64(m[6]);
-        float64x2_t m7 = vdupq_n_f64(m[7]);
-        float64x2_t m8 = vdupq_n_f64(m[8]);
-        float64x2_t m9 = vdupq_n_f64(m[9]);
-        float64x2_t m10 = vdupq_n_f64(m[10]);
-        float64x2_t m11 = vdupq_n_f64(m[11]);
-        float64x2_t m12 = vdupq_n_f64(m[12]);
-        float64x2_t m13 = vdupq_n_f64(m[13]);
-        float64x2_t m14 = vdupq_n_f64(m[14]);
-        float64x2_t m15 = vdupq_n_f64(m[15]);
-        float64x2_t eps_vec = vdupq_n_f64(eps);
-        float64x2_t one_vec = vdupq_n_f64(1.0);
-
-        for (i = 0; i < len * 3 - 6; i += 6) {
-            float32x2x3_t points = vld3_f32(src + i);
-            float64x2_t x_vec = vcvt_f64_f32(points.val[0]);
-            float64x2_t y_vec = vcvt_f64_f32(points.val[1]);
-            float64x2_t z_vec = vcvt_f64_f32(points.val[2]);
-
-            float64x2_t w = vmulq_f64(x_vec, m12);
-            w = vmlaq_f64(w, y_vec, m13);
-            w = vmlaq_f64(w, z_vec, m14);
-            w = vaddq_f64(w, m15);
-            float64x2_t abs_w = vabsq_f64(w);
-            uint64x2_t mask = vcgtq_f64(abs_w, eps_vec);
-            float64x2_t w_inv = vdivq_f64(one_vec, w);
-            w_inv = vreinterpretq_f64_u64(vandq_u64(vreinterpretq_u64_f64(w_inv), mask));
-
-            float64x2_t x_transformed = vmulq_f64(x_vec, m0);
-            float64x2_t y_transformed = vmulq_f64(x_vec, m4);
-            float64x2_t z_transformed = vmulq_f64(x_vec, m8);
-            x_transformed = vmlaq_f64(x_transformed, y_vec, m1);
-            y_transformed = vmlaq_f64(y_transformed, y_vec, m5);
-            z_transformed = vmlaq_f64(z_transformed, y_vec, m9);
-            x_transformed = vmlaq_f64(x_transformed, z_vec, m2);
-            y_transformed = vmlaq_f64(y_transformed, z_vec, m6);
-            z_transformed = vmlaq_f64(z_transformed, z_vec, m10);
-            x_transformed = vaddq_f64(x_transformed, m3);
-            y_transformed = vaddq_f64(y_transformed, m7);
-            z_transformed = vaddq_f64(z_transformed, m11);
-            x_transformed = vmulq_f64(x_transformed, w_inv);
-            y_transformed = vmulq_f64(y_transformed, w_inv);
-            z_transformed = vmulq_f64(z_transformed, w_inv);
-
-            float32x2_t x_transformed_f32 = vcvt_f32_f64(x_transformed);
-            float32x2_t y_transformed_f32 = vcvt_f32_f64(y_transformed);
-            float32x2_t z_transformed_f32 = vcvt_f32_f64(z_transformed);
-            float32x2x3_t result = {x_transformed_f32, y_transformed_f32, z_transformed_f32};
-            vst3_f32(dst + i, result);
-        }
-
-        for (; i < len * 3; i += 3) {
-            float x = src[i], y = src[i + 1], z = src[i + 2];
-            double w = x * m[12] + y * m[13] + z * m[14] + m[15];
-
-            if (fabs(w) > eps) {
-                w = 1. / w;
-                dst[i] = (float)((x * m[0] + y * m[1] + z * m[2] + m[3]) * w);
-                dst[i + 1] = (float)((x * m[4] + y * m[5] + z * m[6] + m[7]) * w);
-                dst[i + 2] = (float)((x * m[8] + y * m[9] + z * m[10] + m[11]) * w);
-            } else
-                dst[i] = dst[i + 1] = dst[i + 2] = (float)0;
-        }
-
-    } else if (scn == 3 && dcn == 2) {
-        float64x2_t m0 = vdupq_n_f64(m[0]);
-        float64x2_t m1 = vdupq_n_f64(m[1]);
-        float64x2_t m2 = vdupq_n_f64(m[2]);
-        float64x2_t m3 = vdupq_n_f64(m[3]);
-        float64x2_t m4 = vdupq_n_f64(m[4]);
-        float64x2_t m5 = vdupq_n_f64(m[5]);
-        float64x2_t m6 = vdupq_n_f64(m[6]);
-        float64x2_t m7 = vdupq_n_f64(m[7]);
-        float64x2_t m8 = vdupq_n_f64(m[8]);
-        float64x2_t m9 = vdupq_n_f64(m[9]);
-        float64x2_t m10 = vdupq_n_f64(m[10]);
-        float64x2_t m11 = vdupq_n_f64(m[11]);
-        float64x2_t eps_vec = vdupq_n_f64(eps);
-        float64x2_t one_vec = vdupq_n_f64(1.0);
-
-        for (i = 0; i < len - 2; i += 2) {
-            float32x2x3_t points = vld3_f32(src + i * 3);
-            float64x2_t x_vec = vcvt_f64_f32(points.val[0]);
-            float64x2_t y_vec = vcvt_f64_f32(points.val[1]);
-            float64x2_t z_vec = vcvt_f64_f32(points.val[2]);
-
-            float64x2_t w = vmulq_f64(x_vec, m8);
-            w = vmlaq_f64(w, y_vec, m9);
-            w = vmlaq_f64(w, z_vec, m10);
-            w = vaddq_f64(w, m11);
-
-            float64x2_t abs_w = vabsq_f64(w);
-            uint64x2_t mask = vcgtq_f64(abs_w, eps_vec);
-            float64x2_t w_inv = vdivq_f64(one_vec, w);
-            w_inv = vreinterpretq_f64_u64(vandq_u64(vreinterpretq_u64_f64(w_inv), mask));
-
-            float64x2_t x_transformed = vmulq_f64(x_vec, m0);
-            float64x2_t y_transformed = vmulq_f64(x_vec, m4);
-            x_transformed = vmlaq_f64(x_transformed, y_vec, m1);
-            y_transformed = vmlaq_f64(y_transformed, y_vec, m5);
-            x_transformed = vmlaq_f64(x_transformed, z_vec, m2);
-            y_transformed = vmlaq_f64(y_transformed, z_vec, m6);
-            x_transformed = vaddq_f64(x_transformed, m3);
-            y_transformed = vaddq_f64(y_transformed, m7);
-            x_transformed = vmulq_f64(x_transformed, w_inv);
-            y_transformed = vmulq_f64(y_transformed, w_inv);
-
-            float32x2_t x_transformed_f32 = vcvt_f32_f64(x_transformed);
-            float32x2_t y_transformed_f32 = vcvt_f32_f64(y_transformed);
-            float32x2x2_t result = {x_transformed_f32, y_transformed_f32};
-            vst2_f32(dst + i * 2, result);
-        }
-
-        for (; i < len; ++i) {
-            float x = src[i * 3], y = src[i * 3 + 1], z = src[i * 3 + 2];
-            double w = x * m[8] + y * m[9] + z * m[10] + m[11];
-
-            if (fabs(w) > eps) {
-                w = 1. / w;
-                dst[i * 2] = (float)((x * m[0] + y * m[1] + z * m[2] + m[3]) * w);
-                dst[i * 2 + 1] = (float)((x * m[4] + y * m[5] + z * m[6] + m[7]) * w);
-            } else
-                dst[i * 2] = dst[i * 2 + 1] = (float)0;
-        }
-
-    } else {
-        for (i = 0; i < len; i++, src += scn, dst += dcn) {
-            const double *_m = m + dcn * (scn + 1);
-            double w = _m[scn];
-            int j, k;
-            for (k = 0; k < scn; k++)
-                w += _m[k] * src[k];
-            if (fabs(w) > eps) {
-                _m = m;
-                for (j = 0; j < dcn; j++, _m += scn + 1) {
-                    double s = _m[scn];
-                    for (k = 0; k < scn; k++)
-                        s += _m[k] * src[k];
-                    dst[j] = (float)(s * w);
-                }
-            } else
-                for (j = 0; j < dcn; j++)
-                    dst[j] = 0;
-        }
-    }
-}
-
-static void perspectiveTransform_f64(const double *src, double *dst, const double *m, int len, int scn, int dcn)
-{
-    const double eps = FLT_EPSILON;
-    int i = 0;
-
-    if (scn == 2 && dcn == 2) {
-        float64x2_t m0 = vdupq_n_f64(m[0]);
-        float64x2_t m1 = vdupq_n_f64(m[1]);
-        float64x2_t m2 = vdupq_n_f64(m[2]);
-        float64x2_t m3 = vdupq_n_f64(m[3]);
-        float64x2_t m4 = vdupq_n_f64(m[4]);
-        float64x2_t m5 = vdupq_n_f64(m[5]);
-        float64x2_t m6 = vdupq_n_f64(m[6]);
-        float64x2_t m7 = vdupq_n_f64(m[7]);
-        float64x2_t m8 = vdupq_n_f64(m[8]);
-        float64x2_t eps_vec = vdupq_n_f64(eps);
-        float64x2_t one_vec = vdupq_n_f64(1.0);
-
-        for (i = 0; i < len * 2 - 4; i += 4) {
-            float64x2x2_t points = vld2q_f64(src + i);
-            float64x2_t x_vec = points.val[0];
-            float64x2_t y_vec = points.val[1];
-
-            float64x2_t w = vmulq_f64(x_vec, m6);
-            w = vmlaq_f64(w, y_vec, m7);
-            w = vaddq_f64(w, m8);
-            float64x2_t abs_w = vabsq_f64(w);
-            uint64x2_t mask = vcgtq_f64(abs_w, eps_vec);
-            float64x2_t w_inv = vdivq_f64(one_vec, w);
-            w_inv = vreinterpretq_f64_u64(vandq_u64(vreinterpretq_u64_f64(w_inv), mask));
-
-            float64x2_t x_transformed = vmulq_f64(x_vec, m0);
-            float64x2_t y_transformed = vmulq_f64(x_vec, m3);
-            x_transformed = vmlaq_f64(x_transformed, y_vec, m1);
-            y_transformed = vmlaq_f64(y_transformed, y_vec, m4);
-            x_transformed = vaddq_f64(x_transformed, m2);
-            y_transformed = vaddq_f64(y_transformed, m5);
-            x_transformed = vmulq_f64(x_transformed, w_inv);
-            y_transformed = vmulq_f64(y_transformed, w_inv);
-
-            float64x2x2_t result = {x_transformed, y_transformed};
-            vst2q_f64(dst + i, result);
-        }
-
-        for (; i < len * 2; i += 2) {
-            double x = src[i], y = src[i + 1];
-            double w = x * m[6] + y * m[7] + m[8];
-
-            if (fabs(w) > eps) {
-                w = 1. / w;
-                dst[i] = (double)((x * m[0] + y * m[1] + m[2]) * w);
-                dst[i + 1] = (double)((x * m[3] + y * m[4] + m[5]) * w);
-            } else
-                dst[i] = dst[i + 1] = (double)0;
-        }
-
-    } else if (scn == 3 && dcn == 3) {
-        float64x2_t m0 = vdupq_n_f64(m[0]);
-        float64x2_t m1 = vdupq_n_f64(m[1]);
-        float64x2_t m2 = vdupq_n_f64(m[2]);
-        float64x2_t m3 = vdupq_n_f64(m[3]);
-        float64x2_t m4 = vdupq_n_f64(m[4]);
-        float64x2_t m5 = vdupq_n_f64(m[5]);
-        float64x2_t m6 = vdupq_n_f64(m[6]);
-        float64x2_t m7 = vdupq_n_f64(m[7]);
-        float64x2_t m8 = vdupq_n_f64(m[8]);
-        float64x2_t m9 = vdupq_n_f64(m[9]);
-        float64x2_t m10 = vdupq_n_f64(m[10]);
-        float64x2_t m11 = vdupq_n_f64(m[11]);
-        float64x2_t m12 = vdupq_n_f64(m[12]);
-        float64x2_t m13 = vdupq_n_f64(m[13]);
-        float64x2_t m14 = vdupq_n_f64(m[14]);
-        float64x2_t m15 = vdupq_n_f64(m[15]);
-        float64x2_t eps_vec = vdupq_n_f64(eps);
-        float64x2_t one_vec = vdupq_n_f64(1.0);
-
-        for (i = 0; i < len * 3 - 6; i += 6) {
-            float64x2x3_t points = vld3q_f64(src + i);
-            float64x2_t x_vec = points.val[0];
-            float64x2_t y_vec = points.val[1];
-            float64x2_t z_vec = points.val[2];
-
-            float64x2_t w = vmulq_f64(x_vec, m12);
-            w = vmlaq_f64(w, y_vec, m13);
-            w = vmlaq_f64(w, z_vec, m14);
-            w = vaddq_f64(w, m15);
-            float64x2_t abs_w = vabsq_f64(w);
-            uint64x2_t mask = vcgtq_f64(abs_w, eps_vec);
-            float64x2_t w_inv = vdivq_f64(one_vec, w);
-            w_inv = vreinterpretq_f64_u64(vandq_u64(vreinterpretq_u64_f64(w_inv), mask));
-
-            float64x2_t x_transformed = vmulq_f64(x_vec, m0);
-            float64x2_t y_transformed = vmulq_f64(x_vec, m4);
-            float64x2_t z_transformed = vmulq_f64(x_vec, m8);
-            x_transformed = vmlaq_f64(x_transformed, y_vec, m1);
-            y_transformed = vmlaq_f64(y_transformed, y_vec, m5);
-            z_transformed = vmlaq_f64(z_transformed, y_vec, m9);
-            x_transformed = vmlaq_f64(x_transformed, z_vec, m2);
-            y_transformed = vmlaq_f64(y_transformed, z_vec, m6);
-            z_transformed = vmlaq_f64(z_transformed, z_vec, m10);
-            x_transformed = vaddq_f64(x_transformed, m3);
-            y_transformed = vaddq_f64(y_transformed, m7);
-            z_transformed = vaddq_f64(z_transformed, m11);
-            x_transformed = vmulq_f64(x_transformed, w_inv);
-            y_transformed = vmulq_f64(y_transformed, w_inv);
-            z_transformed = vmulq_f64(z_transformed, w_inv);
-
-            float64x2x3_t result = {x_transformed, y_transformed, z_transformed};
-            vst3q_f64(dst + i, result);
-        }
-
-        for (; i < len * 3; i += 3) {
-            double x = src[i], y = src[i + 1], z = src[i + 2];
-            double w = x * m[12] + y * m[13] + z * m[14] + m[15];
-
-            if (fabs(w) > eps) {
-                w = 1. / w;
-                dst[i] = (double)((x * m[0] + y * m[1] + z * m[2] + m[3]) * w);
-                dst[i + 1] = (double)((x * m[4] + y * m[5] + z * m[6] + m[7]) * w);
-                dst[i + 2] = (double)((x * m[8] + y * m[9] + z * m[10] + m[11]) * w);
-            } else
-                dst[i] = dst[i + 1] = dst[i + 2] = (double)0;
-        }
-
-    } else if (scn == 3 && dcn == 2) {
-        float64x2_t m0 = vdupq_n_f64(m[0]);
-        float64x2_t m1 = vdupq_n_f64(m[1]);
-        float64x2_t m2 = vdupq_n_f64(m[2]);
-        float64x2_t m3 = vdupq_n_f64(m[3]);
-        float64x2_t m4 = vdupq_n_f64(m[4]);
-        float64x2_t m5 = vdupq_n_f64(m[5]);
-        float64x2_t m6 = vdupq_n_f64(m[6]);
-        float64x2_t m7 = vdupq_n_f64(m[7]);
-        float64x2_t m8 = vdupq_n_f64(m[8]);
-        float64x2_t m9 = vdupq_n_f64(m[9]);
-        float64x2_t m10 = vdupq_n_f64(m[10]);
-        float64x2_t m11 = vdupq_n_f64(m[11]);
-        float64x2_t eps_vec = vdupq_n_f64(eps);
-        float64x2_t one_vec = vdupq_n_f64(1.0);
-
-        for (i = 0; i < len - 2; i += 2) {
-            float64x2x3_t points = vld3q_f64(src + i * 3);
-            float64x2_t x_vec = points.val[0];
-            float64x2_t y_vec = points.val[1];
-            float64x2_t z_vec = points.val[2];
-
-            float64x2_t w = vmulq_f64(x_vec, m8);
-            w = vmlaq_f64(w, y_vec, m9);
-            w = vmlaq_f64(w, z_vec, m10);
-            w = vaddq_f64(w, m11);
-
-            float64x2_t abs_w = vabsq_f64(w);
-            uint64x2_t mask = vcgtq_f64(abs_w, eps_vec);
-            float64x2_t w_inv = vdivq_f64(one_vec, w);
-            w_inv = vreinterpretq_f64_u64(vandq_u64(vreinterpretq_u64_f64(w_inv), mask));
-
-            float64x2_t x_transformed = vmulq_f64(x_vec, m0);
-            float64x2_t y_transformed = vmulq_f64(x_vec, m4);
-            x_transformed = vmlaq_f64(x_transformed, y_vec, m1);
-            y_transformed = vmlaq_f64(y_transformed, y_vec, m5);
-            x_transformed = vmlaq_f64(x_transformed, z_vec, m2);
-            y_transformed = vmlaq_f64(y_transformed, z_vec, m6);
-            x_transformed = vaddq_f64(x_transformed, m3);
-            y_transformed = vaddq_f64(y_transformed, m7);
-            x_transformed = vmulq_f64(x_transformed, w_inv);
-            y_transformed = vmulq_f64(y_transformed, w_inv);
-
-            float64x2x2_t result = {x_transformed, y_transformed};
-            vst2q_f64(dst + i * 2, result);
-        }
-
-        for (; i < len; ++i) {
-            double x = src[i * 3], y = src[i * 3 + 1], z = src[i * 3 + 2];
-            double w = x * m[8] + y * m[9] + z * m[10] + m[11];
-
-            if (fabs(w) > eps) {
-                w = 1. / w;
-                dst[i * 2] = (double)((x * m[0] + y * m[1] + z * m[2] + m[3]) * w);
-                dst[i * 2 + 1] = (double)((x * m[4] + y * m[5] + z * m[6] + m[7]) * w);
-            } else
-                dst[i * 2] = dst[i * 2 + 1] = (double)0;
-        }
-
-    } else {
-        for (i = 0; i < len; i++, src += scn, dst += dcn) {
-            const double *_m = m + dcn * (scn + 1);
-            double w = _m[scn];
-            int j, k;
-            for (k = 0; k < scn; k++)
-                w += _m[k] * src[k];
-            if (fabs(w) > eps) {
-                _m = m;
-                for (j = 0; j < dcn; j++, _m += scn + 1) {
-                    double s = _m[scn];
-                    for (k = 0; k < scn; k++)
-                        s += _m[k] * src[k];
-                    dst[j] = (double)(s * w);
-                }
-            } else
-                for (j = 0; j < dcn; j++)
-                    dst[j] = 0;
-        }
-    }
-}
-#endif
-
 static void
 perspectiveTransform_32f(const float* src, float* dst, const double* m, int len, int scn, int dcn)
 {
-#if CV_NEON && defined(__aarch64__)
-    perspectiveTransform_f32(src, dst, m, len, scn, dcn);
-#else
-    perspectiveTransform_<float>(src, dst, m, len, scn, dcn);
-#endif
+    perspectiveTransform_(src, dst, m, len, scn, dcn);
 }
 
 static void
 perspectiveTransform_64f(const double* src, double* dst, const double* m, int len, int scn, int dcn)
 {
-#if CV_NEON && defined(__aarch64__)
-    perspectiveTransform_f64(src, dst, m, len, scn, dcn);
-#else
-    perspectiveTransform_<double>(src, dst, m, len, scn, dcn);
-#endif
+    perspectiveTransform_(src, dst, m, len, scn, dcn);
 }
 
 TransformFunc getPerspectiveTransform(int depth)
