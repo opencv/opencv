@@ -563,7 +563,7 @@ static void checkConnected (const std::vector<std::vector<bool>> &detection_mask
         if (! visited[c]) {
             std::string isolated_cameras = "", visited_str = "";
             for (int i = 0; i < NUM_CAMERAS; i++) {
-                if (!visited_str[i]) {
+                if (!visited[i]) {
                     if (isolated_cameras != "")
                         isolated_cameras += ", ";
                     isolated_cameras += std::to_string(i);

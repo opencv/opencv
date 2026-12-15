@@ -894,4 +894,48 @@ TEST_F(RegisterCamerasTest, hetero2)
     validateCameraPose(R, T, R_gt, T_gt);
 }
 
+TEST(Multiview_VisibilityMask, disconnectedCamerasReportIsolatedAndConnected)
+{
+    const std::vector<cv::Vec3f> pattern = {
+        {0.f, 0.f, 0.f}, {1.f, 0.f, 0.f}, {1.f, 1.f, 0.f}, {0.f, 1.f, 0.f}
+    };
+    const std::vector<std::vector<cv::Vec3f>> objPoints(2, pattern);
+
+    auto runCase = [&](const cv::Mat& mask, const std::string& expectedMsg) {
+        const int cameras = mask.rows;
+        const int frames = mask.cols;
+        std::vector<std::vector<cv::Mat>> imagePoints(cameras, std::vector<cv::Mat>(frames));
+        for (int c = 0; c < cameras; ++c)
+            for (int f = 0; f < frames; ++f)
+                if (mask.at<uchar>(c, f))
+                    imagePoints[c][f] = cv::Mat::zeros(4, 2, CV_32F);
+
+        std::vector<cv::Mat> Ks, distortions, Rs, Ts;
+        try
+        {
+            cv::calibrateMultiview(objPoints, imagePoints,
+                                   std::vector<cv::Size>(cameras, cv::Size(640, 480)), mask,
+                                   std::vector<uchar>(cameras, cv::CALIB_MODEL_PINHOLE),
+                                   Ks, distortions, Rs, Ts);
+            FAIL() << "Expected cv::Exception for disconnected camera graph";
+        }
+        catch (const cv::Exception& e)
+        {
+            EXPECT_EQ(e.code, cv::Error::StsBadArg);
+            EXPECT_NE(e.err.find(expectedMsg), std::string::npos) << e.err;
+        }
+    };
+
+    // 2 cameras: {0} connected, {1} isolated
+    const cv::Mat mask2(cv::Matx<uchar, 2, 2>(1, 0,
+                                              0, 1));
+    runCase(mask2, "Isolated cameras (or components) 1 from the connected component 0!");
+
+    // 3 cameras: {0, 1} connected via frame 0, {2} isolated
+    const cv::Mat mask3(cv::Matx<uchar, 3, 2>(1, 0,
+                                              1, 0,
+                                              0, 1));
+    runCase(mask3, "Isolated cameras (or components) 2 from the connected component 0, 1!");
+}
+
 }}
