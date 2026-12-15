@@ -4202,29 +4202,30 @@ TEST_P(Test_ONNX_layers, legacy_arithmetic_broadcast_axis)
     }
 }
 
-TEST(Test_ONNX_importer, legacy_binary_broadcast_axis)
+struct LegacyBinaryCase { const char* op; int type; double x; int first, second; };
+typedef testing::TestWithParam<LegacyBinaryCase> Test_ONNX_LegacyBinary;
+TEST_P(Test_ONNX_LegacyBinary, legacy_binary_broadcast_axis)
 {
+    const LegacyBinaryCase& c = GetParam();
+    SCOPED_TRACE(c.op);
     const int shape[] = {2, 3, 2};
-    struct Case { const char* op; int type; double x; int first, second; };
-    const Case cases[] = {{"pow", CV_32F, 2, 4, 16}, {"equal", CV_32S, 2, 1, 0},
-                          {"greater", CV_32F, 3, 1, 0}, {"less", CV_32F, 3, 0, 1},
-                          {"and", CV_Bool, 1, 0, 1}, {"or", CV_Bool, 0, 0, 1},
-                          {"xor", CV_Bool, 1, 1, 0}};
-    for (const auto& c : cases)
-    {
-        SCOPED_TRACE(c.op);
-        Mat x(3, shape, c.type, Scalar(c.x));
-        Net net = readNetFromONNX(_tf(std::string("models/legacy_broadcast_axis_") + c.op + ".onnx"),
-                                  cv::dnn::ENGINE_OPENCV);
-        net.setInput(x);
-        Mat y = net.forward();
-        ASSERT_EQ(x.size, y.size);
-        ASSERT_EQ(std::string(c.op) == "pow" ? CV_32F : CV_Bool, y.type());
-        for (int i = 0; i < 12; ++i)
-            EXPECT_EQ(i < 6 ? c.first : c.second,
-                      y.type() == CV_32F ? y.ptr<float>()[i] : y.ptr<bool>()[i]);
-    }
+    Mat x(3, shape, c.type, Scalar(c.x));
+    Net net = readNetFromONNX(_tf(std::string("models/legacy_broadcast_axis_") + c.op + ".onnx"),
+                              cv::dnn::ENGINE_OPENCV);
+    net.setInput(x);
+    Mat y = net.forward();
+    ASSERT_EQ(x.size, y.size);
+    ASSERT_EQ(std::string(c.op) == "pow" ? CV_32F : CV_Bool, y.type());
+    for (int i = 0; i < 12; ++i)
+        EXPECT_EQ(i < 6 ? c.first : c.second,
+                  y.type() == CV_32F ? y.ptr<float>()[i] : y.ptr<bool>()[i]);
 }
+
+INSTANTIATE_TEST_CASE_P(/**/, Test_ONNX_LegacyBinary, testing::Values(
+    LegacyBinaryCase{"pow", CV_32F, 2, 4, 16}, LegacyBinaryCase{"equal", CV_32S, 2, 1, 0},
+    LegacyBinaryCase{"greater", CV_32F, 3, 1, 0}, LegacyBinaryCase{"less", CV_32F, 3, 0, 1},
+    LegacyBinaryCase{"and", CV_Bool, 1, 0, 1}, LegacyBinaryCase{"or", CV_Bool, 0, 0, 1},
+    LegacyBinaryCase{"xor", CV_Bool, 1, 1, 0}));
 
 // A Resize node that carries only its data input makes the importer pick input
 // index 2 for "scales" (opset-11 layout) although the node holds index 0 only,
