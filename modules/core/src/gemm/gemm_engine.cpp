@@ -39,7 +39,7 @@ bool smeEnabled()
 #endif
 }
 
-#if defined(CV_GEMM_HAVE_SME)
+#if defined(CV_GEMM_HAVE_SME) && CV_GEMM_ENGINE_NEON
 // True when the SME2 kernels are built and the CPU has SME2. OPENCV_CORE_GEMM_SME2=0 turns them off;
 // it is read on every call, so tests can compare both kernel sets in one process.
 static bool sme2Enabled()

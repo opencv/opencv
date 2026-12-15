@@ -204,6 +204,7 @@ TEST(Core_GemmEngine, single_thread_is_bit_exact)
     }
 }
 
+#if defined(__aarch64__) || defined(_M_ARM64)
 // Sets an environment variable for one scope and restores the previous value afterwards.
 class ScopedEnv
 {
@@ -243,14 +244,18 @@ private:
     std::string name_, old_;
     bool hadOld_;
 };
+#endif
 
 // Transformer-like products on the SME tiles: row counts that are not a multiple of the 4-row ZA
 // reads, and column tails. 8x100x400 and 13x100x300 take the VL x 4VL kernel with its second B panel
 // (on 256- to 1024-bit SVL), the others the 2VL x 2VL kernel. On CPUs with SME2 the SME2 kernels
 // (forced on, whatever the process environment says) must match the SME kernels bit for bit;
-// elsewhere both runs take the same path.
+// without SME2 both runs take the same path.
 TEST(Core_GemmEngine, transformer_shapes_accuracy)
 {
+#if !(defined(__aarch64__) || defined(_M_ARM64))
+    throw SkipTestException("the SME kernels exist on AArch64 only");
+#else
     RNG& rng = theRNG();
     const size_t zero = 0;
     for (const GemmShape& s : { GemmShape{ 197, 192, 192 }, GemmShape{ 50, 2304, 768 },
@@ -281,6 +286,7 @@ TEST(Core_GemmEngine, transformer_shapes_accuracy)
                 }
                 EXPECT_EQ(0., cvtest::norm(C, C2, NORM_INF)) << "SME2 vs SME, " << s.m << "x" << s.n << "x" << s.k;
             }
+#endif
 }
 
 TEST(Core_GemmEngine, cv_gemm_accuracy)

@@ -138,29 +138,30 @@ static void kernel1x4(int m, int n, int k, const float* A, size_t aps, const flo
 #define CV_SME2_TARGET __attribute__((target("+sme2")))
 #endif
 
-// Copies rows [r0, r0 + rn) of the tile pair (T0 | T1) to C rows starting at c, four at a time.
-#define CV_SME2_STORE_PAIR(T0, T1, c, rn)                                       \
+// Copies rows [0, rn) of the tile pair (T0 | T1) to C rows starting at c, four at a time,
+// with column masks p0 and p1.
+#define CV_SME2_STORE_PAIR(T0, T1, c, rn, p0, p1)                               \
     do {                                                                        \
         int r = 0;                                                              \
         for (; r + 4 <= (rn); r += 4)                                           \
         {                                                                       \
-            const svfloat32x4_t x0 = svread_hor_za32_f32_vg4(T0, r);           \
-            const svfloat32x4_t x1 = svread_hor_za32_f32_vg4(T1, r);           \
+            const svfloat32x4_t x0 = svread_hor_za32_f32_vg4(T0, r);            \
+            const svfloat32x4_t x1 = svread_hor_za32_f32_vg4(T1, r);            \
             float* c0 = (c) + (size_t)r * ldc;                                  \
-            CV_SME_STORE_ROW(svget4(x0, 0), c0, pc0);                           \
-            CV_SME_STORE_ROW(svget4(x1, 0), c0 + vl, pc1);                      \
-            CV_SME_STORE_ROW(svget4(x0, 1), c0 + ldc, pc0);                     \
-            CV_SME_STORE_ROW(svget4(x1, 1), c0 + ldc + vl, pc1);                \
-            CV_SME_STORE_ROW(svget4(x0, 2), c0 + 2 * ldc, pc0);                 \
-            CV_SME_STORE_ROW(svget4(x1, 2), c0 + 2 * ldc + vl, pc1);            \
-            CV_SME_STORE_ROW(svget4(x0, 3), c0 + 3 * ldc, pc0);                 \
-            CV_SME_STORE_ROW(svget4(x1, 3), c0 + 3 * ldc + vl, pc1);            \
+            CV_SME_STORE_ROW(svget4(x0, 0), c0, (p0));                          \
+            CV_SME_STORE_ROW(svget4(x1, 0), c0 + vl, (p1));                     \
+            CV_SME_STORE_ROW(svget4(x0, 1), c0 + ldc, (p0));                    \
+            CV_SME_STORE_ROW(svget4(x1, 1), c0 + ldc + vl, (p1));               \
+            CV_SME_STORE_ROW(svget4(x0, 2), c0 + 2 * ldc, (p0));                \
+            CV_SME_STORE_ROW(svget4(x1, 2), c0 + 2 * ldc + vl, (p1));           \
+            CV_SME_STORE_ROW(svget4(x0, 3), c0 + 3 * ldc, (p0));                \
+            CV_SME_STORE_ROW(svget4(x1, 3), c0 + 3 * ldc + vl, (p1));           \
         }                                                                       \
         for (; r < (rn); r++)                                                   \
         {                                                                       \
             float* c0 = (c) + (size_t)r * ldc;                                  \
-            CV_SME_STORE(T0, r, c0, pc0);                                       \
-            CV_SME_STORE(T1, r, c0 + vl, pc1);                                  \
+            CV_SME_STORE(T0, r, c0, (p0));                                      \
+            CV_SME_STORE(T1, r, c0 + vl, (p1));                                 \
         }                                                                       \
     } while (0)
 
@@ -193,9 +194,9 @@ static void kernel2x2_sme2(int m, int n, int k, const float* A, size_t aps, cons
             }
             const int rows = m - i < W ? m - i : W;
             float* c = C + (size_t)i * ldc + j;
-            CV_SME2_STORE_PAIR(0, 1, c, rows < vl ? rows : vl);
+            CV_SME2_STORE_PAIR(0, 1, c, rows < vl ? rows : vl, pc0, pc1);
             if (rows > vl)
-                CV_SME2_STORE_PAIR(2, 3, c + (size_t)vl * ldc, rows - vl);
+                CV_SME2_STORE_PAIR(2, 3, c + (size_t)vl * ldc, rows - vl, pc0, pc1);
         }
     }
 }
@@ -212,6 +213,8 @@ static void kernel1x4_sme2(int m, int n, int k, const float* A, size_t aps, cons
     {
         const float* bp0 = B + (size_t)(j / W) * bps;
         const float* bp1 = j + W < n ? bp0 + bps : bp0;  // no second panel: reuse and mask it out
+        const svbool_t pc0 = svwhilelt_b32(j, n), pc1 = svwhilelt_b32(j + vl, n);
+        const svbool_t pc2 = svwhilelt_b32(j + W, n), pc3 = svwhilelt_b32(j + W + vl, n);
         for (int i = 0; i < m; i += vl)
         {
             const float* a = A + (size_t)(i / vl) * aps;
@@ -229,15 +232,9 @@ static void kernel1x4_sme2(int m, int n, int k, const float* A, size_t aps, cons
             }
             const int rows = m - i < vl ? m - i : vl;
             float* c = C + (size_t)i * ldc + j;
-            {
-                const svbool_t pc0 = svwhilelt_b32(j, n), pc1 = svwhilelt_b32(j + vl, n);
-                CV_SME2_STORE_PAIR(0, 1, c, rows);
-            }
+            CV_SME2_STORE_PAIR(0, 1, c, rows, pc0, pc1);
             if (j + W < n)
-            {
-                const svbool_t pc0 = svwhilelt_b32(j + W, n), pc1 = svwhilelt_b32(j + W + vl, n);
-                CV_SME2_STORE_PAIR(2, 3, c + W, rows);
-            }
+                CV_SME2_STORE_PAIR(2, 3, c + W, rows, pc2, pc3);
         }
     }
 }
