@@ -944,6 +944,22 @@ TEST_P(Net_CudaGraphCoherence, SetParamInvalidatesCapturedGraph)
     normAssert(refW3, net.forward(), "call6_record_W3", l1, lInf);
     normAssert(refW3, net.forward(), "call7_replay_W3", l1, lInf);
 
+    // Mutate W3 in place (same data pointer) and re-apply via setParam(): Gemm must repack
+    // on CPU rather than reusing cached weights keyed only on blob.data.
+    const uchar* const w3DataPtr = W3.data;
+    Mat W3Mut(K, N, CV_32F);
+    randu(W3Mut, -1.f, 1.f);
+    W3Mut.copyTo(W3);
+    ASSERT_EQ(w3DataPtr, W3.data);
+    const Mat refW3InPlace = cpuRef(gemmModel, X, W3.clone());
+    ASSERT_GT(cvtest::norm(refW3, refW3InPlace, NORM_INF), 0.1)
+        << "in-place mutated W3 is too close to previous W3";
+    net.setParam("Y", 0, W3);
+    normAssert(refW3InPlace, net.forward(), "call7b_inplace_same_mat_W3", l1, lInf);
+    normAssert(refW3InPlace, net.forward(), "call7c_inplace_same_mat_record", l1, lInf);
+    normAssert(refW3InPlace, net.forward(), "call7d_inplace_same_mat_replay", l1, lInf);
+    const Mat refW3Current = refW3InPlace;
+
     // Replace bias with a scalar [1] bias: Gemm flips from CUDA-supported to CPU fallback.
     // Restoring a vector [N] bias flips it back to CUDA. setParam() must clear finalized on
     // either transition so the graph re-selects the matching executor.
@@ -960,7 +976,7 @@ TEST_P(Net_CudaGraphCoherence, SetParamInvalidatesCapturedGraph)
     const float scalarBias = 2.5f;
     Mat B4(std::vector<int>{1}, CV_32F, Scalar(scalarBias));
     const Mat refW3ScalarBias = cpuRef(gemmModel, X, W3, B4);
-    ASSERT_GT(cvtest::norm(refW3, refW3ScalarBias, NORM_INF), 0.1)
+    ASSERT_GT(cvtest::norm(refW3Current, refW3ScalarBias, NORM_INF), 0.1)
         << "the reference does not see scalar bias set by setParam()";
     net.setParam("Y", 1, B4);
     normAssert(refW3ScalarBias, net.forward(), "call8_W3_scalar_bias_fallback", l1, lInf);
@@ -1038,6 +1054,46 @@ TEST_P(Net_CudaGraphCoherence, SetParamInvalidatesCapturedGraph)
     normAssert(refConv3, convNet.forward(), "conv_call5_W3", l1, lInf);
     normAssert(refConv3, convNet.forward(), "conv_call6_record_W3", l1, lInf);
     normAssert(refConv3, convNet.forward(), "conv_call7_replay_W3", l1, lInf);
+
+    // Also check MatMul (3D constant B stays MatMulLayer) with same-Mat in-place weight update.
+    const std::string matmulModel = findDataFile("dnn/onnx/models/matmul_3d_init.onnx");
+    const int MB = 5, MM = 2, MK = 3, MN = 4;
+    Mat mA(std::vector<int>{MB, MM, MK}, CV_32F);
+    Mat mB(std::vector<int>{MB, MK, MN}, CV_32F);
+    Mat mB2(std::vector<int>{MB, MK, MN}, CV_32F);
+    randu(mA, -1.f, 1.f);
+    randu(mB, -1.f, 1.f);
+    randu(mB2, -1.f, 1.f);
+    auto matmulRef = [&](const Mat& Bmat) {
+        Mat out(std::vector<int>{MB, MM, MN}, CV_32F);
+        for (int b = 0; b < MB; ++b) {
+            Mat a2(MM, MK, CV_32F, const_cast<float*>(mA.ptr<float>(b)));
+            Mat b2(MK, MN, CV_32F, const_cast<float*>(Bmat.ptr<float>(b)));
+            Mat o2(MM, MN, CV_32F, out.ptr<float>(b));
+            Mat prod = a2 * b2;
+            prod.copyTo(o2);
+        }
+        return out;
+    };
+    Net mmNet = readNetFromONNX(matmulModel, ENGINE_OPENCV);
+    mmNet.setPreferableBackend(backendId);
+    mmNet.setPreferableTarget(targetId);
+    mmNet.setInput(mA);
+    mmNet.setParam("output", 0, mB);
+    const Mat refMM1 = matmulRef(mB);
+    normAssert(refMM1, mmNet.forward(), "matmul_call1_mB", l1, lInf);
+    normAssert(refMM1, mmNet.forward(), "matmul_call2_record", l1, lInf);
+    normAssert(refMM1, mmNet.forward(), "matmul_call3_replay", l1, lInf);
+    const uchar* const mBDataPtr = mB.data;
+    mB2.copyTo(mB);
+    ASSERT_EQ(mBDataPtr, mB.data);
+    const Mat refMM2 = matmulRef(mB);
+    ASSERT_GT(cvtest::norm(refMM1, refMM2, NORM_INF), 0.1)
+        << "in-place mutated MatMul B is too close to previous B";
+    mmNet.setParam("output", 0, mB);
+    normAssert(refMM2, mmNet.forward(), "matmul_call4_inplace_same_mat", l1, lInf);
+    normAssert(refMM2, mmNet.forward(), "matmul_call5_inplace_record", l1, lInf);
+    normAssert(refMM2, mmNet.forward(), "matmul_call6_inplace_replay", l1, lInf);
 }
 
 TEST_P(Net_CudaGraphCoherence, ClassicNetSetParamRebuildsBackendNode)
@@ -1098,6 +1154,23 @@ TEST_P(Net_CudaGraphCoherence, ClassicNetSetParamRebuildsBackendNode)
     net.setParam(lp.name, 0, W3.clone());
     normAssert(ref3, net.forward(), "classic_W3", l1, lInf);
 
+    // Same-Mat in-place mutation on classic Gemm: prepackWeights() must reset last_packed_blob_data.
+    Mat WSame = W3.clone();
+    net.setParam(id, 0, WSame);
+    normAssert(ref3, net.forward(), "classic_WSame_initial", l1, lInf);
+    const uchar* const wSameDataPtr = WSame.data;
+    Mat W4(K, N, CV_32F);
+    randu(W4, -1.f, 1.f);
+    W4.copyTo(WSame);
+    ASSERT_EQ(wSameDataPtr, WSame.data);
+    const Mat refSame = evalRef(WSame);
+    ASSERT_GT(cvtest::norm(ref3, refSame, NORM_INF), 0.1);
+    net.setParam(id, 0, WSame);
+    normAssert(refSame, net.forward(), "classic_WSame_inplace", l1, lInf);
+    // Restore W3 for the subsequent bias fallback/restore checks.
+    net.setParam(id, 0, W3.clone());
+    normAssert(ref3, net.forward(), "classic_W3_restored", l1, lInf);
+
     // Replace bias with a scalar [1] bias: Gemm flips from CUDA-supported to CPU fallback.
     // initCUDABackend() must drop the stale CUDABackendNode rather than re-running old weights.
     // Restoring a vector [N] bias flips it back to CUDA.
@@ -1116,6 +1189,29 @@ TEST_P(Net_CudaGraphCoherence, ClassicNetSetParamRebuildsBackendNode)
     ASSERT_GT(cvtest::norm(ref4, ref5, NORM_INF), 0.1);
     net.setParam(id, 1, B5);
     normAssert(ref5, net.forward(), "classic_W3_vector_bias_restore", l1, lInf);
+
+    // Same-Mat in-place mutation on classic MatMul: prepackWeights() must reset last_packed_input_B_data.
+    Mat MW(K, N, CV_32F), MW2(K, N, CV_32F);
+    randu(MW, -1.f, 1.f);
+    randu(MW2, -1.f, 1.f);
+    LayerParams mp;
+    mp.type = "MatMul";
+    mp.name = "classic_matmul";
+    mp.blobs.push_back(MW);
+    Net mmNet;
+    int mmId = mmNet.addLayerToPrev(mp.name, mp.type, mp);
+    mmNet.setPreferableBackend(backendId);
+    mmNet.setPreferableTarget(targetId);
+    mmNet.setInput(X);
+    const Mat refM1 = X * MW;
+    normAssert(refM1, mmNet.forward(), "classic_matmul_initial", l1, lInf);
+    const uchar* const mwDataPtr = MW.data;
+    MW2.copyTo(MW);
+    ASSERT_EQ(mwDataPtr, MW.data);
+    const Mat refM2 = X * MW;
+    ASSERT_GT(cvtest::norm(refM1, refM2, NORM_INF), 0.1);
+    mmNet.setParam(mmId, 0, MW);
+    normAssert(refM2, mmNet.forward(), "classic_matmul_same_mat_inplace", l1, lInf);
 }
 INSTANTIATE_TEST_CASE_P(/**/, Net_CudaGraphCoherence, dnnBackendsAndTargets());
 

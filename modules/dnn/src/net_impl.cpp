@@ -1688,32 +1688,43 @@ static bool updateGraphLayerParam(const Ptr<LayerInfo>& layer, int numParam,
     return false;
 }
 
+bool Net::Impl::applyGraphLayerParam(const Ptr<LayerInfo>& layer, int numParam, const Mat& blob)
+{
+#ifdef HAVE_CUDA
+    Ptr<Layer> l = layer.dynamicCast<Layer>();
+    const bool checkCuda = preferableBackend == DNN_BACKEND_CUDA && l;
+    const bool hadCuda = checkCuda && l->supportBackend(DNN_BACKEND_CUDA);
+#endif
+    if (!updateGraphLayerParam(layer, numParam, blob, defaultC0, accuracy))
+        return false;
+    markLayerWeightsChanged(layer);
+#ifdef HAVE_CUDA
+    if (checkCuda && hadCuda != l->supportBackend(DNN_BACKEND_CUDA))
+        finalized = false;
+    cudaGraphReset();
+#endif
+    return true;
+}
+
 void Net::Impl::setParam(int layer, int numParam, const Mat& blob)
 {
     CV_CheckGE(numParam, 0, "DNN: parameter index must be non-negative");
     if (mainGraph) {
         Ptr<Layer> l = getLayer(layer);
         CV_Assert(l);
-#ifdef HAVE_CUDA
-        const bool checkCuda = preferableBackend == DNN_BACKEND_CUDA;
-        const bool hadCuda = checkCuda && l->supportBackend(DNN_BACKEND_CUDA);
-#endif
-        if (!updateGraphLayerParam(l, numParam, blob, defaultC0, accuracy))
+        if (!applyGraphLayerParam(l, numParam, blob))
             CV_Error_(Error::StsOutOfRange,
                       ("DNN: layer #%d has fewer than %d params", layer, numParam + 1));
-        markLayerWeightsChanged(l);
-#ifdef HAVE_CUDA
-        if (checkCuda && hadCuda != l->supportBackend(DNN_BACKEND_CUDA))
-            finalized = false;
-        cudaGraphReset();
-#endif
         return;
     }
     // FIXIT we should not modify "execution" instance
-    std::vector<Mat>& layerBlobs = getLayer(layer)->blobs;
+    Ptr<Layer> l = getLayer(layer);
+    CV_Assert(l);
+    std::vector<Mat>& layerBlobs = l->blobs;
     CV_Assert(numParam < (int)layerBlobs.size());
     // we don't make strong checks, use this function carefully
     layerBlobs[numParam] = blob;
+    l->prepackWeights();
     netWasAllocated = false;
 }
 
@@ -1751,20 +1762,8 @@ void Net::Impl::setParam(const std::string& outputTensorName, int numParam, cons
                 if (!produces)
                     continue;
 
-#ifdef HAVE_CUDA
-                Ptr<Layer> l = layer.dynamicCast<Layer>();
-                const bool checkCuda = preferableBackend == DNN_BACKEND_CUDA && l;
-                const bool hadCuda = checkCuda && l->supportBackend(DNN_BACKEND_CUDA);
-#endif
-                if (updateGraphLayerParam(layer, numParam, blob, defaultC0, accuracy)) {
-                    markLayerWeightsChanged(layer);
-#ifdef HAVE_CUDA
-                    if (checkCuda && hadCuda != l->supportBackend(DNN_BACKEND_CUDA))
-                        finalized = false;
-                    cudaGraphReset();
-#endif
+                if (applyGraphLayerParam(layer, numParam, blob))
                     return;
-                }
 
                 CV_Error_(Error::StsOutOfRange,
                           ("DNN: op producing '%s' has fewer than %d params",
