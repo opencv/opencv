@@ -357,8 +357,9 @@ private:
         }
 
         const uchar* a = A.ptr<uchar>();
-        // a layer with runtime output shapes gets no internals sized for it
-        if (internals.empty() || internals[0].total() < (size_t)std::max(R, 1)) {
+        // a layer with runtime output shapes gets other layers' scratch buffers, of any type
+        if (internals.empty() || internals[0].type() != CV_32S ||
+            internals[0].total() < (size_t)std::max(R, 1)) {
             rowtermBuf.fit(MatShape({std::max(R, 1)}), CV_32S);
             internals.assign(1, rowtermBuf);
         }
