@@ -832,6 +832,28 @@ TEST(Layer_LSTM2_Test_Guards, InputValidation)
     std::vector<Mat> fwdOverRankedR = {validX, validW, overR};
     expectGuardError([&]() { layer->forward(fwdOverRankedR, dummyOut, dummyInternals); },
                      "LSTM input R must have rank 3");
+
+    // hidden_size disagreement with R's last dimension and gate/direction mismatches must be rejected
+    std::vector<MatShape> badHiddenR = {shape(1, 1, 8), shape(1, 64, 8), shape(1, 64, 12)};
+    expectGuardError([&]() { layer->getMemoryShapes(badHiddenR, 1, outShapes, internalShapes); },
+                     "LSTM hidden_size must match R's last dimension");
+
+    std::vector<MatShape> badGateW = {shape(1, 1, 8), shape(1, 48, 8), shape(1, 64, 16)};
+    expectGuardError([&]() { layer->getMemoryShapes(badGateW, 1, outShapes, internalShapes); },
+                     "LSTM input W gate count must match 4 * hidden_size");
+
+    std::vector<MatShape> badGateR = {shape(1, 1, 8), shape(1, 64, 8), shape(1, 48, 16)};
+    expectGuardError([&]() { layer->getMemoryShapes(badGateR, 1, outShapes, internalShapes); },
+                     "LSTM input R gate count must match 4 * hidden_size");
+
+    std::vector<MatShape> badDirW = {shape(1, 1, 8), shape(2, 64, 8), shape(1, 64, 16)};
+    expectGuardError([&]() { layer->getMemoryShapes(badDirW, 1, outShapes, internalShapes); },
+                     "LSTM input W direction count mismatch");
+
+    Mat wrongHiddenR({1, 64, 12}, CV_32F);
+    std::vector<Mat> fwdWrongHiddenR = {validX, validW, wrongHiddenR};
+    expectGuardError([&]() { layer->forward(fwdWrongHiddenR, dummyOut, dummyInternals); },
+                     "LSTM hidden_size must match R's last dimension");
 }
 
 TEST(Layer_LSTM2_Test_Accuracy_, CellOutputOnly)

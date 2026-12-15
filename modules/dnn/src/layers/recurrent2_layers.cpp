@@ -193,8 +193,7 @@ class LSTM2LayerImpl CV_FINAL : public LSTM2Layer
             const MatShape& Wx = inputs[1];
             const MatShape& Wh = inputs[2];
 
-            CV_CheckEQ(Wx.size(), (size_t)3, "LSTM input W must have rank 3");
-            CV_CheckEQ(Wh.size(), (size_t)3, "LSTM input R must have rank 3");
+            validateWeightsShapes(Wx.data(), (int)Wx.size(), Wh.data(), (int)Wh.size());
 
             int _hidSize = Wh[2];
             int _inpSize = Wx[2];
@@ -572,8 +571,7 @@ class LSTM2LayerImpl CV_FINAL : public LSTM2Layer
                 seqLenth = 1;
                 batchSize = input[0].size[0];
             }
-            CV_CheckEQ(input[1].dims, 3, "LSTM input W must have rank 3");
-            CV_CheckEQ(input[2].dims, 3, "LSTM input R must have rank 3");
+            validateWeightsShapes(input[1].size.p, input[1].dims, input[2].size.p, input[2].dims);
             CV_Assert(inpSize == input[1].size[2]);
 
             // ONNX LSTM inputs 0..7: X,W,R,B,sequence_lens,initial_h,initial_c,P; slots 3..7 optional.
@@ -797,6 +795,19 @@ class LSTM2LayerImpl CV_FINAL : public LSTM2Layer
         }
 
         // Fill weightBlobs: [0]=Wx, [1]=Wh, [2]=bias, and (peephole) [3]=pI, [4]=pF, [5]=pO.
+        void validateWeightsShapes(const int* wDims, int wNdims, const int* rDims, int rNdims) const
+        {
+            const int numDirs = 1 + static_cast<int>(bidirectional);
+            CV_CheckEQ(wNdims, 3, "LSTM input W must have rank 3");
+            CV_CheckEQ(rNdims, 3, "LSTM input R must have rank 3");
+            CV_CheckGT(numHidden, 0, "LSTM hidden_size must be positive");
+            CV_CheckEQ(wDims[0], numDirs, "LSTM input W direction count mismatch");
+            CV_CheckEQ(rDims[0], numDirs, "LSTM input R direction count mismatch");
+            CV_CheckEQ(rDims[2], numHidden, "LSTM hidden_size must match R's last dimension");
+            CV_CheckEQ(wDims[1], 4 * numHidden, "LSTM input W gate count must match 4 * hidden_size");
+            CV_CheckEQ(rDims[1], 4 * numHidden, "LSTM input R gate count must match 4 * hidden_size");
+        }
+
         // Shape-independent, so it runs once for constant weights.
         void packWeights(const std::vector<Mat>& input)
         {
