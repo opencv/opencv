@@ -1694,8 +1694,21 @@ void CV_WarpPerspective_Test::computeValidationMask(const Mat& invM, Size ssize,
     // Distance from the source edge beyond which every tap clamps to that edge.
     const double support = inter == INTER_CUBIC ? 2.0 : inter == INTER_LANCZOS4 ? 4.0 : 1.0;
 
+    // Range of every value an interpolation tap can read: the source and, for
+    // BORDER_CONSTANT, the (saturated) border value.
     double vmin = 0, vmax = 0;
     cv::minMaxIdx(src.reshape(1), &vmin, &vmax);
+    if (borderType == BORDER_CONSTANT)
+    {
+        Mat border(1, 1, CV_64FC4, borderValue), converted;
+        border.convertTo(converted, src.depth());
+        converted.convertTo(border, CV_64F);
+        for (int c = 0; c < src.channels(); ++c)
+        {
+            vmin = std::min(vmin, border.at<Vec4d>()[c]);
+            vmax = std::max(vmax, border.at<Vec4d>()[c]);
+        }
+    }
     const double value_range = vmax - vmin;
     const double tolerance = get_success_error_level(interpolation & INTER_MAX, dst.depth());
 
