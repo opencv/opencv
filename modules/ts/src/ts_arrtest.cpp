@@ -153,7 +153,8 @@ int ArrayTest::prepare_test_case( int test_case_idx )
                 types[i][j] >= 0 && (i != MASK || create_mask) )
             {
                 Mat& mat = test_mat[i][j];
-                if( use_roi )
+                // A full-size view is a plain matrix and must follow the same reuse rules.
+                if( whole_size != size )
                 {
                     Rect roi(Point(), size);
                     if( whole_size.width > size.width )

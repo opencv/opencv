@@ -35,7 +35,7 @@ TEST(Core_ArrayTest, roi_26244)
     cvtest::DefaultRngAuto restoreRng;
     cv::setRNGSeed(42);
     Probe probe;
-    bool sawStridedROI = false, sawPlainAfterROI = false;
+    bool previousWasStridedROI = false, sawPlainAfterROI = false;
     bool sawLeft = false, sawRight = false, sawTop = false, sawBottom = false;
     for (int i = 0; i < 128; ++i)
     {
@@ -43,8 +43,9 @@ TEST(Core_ArrayTest, roi_26244)
         ASSERT_EQ(Size(8, 8), m.size());
         if (!m.isSubmatrix())
         {
-            if (sawStridedROI)
+            if (previousWasStridedROI)
                 sawPlainAfterROI = true;
+            previousWasStridedROI = false;
             continue;
         }
         Size whole;
@@ -61,14 +62,13 @@ TEST(Core_ArrayTest, roi_26244)
             sawTop |= offset.y == 0;
             sawBottom |= offset.y + m.rows == whole.height;
         }
-        if (whole.width > m.cols && offset != Point())
+        previousWasStridedROI = whole.width > m.cols && offset != Point();
+        if (previousWasStridedROI)
         {
             EXPECT_FALSE(m.isContinuous());
             EXPECT_NE(m.datastart, m.data);
-            sawStridedROI = true;
         }
     }
-    EXPECT_TRUE(sawStridedROI);
     EXPECT_TRUE(sawPlainAfterROI);
     EXPECT_TRUE(sawLeft);
     EXPECT_TRUE(sawRight);
