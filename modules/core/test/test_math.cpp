@@ -2729,6 +2729,62 @@ TEST(Core_SolvePoly, accuracy) { Core_SolvePolyTest test; test.safe_run(); }
 TEST(Core_Phase, accuracy32f) { Core_PhaseTest test(CV_32FC1); test.safe_run(); }
 TEST(Core_Phase, accuracy64f) { Core_PhaseTest test(CV_64FC1); test.safe_run(); }
 
+TEST(Core_FastAtan2, tiny_inputs)
+{
+    const float fmin = std::numeric_limits<float>::min();
+    const double rad2deg = 180.0 / CV_PI;
+    const double maxErr = 0.3;
+
+    struct Case {
+        float y;
+        float x;
+        double expected;
+    };
+    const Case cases[] = {
+        {1.0f, 1.0f, 45.0},
+        {1e-20f, 1e-20f, 45.0},
+        {fmin, fmin, 45.0},
+        {2e-20f, 1e-20f, std::atan2(2.0, 1.0) * rad2deg},
+        {1e-20f, 2e-20f, std::atan2(1.0, 2.0) * rad2deg},
+        {-1e-20f, -1e-20f, 225.0},
+        {0.0f, 0.0f, 0.0}
+    };
+    const int nCases = static_cast<int>(sizeof(cases) / sizeof(cases[0]));
+
+    for (int i = 0; i < nCases; ++i)
+    {
+        const Case& c = cases[i];
+        float got = cv::fastAtan2(c.y, c.x);
+        if (c.x == 0.0f && c.y == 0.0f)
+            EXPECT_EQ(0.0f, got) << "case " << i;
+        else
+            EXPECT_NEAR(c.expected, static_cast<double>(got), maxErr)
+                << "y=" << c.y << " x=" << c.x;
+    }
+
+    // Exercise vectorized v_atan_f32 (blocks + tail) via cv::phase
+    const int len = 67;
+    Mat x(1, len, CV_32FC1), y(1, len, CV_32FC1), angle;
+    for (int i = 0; i < len; ++i)
+    {
+        const Case& c = cases[i % nCases];
+        x.at<float>(0, i) = c.x;
+        y.at<float>(0, i) = c.y;
+    }
+    cv::phase(x, y, angle, true);
+    ASSERT_EQ(len, angle.cols);
+    for (int i = 0; i < len; ++i)
+    {
+        const Case& c = cases[i % nCases];
+        float got = angle.at<float>(0, i);
+        if (c.x == 0.0f && c.y == 0.0f)
+            EXPECT_EQ(0.0f, got) << "phase idx " << i;
+        else
+            EXPECT_NEAR(c.expected, static_cast<double>(got), maxErr)
+                << "phase idx " << i << " y=" << c.y << " x=" << c.x;
+    }
+}
+
 TEST(Core_SVD, flt)
 {
     float a[] = {
