@@ -502,6 +502,30 @@ TEST(HoughLinesP, invalid_rho_or_theta)
     }
 }
 
+// A zero, negative, NaN or infinite step used to give a negative or huge number of bins and write out of the accumulator.
+TEST(HoughLines, invalid_rho_or_theta)
+{
+    Mat image = Mat::zeros(64, 64, CV_8UC1);
+    line(image, Point(32, 5), Point(32, 58), Scalar(255), 1);
+
+    const double inf = std::numeric_limits<double>::infinity();
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    // 1e39 is finite as a double, but it becomes infinity as a float
+    const double bad[] = {0, -1, nan, inf, 1e39};
+    const double scales[] = {0, 2};  // the standard and the multi-scale variant
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
+    {
+        for (size_t j = 0; j < sizeof(scales) / sizeof(scales[0]); j++)
+        {
+            std::vector<Vec2f> lines;
+            EXPECT_THROW(HoughLines(image, lines, bad[i], CV_PI / 180, 10, scales[j], scales[j]), cv::Exception)
+                << "rho " << bad[i] << " scale " << scales[j];
+            EXPECT_THROW(HoughLines(image, lines, 1, bad[i], 10, scales[j], scales[j]), cv::Exception)
+                << "theta " << bad[i] << " scale " << scales[j];
+        }
+    }
+}
+
 // The multi-scale variant sized its accumulator by floor(diagonal / rho), which is 0 for a rho above the diagonal.
 TEST(HoughLines, regression_large_rho_multi_scale)
 {

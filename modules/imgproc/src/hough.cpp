@@ -979,6 +979,11 @@ void HoughLines( InputArray _image, OutputArray lines,
 {
     CV_INSTRUMENT_REGION();
 
+    // the steps are converted to float, so a value above FLT_MAX would become infinity;
+    // a zero or negative step gives a negative number of bins
+    CV_Check(rho, rho > 0 && rho <= FLT_MAX, "rho must be positive and finite as a float");
+    CV_Check(theta, theta > 0 && theta <= FLT_MAX, "theta must be positive and finite as a float");
+
     int type = CV_32FC2;
     if (lines.fixedType())
     {
