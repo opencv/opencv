@@ -139,7 +139,3 @@
 "test_dequantizelinear_uint2",
 "test_quantizelinear_int2",
 "test_quantizelinear_uint2",
-// ===== ONNX 1.22 additions: forward/accuracy not yet supported =====
-// Attention softcap accuracy
-// CausalConvWithState fp16 (expanded) accuracy
-"test_causal_conv_with_state_silu_fp16_expanded",
