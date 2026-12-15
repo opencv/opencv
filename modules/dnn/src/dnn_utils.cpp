@@ -338,8 +338,11 @@ void blobFromImagesWithParamsImpl(InputArrayOfArrays images_, Tmat& blob_, const
                 int left = (size.width - rw)/2;
                 int right = size.width - left - rw;
                 // Not in place: copyMakeBorder() cannot read and reallocate the same buffer.
+                // BORDER_ISOLATED: an ROI left unresized would otherwise fill the bars from
+                // its parent image rather than from borderValue.
                 Tmat padded;
-                copyMakeBorder(images[i], padded, top, bottom, left, right, BORDER_CONSTANT, param.borderValue);
+                copyMakeBorder(images[i], padded, top, bottom, left, right,
+                               BORDER_CONSTANT | BORDER_ISOLATED, param.borderValue);
                 images[i] = padded;
             }
             else

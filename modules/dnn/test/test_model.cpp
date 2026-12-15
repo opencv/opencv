@@ -309,6 +309,22 @@ public:
     }
 };
 
+// A non-empty resizeTo takes the scaling off the model, because INTER_LINEAR is not bit-exact
+// across architectures and HALs and the batch tests compare against stored references.
+static void batchFrames(const std::vector<std::string>& names, const Size& resizeTo,
+                        std::vector<Mat>& frames)
+{
+    frames.clear();
+    for (const std::string& name : names)
+    {
+        Mat img = imread(_tf(name));
+        ASSERT_FALSE(img.empty()) << name;
+        if (resizeTo != Size())
+            resize(img, img, resizeTo, 0, 0, INTER_LINEAR_EXACT);
+        frames.push_back(img);
+    }
+}
+
 TEST_P(Test_Model, Classify)
 {
     std::pair<int, float> ref(652, 0.641789);
@@ -330,14 +346,7 @@ TEST_P(Test_Model, PredictBatch)
     Mat exp = blobFromNPY(_tf("mobilenet_v2_batch_exp.npy"));
 
     std::vector<Mat> frames;
-    for (const char* name : {"grace_hopper_227.png", "dog416.png", "street.png"})
-    {
-        Mat img = imread(_tf(name));
-        ASSERT_FALSE(img.empty()) << name;
-        // Resized here because INTER_LINEAR is not bit-exact across architectures and HALs.
-        resize(img, img, Size(224, 224), 0, 0, INTER_LINEAR_EXACT);
-        frames.push_back(img);
-    }
+    batchFrames({"grace_hopper_227.png", "dog416.png", "street.png"}, Size(224, 224), frames);
 
     Model model(weights_file);
     model.setInputSize(Size(224, 224));
@@ -369,14 +378,7 @@ TEST_P(Test_Model, ClassifyBatch)
     const std::vector<float> refConfs    = {9.131107f, 11.940588f, 10.628001f};
 
     std::vector<Mat> frames;
-    for (const char* name : {"grace_hopper_227.png", "dog416.png", "street.png"})
-    {
-        Mat img = imread(_tf(name));
-        ASSERT_FALSE(img.empty()) << name;
-        // Resized here because INTER_LINEAR is not bit-exact across architectures and HALs.
-        resize(img, img, Size(224, 224), 0, 0, INTER_LINEAR_EXACT);
-        frames.push_back(img);
-    }
+    batchFrames({"grace_hopper_227.png", "dog416.png", "street.png"}, Size(224, 224), frames);
 
     ClassificationModel model(weights_file);
     model.setInputSize(Size(224, 224));
@@ -417,14 +419,7 @@ TEST_P(Test_Model, ClassifyBatchHigherRank)
     const std::vector<float> refConfs    = {0.811710f, 0.153146f, 0.293017f};
 
     std::vector<Mat> frames;
-    for (const char* name : {"grace_hopper_227.png", "dog416.png", "street.png"})
-    {
-        Mat img = imread(_tf(name));
-        ASSERT_FALSE(img.empty()) << name;
-        // Resized here because INTER_LINEAR is not bit-exact across architectures and HALs.
-        resize(img, img, Size(224, 224), 0, 0, INTER_LINEAR_EXACT);
-        frames.push_back(img);
-    }
+    batchFrames({"grace_hopper_227.png", "dog416.png", "street.png"}, Size(224, 224), frames);
 
     ClassificationModel model(weights_file);
     model.setInputSize(Size(224, 224));
@@ -578,12 +573,7 @@ TEST_P(Test_Model, KeypointsBatch)
     ASSERT_EQ(exp.dims, 3);
 
     std::vector<Mat> frames;
-    for (const char* name : {"pose.png", "street.png", "grace_hopper_227.png"})
-    {
-        Mat img = imread(_tf(name));
-        ASSERT_FALSE(img.empty()) << name;
-        frames.push_back(img);
-    }
+    batchFrames({"pose.png", "street.png", "grace_hopper_227.png"}, Size(), frames);
 
     KeypointsModel model(weights_file);
     model.setInputSize(Size(192, 256));
@@ -752,8 +742,8 @@ TEST_P(Test_Model, KeypointsNoInputSize)
         applyTestTag(CV_TEST_TAG_DNN_SKIP_CPU_FP16);
     checkBackend();
 
-    // setInputSize() is optional: the blob size comes from the network's own input shape, and the
-    // heatmap has to be scaled by that, not by an empty size.
+    // setInputSize() is optional: the blob size comes from the network's own input shape, and
+    // the heatmap is scaled by that.
     Mat frame = imread(_tf("pose.png"));
     ASSERT_FALSE(frame.empty());
     const std::string weights = _tf("onnx/models/lightweight_pose_estimation_201912.onnx", false);
@@ -771,8 +761,8 @@ TEST_P(Test_Model, KeypointsNoInputSize)
 
     const std::vector<Point2f> inferred = estimate(false);
     ASSERT_FALSE(inferred.empty());
-    // An empty blob size collapses every keypoint to the origin, so gate on the whole set: one
-    // keypoint may legitimately sit on the left or top edge.
+    // The comparison below would hold for a degenerate result too, so check the keypoints are
+    // real first. Gate on the whole set: one keypoint may sit on the left or top edge.
     float maxCoord = 0.f;
     for (size_t i = 0; i < inferred.size(); i++)
         maxCoord = std::max(maxCoord, std::max(inferred[i].x, inferred[i].y));
@@ -833,12 +823,7 @@ TEST_P(Test_Model, SegmentBatch)
     ASSERT_EQ(exp.type(), CV_8U);
 
     std::vector<Mat> frames;
-    for (const char* name : {"pose.png", "street.png"})
-    {
-        Mat img = imread(_tf(name));
-        ASSERT_FALSE(img.empty()) << name;
-        frames.push_back(img);
-    }
+    batchFrames({"pose.png", "street.png"}, Size(), frames);
 
     SegmentationModel model(weights_file);
     model.setInputSize(Size(256, 256));
@@ -1029,12 +1014,7 @@ TEST_P(Test_Model, DetectBatch)
         Rect2d(333, 234, 84, 104), Rect2d(91, 185, 44, 137), Rect2d(231, 236, 22, 32)};
 
     std::vector<Mat> frames;
-    for (const char* name : {"dog416.png", "street.png"})
-    {
-        Mat img = imread(_tf(name));
-        ASSERT_FALSE(img.empty()) << name;
-        frames.push_back(img);
-    }
+    batchFrames({"dog416.png", "street.png"}, Size(), frames);
 
     DetectionModel model(weights_file);
     model.setInputSize(640, 640).setInputScale(1.0 / 255.0).setInputSwapRB(true);
@@ -1082,7 +1062,7 @@ TEST_P(Test_Model, DetectBatch)
 // Declaring what a model carries must reproduce what AUTO infers, on every axis.
 static void testOutputParams(const std::string& model, const std::string& image, int size,
                              const DetectionOutputParams& declared, Target targetId,
-                             const DetectionOutputParams& baseline = DetectionOutputParams())
+                             const DetectionOutputParams& minimal = DetectionOutputParams())
 {
     const std::string weights = _tf(model, false);
     Mat frame = imread(_tf(image));
@@ -1101,7 +1081,7 @@ static void testOutputParams(const std::string& model, const std::string& image,
         dm.detect(frame, classIds, confidences, boxes, 0.25f, 0.45f);
     };
 
-    detect(baseline);
+    detect(minimal);
     const std::vector<int> refClassIds = classIds;
     const std::vector<float> refConfs = confidences;
     const std::vector<Rect> refBoxes = boxes;
@@ -1118,70 +1098,71 @@ static void testOutputParams(const std::string& model, const std::string& image,
     }
 }
 
-typedef testing::TestWithParam<Target> Test_OutputParams_YOLOv8;
-TEST_P(Test_OutputParams_YOLOv8, declared_matches_inferred)
+// One model's declaration, next to the part of it inference cannot supply.
+struct OutputParamsCase
 {
-    testOutputParams("yolov8n.onnx", "dog416.png", 640,
-                     DetectionOutputParams(DNN_BOX_CENTER, DNN_CLS_SCORES, DNN_COORD_PIXELS,
-                                           DNN_ACT_NONE), GetParam());
-}
-INSTANTIATE_TEST_CASE_P(/**/, Test_OutputParams_YOLOv8,
-                        testing::ValuesIn(getAvailableTargets(DNN_BACKEND_OPENCV)));
+    const char* name;
+    const char* model;
+    int size;
+    DetectionOutputParams declared;
+    DetectionOutputParams minimal;
+    bool heavy;                   // needs a gigabyte and does not belong in a short run
+};
 
-typedef testing::TestWithParam<Target> Test_OutputParams_YOLO26n;
-TEST_P(Test_OutputParams_YOLO26n, declared_matches_inferred)
+static std::ostream& operator<<(std::ostream& os, const OutputParamsCase& c)
 {
-    testOutputParams("onnx/models/yolo26n.onnx", "dog416.png", 640,
-                     DetectionOutputParams(DNN_BOX_CORNER, DNN_CLS_INDEX, DNN_COORD_PIXELS,
-                                           DNN_ACT_NONE), GetParam());
+    return os << c.name;
 }
-INSTANTIATE_TEST_CASE_P(/**/, Test_OutputParams_YOLO26n,
-                        testing::ValuesIn(getAvailableTargets(DNN_BACKEND_OPENCV)));
 
-typedef testing::TestWithParam<Target> Test_OutputParams_RTDETR;
-TEST_P(Test_OutputParams_RTDETR, declared_matches_inferred)
+static std::vector<OutputParamsCase> outputParamsCases()
 {
-    applyTestTag(CV_TEST_TAG_MEMORY_1GB, CV_TEST_TAG_VERYLONG);
-    testOutputParams("onnx/models/rtdetr-l.onnx", "dog416.png", 640,
-                     DetectionOutputParams(DNN_BOX_CENTER, DNN_CLS_SCORES, DNN_COORD_NORMALIZED,
-                                           DNN_ACT_NONE), GetParam());
+    return {
+        // A fused row wider than an embedded-NMS row could carry an objectness column, so the
+        // class form has to be stated; the other three axes are still inferred around it.
+        {"YOLOv8", "yolov8n.onnx", 640,
+         DetectionOutputParams(DNN_BOX_CENTER, DNN_CLS_SCORES, DNN_COORD_PIXELS, DNN_ACT_NONE),
+         DetectionOutputParams(DNN_BOX_AUTO, DNN_CLS_SCORES), false},
+        {"RTDETR", "onnx/models/rtdetr-l.onnx", 640,
+         DetectionOutputParams(DNN_BOX_CENTER, DNN_CLS_SCORES, DNN_COORD_NORMALIZED,
+                               DNN_ACT_NONE),
+         DetectionOutputParams(DNN_BOX_AUTO, DNN_CLS_SCORES), true},
+        // Corner boxes with a score block are the one shape the row structure cannot resolve.
+        {"YOLONas", "onnx/models/yolo_nas_s.onnx", 640,
+         DetectionOutputParams(DNN_BOX_CORNER, DNN_CLS_SCORES, DNN_COORD_PIXELS, DNN_ACT_NONE),
+         DetectionOutputParams(DNN_BOX_CORNER), false},
+        // The rest state nothing: an index row and a split head leave no axis ambiguous.
+        {"YOLO26n", "onnx/models/yolo26n.onnx", 640,
+         DetectionOutputParams(DNN_BOX_CORNER, DNN_CLS_INDEX, DNN_COORD_PIXELS, DNN_ACT_NONE),
+         DetectionOutputParams(), false},
+        {"RFDETR", "onnx/models/rfdetr.onnx", 560,
+         DetectionOutputParams(DNN_BOX_CENTER, DNN_CLS_SCORES, DNN_COORD_NORMALIZED,
+                               DNN_ACT_SIGMOID),
+         DetectionOutputParams(), true},
+        {"YOLO26nDynbatch", "onnx/models/yolo26n_dynbatch.onnx", 640,
+         DetectionOutputParams(DNN_BOX_CENTER, DNN_CLS_SCORES, DNN_COORD_NORMALIZED,
+                               DNN_ACT_SIGMOID),
+         DetectionOutputParams(), false},
+    };
 }
-INSTANTIATE_TEST_CASE_P(/**/, Test_OutputParams_RTDETR,
-                        testing::ValuesIn(getAvailableTargets(DNN_BACKEND_OPENCV)));
 
-typedef testing::TestWithParam<Target> Test_OutputParams_RFDETR;
-TEST_P(Test_OutputParams_RFDETR, declared_matches_inferred)
+typedef testing::TestWithParam<tuple<OutputParamsCase, Target> > Test_OutputParams;
+TEST_P(Test_OutputParams, declared_matches_inferred)
 {
-    applyTestTag(CV_TEST_TAG_MEMORY_1GB, CV_TEST_TAG_VERYLONG);
-    testOutputParams("onnx/models/rfdetr.onnx", "dog416.png", 560,
-                     DetectionOutputParams(DNN_BOX_CENTER, DNN_CLS_SCORES, DNN_COORD_NORMALIZED,
-                                           DNN_ACT_SIGMOID), GetParam());
+    const OutputParamsCase& c = get<0>(GetParam());
+    if (c.heavy)
+        applyTestTag(CV_TEST_TAG_MEMORY_1GB, CV_TEST_TAG_VERYLONG);
+    testOutputParams(c.model, "dog416.png", c.size, c.declared, get<1>(GetParam()), c.minimal);
 }
-INSTANTIATE_TEST_CASE_P(/**/, Test_OutputParams_RFDETR,
-                        testing::ValuesIn(getAvailableTargets(DNN_BACKEND_OPENCV)));
-
-typedef testing::TestWithParam<Target> Test_OutputParams_YOLONas;
-TEST_P(Test_OutputParams_YOLONas, partial_declaration)
-{
-    // Corner boxes with a score block are the one shape the row structure cannot resolve, so
-    // the box form is declared; the other three axes must still be inferred around it.
-    testOutputParams("onnx/models/yolo_nas_s.onnx", "dog416.png", 640,
-                     DetectionOutputParams(DNN_BOX_CORNER), GetParam(),
-                     DetectionOutputParams(DNN_BOX_CORNER, DNN_CLS_SCORES, DNN_COORD_PIXELS,
-                                           DNN_ACT_NONE));
-}
-INSTANTIATE_TEST_CASE_P(/**/, Test_OutputParams_YOLONas,
-                        testing::ValuesIn(getAvailableTargets(DNN_BACKEND_OPENCV)));
-
-typedef testing::TestWithParam<Target> Test_OutputParams_YOLO26nDynbatch;
-TEST_P(Test_OutputParams_YOLO26nDynbatch, declared_matches_inferred)
-{
-    testOutputParams("onnx/models/yolo26n_dynbatch.onnx", "dog416.png", 640,
-                     DetectionOutputParams(DNN_BOX_CENTER, DNN_CLS_SCORES, DNN_COORD_NORMALIZED,
-                                           DNN_ACT_SIGMOID), GetParam());
-}
-INSTANTIATE_TEST_CASE_P(/**/, Test_OutputParams_YOLO26nDynbatch,
-                        testing::ValuesIn(getAvailableTargets(DNN_BACKEND_OPENCV)));
+INSTANTIATE_TEST_CASE_P(/**/, Test_OutputParams,
+    testing::Combine(testing::ValuesIn(outputParamsCases()),
+                     testing::ValuesIn(getAvailableTargets(DNN_BACKEND_OPENCV))),
+    [](const testing::TestParamInfo<Test_OutputParams::ParamType>& info)
+    {
+        std::ostringstream ss;
+        ss << get<0>(info.param).name << "_";
+        PrintTo(get<1>(info.param), &ss);
+        return ss.str();
+    });
 
 TEST_P(Test_Model, OutputFormatRejectsWrongDeclaration)
 {
@@ -1204,14 +1185,18 @@ TEST_P(Test_Model, OutputFormatRejectsWrongDeclaration)
         model.detect(frame, classIds, confidences, boxes, 0.25f, 0.45f);
     };
 
+    // SkipTestException is a cv::Exception, so a missing model inside EXPECT_THROW would pass.
+    const std::string v8 = _tf("yolov8n.onnx", false);
+
+    // 84 columns are as much a [box + objectness + 79 scores] row as a [box + 80 scores] one.
+    EXPECT_THROW(detect(v8, DetectionOutputParams()), cv::Exception);
+
     // A class-index row is 6 wide and yolov8n is 84 wide.
-    EXPECT_THROW(detect(_tf("yolov8n.onnx", false),
-                        DetectionOutputParams(DNN_BOX_AUTO, DNN_CLS_INDEX)), cv::Exception);
+    EXPECT_THROW(detect(v8, DetectionOutputParams(DNN_BOX_AUTO, DNN_CLS_INDEX)), cv::Exception);
 
     // Only a separate score output can carry an activation, and yolov8n fuses its scores in.
-    EXPECT_THROW(detect(_tf("yolov8n.onnx", false),
-                        DetectionOutputParams(DNN_BOX_AUTO, DNN_CLS_AUTO, DNN_COORD_AUTO,
-                                              DNN_ACT_SIGMOID)), cv::Exception);
+    EXPECT_THROW(detect(v8, DetectionOutputParams(DNN_BOX_AUTO, DNN_CLS_AUTO, DNN_COORD_AUTO,
+                                                  DNN_ACT_SIGMOID)), cv::Exception);
 
     // yolo_nas_s already emits probabilities, so asking for a sigmoid must change the scores.
     const std::string nas = _tf("onnx/models/yolo_nas_s.onnx", false);
@@ -1296,12 +1281,7 @@ TEST_P(Test_Model, EstimatePosesBatch)
                                              Rect2d(100, 185, 35, 137)};
 
     std::vector<Mat> frames;
-    for (const char* name : {"pose.png", "street.png"})
-    {
-        Mat img = imread(_tf(name));
-        ASSERT_FALSE(img.empty()) << name;
-        frames.push_back(img);
-    }
+    batchFrames({"pose.png", "street.png"}, Size(), frames);
 
     KeypointsModel model(weights_file);
     model.setInputSize(640, 640).setInputScale(1.0 / 255.0).setInputSwapRB(true);
@@ -2050,19 +2030,20 @@ static void testDetectionModel(const std::string& model, const std::string& imag
                                 const std::vector<Rect2d>& refBoxes, Target targetId,
                                 float confThreshold = 0.25f,
                                 const DetectionOutputParams& declared = DetectionOutputParams(),
-                                bool nmsAcrossClasses = false, bool inferable = true)
+                                bool nmsAcrossClasses = false,
+                                const DetectionOutputParams& minimal = DetectionOutputParams())
 {
     Net net = readNetFromONNX(_tf(model, false));
 
     Mat frame = imread(_tf(image));
     ASSERT_FALSE(frame.empty());
 
-    // The reference holds whether the encoding is inferred or declared, unless the row shape
-    // cannot carry the box form, in which case only a declaration can reach it.
-    const DetectionOutputParams passes[] = {DetectionOutputParams(), declared};
-    for (int p = inferable ? 0 : 1; p < 2; p++)
+    // Every axis the minimal pass leaves at AUTO must infer what the full declaration states,
+    // so both reach the same reference.
+    const DetectionOutputParams passes[] = {minimal, declared};
+    for (int p = 0; p < 2; p++)
     {
-        SCOPED_TRACE(p == 0 ? "inferred" : "declared");
+        SCOPED_TRACE(p == 0 ? "minimal" : "declared");
 
         DetectionModel dm(net);
         dm.setInputSize(size, size).setInputScale(1.0 / 255.0).setInputSwapRB(true);
@@ -2107,7 +2088,8 @@ TEST_P(Test_DetectionModel_YOLOv8, Accuracy)
                        refClassIds, refScores, refBoxes, targetId, /*confThreshold=*/0.25f,
                        DetectionOutputParams(DNN_BOX_CENTER, DNN_CLS_SCORES, DNN_COORD_PIXELS,
                                              DNN_ACT_NONE),
-                       /*nmsAcrossClasses=*/true);
+                       /*nmsAcrossClasses=*/true,
+                       DetectionOutputParams(DNN_BOX_AUTO, DNN_CLS_SCORES));
 }
 INSTANTIATE_TEST_CASE_P(/**/, Test_DetectionModel_YOLOv8,
                         testing::ValuesIn(getAvailableTargets(DNN_BACKEND_OPENCV)));
@@ -2157,7 +2139,9 @@ TEST_P(Test_DetectionModel_RTDETR, Accuracy)
     testDetectionModel("onnx/models/rtdetr-l.onnx", "dog416.png", 640,
                        refClassIds, refScores, refBoxes, targetId, /*confThreshold=*/0.5f,
                        DetectionOutputParams(DNN_BOX_CENTER, DNN_CLS_SCORES,
-                                             DNN_COORD_NORMALIZED, DNN_ACT_NONE));
+                                             DNN_COORD_NORMALIZED, DNN_ACT_NONE),
+                       /*nmsAcrossClasses=*/false,
+                       DetectionOutputParams(DNN_BOX_AUTO, DNN_CLS_SCORES));
 }
 INSTANTIATE_TEST_CASE_P(/**/, Test_DetectionModel_RTDETR,
                         testing::ValuesIn(getAvailableTargets(DNN_BACKEND_OPENCV)));
@@ -2212,7 +2196,7 @@ TEST_P(Test_DetectionModel_YOLONas, Accuracy)
                        refClassIds, refScores, refBoxes, targetId, /*confThreshold=*/0.25f,
                        DetectionOutputParams(DNN_BOX_CORNER, DNN_CLS_SCORES, DNN_COORD_PIXELS,
                                              DNN_ACT_NONE),
-                       /*nmsAcrossClasses=*/false, /*inferable=*/false);
+                       /*nmsAcrossClasses=*/false, DetectionOutputParams(DNN_BOX_CORNER));
 }
 INSTANTIATE_TEST_CASE_P(/**/, Test_DetectionModel_YOLONas,
                         testing::ValuesIn(getAvailableTargets(DNN_BACKEND_OPENCV)));

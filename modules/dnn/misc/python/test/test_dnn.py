@@ -483,7 +483,7 @@ class dnn_test(NewOpenCVTests):
         model.setInputParams(size=(224, 224), scale=1.0 / 255)
 
         # predict() and its batched overload share a name in C++, so the bindings rename the
-        # second one and no C++ test can reach it.
+        # second one; this exercises the renamed binding, not a separate implementation.
         outs = model.predictBatch(frames)
         self.assertEqual(outs[0].shape[0], len(frames))
 

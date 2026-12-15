@@ -669,17 +669,26 @@ struct HeadLayout
     bool cornerBox = false;      // x1, y1, x2, y2 rather than cx, cy, w, h
 
     static HeadLayout from(const AnchorFreeLayout& layout, int nm,
-                           const DetectionOutputParams& params, float confThreshold)
+                           const DetectionOutputParams& params, float confThreshold, bool merged)
     {
+        const int detWidth = layout.C - nm;
+        CV_CheckGE(detWidth, 5, "a detection row is at least [box(4) + one score]");
+        // Past the 6 columns an embedded-NMS row takes, [box, scores] and [box, objectness,
+        // scores] are the same width. A split head carries its boxes apart, leaving only scores.
+        if (params.classForm == DNN_CLS_AUTO && !merged)
+            CV_Check(detWidth, detWidth <= 6,
+                     "a fused detection row this wide may be [box + class scores] or "
+                     "[box + objectness + class scores]; the second is not supported, declare "
+                     "DNN_CLS_SCORES for the first");
+
         HeadLayout head;
         head.explicitClass = params.classForm == DNN_CLS_AUTO
                            ? lastChannelIsClassIndex(layout, nm)
                            : params.classForm == DNN_CLS_INDEX;
         if (head.explicitClass)
-            CV_CheckEQ(layout.C - nm, 6, "a class-index row is "
-                       "[box(4) + score + class index]");
+            CV_CheckEQ(detWidth, 6, "a class-index row is [box(4) + score + class index]");
 
-        const int lastScore = head.explicitClass ? 4 : layout.C - nm - 1;
+        const int lastScore = head.explicitClass ? 4 : detWidth - 1;
         head.normalized = params.coordSpace == DNN_COORD_AUTO
                         ? boxesAreNormalized(layout, lastScore, confThreshold)
                         : params.coordSpace == DNN_COORD_NORMALIZED;
@@ -700,7 +709,6 @@ void decodeRows(const AnchorFreeLayout& layout, const HeadLayout& head, int b,
                  int numClasses, float confThreshold, const Size& blobSize,
                  std::vector<AnchorDetection>& detections)
 {
-    CV_CheckGE(layout.C, 4 + numClasses, "Anchor-free head: not enough channels for the requested class count");
     detections.clear();
     const float sx = head.normalized ? (float)blobSize.width : 1.f;
     const float sy = head.normalized ? (float)blobSize.height : 1.f;
@@ -1021,7 +1029,7 @@ void posesFromOutput(const Mat& out, const std::vector<Size>& frameSizes, const 
     const int detWidth = poseDetWidth(layout, params);
     const int numKeypoints = poseKeypointCount(layout, detWidth);
     const HeadLayout head = HeadLayout::from(layout, /*nm=*/3 * numKeypoints, params,
-                                             confThreshold);
+                                             confThreshold, /*merged=*/false);
 
     keypoints.clear();
     boxes.clear();
@@ -1056,7 +1064,7 @@ void instancesFromOutputs(const Mat& det, const Mat& proto, const std::vector<Si
     CV_CheckEQ(proto.size[0], (int)frameSizes.size(),
                "segmentInstances: the prototypes hold a different number of samples");
     const HeadLayout head = HeadLayout::from(layout, /*nm=*/proto.size[1], params,
-                                             confThreshold);
+                                             confThreshold, /*merged=*/false);
 
     masks.clear();
     classIds.clear();
@@ -1098,8 +1106,6 @@ static void keypointsFromOutput(const Mat& output, int b, const Size& blobSize,
         int width = output.size[3];
 
         // A heatmap covers the blob, so padded bars have to come off before the frame scale.
-        // An empty blob size means the frame size, as in blobFromImagesWithParams().
-        const Size blob = blobSize == Size() ? frameSize : blobSize;
         std::vector<Point2f> blobPts;
         std::vector<bool> found;
 
@@ -1113,12 +1119,12 @@ static void keypointsFromOutput(const Mat& output, int b, const Size& blobSize,
             double prob;
             minMaxLoc(probMap, NULL, &prob, NULL, &maxLoc);
             found.push_back(prob > thresh);
-            blobPts.push_back(Point2f(maxLoc.x * blob.width / (float)width,
-                                      maxLoc.y * blob.height / (float)height));
+            blobPts.push_back(Point2f(maxLoc.x * blobSize.width / (float)width,
+                                      maxLoc.y * blobSize.height / (float)height));
         }
 
         Image2BlobParams param;
-        param.size = blob;
+        param.size = blobSize;
         param.paddingmode = paddingMode;
         param.blobPointsToImagePoints(blobPts, points, frameSize);
         for (size_t i = 0; i < points.size(); i++)
@@ -1209,7 +1215,6 @@ SegmentationModel::SegmentationModel(const String& model, const String& config)
 
 SegmentationModel::SegmentationModel(const Net& network) : Model(network) {}
 
-// maxVal aliases channel 0 of sample b, so the running maximum needs no extra buffer.
 static void argmaxOverChannels(const Mat& score, int b, Mat& classIds)
 {
     const int chns = score.size[1];
@@ -1535,7 +1540,7 @@ void DetectionModel::detect(InputArray frame, CV_OUT std::vector<int>& classIds,
         AnchorFreeLayout layout = AnchorFreeLayout::from(out);
         CV_CheckEQ(layout.B, 1, "detect: the net returned more than one sample for one image");
         const HeadLayout head = HeadLayout::from(layout, /*nm=*/0, impl->outputParams,
-                                                 confThreshold);
+                                                 confThreshold, joined);
         SampleDecode d = decodeSample(layout, head, /*b=*/0, /*nm=*/0, impl->size,
                                        impl->paddingMode, Size(frameWidth, frameHeight),
                                        confThreshold, nmsThreshold, getNmsAcrossClasses());
@@ -1578,7 +1583,7 @@ void DetectionModel::detect(InputArrayOfArrays frames,
     CV_CheckEQ(layout.B, (int)sizes.size(),
                "batched detect: the net returned a different number of samples");
     const HeadLayout head = HeadLayout::from(layout, /*nm=*/0, impl->outputParams,
-                                             confThreshold);
+                                             confThreshold, joined);
 
     classIds.clear();
     confidences.clear();

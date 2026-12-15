@@ -1555,7 +1555,7 @@ CV__DNN_INLINE_NS_BEGIN
      */
     enum ClassForm
     {
-        DNN_CLS_AUTO = 0,   //!< Default. Infer from the values.
+        DNN_CLS_AUTO = 0,   //!< Default. Infer from the values, where the row shape allows it.
         DNN_CLS_SCORES = 1, //!< One score per class; the winner is the argmax.
         DNN_CLS_INDEX = 2,  //!< One score followed by one class index.
     };
@@ -1584,9 +1584,15 @@ CV__DNN_INLINE_NS_BEGIN
 
     /** @brief How a detection network writes one row of its output.
      *
-     * Each field is an independent property of the export and defaults to inferring itself: the
-     * box form from the row shape, the rest from the values. Declare only the ones you know. The
+     * Each field is a property of the export and defaults to inferring itself from the output,
+     * so declare only the ones you know. The axes are not independent: left at AUTO, the box
+     * form follows the class form, corners for an index row and centres for a score block. The
      * output is 3D, [B, C, N] or [B, N, C], and the anchor axis must be the longer one.
+     *
+     * A head that fuses boxes and scores into one output must declare @ref ClassForm when more
+     * than six columns are left after any trailing keypoint or mask channels: [box, class
+     * scores] and [box, objectness, class scores] are then the same width, and reading one as
+     * the other shifts every class by one.
      *
      * A split head gives boxes and class scores as two outputs. The 4-wide one is the boxes; if
      * both are 4 wide, as in a four-class detector, the first is the boxes and
@@ -1676,15 +1682,15 @@ CV__DNN_INLINE_NS_BEGIN
          CV_WRAP Model& setInputSwapRB(bool swapRB);
 
          /** @brief Set the image padding mode used when resizing the frame to the network input size.
-          *  @param[in] mode Padding mode, @see ImagePaddingMode. Defaults to DNN_PMODE_NULL.
+          *  @param[in] mode Padding mode, see @ref ImagePaddingMode. Defaults to DNN_PMODE_NULL.
           *  @note This, setInputCrop() and setInputParams() all write the same setting, so the
           *  last call wins. YOLOv8-family exports expect DNN_PMODE_LETTERBOX.
          */
          CV_WRAP Model& setPaddingMode(ImagePaddingMode mode);
 
          /** @brief Declare how the network writes a detection row, instead of inferring it.
-          *  @param[in] params Output encoding, @see DetectionOutputParams. Fields left at their
-          *  AUTO default are still inferred.
+          *  @param[in] params Output encoding, see @ref DetectionOutputParams. Fields left at
+          *  their AUTO default are still inferred.
           *  @note Applies to detect(), estimatePoses() and segmentInstances().
           *  @note DNN_ACT_SIGMOID is rejected unless the scores arrive in their own output.
          */

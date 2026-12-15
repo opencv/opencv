@@ -560,6 +560,31 @@ TEST(blobFromImageWithParams_4ch, letter_box)
     EXPECT_EQ(0, cvtest::norm(targetBlob, blob, NORM_INF));
 }
 
+TEST(blobFromImageWithParams_CustomPadding, letter_box_roi)
+{
+    Mat parent(30, 20, CV_8UC3, Scalar::all(200));
+    Mat roi = parent(Rect(0, 10, 20, 10));
+
+    Image2BlobParams param;
+    param.size = Size(20, 20);
+    param.paddingmode = DNN_PMODE_LETTERBOX;
+    param.borderValue = Scalar::all(7);
+
+    // 20x10 into 20x20 scales by 1, so the resize is a copy and the ROI still points into its
+    // parent when the 5-row bars above and below it are filled.
+    Mat blob = dnn::blobFromImageWithParams(roi, param);
+    ASSERT_EQ(blob.dims, 4);
+    ASSERT_EQ(blob.size[2], 20);
+
+    const Mat bars(5, 20, CV_32F, Scalar::all(7));
+    for (int c = 0; c < 3; c++)
+    {
+        Mat plane(20, 20, CV_32F, blob.ptr<float>(0, c));
+        EXPECT_EQ(0, cvtest::norm(plane.rowRange(0, 5), bars, NORM_INF)) << "channel " << c;
+        EXPECT_EQ(0, cvtest::norm(plane.rowRange(15, 20), bars, NORM_INF)) << "channel " << c;
+    }
+}
+
 TEST(blobFromImagesWithParams_4ch, multi_image)
 {
     Mat img(10, 10, CV_8UC4, cv::Scalar(0, 1, 2, 3));
