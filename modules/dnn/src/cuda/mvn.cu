@@ -41,62 +41,74 @@ namespace raw {
         return val;
     }
 
-    // one block per row: compensated two-pass centered reduction avoids E[x^2] - mean^2 cancellation
+    constexpr int MEAN_SQ_DIFF_NUM_WARPS = MEAN_SQ_DIFF_BLOCK_SIZE / GPU_WARP_SIZE;
+    static_assert(MEAN_SQ_DIFF_NUM_WARPS > 0 && MEAN_SQ_DIFF_NUM_WARPS <= GPU_WARP_SIZE, "the warp partials must fit in one warp");
+
+    // sums a and b over the block; warp 0 holds the totals afterwards
+    __device__ __forceinline__ void block_reduce_sum2(float& a, float& b, float* partials_a, float* partials_b) {
+        const int warp = threadIdx.x / GPU_WARP_SIZE;
+        const int lane = threadIdx.x % GPU_WARP_SIZE;
+        a = warp_reduce_sum(a);
+        b = warp_reduce_sum(b);
+        if (lane == 0) {
+            partials_a[warp] = a;
+            partials_b[warp] = b;
+        }
+        __syncthreads();
+        if (warp == 0) {
+            a = warp_reduce_sum(lane < MEAN_SQ_DIFF_NUM_WARPS ? partials_a[lane] : 0.f);
+            b = warp_reduce_sum(lane < MEAN_SQ_DIFF_NUM_WARPS ? partials_b[lane] : 0.f);
+        }
+    }
+
+    // One block per row. The first pass sums x and x^2, and M2 = sum(x^2) - sum(x) * mean multiplies their
+    // rounding error by 1 + mean^2 / var. Rows with mean^2 > 64 var, or whose sums overflow, are summed again
+    // from d = x - mean, and sum(d) corrects both mean and M2, as CPU normRefineMeanVar does.
     template <class T>
     __global__ __launch_bounds__(MEAN_SQ_DIFF_BLOCK_SIZE)
     void reduce_mean_sq_diff(Span<float> means, Span<float> sum_sq_diffs, View<T> input, size_type inner_size) {
-        constexpr int NUM_WARPS = MEAN_SQ_DIFF_BLOCK_SIZE / GPU_WARP_SIZE;
-        static_assert(NUM_WARPS > 0 && NUM_WARPS <= GPU_WARP_SIZE, "NUM_WARPS must fit in one warp");
-        __shared__ float warp_sums[NUM_WARPS];
-        __shared__ float warp_diffs[NUM_WARPS];
-        __shared__ float warp_sqrs[NUM_WARPS];
+        __shared__ float partials[4][MEAN_SQ_DIFF_NUM_WARPS];
+        __shared__ float first_mean;
+        __shared__ bool sum_again;
 
         const index_type outer_idx = blockIdx.x;
         const index_type row_start = outer_idx * inner_size;
-        const int warp = threadIdx.x / GPU_WARP_SIZE;
-        const int lane = threadIdx.x % GPU_WARP_SIZE;
 
-        float sum = 0.f;
-        for (auto i : block_stride_range<MEAN_SQ_DIFF_BLOCK_SIZE>(inner_size))
-            sum += static_cast<float>(input[row_start + i]);
-
-        sum = warp_reduce_sum(sum);
-        if (lane == 0)
-            warp_sums[warp] = sum;
-        __syncthreads();
-
-        if (warp == 0) {
-            sum = warp_reduce_sum(lane < NUM_WARPS ? warp_sums[lane] : 0.f);
-            if (lane == 0)
-                warp_sums[0] = sum / inner_size;
+        float sum = 0.f, sqr_sum = 0.f;
+        for (auto i : block_stride_range<MEAN_SQ_DIFF_BLOCK_SIZE>(inner_size)) {
+            const float x = static_cast<float>(input[row_start + i]);
+            sum += x;
+            sqr_sum += x * x;
+        }
+        block_reduce_sum2(sum, sqr_sum, partials[0], partials[1]);
+        if (threadIdx.x == 0) {
+            const float mean = sum / inner_size;
+            const float m2 = sqr_sum - sum * mean;
+            sum_again = !(isfinite(m2) && mean * mean * inner_size <= 64.f * m2);
+            first_mean = mean;
+            if (!sum_again) {
+                means[outer_idx] = mean;
+                sum_sq_diffs[outer_idx] = m2 < 0.f ? 0.f : m2;
+            }
         }
         __syncthreads();
-        const float mean0 = warp_sums[0];
+        if (!sum_again)
+            return;
 
-        float diff_sum = 0.f, sqr_sum = 0.f;
+        const float mean0 = first_mean;
+        float diff_sum = 0.f;
+        sqr_sum = 0.f;
         for (auto i : block_stride_range<MEAN_SQ_DIFF_BLOCK_SIZE>(inner_size)) {
             const float diff = static_cast<float>(input[row_start + i]) - mean0;
             diff_sum += diff;
             sqr_sum += diff * diff;
         }
-
-        diff_sum = warp_reduce_sum(diff_sum);
-        sqr_sum = warp_reduce_sum(sqr_sum);
-        if (lane == 0) {
-            warp_diffs[warp] = diff_sum;
-            warp_sqrs[warp] = sqr_sum;
-        }
-        __syncthreads();
-
-        if (warp == 0) {
-            const float dsum = warp_reduce_sum(lane < NUM_WARPS ? warp_diffs[lane] : 0.f);
-            const float m2_raw = warp_reduce_sum(lane < NUM_WARPS ? warp_sqrs[lane] : 0.f);
-            if (lane == 0) {
-                const float dmean = dsum / inner_size;
-                means[outer_idx] = mean0 + dmean;
-                const float m2 = m2_raw - dsum * dmean;
-                sum_sq_diffs[outer_idx] = m2 < 0.f ? 0.f : m2;
-            }
+        block_reduce_sum2(diff_sum, sqr_sum, partials[2], partials[3]);
+        if (threadIdx.x == 0) {
+            const float dmean = diff_sum / inner_size;
+            means[outer_idx] = mean0 + dmean;
+            const float m2 = sqr_sum - diff_sum * dmean;
+            sum_sq_diffs[outer_idx] = m2 < 0.f ? 0.f : m2;
         }
     }
 

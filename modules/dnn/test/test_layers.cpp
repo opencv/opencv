@@ -2785,11 +2785,13 @@ TEST_P(Layer_Test_CUDA_Norm_LargeOffset, CenteredVariance)
     // float holds a mean of 10000 to half an ulp, 2^-11; over stddev 1/sqrt(12), outputs move by ~1.7e-3
     const double l1 = 2.5e-3, lInf = 3e-3;
 
-    auto runCase = [&](const std::vector<int>& shape4d, int rows, int rowLen, const char* label)
+    auto runCase = [&](const std::vector<int>& shape4d, int rows, int rowLen, float offset, float spread,
+                       const std::string& caseName)
     {
+        const char* label = caseName.c_str();
         Mat x(shape4d, CV_32F);
-        randu(x, -0.5f, 0.5f);
-        x += Scalar(10000);
+        randu(x, -0.5f * spread, 0.5f * spread);
+        x += Scalar(offset);
 
         Net net;
         LayerParams lp;
@@ -2846,16 +2848,25 @@ TEST_P(Layer_Test_CUDA_Norm_LargeOffset, CenteredVariance)
         normAssert(ref, out, label, l1, lInf);
     };
 
+    // Offset 10000 (mean^2 / var = 1.2e9) and offset 1e19 (x^2 overflows float) make the kernel sum each row
+    // again from x - mean. Offset 2 (mean^2 / var = 48, under 64) keeps the first-pass sums. At 1e19 the
+    // spread keeps the mean's rounding, 2^39, near 1e-3 of the stddev, as at 10000.
+    const float offsets[] = {10000.f, 2.f, 1e19f};
+    const float spreads[] = {1.f, 1.f, 2e15f};
     const int groupDiv = (layerType == "GroupNormalization") ? 2 : 1;
-    // 1. Short row (< 256): 64 (or 128 for GroupNormalization)
-    runCase({2, 4, 8, 8}, 8 / groupDiv, 64 * groupDiv, "short row (< 256)");
-    // 2. Multi-stride row with non-multiple-of-256 tail: 517 = 2*256 + 5 (or 1034 for GroupNormalization)
-    runCase({2, 4, 1, 517}, 8 / groupDiv, 517 * groupDiv, "strided row with tail (517)");
-    // 3. Long row (1024 x 1024): float pass-1 sum drops mean digits, exercising sum(diff) correction
-    if (layerType == "GroupNormalization")
-        runCase({1, 2, 1024, 1024}, 2, 1024 * 1024, "long row (1024x1024)");
-    else
-        runCase({1, 1, 1024, 1024}, 1, 1024 * 1024, "long row (1024x1024)");
+    for (int k = 0; k < 3; k++)
+    {
+        const std::string at = cv::format(" at offset %g", offsets[k]);
+        // 1. Short row (< 256): 64 (or 128 for GroupNormalization)
+        runCase({2, 4, 8, 8}, 8 / groupDiv, 64 * groupDiv, offsets[k], spreads[k], "short row (< 256)" + at);
+        // 2. Multi-stride row with non-multiple-of-256 tail: 517 = 2*256 + 5 (or 1034 for GroupNormalization)
+        runCase({2, 4, 1, 517}, 8 / groupDiv, 517 * groupDiv, offsets[k], spreads[k], "strided row with tail (517)" + at);
+        // 3. Long row (1024 x 1024): float pass-1 sum drops mean digits, exercising sum(diff) correction
+        if (layerType == "GroupNormalization")
+            runCase({1, 2, 1024, 1024}, 2, 1024 * 1024, offsets[k], spreads[k], "long row (1024x1024)" + at);
+        else
+            runCase({1, 1, 1024, 1024}, 1, 1024 * 1024, offsets[k], spreads[k], "long row (1024x1024)" + at);
+    }
 }
 INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_CUDA_Norm_LargeOffset,
     testing::Combine(
