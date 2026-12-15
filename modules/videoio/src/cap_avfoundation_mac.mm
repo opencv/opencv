@@ -57,14 +57,15 @@
 
 class CVPixelBufferMatAllocator final : public cv::MatAllocator {
 public:
-    cv::UMatData* allocate(int, const int*, int, void*, size_t*, cv::AccessFlag, cv::UMatUsageFlags) const CV_OVERRIDE
+    cv::UMatData* allocate(int dims, const int* sizes, int type, void* data, size_t* step,
+                           cv::AccessFlag flags, cv::UMatUsageFlags usageFlags) const CV_OVERRIDE
     {
-        CV_Error(cv::Error::StsNotImplemented, "CVPixelBuffer allocator does not allocate");
+        return cv::Mat::getStdAllocator()->allocate(dims, sizes, type, data, step, flags, usageFlags);
     }
 
-    bool allocate(cv::UMatData*, cv::AccessFlag, cv::UMatUsageFlags) const CV_OVERRIDE
+    bool allocate(cv::UMatData* u, cv::AccessFlag flags, cv::UMatUsageFlags usageFlags) const CV_OVERRIDE
     {
-        return false;
+        return cv::Mat::getStdAllocator()->allocate(u, flags, usageFlags);
     }
 
     void deallocate(cv::UMatData* u) const CV_OVERRIDE
@@ -81,6 +82,32 @@ public:
 };
 
 static CVPixelBufferMatAllocator g_CVPixelBufferMatAllocator;
+
+// Only replace an unconstrained Mat header. Caller-owned storage (including
+// ROIs and custom allocators) must retain the usual OutputArray copy semantics.
+static bool canAssignBGRAFrame(cv::OutputArray arr)
+{
+    if (!arr.isMat() || arr.fixedSize() || arr.fixedType())
+        return false;
+
+    const cv::Mat& dst = arr.getMatRef();
+    if (dst.empty()) {
+        const cv::MatAllocator* allocator = dst.allocator ? dst.allocator : cv::Mat::getDefaultAllocator();
+        return allocator == cv::Mat::getStdAllocator() || allocator == &g_CVPixelBufferMatAllocator;
+    }
+
+    // A complete frame returned by this backend may be replaced by the next
+    // frame, but a derived view must remain a caller-selected destination.
+    if (!dst.u || dst.u->currAllocator != &g_CVPixelBufferMatAllocator ||
+        dst.allocator != &g_CVPixelBufferMatAllocator || dst.isSubmatrix() ||
+        dst.data != dst.u->origdata || dst.dims != 2 || dst.type() != CV_8UC4)
+        return false;
+
+    CVPixelBufferRef pixelBuffer = static_cast<CVPixelBufferRef>(dst.u->userdata);
+    return pixelBuffer && dst.rows == static_cast<int>(CVPixelBufferGetHeight(pixelBuffer)) &&
+           dst.cols == static_cast<int>(CVPixelBufferGetWidth(pixelBuffer)) &&
+           dst.step[0] == CVPixelBufferGetBytesPerRow(pixelBuffer);
+}
 
 static cv::Mat wrapCVPixelBufferBGRA(CVPixelBufferRef pixelBuffer)
 {
@@ -102,16 +129,22 @@ static cv::Mat wrapCVPixelBufferBGRA(CVPixelBufferRef pixelBuffer)
         return cv::Mat();
     }
 
-    cv::Mat result(height, width, CV_8UC4, baseAddress, rowBytes);
-    cv::UMatData* u = new cv::UMatData(&g_CVPixelBufferMatAllocator);
-    u->data = u->origdata = result.data;
-    u->size = rowBytes * static_cast<size_t>(height);
-    u->flags = cv::UMatData::USER_ALLOCATED;
-    u->userdata = pixelBuffer;
-    u->refcount = 1;
-    result.u = u;
-    result.allocator = &g_CVPixelBufferMatAllocator;
-    return result;
+    try {
+        cv::Mat result(height, width, CV_8UC4, baseAddress, rowBytes);
+        cv::UMatData* u = new cv::UMatData(&g_CVPixelBufferMatAllocator);
+        u->data = u->origdata = result.data;
+        u->size = rowBytes * static_cast<size_t>(height);
+        u->flags = cv::UMatData::USER_ALLOCATED;
+        u->userdata = pixelBuffer;
+        u->refcount = 1;
+        result.u = u;
+        result.allocator = &g_CVPixelBufferMatAllocator;
+        return result;
+    } catch (...) {
+        CVPixelBufferUnlockBaseAddress(pixelBuffer, 0);
+        CVBufferRelease(pixelBuffer);
+        throw;
+    }
 }
 
 
@@ -886,18 +919,16 @@ cv::Mat CvCaptureFile::retrieveFramePixelBuffer() {
         return cv::Mat();
     }
 
-    NSAutoreleasePool *localpool = [[NSAutoreleasePool alloc] init];
-
     OSType pixelFormat = CVPixelBufferGetPixelFormatType(mGrabbedPixels);
     if (mMode == CV_CAP_MODE_BGRA && pixelFormat == kCVPixelFormatType_32BGRA) {
         // Keep the capture-owned pixel buffer until the next grab, and reuse
         // the same wrapped Mat for repeated retrieve calls on this frame.
         if (mBGRAFrame.empty())
             mBGRAFrame = wrapCVPixelBufferBGRA(mGrabbedPixels);
-        [localpool drain];
         return mBGRAFrame;
     }
 
+    NSAutoreleasePool *localpool = [[NSAutoreleasePool alloc] init];
     CVPixelBufferLockBaseAddress(mGrabbedPixels, 0);
     uchar *baseaddress;
     size_t rowBytes;
@@ -1054,7 +1085,7 @@ bool CvCaptureFile::retrieveFrame_(int, cv::OutputArray arr) {
     cv::Mat res = retrieveFramePixelBuffer();
     if (res.empty())
         return false;
-    if (mMode == CV_CAP_MODE_BGRA) {
+    if (mMode == CV_CAP_MODE_BGRA && canAssignBGRAFrame(arr)) {
         // VideoCaptureBase may rotate the output in place. Never modify
         // the shared pixel buffer when metadata rotation is enabled.
         if (autorotate && getPreferredOrientationDegrees() % 360 != 0)
