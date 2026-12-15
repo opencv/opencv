@@ -231,6 +231,62 @@ OCL_INSTANTIATE_TEST_CASE_P(ImageProc, BoxFilter3x3_cols16_rows2,
                                 )
                            );
 
+OCL_TEST(BoxFilter, BorderWrap)
+{
+    Mat src32f(32, 32, CV_32FC1);
+    theRNG().fill(src32f, RNG::UNIFORM, 0.0, 255.0);
+    UMat usrc32f;
+    src32f.copyTo(usrc32f);
+
+    const int borders[] = { BORDER_WRAP, BORDER_WRAP | BORDER_ISOLATED };
+    for (int border : borders)
+    {
+        Mat dst;
+        UMat udst;
+        OCL_OFF(cv::boxFilter(src32f, dst, -1, Size(3, 3), Point(-1, -1), true, border));
+        OCL_ON(cv::boxFilter(usrc32f, udst, -1, Size(3, 3), Point(-1, -1), true, border));
+        EXPECT_LE(cv::norm(udst, dst, NORM_INF), 1e-5);
+    }
+
+    Mat src8u(32, 32, CV_8UC1);
+    theRNG().fill(src8u, RNG::UNIFORM, 0, 256);
+    UMat usrc8u, udst8u;
+    src8u.copyTo(usrc8u);
+    EXPECT_THROW(OCL_ON(cv::boxFilter(usrc8u, udst8u, -1, Size(3, 3), Point(-1, -1), true, BORDER_WRAP)), cv::Exception);
+}
+
+OCL_TEST(BoxFilter, InplaceAndSubmatrix)
+{
+    Mat parent(32, 32, CV_8UC1);
+    theRNG().fill(parent, RNG::UNIFORM, 0, 256);
+
+    const int ksizes[] = { 3, 5 };
+    const int borders[] = { BORDER_DEFAULT, BORDER_DEFAULT | BORDER_ISOLATED };
+    const Rect roi(8, 8, 16, 16);
+    Mat srcRoi = parent(roi);
+
+    for (int k : ksizes)
+    {
+        Mat dstRef;
+        OCL_OFF(cv::boxFilter(parent, dstRef, -1, Size(k, k), Point(-1, -1), true, BORDER_DEFAULT));
+        UMat usrcInplace;
+        parent.copyTo(usrcInplace);
+        OCL_ON(cv::boxFilter(usrcInplace, usrcInplace, -1, Size(k, k), Point(-1, -1), true, BORDER_DEFAULT));
+        EXPECT_LE(cv::norm(usrcInplace, dstRef, NORM_INF), 1.0);
+
+        for (int border : borders)
+        {
+            Mat dstRoiRef;
+            OCL_OFF(cv::boxFilter(srcRoi, dstRoiRef, -1, Size(k, k), Point(-1, -1), true, border));
+            UMat uparentInplace;
+            parent.copyTo(uparentInplace);
+            UMat uInplaceRoi = uparentInplace(roi);
+            OCL_ON(cv::boxFilter(uInplaceRoi, uInplaceRoi, -1, Size(k, k), Point(-1, -1), true, border));
+            EXPECT_LE(cv::norm(uInplaceRoi, dstRoiRef, NORM_INF), 1.0);
+        }
+    }
+}
+
 } } // namespace opencv_test::ocl
 
 #endif // HAVE_OPENCL
