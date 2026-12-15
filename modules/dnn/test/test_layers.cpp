@@ -2013,47 +2013,53 @@ INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_Reduce_all_axes, Combine(
     testing::Bool()
 ));
 
-TEST(Layer_Test_Reduce, singleton_axes_apply_the_operation)
+// op, input value, expected result
+typedef testing::TestWithParam<tuple<tuple<std::string, float, float>, bool, bool> >
+    Layer_Test_Reduce_singleton_axes;
+
+TEST_P(Layer_Test_Reduce_singleton_axes, apply_the_operation)
 {
     // Reducing a dimension of size 1 is not a no-op for SUM_SQUARE, L1, L2 and LOG_SUM:
     // the operation is still applied to the single element.
-    struct Case { const char* op; float value; float expected; };
-    const Case cases[] = {
-        { "SUM", -2.f, -2.f }, { "MEAN", -2.f, -2.f }, { "MAX", -2.f, -2.f },
-        { "MIN", -2.f, -2.f }, { "PROD", -2.f, -2.f }, { "SUM_SQUARE", -2.f, 4.f },
-        { "L1", -2.f, 2.f }, { "L2", -2.f, 2.f }, { "LOG_SUM", 2.f, std::log(2.f) },
-        { "LOG_SUM_EXP", 2.f, 2.f },
-    };
-    // all axes of a [1, 1] tensor, then only the first axis of a [1, 1] tensor
-    const std::vector<int> axesVariants[] = { {0, 1}, {0} };
+    const std::string op = get<0>(get<0>(GetParam()));
+    const float value = get<1>(get<0>(GetParam()));
+    const float expected = get<2>(get<0>(GetParam()));
+    const bool allAxes = get<1>(GetParam());  // both axes of a [1, 1] tensor, or only the first one
+    const int keepdims = get<2>(GetParam());
 
-    for (const Case& c : cases)
-    {
-        for (const std::vector<int>& axes : axesVariants)
-        {
-            for (int keepdims = 0; keepdims < 2; keepdims++)
-            {
-                Mat input(std::vector<int>{1, 1}, CV_32FC1, Scalar(c.value));
+    std::vector<int> axes = {0};
+    if (allAxes)
+        axes.push_back(1);
 
-                Net net;
-                LayerParams lp;
-                lp.type = "Reduce";
-                lp.name = "testReduceSingletonAxes";
-                lp.set("reduce", c.op);
-                lp.set("keepdims", keepdims);
-                lp.set("axes", DictValue::arrayInt(axes.data(), (int)axes.size()));
-                net.addLayerToPrev(lp.name, lp.type, lp);
-                net.setInput(input);
-                net.setPreferableBackend(DNN_BACKEND_OPENCV);
+    Mat input(std::vector<int>{1, 1}, CV_32FC1, Scalar(value));
 
-                Mat output = net.forward();
-                const std::string msg = cv::format("%s axes=%d keepdims=%d", c.op, (int)axes.size(), keepdims);
-                ASSERT_EQ(1u, output.total()) << msg;
-                EXPECT_NEAR(c.expected, output.ptr<float>()[0], 1e-5) << msg;
-            }
-        }
-    }
+    Net net;
+    LayerParams lp;
+    lp.type = "Reduce";
+    lp.name = "testReduceSingletonAxes";
+    lp.set("reduce", op);
+    lp.set("keepdims", keepdims);
+    lp.set("axes", DictValue::arrayInt(axes.data(), (int)axes.size()));
+    net.addLayerToPrev(lp.name, lp.type, lp);
+    net.setInput(input);
+    net.setPreferableBackend(DNN_BACKEND_OPENCV);
+
+    Mat output = net.forward();
+    ASSERT_EQ(1u, output.total());
+    EXPECT_NEAR(expected, output.ptr<float>()[0], 1e-5);
 }
+
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_Reduce_singleton_axes, Combine(
+    Values(make_tuple(std::string("SUM"), -2.f, -2.f), make_tuple(std::string("MEAN"), -2.f, -2.f),
+           make_tuple(std::string("MAX"), -2.f, -2.f), make_tuple(std::string("MIN"), -2.f, -2.f),
+           make_tuple(std::string("PROD"), -2.f, -2.f), make_tuple(std::string("SUM_SQUARE"), -2.f, 4.f),
+           make_tuple(std::string("L1"), -2.f, 2.f), make_tuple(std::string("L2"), -2.f, 2.f),
+           make_tuple(std::string("LOG_SUM"), 2.f, std::log(2.f)),
+           make_tuple(std::string("LOG_SUM_EXP"), 2.f, 2.f),
+           make_tuple(std::string("LOG_SUM_EXP"), 1000.f, 1000.f)),
+    testing::Bool(),
+    testing::Bool()
+));
 
 TEST(Layer_Test_Reduce, partial_singleton_axes_apply_the_operation)
 {

@@ -4,6 +4,7 @@
 
 #include "../precomp.hpp"
 #include <opencv2/dnn/shape_utils.hpp>
+#include <limits>
 
 #include "../op_cann.hpp"
 
@@ -230,17 +231,30 @@ public:
         }
     };
 
-    // FIXME: overflow caution
+    // Streaming log(sum(exp(a))): keep the running maximum and the sum of exp(a - max),
+    // so large inputs do not overflow.
     template <typename T>
     class ReduceLogSumExp : public ReduceBase<T> {
     public:
-        ReduceLogSumExp(size_t n, const T& init) : ReduceBase<T>(n, 0) {}
+        ReduceLogSumExp(size_t n, const T& init)
+            : ReduceBase<T>(n, 0), max_(-std::numeric_limits<double>::infinity()), sum_(0) {}
         void update(const T& a) override {
-            this->accumulator_ += static_cast<T>(std::exp(a));
+            const double v = static_cast<double>(a);
+            if (v > max_) {
+                sum_ = sum_ * std::exp(max_ - v) + 1;
+                max_ = v;
+            } else if (v == max_) {
+                sum_ += 1;
+            } else {
+                sum_ += std::exp(v - max_);
+            }
         }
         T get_value() override {
-            return static_cast<T>(std::log(this->accumulator_));
+            return static_cast<T>(max_ + std::log(sum_));
         }
+    private:
+        double max_;
+        double sum_;
     };
 
 
