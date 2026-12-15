@@ -44,9 +44,9 @@
 //M*/
 
 #include "precomp.hpp"
-#include "blend.hpp"
 #include "opencl_kernels_imgproc.hpp"
 #include "opencv2/core/hal/intrin.hpp"
+#include <climits>
 
 namespace cv {
 #if (CV_SIMD || CV_SIMD_SCALABLE)
@@ -298,6 +298,62 @@ int blendLinearSimd(const float* src1, const float* src2, const float* weights1,
 #endif
 
 template <typename T>
+static void blendLinearProcessRow(const T* src1_row, const T* src2_row,
+                                  const float* weights1_row, const float* weights2_row,
+                                  T* dst_row, int cols, int cn, int maxChunkPixels)
+{
+    CV_DbgAssert(cn > 0);
+    CV_DbgAssert(maxChunkPixels > 0 && maxChunkPixels <= INT_MAX / cn);
+
+    int pixelOffset = 0;
+    while (pixelOffset < cols)
+    {
+        const int pixelCount = std::min(cols - pixelOffset, maxChunkPixels);
+        const int width = pixelCount * cn;
+        const std::size_t elementOffset = static_cast<std::size_t>(pixelOffset) * cn;
+        const T* const src1_chunk = src1_row + elementOffset;
+        const T* const src2_chunk = src2_row + elementOffset;
+        T* const dst_chunk = dst_row + elementOffset;
+        const float* const weights1_chunk = weights1_row + pixelOffset;
+        const float* const weights2_chunk = weights2_row + pixelOffset;
+
+        int x = 0;
+        #if (CV_SIMD || CV_SIMD_SCALABLE)
+        x = blendLinearSimd(src1_chunk, src2_chunk, weights1_chunk, weights2_chunk, dst_chunk, x, width, cn);
+        #endif
+
+        for ( ; x < width; ++x)
+        {
+            const int x1 = x / cn;
+            const float w1 = weights1_chunk[x1], w2 = weights2_chunk[x1];
+            const float den = w1 + w2 + 1e-5f;
+            const float num = (src1_chunk[x] * w1 + src2_chunk[x] * w2);
+            dst_chunk[x] = saturate_cast<T>(num / den);
+        }
+
+        pixelOffset += pixelCount;
+    }
+}
+
+// Internal row-processing seam shared by the invoker and the focused chunking regression test.
+#ifdef OPENCV_IMGPROC_TESTS
+CV_EXPORTS void blendLinearProcessRowForTest(const Mat& src1, const Mat& src2,
+                                             const Mat& weights1, const Mat& weights2,
+                                             Mat& dst, int maxChunkPixels)
+{
+    const int cn = src1.channels();
+    CV_Assert(maxChunkPixels > 0 && maxChunkPixels <= INT_MAX / cn);
+    CV_Assert(src1.rows == 1 && src2.rows == 1 && weights1.rows == 1 && weights2.rows == 1 && dst.rows == 1);
+    CV_Assert(src1.cols == src2.cols && src1.cols == weights1.cols && src1.cols == weights2.cols && src1.cols == dst.cols);
+
+    if (src1.depth() == CV_8U)
+        blendLinearProcessRow(src1.ptr<uchar>(), src2.ptr<uchar>(), weights1.ptr<float>(), weights2.ptr<float>(), dst.ptr<uchar>(), src1.cols, cn, maxChunkPixels);
+    else
+        blendLinearProcessRow(src1.ptr<float>(), src2.ptr<float>(), weights1.ptr<float>(), weights2.ptr<float>(), dst.ptr<float>(), src1.cols, cn, maxChunkPixels);
+}
+#endif
+
+template <typename T>
 class BlendLinearInvoker :
         public ParallelLoopBody
 {
@@ -310,8 +366,8 @@ public:
 
     virtual void operator() (const Range & range) const CV_OVERRIDE
     {
-        int cn = src1->channels();
-        const int maxChunkPixels = detail::blendLinearGetMaxChunkPixels(cn);
+        const int cn = src1->channels();
+        const int maxChunkPixels = INT_MAX / cn;
 
         for (int y = range.start; y < range.end; ++y)
         {
@@ -321,32 +377,8 @@ public:
             const T * const src2_row = src2->ptr<T>(y);
             T * const dst_row = dst->ptr<T>(y);
 
-            int pixelOffset = 0;
-            detail::BlendLinearChunk chunk;
-            while (detail::blendLinearGetNextChunk(src1->cols, cn, maxChunkPixels, pixelOffset, chunk))
-            {
-                const T* const src1_chunk = src1_row + chunk.elementOffset;
-                const T* const src2_chunk = src2_row + chunk.elementOffset;
-                T* const dst_chunk = dst_row + chunk.elementOffset;
-                const float* const weights1_chunk = weights1_row + chunk.pixelOffset;
-                const float* const weights2_chunk = weights2_row + chunk.pixelOffset;
-
-                int x = 0;
-                #if (CV_SIMD || CV_SIMD_SCALABLE)
-                x = blendLinearSimd(src1_chunk, src2_chunk, weights1_chunk, weights2_chunk, dst_chunk, x, chunk.width, cn);
-                #endif
-
-                for ( ; x < chunk.width; ++x)
-                {
-                    int x1 = x / cn;
-                    float w1 = weights1_chunk[x1], w2 = weights2_chunk[x1];
-                    float den = (w1 + w2 + 1e-5f);
-                    float num = (src1_chunk[x] * w1 + src2_chunk[x] * w2);
-
-                    dst_chunk[x] = saturate_cast<T>(num / den);
-                }
-
-            }
+            blendLinearProcessRow(src1_row, src2_row, weights1_row, weights2_row, dst_row,
+                                  src1->cols, cn, maxChunkPixels);
         }
     }
 

@@ -20,6 +20,10 @@ ocv_add_dispatched_file(resize SSE4_1 AVX2 AVX512_ICL LASX)
 
 ocv_define_module(imgproc opencv_core opencv_geometry WRAP java objc python js)
 
+if(BUILD_TESTS AND TARGET opencv_test_imgproc)
+  ocv_target_compile_definitions(opencv_imgproc PRIVATE OPENCV_IMGPROC_TESTS=1)
+endif()
+
 ocv_module_include_directories(opencv_imgproc ${ZLIB_INCLUDE_DIRS})
 
 if(HAVE_IPP)
