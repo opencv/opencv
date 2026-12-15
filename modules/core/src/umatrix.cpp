@@ -702,7 +702,7 @@ void UMat::createOn(const accel::Device& device, const MatShape& _shape, int _ty
     setSize(*this, std::max(shape0.dims, 1), shape0.dims > 0 ? shape0.p : &one, 0, true);
     offset = 0;
     if (total() > 0)
-        u = device.impl()->allocator->allocate(device.impl(), dims, size.p, _type, step.p);
+        u = device.impl()->allocator->allocate(device.impl(), dims, size.p, _type, step.p, usageFlags);
     finalizeHdr(*this);
     addref();
     size.dims = dims = shape0.dims;
@@ -1505,6 +1505,16 @@ UMat& UMat::setTo(InputArray _value, InputArray _mask)
 
 UMat& UMat::operator = (const Scalar& s)
 {
+    if( empty() )
+        return *this;
+
+    const int64* is = (const int64*)&s.val[0];
+    if( is[0] == 0 && is[1] == 0 && is[2] == 0 && is[3] == 0 && channels() > 4 )
+    {
+        getMat(ACCESS_WRITE).setZero();
+        return *this;
+    }
+    CV_CheckLE(channels(), 4, "A non-zero cv::Scalar can only initialize matrices with at most 4 channels; use setTo(InputArray) instead");
     setTo(s);
     return *this;
 }

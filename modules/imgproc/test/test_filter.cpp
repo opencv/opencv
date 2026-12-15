@@ -1070,6 +1070,20 @@ TEST(Imgproc_Pyrdown, issue_12961)
 }
 
 
+typedef testing::TestWithParam<tuple<perf::MatDepth, int> > Imgproc_Laplacian_KernelType;
+
+// the 3x3 kernel used to be created with the source depth and filled with 9 doubles
+TEST_P(Imgproc_Laplacian_KernelType, unsupported_depth_throws)
+{
+    const int depth = get<0>(GetParam()), ksize = get<1>(GetParam());
+    Mat src(8, 8, CV_MAKETYPE(depth, 1), Scalar(1)), dst;
+    EXPECT_THROW(Laplacian(src, dst, -1, ksize), cv::Exception);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Imgproc_Laplacian_KernelType, testing::Combine(
+    testing::Values(CV_16F, CV_16BF, CV_Bool, CV_32U, CV_8F_E4M3FN, CV_8F_E4M3FNUZ),
+    testing::Values(1, 3)));
+
 // https://github.com/opencv/opencv/issues/16857
 TEST(Imgproc, filter_empty_src_16857)
 {
@@ -1656,8 +1670,9 @@ INSTANTIATE_TEST_CASE_P(Imgproc, Imgproc_BoxFilterInplaceROI, testing::Combine(
 TEST(Imgproc_BoxFilter, small_roi_parent_border)
 {
     const int borders[] = { BORDER_CONSTANT, BORDER_REPLICATE, BORDER_REFLECT, BORDER_REFLECT_101 };
-    const Rect rois[] = { Rect(7, 4, 1, 4), Rect(0, 6, 2, 2), Rect(6, 7, 2, 1), Rect(3, 3, 2, 4) };
-    const Size ksizes[] = { Size(5, 3), Size(3, 5), Size(5, 5), Size(2, 4) };
+    const Rect rois[] = { Rect(7, 4, 1, 4), Rect(0, 6, 2, 2), Rect(6, 7, 2, 1),
+                          Rect(3, 0, 2, 4), Rect(3, 3, 2, 4) };
+    const Size ksizes[] = { Size(5, 3), Size(3, 5), Size(3, 3), Size(5, 5), Size(2, 4) };
     for (int type : { CV_32FC1, CV_32FC3, CV_64FC1 })
     for (int border : borders)
     for (const Rect& r : rois)
@@ -1666,6 +1681,9 @@ TEST(Imgproc_BoxFilter, small_roi_parent_border)
     for (int ax = 0; ax < k.width; ax++)
     for (int inplace = 0; inplace < 2; inplace++)
     {
+        SCOPED_TRACE(testing::Message() << "type=" << typeToString(type) << " border=" << border
+                     << " roi=" << r << " ksize=" << k << " anchor=" << Point(ax, ay)
+                     << " inplace=" << inplace);
         Mat img(8, 8, type);
         randu(img, 0, 100);
         const int cn = img.channels();
@@ -1698,9 +1716,7 @@ TEST(Imgproc_BoxFilter, small_roi_parent_border)
             boxFilter(img(r), dst, -1, k, Point(ax, ay), false, border);
         Mat dst64;
         dst.convertTo(dst64, CV_64F);
-        EXPECT_LE(cvtest::norm(expected, dst64, NORM_INF), 1e-3)
-            << "type=" << typeToString(type) << " border=" << border << " roi=" << r << " ksize=" << k
-            << " anchor=" << Point(ax, ay) << " inplace=" << inplace;
+        EXPECT_LE(cvtest::norm(expected, dst64, NORM_INF), 1e-3);
     }
 }
 

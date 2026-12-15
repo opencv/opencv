@@ -77,7 +77,7 @@ struct SumSqr_SIMD<uchar, int, int>
         const int len0 = len & -VTraits<v_uint8>::vlanes();
         while(x < len0)
         {
-            const int len_tmp = min(x + 256*VTraits<v_uint16>::vlanes(), len0);
+            const int len_tmp = std::min(x + 256*VTraits<v_uint16>::vlanes(), len0);
             v_uint16 v_sum16 = vx_setzero_u16();
             for ( ; x < len_tmp; x += VTraits<v_uint8>::vlanes())
             {
@@ -169,7 +169,7 @@ struct SumSqr_SIMD<schar, int, int>
         const int len0 = len & -VTraits<v_int8>::vlanes();
         while (x < len0)
         {
-            const int len_tmp = min(x + 256 * VTraits<v_int16>::vlanes(), len0);
+            const int len_tmp = std::min(x + 256 * VTraits<v_int16>::vlanes(), len0);
             v_int16 v_sum16 = vx_setzero_s16();
             for (; x < len_tmp; x += VTraits<v_int8>::vlanes())
             {
@@ -586,6 +586,37 @@ static int sumsqr_(const T* src0, const uchar* mask, ST* sum, SQT* sqsum, int le
 }
 
 
+// See sumBool in sum.simd.hpp: the value counted is one, and one is its own square.
+static int sqsumBool( const uchar* src, const uchar* mask, int* sum, int* sqsum, int len, int cn )
+{
+    CV_INSTRUMENT_REGION();
+    if( !mask )
+    {
+        for( int i = 0; i < len; i++, src += cn )
+            for( int k = 0; k < cn; k++ )
+            {
+                int v = (int)(src[k] != 0);
+                sum[k] += v;
+                sqsum[k] += v;
+            }
+        return len;
+    }
+
+    int nzm = 0;
+    for( int i = 0; i < len; i++, src += cn )
+        if( mask[i] )
+        {
+            for( int k = 0; k < cn; k++ )
+            {
+                int v = (int)(src[k] != 0);
+                sum[k] += v;
+                sqsum[k] += v;
+            }
+            nzm++;
+        }
+    return nzm;
+}
+
 static int sqsum8u( const uchar* src, const uchar* mask, int* sum, int* sqsum, int len, int cn )
 { CV_INSTRUMENT_REGION(); return sumsqr_(src, mask, sum, sqsum, len, cn); }
 
@@ -622,6 +653,15 @@ static int sqsum64s( const int64* src, const uchar* mask, double* sum, double* s
 static int sqsum32u( const unsigned* src, const uchar* mask, double* sum, double* sqsum, int len, int cn )
 { CV_INSTRUMENT_REGION(); return sumsqr_(src, mask, sum, sqsum, len, cn); }
 
+// The 8-bit float depths accumulate the sum in float and the sum of squares in double, the
+// same split sqsum16f and sqsum16bf use. cv::sum and cv::mean have had CV_8F kernels since
+// the depths were added; getSumSqrFunc was left with a null in both slots.
+static int sqsum8f( const fp8_t* src, const uchar* mask, float* sum, double* sqsum, int len, int cn )
+{ CV_INSTRUMENT_REGION(); return sumsqr_(src, mask, sum, sqsum, len, cn); }
+
+static int sqsum8fnuz( const fp8a_t* src, const uchar* mask, float* sum, double* sqsum, int len, int cn )
+{ CV_INSTRUMENT_REGION(); return sumsqr_(src, mask, sum, sqsum, len, cn); }
+
 SumSqrFunc getSumSqrFunc(int depth)
 {
     CV_INSTRUMENT_REGION();
@@ -631,9 +671,11 @@ SumSqrFunc getSumSqrFunc(int depth)
         sumSqrWrap<ushort, int, double, sqsum16u>, sumSqrWrap<short, int, double, sqsum16s>,
         sumSqrWrap<int, double, double, sqsum32s>, sumSqrWrap<float, double, double, sqsum32f>,
         sumSqrWrap<double, double, double, sqsum64f>,
-        sumSqrWrap<hfloat, float, double, sqsum16f>, sumSqrWrap<bfloat, float, double, sqsum16bf>, 0,
+        sumSqrWrap<hfloat, float, double, sqsum16f>, sumSqrWrap<bfloat, float, double, sqsum16bf>,
+        sumSqrWrap<uchar, int, int, sqsumBool>,
         sumSqrWrap<uint64, double, double, sqsum64u>, sumSqrWrap<int64, double, double, sqsum64s>,
-        sumSqrWrap<unsigned, double, double, sqsum32u>, 0
+        sumSqrWrap<unsigned, double, double, sqsum32u>,
+        sumSqrWrap<fp8_t, float, double, sqsum8f>, sumSqrWrap<fp8a_t, float, double, sqsum8fnuz>
     };
 
     return sumSqrTab[depth];

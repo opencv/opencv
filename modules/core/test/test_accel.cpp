@@ -6,6 +6,7 @@
 
 #include "test_precomp.hpp"
 #include "opencv2/core/private/accel_backend.hpp"
+#include "opencv2/core/utils/configuration.private.hpp"
 
 // the emulated devices run their work on threads
 #if !defined(OPENCV_DISABLE_THREAD_SUPPORT)
@@ -197,39 +198,10 @@ public:
         return names[d];
     }
 
-    void* allocate(int d, size_t size) CV_OVERRIDE
-    {
-        std::lock_guard<std::mutex> lock(mem_);
-        Block* b = new Block();
-        b->device = d;
-        b->size = size;
-        b->storage.resize(size);
-        b->base = b->storage.data();
-        if (d == EMU_SHARED)
-            b->addr = (uintptr_t)b->base;   // the CPU and the device use the same address
-        else
-        {
-            b->addr = nextFake_;            // an address the CPU cannot use
-            nextFake_ += ((size >> 12) + 2) << 12;
-        }
-        blocks_[b->addr] = b;
-        live_[d]++;
-        return (void*)b->addr;
-    }
-
-    void deallocate(int d, void* handle) CV_OVERRIDE
-    {
-        std::lock_guard<std::mutex> lock(mem_);
-        std::map<uintptr_t, Block*>::iterator it = blocks_.find((uintptr_t)handle);
-        if (it == blocks_.end() || it->second->device != d)
-        {
-            violations_++;
-            return;
-        }
-        live_[d]--;
-        delete it->second;
-        blocks_.erase(it);
-    }
+    void* allocate(int d, size_t size) CV_OVERRIDE { return newBlock(d, size, false); }
+    void deallocate(int d, void* handle) CV_OVERRIDE { freeBlock(d, handle, false); }
+    void* allocateDeviceOnly(int d, size_t size) CV_OVERRIDE { return refuseDeviceOnly ? 0 : newBlock(d, size, true); }
+    void deallocateDeviceOnly(int d, void* handle) CV_OVERRIDE { freeBlock(d, handle, true); }
 
     void* hostAddress(int d, void* handle) CV_OVERRIDE
     {
@@ -288,6 +260,7 @@ public:
         delayUs = 0;
         throwNext = false;
         failNextAsync = false;
+        refuseDeviceOnly = false;
         violations_ = 0;
         resetCounters();
         clearErrors();
@@ -325,8 +298,10 @@ public:
     std::atomic<int> delayUs{0};               // each stream waits this long before every task
     std::atomic<bool> throwNext{false};        // the next operation throws
     std::atomic<bool> failNextAsync{false};    // the next operation fails on the device, later
+    std::atomic<bool> refuseDeviceOnly{false}; // allocateDeviceOnly() answers NULL, as a full carve-out does
     std::atomic<int> violations_{0};
     std::atomic<int> streamsCreated_{0};
+    std::atomic<int> deviceOnlyLive_{0};       // blocks from allocateDeviceOnly(), on every device
     std::atomic<uint64> h2d_{0}, d2h_{0}, d2d_{0};
     std::atomic<int> opsRun_[EMU_DEVICES];
     std::mutex mem_;    // held by every task while it touches device memory
@@ -334,13 +309,52 @@ public:
 private:
     struct Block
     {
-        Block() : device(0), addr(0), size(0), base(0) {}
+        Block() : device(0), addr(0), size(0), base(0), deviceOnly(false) {}
         int device;
         uintptr_t addr;
         size_t size;
         uchar* base;
+        bool deviceOnly;
         std::vector<uchar> storage;
     };
+
+    void* newBlock(int d, size_t size, bool deviceOnly)
+    {
+        std::lock_guard<std::mutex> lock(mem_);
+        Block* b = new Block();
+        b->device = d;
+        b->size = size;
+        b->deviceOnly = deviceOnly;
+        b->storage.resize(size);
+        b->base = b->storage.data();
+        if (d == EMU_SHARED && !deviceOnly)
+            b->addr = (uintptr_t)b->base;   // the CPU and the device use the same address
+        else
+        {
+            b->addr = nextFake_;            // an address the CPU cannot use
+            nextFake_ += ((size >> 12) + 2) << 12;
+        }
+        blocks_[b->addr] = b;
+        live_[d]++;
+        deviceOnlyLive_ += deviceOnly;
+        return (void*)b->addr;
+    }
+
+    //! a block freed on the wrong device or by the wrong deallocate is a violation
+    void freeBlock(int d, void* handle, bool deviceOnly)
+    {
+        std::lock_guard<std::mutex> lock(mem_);
+        std::map<uintptr_t, Block*>::iterator it = blocks_.find((uintptr_t)handle);
+        if (it == blocks_.end() || it->second->device != d || it->second->deviceOnly != deviceOnly)
+        {
+            violations_++;
+            return;
+        }
+        live_[d]--;
+        deviceOnlyLive_ -= deviceOnly;
+        delete it->second;
+        blocks_.erase(it);
+    }
 
     Block* find(uintptr_t addr, size_t len)
     {
@@ -657,6 +671,57 @@ TEST_F(Core_Accel, cpu_uses_memory_it_addresses_in_place)
     Mat expected;
     cv::flip(src, expected, 1);
     EXPECT_EQ(0, cvtest::norm(expected, toHost(dst), NORM_INF));
+}
+
+TEST_F(Core_Accel, device_only_memory_is_reached_through_a_host_copy)
+{
+    const accel::Device d = emuDevice(EMU_SHARED);
+    const Mat src = randomMat(Size(16, 8), CV_8UC3);
+    {
+        UMat in = src.upload(d), u;
+        u.createOn(d, src.size(), src.type(), USAGE_ALLOCATE_DEVICE_MEMORY);
+        EXPECT_EQ(1, emu().deviceOnlyLive_.load());
+        const UMatData* buffer = u.u;
+        in.copyTo(u);
+        EXPECT_EQ(buffer, u.u) << "a copy into it keeps the buffer";
+        cv::flip(u, u, 1);
+        Mat expected;
+        cv::flip(src, expected, 1);
+        emu().resetCounters();
+        {
+            Mat view = u.getMat(ACCESS_RW);
+            EXPECT_NE((uchar*)u.u->handle + u.offset, view.data) << "even on a device the CPU addresses";
+            EXPECT_EQ(0, cvtest::norm(expected, view, NORM_INF));
+            view.setTo(Scalar::all(7));
+        }
+        EXPECT_EQ(2 * src.total() * src.elemSize(), emu().transferred()) << "downloaded, then uploaded on unmap";
+        EXPECT_EQ(0, cvtest::norm(Mat(src.size(), src.type(), Scalar::all(7)), toHost(u), NORM_INF));
+    }
+    accel::synchronize(d);
+    EXPECT_EQ(0, emu().deviceOnlyLive_.load()) << "freed with deallocateDeviceOnly()";
+}
+
+TEST_F(Core_Accel, device_only_memory_falls_back_to_memory_the_cpu_addresses)
+{
+    const accel::Device d = emuDevice(EMU_SHARED);
+    const Mat src = randomMat(Size(16, 8), CV_8UC3);
+    const int before = emu().live(EMU_SHARED);
+    emu().refuseDeviceOnly = true;
+    {
+        UMat u;
+        u.createOn(d, src.size(), src.type(), USAGE_ALLOCATE_DEVICE_MEMORY);
+        EXPECT_EQ(0, emu().deviceOnlyLive_.load());
+        emu().resetCounters();
+        {
+            Mat view = u.getMat(ACCESS_WRITE);
+            EXPECT_EQ((uchar*)u.u->handle + u.offset, view.data) << "the fallback buffer is used in place";
+            src.copyTo(view);
+        }
+        EXPECT_EQ(0u, emu().transferred());
+        EXPECT_EQ(0, cvtest::norm(src, toHost(u), NORM_INF));
+    }
+    accel::synchronize(d);
+    EXPECT_EQ(before, emu().live(EMU_SHARED)) << "freed with deallocate(), not deallocateDeviceOnly()";
 }
 
 TEST_F(Core_Accel, in_place_calls_run_on_the_device)
@@ -1033,6 +1098,51 @@ TEST_F(Core_Accel, mat_calls_are_not_affected)
     EXPECT_EQ(0u, emu().transferred());
 }
 
+void checkFlipTransposeEveryElementSize(const accel::Device& d)
+{
+    for (int bytes : { 1, 2, 3, 4, 6, 8, 12, 16, 24, 32 })
+        for (bool oddOffset : { false, true })
+        {
+            SCOPED_TRACE(cv::format("bytes=%d oddOffset=%d", bytes, oddOffset));
+            const Mat src = randomMat(Size(37, 37), CV_8UC(bytes));
+            UMat u, storage;
+            if (oddOffset)
+            {
+                // The odd row step misaligns the view; the column offset remains a whole element
+                // so UMat::ndoffset() can describe it without rounding away a byte offset.
+                storage.createOn(d, Size(38 * bytes + 1, 39), CV_8UC1);
+                u = storage(Rect(bytes, 1, 37 * bytes, 37)).reshape(bytes);
+                src.copyTo(u);
+            }
+            else
+                u = src.upload(d);
+            for (int code = -1; code <= 1; ++code)
+            {
+                UMat output;
+                Mat expected;
+                cv::flip(src, expected, code);
+                cv::flip(u, output, code);
+                EXPECT_TRUE(output.u->hostCopyObsolete());
+                EXPECT_EQ(0, cvtest::norm(expected, toHost(output), NORM_INF));
+                cv::flip(u, u, code);
+                EXPECT_EQ(0, cvtest::norm(expected, toHost(u), NORM_INF));
+                src.copyTo(u);
+            }
+            UMat output;
+            cv::transpose(u, output);
+            EXPECT_TRUE(output.u->hostCopyObsolete());
+            EXPECT_EQ(0, cvtest::norm(src.t(), toHost(output), NORM_INF));
+            cv::transpose(u, u);
+            EXPECT_EQ(0, cvtest::norm(src.t(), toHost(u), NORM_INF));
+        }
+}
+
+TEST_F(Core_Accel, flip_transpose_every_element_size)
+{
+    checkFlipTransposeEveryElementSize(emuDevice(EMU_DISCRETE));
+    checkFlipTransposeEveryElementSize(emuDevice(EMU_SHARED));
+}
+
 #if defined(HAVE_CUDA) || defined(HAVE_HIP)
 
 accel::Device gpuDevice(const std::string& backend)
@@ -1052,6 +1162,62 @@ bool writtenByDevice(const UMat& m)
 }
 
 typedef testing::TestWithParam<std::string> Core_Accel_GPU;
+
+TEST_P(Core_Accel_GPU, kernels_are_launched)
+{
+    const accel::Device device = gpuDevice(GetParam());
+    accel::CoreOps* ops = device.ops<accel::CoreOps>("core");
+    ASSERT_TRUE(ops != 0);
+    Mat src = randomMat(Size(97, 129), CV_8UC4), expected;
+    UMat input = src.upload(device), flipped, transposed;
+    flipped.createOn(device, src.size(), src.type());
+    transposed.createOn(device, Size(src.rows, src.cols), src.type());
+    // The direct backend result is true only after a successful GPU launch. UMat flags
+    // alone cannot distinguish a launch from fallback on a shared-memory APU.
+    ASSERT_TRUE(ops->flip(input, flipped, 1, device.threadStream()));
+    ASSERT_TRUE(ops->transpose(input, transposed, device.threadStream()));
+    accel::synchronize(device);
+    cv::flip(src, expected, 1);
+    EXPECT_EQ(0, cvtest::norm(expected, toHost(flipped), NORM_INF));
+    EXPECT_EQ(0, cvtest::norm(src.t(), toHost(transposed), NORM_INF));
+}
+
+TEST_P(Core_Accel_GPU, flip_transpose_every_element_size)
+{
+    checkFlipTransposeEveryElementSize(gpuDevice(GetParam()));
+}
+
+TEST_P(Core_Accel_GPU, failed_jit_runs_on_the_cpu)
+{
+#ifndef OPENCV_TEST_ACCEL_CUDA_JIT
+    if (GetParam() == "cuda") throw SkipTestException("CUDA HAL uses AOT in this build");
+#endif
+#ifndef OPENCV_TEST_ACCEL_HIP_JIT
+    if (GetParam() == "hip") throw SkipTestException("HIP HAL uses AOT in this build");
+#endif
+    const char* key = GetParam() == "hip" ? "OPENCV_ACCEL_HIPRTC_LIBRARY" : "OPENCV_ACCEL_NVRTC_LIBRARY";
+    const String path = utils::getConfigurationParameterString(key, "");
+    if (path.find("/nonexistent/") != 0)
+        throw SkipTestException("run in a fresh JIT-enabled process with a /nonexistent/ compiler library override");
+    const accel::Device d = gpuDevice(GetParam());
+    const Mat src = randomMat(Size(31, 29), CV_8UC3);
+    UMat u = src.upload(d);
+    // Call the real GPU operation directly: it must decline before any launch, not throw.
+    accel::CoreOps* ops = d.ops<accel::CoreOps>("core");
+    ASSERT_TRUE(ops != 0);
+    for (int repeat = 0; repeat < 3; ++repeat)
+    {
+        UMat output;
+        output.createOn(d, src.size(), src.type());
+        EXPECT_FALSE(ops->flip(u, output, 1, d.threadStream()));
+        Mat expected;
+        cv::flip(src, expected, 1);
+        EXPECT_NO_THROW(cv::flip(u, output, 1));
+        EXPECT_EQ(0, cvtest::norm(expected, toHost(output), NORM_INF));
+        EXPECT_NO_THROW(cv::transpose(u, output));
+        EXPECT_EQ(0, cvtest::norm(src.t(), toHost(output), NORM_INF));
+    }
+}
 
 TEST_P(Core_Accel_GPU, flip_and_transpose)
 {
@@ -1100,6 +1266,24 @@ TEST_P(Core_Accel_GPU, in_place)
         EXPECT_EQ(0, cvtest::norm(square.t(), toHost(v), NORM_INF)) << typeToString(types[t]);
         EXPECT_EQ(0, cvtest::norm(rect.t(), toHost(w), NORM_INF)) << typeToString(types[t]);
     }
+}
+
+TEST_P(Core_Accel_GPU, device_only_memory)
+{
+    const accel::Device d = gpuDevice(GetParam());
+    const Mat src = randomMat(Size(333, 117), CV_8UC3);
+    UMat u;
+    u.createOn(d, src.size(), src.type(), USAGE_ALLOCATE_DEVICE_MEMORY);
+    src.upload(d).copyTo(u);
+    cv::flip(u, u, -1);
+    EXPECT_TRUE(writtenByDevice(u));
+    Mat expected;
+    cv::flip(src, expected, -1);
+    EXPECT_EQ(0, cvtest::norm(expected, toHost(u), NORM_INF));
+    u.getMat(ACCESS_WRITE).setTo(Scalar::all(3));
+    cv::flip(u, u, 0);
+    EXPECT_TRUE(writtenByDevice(u));
+    EXPECT_EQ(0, cvtest::norm(Mat(src.size(), src.type(), Scalar::all(3)), toHost(u), NORM_INF));
 }
 
 TEST_P(Core_Accel_GPU, unsupported_element_size_falls_back)

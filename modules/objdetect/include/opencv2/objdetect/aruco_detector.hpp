@@ -56,6 +56,7 @@ struct CV_EXPORTS_W_SIMPLE DetectorParameters {
         aprilTagMinWhiteBlackDiff = 5;
         aprilTagDeglitch = 0;
         detectInvertedMarker = false;
+        detectNestedMarkers = false;
         useAruco3Detection = false;
         minSideLengthCanonicalImg = 32;
         minMarkerLengthRatioOriginalImg = 0.0;
@@ -221,6 +222,16 @@ struct CV_EXPORTS_W_SIMPLE DetectorParameters {
      */
     CV_PROP_RW bool detectInvertedMarker;
 
+    /** @brief enable the detection of markers nested inside other markers. (default false)
+     *
+     * By default, when a marker is identified inside another candidate, the surrounding candidate is
+     * discarded as it is usually an outer contour of the same physical marker. Setting this flag keeps
+     * the surrounding candidates so that both the nested marker and the marker that contains it are
+     * returned. The cells of the containing marker that hold nested markers are not binary anymore, so
+     * the containing marker should belong to a dictionary with DICT_ENCODING_CELL_RATIO.
+     */
+    CV_PROP_RW bool detectNestedMarkers;
+
     /** @brief enable the new and faster Aruco detection strategy.
      *
      * Proposed in the paper:
@@ -235,7 +246,12 @@ struct CV_EXPORTS_W_SIMPLE DetectorParameters {
     /// range [0,1], eq (2) from paper. The parameter tau_i has a direct influence on the processing speed.
     CV_PROP_RW float minMarkerLengthRatioOriginalImg;
 
-    /// range [0,1], define the acceptable threshold when comparing the detected marker to the dictionary during marker identification.
+    /** @brief Maximum allowed difference between the observed and expected fractions of white pixels
+     * in a cell during marker identification (range [0,1], default 0.49).
+     *
+     * In a binary dictionary, a cell with exactly half its pixels white counts as an error for
+     * either bit at the default threshold. At 0.5 it matches either bit, which can increase false positives.
+     */
     CV_PROP_RW float validBitIdThreshold;
 };
 
@@ -483,6 +499,11 @@ CV_EXPORTS_W void drawDetectedMarkers(InputOutputArray image, InputArrayOfArrays
  * @param borderBits width of the marker border.
  *
  * This function returns a marker image in its canonical form (i.e. ready to be printed)
+ *
+ * For `DICT_ENCODING_CELL_RATIO` dictionaries, each cell is filled with the gray level
+ * 255 * ratio, not with content that produces this ratio. To print a composed marker, e.g. one
+ * hosting a nested marker, draw it yourself and build its entry with
+ * Dictionary::getCellRatiosFromImage().
  */
 CV_EXPORTS_W void generateImageMarker(const Dictionary &dictionary, int id, int sidePixels, OutputArray img,
                                       int borderBits = 1);

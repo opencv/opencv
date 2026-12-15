@@ -2,8 +2,12 @@
 // It is subject to the license terms in the LICENSE file found in the top-level directory
 // of this distribution and at http://opencv.org/license.html.
 #include "test_precomp.hpp"
+#if defined __APPLE__ && defined __MACH__ && (defined __aarch64__ || defined __arm64__)
+#include <sys/sysctl.h>
+#endif
 #include <cmath>
 #include <climits>
+#include <cstdlib>
 #include <limits>
 
 #include "opencv2/core/utils/logger.hpp"
@@ -1144,6 +1148,58 @@ TEST(Core_HardwareSupport, OutOfBounds) {
     EXPECT_TRUE(cv::getHardwareFeatureName(-1).empty());
     EXPECT_TRUE(cv::getHardwareFeatureName(CV_HARDWARE_MAX_FEATURE).empty());
     EXPECT_TRUE(cv::getHardwareFeatureName(652214343).empty());
+}
+
+TEST(Core_HardwareSupport, NeonFeatures) {
+    EXPECT_EQ(cv::String("NEON"), cv::getHardwareFeatureName(CV_CPU_NEON));
+    EXPECT_EQ(cv::String("NEON_FP16"), cv::getHardwareFeatureName(CV_CPU_NEON_FP16));
+    EXPECT_EQ(cv::String("NEON_DOTPROD"), cv::getHardwareFeatureName(CV_CPU_NEON_DOTPROD));
+    EXPECT_EQ(cv::String("NEON_BF16"), cv::getHardwareFeatureName(CV_CPU_NEON_BF16));
+    EXPECT_EQ(cv::String("SME"), cv::getHardwareFeatureName(CV_CPU_SME));
+#if !defined __ARM_NEON && !defined __aarch64__ && !defined __arm64__ && \
+    !defined __arm__ && !defined _M_ARM && !defined _M_ARM64 && !defined _M_ARM64EC
+    EXPECT_FALSE(cv::checkHardwareSupport(CV_CPU_NEON));
+    EXPECT_FALSE(cv::checkHardwareSupport(CV_CPU_NEON_FP16));
+    EXPECT_FALSE(cv::checkHardwareSupport(CV_CPU_NEON_DOTPROD));
+    EXPECT_FALSE(cv::checkHardwareSupport(CV_CPU_NEON_BF16));
+    EXPECT_FALSE(cv::checkHardwareSupport(CV_CPU_SME));
+#endif
+#if defined __APPLE__ && defined __MACH__ && (defined __aarch64__ || defined __arm64__)
+    const char* disabled = std::getenv("OPENCV_CPU_DISABLE");
+    if (cv::useOptimized() && (!disabled || disabled[0] == '\0'))
+    {
+        const auto querySysctlBool = [](const char* name, bool& supported) -> bool {
+            int value = 0;
+            size_t size = sizeof(value);
+            if (sysctlbyname(name, &value, &size, nullptr, 0) != 0 || size != sizeof(value))
+                return false;
+            supported = (value != 0);
+            return true;
+        };
+#if defined __ARM_NEON
+        EXPECT_TRUE(cv::checkHardwareSupport(CV_CPU_NEON));
+#if defined __ARM_FP && ((__ARM_FP & 0x2) != 0)
+        EXPECT_TRUE(cv::checkHardwareSupport(CV_CPU_FP16));
+#endif
+#endif
+        bool expected_fp16 = false;
+        const bool has_fp16_key = querySysctlBool("hw.optional.arm.FEAT_FP16", expected_fp16) ||
+                                  querySysctlBool("hw.optional.neon_fp16", expected_fp16);
+        EXPECT_EQ(has_fp16_key && expected_fp16, cv::checkHardwareSupport(CV_CPU_NEON_FP16));
+
+        bool expected_dotprod = false;
+        const bool has_dotprod_key = querySysctlBool("hw.optional.arm.FEAT_DotProd", expected_dotprod);
+        EXPECT_EQ(has_dotprod_key && expected_dotprod, cv::checkHardwareSupport(CV_CPU_NEON_DOTPROD));
+
+        bool expected_bf16 = false;
+        const bool has_bf16_key = querySysctlBool("hw.optional.arm.FEAT_BF16", expected_bf16);
+        EXPECT_EQ(has_bf16_key && expected_bf16, cv::checkHardwareSupport(CV_CPU_NEON_BF16));
+
+        bool expected_sme = false;
+        const bool has_sme_key = querySysctlBool("hw.optional.arm.FEAT_SME", expected_sme);
+        EXPECT_EQ(has_sme_key && expected_sme, cv::checkHardwareSupport(CV_CPU_SME));
+    }
+#endif
 }
 
 TEST(Core_KeyPoint, ConvertOutOfBounds) {

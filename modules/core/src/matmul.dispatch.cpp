@@ -65,7 +65,7 @@ static bool ocl_gemm_amdblas( InputArray matA, InputArray matB, double alpha,
                       InputArray matC, double beta, OutputArray matD, int flags )
 {
     int type = matA.type(), esz = CV_ELEM_SIZE(type);
-    bool haveC = matC.kind() != cv::_InputArray::NONE;
+    bool haveC = beta != 0.0 && matC.kind() != cv::_InputArray::NONE;
     Size sizeA = matA.size(), sizeB = matB.size(), sizeC = haveC ? matC.size() : Size(0, 0);
     bool atrans = (flags & GEMM_1_T) != 0, btrans = (flags & GEMM_2_T) != 0, ctrans = (flags & GEMM_3_T) != 0;
 
@@ -170,7 +170,7 @@ static bool ocl_gemm( InputArray matA, InputArray matB, double alpha,
     if (!doubleSupport && depth == CV_64F)
         return false;
 
-    bool haveC = matC.kind() != cv::_InputArray::NONE;
+    bool haveC = beta != 0.0 && matC.kind() != cv::_InputArray::NONE;
     Size sizeA = matA.size(), sizeB = matB.size(), sizeC = haveC ? matC.size() : Size(0, 0);
     bool atrans = (flags & GEMM_1_T) != 0, btrans = (flags & GEMM_2_T) != 0, ctrans = (flags & GEMM_3_T) != 0;
 
@@ -653,6 +653,13 @@ void scaleAdd(InputArray _src1, double alpha, InputArray _src2, OutputArray _dst
 
     CV_OCL_RUN(_src1.dims() <= 2 && _src2.dims() <= 2 && _dst.isUMat(),
             ocl_scaleAdd(_src1, alpha, _src2, _dst, type))
+
+    // Everything but CV_32F/CV_64F is forwarded to addWeighted, which reports itself by name.
+    // Refuse CV_Bool here so the caller is told which function they actually called. Only
+    // CV_Bool: it is a type-policy decision in the expression compiler, not a missing kernel.
+    if( depth == CV_Bool )
+        CV_Error(Error::StsNotImplemented,
+                 "scaleAdd: CV_Bool inputs are not supported, convert the inputs to another type first");
 
     if( depth != CV_32F && depth != CV_64F )
     {
