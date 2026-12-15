@@ -1239,7 +1239,7 @@ TEST_P(Core_ReduceNarrow8U, matches_reference)
     Mat src = view.reshape(channels, rows);
     ASSERT_EQ(src.cols, cols);
     Mat dst;
-    cv::reduce(src, dst, 0, op, extrema ? -1 : ddepth);
+    cv::reduce(src, dst, 0, op, ddepth);
 
     Mat1d expected(1, values);
     for (int c = 0; c < values; c++)
@@ -1261,11 +1261,19 @@ TEST_P(Core_ReduceNarrow8U, matches_reference)
     EXPECT_LE(cvtest::norm(actual, expected, NORM_INF), tol);
 }
 
-INSTANTIATE_TEST_CASE_P(/**/, Core_ReduceNarrow8U,
+// MIN and MAX keep the source depth whatever ddepth says, so they run once with ddepth = -1.
+INSTANTIATE_TEST_CASE_P(sum, Core_ReduceNarrow8U,
     testing::Combine(testing::Values(Size(2, 1), Size(3, 1), Size(4, 1), Size(1, 2), Size(1, 3), Size(1, 4)),
                      testing::Values(1, 15, 16, 17, 255, 4099, 300001),
-                     testing::Values(REDUCE_SUM, REDUCE_AVG, REDUCE_MAX, REDUCE_MIN),
+                     testing::Values(REDUCE_SUM, REDUCE_AVG),
                      testing::Values((int)CV_32S, (int)CV_32F, (int)CV_64F),
+                     testing::Bool(), testing::Bool()));
+
+INSTANTIATE_TEST_CASE_P(extrema, Core_ReduceNarrow8U,
+    testing::Combine(testing::Values(Size(2, 1), Size(3, 1), Size(4, 1), Size(1, 2), Size(1, 3), Size(1, 4)),
+                     testing::Values(1, 15, 16, 17, 255, 4099, 300001),
+                     testing::Values(REDUCE_MAX, REDUCE_MIN),
+                     testing::Values(-1),
                      testing::Bool(), testing::Bool()));
 
 TEST(Core_Reduce, fp16_vector_keeps_matrix_output)

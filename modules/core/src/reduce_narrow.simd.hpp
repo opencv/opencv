@@ -150,6 +150,7 @@ static void reduceNarrowSumTo(const Mat& srcmat, Mat& dstmat)
             const size_t count = std::min(REDUCE_NARROW_BLOCK, npix - first);
             reduceNarrowSum8u<cn>(src + first * cn, count, part.data() + (size_t)b * cn);
         }
+        v_cleanup();
     });
     DT* dst = dstmat.ptr<DT>(0);
     for (int c = 0; c < cn; c++)
@@ -160,7 +161,6 @@ static void reduceNarrowSumTo(const Mat& srcmat, Mat& dstmat)
         // Integer destinations wrap like the generic kernel; floating ones round once.
         dst[c] = std::is_same<DT, int>::value ? (DT)(unsigned)sum : (DT)(double)sum;
     }
-    v_cleanup();
 }
 
 template<int cn, bool isMax>
@@ -178,6 +178,7 @@ static void reduceNarrowMinMaxTo(const Mat& srcmat, Mat& dstmat)
             const size_t count = std::min(REDUCE_NARROW_BLOCK, npix - first);
             reduceNarrowMinMax8u<cn, isMax>(src + first * cn, count, part.data() + (size_t)b * cn);
         }
+        v_cleanup();
     });
     uchar* dst = dstmat.ptr<uchar>(0);
     for (int c = 0; c < cn; c++)
@@ -187,7 +188,6 @@ static void reduceNarrowMinMaxTo(const Mat& srcmat, Mat& dstmat)
             v = isMax ? std::max(v, part[(size_t)b * cn + c]) : std::min(v, part[(size_t)b * cn + c]);
         dst[c] = v;
     }
-    v_cleanup();
 }
 
 template<int cn>
