@@ -19,7 +19,7 @@ public:
 
     Color ref = Color();
     Mat dist;
-    RGBBase_& cs;
+    std::shared_ptr<RGBBase_> cs;
     // Track initialization parameters for serialization
     ColorSpace csEnum;
     Mat mask;
@@ -124,7 +124,7 @@ public:
 };
 
 ColorCorrectionModel::Impl::Impl()
-    : cs(*GetCS::getInstance().getRgb(COLOR_SPACE_SRGB))
+    : cs(GetCS::getInstance().getRgb(COLOR_SPACE_SRGB))
     , csEnum(COLOR_SPACE_SRGB)
     , ccmType(CCM_LINEAR)
     , distance(DISTANCE_CIE2000)
@@ -172,7 +172,7 @@ void ColorCorrectionModel::Impl::calWeightsMasks(const Mat& weightsList_, double
     }
     else if (weightsCoeff_ != 0)
     {
-        pow(ref.toLuminant(cs.illumobserver), weightsCoeff_, weights);
+        pow(ref.toLuminant(cs->illumobserver), weightsCoeff_, weights);
     }
 
     // masks
@@ -232,10 +232,11 @@ void ColorCorrectionModel::Impl::initialLeastSquare(bool fit)
     else
     {
         pow(weights, 0.5, w);
-        Mat w_;
-        merge(std::vector<Mat> { w, w, w }, w_);
-        A = w_.mul(srcRgbl);
-        B = w_.mul(dstRgbl);
+        Mat wA, wB;
+        merge(std::vector<Mat>(srcRgbl.channels(), w), wA);
+        merge(std::vector<Mat>(dstRgbl.channels(), w), wB);
+        A = wA.mul(srcRgbl);
+        B = wB.mul(dstRgbl);
     }
     solve(A.reshape(1, A.rows), B.reshape(1, B.rows), ccm0, DECOMP_SVD);
 
@@ -267,7 +268,7 @@ double ColorCorrectionModel::Impl::calcLoss_(Color color)
 double ColorCorrectionModel::Impl::calcLoss(const Mat ccm_)
 {
     Mat converted = srcRgbl.reshape(1, 0) * ccm_;
-    Color color(converted.reshape(3, 0), *(cs.l));
+    Color color(converted.reshape(3, 0), *(cs->l));
     return calcLoss_(color);
 }
 
@@ -323,11 +324,12 @@ void ColorCorrectionModel::correctImage(InputArray src, OutputArray ref, bool is
     Mat linearImg = (p->linear)->linearize(normImg);
     Mat ccm = p->ccm.reshape(0, p->shape / 3);
     Mat imgCcm = multiple(p->prepare(linearImg), ccm);
-    if (islinear == true)
+    if (islinear)
     {
         imgCcm.copyTo(ref);
+        return;
     }
-    Mat imgCorrected = p->cs.fromLFunc(imgCcm, linearImg);
+    Mat imgCorrected = p->cs->fromLFunc(imgCcm, linearImg);
 
     imgCorrected *= 1.0/scale;
     imgCorrected.convertTo(imgCorrected, type);
@@ -372,7 +374,8 @@ ColorCorrectionModel::ColorCorrectionModel(InputArray src_, InputArray colors_, 
 
 void ColorCorrectionModel::setColorSpace(ColorSpace cs_)
 {
-    p->cs = *GetCS::getInstance().getRgb(cs_);
+    p->cs = GetCS::getInstance().getRgb(cs_);
+    p->csEnum = cs_;
 }
 void ColorCorrectionModel::setCcmType(CcmType ccmType_)
 {
@@ -426,11 +429,11 @@ Mat ColorCorrectionModel::compute()
 {
 
     Mat saturateMask = saturate(p->src, p->saturatedThreshold[0], p->saturatedThreshold[1]);
-    p->linear = getLinear(p->gamma, p->deg, p->src, p->ref, saturateMask, (p->cs), p->linearizationType);
+    p->linear = getLinear(p->gamma, p->deg, p->src, p->ref, saturateMask, *(p->cs), p->linearizationType);
     p->calWeightsMasks(p->weightsList, p->weightsCoeff, saturateMask);
     p->srcRgbl = p->linear->linearize(maskCopyTo(p->src, p->mask));
     p->ref.colors = maskCopyTo(p->ref.colors, p->mask);
-    p->dstRgbl = p->ref.to(*(p->cs.l)).colors;
+    p->dstRgbl = p->ref.to(*(p->cs->l)).colors;
 
     // make no change for CCM_LINEAR, make change for CCM_AFFINE.
     p->srcRgbl = p->prepare(p->srcRgbl);

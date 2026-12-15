@@ -398,5 +398,101 @@ TEST_P(Photo_ColorCorrection_Polyfit, read_rejects_inconsistent_polyfit)
 
 INSTANTIATE_TEST_CASE_P(/**/, Photo_ColorCorrection_Polyfit, PolyfitLinearization::all());
 
+TEST(Photo_ColorCorrection, setColorSpaceDoesNotCorruptSingletonAndSerializes)
+{
+    cv::ccm::ColorCorrectionModel srgbBefore(s / 255, cv::ccm::COLORCHECKER_MACBETH);
+    Mat ccmBefore = srgbBefore.compute();
+    Mat refBefore = srgbBefore.getRefLinearRGB().clone();
+
+    cv::ccm::ColorCorrectionModel adobeModel(s / 255, cv::ccm::COLORCHECKER_MACBETH);
+    adobeModel.setColorSpace(cv::ccm::COLOR_SPACE_ADOBE_RGB);
+    Mat ccmAdobe = adobeModel.compute();
+    EXPECT_GT(cv::norm(ccmAdobe, ccmBefore, NORM_INF), 1e-2);
+
+    // Default sRGB singleton must remain unmodified after another model switches color space.
+    cv::ccm::ColorCorrectionModel srgbAfter(s / 255, cv::ccm::COLORCHECKER_MACBETH);
+    Mat ccmAfter = srgbAfter.compute();
+    EXPECT_MAT_NEAR(ccmBefore, ccmAfter, 1e-12);
+    EXPECT_MAT_NEAR(refBefore, srgbAfter.getRefLinearRGB(), 1e-12);
+
+    // Serialization must preserve the non-default color space enum and image correction output.
+    FileStorage fsWrite("", FileStorage::WRITE | FileStorage::MEMORY);
+    adobeModel.write(fsWrite);
+    std::string yaml = fsWrite.releaseAndGetString();
+
+    FileStorage fsRead(yaml, FileStorage::READ | FileStorage::MEMORY);
+    int savedCsEnum = -1;
+    fsRead["ColorCorrectionModel"]["csEnum"] >> savedCsEnum;
+    EXPECT_EQ(savedCsEnum, (int)cv::ccm::COLOR_SPACE_ADOBE_RGB);
+
+    cv::ccm::ColorCorrectionModel loadedModel;
+    loadedModel.read(fsRead["ColorCorrectionModel"]);
+    fsRead.release();
+
+    const Mat img(4, 4, CV_8UC3, Scalar(40, 120, 200));
+    Mat outOrig, outLoaded;
+    adobeModel.correctImage(img, outOrig);
+    loadedModel.correctImage(img, outLoaded);
+    EXPECT_MAT_NEAR(outOrig, outLoaded, 0.0);
+}
+
+TEST(Photo_ColorCorrection, affineWithWeightCoeff)
+{
+    cv::ccm::ColorCorrectionModel model(s / 255, cv::ccm::COLORCHECKER_MACBETH);
+    model.setCcmType(cv::ccm::CCM_AFFINE);
+    model.setWeightCoeff(1.5);
+
+    Mat ccm;
+    ASSERT_NO_THROW(ccm = model.compute());
+    EXPECT_EQ(ccm.rows, 4);
+    EXPECT_EQ(ccm.cols, 3);
+    EXPECT_EQ(ccm.type(), CV_64F);
+    EXPECT_TRUE(std::isfinite(model.getLoss()));
+}
+
+TEST(Photo_ColorCorrection, affineWithWeightsList)
+{
+    Mat weightsList = Mat::ones(24, 1, CV_64F);
+    weightsList.at<double>(0, 0) = 2.0;
+    weightsList.at<double>(1, 0) = 0.0;
+
+    cv::ccm::ColorCorrectionModel model(s / 255, cv::ccm::COLORCHECKER_MACBETH);
+    model.setCcmType(cv::ccm::CCM_AFFINE);
+    model.setWeightsList(weightsList);
+
+    Mat ccm;
+    ASSERT_NO_THROW(ccm = model.compute());
+    EXPECT_EQ(ccm.rows, 4);
+    EXPECT_EQ(ccm.cols, 3);
+    EXPECT_EQ(ccm.type(), CV_64F);
+    EXPECT_TRUE(std::isfinite(model.getLoss()));
+}
+
+TEST(Photo_ColorCorrection, correctImageLinear)
+{
+    cv::ccm::ColorCorrectionModel model(s / 255, cv::ccm::COLORCHECKER_MACBETH);
+    Mat ccm = model.compute();
+
+    const Mat img(4, 4, CV_8UC3, Scalar(40, 120, 200));
+    Mat outLinear, outNonLinear;
+    model.correctImage(img, outLinear, true);
+    model.correctImage(img, outNonLinear, false);
+
+    EXPECT_EQ(outLinear.size(), img.size());
+    EXPECT_EQ(outLinear.type(), CV_64FC3);
+    EXPECT_EQ(outNonLinear.size(), img.size());
+    EXPECT_EQ(outNonLinear.type(), CV_8UC3);
+
+    // Verify linear output matches pow(RGB / 255, 2.2) * ccm directly.
+    const Vec3d rgb(200.0 / 255.0, 120.0 / 255.0, 40.0 / 255.0);
+    Mat linPx = Mat_<double>({1, 3}, {std::pow(rgb[0], 2.2), std::pow(rgb[1], 2.2), std::pow(rgb[2], 2.2)});
+    Mat expectedMat = linPx * ccm;
+    const Vec3d expected(expectedMat.at<double>(0, 0), expectedMat.at<double>(0, 1), expectedMat.at<double>(0, 2));
+    const Vec3d actual = outLinear.at<Vec3d>(0, 0);
+    EXPECT_NEAR(actual[0], expected[0], 1e-6);
+    EXPECT_NEAR(actual[1], expected[1], 1e-6);
+    EXPECT_NEAR(actual[2], expected[2], 1e-6);
+}
+
 } // namespace
 } // namespace opencv_test
