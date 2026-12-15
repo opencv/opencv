@@ -295,7 +295,7 @@ void spatialGradient( InputArray _src, OutputArray _dx, OutputArray _dy,
                                       v12, v20, v21, v22 );
         v00 = v01; v10 = v11; v20 = v21;
         v01 = v02; v11 = v12; v21 = v22;
-        
+
         // Single-column image: the only column is already processed, and
         // reading src[1] below would go out of bounds
         if ( W == 1 )
