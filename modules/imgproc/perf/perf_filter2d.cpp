@@ -140,4 +140,32 @@ PERF_TEST_P( ImgProc_ParallelFilter_Perf, filter2D_parallel,
     SANITY_CHECK_NOTHING();
 }
 
+typedef TestBaseWithParam< tuple<Size, int, int, int> > ImgProc_Filter2D16f_Perf;
+
+PERF_TEST_P( ImgProc_Filter2D16f_Perf, filter2D_16f,
+             Combine(
+                 Values( szVGA, sz1080p ),
+                 Values( CV_16FC1, CV_16FC3 ),
+                 Values( 3, 5 ),
+                 Values( CV_16F, CV_32F )
+             )
+)
+{
+    const Size sz = get<0>(GetParam());
+    const int type = get<1>(GetParam());
+    const int ksize = get<2>(GetParam());
+    const int ddepth = get<3>(GetParam());
+
+    Mat wide(sz, CV_MAKETYPE(CV_32F, CV_MAT_CN(type))), src, dst;
+    randu(wide, -1, 1);
+    wide.convertTo(src, CV_16F);
+    Mat kernel(ksize, ksize, CV_32FC1);
+    randu(kernel, -1, 1);
+    declare.in(src).out(dst);
+
+    TEST_CYCLE() cv::filter2D(src, dst, ddepth, kernel);
+
+    SANITY_CHECK_NOTHING();
+}
+
 } // namespace

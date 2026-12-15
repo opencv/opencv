@@ -2925,6 +2925,58 @@ struct FilterVec_32f
     float delta;
 };
 
+struct FilterVec_16f
+{
+    FilterVec_16f() { delta = 0; _nz = 0; }
+    FilterVec_16f(const Mat& _kernel, int, double _delta)
+    {
+        delta = (float)_delta;
+        std::vector<Point> coords;
+        preprocess2DKernel(_kernel, coords, coeffs);
+        _nz = (int)coords.size();
+    }
+
+    int operator()(const uchar** _src, uchar* _dst, int width) const
+    {
+        CV_INSTRUMENT_REGION();
+
+        const float* kf = (const float*)&coeffs[0];
+        const hfloat** src = (const hfloat**)_src;
+        hfloat* dst = (hfloat*)_dst;
+        const int vl = VTraits<v_float32>::vlanes();
+        int i = 0, k, nz = _nz;
+
+        v_float32 d4 = vx_setall_f32(delta);
+        v_float32 f0 = vx_setall_f32(kf[0]);
+        for( ; i <= width - 2*vl; i += 2*vl )
+        {
+            v_float32 s0 = v_muladd(vx_load_expand(src[0] + i), f0, d4);
+            v_float32 s1 = v_muladd(vx_load_expand(src[0] + i + vl), f0, d4);
+            for( k = 1; k < nz; k++ )
+            {
+                v_float32 f1 = vx_setall_f32(kf[k]);
+                s0 = v_muladd(vx_load_expand(src[k] + i), f1, s0);
+                s1 = v_muladd(vx_load_expand(src[k] + i + vl), f1, s1);
+            }
+            v_pack_store(dst + i, s0);
+            v_pack_store(dst + i + vl, s1);
+        }
+        if( i <= width - vl )
+        {
+            v_float32 s0 = v_muladd(vx_load_expand(src[0] + i), f0, d4);
+            for( k = 1; k < nz; k++ )
+                s0 = v_muladd(vx_load_expand(src[k] + i), vx_setall_f32(kf[k]), s0);
+            v_pack_store(dst + i, s0);
+            i += vl;
+        }
+        return i;
+    }
+
+    int _nz;
+    std::vector<uchar> coeffs;
+    float delta;
+};
+
 #else
 
 typedef RowNoVec RowVec_8u32s;
@@ -2943,6 +2995,7 @@ typedef SymmColumnSmallNoVec SymmColumnSmallVec_32f;
 typedef FilterNoVec FilterVec_8u;
 typedef FilterNoVec FilterVec_8u16s;
 typedef FilterNoVec FilterVec_32f;
+typedef FilterNoVec FilterVec_16f;
 
 #endif
 
@@ -3827,7 +3880,8 @@ Ptr<BaseFilter> getLinearFilter(
             Cast<double, double>, FilterNoVec> >(kernel, anchor, delta);
 
     if( sdepth == CV_16F && ddepth == CV_16F )
-        return makePtr<Filter2D<hfloat, Cast<float, hfloat>, FilterNoVec> >(kernel, anchor, delta);
+        return makePtr<Filter2D<hfloat, Cast<float, hfloat>, FilterVec_16f> >
+            (kernel, anchor, delta, Cast<float, hfloat>(), FilterVec_16f(kernel, 0, delta));
     if( sdepth == CV_16F && ddepth == CV_32F )
         return makePtr<Filter2D<hfloat, Cast<float, float>, FilterNoVec> >(kernel, anchor, delta);
     if( sdepth == CV_16F && ddepth == CV_64F )

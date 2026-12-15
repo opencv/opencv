@@ -2190,4 +2190,118 @@ TEST(Imgproc_Linear16f, identity_binary16_patterns)
     }
 }
 
+enum Deriv16fOp { DERIV_SOBEL_X, DERIV_SOBEL_Y, DERIV_SOBEL_XY, DERIV_SCHARR_X, DERIV_SCHARR_Y, DERIV_LAPLACIAN };
+
+static void applyDeriv16f(int op, InputArray src, OutputArray dst, int ddepth, int ksize, int border)
+{
+    switch (op)
+    {
+    case DERIV_SOBEL_X: cv::Sobel(src, dst, ddepth, 1, 0, ksize, 1, 0, border); break;
+    case DERIV_SOBEL_Y: cv::Sobel(src, dst, ddepth, 0, 1, ksize, 1, 0, border); break;
+    case DERIV_SOBEL_XY: cv::Sobel(src, dst, ddepth, 1, 1, ksize, 1, 0, border); break;
+    case DERIV_SCHARR_X: cv::Scharr(src, dst, ddepth, 1, 0, 1, 0, border); break;
+    case DERIV_SCHARR_Y: cv::Scharr(src, dst, ddepth, 0, 1, 1, 0, border); break;
+    default: cv::Laplacian(src, dst, ddepth, ksize, 1, 0, border); break;
+    }
+}
+
+typedef testing::TestWithParam<tuple<int, int, int, int, int> > Imgproc_Deriv16f;
+
+TEST_P(Imgproc_Deriv16f, matches_float32)
+{
+    const int op = get<0>(GetParam());
+    const int ksize = get<1>(GetParam());
+    const int ddepth = get<2>(GetParam());
+    const int cn = get<3>(GetParam());
+    const int border = get<4>(GetParam());
+
+    Mat values(23, 37, CV_32FC(cn)), source;
+    theRNG().fill(values, RNG::UNIFORM, -2.f, 2.f);
+    values.convertTo(source, CV_16F);
+
+    const int referenceDepth = ddepth == CV_16F ? CV_32F : ddepth;
+    Mat wide, reference, expected, actual;
+    source.convertTo(wide, referenceDepth);
+    applyDeriv16f(op, wide, reference, referenceDepth, ksize, border);
+    applyDeriv16f(op, source, actual, ddepth, ksize, border);
+    ASSERT_EQ(CV_MAKETYPE(ddepth, cn), actual.type());
+    if (ddepth == CV_16F)
+    {
+        reference.convertTo(expected, CV_16F);
+        expectLinear16fClose(expected, actual);
+    }
+    else
+    {
+        EXPECT_LE(cvtest::norm(reference, actual, NORM_INF), ddepth == CV_64F ? 1e-12 : 1e-5);
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(Imgproc, Imgproc_Deriv16f, testing::Combine(
+    testing::Values(DERIV_SOBEL_X, DERIV_SOBEL_Y, DERIV_SOBEL_XY, DERIV_LAPLACIAN),
+    testing::Values(3, 5, 7),
+    testing::Values(CV_16F, CV_32F, CV_64F),
+    testing::Values(1, 3),
+    testing::Values(BORDER_REFLECT_101, BORDER_REPLICATE)));
+
+INSTANTIATE_TEST_CASE_P(Imgproc_Scharr, Imgproc_Deriv16f, testing::Combine(
+    testing::Values(DERIV_SCHARR_X, DERIV_SCHARR_Y),
+    testing::Values(3),
+    testing::Values(CV_16F, CV_32F, CV_64F),
+    testing::Values(1, 3),
+    testing::Values(BORDER_REFLECT_101, BORDER_REPLICATE)));
+
+typedef testing::TestWithParam<tuple<int, int, int> > Imgproc_Linear16fUMat;
+
+TEST_P(Imgproc_Linear16fUMat, matches_mat)
+{
+    const int op = get<0>(GetParam());
+    const int ksize = get<1>(GetParam());
+    const int ddepth = get<2>(GetParam());
+
+    Mat values(31, 29, CV_32FC3), source;
+    theRNG().fill(values, RNG::UNIFORM, -2.f, 2.f);
+    values.convertTo(source, CV_16F);
+
+    Mat expected, actual;
+    UMat usrc, udst;
+    source.copyTo(usrc);
+    applyDeriv16f(op, source, expected, ddepth, ksize, BORDER_REFLECT_101);
+    applyDeriv16f(op, usrc, udst, ddepth, ksize, BORDER_REFLECT_101);
+    udst.copyTo(actual);
+    ASSERT_EQ(expected.type(), actual.type());
+    EXPECT_EQ(0, cvtest::norm(expected, actual, NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(Imgproc, Imgproc_Linear16fUMat, testing::Combine(
+    testing::Values(DERIV_SOBEL_X, DERIV_SOBEL_XY, DERIV_LAPLACIAN),
+    testing::Values(3, 5),
+    testing::Values(CV_16F, CV_32F)));
+
+TEST(Imgproc_Linear16fUMat, filter2d_and_sep_filter2d)
+{
+    Mat values(31, 29, CV_32FC3), source, kernel(5, 5, CV_32F), kx(5, 1, CV_32F), ky(3, 1, CV_32F);
+    RNG& rng = theRNG();
+    rng.fill(values, RNG::UNIFORM, -2.f, 2.f);
+    rng.fill(kernel, RNG::UNIFORM, -1.f, 1.f);
+    rng.fill(kx, RNG::UNIFORM, -1.f, 1.f);
+    rng.fill(ky, RNG::UNIFORM, -1.f, 1.f);
+    values.convertTo(source, CV_16F);
+    UMat usrc;
+    source.copyTo(usrc);
+
+    for (int ddepth : {CV_16F, CV_32F})
+    {
+        Mat expected, actual;
+        UMat udst;
+        cv::filter2D(source, expected, ddepth, kernel);
+        cv::filter2D(usrc, udst, ddepth, kernel);
+        udst.copyTo(actual);
+        EXPECT_EQ(0, cvtest::norm(expected, actual, NORM_INF)) << "filter2D ddepth=" << ddepth;
+        cv::sepFilter2D(source, expected, ddepth, kx, ky);
+        cv::sepFilter2D(usrc, udst, ddepth, kx, ky);
+        udst.copyTo(actual);
+        EXPECT_EQ(0, cvtest::norm(expected, actual, NORM_INF)) << "sepFilter2D ddepth=" << ddepth;
+    }
+}
+
 }} // namespace
