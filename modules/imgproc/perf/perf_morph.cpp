@@ -55,7 +55,7 @@ PERF_TEST_P(Size_MatType_Op16f, morphology16f,
     wide.convertTo(src, CV_16F);
     const Mat kernel = getStructuringElement(MORPH_RECT, Size(3, 3));
 
-    declare.in(src).out(dst);
+    declare.in(src);
 
     TEST_CYCLE() morphologyEx(src, dst, op, kernel);
 
