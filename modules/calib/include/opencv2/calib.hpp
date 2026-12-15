@@ -530,7 +530,9 @@ enum { CALIB_USE_INTRINSIC_GUESS = (1 << 0), //!< Use user provided intrinsics a
 
 With @ref DIST_HUBER, a point whose reprojection error r is above lossScale pixels gets its weight
 multiplied by lossScale / r, so outliers pull on the result less. This is applied on top of the
-per-point weights, if any are given.
+per-point weights, if any are given. When a point has different x and y weights, r is measured
+with each residual scaled by sqrt(w / max(wx, wy)), so the axis with the larger weight counts in
+full pixels and an axis with zero weight is ignored.
  */
 struct CV_EXPORTS_W_SIMPLE CalibrationLossParams
 {
