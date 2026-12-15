@@ -517,5 +517,50 @@ TEST(Imgproc_StackBlur, full_range_thread_invariance)
 
     EXPECT_EQ(cvtest::norm(single, multi, NORM_INF), 0.);
 }
+
+TEST(Imgproc_StackBlur, non_continuous_roi)
+{
+    const Size fullSize(80, 60);
+    const Rect roi(13, 11, 41, 29);
+
+    for (int depth : {CV_8U, CV_16S, CV_16U, CV_32F})
+    {
+        for (int cn : {1, 3})
+        {
+            const int type = CV_MAKETYPE(depth, cn);
+            Mat fullSrc(fullSize, type);
+            if (depth == CV_32F)
+                randu(fullSrc, Scalar::all(0.), Scalar::all(1.));
+            else if (depth == CV_16S)
+                randu(fullSrc, Scalar::all(-1000), Scalar::all(1000));
+            else
+                randu(fullSrc, Scalar::all(0), Scalar::all(255));
+
+            Mat srcRoi = fullSrc(roi);
+            Mat srcCont = srcRoi.clone();
+
+            for (Size ksize : {Size(5, 5), Size(1, 5)})
+            {
+                Mat fullDst(fullSize, type, Scalar::all(42));
+                Mat dstRoi = fullDst(roi);
+                Mat dstCont;
+
+                stackBlur(srcRoi, dstRoi, ksize);
+                stackBlur(srcCont, dstCont, ksize);
+
+                EXPECT_EQ(cvtest::norm(dstRoi, dstCont, NORM_INF), 0.)
+                    << "depth=" << depth << " cn=" << cn << " ksize=" << ksize;
+
+                // Surrounding memory outside dstRoi must remain untouched.
+                Mat mask = Mat::ones(fullSize, CV_8UC1);
+                mask(roi).setTo(0);
+                Mat expectedFull(fullSize, type, Scalar::all(42));
+                dstCont.copyTo(expectedFull(roi));
+                EXPECT_EQ(cvtest::norm(fullDst, expectedFull, NORM_INF, mask), 0.)
+                    << "depth=" << depth << " cn=" << cn << " ksize=" << ksize;
+            }
+        }
+    }
+}
 }
 }
