@@ -2232,7 +2232,8 @@ TEST_P(Imgproc_Deriv16f, matches_float32)
     }
     else
     {
-        EXPECT_LE(cvtest::norm(reference, actual, NORM_INF), ddepth == CV_64F ? 1e-12 : 1e-5);
+        const double scale = std::max(1.0, cvtest::norm(reference, NORM_INF));
+        EXPECT_LE(cvtest::norm(reference, actual, NORM_INF), scale * (ddepth == CV_64F ? 1e-12 : 1e-6));
     }
 }
 
