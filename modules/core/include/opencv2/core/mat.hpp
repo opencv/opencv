@@ -536,8 +536,10 @@ public:
     @param shape Target shape of the created array.
     @param type Target element type (e.g. `CV_8UC3`).
     @param i Optional element index when the output is a vector of arrays (`-1` for a single array).
+    @return `true` if the resulting output resides in @p like's memory (or is an ordinary host Mat compatible with
+    a non-accelerator @p like); `false` if it had to keep a buffer in another accelerator or allocator.
     */
-    void create(const _InputArray& like, const MatShape& shape, int type, int i=-1) const;
+    bool create(const _InputArray& like, const MatShape& shape, int type, int i=-1) const;
 
     void fit(Size sz, int type, int i=-1, bool allowTransposed=false, _OutputArray::DepthMask fixedDepthMask=static_cast<_OutputArray::DepthMask>(0)) const;
     void fit(int rows, int cols, int type, int i=-1, bool allowTransposed=false, _OutputArray::DepthMask fixedDepthMask=static_cast<_OutputArray::DepthMask>(0)) const;

@@ -5,6 +5,7 @@
 #include "precomp.hpp"
 #include "opencv2/core/mat.hpp"
 #include "opencv2/core/accel.hpp"
+#include "opencv2/core/cuda.hpp"
 
 namespace cv {
 
@@ -2007,26 +2008,74 @@ static const MatAllocator* umatAllocator(const UMat& m)
     return m.allocator ? m.allocator : UMat::getStdAllocator();
 }
 
+static bool isSameUMatMemory(const UMat& u, const UMat& ref)
+{
+    const accel::Device device = accel::getDevice(ref);
+    if (accel::getDevice(u) != device)
+        return false;
+    if (!device.empty())
+        return true;
+    const MatAllocator* refAlloc = umatAllocator(ref);
+    if (u.u && u.u->currAllocator != refAlloc)
+        return false;
+    if (u.allocator && u.allocator != refAlloc)
+        return false;
+    return umatAllocator(u) == refAlloc;
+}
+
+static bool isMatUsableWithUMat(const Mat& m, const UMat& ref)
+{
+    const accel::Device refDevice = accel::getDevice(ref);
+    const UMatData* u = m.u;
+    if (!refDevice.empty())
+        return u && (u->flags & UMatData::ACCEL_MEMORY) != 0 &&
+               ref.u && u->allocatorContext.get() == ref.u->allocatorContext.get();
+    if (!u)
+        return true;
+    if ((u->flags & UMatData::ACCEL_MEMORY) != 0)
+        return false;
+    const MatAllocator* refAlloc = umatAllocator(ref);
+    if (u->currAllocator == refAlloc)
+        return true;
+    const MatAllocator* cudaAlloc = cv::cuda::getCudaAllocator();
+    if (cudaAlloc && u->currAllocator == cudaAlloc)
+        return refAlloc == cudaAlloc;
+    return u->handle == 0;
+}
+
 // For a UMat output (the whole output, or element i of a vector of UMats) and a UMat like: allocates the output in
 // the memory that holds like. An output that already matches shape and type stays where it is when it is a submatrix
 // ROI or another header shares its data, and so does a fixed-size output; a resized/retyped submatrix detaches and
-// follows like.
-void _OutputArray::create(const _InputArray& like, const MatShape& shape, int mtype, int i) const
+// follows like. Returns true when the resulting output is usable in like's memory, false if a foreign buffer had to
+// be kept.
+bool _OutputArray::create(const _InputArray& like, const MatShape& shape, int mtype, int i) const
 {
     const _InputArray::KindFlag k = kind();
-    if (shape.dims < 0 ||
-        !((k == _InputArray::UMAT && i < 0) || (k == _InputArray::STD_VECTOR_UMAT && i >= 0)) ||
-        !like.isUMat())
+    if (shape.dims < 0 || !like.isUMat())
     {
         create(shape, mtype, i);
-        return;
+        return true;
+    }
+
+    if (k == _InputArray::MAT && i < 0)
+    {
+        create(shape, mtype, i);
+        const UMat ref = like.getUMat();
+        return isMatUsableWithUMat(getMatRef(), ref);
+    }
+
+    if (!((k == _InputArray::UMAT && i < 0) || (k == _InputArray::STD_VECTOR_UMAT && i >= 0)))
+    {
+        create(shape, mtype, i);
+        return true;
     }
 
     UMat& u = getUMatRef(i);
+    const UMat ref = like.getUMat();
     if (fixedSize())
     {
         create(shape, mtype, i);
-        return;
+        return isSameUMatMemory(u, ref);
     }
 
     mtype = CV_MAT_TYPE(mtype);
@@ -2044,15 +2093,12 @@ void _OutputArray::create(const _InputArray& like, const MatShape& shape, int mt
     if (willKeepUMat(u, shape, mtype, k == _InputArray::UMAT))
     {
         create(shape, mtype, i);
-        return;
+        return isSameUMatMemory(u, ref);
     }
 
-    const UMat ref = like.getUMat();
     const accel::Device device = accel::getDevice(ref);
     const MatAllocator* refAlloc = device.empty() ? umatAllocator(ref) : 0;
-    const bool sameMemory = (accel::getDevice(u) == device) &&
-                            (!device.empty() || umatAllocator(u) == refAlloc);
-    if (!sameMemory)
+    if (!isSameUMatMemory(u, ref))
         u.release();
     u.allocator = (device.empty() && refAlloc != UMat::getStdAllocator())
                   ? const_cast<MatAllocator*>(refAlloc) : 0;
@@ -2061,6 +2107,7 @@ void _OutputArray::create(const _InputArray& like, const MatShape& shape, int mt
         create(shape, mtype, i);
     else
         u.createOn(device, shape, mtype);
+    return isSameUMatMemory(u, ref);
 }
 
 void _OutputArray::fit(int d, const int* sizes, int mtype, int i,

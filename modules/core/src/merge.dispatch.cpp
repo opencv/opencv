@@ -260,8 +260,7 @@ static bool ocl_merge( InputArrayOfArrays _mv, OutputArray _dst )
     if (k.empty())
         return false;
 
-    _dst.create(src[0], src[0].shape(), CV_MAKE_TYPE(depth, dcn));
-    if (cv::oclHasForeignBuffer(_dst))
+    if (!_dst.create(src[0], src[0].shape(), CV_MAKE_TYPE(depth, dcn)))
         return false;
     UMat dst = _dst.getUMat();
 

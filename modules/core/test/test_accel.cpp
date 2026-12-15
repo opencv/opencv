@@ -1170,7 +1170,7 @@ TEST_F(Core_Accel, output_created_where_like_is)
     // a device output follows a regular UMat and gets its shape and type
     {
         UMat out = randomMat(Size(5, 4), CV_16UC1).upload(d);
-        _OutputArray(out).create(regular, regular.shape(), regular.type());
+        EXPECT_TRUE(_OutputArray(out).create(regular, regular.shape(), regular.type()));
         EXPECT_TRUE(accel::getDevice(out).empty());
         ASSERT_TRUE(out.u != NULL);
         EXPECT_EQ(regular.u->currAllocator, out.u->currAllocator);
@@ -1182,12 +1182,12 @@ TEST_F(Core_Accel, output_created_where_like_is)
     {
         UMat out;
         host.copyTo(out);
-        _OutputArray(out).create(onDevice, onDevice.shape(), onDevice.type());
+        EXPECT_TRUE(_OutputArray(out).create(onDevice, onDevice.shape(), onDevice.type()));
         EXPECT_EQ(d, accel::getDevice(out));
 
         std::vector<UMat> outs(2);
         host.copyTo(outs[1]);
-        _OutputArray(outs).create(onDevice, onDevice.shape(), onDevice.type(), 1);
+        EXPECT_TRUE(_OutputArray(outs).create(onDevice, onDevice.shape(), onDevice.type(), 1));
         EXPECT_EQ(d, accel::getDevice(outs[1]));
     }
 
@@ -1197,25 +1197,31 @@ TEST_F(Core_Accel, output_created_where_like_is)
         randomMat(Size(30, 20), CV_8UC3).copyTo(big);
         UMat roi = big(Rect(2, 3, 21, 13));
         const UMatData* roiData = roi.u;
-        _OutputArray(roi).create(onDevice, onDevice.shape(), onDevice.type());
+        EXPECT_FALSE(_OutputArray(roi).create(onDevice, onDevice.shape(), onDevice.type()));
         EXPECT_EQ(roiData, roi.u);
         EXPECT_TRUE(accel::getDevice(roi).empty());
+        EXPECT_TRUE(_OutputArray(roi).create(regular, regular.shape(), regular.type()));
+        EXPECT_EQ(roiData, roi.u);
 
         UMat fixedOut;
         host.copyTo(fixedOut);
         const UMatData* fixedData = fixedOut.u;
-        _OutputArray(static_cast<const UMat&>(fixedOut)).create(onDevice, onDevice.shape(), onDevice.type());
+        EXPECT_FALSE(_OutputArray(static_cast<const UMat&>(fixedOut)).create(onDevice, onDevice.shape(), onDevice.type()));
         EXPECT_EQ(fixedData, fixedOut.u);
         EXPECT_TRUE(accel::getDevice(fixedOut).empty());
+        EXPECT_TRUE(_OutputArray(static_cast<const UMat&>(fixedOut)).create(regular, regular.shape(), regular.type()));
+        EXPECT_EQ(fixedData, fixedOut.u);
 
         // const std::vector<UMat> (fixedSize()): matching element stays; mismatched size throws without releasing
         std::vector<UMat> fixedVec(1);
         fixedVec[0] = host.upload(d);
         const UMatData* vecData = fixedVec[0].u;
-        _OutputArray(static_cast<const std::vector<UMat>&>(fixedVec)).create(regular, regular.shape(), regular.type(), 0);
+        EXPECT_FALSE(_OutputArray(static_cast<const std::vector<UMat>&>(fixedVec)).create(regular, regular.shape(), regular.type(), 0));
         EXPECT_EQ(vecData, fixedVec[0].u);
         EXPECT_EQ(d, accel::getDevice(fixedVec[0]));
         EXPECT_EQ(0, cvtest::norm(host, toHost(fixedVec[0]), NORM_INF));
+        EXPECT_TRUE(_OutputArray(static_cast<const std::vector<UMat>&>(fixedVec)).create(onDevice, onDevice.shape(), onDevice.type(), 0));
+        EXPECT_EQ(vecData, fixedVec[0].u);
 
         EXPECT_THROW(_OutputArray(static_cast<const std::vector<UMat>&>(fixedVec))
                      .create(regular, MatShape({3, 3}), regular.type(), 0), cv::Exception);
@@ -1243,14 +1249,14 @@ TEST_F(Core_Accel, output_created_where_like_is)
         const accel::Device d2 = emuDevice(EMU_DISCRETE2);
         UMat bigDev = randomMat(Size(30, 20), CV_8UC3).upload(d);
         UMat roi = bigDev(Rect(0, 0, 5, 5));
-        _OutputArray(roi).create(regular, regular.shape(), regular.type());
+        EXPECT_TRUE(_OutputArray(roi).create(regular, regular.shape(), regular.type()));
         EXPECT_TRUE(accel::getDevice(roi).empty());
         EXPECT_EQ(regular.size(), roi.size());
         EXPECT_EQ(regular.u->currAllocator, roi.u->currAllocator);
 
         UMat roi2 = bigDev(Rect(0, 0, 5, 5));
         UMat onD2 = host.upload(d2);
-        _OutputArray(roi2).create(onD2, onD2.shape(), onD2.type());
+        EXPECT_TRUE(_OutputArray(roi2).create(onD2, onD2.shape(), onD2.type()));
         EXPECT_EQ(d2, accel::getDevice(roi2));
         EXPECT_EQ(onD2.size(), roi2.size());
     }
@@ -1259,18 +1265,18 @@ TEST_F(Core_Accel, output_created_where_like_is)
     // one that does not match is created where like is, as create() would give it a new buffer anyway
     {
         UMat out = host.upload(d), alias = out;
-        _OutputArray(out).create(regular, regular.shape(), regular.type());
+        EXPECT_FALSE(_OutputArray(out).create(regular, regular.shape(), regular.type()));
         EXPECT_EQ(alias.u, out.u);
         EXPECT_EQ(d, accel::getDevice(out));
 
-        _OutputArray(out).create(regular, regular.shape(), CV_32FC3);
+        EXPECT_TRUE(_OutputArray(out).create(regular, regular.shape(), CV_32FC3));
         EXPECT_TRUE(accel::getDevice(out).empty());
         EXPECT_EQ(regular.u->currAllocator, out.u->currAllocator);
         EXPECT_EQ(d, accel::getDevice(alias));
 
         UMat viewed = host.upload(d);
         const Mat view = viewed.getMat(ACCESS_READ);
-        _OutputArray(viewed).create(regular, regular.shape(), regular.type());
+        EXPECT_FALSE(_OutputArray(viewed).create(regular, regular.shape(), regular.type()));
         EXPECT_EQ(view.u, viewed.u);
         EXPECT_EQ(d, accel::getDevice(viewed));
     }
@@ -1291,7 +1297,7 @@ TEST_F(Core_Accel, output_created_where_like_is)
             UMat oclRef;
             host.copyTo(oclRef);
             UMat u = host.upload(d);
-            _OutputArray(u).create(oclRef, oclRef.shape(), oclRef.type());
+            EXPECT_TRUE(_OutputArray(u).create(oclRef, oclRef.shape(), oclRef.type()));
             EXPECT_EQ((MatAllocator*)0, u.allocator);
             {
                 ScopedUseOpenCL off(false);
@@ -1301,12 +1307,22 @@ TEST_F(Core_Accel, output_created_where_like_is)
         }
     }
 
-    // a Mat output is created as create() creates it
+    // a Mat output is created as create() creates it; returns false when backed by foreign device memory
     {
         Mat m;
-        _OutputArray(m).create(onDevice, onDevice.shape(), onDevice.type());
+        EXPECT_TRUE(_OutputArray(m).create(regular, regular.shape(), regular.type()));
         EXPECT_EQ(host.size(), m.size());
         EXPECT_EQ(host.type(), m.type());
+
+        Mat m2;
+        EXPECT_FALSE(_OutputArray(m2).create(onDevice, onDevice.shape(), onDevice.type()));
+        EXPECT_EQ(host.size(), m2.size());
+        EXPECT_EQ(host.type(), m2.type());
+
+        UMat devOwner = host.upload(d);
+        Mat mappedForeign = devOwner.getMat(ACCESS_RW);
+        EXPECT_FALSE(_OutputArray(mappedForeign).create(regular, regular.shape(), regular.type()));
+        EXPECT_TRUE(_OutputArray(mappedForeign).create(onDevice, onDevice.shape(), onDevice.type()));
     }
 }
 
@@ -1336,6 +1352,17 @@ TEST_F(Core_Accel, opencl_output_follows_opencl_inputs)
         a.convertTo(expected, CV_32F, 2.0, -5.0);
         EXPECT_TRUE(onOpenCL(out)) << "convertTo";
         EXPECT_EQ(0, cvtest::norm(expected, toHost(out), NORM_INF)) << "convertTo";
+
+        // Foreign-mapped Mat output in UMat::convertTo must fall back to CPU without losing alias.
+        UMat foreignOwner = deviceOutput(a.size(), CV_32FC3);
+        const UMatData* foreignData = foreignOwner.u;
+        {
+            Mat mappedForeign = foreignOwner.getMat(ACCESS_RW);
+            regular(a).convertTo(mappedForeign, CV_32F, 2.0, -5.0);
+            EXPECT_EQ(foreignData, mappedForeign.u) << "convertTo foreign-mapped Mat keeps buffer";
+        }
+        EXPECT_EQ(d, accel::getDevice(foreignOwner)) << "convertTo foreign-mapped Mat stays on device";
+        EXPECT_EQ(0, cvtest::norm(expected, toHost(foreignOwner), NORM_INF)) << "convertTo foreign-mapped Mat";
     }
     {
         const Mat a = randomMat(Size(37, 29), CV_32FC1);
@@ -1389,6 +1416,17 @@ TEST_F(Core_Accel, opencl_output_follows_opencl_inputs)
             EXPECT_TRUE(onOpenCL(outs[i])) << "split " << i;
             EXPECT_EQ(0, cvtest::norm(planes[i], toHost(outs[i]), NORM_INF)) << "split " << i;
         }
+
+        // In-place aliased split when vector must resize and also contains a shared foreign element
+        UMat sharedForeign = deviceOutput(planes[0].size(), CV_8UC1);
+        std::vector<UMat> aliasedSplit(2);
+        aliasedSplit[0] = regular(expected);
+        aliasedSplit[1] = sharedForeign;
+        cv::split(aliasedSplit[0], aliasedSplit);
+        ASSERT_EQ(3u, aliasedSplit.size());
+        EXPECT_EQ(sharedForeign.u, aliasedSplit[1].u) << "aliased resize split keeps shared foreign";
+        for (int i = 0; i < 3; i++)
+            EXPECT_EQ(0, cvtest::norm(planes[i], toHost(aliasedSplit[i]), NORM_INF)) << "aliased resize split " << i;
     }
     // a device output that another UMat shares keeps its buffer, so the call runs on the CPU and that UMat sees
     // the result

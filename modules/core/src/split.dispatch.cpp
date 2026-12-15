@@ -209,23 +209,33 @@ static bool ocl_split( InputArray _m, OutputArrayOfArrays _mv )
     UMat src = _m.getUMat();
     if (cv::oclHasForeignBuffer(src))
         return false;
-    if (_mv.fixedSize() && cv::oclHasForeignBuffer(_mv))
-        return false;
+    int aliasIdx = -1;
+    if (_m.isUMat())
     {
         const std::vector<UMat>& outVec = _mv.getUMatVecRef();
-        for (size_t i = 0, n = std::min((size_t)cn, outVec.size()); i < n; ++i)
+        for (size_t i = 0; i < outVec.size(); ++i)
         {
-            if (cv::willKeepUMat(outVec[i], src.shape(), depth, false) &&
-                cv::oclHasForeignBuffer(outVec[i]))
-                return false;
+            if (_m.getObj() == &outVec[i])
+            {
+                // Resizing _mv would invalidate _m's pointer on CPU fallback; let CPU split handle it.
+                if (outVec.size() != (size_t)cn)
+                    return false;
+                aliasIdx = static_cast<int>(i);
+                break;
+            }
         }
     }
     Size size = src.size();
     _mv.create(cn, 1, depth);
     for (int i = 0; i < cn; ++i)
-        _mv.create(src, src.shape(), depth, i);
-    if (cv::oclHasForeignBuffer(_mv))
-        return false;
+    {
+        if (!_mv.create(src, src.shape(), depth, i))
+        {
+            if (aliasIdx >= 0 && !_mv.fixedSize())
+                _mv.getUMatVecRef()[aliasIdx] = src;
+            return false;
+        }
+    }
 
     std::vector<UMat> dst;
     _mv.getUMatVector(dst);

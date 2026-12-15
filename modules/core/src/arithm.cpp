@@ -98,8 +98,7 @@ static bool prepareOclDst(OutputArray _dst, const UMat& src1, int dstType, bool 
             return false;
         _dst.getUMatRef().copyTo(savedForeignDst);
     }
-    _dst.create(src1, src1.shape(), dstType);
-    if (cv::oclHasForeignBuffer(_dst))
+    if (!_dst.create(src1, src1.shape(), dstType))
         return false;
     dst = _dst.getUMat();
     if (reallocate)
@@ -1174,8 +1173,7 @@ static bool ocl_compare(InputArray _src1, InputArray _src2, OutputArray _dst, in
             return false;
     }
 
-    _dst.create(src1, src1.shape(), CV_8UC(cn));
-    if (cv::oclHasForeignBuffer(_dst))
+    if (!_dst.create(src1, src1.shape(), CV_8UC(cn)))
         return false;
     UMat dst = _dst.getUMat();
 
@@ -1748,8 +1746,7 @@ static bool ocl_inRange( InputArray _src, InputArray _lowerb,
             return false;
     }
 
-    _dst.create(src, src.shape(), CV_8UC1);
-    if (cv::oclHasForeignBuffer(_dst))
+    if (!_dst.create(src, src.shape(), CV_8UC1))
         return false;
     UMat dst = _dst.getUMat();
 

@@ -73,8 +73,7 @@ static bool ocl_convertScaleAbs( InputArray _src, OutputArray _dst, double alpha
     UMat src = _src.getUMat();
     if (cv::oclHasForeignBuffer(src))
         return false;
-    _dst.create(src, src.shape(), CV_8UC(cn));
-    if (cv::oclHasForeignBuffer(_dst))
+    if (!_dst.create(src, src.shape(), CV_8UC(cn)))
         return false;
     UMat dst = _dst.getUMat();
 
