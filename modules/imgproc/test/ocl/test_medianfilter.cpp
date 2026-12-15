@@ -106,6 +106,48 @@ OCL_INSTANTIATE_TEST_CASE_P(ImageProc, MedianFilter, Combine(
                                 Values(3, 5),
                                 Bool())
                            );
+
+OCL_TEST(MedianFilter, Inplace)
+{
+    const int ksizes[] = { 3, 5 };
+    const int types[] = { CV_8UC1, CV_8UC3, CV_32FC1 };
+
+    for (int type : types)
+    {
+        Mat src(32, 32, type);
+        theRNG().fill(src, RNG::UNIFORM, 0, 256);
+
+        for (int k : ksizes)
+        {
+            Mat dstRef;
+            OCL_OFF(cv::medianBlur(src, dstRef, k));
+
+            UMat usrc;
+            src.copyTo(usrc);
+            OCL_ON(cv::medianBlur(usrc, usrc, k));
+            EXPECT_LE(cv::norm(usrc, dstRef, NORM_INF), 0.0);
+        }
+    }
+
+    // Exercise the 4-pixel vectorized fast path (medianFilter*_u) on >= 128x128 CV_8UC1
+    Mat parent(160, 160, CV_8UC1);
+    theRNG().fill(parent, RNG::UNIFORM, 0, 256);
+    const Rect roi(16, 16, 128, 128);
+    Mat srcRoi = parent(roi);
+
+    for (int k : ksizes)
+    {
+        Mat dstRef;
+        OCL_OFF(cv::medianBlur(srcRoi, dstRef, k));
+
+        UMat uparent;
+        parent.copyTo(uparent);
+        UMat uRoi = uparent(roi);
+        OCL_ON(cv::medianBlur(uRoi, uRoi, k));
+        EXPECT_LE(cv::norm(uRoi, dstRef, NORM_INF), 0.0);
+    }
+}
+
 } } // namespace opencv_test::ocl
 
 #endif
