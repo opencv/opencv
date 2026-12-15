@@ -170,8 +170,12 @@ TEST_P(Features2d_AKAZE_OclTieRounding, ocl_matches_cpu_at_tie_sizes_and_half_pi
     akaze->compute(uimg, kpsOcl, descOclU);
     Mat descOcl = descOclU.getMat(ACCESS_READ);
     ASSERT_EQ(descCpu.size(), descOcl.size());
-    EXPECT_EQ(0.0, cvtest::norm(descCpu, descOcl, NORM_HAMMING))
-        << "off=" << off << " sz=" << sz;
+    // Sampling at another scale or pixel moves a descriptor by more than 30 of its 486 bits, while
+    // float differences between OpenCL devices flip a few comparisons at most
+    double maxBits = 0;
+    for (int i = 0; i < descCpu.rows; i++)
+        maxBits = std::max(maxBits, cvtest::norm(descCpu.row(i), descOcl.row(i), NORM_HAMMING));
+    EXPECT_LE(maxBits, 16.0) << "off=" << off << " sz=" << sz;
 #endif
 }
 

@@ -10,7 +10,7 @@ inline float gaussian(float x, float y, float sigma)
 /**
  * @brief Compute KAZE upright 64-dimensional descriptor
  * @details Matches CPU Get_KAZE_Upright_Descriptor_64 exactly:
- *          - integer scale via round(kpt_size/2)
+ *          - integer scale via cvRound(kpt_size/2), half to even (convert_int_rte)
  *          - bilinear with y1=(int)(y-0.5), y2=(int)(y+0.5) convention
  *          - clamp-on-border (not skip)
  *
