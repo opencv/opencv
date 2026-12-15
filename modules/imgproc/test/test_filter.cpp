@@ -1391,38 +1391,6 @@ private:
 
 typedef TestWithParam<int> Imgproc_Morphology_Rect8u;
 
-template<class Extremum>
-static Mat referenceRectMorphology8u(const Mat& padded, Size size, Size ksize, Extremum extremum)
-{
-    Mat horizontal(padded.rows, size.width, CV_8UC1);
-    for (int y = 0; y < padded.rows; ++y)
-    {
-        const uchar* row = padded.ptr<uchar>(y);
-        uchar* out = horizontal.ptr<uchar>(y);
-        for (int x = 0; x < size.width; ++x)
-        {
-            uchar value = row[x];
-            for (int k = 1; k < ksize.width; ++k)
-                value = extremum(value, row[x + k]);
-            out[x] = value;
-        }
-    }
-
-    Mat dst(size, CV_8UC1);
-    for (int y = 0; y < size.height; ++y)
-    {
-        uchar* out = dst.ptr<uchar>(y);
-        for (int x = 0; x < size.width; ++x)
-        {
-            uchar value = horizontal.ptr<uchar>(y)[x];
-            for (int k = 1; k < ksize.height; ++k)
-                value = extremum(value, horizontal.ptr<uchar>(y + k)[x]);
-            out[x] = value;
-        }
-    }
-    return dst;
-}
-
 static void checkRectMorphology8u(int op, const Mat& src, Mat& dst, Size ksize,
                                  Point anchor, int borderType)
 {
@@ -1430,30 +1398,34 @@ static void checkRectMorphology8u(int op, const Mat& src, Mat& dst, Size ksize,
                             src.cols, src.rows, ksize.width, ksize.height,
                             anchor.x, anchor.y, borderType));
     const Mat kernel = getStructuringElement(MORPH_RECT, ksize);
-    const Scalar borderValue(123);
-    Mat padded;
-    cv::copyMakeBorder(src, padded, anchor.y, ksize.height - anchor.y - 1,
-                       anchor.x, ksize.width - anchor.x - 1, borderType, borderValue);
-    Mat expected;
+    // cvtest treats the input as isolated. For a non-isolated ROI, filter
+    // the whole parent and compare the corresponding output rectangle.
+    Mat input = src, expected;
+    Point offset;
+    if (src.isSubmatrix() && !(borderType & BORDER_ISOLATED))
+    {
+        Size whole;
+        src.locateROI(whole, offset);
+        input.adjustROI(offset.y, whole.height - offset.y - src.rows,
+                        offset.x, whole.width - offset.x - src.cols);
+    }
+    const int border = borderType & ~BORDER_ISOLATED;
     if (op == MORPH_ERODE)
     {
-        expected = referenceRectMorphology8u(padded, src.size(), ksize,
-                                           [](uchar a, uchar b) { return std::min(a, b); });
-        cv::erode(src, dst, kernel, anchor, 1, borderType, borderValue);
+        cvtest::erode(input, expected, kernel, anchor, border);
+        cv::erode(src, dst, kernel, anchor, 1, borderType);
     }
     else
     {
-        expected = referenceRectMorphology8u(padded, src.size(), ksize,
-                                           [](uchar a, uchar b) { return std::max(a, b); });
-        cv::dilate(src, dst, kernel, anchor, 1, borderType, borderValue);
+        cvtest::dilate(input, expected, kernel, anchor, border);
+        cv::dilate(src, dst, kernel, anchor, 1, borderType);
     }
-    EXPECT_EQ(0, cv::norm(dst, expected, NORM_INF));
+    EXPECT_EQ(0, cv::norm(dst, expected(Rect(offset, src.size())), NORM_INF));
 }
 
 static void fillRectMorphologyInput(Mat& src)
 {
-    RNG rng(42);
-    rng.fill(src, RNG::UNIFORM, 0, 64);
+    theRNG().fill(src, RNG::UNIFORM, 0, 64);
     // Vary the local range so large windows do not all have the same extremum.
     for (int y = 0; y < src.rows; ++y)
     {
@@ -1476,6 +1448,22 @@ TEST_P(Imgproc_Morphology_Rect8u, large_kernels)
             checkRectMorphology8u(GetParam(), src, dst, ksize,
                                  Point(ksize.width / 2, ksize.height / 2), BORDER_REPLICATE);
     }
+}
+
+TEST_P(Imgproc_Morphology_Rect8u, column_blocks)
+{
+    ScopedThreadsGuard threadsGuard;
+    threadsGuard.set(4);
+    Mat src(129, 259, CV_8UC1), dst;
+    fillRectMorphologyInput(src);
+    for (int height : {9, 15, 16, 17, 64, 128, 129})
+        checkRectMorphology8u(GetParam(), src.rowRange(0, height), dst, Size(1, 63),
+                             Point(0, 0), BORDER_REPLICATE | BORDER_ISOLATED);
+
+    // Exceed the one-megapixel threshold for parallel tiles, with a partial last tile.
+    Mat large(1025, 1027, CV_8UC1);
+    fillRectMorphologyInput(large);
+    checkRectMorphology8u(GetParam(), large, dst, Size(1, 63), Point(0, 31), BORDER_REPLICATE);
 }
 
 TEST_P(Imgproc_Morphology_Rect8u, dispatch_boundaries_and_roi)
@@ -1504,7 +1492,7 @@ TEST_P(Imgproc_Morphology_Rect8u, dispatch_boundaries_and_roi)
         checkRectMorphology8u(GetParam(), src, dst, Size(1, k), Point(0, center),
                              BORDER_CONSTANT | BORDER_ISOLATED);
     }
-    // An extreme anchor enlarges the ring buffer and can exceed the RVV output block limit.
+    // An extreme anchor enlarges the ring buffer and exercises multiple output blocks.
     checkRectMorphology8u(GetParam(), src, dst, Size(31, 31), Point(0, 0), BORDER_REPLICATE);
 
     Mat shortDst = dst.rowRange(0, 7);

@@ -107,7 +107,8 @@ struct MorphNoVec
     int operator()(uchar**, int, uchar*, int) const { return 0; }
 };
 
-#if CV_SIMD // TODO: enable for CV_SIMD_SCALABLE, GCC 13 related
+// Keep the GCC 13 workaround for scalable vectors.
+#if CV_SIMD || (CV_SIMD_SCALABLE && defined(__clang__))
 
 template<class VecUpdate> struct MorphRowVec
 {
@@ -182,6 +183,45 @@ template<class VecUpdate> struct MorphColumnVec
     typedef typename VecUpdate::vtype vtype;
     typedef typename VTraits<vtype>::lane_type stype;
     MorphColumnVec(int _ksize, int _anchor) : ksize(_ksize), anchor(_anchor) {}
+
+    // All n windows share rows [n-1, ksize-1]. Reduce those once, then
+    // add the upper and lower fringes belonging to each output row.
+    void filterBlock(const stype** src, stype* dst, int step, int n, int width) const
+    {
+        VecUpdate op;
+        const int lanes = VTraits<vtype>::vlanes();
+        int i = 0;
+        for (; i <= width - lanes; i += lanes)
+        {
+            // Independent accumulators shorten the dependency chain.
+            vtype a = vx_load(src[n-1] + i);
+            vtype b = vx_load(src[n] + i);
+            vtype c = vx_load(src[n+1] + i);
+            vtype d = vx_load(src[n+2] + i);
+            int r = n + 3;
+            for (; r <= ksize - 4; r += 4)
+            {
+                a = op(a, vx_load(src[r] + i));
+                b = op(b, vx_load(src[r+1] + i));
+                c = op(c, vx_load(src[r+2] + i));
+                d = op(d, vx_load(src[r+3] + i));
+            }
+            vtype core = op(op(a, b), op(c, d));
+            for (; r < ksize; ++r)
+                core = op(core, vx_load(src[r] + i));
+            for (int j = 0; j < n; ++j)
+            {
+                // Extend the common reduction by one lower row at each step.
+                if (j > 0)
+                    core = op(core, vx_load(src[ksize + j - 1] + i));
+                vtype acc = core;
+                for (int k = j; k < n - 1; ++k)
+                    acc = op(acc, vx_load(src[k] + i));
+                v_store(dst + (size_t)j * step + i, acc);
+            }
+        }
+    }
+
     int operator()(const uchar** _src, uchar* _dst, int dststep, int count, int width) const
     {
         CV_INSTRUMENT_REGION();
@@ -189,12 +229,27 @@ template<class VecUpdate> struct MorphColumnVec
         int i = 0, k, _ksize = ksize;
         VecUpdate updateOp;
 
+#if CV_SIMD
         for( i = 0; i < count + ksize - 1; i++ )
             CV_Assert( ((size_t)_src[i] & (VTraits<v_uint8>::vlanes()-1)) == 0 );
+#endif
 
         const stype** src = (const stype**)_src;
         stype* dst = (stype*)_dst;
         dststep /= sizeof(dst[0]);
+
+        const int lanes = VTraits<vtype>::vlanes();
+        if (std::is_same<stype, uchar>::value && ksize > 32 && ksize <= 63 &&
+            count >= 3 && width >= lanes)
+        {
+            // A parallel tile may contain many more rows than the streaming ring.
+            int y = 0;
+            for (; y <= count - 8; y += 8)
+                filterBlock(src + y, dst + (size_t)y * dststep, dststep, 8, width);
+            if (y < count)
+                filterBlock(src + y, dst + (size_t)y * dststep, dststep, count - y, width);
+            return width - width % lanes;
+        }
 
         for( ; _ksize > 1 && count > 1; count -= 2, dst += dststep*2, src += 2 )
         {
@@ -420,6 +475,16 @@ template <typename T> struct VMax
 
 typedef MorphRowVec<VMin<v_uint8> > ErodeRowVec8u;
 typedef MorphRowVec<VMax<v_uint8> > DilateRowVec8u;
+typedef MorphColumnVec<VMin<v_uint8> > ErodeColumnVec8u;
+typedef MorphColumnVec<VMax<v_uint8> > DilateColumnVec8u;
+#else
+typedef MorphRowNoVec ErodeRowVec8u;
+typedef MorphRowNoVec DilateRowVec8u;
+typedef MorphColumnNoVec ErodeColumnVec8u;
+typedef MorphColumnNoVec DilateColumnVec8u;
+#endif
+
+#if CV_SIMD
 typedef MorphRowVec<VMin<v_uint16> > ErodeRowVec16u;
 typedef MorphRowVec<VMax<v_uint16> > DilateRowVec16u;
 typedef MorphRowVec<VMin<v_int16> > ErodeRowVec16s;
@@ -427,8 +492,6 @@ typedef MorphRowVec<VMax<v_int16> > DilateRowVec16s;
 typedef MorphRowVec<VMin<v_float32> > ErodeRowVec32f;
 typedef MorphRowVec<VMax<v_float32> > DilateRowVec32f;
 
-typedef MorphColumnVec<VMin<v_uint8> > ErodeColumnVec8u;
-typedef MorphColumnVec<VMax<v_uint8> > DilateColumnVec8u;
 typedef MorphColumnVec<VMin<v_uint16> > ErodeColumnVec16u;
 typedef MorphColumnVec<VMax<v_uint16> > DilateColumnVec16u;
 typedef MorphColumnVec<VMin<v_int16> > ErodeColumnVec16s;
@@ -446,12 +509,6 @@ typedef MorphVec<VMin<v_float32> > ErodeVec32f;
 typedef MorphVec<VMax<v_float32> > DilateVec32f;
 
 #else
-
-typedef MorphRowNoVec ErodeRowVec8u;
-typedef MorphRowNoVec DilateRowVec8u;
-
-typedef MorphColumnNoVec ErodeColumnVec8u;
-typedef MorphColumnNoVec DilateColumnVec8u;
 
 typedef MorphRowNoVec ErodeRowVec16u;
 typedef MorphRowNoVec DilateRowVec16u;
@@ -600,66 +657,6 @@ struct MorphRowFilterRVV8u : public MorphRowFilter<Op, VecOp>
         MorphRowFilter<Op, VecOp>::operator()(src, dst, width, cn);
     }
 };
-// Every output row j needs the extremum of source rows [j, j+ksize-1].
-// The rows shared by all output rows of the call are reduced once:
-//     core = Op over rows [count-1, ksize-1]
-// and each output row then only adds the rows above it ([j, count-2]) and below
-// it ([ksize, ksize+j-1]).  Cost per call drops from (ksize-1)*count reductions
-// to (ksize-count) + count*(count-1) without a temporary buffer.
-static const int MORPH_COL_RVV_MAX_H = 8;
-
-template<class Op>
-static inline vuint8m2_t morphColOp(vuint8m2_t a, vuint8m2_t b, size_t vl)
-{
-    if constexpr (std::is_same<Op, MinOp<uchar> >::value)
-        return __riscv_vminu_vv_u8m2(a, b, vl);
-    else
-        return __riscv_vmaxu_vv_u8m2(a, b, vl);
-}
-
-template<class Op>
-static __attribute__((noinline)) void morphColumn8uRVV(const uchar** src, uchar* dst,
-                                                       int dststep, int count, int width, int ksize)
-{
-    for (int i = 0; i < width; )
-    {
-        size_t vl = __riscv_vsetvl_e8m2((size_t)(width - i));
-
-        // Use four independent accumulators to shorten the shared reduction's
-        // dependency chain. The caller ensures at least four shared rows.
-        vuint8m2_t c0 = __riscv_vle8_v_u8m2(src[count-1] + i, vl);
-        vuint8m2_t c1 = __riscv_vle8_v_u8m2(src[count] + i, vl);
-        vuint8m2_t c2 = __riscv_vle8_v_u8m2(src[count+1] + i, vl);
-        vuint8m2_t c3 = __riscv_vle8_v_u8m2(src[count+2] + i, vl);
-        int sharedRow = count + 3;
-        for (; sharedRow + 4 <= ksize; sharedRow += 4)
-        {
-            c0 = morphColOp<Op>(c0, __riscv_vle8_v_u8m2(src[sharedRow] + i, vl), vl);
-            c1 = morphColOp<Op>(c1, __riscv_vle8_v_u8m2(src[sharedRow + 1] + i, vl), vl);
-            c2 = morphColOp<Op>(c2, __riscv_vle8_v_u8m2(src[sharedRow + 2] + i, vl), vl);
-            c3 = morphColOp<Op>(c3, __riscv_vle8_v_u8m2(src[sharedRow + 3] + i, vl), vl);
-        }
-        for (; sharedRow < ksize; sharedRow++)
-            c0 = morphColOp<Op>(c0, __riscv_vle8_v_u8m2(src[sharedRow] + i, vl), vl);
-        const vuint8m2_t core = morphColOp<Op>(morphColOp<Op>(c0, c1, vl),
-                                               morphColOp<Op>(c2, c3, vl), vl);
-
-        for (int j = 0; j < count; j++)
-        {
-            vuint8m2_t acc = core;
-            // rows [j, count-2]: the part of the window above the shared core
-            for (int r = j; r < count-1; r++)
-                acc = morphColOp<Op>(acc, __riscv_vle8_v_u8m2(src[r] + i, vl), vl);
-            // rows [ksize, ksize+j-1]: the part below the shared core
-            for (int r = 0; r < j; r++)
-                acc = morphColOp<Op>(acc, __riscv_vle8_v_u8m2(src[ksize + r] + i, vl), vl);
-            __riscv_vse8_v_u8m2(dst + (size_t)j * dststep + i, acc, vl);
-        }
-
-        i += (int)vl;
-    }
-}
-
 #endif
 
 template<class Op, class VecOp> struct MorphColumnFilter : public BaseColumnFilter
@@ -673,6 +670,15 @@ template<class Op, class VecOp> struct MorphColumnFilter : public BaseColumnFilt
     }
 
     bool isStateless() const CV_OVERRIDE { return true; }
+
+    int preferredBufRows() const CV_OVERRIDE
+    {
+#if CV_SIMD || (CV_SIMD_SCALABLE && defined(__clang__))
+        if (std::is_same<T, uchar>::value && anchor == ksize / 2 && ksize > 32 && ksize <= 63)
+            return ksize - 1 + 8;
+#endif
+        return 0;
+    }
 
     void operator()(const uchar** _src, uchar* dst, int dststep, int count, int width) CV_OVERRIDE
     {
@@ -760,36 +766,6 @@ template<class Op, class VecOp> struct MorphColumnFilter : public BaseColumnFilt
     VecOp vecOp;
 };
 
-
-#if CV_RVV && CV_SIMD_SCALABLE
-template<class Op, class VecOp> struct MorphColumnFilterRVV8u : public MorphColumnFilter<Op, VecOp>
-{
-    MorphColumnFilterRVV8u(int _ksize, int _anchor) : MorphColumnFilter<Op, VecOp>(_ksize, _anchor) {}
-
-    int preferredBufRows() const CV_OVERRIDE
-    {
-        // A centered filter gets four output rows by default. With ksize / count
-        // + count - 2 reductions per output, eight rows help when ksize > 32.
-        if (this->anchor == this->ksize / 2 && this->ksize > 32)
-            return this->ksize - 1 + MORPH_COL_RVV_MAX_H;
-        return 0;
-    }
-
-    void operator()(const uchar** src, uchar* dst, int dststep, int count, int width) CV_OVERRIDE
-    {
-        // Shared-core form degenerates once most rows are distinct output rows,
-        // so hand those cases back to the generic two-row kernel.
-        if (count >= 1 && count <= MORPH_COL_RVV_MAX_H && width >= 32 &&
-            this->ksize - count >= 4)
-        {
-            CV_INSTRUMENT_REGION();
-            morphColumn8uRVV<Op>(src, dst, dststep, count, width, this->ksize);
-            return;
-        }
-        MorphColumnFilter<Op, VecOp>::operator()(src, dst, dststep, count, width);
-    }
-};
-#endif
 
 
 template<class Op, class VecOp> struct MorphFilter : public BaseFilter
@@ -927,14 +903,6 @@ Ptr<BaseColumnFilter> getMorphologyColumnFilter(int op, int type, int ksize, int
     if( anchor < 0 )
         anchor = ksize/2;
     CV_Assert( op == MORPH_ERODE || op == MORPH_DILATE );
-#if CV_RVV && CV_SIMD_SCALABLE
-    if (type == CV_8UC1 && ksize >= 15 && ksize <= 63)
-    {
-        if (op == MORPH_ERODE)
-            return makePtr<MorphColumnFilterRVV8u<MinOp<uchar>, ErodeColumnVec8u> >(ksize, anchor);
-        return makePtr<MorphColumnFilterRVV8u<MaxOp<uchar>, DilateColumnVec8u> >(ksize, anchor);
-    }
-#endif
     if( op == MORPH_ERODE )
     {
         if( depth == CV_8U || depth == CV_Bool )
