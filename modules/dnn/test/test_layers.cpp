@@ -1592,10 +1592,30 @@ TEST_P(Layer_Test_RotaryEmbedding, SubgraphOutOfRange)
     expectRotaryEmbeddingOutOfRange(net, backend);
 
     // Follow-up valid run confirms errorFlag was cleared after throwing from the subgraph
-    Mat goodPos(MatShape{B, S}, CV_64S, Scalar(0));
+    // and that subgraph execution via cudaArgBuffers matches the CPU reference.
+    Mat goodPos(MatShape{B, S}, CV_64S);
+    for (int b = 0; b < B; ++b)
+        for (int s = 0; s < S; ++s)
+            goodPos.at<int64_t>(b, s) = (b * 7 + s * 3) % Smax;
+
+    Net cpu = readNetFromONNX(modelPath, ENGINE_OPENCV);
+    cpu.setPreferableBackend(DNN_BACKEND_OPENCV);
+    cpu.setPreferableTarget(DNN_TARGET_CPU);
+    cpu.setInput(condTrue, "COND");
+    cpu.setInput(X, "X");
+    cpu.setInput(Cos, "COS");
+    cpu.setInput(Sin, "SIN");
+    cpu.setInput(goodPos, "POS");
+    Mat ref = cpu.forward().clone();
+
     net.setInput(goodPos, "POS");
-    Mat out = net.forward();
+    Mat out = net.forward().clone();
     EXPECT_EQ(shape(out), shape(X));
+    ASSERT_TRUE(cv::checkRange(out));
+    if (target == DNN_TARGET_CUDA_FP16)
+        normAssert(ref, out, "", 2e-3, 5e-3);
+    else
+        normAssert(ref, out, "", 1e-5, 1e-5);
 }
 INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_RotaryEmbedding, rotaryEmbeddingBackendsAndTargets());
 
