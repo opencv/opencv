@@ -795,6 +795,37 @@ TEST(Imgcodecs_Pxm, ascii_truncated_still_fails)
 
 #endif
 
+#ifdef HAVE_OPENJPEG
+// OpenJPEG calls the user skip callback only when it skips past its 1 MiB stream buffer,
+// so put a 3 MiB box that the decoder does not know before the codestream.
+TEST(Imgcodecs_Jpeg2000, imdecode_skips_large_box)
+{
+    Mat img(32, 32, CV_8UC3);
+    theRNG().fill(img, RNG::UNIFORM, 0, 256);
+    std::vector<uchar> buf;
+    ASSERT_TRUE(imencode(".jp2", img, buf));
+    const Mat expected = imdecode(buf, IMREAD_COLOR);
+    ASSERT_FALSE(expected.empty());
+
+    const char codestreamType[] = "jp2c";
+    std::vector<uchar>::iterator it = std::search(buf.begin(), buf.end(), codestreamType, codestreamType + 4);
+    ASSERT_TRUE(it != buf.end());
+    const ptrdiff_t boxStart = (it - buf.begin()) - 4;  // the box length field comes before its type
+    ASSERT_GE(boxStart, 0);
+
+    const size_t boxSize = 3 << 20;
+    std::vector<uchar> box(boxSize, 0);
+    const uchar header[8] = { (uchar)(boxSize >> 24), (uchar)(boxSize >> 16), (uchar)(boxSize >> 8), (uchar)boxSize,
+                              'x', 'm', 'l', ' ' };
+    std::copy(header, header + 8, box.begin());
+    buf.insert(buf.begin() + boxStart, box.begin(), box.end());
+
+    const Mat decoded = imdecode(buf, IMREAD_COLOR);
+    ASSERT_FALSE(decoded.empty());
+    EXPECT_EQ(0, cvtest::norm(expected, decoded, NORM_INF));
+}
+#endif
+
 }} // namespace
 
 #if defined(HAVE_OPENEXR) && defined(OPENCV_IMGCODECS_ENABLE_OPENEXR_TESTS)
