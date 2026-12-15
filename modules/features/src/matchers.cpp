@@ -1110,9 +1110,7 @@ void BFMatcher::knnMatchImpl( InputArray _queryDescriptors, std::vector<std::vec
 
     for( iIdx = 0; iIdx < imgCount; iIdx++ )
     {
-        const TrainDescInfo& info = trainDescCollectionOrder[iIdx];
-        Mat train = info.isUMat ? utrainDescCollection[info.index].getMat(ACCESS_READ) :
-            trainDescCollection[info.index];
+        Mat train = trainDescCollection[iIdx];
         CV_Assert( train.rows < IMGIDX_ONE );
         Mat mask = (crossCheck || masks.empty()) ? Mat() : masks[iIdx];
         batchDistance(queryDescriptors, train, dist, dtype, nidx,
@@ -1222,9 +1220,7 @@ void BFMatcher::radiusMatchImpl( InputArray _queryDescriptors, std::vector<std::
 
     for( iIdx = 0; iIdx < imgCount; iIdx++ )
     {
-        const TrainDescInfo& info = trainDescCollectionOrder[iIdx];
-        Mat train = info.isUMat ? utrainDescCollection[info.index].getMat(ACCESS_READ) :
-            trainDescCollection[info.index];
+        Mat train = trainDescCollection[iIdx];
         batchDistance(queryDescriptors, train, dist, dtype, noArray(),
                       normType, 0, masks.empty() ? Mat() : masks[iIdx], 0, false);
         if( dtype == CV_32S )

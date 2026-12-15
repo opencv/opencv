@@ -1313,6 +1313,9 @@ protected:
     int normType;
     bool crossCheck;
 
+    void checkTrainMasks( InputArrayOfArrays masks, int queryDescriptorsCount ) const;
+
+private:
     struct TrainDescInfo
     {
         bool isUMat;
@@ -1320,9 +1323,6 @@ protected:
     };
     std::vector<TrainDescInfo> trainDescCollectionOrder;
 
-    void checkTrainMasks( InputArrayOfArrays masks, int queryDescriptorsCount ) const;
-
-private:
     void convertTrainDescCollectionToMat();
 };
 

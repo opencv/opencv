@@ -565,11 +565,9 @@ static vector<Mat> makeSingleRowTrainMasks(int allowedTrainIdx)
     return masks;
 }
 
-class BFMatcherWithExposedMaskValidation : public BFMatcher
+class BFMatcherWithExposedTrainMaskValidation : public BFMatcher
 {
 public:
-    using DescriptorMatcher::checkMasks;
-
     void validateTrainMasks(InputArrayOfArrays masks, int queryDescriptorsCount) const
     {
         checkTrainMasks(masks, queryDescriptorsCount);
@@ -751,27 +749,9 @@ TEST(Features2d_DescriptorMatcher_BruteForce, clear_resets_mixed_train_order_and
     EXPECT_FLOAT_EQ(0.0f, matches[0].distance);
 }
 
-TEST(Features2d_DescriptorMatcher_BruteForce, mixed_train_order_empty_entry_skips_base_mask_validation)
+TEST(Features2d_DescriptorMatcher_BruteForce, mixed_train_order_empty_umat_entry_mask_validation)
 {
-    BFMatcherWithExposedMaskValidation matcher;
-    matcher.add(Mat(1, 1, CV_32F, Scalar(10.0f)));
-    matcher.add(UMat());
-    Mat lastTrain(1, 1, CV_32F, Scalar(2.0f));
-    UMat lastTrainUMat;
-    lastTrain.copyTo(lastTrainUMat);
-    matcher.add(lastTrainUMat);
-
-    vector<Mat> invalidEmptyEntryMasks(3);
-    invalidEmptyEntryMasks[0] = Mat::ones(1, 1, CV_8U);
-    invalidEmptyEntryMasks[1] = Mat(2, 2, CV_32F, Scalar(1.0f));
-    invalidEmptyEntryMasks[2] = Mat::ones(1, 1, CV_8U);
-    EXPECT_NO_THROW(matcher.checkMasks(invalidEmptyEntryMasks, 1))
-        << "the prior base validation skipped masks associated with empty train entries";
-}
-
-TEST(Features2d_DescriptorMatcher_BruteForce, mixed_train_order_bf_mask_validation_skips_empty_entry)
-{
-    BFMatcherWithExposedMaskValidation matcher;
+    BFMatcherWithExposedTrainMaskValidation matcher;
     matcher.add(Mat(1, 1, CV_32F, Scalar(10.0f)));
     matcher.add(UMat());
     Mat lastTrain(1, 1, CV_32F, Scalar(2.0f));
@@ -784,25 +764,44 @@ TEST(Features2d_DescriptorMatcher_BruteForce, mixed_train_order_bf_mask_validati
     masks[1] = Mat(2, 2, CV_32F, Scalar(1.0f));
     masks[2] = Mat::ones(1, 1, CV_8U);
     EXPECT_NO_THROW(matcher.validateTrainMasks(masks, 1))
-        << "the empty middle entry is skipped while both nonempty entries are valid";
+        << "BF validation skips the empty UMat entry and validates the nonempty neighbors";
+}
 
-    const size_t nonemptyTrainIndices[] = {0, 2};
+TEST(Features2d_DescriptorMatcher_BruteForce, mixed_train_order_public_mask_validation)
+{
+    Mat query(1, 1, CV_32F, Scalar(2.0f));
+    Ptr<BFMatcher> validMatcher = createMixedMatUMatMatcher();
+    vector<Mat> validMasks = makeSingleRowTrainMasks(1);
+    vector<DMatch> matches;
+    validMatcher->match(query, matches, validMasks);
+    ASSERT_EQ((size_t)1, matches.size());
+    EXPECT_EQ(1, matches[0].imgIdx) << "a valid mask selects the UMat-backed logical train entry";
+    EXPECT_EQ(0, matches[0].trainIdx);
+    EXPECT_FLOAT_EQ(1.0f, matches[0].distance);
+
+    const size_t nonemptyTrainIndices[] = {0, 1};
     for (size_t i = 0; i < sizeof(nonemptyTrainIndices) / sizeof(nonemptyTrainIndices[0]); i++)
     {
         const size_t trainIdx = nonemptyTrainIndices[i];
-        SCOPED_TRACE(trainIdx == 0 ? "Mat-backed train entry" : "UMat-backed train entry");
+        SCOPED_TRACE(trainIdx == 1 ? "UMat-backed train entry" : "Mat-backed train entry");
 
-        vector<Mat> invalidMasks = masks;
+        vector<Mat> invalidMasks = makeSingleRowTrainMasks(1);
         invalidMasks[trainIdx] = Mat(1, 1, CV_32F, Scalar(1.0f));
-        EXPECT_ANY_THROW(matcher.validateTrainMasks(invalidMasks, 1)) << "mask type is checked";
+        Ptr<BFMatcher> matcher = createMixedMatUMatMatcher();
+        EXPECT_THROW(matcher->match(query, matches, invalidMasks), cv::Exception)
+            << "nonempty train mask type is checked through match()";
 
-        invalidMasks = masks;
+        invalidMasks = makeSingleRowTrainMasks(1);
         invalidMasks[trainIdx] = Mat::ones(2, 1, CV_8U);
-        EXPECT_ANY_THROW(matcher.validateTrainMasks(invalidMasks, 1)) << "query row count is checked";
+        matcher = createMixedMatUMatMatcher();
+        EXPECT_THROW(matcher->match(query, matches, invalidMasks), cv::Exception)
+            << "nonempty train mask query-row count is checked through match()";
 
-        invalidMasks = masks;
+        invalidMasks = makeSingleRowTrainMasks(1);
         invalidMasks[trainIdx] = Mat::ones(1, 2, CV_8U);
-        EXPECT_ANY_THROW(matcher.validateTrainMasks(invalidMasks, 1)) << "train column count is checked";
+        matcher = createMixedMatUMatMatcher();
+        EXPECT_THROW(matcher->match(query, matches, invalidMasks), cv::Exception)
+            << "nonempty train mask train-column count is checked through match()";
     }
 }
 
@@ -984,103 +983,128 @@ TEST(Features2d_DescriptorMatcher_BruteForce, vector_adds_preserve_mixed_train_o
         EXPECT_FLOAT_EQ(0.0f, radiusMatches[i][0].distance);
     }
 }
-TEST(Features2d_DescriptorMatcher_BruteForce, mixed_Mat_UMat_cpu_normalizes_getTrainDescriptors)
+TEST(Features2d_DescriptorMatcher_BruteForce, mixed_Mat_UMat_cpu_normalizes_match_getTrainDescriptors)
 {
     const float trainValues[] = {100.0f, 1.0f, 2.0f};
     Mat query(1, 1, CV_32F, Scalar(1.0f));
+    Ptr<BFMatcher> matcher = createMixedMatUMatMatcher();
+    vector<DMatch> matches;
+    matcher->match(query, matches, makeSingleRowTrainMasks(1));
 
-    for (int method = 0; method < 3; method++)
-    {
-        SCOPED_TRACE(method);
-        Mat first(1, 1, CV_32F, Scalar(trainValues[0]));
-        Mat second(1, 1, CV_32F, Scalar(trainValues[1]));
-        Mat third(1, 1, CV_32F, Scalar(trainValues[2]));
-        UMat usecond;
-        second.copyTo(usecond);
+    ASSERT_EQ((size_t)1, matches.size());
+    EXPECT_EQ(1, matches[0].imgIdx);
+    EXPECT_EQ(0, matches[0].trainIdx);
+    EXPECT_FLOAT_EQ(0.0f, matches[0].distance);
 
-        Ptr<BFMatcher> matcher = BFMatcher::create(NORM_L2);
-        matcher->add(first);
-        matcher->add(usecond);
-        matcher->add(third);
+    const vector<Mat>& descriptors = matcher->getTrainDescriptors();
+    ASSERT_EQ((size_t)3, descriptors.size());
+    for (size_t i = 0; i < descriptors.size(); i++)
+        EXPECT_FLOAT_EQ(trainValues[i], descriptors[i].at<float>(0, 0));
+}
 
-        vector<Mat> masks(3);
-        for (size_t i = 0; i < masks.size(); i++)
-            masks[i] = Mat::zeros(1, 1, CV_8U);
-        masks[1].setTo(Scalar(255));
-        vector<DMatch> flatMatches;
-        vector<vector<DMatch> > nestedMatches;
-        if (method == 0)
-        {
-            matcher->match(query, flatMatches, masks);
-            ASSERT_EQ((size_t)1, flatMatches.size());
-            EXPECT_EQ(1, flatMatches[0].imgIdx);
-            EXPECT_EQ(0, flatMatches[0].trainIdx);
-            EXPECT_FLOAT_EQ(0.0f, flatMatches[0].distance);
-        }
-        else if (method == 1)
-        {
-            matcher->knnMatch(query, nestedMatches, 1, masks);
-            ASSERT_EQ((size_t)1, nestedMatches.size());
-            ASSERT_EQ((size_t)1, nestedMatches[0].size());
-            EXPECT_EQ(1, nestedMatches[0][0].imgIdx);
-            EXPECT_EQ(0, nestedMatches[0][0].trainIdx);
-            EXPECT_FLOAT_EQ(0.0f, nestedMatches[0][0].distance);
-        }
-        else
-        {
-            matcher->radiusMatch(query, nestedMatches, 200.0f, masks);
-            ASSERT_EQ((size_t)1, nestedMatches.size());
-            ASSERT_EQ((size_t)1, nestedMatches[0].size());
-            EXPECT_EQ(1, nestedMatches[0][0].imgIdx);
-            EXPECT_EQ(0, nestedMatches[0][0].trainIdx);
-            EXPECT_FLOAT_EQ(0.0f, nestedMatches[0][0].distance);
-        }
+TEST(Features2d_DescriptorMatcher_BruteForce, mixed_Mat_UMat_cpu_normalizes_knnMatch_getTrainDescriptors)
+{
+    const float trainValues[] = {100.0f, 1.0f, 2.0f};
+    Mat query(1, 1, CV_32F, Scalar(1.0f));
+    Ptr<BFMatcher> matcher = createMixedMatUMatMatcher();
+    vector<vector<DMatch> > matches;
+    matcher->knnMatch(query, matches, 1, makeSingleRowTrainMasks(1));
 
-        const vector<Mat>& descriptors = matcher->getTrainDescriptors();
-        ASSERT_EQ((size_t)3, descriptors.size());
-        for (size_t i = 0; i < descriptors.size(); i++)
-            EXPECT_FLOAT_EQ(trainValues[i], descriptors[i].at<float>(0, 0));
+    ASSERT_EQ((size_t)1, matches.size());
+    ASSERT_EQ((size_t)1, matches[0].size());
+    EXPECT_EQ(1, matches[0][0].imgIdx);
+    EXPECT_EQ(0, matches[0][0].trainIdx);
+    EXPECT_FLOAT_EQ(0.0f, matches[0][0].distance);
 
-        if (method == 0)
-        {
-            Ptr<DescriptorMatcher> clone = matcher->clone(false);
-            Ptr<DescriptorMatcher> emptyClone = matcher->clone(true);
-            ASSERT_FALSE(clone->empty());
-            EXPECT_TRUE(emptyClone->empty());
-            EXPECT_TRUE(emptyClone->getTrainDescriptors().empty());
+    const vector<Mat>& descriptors = matcher->getTrainDescriptors();
+    ASSERT_EQ((size_t)3, descriptors.size());
+    for (size_t i = 0; i < descriptors.size(); i++)
+        EXPECT_FLOAT_EQ(trainValues[i], descriptors[i].at<float>(0, 0));
+}
 
-            usecond.setTo(Scalar(50.0f));
-            vector<DMatch> repeatedMatches;
-            matcher->match(query, repeatedMatches);
-            ASSERT_EQ((size_t)1, repeatedMatches.size());
-            EXPECT_EQ(1, repeatedMatches[0].imgIdx);
-            EXPECT_FLOAT_EQ(0.0f, repeatedMatches[0].distance);
-            const vector<Mat>& repeatedDescriptors = matcher->getTrainDescriptors();
-            ASSERT_EQ((size_t)3, repeatedDescriptors.size());
-            EXPECT_FLOAT_EQ(trainValues[1], repeatedDescriptors[1].at<float>(0, 0));
+TEST(Features2d_DescriptorMatcher_BruteForce, mixed_Mat_UMat_cpu_normalizes_radiusMatch_getTrainDescriptors)
+{
+    const float trainValues[] = {100.0f, 1.0f, 2.0f};
+    Mat query(1, 1, CV_32F, Scalar(1.0f));
+    Ptr<BFMatcher> matcher = createMixedMatUMatMatcher();
+    vector<vector<DMatch> > matches;
+    matcher->radiusMatch(query, matches, 200.0f, makeSingleRowTrainMasks(1));
 
-            vector<DMatch> cloneMatches;
-            clone->match(query, cloneMatches);
-            ASSERT_EQ((size_t)1, cloneMatches.size());
-            EXPECT_EQ(1, cloneMatches[0].imgIdx);
-            EXPECT_FLOAT_EQ(0.0f, cloneMatches[0].distance);
-            const vector<Mat>& cloneDescriptors = clone->getTrainDescriptors();
-            ASSERT_EQ((size_t)3, cloneDescriptors.size());
-            for (size_t i = 0; i < cloneDescriptors.size(); i++)
-                EXPECT_FLOAT_EQ(trainValues[i], cloneDescriptors[i].at<float>(0, 0));
+    ASSERT_EQ((size_t)1, matches.size());
+    ASSERT_EQ((size_t)1, matches[0].size());
+    EXPECT_EQ(1, matches[0][0].imgIdx);
+    EXPECT_EQ(0, matches[0][0].trainIdx);
+    EXPECT_FLOAT_EQ(0.0f, matches[0][0].distance);
 
-            Mat fourth(1, 1, CV_32F, Scalar(4.0f));
-            matcher->add(fourth);
-            Mat queryFourth(1, 1, CV_32F, Scalar(4.0f));
-            matcher->match(queryFourth, repeatedMatches);
-            ASSERT_EQ((size_t)1, repeatedMatches.size());
-            EXPECT_EQ(3, repeatedMatches[0].imgIdx);
-            EXPECT_FLOAT_EQ(0.0f, repeatedMatches[0].distance);
-            const vector<Mat>& addedDescriptors = matcher->getTrainDescriptors();
-            ASSERT_EQ((size_t)4, addedDescriptors.size());
-            EXPECT_FLOAT_EQ(4.0f, addedDescriptors[3].at<float>(0, 0));
-        }
-    }
+    const vector<Mat>& descriptors = matcher->getTrainDescriptors();
+    ASSERT_EQ((size_t)3, descriptors.size());
+    for (size_t i = 0; i < descriptors.size(); i++)
+        EXPECT_FLOAT_EQ(trainValues[i], descriptors[i].at<float>(0, 0));
+}
+
+TEST(Features2d_DescriptorMatcher_BruteForce, mixed_Mat_UMat_cpu_fallback_clone_repeat_add_lifecycle)
+{
+    const float trainValues[] = {100.0f, 1.0f, 2.0f};
+    Mat query(1, 1, CV_32F, Scalar(1.0f));
+    Mat first(1, 1, CV_32F, Scalar(trainValues[0]));
+    Mat second(1, 1, CV_32F, Scalar(trainValues[1]));
+    Mat third(1, 1, CV_32F, Scalar(trainValues[2]));
+    UMat usecond;
+    second.copyTo(usecond);
+
+    Ptr<BFMatcher> matcher = BFMatcher::create(NORM_L2);
+    matcher->add(first);
+    matcher->add(usecond);
+    matcher->add(third);
+
+    vector<DMatch> matches;
+    matcher->match(query, matches, makeSingleRowTrainMasks(1));
+    ASSERT_EQ((size_t)1, matches.size());
+    EXPECT_EQ(1, matches[0].imgIdx);
+    EXPECT_EQ(0, matches[0].trainIdx);
+    EXPECT_FLOAT_EQ(0.0f, matches[0].distance);
+
+    Ptr<DescriptorMatcher> clone = matcher->clone(false);
+    Ptr<DescriptorMatcher> emptyClone = matcher->clone(true);
+    ASSERT_FALSE(clone->empty());
+    EXPECT_TRUE(emptyClone->empty());
+    EXPECT_TRUE(emptyClone->getTrainDescriptors().empty());
+
+    usecond.setTo(Scalar(50.0f));
+    matcher->match(query, matches);
+    ASSERT_EQ((size_t)1, matches.size());
+    EXPECT_EQ(1, matches[0].imgIdx);
+    EXPECT_EQ(0, matches[0].trainIdx);
+    EXPECT_FLOAT_EQ(0.0f, matches[0].distance);
+    const vector<Mat>& repeatedDescriptors = matcher->getTrainDescriptors();
+    ASSERT_EQ((size_t)3, repeatedDescriptors.size());
+    for (size_t i = 0; i < repeatedDescriptors.size(); i++)
+        EXPECT_FLOAT_EQ(trainValues[i], repeatedDescriptors[i].at<float>(0, 0));
+
+    vector<DMatch> cloneMatches;
+    clone->match(query, cloneMatches);
+    ASSERT_EQ((size_t)1, cloneMatches.size());
+    EXPECT_EQ(1, cloneMatches[0].imgIdx);
+    EXPECT_EQ(0, cloneMatches[0].trainIdx);
+    EXPECT_FLOAT_EQ(0.0f, cloneMatches[0].distance);
+    const vector<Mat>& cloneDescriptors = clone->getTrainDescriptors();
+    ASSERT_EQ((size_t)3, cloneDescriptors.size());
+    for (size_t i = 0; i < cloneDescriptors.size(); i++)
+        EXPECT_FLOAT_EQ(trainValues[i], cloneDescriptors[i].at<float>(0, 0));
+
+    Mat fourth(1, 1, CV_32F, Scalar(4.0f));
+    matcher->add(fourth);
+    Mat queryFourth(1, 1, CV_32F, Scalar(4.0f));
+    matcher->match(queryFourth, matches);
+    ASSERT_EQ((size_t)1, matches.size());
+    EXPECT_EQ(3, matches[0].imgIdx);
+    EXPECT_EQ(0, matches[0].trainIdx);
+    EXPECT_FLOAT_EQ(0.0f, matches[0].distance);
+    const vector<Mat>& addedDescriptors = matcher->getTrainDescriptors();
+    ASSERT_EQ((size_t)4, addedDescriptors.size());
+    for (size_t i = 0; i < 3; i++)
+        EXPECT_FLOAT_EQ(trainValues[i], addedDescriptors[i].at<float>(0, 0));
+    EXPECT_FLOAT_EQ(4.0f, addedDescriptors[3].at<float>(0, 0));
 }
 
 TEST(Features2d_DescriptorMatcher_BruteForce, UMat_only_cpu_match_populates_getTrainDescriptors)
