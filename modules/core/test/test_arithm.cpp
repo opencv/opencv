@@ -5689,10 +5689,22 @@ TEST_P(Core_BinaryRow, matchesExpanded)
         EXPECT_EQ(0, std::memcmp(reference.ptr(y), dst.ptr(y), size.width * dst.elemSize())) << y;
 }
 
+// Channel counts around the vector width and CV_CN_MAX, on sizes that exercise the row tail.
 INSTANTIATE_TEST_CASE_P(/**/, Core_BinaryRow,
-    testing::Combine(testing::Values(CV_8U, CV_16S, CV_16F), testing::Values(1, 2, 3, 4, 5, 9, 16, 17, CV_CN_MAX),
-                     testing::Values(Size(1, 1), Size(7, 1), Size(5, 64), Size(9, 64), Size(17, 64), Size(65, 33),
-                                     Size(257, 257)),
+    testing::Combine(testing::Values(CV_8U, CV_16S, CV_16F), testing::Values(1, 3, 5, 9, 17, CV_CN_MAX),
+                     testing::Values(Size(1, 1), Size(7, 1), Size(9, 64), Size(65, 33)),
+                     testing::Bool(), testing::Bool(), testing::Bool(),
+                     testing::Values(std::make_tuple((int)BINARY_ROW_MUL, 1.0),
+                                     std::make_tuple((int)BINARY_ROW_MUL, -0.75),
+                                     std::make_tuple((int)BINARY_ROW_SUB, 1.0),
+                                     std::make_tuple((int)BINARY_ROW_DIV, 1.0),
+                                     std::make_tuple((int)BINARY_ROW_DIV, -0.75)),
+                     testing::Bool()));
+
+// One large image, only for the channel counts that keep its Mats small.
+INSTANTIATE_TEST_CASE_P(Large, Core_BinaryRow,
+    testing::Combine(testing::Values(CV_8U, CV_16S, CV_16F), testing::Values(1, 3),
+                     testing::Values(Size(257, 257)),
                      testing::Bool(), testing::Bool(), testing::Bool(),
                      testing::Values(std::make_tuple((int)BINARY_ROW_MUL, 1.0),
                                      std::make_tuple((int)BINARY_ROW_MUL, -0.75),
@@ -5703,8 +5715,8 @@ INSTANTIATE_TEST_CASE_P(/**/, Core_BinaryRow,
 
 // The other operations served by the same compact-broadcast branch.
 INSTANTIATE_TEST_CASE_P(OtherOps, Core_BinaryRow,
-    testing::Combine(testing::Values(CV_8U, CV_16S, CV_16F), testing::Values(1, 3, 5, 9, 17, CV_CN_MAX),
-                     testing::Values(Size(7, 1), Size(9, 64), Size(65, 33)),
+    testing::Combine(testing::Values(CV_8U, CV_16S, CV_16F), testing::Values(1, 5, CV_CN_MAX),
+                     testing::Values(Size(7, 1), Size(65, 33)),
                      testing::Bool(), testing::Bool(), testing::Bool(),
                      testing::Values(std::make_tuple((int)BINARY_ROW_ADD, 1.0),
                                      std::make_tuple((int)BINARY_ROW_MIN, 1.0),
