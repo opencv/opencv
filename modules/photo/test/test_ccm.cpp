@@ -438,34 +438,137 @@ TEST(Photo_ColorCorrection, setColorSpaceDoesNotCorruptSingletonAndSerializes)
 
 TEST(Photo_ColorCorrection, affineWithWeightCoeff)
 {
-    cv::ccm::ColorCorrectionModel model(s / 255, cv::ccm::COLORCHECKER_MACBETH);
-    model.setCcmType(cv::ccm::CCM_AFFINE);
-    model.setWeightCoeff(1.5);
+    cv::ccm::ColorCorrectionModel unweighted(s / 255, cv::ccm::COLORCHECKER_MACBETH);
+    unweighted.setCcmType(cv::ccm::CCM_AFFINE);
+    unweighted.setDistance(cv::ccm::DISTANCE_RGBL);
+    Mat ccmUnweighted = unweighted.compute();
 
-    Mat ccm;
-    ASSERT_NO_THROW(ccm = model.compute());
-    EXPECT_EQ(ccm.rows, 4);
-    EXPECT_EQ(ccm.cols, 3);
-    EXPECT_EQ(ccm.type(), CV_64F);
-    EXPECT_TRUE(std::isfinite(model.getLoss()));
+    cv::ccm::ColorCorrectionModel weighted(s / 255, cv::ccm::COLORCHECKER_MACBETH);
+    weighted.setCcmType(cv::ccm::CCM_AFFINE);
+    weighted.setDistance(cv::ccm::DISTANCE_RGBL);
+    weighted.setWeightCoeff(1.5);
+    Mat ccmWeighted = weighted.compute();
+
+    EXPECT_EQ(ccmWeighted.rows, 4);
+    EXPECT_EQ(ccmWeighted.cols, 3);
+    EXPECT_EQ(ccmWeighted.type(), CV_64F);
+    EXPECT_TRUE(std::isfinite(weighted.getLoss()));
+    EXPECT_GT(cv::norm(ccmWeighted, ccmUnweighted, NORM_INF), 1e-2);
+
+    // Weighted fit starts from the SVD solution and optimizes the weighted loss, so its weighted
+    // residual norm must match solve() closely and be well below the unweighted fit's weighted loss.
+    Mat w = weighted.getWeights();
+    Mat sqrtW;
+    cv::pow(w, 0.5, sqrtW);
+    Mat srcLin = weighted.getSrcLinearRGB().reshape(1, w.rows);
+    Mat dstLin = weighted.getRefLinearRGB().reshape(1, w.rows);
+    Mat A = srcLin.clone();
+    Mat B = dstLin.clone();
+    for (int r = 0; r < w.rows; ++r)
+    {
+        const double scale = sqrtW.at<double>(r, 0);
+        A.row(r) *= scale;
+        B.row(r) *= scale;
+    }
+    Mat svdCcm;
+    cv::solve(A, B, svdCcm, DECOMP_SVD);
+    Mat optRes = A * svdCcm - B;
+    Mat fitRes = A * ccmWeighted - B;
+    Mat unwtRes = A * ccmUnweighted - B;
+    const double optLoss = std::sqrt(optRes.dot(optRes) / w.rows);
+    const double fitLoss = std::sqrt(fitRes.dot(fitRes) / w.rows);
+    const double unwtLoss = std::sqrt(unwtRes.dot(unwtRes) / w.rows);
+    EXPECT_NEAR(weighted.getLoss(), fitLoss, 1e-6);
+    EXPECT_LE(fitLoss, optLoss + 1e-3);
+    EXPECT_LT(fitLoss, unwtLoss);
+
+    // Also verify default non-linear (CIE2000) fitting with CCM_AFFINE + WeightCoeff differs from unweighted.
+    cv::ccm::ColorCorrectionModel cieUnweighted(s / 255, cv::ccm::COLORCHECKER_MACBETH);
+    cieUnweighted.setCcmType(cv::ccm::CCM_AFFINE);
+    Mat ccmCieUnweighted = cieUnweighted.compute();
+
+    cv::ccm::ColorCorrectionModel cieWeighted(s / 255, cv::ccm::COLORCHECKER_MACBETH);
+    cieWeighted.setCcmType(cv::ccm::CCM_AFFINE);
+    cieWeighted.setWeightCoeff(1.5);
+    Mat ccmCieWeighted = cieWeighted.compute();
+    EXPECT_MAT_NEAR(cieWeighted.getWeights(), w, 1e-6);
+    EXPECT_GT(cv::norm(ccmCieWeighted, ccmCieUnweighted, NORM_INF), 1e-2);
 }
 
 TEST(Photo_ColorCorrection, affineWithWeightsList)
 {
+    // Synthetic linear RGB patches with known affine mapping M_true on 20 patches,
+    // 2 perturbed low-weight patches (positive weight > 0), and 2 masked-out patches (weight = 0).
+    Mat trueCcm = Mat_<double>({4, 3}, {
+        1.10, -0.05,  0.02,
+        0.04,  0.95, -0.03,
+       -0.02,  0.06,  1.05,
+        0.05, -0.04,  0.03
+    });
+
+    Mat srcPatches(24, 1, CV_64FC3);
+    Mat dstPatches(24, 1, CV_64FC3);
     Mat weightsList = Mat::ones(24, 1, CV_64F);
-    weightsList.at<double>(0, 0) = 2.0;
-    weightsList.at<double>(1, 0) = 0.0;
+    Mat expectedMask = Mat::ones(24, 1, CV_8U);
 
-    cv::ccm::ColorCorrectionModel model(s / 255, cv::ccm::COLORCHECKER_MACBETH);
-    model.setCcmType(cv::ccm::CCM_AFFINE);
-    model.setWeightsList(weightsList);
+    for (int i = 0; i < 24; ++i)
+    {
+        const double r = 0.06 + 0.13 * (i % 7);
+        const double g = 0.08 + 0.13 * ((i * 3) % 7);
+        const double b = 0.10 + 0.12 * ((i * 5) % 7);
+        srcPatches.at<Vec3d>(i, 0) = Vec3d(r, g, b);
+        Vec3d y(
+            r * trueCcm.at<double>(0, 0) + g * trueCcm.at<double>(1, 0) + b * trueCcm.at<double>(2, 0) + trueCcm.at<double>(3, 0),
+            r * trueCcm.at<double>(0, 1) + g * trueCcm.at<double>(1, 1) + b * trueCcm.at<double>(2, 1) + trueCcm.at<double>(3, 1),
+            r * trueCcm.at<double>(0, 2) + g * trueCcm.at<double>(1, 2) + b * trueCcm.at<double>(2, 2) + trueCcm.at<double>(3, 2));
+        if (i < 2)
+        {
+            // Zero weight: excluded by weight_mask.
+            y += Vec3d(0.4, -0.3, 0.2);
+            weightsList.at<double>(i, 0) = 0.0;
+            expectedMask.at<uchar>(i, 0) = 0;
+        }
+        else if (i < 4)
+        {
+            // Small positive weight with outlier target: kept in mask, down-weighted in fit.
+            y += Vec3d(0.35, -0.25, 0.30);
+            weightsList.at<double>(i, 0) = 1e-4;
+        }
+        else
+        {
+            weightsList.at<double>(i, 0) = 100.0;
+        }
+        dstPatches.at<Vec3d>(i, 0) = y;
+    }
 
-    Mat ccm;
-    ASSERT_NO_THROW(ccm = model.compute());
-    EXPECT_EQ(ccm.rows, 4);
-    EXPECT_EQ(ccm.cols, 3);
-    EXPECT_EQ(ccm.type(), CV_64F);
-    EXPECT_TRUE(std::isfinite(model.getLoss()));
+    // Equal positive weights across rows 2..23 allow outliers (rows 2..3) to corrupt the fit.
+    Mat equalWeights = weightsList.clone();
+    equalWeights.rowRange(2, 24).setTo(1.0);
+    cv::ccm::ColorCorrectionModel equalModel(srcPatches, dstPatches, cv::ccm::COLOR_SPACE_SRGBL);
+    equalModel.setColorSpace(cv::ccm::COLOR_SPACE_SRGB);
+    equalModel.setLinearization(cv::ccm::LINEARIZATION_IDENTITY);
+    equalModel.setCcmType(cv::ccm::CCM_AFFINE);
+    equalModel.setDistance(cv::ccm::DISTANCE_RGBL);
+    equalModel.setWeightsList(equalWeights);
+    Mat equalCcm = equalModel.compute();
+
+    cv::ccm::ColorCorrectionModel weightedModel(srcPatches, dstPatches, cv::ccm::COLOR_SPACE_SRGBL);
+    weightedModel.setColorSpace(cv::ccm::COLOR_SPACE_SRGB);
+    weightedModel.setLinearization(cv::ccm::LINEARIZATION_IDENTITY);
+    weightedModel.setCcmType(cv::ccm::CCM_AFFINE);
+    weightedModel.setDistance(cv::ccm::DISTANCE_RGBL);
+    weightedModel.setWeightsList(weightsList);
+    Mat weightedCcm = weightedModel.compute();
+
+    EXPECT_MAT_NEAR(weightedModel.getMask(), expectedMask, 0.0);
+    EXPECT_EQ(weightedModel.getWeights().rows, 22);
+    EXPECT_NEAR(weightedModel.getWeights().at<double>(0, 0), 1e-4 * 22.0 / (20 * 100.0 + 2 * 1e-4), 1e-7);
+
+    // Weighted fit recovers trueCcm closely while equal-weighted fit is skewed by outliers.
+    EXPECT_MAT_NEAR(weightedCcm, trueCcm, 2e-2);
+    EXPECT_LT(cv::norm(weightedCcm, trueCcm, NORM_INF), 0.25 * cv::norm(equalCcm, trueCcm, NORM_INF));
+    EXPECT_LT(weightedModel.getLoss(), 1e-2);
+    EXPECT_LT(weightedModel.getLoss(), equalModel.getLoss());
 }
 
 TEST(Photo_ColorCorrection, correctImageLinear)
@@ -473,25 +576,60 @@ TEST(Photo_ColorCorrection, correctImageLinear)
     cv::ccm::ColorCorrectionModel model(s / 255, cv::ccm::COLORCHECKER_MACBETH);
     Mat ccm = model.compute();
 
-    const Mat img(4, 4, CV_8UC3, Scalar(40, 120, 200));
-    Mat outLinear, outNonLinear;
-    model.correctImage(img, outLinear, true);
-    model.correctImage(img, outNonLinear, false);
+    // Test BGR (rgb=true, default) and RGB (rgb=false): both must keep src's channel order.
+    const Vec3b bgrPx(40, 120, 200);
+    const Mat bgrImg(4, 4, CV_8UC3, Scalar(bgrPx[0], bgrPx[1], bgrPx[2]));
+    Mat outLinearBgr, outNonLinearBgr;
+    model.correctImage(bgrImg, outLinearBgr, true);
+    model.correctImage(bgrImg, outNonLinearBgr, false);
 
-    EXPECT_EQ(outLinear.size(), img.size());
-    EXPECT_EQ(outLinear.type(), CV_64FC3);
-    EXPECT_EQ(outNonLinear.size(), img.size());
-    EXPECT_EQ(outNonLinear.type(), CV_8UC3);
+    EXPECT_EQ(outLinearBgr.size(), bgrImg.size());
+    EXPECT_EQ(outLinearBgr.type(), CV_64FC3);
+    EXPECT_EQ(outNonLinearBgr.size(), bgrImg.size());
+    EXPECT_EQ(outNonLinearBgr.type(), CV_8UC3);
 
-    // Verify linear output matches pow(RGB / 255, 2.2) * ccm directly.
-    const Vec3d rgb(200.0 / 255.0, 120.0 / 255.0, 40.0 / 255.0);
-    Mat linPx = Mat_<double>({1, 3}, {std::pow(rgb[0], 2.2), std::pow(rgb[1], 2.2), std::pow(rgb[2], 2.2)});
-    Mat expectedMat = linPx * ccm;
-    const Vec3d expected(expectedMat.at<double>(0, 0), expectedMat.at<double>(0, 1), expectedMat.at<double>(0, 2));
-    const Vec3d actual = outLinear.at<Vec3d>(0, 0);
-    EXPECT_NEAR(actual[0], expected[0], 1e-6);
-    EXPECT_NEAR(actual[1], expected[1], 1e-6);
-    EXPECT_NEAR(actual[2], expected[2], 1e-6);
+    Mat linRgb = Mat_<double>({1, 3}, {
+        std::pow(bgrPx[2] / 255.0, 2.2),
+        std::pow(bgrPx[1] / 255.0, 2.2),
+        std::pow(bgrPx[0] / 255.0, 2.2)
+    });
+    Mat expectedRgbMat = linRgb * ccm;
+    const Vec3d expectedRgb(
+        expectedRgbMat.at<double>(0, 0),
+        expectedRgbMat.at<double>(0, 1),
+        expectedRgbMat.at<double>(0, 2));
+    // With rgb=true, dst must be in BGR order (same as bgrImg and outNonLinearBgr).
+    const Vec3d actualBgr = outLinearBgr.at<Vec3d>(0, 0);
+    EXPECT_NEAR(actualBgr[0], expectedRgb[2], 1e-6);
+    EXPECT_NEAR(actualBgr[1], expectedRgb[1], 1e-6);
+    EXPECT_NEAR(actualBgr[2], expectedRgb[0], 1e-6);
+
+    // Apply standard sRGB OETF to outLinearBgr and verify it matches outNonLinearBgr channel-by-channel.
+    auto toSrgbByte = [](double v) -> int {
+        const double gammaEncoded = (v <= 0.0031308) ? (12.92 * v) : (1.055 * std::pow(v, 1.0 / 2.4) - 0.055);
+        return cvRound(std::max(0.0, std::min(1.0, gammaEncoded)) * 255.0);
+    };
+    const Vec3b nonLinBgrPx = outNonLinearBgr.at<Vec3b>(0, 0);
+    EXPECT_NEAR(nonLinBgrPx[0], toSrgbByte(actualBgr[0]), 1.0);
+    EXPECT_NEAR(nonLinBgrPx[1], toSrgbByte(actualBgr[1]), 1.0);
+    EXPECT_NEAR(nonLinBgrPx[2], toSrgbByte(actualBgr[2]), 1.0);
+
+    // With rgb=false, src is RGB and dst must stay in RGB order for both islinear=true and false.
+    model.setRGB(false);
+    const Mat rgbImg(4, 4, CV_8UC3, Scalar(bgrPx[2], bgrPx[1], bgrPx[0]));
+    Mat outLinearRgb, outNonLinearRgb;
+    model.correctImage(rgbImg, outLinearRgb, true);
+    model.correctImage(rgbImg, outNonLinearRgb, false);
+
+    EXPECT_EQ(outLinearRgb.type(), CV_64FC3);
+    const Vec3d actualRgb = outLinearRgb.at<Vec3d>(0, 0);
+    EXPECT_NEAR(actualRgb[0], expectedRgb[0], 1e-6);
+    EXPECT_NEAR(actualRgb[1], expectedRgb[1], 1e-6);
+    EXPECT_NEAR(actualRgb[2], expectedRgb[2], 1e-6);
+    const Vec3b nonLinRgbPx = outNonLinearRgb.at<Vec3b>(0, 0);
+    EXPECT_NEAR(nonLinRgbPx[0], toSrgbByte(actualRgb[0]), 1.0);
+    EXPECT_NEAR(nonLinRgbPx[1], toSrgbByte(actualRgb[1]), 1.0);
+    EXPECT_NEAR(nonLinRgbPx[2], toSrgbByte(actualRgb[2]), 1.0);
 }
 
 } // namespace

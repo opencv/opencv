@@ -299,8 +299,12 @@ public:
      -   0 to 65535 for CV_16U images
      -   0 to 1 for CV_32F images
         @param src Input 8-bit, 16-bit unsigned or 32-bit float 3-channel image..
-        @param dst Output image of the same size and datatype as src.
-        @param islinear default false.
+        @param dst Output image of the same size as src. When @p islinear is false, @p dst has
+               the same datatype and value range as @p src; when @p islinear is true, @p dst is
+               `CV_64FC3` linear RGB in the `[0, 1]` range with the same channel order as @p src.
+        @param islinear If true, returns the linear color-corrected image before applying the
+               non-linear OETF and output type conversion; if false (default), applies non-linear
+               encoding and scales back to @p src's datatype.
     */
     CV_WRAP void correctImage(InputArray src, OutputArray dst, bool islinear = false);
 

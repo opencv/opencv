@@ -326,7 +326,17 @@ void ColorCorrectionModel::correctImage(InputArray src, OutputArray ref, bool is
     Mat imgCcm = multiple(p->prepare(linearImg), ccm);
     if (islinear)
     {
-        imgCcm.copyTo(ref);
+        if (p->rgb)
+        {
+            const int fromTo[] = { 0, 2, 1, 1, 2, 0 };
+            Mat imgBgr(imgCcm.size(), imgCcm.type());
+            mixChannels(&imgCcm, 1, &imgBgr, 1, fromTo, 3);
+            imgBgr.copyTo(ref);
+        }
+        else
+        {
+            imgCcm.copyTo(ref);
+        }
         return;
     }
     Mat imgCorrected = p->cs->fromLFunc(imgCcm, linearImg);
