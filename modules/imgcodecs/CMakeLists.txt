@@ -190,6 +190,8 @@ if(MSVC AND NOT BUILD_SHARED_LIBS AND BUILD_WITH_STATIC_CRT)
 endif()
 
 ocv_warnings_disable(CMAKE_CXX_FLAGS -Wno-deprecated-declarations)
+# clang 19+ (Android NDK 30): OpenJPEG stream callbacks are cast to opj_stream_*_fn types
+ocv_warnings_disable(CMAKE_CXX_FLAGS -Wcast-function-type-mismatch)
 endmacro()
 
 if(NOT BUILD_opencv_world)
