@@ -156,16 +156,31 @@ static int OnError(int status, const char *func_name, const char *err_msg, const
     gstate = PyGILState_Ensure();
 
     PyObject *on_error = (PyObject*)userdata;
-    PyObject *args = Py_BuildValue("isssi", status, func_name, err_msg, file_name, line);
 
-    PyObject *r = PyObject_Call(on_error, args, NULL);
-    if (r == NULL) {
-        PyErr_Print();
+    // The texts can contain bytes that are not valid UTF-8, which Py_BuildValue("s") does not accept
+    // (it returns NULL), so decode them with the bad bytes replaced.
+    PyObject *py_func_name = pyStringFromUtf8Lossy(func_name ? func_name : "");
+    PyObject *py_err_msg = pyStringFromUtf8Lossy(err_msg ? err_msg : "");
+    PyObject *py_file_name = pyStringFromUtf8Lossy(file_name ? file_name : "");
+    PyObject *args = NULL;
+    if (py_func_name && py_err_msg && py_file_name)
+        args = Py_BuildValue("iOOOi", status, py_func_name, py_err_msg, py_file_name, line);
+    Py_XDECREF(py_func_name);
+    Py_XDECREF(py_err_msg);
+    Py_XDECREF(py_file_name);
+
+    if (args == NULL) {
+        PyErr_Print();  // out of memory, there is nothing to call the handler with
     } else {
-        Py_DECREF(r);
+        PyObject *r = PyObject_Call(on_error, args, NULL);
+        if (r == NULL) {
+            PyErr_Print();
+        } else {
+            Py_DECREF(r);
+        }
+        Py_DECREF(args);
     }
 
-    Py_DECREF(args);
     PyGILState_Release(gstate);
 
     return 0; // The return value isn't used
