@@ -3049,7 +3049,7 @@ TEST_F(FastFilterEngineTest, FullImage) {
     }
 }
 
-TEST(Imgproc_Integral, f32_sum_bitexact)
+TEST_P(Imgproc_Integral, f32_sum_bitexact)
 {
     // 32F sum-only is routed to IPP on x86, which never reaches the kernel under test.
     const bool useIPP = cv::ipp::useIPP();
