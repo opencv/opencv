@@ -761,6 +761,15 @@ class AudioDrawing:
         return True
 
 
+def parse_grid(value):
+    value = value.lower()
+    if value in ("on", "true", "1"):
+        return True
+    if value in ("off", "false", "0"):
+        return False
+    raise argparse.ArgumentTypeError("expected on/off, true/false or 1/0")
+
+
 if __name__ == "__main__":
 
     parser = argparse.ArgumentParser(formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -782,7 +791,8 @@ if __name__ == "__main__":
     parser.add_argument("-l", '--windLen', dest="windLen", type=int, default=256, help="size of window for STFT")
     parser.add_argument("-o", '--overlap', dest="overlap", type=int, default=128, help="overlap of windows for STFT")
 
-    parser.add_argument("-gd", '--grid', dest="enableGrid", type=bool, default=False, help="grid on amplitude graph(on/off)")
+    parser.add_argument("-gd", '--grid', dest="enableGrid", type=parse_grid, default=False,
+                        metavar="ON/OFF", help="show grid on amplitude graph (default: off)")
 
     parser.add_argument("-r", '--rows', dest="rows", type=int, default=400, help="rows of output image")
     parser.add_argument("-c", '--cols', dest="cols", type=int, default=900, help="cols of output image")
