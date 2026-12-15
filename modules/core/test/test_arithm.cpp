@@ -5343,6 +5343,34 @@ TEST_P(Core_MaskTypeTest, MeanStdDev)
 
 INSTANTIATE_TEST_CASE_P(/**/, Core_MaskTypeTest, MaskType::all());
 
+typedef testing::TestWithParam<Size> Core_LUT_8UC1;
+
+TEST_P(Core_LUT_8UC1, accuracy_inplace)
+{
+    const Size sz = GetParam();
+
+    Mat input(sz, CV_8UC1);
+    randu(input, 0, 256);
+    Mat table(1, 256, CV_8UC1);
+    randu(table, 0, 256);
+
+    Mat gt(sz, CV_8UC1);
+    for (int i = 0; i < sz.height; i++)
+        for (int j = 0; j < sz.width; j++)
+            gt.at<uchar>(i, j) = table.at<uchar>(input.at<uchar>(i, j));
+
+    Mat output;
+    cv::LUT(input, table, output);
+    EXPECT_EQ(0, cv::norm(output, gt, cv::NORM_INF));
+
+    const uchar* data = input.data;
+    cv::LUT(input, table, input);
+    ASSERT_EQ(data, input.data);
+    EXPECT_EQ(0, cv::norm(input, gt, cv::NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_LUT_8UC1, testing::Values(Size(117, 113), Size(499, 33)));
+
 // https://github.com/opencv/opencv/issues/28557
 TEST(Core_Arithm, mul_overflow_28557)
 {
