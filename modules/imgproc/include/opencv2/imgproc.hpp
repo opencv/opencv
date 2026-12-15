@@ -2226,7 +2226,7 @@ and the floating-point fractional coordinates (without interpolation-table quant
 rounded toward positive infinity. #BORDER_CONSTANT substitutes borderValue for each
 out-of-bounds neighbor; #BORDER_REPLICATE clamps coordinates to the volume boundary.
 A destination voxel whose map entry contains NaN is set to borderValue in either mode.
-dst may share storage with src or map; the input is then copied before resampling.
+dst may overlap src or map in memory; the overlapped input is then copied before resampling.
 
 @param src Nonempty 3D volume of depth CV_8U, CV_16U, CV_16S, CV_32S, CV_32F or CV_64F,
 with one to four channels.

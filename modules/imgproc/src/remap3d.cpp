@@ -4,6 +4,7 @@
 
 #include "precomp.hpp"
 #include <cmath>
+#include <functional>
 
 namespace cv {
 namespace {
@@ -98,6 +99,14 @@ private:
     T border_[4];
 };
 
+// Separate Mat headers can view one caller-owned buffer with different datastart
+// pointers, so compare the address ranges rather than the allocation starts.
+static bool overlaps(const Mat& a, const Mat& b)
+{
+    std::less<const uchar*> less;
+    return less(a.datastart, b.dataend) && less(b.datastart, a.dataend);
+}
+
 } // namespace
 
 void remap3D(InputArray _src, OutputArray _dst, InputArray _map,
@@ -116,10 +125,10 @@ void remap3D(InputArray _src, OutputArray _dst, InputArray _map,
 
     _dst.create(map.size, src.type());
     Mat dst = _dst.getMat();
-    // Like cv::remap, support dst sharing storage with an input by reading from a copy.
-    if (dst.datastart == src.datastart)
+    // Support dst overlapping an input in memory by reading from a copy.
+    if (overlaps(dst, src))
         src = src.clone();
-    if (dst.datastart == map.datastart)
+    if (overlaps(dst, map))
         map = map.clone();
 
     const Range rows(0, map.size[0] * map.size[1]);

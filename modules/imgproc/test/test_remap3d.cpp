@@ -214,6 +214,47 @@ TEST(Imgproc_Remap3D, dst_shares_storage_with_input)
     EXPECT_EQ(0, cvtest::norm(expected, dstView, NORM_INF));
 }
 
+TEST(Imgproc_Remap3D, dst_overlaps_input_in_user_buffer)
+{
+    // Separate headers over one caller-owned buffer have different datastart pointers.
+    const int size[] = {1, 1, 8};
+    Mat map(3, size, CV_32FC3);
+    for (int x = 0; x < size[2]; ++x)
+        map.at<Vec3f>(0, 0, x) = Vec3f(float(x), 0, 0);
+    for (int shift = -1; shift <= 1; shift += 2)
+    {
+        for (int interpolation = INTER_NEAREST; interpolation <= INTER_LINEAR; ++interpolation)
+        {
+            std::vector<float> buffer(size[2] + 2, -1.f);
+            float* srcData = &buffer[1];
+            for (int x = 0; x < size[2]; ++x)
+                srcData[x] = float(x + 1);
+            Mat src(3, size, CV_32F, srcData), dst(3, size, CV_32F, srcData + shift);
+            ASSERT_NE(src.datastart, dst.datastart);
+            const Mat expected = src.clone();
+            cv::remap3D(src, dst, map, interpolation);
+            EXPECT_EQ(srcData + shift, dst.ptr<float>());
+            EXPECT_EQ(0, cvtest::norm(expected, dst, NORM_INF))
+                << "shift=" << shift << " interpolation=" << interpolation;
+        }
+    }
+
+    // dst overlapping the map through separate headers.
+    const int volSize[] = {1, 1, 4};
+    Mat src(3, volSize, CV_32FC3);
+    for (int x = 0; x < volSize[2]; ++x)
+        src.at<Vec3f>(0, 0, x) = Vec3f(float(10 * x), float(10 * x + 1), float(10 * x + 2));
+    std::vector<float> buffer(3 * (volSize[2] + 1), 0.f);
+    Mat map3(3, volSize, CV_32FC3, &buffer[0]), dst3(3, volSize, CV_32FC3, &buffer[3]);
+    for (int x = 0; x < volSize[2]; ++x)
+        map3.at<Vec3f>(0, 0, x) = Vec3f(float(volSize[2] - 1 - x), 0, 0);
+    Mat expected;
+    cv::remap3D(src, expected, map3.clone(), INTER_NEAREST);
+    cv::remap3D(src, dst3, map3, INTER_NEAREST);
+    EXPECT_EQ(&buffer[3], dst3.ptr<float>());
+    EXPECT_EQ(0, cvtest::norm(expected, dst3, NORM_INF));
+}
+
 TEST(Imgproc_Remap3D, constant_border_conversion)
 {
     const int size[] = {1, 1, 1};
