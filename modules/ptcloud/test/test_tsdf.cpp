@@ -3,6 +3,7 @@
 // of this distribution and at http://opencv.org/license.html
 
 #include "test_precomp.hpp"
+#include "../src/hash_tsdf_raycast_test.hpp"
 
 namespace opencv_test {
 namespace {
@@ -1543,6 +1544,60 @@ static VolumeSettings makeHashTsdfSettings(const Matx33f& intr, Size frameSize, 
     vs.setIntegrateWidth(frameSize.width);
     vs.setIntegrateHeight(frameSize.height);
     return vs;
+}
+
+TEST(Volume, hashTsdfRaycastRasterizedMatchesOriginal)
+{
+    OpenCLStatusRevert oclStatus;
+    oclStatus.off();
+
+    const Size frameSize(64, 48);
+    const Matx33f intr(64, 0, 32, 0, 64, 24, 0, 0, 1);
+    const Matx44f pose = Matx44f::eye();
+    VolumeSettings vs = makeHashTsdfSettings(intr, frameSize, 4.f);
+    Volume volume(VolumeType::HashTSDF, vs);
+
+    // Integrate a single plane patch with empty space on all sides.
+    Mat depth = Mat::zeros(frameSize, CV_32F);
+    depth(Rect(16, 12, 32, 24)).setTo(2.f * vs.getDepthFactor());
+    volume.integrate(depth, pose);
+
+    using State = cv::detail::HashTsdfRaycastTestState;
+    State& state = cv::detail::getHashTsdfRaycastTestState();
+    struct StateRestore
+    {
+        State& state;
+        State saved;
+        ~StateRestore() { state = saved; }
+    } restore{state, state};
+
+    Mat refPoints, refNormals, points, normals;
+    state.disableRasterization = true;
+    state.path = State::NotExecuted;
+    volume.raycast(pose, frameSize.height, frameSize.width, intr, refPoints, refNormals);
+    ASSERT_EQ(State::Original, state.path);
+
+    state.disableRasterization = false;
+    state.path = State::NotExecuted;
+    volume.raycast(pose, frameSize.height, frameSize.width, intr, points, normals);
+    ASSERT_EQ(State::Rasterized, state.path) << "Rasterization unexpectedly fell back";
+
+    for (const Mat* output : {&refPoints, &refNormals, &points, &normals})
+    {
+        ASSERT_EQ(frameSize, output->size());
+        ASSERT_EQ(CV_32FC4, output->type());
+        ASSERT_TRUE(output->isContinuous());
+    }
+
+    Mat mask;
+    finiteMask(refPoints, mask);
+    ASSERT_NE(0, mask.at<uchar>(24, 32)) << "Expected a surface at the center";
+    ASSERT_EQ(0, mask.at<uchar>(0, 0)) << "Expected background in the corner";
+    finiteMask(refNormals, mask);
+    ASSERT_NE(0, mask.at<uchar>(24, 32)) << "Expected a valid surface normal";
+
+    EXPECT_EQ(0, memcmp(refPoints.data, points.data, refPoints.total() * refPoints.elemSize()));
+    EXPECT_EQ(0, memcmp(refNormals.data, normals.data, refNormals.total() * refNormals.elemSize()));
 }
 
 static void expectSurfaceDepth(const Mat& points, const Rect& roi, float expectedZ, float tolerance)
