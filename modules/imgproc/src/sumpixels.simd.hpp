@@ -1160,7 +1160,7 @@ static inline void integral_rows4_f32(const float* src, size_t srcstep, float* s
 
     v_float32x4 acc = v_setzero_f32(), qacc = v_setzero_f32();
     int j = 0;
-    for (; j + 4 <= width; j += 4)
+    for (; width - j >= 4; j += 4)
     {
         v_float32x4 c0, c1, c2, c3;
         v_transpose4x4(v_load(s[0] + j), v_load(s[1] + j), v_load(s[2] + j), v_load(s[3] + j),
@@ -1221,7 +1221,7 @@ static inline bool integral_f32_c1(const float* src, size_t srcstep, float* sum,
         memset(sqsum, 0, (width + 1) * sizeof(float));
 
     int i = 0;
-    for (; i + 4 <= height; i += 4)
+    for (; height - i >= 4; i += 4)
         integral_rows4_f32<SQ>((const float*)((const uchar*)src + srcstep * i), srcstep,
                                (float*)((uchar*)sum + sumstep * i), sumstep,
                                SQ ? (float*)((uchar*)sqsum + sqsumstep * i) : 0, sqsumstep, width);
