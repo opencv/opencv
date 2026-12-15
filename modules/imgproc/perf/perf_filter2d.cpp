@@ -161,7 +161,7 @@ PERF_TEST_P( ImgProc_Filter2D16f_Perf, filter2D_16f,
     wide.convertTo(src, CV_16F);
     Mat kernel(ksize, ksize, CV_32FC1);
     randu(kernel, -1, 1);
-    declare.in(src).out(dst);
+    declare.in(src);
 
     TEST_CYCLE() cv::filter2D(src, dst, ddepth, kernel);
 
