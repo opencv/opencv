@@ -7,18 +7,29 @@ import tempfile
 import unittest
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-GENERATOR_DIR = os.path.dirname(SCRIPT_DIR)
-SRC2_DIR = os.path.normpath(os.path.join(GENERATOR_DIR, "..", "..", "python", "src2"))
+MODULES_DIR = os.path.normpath(os.path.join(SCRIPT_DIR, "..", ".."))
+GENERATOR_DIR = os.path.join(MODULES_DIR, "java", "generator")
+SRC2_DIR = os.path.join(MODULES_DIR, "python", "src2")
 
-sys.path.insert(0, SRC2_DIR)
-sys.path.insert(0, GENERATOR_DIR)
+HAS_GEN_JAVA = (
+    os.path.isfile(os.path.join(GENERATOR_DIR, "gen_java.py"))
+    and os.path.isfile(os.path.join(SRC2_DIR, "hdr_parser.py"))
+)
 
-import hdr_parser  # noqa: E402
-import gen_java  # noqa: E402
+if HAS_GEN_JAVA:
+    for _p in (SRC2_DIR, GENERATOR_DIR):
+        if _p not in sys.path:
+            sys.path.insert(0, _p)
 
-gen_java.hdr_parser = hdr_parser
+    import hdr_parser  # noqa: E402
+    import gen_java  # noqa: E402
+
+    gen_java.hdr_parser = hdr_parser
+else:
+    gen_java = None
 
 
+@unittest.skipUnless(HAS_GEN_JAVA, "OpenCV java/python generator sources not found")
 class GenJavaTest(unittest.TestCase):
     def setUp(self):
         self.tmpdir = tempfile.mkdtemp(prefix="test_gen_java_")
