@@ -769,8 +769,9 @@ static void lstmReference(const Mat& X, const Mat& W, const Mat& R, const Mat& B
     }
 }
 
-// Batch 1 with hidden_size >= 128 splits each direction's hidden units across threads at every timestep.
-static void testLSTM2BatchOneParallel(bool bidirectional, bool reverse, int H)
+// Batch 1 splits each direction's hidden units across threads at every timestep, from hidden_size 128
+// (on AArch64 from 4*H*H >= 2^20 multiply-adds per step).
+static void testLSTM2BatchOneParallel(bool bidirectional, bool reverse, int H, bool constWeights = false)
 {
     const int T = 5, N = 1, I = 16, D = bidirectional ? 2 : 1;
     const float k = 1.f / std::sqrt((float)H);   // PyTorch-style init keeps the gates out of saturation
@@ -795,6 +796,7 @@ static void testLSTM2BatchOneParallel(bool bidirectional, bool reverse, int H)
     lp.set("reverse", reverse);
     lp.set("produce_output_yh", true);
     lp.set("produce_cell_output", true);
+    lp.set("const_weights", constWeights);
     Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
     ASSERT_TRUE(layer);
     // ONNX input order X, W, R, B, sequence_lens, initial_h, initial_c; sequence_lens stays empty
@@ -843,6 +845,17 @@ TEST(Layer_LSTM2_Test_Accuracy_, BatchOneBidirectionalParallel)
 TEST(Layer_LSTM2_Test_Accuracy_, BatchOneReverseParallel)
 {
     testLSTM2BatchOneParallel(false, true, 128);
+}
+
+// Hidden 513 is split on every CPU, and its last 16-row panel holds one row.
+TEST(Layer_LSTM2_Test_Accuracy_, BatchOneSplitStepConstWeights)
+{
+    testLSTM2BatchOneParallel(false, false, 513, true);
+}
+
+TEST(Layer_LSTM2_Test_Accuracy_, BatchOneBidirectionalSplitStepConstWeights)
+{
+    testLSTM2BatchOneParallel(true, false, 513, true);
 }
 
 TEST(Layer_GRU_Test_Accuracy_with_, Pytorch)

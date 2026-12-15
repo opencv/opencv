@@ -96,56 +96,9 @@ static void lstmCellFp32(float* g, int H, int j0, int nj, float forgetBias,
         h[j] = go[j]*tanhC[j];            // h_t = o_t * tanh(c_t)
 }
 
-// The batch-1 panel recurrence is measured on AArch64 only; other CPUs keep the 5.x path.
+// The batch-1 fastGemv16 recurrence is measured on AArch64 only; other CPUs keep the 5.x path.
 #if CV_NEON && CV_NEON_AARCH64
 #define LSTM_BATCH1_PANELS 1
-
-// Recurrent weights for batch 1: each gate's H rows padded to a multiple of 16 and stored as
-// 16-row panels laid out [k][16], so the per-step GEMV reads them in order.
-static void packPanels16(const Mat& Wh, int H, std::vector<float>& dst)
-{
-    const int K = Wh.cols, Hp = alignSize(H, 16);
-    dst.assign((size_t)4 * Hp * K, 0.f);
-    for (int r = 0; r < 4 * H; r++)
-    {
-        const int g = r / H, j = r % H;
-        float* p = dst.data() + ((size_t)(g * Hp + j / 16 * 16) * K) + j % 16;
-        const float* w = Wh.ptr<float>(r);
-        for (int k = 0; k < K; k++)
-            p[k * 16] = w[k];
-    }
-}
-
-// dst[r] += W[r] . h for r in [0, nrows), W given as 16-row panels laid out [k][16].
-static void gemvPanels16(const float* h, const float* wp, int K, int nrows, float* dst)
-{
-    for (int r = 0; r < nrows; r += 16, wp += (size_t)16 * K)
-    {
-        const float* w = wp;
-        v_float32x4 a0 = v_setzero_f32(), a1 = a0, a2 = a0, a3 = a0, b0 = a0, b1 = a0, b2 = a0, b3 = a0;
-        int k = 0;
-        for (; k + 2 <= K; k += 2, w += 32)
-        {
-            const v_float32x4 h0 = v_setall_f32(h[k]), h1 = v_setall_f32(h[k + 1]);
-            a0 = v_fma(v_load(w),      h0, a0); a1 = v_fma(v_load(w + 4),  h0, a1);
-            a2 = v_fma(v_load(w + 8),  h0, a2); a3 = v_fma(v_load(w + 12), h0, a3);
-            b0 = v_fma(v_load(w + 16), h1, b0); b1 = v_fma(v_load(w + 20), h1, b1);
-            b2 = v_fma(v_load(w + 24), h1, b2); b3 = v_fma(v_load(w + 28), h1, b3);
-        }
-        if (k < K)
-        {
-            const v_float32x4 h0 = v_setall_f32(h[k]);
-            a0 = v_fma(v_load(w),      h0, a0); a1 = v_fma(v_load(w + 4),  h0, a1);
-            a2 = v_fma(v_load(w + 8),  h0, a2); a3 = v_fma(v_load(w + 12), h0, a3);
-        }
-        float out[16];
-        v_store(out,      v_add(a0, b0)); v_store(out + 4,  v_add(a1, b1));
-        v_store(out + 8,  v_add(a2, b2)); v_store(out + 12, v_add(a3, b3));
-        const int n = std::min(16, nrows - r);
-        for (int i = 0; i < n; i++)
-            dst[r + i] += out[i];
-    }
-}
 #endif
 
 class LSTM2LayerImpl CV_FINAL : public LSTM2Layer
@@ -180,7 +133,7 @@ class LSTM2LayerImpl CV_FINAL : public LSTM2Layer
     std::vector<std::vector<float>> packedWx;  // per-direction prepacked Wx (fp32) for fastGemm
     std::vector<std::vector<float>> packedWh;  // per-direction prepacked Wh (fp32) for the batched recurrent GEMM
     std::vector<EngineGemmB> engineWx;         // per-direction Wx for the core GEMM engine (AArch64)
-    std::vector<std::vector<float>> panelWh;   // per-direction Wh as 16-row panels for the batch-1 recurrence
+    std::vector<std::vector<float>> panelWh;   // per-direction Wh packed for fastGemv16 (batch-1 recurrence)
 #ifdef HAVE_MLAS
     std::vector<Mat> packedWxMlas;  // per-direction MLAS-packed Wx; preferred over packedWx when present
 #endif
@@ -439,7 +392,7 @@ class LSTM2LayerImpl CV_FINAL : public LSTM2Layer
                         float* g = gatesAll[d].ptr<float>(ts);
 #ifdef LSTM_BATCH1_PANELS
                         for (int k = 0; k < 4; k++)
-                            gemvPanels16(hPrev, panelWh[d].data() + (size_t)(k*Hp + j0) * K, K, nj, g + k*H + j0);
+                            fastGemv16(nj, K, hPrev, panelWh[d].data() + (size_t)(k*Hp + j0) * K, g + k*H + j0);
 #else
                         Mat Wh = weightBlobs[1].rowRange(d * 4*H, (d + 1) * 4*H);
                         for (int k = 0; k < 4; k++)
@@ -523,8 +476,8 @@ class LSTM2LayerImpl CV_FINAL : public LSTM2Layer
                 {
                     const int H = numHidden, Hp = alignSize(H, 16);
                     for (int k = 0; k < 4; k++)
-                        gemvPanels16(hInternal.ptr<float>(), panelWh[i].data() + (size_t)k * Hp * Wh.cols,
-                                     Wh.cols, H, gates.ptr<float>() + k * H);
+                        fastGemv16(H, Wh.cols, hInternal.ptr<float>(), panelWh[i].data() + (size_t)k * Hp * Wh.cols,
+                                   gates.ptr<float>() + k * H);
                 }
 #endif
                 else if (dtype == CV_32F)
@@ -698,13 +651,21 @@ class LSTM2LayerImpl CV_FINAL : public LSTM2Layer
             const bool fastGates = fp32 && defaultActivations && !usePeephole && !useCellClip;
 
 #ifdef LSTM_BATCH1_PANELS
-            // Batch 1: Wh as 16-row panels, packed once (packWeights clears them when the weights change).
+            // Batch 1: each gate of Wh packed once for fastGemv16 (packWeights clears it when the weights change).
             if (fp32 && batchSize == 1 && panelWh.empty())
             {
-                const int N = weightBlobs[1].rows / numDirs;   // 4 * numHidden
+                const int H = numHidden, K = weightBlobs[1].cols;
+                const size_t gateSize = fastGemv16PackBSize(H, K);
                 panelWh.resize(numDirs);
                 for (int d = 0; d < numDirs; d++)
-                    packPanels16(weightBlobs[1].rowRange(d * N, (d + 1) * N), numHidden, panelWh[d]);
+                {
+                    panelWh[d].resize(4 * gateSize);
+                    for (int k = 0; k < 4; k++)
+                    {
+                        const Mat Wg = weightBlobs[1].rowRange((4 * d + k) * H, (4 * d + k + 1) * H);
+                        fastGemv16PackB(H, K, Wg.ptr<float>(), Wg.step1(), panelWh[d].data() + k * gateSize);
+                    }
+                }
             }
             // Split a step across threads only from 1M multiply-adds; below that the per-step
             // parallel_for_ costs more than the step.
@@ -912,7 +873,8 @@ class LSTM2LayerImpl CV_FINAL : public LSTM2Layer
 #ifdef HAVE_MLAS
                 packedWxMlas.resize(numDirs);
 #endif
-                const bool engine = constWeights && gemmEngineEnabled();  // constant Wx: the engine takes it on AArch64
+                // constant Wx: the engine takes it on AArch64; MLAS stays faster below 128 inputs
+                const bool engine = constWeights && gemmEngineEnabled() && weightBlobs[0].cols >= 128;
                 if (engine)
                     engineWx.resize(numDirs);
                 for (int d = 0; d < numDirs; d++)
