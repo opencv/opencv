@@ -1210,46 +1210,10 @@ void raycastHashTsdfVolumeUnit(
 
                 const int vertexBegin = (int)(unitBegin * 8);
                 const int vertexEnd = (int)(unitEnd * 8);
-                const int triangleBegin = (int)(unitBegin * 12);
-                const int triangleEnd = (int)(unitEnd * 12);
+                const int triangleCount = (int)((unitEnd - unitBegin) * 12);
 
                 const Mat localVertices(1, vertexEnd - vertexBegin, CV_32FC3, cubeVertices.data() + vertexBegin);
-                std::vector<Vec3i> localTriangles;
-                Mat localIndices;
-
-                if(vertexBegin == 0)
-                {
-                    // No index adjustment is needed.
-                    localIndices = Mat(
-                        1,
-                        triangleEnd - triangleBegin,
-                        CV_32SC3,
-                        triangleIndices.data() + triangleBegin
-                    );
-                }
-                else
-                {
-                    localTriangles.reserve(triangleEnd - triangleBegin);
-
-                    for (int j = triangleBegin; j < triangleEnd; ++j)
-                    {
-                        const Vec3i& triangle = triangleIndices[j];
-
-                        // Convert global vertex indices to local indices
-                        localTriangles.emplace_back(
-                            triangle[0] - vertexBegin,
-                            triangle[1] - vertexBegin,
-                            triangle[2] - vertexBegin
-                        );
-                    }
-
-                    localIndices = Mat(
-                        1,
-                        (int)localTriangles.size(),
-                        CV_32SC3,
-                        localTriangles.data()
-                    );
-                }
+                const Mat localIndices(1, triangleCount, CV_32SC3, triangleIndices.data());
 
                 partialDepthBuffers[i] = Mat(height, width, CV_32FC1, Scalar(zFar));
 
