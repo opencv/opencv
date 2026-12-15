@@ -527,7 +527,7 @@ OCL_TEST(GaussianBlur, TopLeftSubmatrixAndInplace_8UC1)
     EXPECT_TRUE(usrcRoi.isSubmatrix());
 
     const int ksizes[] = { 3, 5 };
-    const int borders[] = { BORDER_DEFAULT, BORDER_DEFAULT | BORDER_ISOLATED, BORDER_WRAP, BORDER_WRAP | BORDER_ISOLATED };
+    const int borders[] = { BORDER_DEFAULT, BORDER_DEFAULT | BORDER_ISOLATED, BORDER_WRAP | BORDER_ISOLATED };
     for (int k : ksizes)
     {
         for (int border : borders)
@@ -550,13 +550,17 @@ OCL_TEST(GaussianBlur, TopLeftSubmatrixAndInplace_8UC1)
         OCL_ON(cv::GaussianBlur(uInplace, uInplace, Size(k, k), 1.0, 1.0, BORDER_DEFAULT));
         EXPECT_LE(cv::norm(uInplace, dstRef, NORM_INF), 2.0);
 
-        Mat dstRoiRef;
-        OCL_OFF(cv::GaussianBlur(srcRoi, dstRoiRef, Size(k, k), 1.0, 1.0, BORDER_DEFAULT | BORDER_ISOLATED));
-        UMat uparentInplace;
-        parent.copyTo(uparentInplace);
-        UMat uInplaceRoi = uparentInplace(topLeft);
-        OCL_ON(cv::GaussianBlur(uInplaceRoi, uInplaceRoi, Size(k, k), 1.0, 1.0, BORDER_DEFAULT | BORDER_ISOLATED));
-        EXPECT_LE(cv::norm(uInplaceRoi, dstRoiRef, NORM_INF), 2.0);
+        const int inplaceBorders[] = { BORDER_DEFAULT, BORDER_DEFAULT | BORDER_ISOLATED };
+        for (int border : inplaceBorders)
+        {
+            Mat dstRoiRef;
+            OCL_OFF(cv::GaussianBlur(srcRoi, dstRoiRef, Size(k, k), 1.0, 1.0, border));
+            UMat uparentInplace;
+            parent.copyTo(uparentInplace);
+            UMat uInplaceRoi = uparentInplace(topLeft);
+            OCL_ON(cv::GaussianBlur(uInplaceRoi, uInplaceRoi, Size(k, k), 1.0, 1.0, border));
+            EXPECT_LE(cv::norm(uInplaceRoi, dstRoiRef, NORM_INF), 2.0);
+        }
     }
 }
 

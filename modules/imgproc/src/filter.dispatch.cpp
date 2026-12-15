@@ -938,6 +938,8 @@ static bool ocl_sepFilter2D_SinglePass(InputArray _src, OutputArray _dst,
     //CV_Assert(src.u != dst.u && "Inplace processing is not allowed with UMat");
     if (src.u == dst.u)
     {
+        if (src.isSubmatrix())
+            return false;
         CV_LOG_ONCE_WARNING(NULL, "sepFilter2D: inplace arguments are not allowed for non-inplace operations. Performance impact warning.");
         src = src.clone();
     }
