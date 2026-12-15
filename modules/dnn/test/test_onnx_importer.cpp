@@ -4116,6 +4116,35 @@ TEST_P(Test_ONNX_layers, SimplifiedLayerNormalization) {
 }
 
 #ifdef HAVE_CUDA
+struct RmsNormCudaCase
+{
+    const char* model;
+    MatShape x, scale;
+};
+
+static const RmsNormCudaCase rmsNormCudaCases[] = {
+    // norm_size=1 (single-warp), adaptive reg-cached vectorized MAX_VECS=1 (768), scalar unaligned (771),
+    // FP32-vec / FP16-scalar split (772), FP32 MAX_VECS=2 / FP16 MAX_VECS=1 (2048),
+    // FP32 MAX_VECS=4 / FP16 MAX_VECS=2 (4096), and 2-pass streaming >4096 aligned (5120) & unaligned (5123)
+    {"rms_norm_3d_last_axis", MatShape{2, 8, 1}, MatShape{1}},
+    {"rms_norm_3d_last_axis", MatShape{2, 8, 768}, MatShape{768}},
+    {"rms_norm_3d_last_axis", MatShape{2, 8, 771}, MatShape{771}},
+    {"rms_norm_3d_last_axis", MatShape{2, 8, 772}, MatShape{772}},
+    {"rms_norm_3d_last_axis", MatShape{2, 8, 2048}, MatShape{2048}},
+    {"rms_norm_3d_last_axis", MatShape{2, 8, 4096}, MatShape{4096}},
+    {"rms_norm_3d_last_axis", MatShape{2, 8, 5120}, MatShape{5120}},
+    {"rms_norm_3d_last_axis", MatShape{2, 8, 5123}, MatShape{5123}},
+    // odd loops (3 rows) with 16-byte-aligned row width
+    {"rms_norm_3d_last_axis", MatShape{3, 1, 768}, MatShape{768}},
+    // grid-stride multi-row execution (loops = 66000 > 65535 gridDim.x cap):
+    // single-warp (16) and multi-warp unaligned (33)
+    {"rms_norm_2d_last_axis", MatShape{66000, 16}, MatShape{16}},
+    {"rms_norm_2d_last_axis", MatShape{66000, 33}, MatShape{33}},
+    // non-last axis (axis=1 on 3D [2, 8, 128]) and com.microsoft::SimplifiedLayerNormalization
+    {"rms_norm_3d_axis1", MatShape{2, 8, 128}, MatShape{8, 128}},
+    {"rms_norm_simplified", MatShape{2, 8, 768}, MatShape{768}},
+};
+
 // The first parameter picks the model and the input shape
 typedef testing::TestWithParam<tuple<int, tuple<Backend, Target> > > Test_ONNX_RMSNormalization_CUDA;
 TEST_P(Test_ONNX_RMSNormalization_CUDA, Accuracy)
@@ -4125,29 +4154,7 @@ TEST_P(Test_ONNX_RMSNormalization_CUDA, Accuracy)
     if (backend != DNN_BACKEND_CUDA)
         throw SkipTestException("CUDA-only RMSNormalization kernel dispatch test");
 
-    const struct { const char* model; MatShape x, scale; } cases[] = {
-        // norm_size=1 (single-warp), adaptive reg-cached vectorized MAX_VECS=1 (768), scalar unaligned (771),
-        // FP32-vec / FP16-scalar split (772), FP32 MAX_VECS=2 / FP16 MAX_VECS=1 (2048),
-        // FP32 MAX_VECS=4 / FP16 MAX_VECS=2 (4096), and 2-pass streaming >4096 aligned (5120) & unaligned (5123)
-        {"rms_norm_3d_last_axis", MatShape{2, 8, 1}, MatShape{1}},
-        {"rms_norm_3d_last_axis", MatShape{2, 8, 768}, MatShape{768}},
-        {"rms_norm_3d_last_axis", MatShape{2, 8, 771}, MatShape{771}},
-        {"rms_norm_3d_last_axis", MatShape{2, 8, 772}, MatShape{772}},
-        {"rms_norm_3d_last_axis", MatShape{2, 8, 2048}, MatShape{2048}},
-        {"rms_norm_3d_last_axis", MatShape{2, 8, 4096}, MatShape{4096}},
-        {"rms_norm_3d_last_axis", MatShape{2, 8, 5120}, MatShape{5120}},
-        {"rms_norm_3d_last_axis", MatShape{2, 8, 5123}, MatShape{5123}},
-        // odd loops (3 rows) with 16-byte-aligned row width
-        {"rms_norm_3d_last_axis", MatShape{3, 1, 768}, MatShape{768}},
-        // grid-stride multi-row execution (loops = 66000 > 65535 gridDim.x cap):
-        // single-warp (16) and multi-warp unaligned (33)
-        {"rms_norm_2d_last_axis", MatShape{66000, 16}, MatShape{16}},
-        {"rms_norm_2d_last_axis", MatShape{66000, 33}, MatShape{33}},
-        // non-last axis (axis=1 on 3D [2, 8, 128]) and com.microsoft::SimplifiedLayerNormalization
-        {"rms_norm_3d_axis1", MatShape{2, 8, 128}, MatShape{8, 128}},
-        {"rms_norm_simplified", MatShape{2, 8, 768}, MatShape{768}},
-    };
-    const auto& c = cases[get<0>(GetParam())];
+    const auto& c = rmsNormCudaCases[get<0>(GetParam())];
     const std::string modelRelPath = cv::format("dnn/onnx/models/%s.onnx", c.model);
     Mat X(c.x, CV_32F), S(c.scale, CV_32F);
     theRNG().fill(X, RNG::UNIFORM, -2.f, 2.f);
@@ -4164,6 +4171,7 @@ TEST_P(Test_ONNX_RMSNormalization_CUDA, Accuracy)
     Net gpu = readNetFromONNX(modelPath, ENGINE_OPENCV);
     gpu.setPreferableBackend(backend);
     gpu.setPreferableTarget(target);
+    gpu.enableTF32(false);
     gpu.setInput(X, "X");
     gpu.setInput(S, "S");
     Mat out = gpu.forward().clone();
@@ -4182,7 +4190,8 @@ TEST_P(Test_ONNX_RMSNormalization_CUDA, Accuracy)
         normAssert(ref, out, "", 1e-4, 5e-4);
 }
 INSTANTIATE_TEST_CASE_P(/**/, Test_ONNX_RMSNormalization_CUDA, testing::Combine(
-    testing::Range(0, 13), dnnBackendsAndTargets()));
+    testing::Range(0, static_cast<int>(sizeof(rmsNormCudaCases) / sizeof(rmsNormCudaCases[0]))),
+    dnnBackendsAndTargets()));
 
 TEST_P(Test_ONNX_layers, RMSNormalization_PreNormFFN_CUDA)
 {
@@ -4210,6 +4219,7 @@ TEST_P(Test_ONNX_layers, RMSNormalization_PreNormFFN_CUDA)
     Net gpu = readNetFromONNX(modelPath, ENGINE_OPENCV);
     gpu.setPreferableBackend(backend);
     gpu.setPreferableTarget(target);
+    gpu.enableTF32(false);
     gpu.setInput(X, "X");
     gpu.setInput(Sc, "S");
     gpu.setInput(W1, "W1");
