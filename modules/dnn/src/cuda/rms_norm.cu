@@ -27,13 +27,15 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
 namespace rms_norm_detail {
 
     __device__ __forceinline__ float block_reduce_sum(float val, float* smem) {
+#pragma unroll
+        for (int off = 16; off > 0; off >>= 1)
+            val += WARP_SHFL_XOR(val, off);
+        if (blockDim.x <= 32)
+            return val;
         const int tid = threadIdx.x;
         const int lane = tid & 31;
         const int wid = tid >> 5;
         const int nwarps = blockDim.x >> 5;
-#pragma unroll
-        for (int off = 16; off > 0; off >>= 1)
-            val += WARP_SHFL_XOR(val, off);
         if (lane == 0) smem[wid] = val;
         __syncthreads();
         if (wid == 0) {
@@ -44,14 +46,15 @@ namespace rms_norm_detail {
             if (lane == 0) smem[0] = v;
         }
         __syncthreads();
-        const float res = smem[0];
-        __syncthreads();
-        return res;
+        return smem[0];
     }
 
     constexpr int REG_BLOCK = 256;
+    constexpr int TWO_PASS_BLOCK = 512;
     static_assert(REG_BLOCK > 0 && REG_BLOCK <= 1024 && (REG_BLOCK % 32) == 0,
                   "REG_BLOCK must be a positive multiple of warp size (<= 1024)");
+    static_assert(TWO_PASS_BLOCK > 0 && TWO_PASS_BLOCK <= 1024 && (TWO_PASS_BLOCK % 32) == 0,
+                  "TWO_PASS_BLOCK must be a positive multiple of warp size (<= 1024)");
     constexpr int MAX_REG_ITEMS_PER_THREAD = 16;
     constexpr std::size_t MAX_REG_NORM_SIZE =
         static_cast<std::size_t>(REG_BLOCK) * MAX_REG_ITEMS_PER_THREAD;
@@ -70,6 +73,8 @@ namespace rms_norm_detail {
         const auto* s_v = reinterpret_cast<const vec_t*>(scale);
 
         for (std::int64_t row = blockIdx.x; row < loops; row += gridDim.x) {
+            if (row != blockIdx.x && blockDim.x > 32)
+                __syncthreads();
             const auto* in_v = reinterpret_cast<const vec_t*>(input) + row * nvec;
             auto* out_v = reinterpret_cast<vec_t*>(output) + row * nvec;
 
@@ -107,46 +112,77 @@ namespace rms_norm_detail {
     }
 
     // Two-pass streaming RMSNorm for large rows (norm_size > MAX_REG_NORM_SIZE), zero workspace.
-    template <class T>
+    template <class T, int V>
     __global__ void fused_rmsnorm_2pass_kernel(
         T* output, const T* input, const T* __restrict__ scale,
-        std::int64_t loops, std::size_t norm_size, float eps)
+        std::int64_t loops, std::size_t nvec, float inv_n, float eps)
     {
+        using vec_t = device::vector_type<T, V>;
         __shared__ float smem[32];
         const int tid = threadIdx.x;
+        const auto* s_v = reinterpret_cast<const vec_t*>(scale);
 
         for (std::int64_t row = blockIdx.x; row < loops; row += gridDim.x) {
-            const T* in_r = input + row * static_cast<std::int64_t>(norm_size);
-            T* out_r = output + row * static_cast<std::int64_t>(norm_size);
+            if (row != blockIdx.x)
+                __syncthreads();
+            const auto* in_v = reinterpret_cast<const vec_t*>(input) + row * static_cast<std::int64_t>(nvec);
+            auto* out_v = reinterpret_cast<vec_t*>(output) + row * static_cast<std::int64_t>(nvec);
 
             float sq = 0.f;
-            for (std::size_t c = tid; c < norm_size; c += blockDim.x) {
-                const float fx = static_cast<float>(in_r[c]);
-                sq += fx * fx;
+            for (std::size_t vc = tid; vc < nvec; vc += blockDim.x) {
+                vec_t xv;
+                device::v_load(xv, in_v[vc]);
+#pragma unroll
+                for (int j = 0; j < V; ++j) {
+                    const float fx = static_cast<float>(xv.data[j]);
+                    sq += fx * fx;
+                }
             }
-            const float inv_rms = rsqrtf(block_reduce_sum(sq, smem) / static_cast<float>(norm_size) + eps);
+            const float inv_rms = rsqrtf(block_reduce_sum(sq, smem) * inv_n + eps);
 
-            for (std::size_t c = tid; c < norm_size; c += blockDim.x)
-                out_r[c] = static_cast<T>(static_cast<float>(in_r[c]) * inv_rms * static_cast<float>(scale[c]));
+            for (std::size_t vc = tid; vc < nvec; vc += blockDim.x) {
+                vec_t xv, sv, ov;
+                device::v_load(xv, in_v[vc]);
+                device::v_load(sv, s_v[vc]);
+#pragma unroll
+                for (int j = 0; j < V; ++j)
+                    ov.data[j] = static_cast<T>(static_cast<float>(xv.data[j]) * inv_rms * static_cast<float>(sv.data[j]));
+                device::v_store(out_v[vc], ov);
+            }
         }
     }
 
     template <class T, int V>
-    void launch_reg_rmsnorm(const Stream& stream, T* out_p, const T* in_p, const T* s_p,
-                            std::int64_t n_rows, std::size_t norm_size, float inv_n, float eps)
+    void launch_rmsnorm(const Stream& stream, T* out_p, const T* in_p, const T* s_p,
+                        std::int64_t n_rows, std::size_t norm_size, float inv_n, float eps)
     {
         static_assert(MAX_REG_ITEMS_PER_THREAD % V == 0, "MAX_REG_ITEMS_PER_THREAD must be divisible by V");
         constexpr int FULL_VECS = MAX_REG_ITEMS_PER_THREAD / V;
-        CV_Assert(norm_size <= MAX_REG_NORM_SIZE);
         const unsigned int grid = static_cast<unsigned int>(std::min<std::int64_t>(n_rows, 65535LL));
-        const int nvec = static_cast<int>(norm_size / V);
-        CV_Assert(nvec <= FULL_VECS * REG_BLOCK);
-        auto policy = execution_policy(dim3(grid), dim3(REG_BLOCK), stream);
-        if (nvec <= REG_BLOCK) {
-            auto kernel = fused_rmsnorm_reg_kernel<T, V, 1>;
-            launch_kernel(kernel, policy, out_p, in_p, s_p, n_rows, nvec, inv_n, eps);
+        const std::size_t nvec = norm_size / V;
+
+        if (norm_size <= MAX_REG_NORM_SIZE) {
+            const int nvec_i = static_cast<int>(nvec);
+            CV_Assert(nvec_i <= FULL_VECS * REG_BLOCK);
+            if (nvec_i <= REG_BLOCK) {
+                // Size block to warp multiple covering nvec so narrow rows don't waste warps.
+                const unsigned int block = static_cast<unsigned int>(
+                    std::min<int>(REG_BLOCK, std::max<int>(32, ((nvec_i + 31) / 32) * 32)));
+                auto policy = execution_policy(dim3(grid), dim3(block), stream);
+                auto kernel = fused_rmsnorm_reg_kernel<T, V, 1>;
+                launch_kernel(kernel, policy, out_p, in_p, s_p, n_rows, nvec_i, inv_n, eps);
+            } else if (FULL_VECS > 2 && nvec_i <= 2 * REG_BLOCK) {
+                auto policy = execution_policy(dim3(grid), dim3(REG_BLOCK), stream);
+                auto kernel = fused_rmsnorm_reg_kernel<T, V, 2>;
+                launch_kernel(kernel, policy, out_p, in_p, s_p, n_rows, nvec_i, inv_n, eps);
+            } else {
+                auto policy = execution_policy(dim3(grid), dim3(REG_BLOCK), stream);
+                auto kernel = fused_rmsnorm_reg_kernel<T, V, FULL_VECS>;
+                launch_kernel(kernel, policy, out_p, in_p, s_p, n_rows, nvec_i, inv_n, eps);
+            }
         } else {
-            auto kernel = fused_rmsnorm_reg_kernel<T, V, FULL_VECS>;
+            auto policy = execution_policy(dim3(grid), dim3(TWO_PASS_BLOCK), stream);
+            auto kernel = fused_rmsnorm_2pass_kernel<T, V>;
             launch_kernel(kernel, policy, out_p, in_p, s_p, n_rows, nvec, inv_n, eps);
         }
     }
@@ -168,22 +204,15 @@ void fused_rmsnorm(const Stream& stream, Span<T> output, View<T> input,
     const T* in_p = input.data().get();
     const T* s_p = scale.data().get();
     const std::int64_t n_rows = static_cast<std::int64_t>(loops);
+    const float inv_n = 1.f / static_cast<float>(norm_size);
 
-    if (norm_size <= rms_norm_detail::MAX_REG_NORM_SIZE) {
-        const float inv_n = 1.f / static_cast<float>(norm_size);
-        constexpr std::size_t V16 = 16 / sizeof(T);
-        if (is_fully_aligned<T>(output, V16) && is_fully_aligned<T>(input, V16) && is_fully_aligned<T>(scale, V16)) {
-            rms_norm_detail::launch_reg_rmsnorm<T, static_cast<int>(V16)>(
-                stream, out_p, in_p, s_p, n_rows, norm_size, inv_n, eps);
-        } else {
-            rms_norm_detail::launch_reg_rmsnorm<T, 1>(
-                stream, out_p, in_p, s_p, n_rows, norm_size, inv_n, eps);
-        }
+    constexpr std::size_t V16 = 16 / sizeof(T);
+    if (is_fully_aligned<T>(output, V16) && is_fully_aligned<T>(input, V16) && is_fully_aligned<T>(scale, V16)) {
+        rms_norm_detail::launch_rmsnorm<T, static_cast<int>(V16)>(
+            stream, out_p, in_p, s_p, n_rows, norm_size, inv_n, eps);
     } else {
-        const unsigned int grid = static_cast<unsigned int>(std::min<std::size_t>(loops, 65535));
-        auto policy = execution_policy(dim3(grid), dim3(rms_norm_detail::REG_BLOCK), stream);
-        auto kernel = rms_norm_detail::fused_rmsnorm_2pass_kernel<T>;
-        launch_kernel(kernel, policy, out_p, in_p, s_p, n_rows, norm_size, eps);
+        rms_norm_detail::launch_rmsnorm<T, 1>(
+            stream, out_p, in_p, s_p, n_rows, norm_size, inv_n, eps);
     }
 }
 
