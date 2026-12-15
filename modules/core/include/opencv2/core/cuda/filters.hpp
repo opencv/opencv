@@ -155,12 +155,16 @@ namespace cv { namespace cuda { namespace device
 
         __device__ elem_type operator ()(float y, float x) const
         {
-            // Return zero for non-finite coordinates or unsafe sampling ranges.
-            // This bypasses border handling and keeps neighbor indices in int32 range.
-            if (!(fabsf(x) < 2147483648.0f && fabsf(y) < 2147483648.0f))
+            if (x != x || y != y)
             {
                 return saturate_cast<elem_type>(VecTraits<work_type>::all(0));
             }
+
+            // Clamp large or infinite coordinates so floor(coord) and neighbors [i - 1, i + 2]
+            // stay within signed 32-bit int range and delegate to the border reader.
+            const float kCoordLimit = 1073741824.0f; // 2^30
+            x = ::fminf(::fmaxf(x, -kCoordLimit), kCoordLimit);
+            y = ::fminf(::fmaxf(y, -kCoordLimit), kCoordLimit);
 
             const int ix = __float2int_rd(x);
             const int iy = __float2int_rd(y);
