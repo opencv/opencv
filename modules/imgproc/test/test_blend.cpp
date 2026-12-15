@@ -3,15 +3,8 @@
 // of this distribution and at http://opencv.org/license.html.
 
 #include "test_precomp.hpp"
-#include <cstdint>
-#include <limits>
+#include "../src/blend_linear.impl.hpp"
 #include <string>
-
-namespace cv {
-CV_EXPORTS void blendLinearProcessRowForTest(const Mat& src1, const Mat& src2,
-                                             const Mat& weights1, const Mat& weights2,
-                                             Mat& dst, int maxChunkPixels);
-}
 
 namespace opencv_test { namespace {
 
@@ -22,48 +15,60 @@ static std::string blendLinearChannelName(const testing::TestParamInfo<int>& inf
     return cv::format("C%d", info.param);
 }
 
+struct BlendLinearChunkRecorder
+{
+    explicit BlendLinearChunkRecorder(std::vector<std::pair<int, int> >& _chunks) : chunks(&_chunks) {}
+
+    void operator()(int pixelOffset, int pixelCount) const
+    {
+        chunks->push_back(std::make_pair(pixelOffset, pixelCount));
+    }
+
+    std::vector<std::pair<int, int> >* chunks;
+};
+
 TEST_P(Imgproc_BlendLinear_Channels, UInt8)
 {
     const int cn = GetParam();
     const int rows = 2;
     const int cols = 7;
 
-        Mat src1(rows, cols, CV_MAKETYPE(CV_8U, cn));
-        Mat src2(rows, cols, CV_MAKETYPE(CV_8U, cn));
-        Mat weights1(rows, cols, CV_32FC1);
-        Mat weights2(rows, cols, CV_32FC1);
-        Mat dst;
+    Mat src1(rows, cols, CV_MAKETYPE(CV_8U, cn));
+    Mat src2(rows, cols, CV_MAKETYPE(CV_8U, cn));
+    Mat weights1(rows, cols, CV_32FC1);
+    Mat weights2(rows, cols, CV_32FC1);
+    Mat dst;
 
-        for (int y = 0; y < rows; ++y)
+    for (int y = 0; y < rows; ++y)
+    {
+        for (int x = 0; x < cols; ++x)
         {
-            for (int x = 0; x < cols; ++x)
+            weights1.at<float>(y, x) = 0.25f;
+            weights2.at<float>(y, x) = 0.75f;
+            for (int c = 0; c < cn; ++c)
             {
-                weights1.at<float>(y, x) = 0.25f;
-                weights2.at<float>(y, x) = 0.75f;
-                for (int c = 0; c < cn; ++c)
-                {
-                    src1.ptr<uchar>(y)[x * cn + c] = static_cast<uchar>((x + y + c) % 251);
-                    src2.ptr<uchar>(y)[x * cn + c] = static_cast<uchar>((3 * x + 2 * y + c) % 251);
-                }
+                src1.ptr<uchar>(y)[x * cn + c] = static_cast<uchar>((x + y + c) % 251);
+                src2.ptr<uchar>(y)[x * cn + c] = static_cast<uchar>((3 * x + 2 * y + c) % 251);
             }
         }
+    }
 
-        blendLinear(src1, src2, weights1, weights2, dst);
+    blendLinear(src1, src2, weights1, weights2, dst);
 
-        for (int y = 0; y < rows; ++y)
+    for (int y = 0; y < rows; ++y)
+    {
+        for (int x = 0; x < cols; ++x)
         {
-            for (int x = 0; x < cols; ++x)
+            const float den = 0.25f + 0.75f + 1e-5f;
+            for (int c = 0; c < cn; ++c)
             {
-                const float den = 0.25f + 0.75f + 1e-5f;
-                for (int c = 0; c < cn; ++c)
-                {
-                    const int offset = x * cn + c;
-                    const float num = src1.ptr<uchar>(y)[offset] * 0.25f + src2.ptr<uchar>(y)[offset] * 0.75f;
-                    EXPECT_EQ(saturate_cast<uchar>(num / den), dst.ptr<uchar>(y)[offset])
-                        << "cn=" << cn << ", y=" << y << ", x=" << x << ", c=" << c;
-                }
+                const int offset = x * cn + c;
+                const float num = src1.ptr<uchar>(y)[offset] * 0.25f + src2.ptr<uchar>(y)[offset] * 0.75f;
+                EXPECT_EQ(saturate_cast<uchar>(num / den), dst.ptr<uchar>(y)[offset])
+                    << "cn=" << cn << ", y=" << y << ", x=" << x << ", c=" << c;
             }
         }
+    }
 }
 
 TEST_P(Imgproc_BlendLinear_Channels, Float32)
@@ -72,64 +77,44 @@ TEST_P(Imgproc_BlendLinear_Channels, Float32)
     const int rows = 2;
     const int cols = 7;
 
-        Mat src1(rows, cols, CV_MAKETYPE(CV_32F, cn));
-        Mat src2(rows, cols, CV_MAKETYPE(CV_32F, cn));
-        Mat weights1(rows, cols, CV_32FC1, Scalar(0.25f));
-        Mat weights2(rows, cols, CV_32FC1, Scalar(0.75f));
-        Mat dst;
+    Mat src1(rows, cols, CV_MAKETYPE(CV_32F, cn));
+    Mat src2(rows, cols, CV_MAKETYPE(CV_32F, cn));
+    Mat weights1(rows, cols, CV_32FC1, Scalar(0.25f));
+    Mat weights2(rows, cols, CV_32FC1, Scalar(0.75f));
+    Mat dst;
 
-        for (int y = 0; y < rows; ++y)
+    for (int y = 0; y < rows; ++y)
+    {
+        for (int x = 0; x < cols; ++x)
         {
-            for (int x = 0; x < cols; ++x)
+            for (int c = 0; c < cn; ++c)
             {
-                for (int c = 0; c < cn; ++c)
-                {
-                    src1.ptr<float>(y)[x * cn + c] = static_cast<float>(x + y + c) / 10.0f;
-                    src2.ptr<float>(y)[x * cn + c] = static_cast<float>(3 * x + 2 * y + c) / 10.0f;
-                }
+                src1.ptr<float>(y)[x * cn + c] = static_cast<float>(x + y + c) / 10.0f;
+                src2.ptr<float>(y)[x * cn + c] = static_cast<float>(3 * x + 2 * y + c) / 10.0f;
             }
         }
+    }
 
-        blendLinear(src1, src2, weights1, weights2, dst);
+    blendLinear(src1, src2, weights1, weights2, dst);
 
-        for (int y = 0; y < rows; ++y)
+    for (int y = 0; y < rows; ++y)
+    {
+        for (int x = 0; x < cols; ++x)
         {
-            for (int x = 0; x < cols; ++x)
+            const float den = 0.25f + 0.75f + 1e-5f;
+            for (int c = 0; c < cn; ++c)
             {
-                const float den = 0.25f + 0.75f + 1e-5f;
-                for (int c = 0; c < cn; ++c)
-                {
-                    const int offset = x * cn + c;
-                    const float num = src1.ptr<float>(y)[offset] * 0.25f + src2.ptr<float>(y)[offset] * 0.75f;
-                    EXPECT_NEAR(num / den, dst.ptr<float>(y)[offset], 1e-6f)
-                        << "cn=" << cn << ", y=" << y << ", x=" << x << ", c=" << c;
-                }
+                const int offset = x * cn + c;
+                const float num = src1.ptr<float>(y)[offset] * 0.25f + src2.ptr<float>(y)[offset] * 0.75f;
+                EXPECT_NEAR(num / den, dst.ptr<float>(y)[offset], 1e-6f)
+                    << "cn=" << cn << ", y=" << y << ", x=" << x << ", c=" << c;
             }
         }
+    }
 }
 
 INSTANTIATE_TEST_CASE_P(Imgproc, Imgproc_BlendLinear_Channels,
                         testing::Values(1, 2, 3, 4, 5, 128), blendLinearChannelName);
-
-TEST(Imgproc_BlendLinear, SignedIntWidthBoundary)
-{
-    const int maxInt = std::numeric_limits<int>::max();
-    const int channelCounts[] = {2, 3, 4, 5, 128};
-
-    for (size_t i = 0; i < sizeof(channelCounts) / sizeof(channelCounts[0]); ++i)
-    {
-        const int cn = channelCounts[i];
-        const int lastSafeCols = maxInt / cn;
-        const int firstOverflowCols = lastSafeCols + 1;
-        const int64_t lastSafeWidth = static_cast<int64_t>(lastSafeCols) * cn;
-        const int64_t firstOverflowWidth = static_cast<int64_t>(firstOverflowCols) * cn;
-
-        EXPECT_LE(lastSafeWidth, maxInt) << "cn=" << cn;
-        EXPECT_LE(firstOverflowCols, maxInt) << "cn=" << cn;
-        EXPECT_GT(firstOverflowWidth, maxInt) << "cn=" << cn;
-        EXPECT_EQ(static_cast<int64_t>(cn), firstOverflowWidth - lastSafeWidth) << "cn=" << cn;
-    }
-}
 
 TEST(Imgproc_BlendLinear, MultipleChunksUInt8)
 {
@@ -149,7 +134,18 @@ TEST(Imgproc_BlendLinear, MultipleChunksUInt8)
         }
     }
 
-    cv::blendLinearProcessRowForTest(src1, src2, weights1, weights2, dst, chunkPixels);
+    std::vector<std::pair<int, int> > chunks;
+    cv::blend_linear_impl::BlendLinearInvoker<uchar, BlendLinearChunkRecorder> invoker(
+        src1, src2, weights1, weights2, dst, chunkPixels, BlendLinearChunkRecorder(chunks));
+    invoker(Range(0, 1));
+
+    ASSERT_EQ(3u, chunks.size());
+    EXPECT_EQ(0, chunks[0].first);
+    EXPECT_EQ(5, chunks[0].second);
+    EXPECT_EQ(5, chunks[1].first);
+    EXPECT_EQ(5, chunks[1].second);
+    EXPECT_EQ(10, chunks[2].first);
+    EXPECT_EQ(3, chunks[2].second);
 
     for (int x = 0; x < cols; ++x)
     {
@@ -181,7 +177,18 @@ TEST(Imgproc_BlendLinear, MultipleChunksFloat32)
         }
     }
 
-    cv::blendLinearProcessRowForTest(src1, src2, weights1, weights2, dst, chunkPixels);
+    std::vector<std::pair<int, int> > chunks;
+    cv::blend_linear_impl::BlendLinearInvoker<float, BlendLinearChunkRecorder> invoker(
+        src1, src2, weights1, weights2, dst, chunkPixels, BlendLinearChunkRecorder(chunks));
+    invoker(Range(0, 1));
+
+    ASSERT_EQ(3u, chunks.size());
+    EXPECT_EQ(0, chunks[0].first);
+    EXPECT_EQ(5, chunks[0].second);
+    EXPECT_EQ(5, chunks[1].first);
+    EXPECT_EQ(5, chunks[1].second);
+    EXPECT_EQ(10, chunks[2].first);
+    EXPECT_EQ(3, chunks[2].second);
 
     for (int x = 0; x < cols; ++x)
     {
