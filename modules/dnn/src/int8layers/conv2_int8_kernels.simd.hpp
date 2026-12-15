@@ -1041,7 +1041,7 @@ static void convInt8BlockDepthwise(const void* inp_, const void* residual_,
                                    const int8_t* activLUT,
                                    bool inputIsU8)
 {
-    constexpr int C0 = 8, K0 = 8;
+    static constexpr int C0 = 8, K0 = 8;  // static: MSVC sizes arrays in the lambdas below with them
     constexpr int MAX_CONV_DIMS = ConvState::MAX_CONV_DIMS;
 
     const MatShape& inpshape = cs.inpshape;
