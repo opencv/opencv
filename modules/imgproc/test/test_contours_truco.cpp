@@ -68,19 +68,11 @@ static bool trucoContoursMatch(const vector<vector<Point>>& cont1, const vector<
     return hashes1 == hashes2;
 }
 
-// Suzuki-Abe reference (findContours_legacy). Its TC89 may differ from the current one (#25663),
-// so for TC89 the reference is findContours with hierarchy, checked in Imgproc_FindTRUContours_Hierarchy.
-static void findReferenceContours(const Mat& img, vector<vector<Point>>& contours, vector<Vec4i>& hierarchy, int method)
-{
-    if (method == CHAIN_APPROX_TC89_L1 || method == CHAIN_APPROX_TC89_KCOS)
-        findContours(img, contours, hierarchy, RETR_LIST, method);
-    else
-        findContours_legacy(img, contours, hierarchy, RETR_LIST, method);
-}
-
 typedef testing::TestWithParam<ContourApproximationModes> Imgproc_FindTRUContours;
+typedef testing::TestWithParam<ContourApproximationModes> Imgproc_FindTRUContours_NThreads;
+typedef testing::TestWithParam<ContourApproximationModes> Imgproc_FindTRUContours_TC89;
 
-TEST_P(Imgproc_FindTRUContours, nthreads_consistency)
+TEST_P(Imgproc_FindTRUContours_NThreads, nthreads_consistency)
 {
     ContourApproximationModes method = GetParam();
     const Size sz(1000, 1000);
@@ -136,7 +128,7 @@ TEST_P(Imgproc_FindTRUContours, circles_vs_standard)
 
         vector<vector<Point>> ref_contours;
         vector<Vec4i> hierarchy;
-        findReferenceContours(binary, ref_contours, hierarchy, method);
+        findContours_legacy(binary, ref_contours, hierarchy, RETR_LIST, method);
         EXPECT_TRUE(!hierarchy.empty());
         vector<vector<Point>> truco_contours;
         findContours(binary, truco_contours, RETR_LIST, method);
@@ -168,7 +160,7 @@ TEST_P(Imgproc_FindTRUContours, noise_threshold)
 
             vector<vector<Point>> ref_contours;
             vector<Vec4i> hierarchy;
-            findReferenceContours(binary, ref_contours, hierarchy, method);
+            findContours_legacy(binary, ref_contours, hierarchy, RETR_LIST, method);
             EXPECT_TRUE(!hierarchy.empty());
             for(auto nt: thread_counts){
                 CvNThreadScope ts(nt);
@@ -201,7 +193,7 @@ TEST_P(Imgproc_FindTRUContours, nested_rectangles)
 
     vector<vector<Point>> ref_contours;
     vector<Vec4i> hierarchy;
-    findReferenceContours(img, ref_contours, hierarchy, method);
+    findContours_legacy(img, ref_contours, hierarchy, RETR_LIST, method);
     EXPECT_TRUE(!hierarchy.empty());
 
     vector<vector<Point>> truco_contours;
@@ -250,7 +242,7 @@ TEST_P(Imgproc_FindTRUContours, mixed_figures)
         }
         vector<vector<Point>> ref_contours;
         vector<Vec4i> hierarchy;
-        findReferenceContours(img, ref_contours, hierarchy, method);
+        findContours_legacy(img, ref_contours, hierarchy, RETR_LIST, method);
         EXPECT_TRUE(!hierarchy.empty());
         vector<vector<Point>> truco_contours;
         findContours(img, truco_contours, RETR_LIST, method);//will use TRUCO because NOT using hierarchy AND RETR_LIST
@@ -259,11 +251,49 @@ TEST_P(Imgproc_FindTRUContours, mixed_figures)
     }
 }
 
+// TC89 of findContours_legacy may differ from the current one (#25663), so the reference is RETR_EXTERNAL,
+// which uses the current Suzuki-Abe. Without holes it gives the same contours as RETR_LIST.
+TEST_P(Imgproc_FindTRUContours_TC89, no_holes_vs_external)
+{
+    const ContourApproximationModes method = GetParam();
+    RNG& rng = TS::ptr()->get_rng();
+    for (int level : {115, 128, 140})
+    {
+        SCOPED_TRACE(cv::format("level=%d method=%d", level, (int)method));
+        Mat noise(Size(700, 600), CV_8UC1);
+        cvtest::randUni(rng, noise, 0, 255);
+        Mat blurred, binary;
+        boxFilter(noise, blurred, CV_8U, Size(5, 5));
+        cv::threshold(blurred, binary, level, 255, THRESH_BINARY);
+
+        vector<vector<Point>> outer;
+        findContours(binary, outer, RETR_EXTERNAL, CHAIN_APPROX_NONE);
+        Mat img(binary.size(), CV_8UC1, Scalar::all(0));
+        drawContours(img, outer, -1, Scalar::all(255), FILLED);
+
+        vector<vector<Point>> ref_contours;
+        findContours(img, ref_contours, RETR_EXTERNAL, method);
+        ASSERT_FALSE(ref_contours.empty());
+        for (int nt : {1, 2, 3, 7, 16})
+        {
+            SCOPED_TRACE(cv::format("nthreads=%d", nt));
+            CvNThreadScope ts(nt);
+            vector<vector<Point>> contours;
+            findContours(img, contours, RETR_LIST, method);
+            EXPECT_TRUE(trucoContoursMatch(ref_contours, contours));
+        }
+    }
+}
+
 INSTANTIATE_TEST_CASE_P(Imgproc, Imgproc_FindTRUContours,
-    testing::Values(CHAIN_APPROX_NONE,CHAIN_APPROX_SIMPLE, CHAIN_APPROX_TC89_L1, CHAIN_APPROX_TC89_KCOS));
+    testing::Values(CHAIN_APPROX_NONE, CHAIN_APPROX_SIMPLE));
+INSTANTIATE_TEST_CASE_P(Imgproc, Imgproc_FindTRUContours_NThreads,
+    testing::Values(CHAIN_APPROX_NONE, CHAIN_APPROX_SIMPLE, CHAIN_APPROX_TC89_L1, CHAIN_APPROX_TC89_KCOS));
+INSTANTIATE_TEST_CASE_P(Imgproc, Imgproc_FindTRUContours_TC89,
+    testing::Values(CHAIN_APPROX_TC89_L1, CHAIN_APPROX_TC89_KCOS));
 
 // Exact comparison (same contours in the same order, same hierarchy) of findContours, which uses TRUCO
-// for every mode except RETR_FLOODFILL, with the Suzuki-Abe reference, for several thread counts
+// for RETR_LIST, RETR_CCOMP and RETR_TREE, with the Suzuki-Abe reference, for several thread counts
 static void expectSameAsLegacy(const Mat& img, int mode, int method, const std::vector<int>& thread_counts)
 {
     vector<vector<Point>> ref_contours;

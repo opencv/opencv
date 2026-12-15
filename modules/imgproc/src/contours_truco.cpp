@@ -8,8 +8,9 @@
 #include <cstdint>
 #include <cstdlib>
 #include <memory>
+#include <type_traits>
 #if defined(_MSC_VER)
-#include <intrin.h>   // __iso_volatile_load8 / __iso_volatile_store8
+#include <intrin.h>   // __iso_volatile_load8/32, __iso_volatile_store8/32
 #endif
 
 namespace{
@@ -135,30 +136,39 @@ private:
 
 ////IMPLEMENTATION
 
-// Relaxed atomic access to the shared board: other threads only test background vs. non-background,
-// which never changes, so no ordering is needed. std::atomic_ref is C++20, hence the fallbacks.
-static inline uchar loadRelaxed(const uchar* p)
+// Relaxed atomic access to the data shared by the threads. No ordering is needed: on the board, other
+// threads only test background vs. non-background, which never changes; on the hierarchy references,
+// all the threads store the same value. std::atomic_ref is C++20, hence the fallbacks.
+template <typename T>
+static inline T loadRelaxed(const T* p)
 {
+    static_assert(sizeof(T) == 1 || sizeof(T) == 4, "8-bit and 32-bit types only");
 #if defined(__cpp_lib_atomic_ref)
-    return std::atomic_ref<uchar>(*const_cast<uchar*>(p)).load(std::memory_order_relaxed);
+    return std::atomic_ref<T>(*const_cast<T*>(p)).load(std::memory_order_relaxed);
 #elif defined(__GNUC__) || defined(__clang__)
     return __atomic_load_n(p, __ATOMIC_RELAXED);
 #elif defined(_MSC_VER)
-    return (uchar)__iso_volatile_load8((const volatile char*)p);
+    return sizeof(T) == 1 ? (T)__iso_volatile_load8((const volatile char*)p)
+                          : (T)__iso_volatile_load32((const volatile int*)p);
 #else
-    return *(const volatile uchar*)p;
+    return *(const volatile T*)p;
 #endif
 }
-static inline void storeRelaxed(uchar* p, uchar v)
+template <typename T>
+static inline void storeRelaxed(T* p, typename std::common_type<T>::type v)   // T deduced from p only
 {
+    static_assert(sizeof(T) == 1 || sizeof(T) == 4, "8-bit and 32-bit types only");
 #if defined(__cpp_lib_atomic_ref)
-    std::atomic_ref<uchar>(*p).store(v, std::memory_order_relaxed);
+    std::atomic_ref<T>(*p).store(v, std::memory_order_relaxed);
 #elif defined(__GNUC__) || defined(__clang__)
     __atomic_store_n(p, v, __ATOMIC_RELAXED);
 #elif defined(_MSC_VER)
-    __iso_volatile_store8((volatile char*)p, (char)v);
+    if (sizeof(T) == 1)
+        __iso_volatile_store8((volatile char*)p, (char)v);
+    else
+        __iso_volatile_store32((volatile int*)p, (int)v);
 #else
-    *(volatile uchar*)p = v;
+    *(volatile T*)p = v;
 #endif
 }
 
@@ -601,18 +611,8 @@ private:
             const int b = sh + side - 1;
             const uint32_t k = rank_[key0 >> 6] + (uint32_t)popcount64(word & ((uint64_t(1) << b) - 1));
             // a contour may visit a pixel several times, possibly in two chunks: same value
-            storeRelaxedInt(&target_[refs_[k].second], contour);
+            storeRelaxed(&target_[refs_[k].second], contour);
         }
-    }
-    static inline void storeRelaxedInt(int* p, int v)
-    {
-#if defined(__cpp_lib_atomic_ref)
-        std::atomic_ref<int>(*p).store(v, std::memory_order_relaxed);
-#elif defined(__GNUC__) || defined(__clang__)
-        __atomic_store_n(p, v, __ATOMIC_RELAXED);
-#else
-        *(volatile int*)p = v;
-#endif
     }
 
     const std::vector<std::vector<cv::Point>>& contours_;
