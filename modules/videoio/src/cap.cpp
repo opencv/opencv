@@ -62,6 +62,124 @@ static bool param_VIDEOWRITER_DEBUG = utils::getConfigurationParameterBool("OPEN
         CV_LOG_WARNING(nullptr, __VA_ARGS__)            \
     }
 
+// Replace a PrefetchCapture that has nothing left to deliver with its backend.
+static void unwrapIdlePrefetch(Ptr<IVideoCapture>& icap, bool currentConsumed)
+{
+    Ptr<PrefetchCapture> prefetch = icap.dynamicCast<PrefetchCapture>();
+    if (!prefetch)
+        return;
+    Ptr<IVideoCapture> backend = prefetch->idleBackend(currentConsumed);
+    if (backend)
+        icap = backend;
+}
+
+static bool isPrefetchSupported(const Ptr<IVideoCapture>& cap)
+{
+    const int api = cap->getCaptureDomain();
+    switch (api)
+    {
+        case CAP_FFMPEG:
+        case CAP_V4L2:
+        case CAP_IMAGES:
+        case CAP_OPENCV_MJPEG:
+            break;
+        default:
+            CV_LOG_WARNING(NULL, "VIDEOIO: CAP_PROP_PREFETCH_FRAMES is not supported by backend "
+                                 << videoio_registry::getBackendName((VideoCaptureAPIs)api));
+            return false;
+    }
+    if (cap->openedFromStream)
+    {
+        // The worker thread would call the user's IStreamReader, which Python bindings can't do safely.
+        CV_LOG_WARNING(NULL, "VIDEOIO: CAP_PROP_PREFETCH_FRAMES is not supported for captures opened from IStreamReader");
+        return false;
+    }
+    if (cap->getProperty(CAP_PROP_HW_ACCELERATION) > VIDEO_ACCELERATION_NONE)
+    {
+        CV_LOG_WARNING(NULL, "VIDEOIO: CAP_PROP_PREFETCH_FRAMES is not supported with hardware accelerated decoding");
+        return false;
+    }
+    if (api == CAP_FFMPEG && cap->getProperty(CAP_PROP_FORMAT) == -1)
+    {
+        CV_LOG_WARNING(NULL, "VIDEOIO: CAP_PROP_PREFETCH_FRAMES is not supported in raw mode (CAP_PROP_FORMAT = -1)");
+        return false;
+    }
+    return true;
+}
+
+// Handles CAP_PROP_PREFETCH_FRAMES and CAP_PROP_PREFETCH_DROP; never throws, callers decide.
+static bool setPrefetchProperty(Ptr<IVideoCapture>& icap, int propId, double value)
+{
+    Ptr<PrefetchCapture> prefetch = icap.dynamicCast<PrefetchCapture>();
+    if (propId == CAP_PROP_PREFETCH_DROP)
+    {
+        if (!prefetch)
+        {
+            CV_LOG_WARNING(NULL, "VIDEOIO: CAP_PROP_PREFETCH_DROP requires CAP_PROP_PREFETCH_FRAMES to be set first");
+            return false;
+        }
+        return prefetch->setProperty(propId, value);
+    }
+
+    const int depth = cvRound(value);
+    if (depth < 0)
+        return false;
+    if (depth == 0)
+    {
+        // Frames already decoded are still delivered; grab() unwraps once they are read.
+        if (prefetch)
+        {
+            prefetch->disablePrefetch();
+            unwrapIdlePrefetch(icap, false);
+        }
+        return true;
+    }
+    if (!isPrefetchSupported(icap))
+        return false;
+    if (!prefetch)
+    {
+        icap = makePtr<PrefetchCapture>(icap, static_cast<size_t>(depth));
+        return true;
+    }
+    return prefetch->setProperty(propId, value);
+}
+
+// Prefetch params are applied by VideoCapture after the backend opens, so backends never see them.
+static std::vector<int> splitPrefetchParams(const std::vector<int>& params, std::vector<int>& prefetch)
+{
+    prefetch.clear();
+    if (params.size() % 2 != 0)
+        return params;  // let VideoCaptureParameters report it
+    std::vector<int> rest, drop;
+    for (size_t i = 0; i < params.size(); i += 2)
+    {
+        std::vector<int>& dst = params[i] == CAP_PROP_PREFETCH_FRAMES ? prefetch
+                              : params[i] == CAP_PROP_PREFETCH_DROP ? drop : rest;
+        dst.push_back(params[i]);
+        dst.push_back(params[i + 1]);
+    }
+    // CAP_PROP_PREFETCH_DROP only works once CAP_PROP_PREFETCH_FRAMES is set.
+    prefetch.insert(prefetch.end(), drop.begin(), drop.end());
+    return rest;
+}
+
+static bool applyPrefetchParams(Ptr<IVideoCapture>& icap, const std::vector<int>& prefetch, bool throwOnFail)
+{
+    for (size_t i = 0; i < prefetch.size(); i += 2)
+    {
+        if (!setPrefetchProperty(icap, prefetch[i], prefetch[i + 1]))
+        {
+            icap.release();
+            if (throwOnFail)
+            {
+                CV_Error_(Error::StsError, ("could not set prop %d = %d", prefetch[i], prefetch[i + 1]));
+            }
+            return false;
+        }
+    }
+    return true;
+}
+
 IStreamReader::~IStreamReader()
 {
     // nothing
@@ -123,7 +241,8 @@ bool VideoCapture::open(const String& filename, int apiPreference, const std::ve
         release();
     }
 
-    const VideoCaptureParameters parameters(params);
+    std::vector<int> prefetchParams;
+    const VideoCaptureParameters parameters(splitPrefetchParams(params, prefetchParams));
     const std::vector<VideoBackendInfo> backends = cv::videoio_registry::getAvailableBackends_CaptureByFilename();
     for (size_t i = 0; i < backends.size(); i++)
     {
@@ -152,7 +271,7 @@ bool VideoCapture::open(const String& filename, int apiPreference, const std::ve
                                                         info.name, icap->isOpened()));
                         if (icap->isOpened())
                         {
-                            return true;
+                            return applyPrefetchParams(icap, prefetchParams, throwOnFail);
                         }
                         icap.release();
                     }
@@ -251,7 +370,8 @@ bool VideoCapture::open(const Ptr<IStreamReader>& stream, int apiPreference, con
         release();
     }
 
-    const VideoCaptureParameters parameters(params);
+    std::vector<int> prefetchParams;
+    const VideoCaptureParameters parameters(splitPrefetchParams(params, prefetchParams));
     const std::vector<VideoBackendInfo> backends = cv::videoio_registry::getAvailableBackends_CaptureByStream();
     for (size_t i = 0; i < backends.size(); i++)
     {
@@ -281,7 +401,8 @@ bool VideoCapture::open(const Ptr<IStreamReader>& stream, int apiPreference, con
                                                     info.name, icap->isOpened()));
                     if (icap->isOpened())
                     {
-                        return true;
+                        icap->openedFromStream = true;
+                        return applyPrefetchParams(icap, prefetchParams, throwOnFail);
                     }
                     icap.release();
                 }
@@ -386,7 +507,8 @@ bool VideoCapture::open(int cameraNum, int apiPreference, const std::vector<int>
         }
     }
 
-    const VideoCaptureParameters parameters(params);
+    std::vector<int> prefetchParams;
+    const VideoCaptureParameters parameters(splitPrefetchParams(params, prefetchParams));
     const std::vector<VideoBackendInfo> backends = cv::videoio_registry::getAvailableBackends_CaptureByIndex();
     for (size_t i = 0; i < backends.size(); i++)
     {
@@ -415,7 +537,7 @@ bool VideoCapture::open(int cameraNum, int apiPreference, const std::vector<int>
                                                         info.name, icap->isOpened()));
                         if (icap->isOpened())
                         {
-                            return true;
+                            return applyPrefetchParams(icap, prefetchParams, throwOnFail);
                         }
                         icap.release();
                     }
@@ -521,17 +643,6 @@ void VideoCapture::release()
     icap.release();
 }
 
-// Replace a PrefetchCapture that has nothing left to deliver with its backend.
-static void unwrapIdlePrefetch(Ptr<IVideoCapture>& icap, bool currentConsumed)
-{
-    Ptr<PrefetchCapture> prefetch = icap.dynamicCast<PrefetchCapture>();
-    if (!prefetch)
-        return;
-    Ptr<IVideoCapture> backend = prefetch->idleBackend(currentConsumed);
-    if (backend)
-        icap = backend;
-}
-
 bool VideoCapture::grab()
 {
     CV_INSTRUMENT_REGION();
@@ -609,71 +720,20 @@ VideoCapture& VideoCapture::operator >> (UMat& image)
     return *this;
 }
 
-static bool isPrefetchSupported(const Ptr<IVideoCapture>& cap)
-{
-    const int api = cap->getCaptureDomain();
-    switch (api)
-    {
-        case CAP_FFMPEG:
-        case CAP_V4L2:
-        case CAP_IMAGES:
-        case CAP_OPENCV_MJPEG:
-            break;
-        default:
-            CV_LOG_WARNING(NULL, "VIDEOIO: CAP_PROP_PREFETCH_FRAMES is not supported by backend "
-                                 << videoio_registry::getBackendName((VideoCaptureAPIs)api));
-            return false;
-    }
-    if (cap->getProperty(CAP_PROP_HW_ACCELERATION) > VIDEO_ACCELERATION_NONE)
-    {
-        CV_LOG_WARNING(NULL, "VIDEOIO: CAP_PROP_PREFETCH_FRAMES is not supported with hardware accelerated decoding");
-        return false;
-    }
-    if (api == CAP_FFMPEG && cap->getProperty(CAP_PROP_FORMAT) == -1)
-    {
-        CV_LOG_WARNING(NULL, "VIDEOIO: CAP_PROP_PREFETCH_FRAMES is not supported in raw mode (CAP_PROP_FORMAT = -1)");
-        return false;
-    }
-    return true;
-}
-
 bool VideoCapture::set(int propId, double value)
 {
     CV_CheckNE(propId, (int)CAP_PROP_BACKEND, "Can't set read-only property");
-    if (propId == CAP_PROP_PREFETCH_FRAMES && !icap.empty())
+    bool ret = false;
+    if (!icap.empty())
     {
         Ptr<PrefetchCapture> prefetch = icap.dynamicCast<PrefetchCapture>();
-        const int depth = cvRound(value);
-        if (depth < 0)
-            return false;
-        if (depth == 0)
-        {
-            // Frames already decoded are still delivered; grab() unwraps once they are read.
-            if (prefetch)
-            {
-                prefetch->disablePrefetch();
-                unwrapIdlePrefetch(icap, false);
-            }
-            return true;
-        }
-        if (!isPrefetchSupported(icap))
-            return false;
-        if (!prefetch)
-        {
-            icap = makePtr<PrefetchCapture>(icap, static_cast<size_t>(depth));
-            return true;
-        }
-    }
-    if (propId == CAP_PROP_FORMAT && value == -1 && !icap.empty())
-    {
-        Ptr<PrefetchCapture> prefetch = icap.dynamicCast<PrefetchCapture>();
-        if (prefetch && prefetch->isPrefetching())
-        {
+        if (propId == CAP_PROP_PREFETCH_FRAMES || propId == CAP_PROP_PREFETCH_DROP)
+            ret = setPrefetchProperty(icap, propId, value);
+        else if (propId == CAP_PROP_FORMAT && value == -1 && prefetch && prefetch->isPrefetching())
             CV_LOG_WARNING(NULL, "VIDEOIO: raw mode (CAP_PROP_FORMAT = -1) is not supported while CAP_PROP_PREFETCH_FRAMES is enabled");
-            return false;
-        }
+        else
+            ret = icap->setProperty(propId, value);
     }
-    bool ret = !icap.empty() ? icap->setProperty(propId, value) : false;
     if (!ret && throwOnFail)
     {
         CV_Error_(Error::StsError, ("could not set prop %d = %f", propId, value));

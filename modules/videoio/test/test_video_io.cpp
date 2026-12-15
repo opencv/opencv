@@ -903,14 +903,21 @@ static int countFramesWithSlowConsumer(VideoCaptureAPIs apiPref, int depth, int 
     return received;
 }
 
-// A fast consumer never lets the queue fill, so it never exercises the policy at
-// all - the reader has to be slower than the decoder for either branch to matter.
+// One long pause lets the worker run ahead regardless of decoder speed, so the
+// next frame has to come from well past the one read before the pause.
 TEST_P(prefetch_capture, drop_policy_skips_frames_when_behind)
 {
-    const int total = countFramesDirect(GetParam());
-    const int received = countFramesWithSlowConsumer(GetParam(), 2, /*drop*/ 1, /*delayMs*/ 5);
-    EXPECT_GT(received, 0);
-    EXPECT_LT(received, total) << "drop policy delivered every frame; nothing was dropped";
+    VideoCapture cap;
+    openBunnyOrSkip(cap, GetParam());
+    ASSERT_TRUE(cap.set(CAP_PROP_PREFETCH_FRAMES, 2));
+    ASSERT_TRUE(cap.set(CAP_PROP_PREFETCH_DROP, 1));
+
+    Mat frame;
+    ASSERT_TRUE(cap.read(frame));
+    const double before = cap.get(CAP_PROP_POS_FRAMES);
+    std::this_thread::sleep_for(std::chrono::seconds(1));
+    ASSERT_TRUE(cap.read(frame));
+    EXPECT_GT(cap.get(CAP_PROP_POS_FRAMES), before + 2) << "drop policy delivered the next frame; nothing was dropped";
 }
 
 TEST_P(prefetch_capture, block_policy_keeps_every_frame_when_behind)
@@ -1110,6 +1117,46 @@ TEST_P(prefetch_capture, negative_depth_is_rejected)
     EXPECT_EQ(4, (int)cap.get(CAP_PROP_PREFETCH_FRAMES));
 }
 
+TEST_P(prefetch_capture, drop_before_frames_is_rejected)
+{
+    VideoCapture cap;
+    openBunnyOrSkip(cap, GetParam());
+    EXPECT_FALSE(cap.set(CAP_PROP_PREFETCH_DROP, 1));
+    EXPECT_EQ(0, (int)cap.get(CAP_PROP_PREFETCH_DROP));
+}
+
+TEST_P(prefetch_capture, rejections_throw_in_exception_mode)
+{
+    VideoCapture cap;
+    openBunnyOrSkip(cap, GetParam());
+    cap.setExceptionMode(true);
+    EXPECT_THROW(cap.set(CAP_PROP_PREFETCH_FRAMES, -1), cv::Exception);
+    EXPECT_THROW(cap.set(CAP_PROP_PREFETCH_DROP, 1), cv::Exception);
+    if (GetParam() == CAP_FFMPEG)
+    {
+        ASSERT_TRUE(cap.set(CAP_PROP_PREFETCH_FRAMES, 4));
+        EXPECT_THROW(cap.set(CAP_PROP_FORMAT, -1), cv::Exception);
+    }
+}
+
+// Backends reject open() params they don't know, so VideoCapture has to take these out.
+TEST_P(prefetch_capture, open_params_enable_prefetch)
+{
+    const VideoCaptureAPIs apiPref = GetParam();
+    VideoCapture probe;
+    openBunnyOrSkip(probe, apiPref);
+    probe.release();
+
+    const String video_file = BunnyParameters::getFilename(apiPref == CAP_OPENCV_MJPEG ? String(".mjpg.avi") : String(".avi"));
+    // DROP comes first on purpose, the order must not matter in open().
+    VideoCapture cap(video_file, apiPref, {CAP_PROP_PREFETCH_DROP, 1, CAP_PROP_PREFETCH_FRAMES, 4});
+    ASSERT_TRUE(cap.isOpened());
+    EXPECT_EQ(4, (int)cap.get(CAP_PROP_PREFETCH_FRAMES));
+    EXPECT_EQ(1, (int)cap.get(CAP_PROP_PREFETCH_DROP));
+    Mat frame;
+    EXPECT_TRUE(cap.read(frame));
+}
+
 TEST_P(prefetch_capture, raw_mode_is_rejected)
 {
     if (GetParam() != CAP_FFMPEG)
@@ -1161,6 +1208,8 @@ TEST_P(prefetch_unsupported, set_is_rejected)
     VideoCapture cap;
     openBunnyOrSkip(cap, GetParam());
     EXPECT_FALSE(cap.set(CAP_PROP_PREFETCH_FRAMES, 4));
+    cap.setExceptionMode(true);
+    EXPECT_THROW(cap.set(CAP_PROP_PREFETCH_FRAMES, 4), cv::Exception);
 }
 
 inline static std::string prefetch_unsupported_name_printer(const testing::TestParamInfo<prefetch_unsupported::ParamType>& info)
@@ -1664,6 +1713,22 @@ INSTANTIATE_TEST_CASE_P(videoio, stream_capture,
                               testing::ValuesIn(bunny_params),
                               testing::ValuesIn(backend_params)),
                           stream_capture_name_printer);
+
+// The worker thread would call the reader; from Python that deadlocks on the GIL at teardown.
+TEST(videoio_prefetch, stream_capture_is_rejected)
+{
+    if (!videoio_registry::hasBackend(CAP_FFMPEG))
+        throw SkipTestException("FFmpeg backend is not available");
+    const String video_file = BunnyParameters::getFilename(String(".avi"));
+    VideoCapture cap(makePtr<BufferStream>(video_file), CAP_FFMPEG, {});
+    if (!cap.isOpened())
+        throw SkipTestException("FFmpeg can't open the stream");
+    EXPECT_FALSE(cap.set(CAP_PROP_PREFETCH_FRAMES, 4));
+    EXPECT_EQ(0, (int)cap.get(CAP_PROP_PREFETCH_FRAMES));
+
+    VideoCapture withParams(makePtr<BufferStream>(video_file), CAP_FFMPEG, {CAP_PROP_PREFETCH_FRAMES, 4});
+    EXPECT_FALSE(withParams.isOpened());
+}
 
 // This test for stream input for container format (See test_ffmpeg/videoio_container.read test)
 typedef testing::TestWithParam<std::string> stream_capture_ffmpeg;
