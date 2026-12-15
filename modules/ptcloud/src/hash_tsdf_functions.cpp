@@ -1241,15 +1241,6 @@ void raycastHashTsdfVolumeUnit(
 
         // Use neighboring depths to cover gaps along triangle edges.
         cv::erode(depthBuffer, depthBuffer, Mat());
-
-        // Release partial depth buffers in parallel.
-        parallel_for_(Range(0, numThreads), [&](const Range& range)
-        {
-            for (int i = range.start; i < range.end; ++i)
-            {
-                partialDepthBuffers[i].release();
-            }
-        });
     }
 
     // Precompute the original empty-space sampling positions
