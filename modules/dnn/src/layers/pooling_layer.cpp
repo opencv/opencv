@@ -133,9 +133,7 @@ public:
         setParamsFrom(params);
         ceilMode = params.get<bool>("ceil_mode", true);
         spatialScale = params.get<float>("spatial_scale", 1);
-        avePoolPaddedArea = params.has("ave_pool_padded_area")
-            ? params.get<bool>("ave_pool_padded_area")
-            : params.get<bool>("count_include_pad", true);
+        avePoolPaddedArea = params.get<bool>("ave_pool_padded_area", true);
     }
 
 #ifdef HAVE_OPENCL
@@ -191,8 +189,14 @@ public:
     {
         if (backendId == DNN_BACKEND_CUDA)
         {
-            if (type == AVE && !avePoolPaddedArea && padMode == "SAME_LOWER")
-                return false;
+            if (type == AVE && !avePoolPaddedArea)
+            {
+                if (padMode == "SAME_LOWER")
+                    return false;
+                for (size_t i = 0; i < std::min(pads_begin.size(), pads_end.size()); ++i)
+                    if (pads_begin[i] > pads_end[i])
+                        return false;
+            }
             return type == MAX || type == AVE || type == ROI;
         }
 #ifdef HAVE_CANN

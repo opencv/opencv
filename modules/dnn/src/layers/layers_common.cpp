@@ -146,13 +146,9 @@ void getStrideAndPadding(const LayerParams &params, std::vector<size_t>& pads_be
     }
     if (padMode.empty() && params.has("pad_mode"))
     {
-        String pm = params.get<String>("pad_mode");
-        if (pm == "SAME_LOWER")
-            padMode = "SAME_LOWER";
-        else if (pm == "SAME_UPPER" || pm == "SAME")
+        padMode = params.get<String>("pad_mode");
+        if (padMode == "SAME_UPPER")
             padMode = "SAME";
-        else if (pm == "VALID")
-            padMode = "VALID";
     }
 
     for (int i = 0; i < strides.size(); i++)

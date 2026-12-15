@@ -5810,7 +5810,7 @@ TEST(Layer_Test_PadMode, AveragePoolSAME_LOWER_ExcludePad)
     lp.set("stride_h", 1);
     lp.set("stride_w", 1);
     lp.set("pad_mode", "SAME_LOWER");
-    lp.set("count_include_pad", 0);
+    lp.set("ave_pool_padded_area", 0);
 
     Net net;
     net.addLayerToPrev(lp.name, lp.type, lp);
