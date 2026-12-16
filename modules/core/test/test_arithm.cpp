@@ -1066,6 +1066,18 @@ TEST_P(RotatePaddedTest, accuracy)
     cv::rotate(packed, packedResult, rotateCode);
     expectRotateBytes(expected, packedResult);
 
+    if (type == CV_8UC4)
+    {
+        // The row steps are multiples of four, but both data pointers are unaligned.
+        vector<uchar> input(src.total() * src.elemSize() + 1);
+        vector<uchar> output(input.size());
+        Mat unalignedSrc(size, type, input.data() + 1);
+        Mat unalignedDst(dstSize, type, output.data() + 1);
+        src.copyTo(unalignedSrc);
+        cv::rotate(unalignedSrc, unalignedDst, rotateCode);
+        expectRotateBytes(expected, unalignedDst);
+    }
+
     Mat inplaceStorage = storage.clone();
     Mat inplace = inplaceStorage(Rect(1, 1, size.width, size.height));
     cv::rotate(inplace, inplace, rotateCode);
@@ -1086,6 +1098,11 @@ INSTANTIATE_TEST_CASE_P(Core_Rotate, RotatePaddedTest, testing::Combine(
 INSTANTIATE_TEST_CASE_P(Core_Rotate_Tiled, RotatePaddedTest, testing::Combine(
     testing::Values(CV_8UC1, CV_16UC1, CV_32FC1, CV_8UC2, CV_16UC2, CV_64FC2),
     testing::Values(Size(1921, 1081), Size(1081, 1921)),
+    testing::Values(ROTATE_90_CLOCKWISE, ROTATE_90_COUNTERCLOCKWISE)));
+
+INSTANTIATE_TEST_CASE_P(Core_Rotate_Packed, RotatePaddedTest, testing::Combine(
+    testing::Values(CV_64FC2, CV_8UC4, CV_32FC4),
+    testing::Values(Size(17, 1), Size(127, 65), Size(128, 64), Size(64, 640), Size(641, 513)),
     testing::Values(ROTATE_90_CLOCKWISE, ROTATE_90_COUNTERCLOCKWISE)));
 
 INSTANTIATE_TEST_CASE_P(Core_Rotate_TiledC3, RotatePaddedTest, testing::Combine(

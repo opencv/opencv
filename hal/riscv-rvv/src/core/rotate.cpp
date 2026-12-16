@@ -206,15 +206,26 @@ CV_HAL_RVV_ROTATE_4_ROWS(rotate90_32u_tile, uint32_t, u32, 32, rotate90_32u)
 
 #undef CV_HAL_RVV_ROTATE_4_ROWS
 
-// Two 64-bit channels need segmented loads to keep each pixel together.
+// Move each 16-byte pixel as two 64-bit words, including four 32-bit channels.
 static void rotate90_64uC2(const uchar* src_data, size_t src_step, int src_width, int src_height,
                            uchar* dst_data, size_t dst_step, int angle)
 {
-    int y = 0;
-    for (; y <= src_height - 2; y += 2)
+    const bool clockwise = angle == 90;
+    const int first_src_row = clockwise ? 1 : 0;
+    const int row_step = clockwise ? -1 : 1;
+    const size_t dst_row_offset = clockwise ? 0 : (src_width - 1) * dst_step;
+    const ptrdiff_t dst_stride = static_cast<ptrdiff_t>(dst_step) * (clockwise ? 1 : -1);
+    uchar* dst_start = dst_data + dst_row_offset;
+
+    const int first_column = clockwise ? src_height - 2 : 0;
+    int base = 0;
+    for (; base <= src_height - 2; base += 2)
     {
-        const uint64_t* row0 = reinterpret_cast<const uint64_t*>(src_data + static_cast<size_t>(y) * src_step);
-        const uint64_t* row1 = reinterpret_cast<const uint64_t*>(src_data + static_cast<size_t>(y + 1) * src_step);
+        const int y = base + first_src_row;
+        const int column = first_column + base * row_step;
+        const uint64_t* row0 = reinterpret_cast<const uint64_t*>(src_data + y * src_step);
+        const uint64_t* row1 = reinterpret_cast<const uint64_t*>(src_data + (y + row_step) * src_step);
+        uchar* out = dst_start + 2 * sizeof(uint64_t) * column;
         for (int x = 0; x < src_width; )
         {
             const size_t vl = __riscv_vsetvl_e64m1(src_width - x);
@@ -225,46 +236,24 @@ static void rotate90_64uC2(const uchar* src_data, size_t src_step, int src_width
             auto b0 = __riscv_vget_v_u64m1x2_u64m1(b, 0);
             auto b1 = __riscv_vget_v_u64m1x2_u64m1(b, 1);
             vuint64m1x4_t v;
-            uint64_t* dst;
-            ptrdiff_t stride;
-            if (angle == 90)
-            {
-                v = __riscv_vcreate_v_u64m1x4(b0, b1, a0, a1);
-                dst = reinterpret_cast<uint64_t*>(dst_data + static_cast<size_t>(x) * dst_step)
-                    + 2 * static_cast<size_t>(src_height - y - 2);
-                stride = static_cast<ptrdiff_t>(dst_step);
-            }
-            else
-            {
-                v = __riscv_vcreate_v_u64m1x4(a0, a1, b0, b1);
-                dst = reinterpret_cast<uint64_t*>(dst_data + static_cast<size_t>(src_width - 1 - x) * dst_step) + 2 * static_cast<size_t>(y);
-                stride = -static_cast<ptrdiff_t>(dst_step);
-            }
-            __riscv_vssseg4e64(dst, stride, v, vl);
+            v = __riscv_vcreate_v_u64m1x4(a0, a1, b0, b1);
+            auto* dst = reinterpret_cast<uint64_t*>(out + x * dst_stride);
+            __riscv_vssseg4e64(dst, dst_stride, v, vl);
             x += static_cast<int>(vl);
         }
     }
-    if (y < src_height)
+    if (base < src_height)
     {
-        const uint64_t* src = reinterpret_cast<const uint64_t*>(src_data + static_cast<size_t>(y) * src_step);
+        const int y = base;
+        const int column = clockwise ? 0 : base;
+        const uint64_t* src = reinterpret_cast<const uint64_t*>(src_data + y * src_step);
+        uchar* out = dst_start + 2 * sizeof(uint64_t) * column;
         for (int x = 0; x < src_width; )
         {
             const size_t vl = __riscv_vsetvl_e64m2(src_width - x);
             auto v = __riscv_vlseg2e64_v_u64m2x2(src + 2 * static_cast<size_t>(x), vl);
-            uint64_t* dst;
-            ptrdiff_t stride;
-            if (angle == 90)
-            {
-                dst = reinterpret_cast<uint64_t*>(dst_data + static_cast<size_t>(x) * dst_step)
-                    + 2 * static_cast<size_t>(src_height - 1 - y);
-                stride = static_cast<ptrdiff_t>(dst_step);
-            }
-            else
-            {
-                dst = reinterpret_cast<uint64_t*>(dst_data + static_cast<size_t>(src_width - 1 - x) * dst_step) + 2 * static_cast<size_t>(y);
-                stride = -static_cast<ptrdiff_t>(dst_step);
-            }
-            __riscv_vssseg2e64(dst, stride, v, vl);
+            auto* dst = reinterpret_cast<uint64_t*>(out + x * dst_stride);
+            __riscv_vssseg2e64(dst, dst_stride, v, vl);
             x += static_cast<int>(vl);
         }
     }
@@ -304,10 +293,10 @@ static void rotate90Tiled(const uchar* src, size_t src_step, int width, int heig
     }
 }
 
-static bool rotate90TiledC1C2(size_t element_size, const uchar* src, size_t src_step,
-                              int width, int height, uchar* dst, size_t dst_step, int angle)
+static bool rotate90Packed(size_t element_size, const uchar* src, size_t src_step,
+                           int width, int height, uchar* dst, size_t dst_step, int angle)
 {
-    if (width < 256 || height < 256 || element_size == 8 ||
+    if (element_size == 8 || (element_size != 16 && (width < 256 || height < 256)) ||
         dst_step > static_cast<size_t>(std::numeric_limits<ptrdiff_t>::max()))
         return false;
     const size_t alignment = std::min(element_size, sizeof(uint64_t));
@@ -315,6 +304,17 @@ static bool rotate90TiledC1C2(size_t element_size, const uchar* src, size_t src_
         reinterpret_cast<uintptr_t>(src) % alignment != 0 ||
         reinterpret_cast<uintptr_t>(dst) % alignment != 0)
         return false;
+
+    if (element_size == 16)
+    {
+        if (width >= 128 && height >= 64)
+            rotate90Tiled<16, 64, 32, 1, rotate90_64uC2>(src, src_step, width, height, dst, dst_step, angle);
+        else if (height <= 128)
+            rotate90_64uC2(src, src_step, width, height, dst, dst_step, angle);
+        else
+            return false; // Tall, narrow images regressed with both direct and tiled stores on K1.
+        return true;
+    }
 
     // Scratch setup and writeback only pay off for sufficiently large inputs.
     const uint64_t area = static_cast<uint64_t>(width) * height;
@@ -334,11 +334,6 @@ static bool rotate90TiledC1C2(size_t element_size, const uchar* src, size_t src_
         if (area < 640 * 480)
             return false;
         rotate90Tiled<4, 128, 64, 0, rotate90_32u_tile>(src, src_step, width, height, dst, dst_step, angle);
-        break;
-    case 16:
-        if (area < 640 * 480)
-            return false;
-        rotate90Tiled<16, 64, 32, 1, rotate90_64uC2>(src, src_step, width, height, dst, dst_step, angle);
         break;
     default:
         return false;
@@ -362,15 +357,14 @@ static void rotate90C3(const uchar* src, size_t src_step, int width, int height,
 int rotate90(int src_type, const uchar* src_data, size_t src_step, int src_width, int src_height,
              uchar* dst_data, size_t dst_step, int angle)
 {
-    if (src_data == dst_data || (angle != 90 && angle != 270))
+    if (src_data == dst_data || src_width <= 0 || src_height <= 0 || (angle != 90 && angle != 270))
         return CV_HAL_ERROR_NOT_IMPLEMENTED;
 
     const size_t element_size = CV_ELEM_SIZE(src_type);
     if (CV_MAT_CN(src_type) == 3)
     {
         const size_t channel_size = CV_ELEM_SIZE1(src_type);
-        if (src_width <= 0 || src_height <= 0 ||
-            src_step % channel_size != 0 || dst_step % channel_size != 0 ||
+        if (src_step % channel_size != 0 || dst_step % channel_size != 0 ||
             reinterpret_cast<uintptr_t>(src_data) % channel_size != 0 ||
             reinterpret_cast<uintptr_t>(dst_data) % channel_size != 0 ||
             dst_step > static_cast<size_t>(std::numeric_limits<ptrdiff_t>::max()))
@@ -397,9 +391,34 @@ int rotate90(int src_type, const uchar* src_data, size_t src_step, int src_width
         }
         return CV_HAL_ERROR_OK;
     }
-    if (CV_MAT_CN(src_type) <= 2 &&
-        rotate90TiledC1C2(element_size, src_data, src_step, src_width, src_height, dst_data, dst_step, angle))
+    if ((CV_MAT_CN(src_type) <= 2 || src_type == CV_32FC4 || src_type == CV_8UC4) &&
+        rotate90Packed(element_size, src_data, src_step, src_width, src_height, dst_data, dst_step, angle))
         return CV_HAL_ERROR_OK;
+
+    // Use byte segments when a four-channel pixel cannot be accessed as a 32-bit word.
+    if (src_type == CV_8UC4 && (reinterpret_cast<uintptr_t>(src_data) % 4 != 0 ||
+                               reinterpret_cast<uintptr_t>(dst_data) % 4 != 0 ||
+                               src_step % 4 != 0 || dst_step % 4 != 0))
+    {
+        if (dst_step > static_cast<size_t>(std::numeric_limits<ptrdiff_t>::max()))
+            return CV_HAL_ERROR_NOT_IMPLEMENTED;
+        const bool clockwise = angle == 90;
+        const ptrdiff_t stride = static_cast<ptrdiff_t>(dst_step) * (clockwise ? 1 : -1);
+        uchar* start = dst_data + (clockwise ? 0 : (src_width - 1) * dst_step);
+        for (int y = 0; y < src_height; ++y)
+        {
+            const uchar* src = src_data + y * src_step;
+            uchar* out = start + 4 * static_cast<size_t>(clockwise ? src_height - 1 - y : y);
+            for (int x = 0; x < src_width; )
+            {
+                const size_t vl = __riscv_vsetvl_e8m2(src_width - x);
+                const auto pixels = __riscv_vlseg4e8_v_u8m2x4(src + 4 * static_cast<size_t>(x), vl);
+                __riscv_vssseg4e8(out + x * stride, stride, pixels, vl);
+                x += static_cast<int>(vl);
+            }
+        }
+        return CV_HAL_ERROR_OK;
+    }
 
     if (src_step % element_size != 0 || dst_step % element_size != 0)
         return CV_HAL_ERROR_NOT_IMPLEMENTED;
