@@ -30,4 +30,28 @@ PERF_TEST_P( Size_Depth_Channels, split,
     SANITY_CHECK(mv, 2e-5);
 }
 
+PERF_TEST_P( Size_Depth_Channels, splitRoi,
+             testing::Combine
+             (
+                 testing::Values(Size(224, 224), szVGA, sz1080p),
+                 testing::Values(CV_8U, CV_16U, CV_32F),
+                 testing::Values(2, 3, 4)
+             )
+           )
+{
+    Size sz = get<0>(GetParam());
+    int depth = get<1>(GetParam());
+    int channels = get<2>(GetParam());
+
+    Mat parent(sz.height, sz.width + 2, CV_MAKETYPE(depth, channels));
+    randu(parent, 0, 255);
+    Mat src = parent(Rect(1, 0, sz.width, sz.height));
+
+    vector<Mat> mv;
+    int runs = (sz.width <= 640) ? 8 : 1;
+    TEST_CYCLE_MULTIRUN(runs) split(src, mv);
+
+    SANITY_CHECK_NOTHING();
+}
+
 } // namespace

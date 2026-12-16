@@ -45,11 +45,16 @@ vecmerge_( const T** src, T* dst, int len, int cn )
 
     const int dstElemSize = cn * sizeof(T);
     int r = (int)((size_t)(void*)dst % (VECSZ*sizeof(T)));
-    hal::StoreMode mode = hal::STORE_ALIGNED_NOCACHE;
+    // Non-temporal stores pay off on long rows and on rows that own their cache lines. Elsewhere the cached stores
+    // at the row ends, or those of the neighbouring row, hit the same lines, which is up to 16 times slower.
+    const size_t rowBytes = (size_t)len*dstElemSize;
+    const bool stream = rowBytes >= (1 << 14) || (((size_t)(void*)dst | rowBytes) % 64) == 0;
+
+    hal::StoreMode mode = stream ? hal::STORE_ALIGNED_NOCACHE : hal::STORE_UNALIGNED;
     if( r != 0 )
     {
         mode = hal::STORE_UNALIGNED;
-        if (r % dstElemSize == 0 && len > VECSZ*2)
+        if (stream && r % dstElemSize == 0 && len > VECSZ*2)
             i0 = VECSZ - (r / dstElemSize);
     }
 
