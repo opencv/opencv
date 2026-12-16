@@ -465,7 +465,7 @@ TEST(Imgcodecs_Gif, encode_fast_no_dither_uses_nearest_palette_color)
             EXPECT_LE(std::abs(s[2] - d[2]), 19) << "red at " << x << "," << y;
         }
     }
-    EXPECT_GT(checked, src.total() / 2);
+    EXPECT_GT(checked, (int)(src.total() / 2));
 }
 
 // Dithering with fewer than one bit per channel used to divide by zero.
