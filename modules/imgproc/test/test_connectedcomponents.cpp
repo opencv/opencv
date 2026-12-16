@@ -877,51 +877,61 @@ TEST(Imgproc_ConnectedComponents, empty_input_29854)
     }
 }
 
-TEST(Imgproc_ConnectedComponents, spaghetti_background_stats)
+typedef testing::TestWithParam<int> Imgproc_ConnectedComponents_Threads;
+
+TEST_P(Imgproc_ConnectedComponents_Threads, spaghetti_background_stats)
 {
+    setNumThreads(GetParam());
+
     // Zeros outside the ROI must not contribute to the background.
     Mat1b parent(71, 145, uchar(0));
     Mat1b mask = parent(Rect(3, 2, 129, 65));
+    Mat labels, stats, centroids;
 
-    for (int threads : {1, 4})
-    {
-        SCOPED_TRACE(threads);
-        setNumThreads(threads);
-        Mat labels, stats, centroids;
+    mask.setTo(1);
+    ASSERT_EQ(2, connectedComponentsWithStats(mask, labels, stats, centroids, 8, CV_32S, CCL_SPAGHETTI));
+    EXPECT_EQ(0, stats.at<int>(0, CC_STAT_AREA));
+    EXPECT_EQ(-1, stats.at<int>(0, CC_STAT_LEFT));
+    EXPECT_EQ(-1, stats.at<int>(0, CC_STAT_TOP));
+    EXPECT_EQ(0, stats.at<int>(0, CC_STAT_WIDTH));
+    EXPECT_EQ(0, stats.at<int>(0, CC_STAT_HEIGHT));
+    EXPECT_TRUE(cvIsNaN(centroids.at<double>(0, 0)));
+    EXPECT_TRUE(cvIsNaN(centroids.at<double>(0, 1)));
 
-        mask.setTo(1);
-        ASSERT_EQ(2, connectedComponentsWithStats(mask, labels, stats, centroids, 8, CV_32S, CCL_SPAGHETTI));
-        EXPECT_EQ(0, stats.at<int>(0, CC_STAT_AREA));
-        EXPECT_EQ(-1, stats.at<int>(0, CC_STAT_LEFT));
-        EXPECT_EQ(-1, stats.at<int>(0, CC_STAT_TOP));
-        EXPECT_EQ(0, stats.at<int>(0, CC_STAT_WIDTH));
-        EXPECT_EQ(0, stats.at<int>(0, CC_STAT_HEIGHT));
-        EXPECT_TRUE(cvIsNaN(centroids.at<double>(0, 0)));
-        EXPECT_TRUE(cvIsNaN(centroids.at<double>(0, 1)));
+    mask(64, 128) = 0;
+    ASSERT_EQ(2, connectedComponentsWithStats(mask, labels, stats, centroids, 8, CV_32S, CCL_SPAGHETTI));
+    EXPECT_EQ(1, stats.at<int>(0, CC_STAT_AREA));
+    EXPECT_EQ(128, stats.at<int>(0, CC_STAT_LEFT));
+    EXPECT_EQ(64, stats.at<int>(0, CC_STAT_TOP));
+    EXPECT_EQ(1, stats.at<int>(0, CC_STAT_WIDTH));
+    EXPECT_EQ(1, stats.at<int>(0, CC_STAT_HEIGHT));
+    EXPECT_EQ(128., centroids.at<double>(0, 0));
+    EXPECT_EQ(64., centroids.at<double>(0, 1));
 
-        mask(64, 128) = 0;
-        ASSERT_EQ(2, connectedComponentsWithStats(mask, labels, stats, centroids, 8, CV_32S, CCL_SPAGHETTI));
-        EXPECT_EQ(1, stats.at<int>(0, CC_STAT_AREA));
-        EXPECT_EQ(128, stats.at<int>(0, CC_STAT_LEFT));
-        EXPECT_EQ(64, stats.at<int>(0, CC_STAT_TOP));
-        EXPECT_EQ(1, stats.at<int>(0, CC_STAT_WIDTH));
-        EXPECT_EQ(1, stats.at<int>(0, CC_STAT_HEIGHT));
-        EXPECT_EQ(128., centroids.at<double>(0, 0));
-        EXPECT_EQ(64., centroids.at<double>(0, 1));
+    mask(64, 128) = 1;
+    mask(7, 11) = mask(53, 60) = mask(21, 3) = mask(35, 91) = 0;
+    ASSERT_EQ(2, connectedComponentsWithStats(mask, labels, stats, centroids, 8, CV_32S, CCL_SPAGHETTI));
+    EXPECT_EQ(4, stats.at<int>(0, CC_STAT_AREA));
+    EXPECT_EQ(3, stats.at<int>(0, CC_STAT_LEFT));
+    EXPECT_EQ(7, stats.at<int>(0, CC_STAT_TOP));
+    EXPECT_EQ(89, stats.at<int>(0, CC_STAT_WIDTH));
+    EXPECT_EQ(47, stats.at<int>(0, CC_STAT_HEIGHT));
+    EXPECT_EQ(41.25, centroids.at<double>(0, 0));
+    EXPECT_EQ(29.0, centroids.at<double>(0, 1));
 
-        mask(64, 128) = 1;
-        mask(7, 11) = mask(53, 60) = mask(21, 3) = mask(35, 91) = 0;
-        ASSERT_EQ(2, connectedComponentsWithStats(mask, labels, stats, centroids, 8, CV_32S, CCL_SPAGHETTI));
-        EXPECT_EQ(4, stats.at<int>(0, CC_STAT_AREA));
-        EXPECT_EQ(3, stats.at<int>(0, CC_STAT_LEFT));
-        EXPECT_EQ(7, stats.at<int>(0, CC_STAT_TOP));
-        EXPECT_EQ(89, stats.at<int>(0, CC_STAT_WIDTH));
-        EXPECT_EQ(47, stats.at<int>(0, CC_STAT_HEIGHT));
-        EXPECT_EQ(41.25, centroids.at<double>(0, 0));
-        EXPECT_EQ(29.0, centroids.at<double>(0, 1));
-    }
+    mask.setTo(1);
+    mask(7, 60) = mask(53, 11) = 0;
+    ASSERT_EQ(2, connectedComponentsWithStats(mask, labels, stats, centroids, 8, CV_32S, CCL_SPAGHETTI));
+    EXPECT_EQ(2, stats.at<int>(0, CC_STAT_AREA));
+    EXPECT_EQ(11, stats.at<int>(0, CC_STAT_LEFT));
+    EXPECT_EQ(7, stats.at<int>(0, CC_STAT_TOP));
+    EXPECT_EQ(50, stats.at<int>(0, CC_STAT_WIDTH));
+    EXPECT_EQ(47, stats.at<int>(0, CC_STAT_HEIGHT));
+    EXPECT_EQ(35.5, centroids.at<double>(0, 0));
+    EXPECT_EQ(30., centroids.at<double>(0, 1));
 }
 
+INSTANTIATE_TEST_CASE_P(/**/, Imgproc_ConnectedComponents_Threads, testing::Values(1, 4));
 
 }
 } // namespace

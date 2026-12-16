@@ -13,7 +13,7 @@ typedef TestBaseWithParam<tuple<Size, ConnectedComponentsMask> > ConnectedCompon
 static Mat makeConnectedComponentsMask(Size size, int pattern)
 {
     Mat mask = Mat::zeros(size, CV_8U);
-    RNG rng(56051);
+    RNG& rng = theRNG();
     if (pattern == CCL_CLUSTERED)
     {
         // One 12x4 rectangle per 40x40 tile gives 3% foreground in long runs.
