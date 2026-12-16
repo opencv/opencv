@@ -567,11 +567,11 @@ bool ChessBoardDetector::NeighborsFinder::findCornerNeighbor(
             sqr_dist <= q_k.edge_sqr_len * thresh_sqr_scale)
         {
             // check edge lengths, make sure they're compatible
-            // edges that are different by more than 1:4 are rejected.
-            // edge_sqr_len is edge squared length, so we compare them
-            // with squared constant 16 = 4^2
-            if (q_k.edge_sqr_len > 16 * cur_quad.edge_sqr_len ||
-                cur_quad.edge_sqr_len > 16 * q_k.edge_sqr_len)
+            // edges that are different by more than about 1:5.7 are rejected
+            // (the limit used before 4.9, see #28028). edge_sqr_len is the
+            // squared edge length, so we compare with 33 = 5.74^2
+            if (q_k.edge_sqr_len > 33 * cur_quad.edge_sqr_len ||
+                cur_quad.edge_sqr_len > 33 * q_k.edge_sqr_len)
             {
                 DPRINTF("Incompatible edge lengths");
                 continue;
