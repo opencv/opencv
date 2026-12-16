@@ -204,7 +204,7 @@ class RotaryEmbeddingLayerImpl CV_FINAL : public RotaryEmbeddingLayer   {
 #ifdef HAVE_CUDA
         if (backendId == DNN_BACKEND_CUDA) {
             Net::Impl* netimpl_ = getNetImpl(this);
-            if (!netimpl_ || inputs.size() < 3 || inputs.size() > 4 || outputs.size() != 1 || !blobs.empty())
+            if (!netimpl_ || inputs.size() < 3 || inputs.size() > 4 || outputs.size() != 1)
                 return false;
             for (size_t i = 0; i < 3; ++i) {
                 const int t = netimpl_->argData(inputs[i]).type;

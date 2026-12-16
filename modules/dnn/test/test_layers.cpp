@@ -1464,17 +1464,40 @@ TEST_P(Layer_Test_RotaryEmbedding_Modes, Accuracy)
         cpu.setInput(ins[i], names[i]);
     Mat ref = cpu.forward().clone();
 
+    // Update POS (or X when there is no POS) before forward #3 so CUDA Graph replay must read new input data.
+    std::vector<Mat> ins2 = ins;
+    if (hasPos) {
+        Mat Pos2(MatShape{B, S}, CV_64S);
+        for (int b = 0; b < B; ++b)
+            for (int s = 0; s < S; ++s)
+                Pos2.at<int64_t>(b, s) = (b * 5 + s * 11 + 3) % Smax;
+        ins2[3] = Pos2;
+    } else {
+        Mat X2;
+        X.convertTo(X2, -1, 0.5, 1.0);
+        ins2[0] = X2;
+    }
+    for (size_t i = 0; i < ins2.size(); ++i)
+        cpu.setInput(ins2[i], names[i]);
+    Mat ref2 = cpu.forward().clone();
+    ASSERT_GT(cvtest::norm(ref, ref2, NORM_INF), 1e-2)
+        << "updated input did not change output enough to distinguish CUDA Graph replay";
+
     Net net = readNetFromONNX(modelPath, ENGINE_OPENCV);
     net.setPreferableBackend(backend);
     net.setPreferableTarget(target);
-    for (size_t i = 0; i < ins.size(); ++i)
-        net.setInput(ins[i], names[i]);
-    Mat out = net.forward().clone();
-    ASSERT_TRUE(cv::checkRange(out));
-    if (target == DNN_TARGET_CUDA_FP16)
-        normAssert(ref, out, "", 2e-3, 5e-3);
-    else
-        normAssert(ref, out, "", 1e-5, 1e-5);
+    const double l1 = (target == DNN_TARGET_CUDA_FP16) ? 2e-3 : 1e-5;
+    const double lInf = (target == DNN_TARGET_CUDA_FP16) ? 5e-3 : 1e-5;
+    // Forward #1 runs eagerly, #2 records a CUDA Graph, and #3 replays it with updated input data.
+    for (int iter = 1; iter <= 3; ++iter) {
+        const std::vector<Mat>& curIns = (iter < 3) ? ins : ins2;
+        const Mat& curRef = (iter < 3) ? ref : ref2;
+        for (size_t i = 0; i < curIns.size(); ++i)
+            net.setInput(curIns[i], names[i]);
+        Mat out = net.forward().clone();
+        ASSERT_TRUE(cv::checkRange(out));
+        normAssert(curRef, out, cv::format("forward #%d", iter).c_str(), l1, lInf);
+    }
 }
 INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_RotaryEmbedding_Modes, testing::Combine(
     testing::Bool(), testing::Bool(), rotaryEmbeddingBackendsAndTargets()));
