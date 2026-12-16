@@ -929,6 +929,52 @@ TEST_P(Imgproc_ConnectedComponents_Threads, spaghetti_background_stats)
     EXPECT_EQ(47, stats.at<int>(0, CC_STAT_HEIGHT));
     EXPECT_EQ(35.5, centroids.at<double>(0, 0));
     EXPECT_EQ(30., centroids.at<double>(0, 1));
+    const int pixels = mask.rows * mask.cols;
+    EXPECT_EQ(pixels - 2, stats.at<int>(1, CC_STAT_AREA));
+    EXPECT_EQ((64. * pixels - 60 - 11) / (pixels - 2), centroids.at<double>(1, 0));
+    EXPECT_EQ((32. * pixels - 7 - 53) / (pixels - 2), centroids.at<double>(1, 1));
+
+    // A single component spans full and partially filled stripes in a strided ROI.
+    mask.setTo(0);
+    mask.rowRange(8, 60).setTo(255);
+    mask(31, 15) = 0;
+    ASSERT_EQ(2, connectedComponentsWithStats(mask, labels, stats, centroids, 8, CV_32S, CCL_SPAGHETTI));
+    const int bandArea = 52 * mask.cols;
+    EXPECT_EQ(bandArea - 1, stats.at<int>(1, CC_STAT_AREA));
+    EXPECT_EQ(0, stats.at<int>(1, CC_STAT_LEFT));
+    EXPECT_EQ(8, stats.at<int>(1, CC_STAT_TOP));
+    EXPECT_EQ(mask.cols, stats.at<int>(1, CC_STAT_WIDTH));
+    EXPECT_EQ(52, stats.at<int>(1, CC_STAT_HEIGHT));
+    EXPECT_EQ((64. * bandArea - 15.) / (bandArea - 1), centroids.at<double>(1, 0));
+    EXPECT_EQ((33.5 * bandArea - 31.) / (bandArea - 1), centroids.at<double>(1, 1));
+    EXPECT_EQ(13 * mask.cols + 1, stats.at<int>(0, CC_STAT_AREA));
+    EXPECT_EQ(mask.rows, stats.at<int>(0, CC_STAT_HEIGHT));
+}
+
+TEST_P(Imgproc_ConnectedComponents_Threads, spaghetti_block_stats)
+{
+    setNumThreads(GetParam());
+    // Every nonempty 2x2 pattern is one 8-connected component.
+    for (int pattern = 1; pattern < 16; ++pattern)
+    {
+        SCOPED_TRACE(pattern);
+        Mat1b mask(17, 19, uchar(0));
+        for (int i = 0; i < 4; ++i)
+            if (pattern & (1 << i))
+                mask(10 + i / 2, 6 + i % 2) = 255;
+
+        Mat labels, stats, centroids;
+        ASSERT_EQ(2, connectedComponentsWithStats(mask, labels, stats, centroids, 8, CV_32S, CCL_SPAGHETTI));
+        const Rect bounds = boundingRect(mask);
+        const Moments m = moments(mask, true);
+        EXPECT_EQ(bounds.x, stats.at<int>(1, CC_STAT_LEFT));
+        EXPECT_EQ(bounds.y, stats.at<int>(1, CC_STAT_TOP));
+        EXPECT_EQ(bounds.width, stats.at<int>(1, CC_STAT_WIDTH));
+        EXPECT_EQ(bounds.height, stats.at<int>(1, CC_STAT_HEIGHT));
+        EXPECT_EQ(m.m00, stats.at<int>(1, CC_STAT_AREA));
+        EXPECT_EQ(m.m10 / m.m00, centroids.at<double>(1, 0));
+        EXPECT_EQ(m.m01 / m.m00, centroids.at<double>(1, 1));
+    }
 }
 
 INSTANTIATE_TEST_CASE_P(/**/, Imgproc_ConnectedComponents_Threads, testing::Values(1, 4));

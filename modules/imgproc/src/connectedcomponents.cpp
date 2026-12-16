@@ -47,6 +47,7 @@
 //M*/
 //
 #include "precomp.hpp"
+#include <type_traits>
 #include <vector>
 
 namespace cv{
@@ -65,13 +66,13 @@ namespace cv{
         }
 
         inline
-        void operator()(int r, int c, int l){
+        void operator()(int r, int c, int l, unsigned = 1, unsigned = 0, unsigned = 0){
             CV_UNUSED(r);
             CV_UNUSED(c);
             CV_UNUSED(l);
         }
 
-        void setBackgroundStats(const Mat& /*img*/){
+        void setRemainingStats(const Mat& /*img*/, const Range& /*rows*/, int /*label*/){
         }
 
         void finish(){
@@ -140,51 +141,65 @@ namespace cv{
             return reinterpret_cast<unsigned&>(row[CC_STAT_AREA]);
         }
 
-        inline
-        void operator()(int r, int c, int l){
-            int *row =& statsv.at<int>(l, 0);
-            row[CC_STAT_LEFT] = MIN(row[CC_STAT_LEFT], c);
-            row[CC_STAT_WIDTH] = MAX(row[CC_STAT_WIDTH], c);
-            row[CC_STAT_TOP] = MIN(row[CC_STAT_TOP], r);
-            row[CC_STAT_HEIGHT] = MAX(row[CC_STAT_HEIGHT], r);
-            ++areaOf(row);
-            Point2ui64& integral = integrals[l];
-            integral.x += c;
-            integral.y += r;
+        // A nonempty 2x2 block has one foreground label. The numbers of pixels
+        // in its right column and bottom row give both offsets and bounds.
+        inline void operator()(int r, int c, int l, unsigned count = 1,
+                               unsigned rightCount = 0, unsigned bottomCount = 0)
+        {
+            int* row = statsv.ptr<int>(l);
+            row[CC_STAT_LEFT] = MIN(row[CC_STAT_LEFT], c + (rightCount == count));
+            row[CC_STAT_WIDTH] = MAX(row[CC_STAT_WIDTH], c + (rightCount != 0));
+            row[CC_STAT_TOP] = MIN(row[CC_STAT_TOP], r + (bottomCount == count));
+            row[CC_STAT_HEIGHT] = MAX(row[CC_STAT_HEIGHT], r + (bottomCount != 0));
+            areaOf(row) += count;
+            integrals[l].x += uint64(c) * count + rightCount;
+            integrals[l].y += uint64(r) * count + bottomCount;
         }
 
-        // Spaghetti accumulates only foreground statistics during its second scan.
-        void setBackgroundStats(const Mat& img)
+        // Recover the skipped label by subtracting the other labels from the
+        // rectangle totals. All coordinates, including stripe sums, are absolute.
+        void setRemainingStats(const Mat& img, const Range& rows, int label)
         {
-            const uint64 width = img.cols, height = img.rows;
+            const uint64 width = img.cols, height = rows.size();
             uint64 area = width * height;
-            Point2ui64 sum(width * (width - 1) / 2 * height, height * (height - 1) / 2 * width);
-            for (int l = 1; l < statsv.rows; ++l)
+            Point2ui64 sum(width * (width - 1) / 2 * height,
+                           (uint64(rows.start) + rows.end - 1) * height / 2 * width);
+            for (int l = 0; l < statsv.rows; ++l)
             {
+                if (l == label)
+                    continue;
                 area -= areaOf(statsv.ptr<int>(l));
                 sum.x -= integrals[l].x;
                 sum.y -= integrals[l].y;
             }
-            if (area <= 1)
+
+            // All background pixels may already have been counted in dense stripes.
+            int* stats = statsv.ptr<int>(label);
+            if (area == areaOf(stats))
+                return;
+            if (area == 1)
             {
-                // For a single background pixel its coordinate sums give its position.
-                if (area == 1)
-                    (*this)(static_cast<int>(sum.y), static_cast<int>(sum.x), 0);
+                (*this)(static_cast<int>(sum.y), static_cast<int>(sum.x), label);
                 return;
             }
 
-            // Two background pixels in opposite corners establish all four bounds.
-            Rect bounds(0, 0, img.cols, img.rows);
-            if (img.ptr(0)[0] || img.ptr(img.rows - 1)[img.cols - 1])
-                bounds = boundingRect(img == 0);
+            Rect bounds(0, 0, img.cols, rows.size());
+            // Opposite corners belonging to this label establish all four bounds.
+            const bool foreground = label != 0;
+            if (bool(img.ptr(rows.start)[0]) != foreground ||
+                bool(img.ptr(rows.end - 1)[img.cols - 1]) != foreground)
+            {
+                const Mat stripe = img.rowRange(rows);
+                bounds = label ? boundingRect(stripe.reinterpret(CV_8U)) : boundingRect(stripe == 0);
+            }
+            bounds.y += rows.start;
             // finish() converts inclusive maxima to width and height.
-            int* stats = statsv.ptr<int>(0);
             stats[CC_STAT_LEFT] = bounds.x;
             stats[CC_STAT_TOP] = bounds.y;
             stats[CC_STAT_WIDTH] = bounds.x + bounds.width - 1;
             stats[CC_STAT_HEIGHT] = bounds.y + bounds.height - 1;
             areaOf(stats) = static_cast<unsigned>(area);
-            integrals[0] = sum;
+            integrals[label] = sum;
         }
 
         void finish(){
@@ -341,6 +356,153 @@ namespace cv{
     {
         CV_DbgAssert((y & 1) == 0);
         return LT((y /*+ 1*/) / 2) * LT((w + 1) / 2) + 1;
+    }
+
+    // The first scan assigns one provisional label per nonempty 2x2 block.
+    // Both serial and parallel scans start on an even row.
+    template<typename PixelT, typename LabelT, typename StatsOp>
+    static void spaghettiSecondScan(const Mat& img, Mat& imgLabels, const Range& rows,
+                                    const LabelT* P, StatsOp& sop, int nLabels)
+    {
+        // For a single foreground component the input already determines every
+        // label. Count the background directly when it is the smaller set.
+        const uint64 area = uint64(img.cols) * rows.size();
+        // Sample two rows when available. One full row alone cannot establish a majority.
+        const int middle = rows.start + rows.size() / 2;
+        const Range sample(std::max(rows.start, middle - 1), middle + 1);
+        if (nLabels == 2 && area <= INT_MAX &&
+            countNonZero(img.rowRange(sample)) > img.cols * sample.size() / 2)
+        {
+            const int foreground = countNonZero(img.rowRange(rows));
+            if (foreground == static_cast<int>(area))
+            {
+                imgLabels.rowRange(rows).setTo(1);
+                sop.setRemainingStats(img, rows, 1);
+                return;
+            }
+            if (!std::is_same<StatsOp, NoOp>::value && foreground > static_cast<int>(area / 2))
+            {
+                for (int r = rows.start; r < rows.end; ++r)
+                {
+                    const PixelT* src = img.ptr<PixelT>(r);
+                    LabelT* dst = imgLabels.ptr<LabelT>(r);
+                    for (int c = 0; c < img.cols; ++c)
+                    {
+                        dst[c] = src[c] != 0;
+                        if (!src[c])
+                            sop(r, c, 0);
+                    }
+                }
+                sop.setRemainingStats(img, rows, 1);
+                return;
+            }
+        }
+
+        const int e_rows = rows.end & -2;
+        const bool o_rows = rows.end % 2 == 1;
+        const int e_cols = img.cols & -2;
+        const bool o_cols = img.cols % 2 == 1;
+        int r = rows.start;
+        for (; r < e_rows; r += 2) {
+            // Get rows pointer
+            const PixelT * const img_row = img.ptr<PixelT>(r);
+            const PixelT * const img_row_fol = (PixelT *)(((char*)img_row) + img.step.p[0]);
+            LabelT * const img_labels_row = imgLabels.ptr<LabelT>(r);
+            LabelT * const img_labels_row_fol = (LabelT *)(((char*)img_labels_row) + imgLabels.step.p[0]);
+            int c = 0;
+            for (; c < e_cols; c += 2) {
+                LabelT iLabel = img_labels_row[c];
+                if (iLabel > 0) {
+                    iLabel = P[iLabel];
+                    const bool tl = img_row[c] != 0, tr = img_row[c + 1] != 0;
+                    const bool bl = img_row_fol[c] != 0, br = img_row_fol[c + 1] != 0;
+                    img_labels_row[c] = tl ? iLabel : 0;
+                    img_labels_row[c + 1] = tr ? iLabel : 0;
+                    img_labels_row_fol[c] = bl ? iLabel : 0;
+                    img_labels_row_fol[c + 1] = br ? iLabel : 0;
+                    sop(r, c, iLabel, tl + tr + bl + br, tr + br, bl + br);
+                }
+                else {
+                    img_labels_row[c] = 0;
+                    img_labels_row[c + 1] = 0;
+                    img_labels_row_fol[c] = 0;
+                    img_labels_row_fol[c + 1] = 0;
+                }
+            }
+            // Last column if the number of columns is odd
+            if (o_cols) {
+                LabelT iLabel = img_labels_row[c];
+                if (iLabel > 0) {
+                    iLabel = P[iLabel];
+                    if (img_row[c] > 0) {
+                        img_labels_row[c] = iLabel;
+                        sop(r, c, iLabel);
+                    }
+                    else {
+                        img_labels_row[c] = 0;
+                    }
+                    if (img_row_fol[c] > 0) {
+                        img_labels_row_fol[c] = iLabel;
+                        sop(r + 1, c, iLabel);
+                    }
+                    else {
+                        img_labels_row_fol[c] = 0;
+                    }
+                }
+                else {
+                    img_labels_row[c] = 0;
+                    img_labels_row_fol[c] = 0;
+                }
+            }
+        }
+        // Last row if the number of rows is odd
+        if (o_rows) {
+            // Get rows pointer
+            const PixelT * const img_row = img.ptr<PixelT>(r);
+            LabelT * const img_labels_row = imgLabels.ptr<LabelT>(r);
+            int c = 0;
+            for (; c < e_cols; c += 2) {
+                LabelT iLabel = img_labels_row[c];
+                if (iLabel > 0) {
+                    iLabel = P[iLabel];
+                    if (img_row[c] > 0) {
+                        img_labels_row[c] = iLabel;
+                        sop(r, c, iLabel);
+                    }
+                    else {
+                        img_labels_row[c] = 0;
+                    }
+                    if (img_row[c + 1] > 0) {
+                        img_labels_row[c + 1] = iLabel;
+                        sop(r, c + 1, iLabel);
+                    }
+                    else {
+                        img_labels_row[c + 1] = 0;
+                    }
+                }
+                else {
+                    img_labels_row[c] = 0;
+                    img_labels_row[c + 1] = 0;
+                }
+            }
+            // Last column if the number of columns is odd
+            if (o_cols) {
+                LabelT iLabel = img_labels_row[c];
+                if (iLabel > 0) {
+                    iLabel = P[iLabel];
+                    if (img_row[c] > 0) {
+                        img_labels_row[c] = iLabel;
+                        sop(r, c, iLabel);
+                    }
+                    else {
+                        img_labels_row[c] = 0;
+                    }
+                }
+                else {
+                    img_labels_row[c] = 0;
+                }
+            }
+        }
     }
 
     //Parallel implementation of Spaghetti algorithm, described in "Spaghetti Labeling: Directed Acyclic Graphs
@@ -553,494 +715,16 @@ namespace cv{
             void operator()(const cv::Range& range2) const CV_OVERRIDE
             {
                 const Range range(range2.start * 2, std::min(range2.end * 2, img_.rows));
-                int r = range.start;
-
-                const int rowBegin = r;
+                const int rowBegin = range.start;
                 const int rowEnd = range.end;
 
-                if (rowBegin > 0) {
-                    sopArray_[rowBegin].initElement(nLabels_);
-                    sopArray_[rowBegin].setNextLoc(rowEnd); //_nextLoc = rowEnd;
+                // The first stripe accumulates directly into the output.
+                StatsOp& sop = rowBegin ? sopArray_[rowBegin] : sop_;
+                if (rowBegin > 0)
+                    sop.initElement(nLabels_);
+                sop.setNextLoc(rowEnd);
 
-                    if (imgLabels_.rows & 1) {
-                        if (imgLabels_.cols & 1) {
-                            //Case 1: both rows and cols odd
-                            for (; r < rowEnd; r += 2) {
-                                // Get rows pointer
-                                const PixelT* const img_row = img_.ptr<PixelT>(r);
-                                const PixelT* const img_row_fol = (PixelT*)(((char*)img_row) + img_.step.p[0]);
-
-                                LabelT* const imgLabels_row = imgLabels_.ptr<LabelT>(r);
-                                LabelT* const imgLabels_row_fol = (LabelT*)(((char*)imgLabels_row) + imgLabels_.step.p[0]);
-                                // Get rows pointer
-                                for (int c = 0; c < imgLabels_.cols; c += 2) {
-                                    LabelT iLabel = imgLabels_row[c];
-                                    if (iLabel > 0) {
-                                        iLabel = P_[iLabel];
-                                        if (img_row[c] > 0) {
-                                            imgLabels_row[c] = iLabel;
-                                            sopArray_[rowBegin](r, c, iLabel);
-                                        }
-                                        else {
-                                            imgLabels_row[c] = 0;
-                                        }
-                                        if (c + 1 < imgLabels_.cols) {
-                                            if (img_row[c + 1] > 0) {
-                                                imgLabels_row[c + 1] = iLabel;
-                                                sopArray_[rowBegin](r, c + 1, iLabel);
-                                            }
-                                            else {
-                                                imgLabels_row[c + 1] = 0;
-                                            }
-                                            if (r + 1 < imgLabels_.rows) {
-                                                if (img_row_fol[c] > 0) {
-                                                    imgLabels_row_fol[c] = iLabel;
-                                                    sopArray_[rowBegin](r + 1, c, iLabel);
-                                                }
-                                                else {
-                                                    imgLabels_row_fol[c] = 0;
-                                                }
-                                                if (img_row_fol[c + 1] > 0) {
-                                                    imgLabels_row_fol[c + 1] = iLabel;
-                                                    sopArray_[rowBegin](r + 1, c + 1, iLabel);
-                                                }
-                                                else {
-                                                    imgLabels_row_fol[c + 1] = 0;
-                                                }
-                                            }
-                                        }
-                                        else if (r + 1 < imgLabels_.rows) {
-                                            if (img_row_fol[c] > 0) {
-                                                imgLabels_row_fol[c] = iLabel;
-                                                sopArray_[rowBegin](r + 1, c, iLabel);
-                                            }
-                                            else {
-                                                imgLabels_row_fol[c] = 0;
-                                            }
-                                        }
-                                    }
-                                    else {
-                                        imgLabels_row[c] = 0;
-                                        if (c + 1 < imgLabels_.cols) {
-                                            imgLabels_row[c + 1] = 0;
-                                            if (r + 1 < imgLabels_.rows) {
-                                                imgLabels_row_fol[c] = 0;
-                                                imgLabels_row_fol[c + 1] = 0;
-                                            }
-                                        }
-                                        else if (r + 1 < imgLabels_.rows) {
-                                            imgLabels_row_fol[c] = 0;
-                                        }
-                                    }
-                                }
-                            }
-                        }//END Case 1
-                        else {
-                            //Case 2: only rows odd
-                            for (; r < rowEnd; r += 2) {
-                                // Get rows pointer
-                                const PixelT* const img_row = img_.ptr<PixelT>(r);
-                                const PixelT* const img_row_fol = (PixelT*)(((char*)img_row) + img_.step.p[0]);
-                                LabelT* const imgLabels_row = imgLabels_.ptr<LabelT>(r);
-                                LabelT* const imgLabels_row_fol = (LabelT*)(((char*)imgLabels_row) + imgLabels_.step.p[0]);
-                                // Get rows pointer
-                                for (int c = 0; c < imgLabels_.cols; c += 2) {
-                                    LabelT iLabel = imgLabels_row[c];
-                                    if (iLabel > 0) {
-                                        iLabel = P_[iLabel];
-                                        if (img_row[c] > 0) {
-                                            imgLabels_row[c] = iLabel;
-                                            sopArray_[rowBegin](r, c, iLabel);
-                                        }
-                                        else {
-                                            imgLabels_row[c] = 0;
-                                        }
-                                        if (img_row[c + 1] > 0) {
-                                            imgLabels_row[c + 1] = iLabel;
-                                            sopArray_[rowBegin](r, c + 1, iLabel);
-                                        }
-                                        else {
-                                            imgLabels_row[c + 1] = 0;
-                                        }
-                                        if (r + 1 < imgLabels_.rows) {
-                                            if (img_row_fol[c] > 0) {
-                                                imgLabels_row_fol[c] = iLabel;
-                                                sopArray_[rowBegin](r + 1, c, iLabel);
-                                            }
-                                            else {
-                                                imgLabels_row_fol[c] = 0;
-                                            }
-                                            if (img_row_fol[c + 1] > 0) {
-                                                imgLabels_row_fol[c + 1] = iLabel;
-                                                sopArray_[rowBegin](r + 1, c + 1, iLabel);
-                                            }
-                                            else {
-                                                imgLabels_row_fol[c + 1] = 0;
-                                            }
-                                        }
-                                    }
-                                    else {
-                                        imgLabels_row[c] = 0;
-                                        imgLabels_row[c + 1] = 0;
-                                        if (r + 1 < imgLabels_.rows) {
-                                            imgLabels_row_fol[c] = 0;
-                                            imgLabels_row_fol[c + 1] = 0;
-                                        }
-                                    }
-                                }
-                            }
-                        }// END Case 2
-                    }
-                    else {
-                        if (imgLabels_.cols & 1) {
-                            //Case 3: only cols odd
-                            for (; r < rowEnd; r += 2) {
-                                // Get rows pointer
-                                const PixelT* const img_row = img_.ptr<PixelT>(r);
-                                const PixelT* const img_row_fol = (PixelT*)(((char*)img_row) + img_.step.p[0]);
-                                LabelT* const imgLabels_row = imgLabels_.ptr<LabelT>(r);
-                                LabelT* const imgLabels_row_fol = (LabelT*)(((char*)imgLabels_row) + imgLabels_.step.p[0]);
-                                // Get rows pointer
-                                for (int c = 0; c < imgLabels_.cols; c += 2) {
-                                    LabelT iLabel = imgLabels_row[c];
-                                    if (iLabel > 0) {
-                                        iLabel = P_[iLabel];
-                                        if (img_row[c] > 0) {
-                                            imgLabels_row[c] = iLabel;
-                                            sopArray_[rowBegin](r, c, iLabel);
-                                        }
-                                        else {
-                                            imgLabels_row[c] = 0;
-                                        }
-                                        if (img_row_fol[c] > 0) {
-                                            imgLabels_row_fol[c] = iLabel;
-                                            sopArray_[rowBegin](r + 1, c, iLabel);
-                                        }
-                                        else {
-                                            imgLabels_row_fol[c] = 0;
-                                        }
-                                        if (c + 1 < imgLabels_.cols) {
-                                            if (img_row[c + 1] > 0) {
-                                                imgLabels_row[c + 1] = iLabel;
-                                                sopArray_[rowBegin](r, c + 1, iLabel);
-                                            }
-                                            else {
-                                                imgLabels_row[c + 1] = 0;
-                                            }
-                                            if (img_row_fol[c + 1] > 0) {
-                                                imgLabels_row_fol[c + 1] = iLabel;
-                                                sopArray_[rowBegin](r + 1, c + 1, iLabel);
-                                            }
-                                            else {
-                                                imgLabels_row_fol[c + 1] = 0;
-                                            }
-                                        }
-                                    }
-                                    else {
-                                        imgLabels_row[c] = 0;
-                                        imgLabels_row_fol[c] = 0;
-                                        if (c + 1 < imgLabels_.cols) {
-                                            imgLabels_row[c + 1] = 0;
-                                            imgLabels_row_fol[c + 1] = 0;
-                                        }
-                                    }
-                                }
-                            }
-                        }// END case 3
-                        else {
-                            //Case 4: nothing odd
-                            for (; r < rowEnd; r += 2) {
-                                // Get rows pointer
-                                const PixelT* const img_row = img_.ptr<PixelT>(r);
-                                const PixelT* const img_row_fol = (PixelT*)(((char*)img_row) + img_.step.p[0]);
-                                LabelT* const imgLabels_row = imgLabels_.ptr<LabelT>(r);
-                                LabelT* const imgLabels_row_fol = (LabelT*)(((char*)imgLabels_row) + imgLabels_.step.p[0]);
-                                // Get rows pointer
-                                for (int c = 0; c < imgLabels_.cols; c += 2) {
-                                    LabelT iLabel = imgLabels_row[c];
-                                    if (iLabel > 0) {
-                                        iLabel = P_[iLabel];
-                                        if (img_row[c] > 0) {
-                                            imgLabels_row[c] = iLabel;
-                                            sopArray_[rowBegin](r, c, iLabel);
-                                        }
-                                        else {
-                                            imgLabels_row[c] = 0;
-                                        }
-                                        if (img_row[c + 1] > 0) {
-                                            imgLabels_row[c + 1] = iLabel;
-                                            sopArray_[rowBegin](r, c + 1, iLabel);
-                                        }
-                                        else {
-                                            imgLabels_row[c + 1] = 0;
-                                        }
-                                        if (img_row_fol[c] > 0) {
-                                            imgLabels_row_fol[c] = iLabel;
-                                            sopArray_[rowBegin](r + 1, c, iLabel);
-                                        }
-                                        else {
-                                            imgLabels_row_fol[c] = 0;
-                                        }
-                                        if (img_row_fol[c + 1] > 0) {
-                                            imgLabels_row_fol[c + 1] = iLabel;
-                                            sopArray_[rowBegin](r + 1, c + 1, iLabel);
-                                        }
-                                        else {
-                                            imgLabels_row_fol[c + 1] = 0;
-                                        }
-                                    }
-                                    else {
-                                        imgLabels_row[c] = 0;
-                                        imgLabels_row[c + 1] = 0;
-                                        imgLabels_row_fol[c] = 0;
-                                        imgLabels_row_fol[c + 1] = 0;
-                                    }
-                                }
-                            }//END case 4
-                        }
-                    }
-                }
-                else {
-                    //the first thread uses sop in order to make less merges
-                    sop_.setNextLoc(rowEnd);
-                    if (imgLabels_.rows & 1) {
-                        if (imgLabels_.cols & 1) {
-                            //Case 1: both rows and cols odd
-                            for (; r < rowEnd; r += 2) {
-                                // Get rows pointer
-                                const PixelT* const img_row = img_.ptr<PixelT>(r);
-                                const PixelT* const img_row_fol = (PixelT*)(((char*)img_row) + img_.step.p[0]);
-
-                                LabelT* const imgLabels_row = imgLabels_.ptr<LabelT>(r);
-                                LabelT* const imgLabels_row_fol = (LabelT*)(((char*)imgLabels_row) + imgLabels_.step.p[0]);
-                                // Get rows pointer
-                                for (int c = 0; c < imgLabels_.cols; c += 2) {
-                                    LabelT iLabel = imgLabels_row[c];
-                                    if (iLabel > 0) {
-                                        iLabel = P_[iLabel];
-                                        if (img_row[c] > 0) {
-                                            imgLabels_row[c] = iLabel;
-                                            sop_(r, c, iLabel);
-                                        }
-                                        else {
-                                            imgLabels_row[c] = 0;
-                                        }
-                                        if (c + 1 < imgLabels_.cols) {
-                                            if (img_row[c + 1] > 0) {
-                                                imgLabels_row[c + 1] = iLabel;
-                                                sop_(r, c + 1, iLabel);
-                                            }
-                                            else {
-                                                imgLabels_row[c + 1] = 0;
-                                            }
-                                            if (r + 1 < imgLabels_.rows) {
-                                                if (img_row_fol[c] > 0) {
-                                                    imgLabels_row_fol[c] = iLabel;
-                                                    sop_(r + 1, c, iLabel);
-                                                }
-                                                else {
-                                                    imgLabels_row_fol[c] = 0;
-                                                }
-                                                if (img_row_fol[c + 1] > 0) {
-                                                    imgLabels_row_fol[c + 1] = iLabel;
-                                                    sop_(r + 1, c + 1, iLabel);
-                                                }
-                                                else {
-                                                    imgLabels_row_fol[c + 1] = 0;
-                                                }
-                                            }
-                                        }
-                                        else if (r + 1 < imgLabels_.rows) {
-                                            if (img_row_fol[c] > 0) {
-                                                imgLabels_row_fol[c] = iLabel;
-                                                sop_(r + 1, c, iLabel);
-                                            }
-                                            else {
-                                                imgLabels_row_fol[c] = 0;
-                                            }
-                                        }
-                                    }
-                                    else {
-                                        imgLabels_row[c] = 0;
-                                        if (c + 1 < imgLabels_.cols) {
-                                            imgLabels_row[c + 1] = 0;
-                                            if (r + 1 < imgLabels_.rows) {
-                                                imgLabels_row_fol[c] = 0;
-                                                imgLabels_row_fol[c + 1] = 0;
-                                            }
-                                        }
-                                        else if (r + 1 < imgLabels_.rows) {
-                                            imgLabels_row_fol[c] = 0;
-                                        }
-                                    }
-                                }
-                            }
-                        }//END Case 1
-                        else {
-                            //Case 2: only rows odd
-                            for (; r < rowEnd; r += 2) {
-                                // Get rows pointer
-                                const PixelT* const img_row = img_.ptr<PixelT>(r);
-                                const PixelT* const img_row_fol = (PixelT*)(((char*)img_row) + img_.step.p[0]);
-                                LabelT* const imgLabels_row = imgLabels_.ptr<LabelT>(r);
-                                LabelT* const imgLabels_row_fol = (LabelT*)(((char*)imgLabels_row) + imgLabels_.step.p[0]);
-                                // Get rows pointer
-                                for (int c = 0; c < imgLabels_.cols; c += 2) {
-                                    LabelT iLabel = imgLabels_row[c];
-                                    if (iLabel > 0) {
-                                        iLabel = P_[iLabel];
-                                        if (img_row[c] > 0) {
-                                            imgLabels_row[c] = iLabel;
-                                            sop_(r, c, iLabel);
-                                        }
-                                        else {
-                                            imgLabels_row[c] = 0;
-                                        }
-                                        if (img_row[c + 1] > 0) {
-                                            imgLabels_row[c + 1] = iLabel;
-                                            sop_(r, c + 1, iLabel);
-                                        }
-                                        else {
-                                            imgLabels_row[c + 1] = 0;
-                                        }
-                                        if (r + 1 < imgLabels_.rows) {
-                                            if (img_row_fol[c] > 0) {
-                                                imgLabels_row_fol[c] = iLabel;
-                                                sop_(r + 1, c, iLabel);
-                                            }
-                                            else {
-                                                imgLabels_row_fol[c] = 0;
-                                            }
-                                            if (img_row_fol[c + 1] > 0) {
-                                                imgLabels_row_fol[c + 1] = iLabel;
-                                                sop_(r + 1, c + 1, iLabel);
-                                            }
-                                            else {
-                                                imgLabels_row_fol[c + 1] = 0;
-                                            }
-                                        }
-                                    }
-                                    else {
-                                        imgLabels_row[c] = 0;
-                                        imgLabels_row[c + 1] = 0;
-                                        if (r + 1 < imgLabels_.rows) {
-                                            imgLabels_row_fol[c] = 0;
-                                            imgLabels_row_fol[c + 1] = 0;
-                                        }
-                                    }
-                                }
-                            }
-                        }// END Case 2
-                    }
-                    else {
-                        if (imgLabels_.cols & 1) {
-                            //Case 3: only cols odd
-                            for (; r < rowEnd; r += 2) {
-                                // Get rows pointer
-                                const PixelT* const img_row = img_.ptr<PixelT>(r);
-                                const PixelT* const img_row_fol = (PixelT*)(((char*)img_row) + img_.step.p[0]);
-                                LabelT* const imgLabels_row = imgLabels_.ptr<LabelT>(r);
-                                LabelT* const imgLabels_row_fol = (LabelT*)(((char*)imgLabels_row) + imgLabels_.step.p[0]);
-                                // Get rows pointer
-                                for (int c = 0; c < imgLabels_.cols; c += 2) {
-                                    LabelT iLabel = imgLabels_row[c];
-                                    if (iLabel > 0) {
-                                        iLabel = P_[iLabel];
-                                        if (img_row[c] > 0) {
-                                            imgLabels_row[c] = iLabel;
-                                            sop_(r, c, iLabel);
-                                        }
-                                        else {
-                                            imgLabels_row[c] = 0;
-                                        }
-                                        if (img_row_fol[c] > 0) {
-                                            imgLabels_row_fol[c] = iLabel;
-                                            sop_(r + 1, c, iLabel);
-                                        }
-                                        else {
-                                            imgLabels_row_fol[c] = 0;
-                                        }
-                                        if (c + 1 < imgLabels_.cols) {
-                                            if (img_row[c + 1] > 0) {
-                                                imgLabels_row[c + 1] = iLabel;
-                                                sop_(r, c + 1, iLabel);
-                                            }
-                                            else {
-                                                imgLabels_row[c + 1] = 0;
-                                            }
-                                            if (img_row_fol[c + 1] > 0) {
-                                                imgLabels_row_fol[c + 1] = iLabel;
-                                                sop_(r + 1, c + 1, iLabel);
-                                            }
-                                            else {
-                                                imgLabels_row_fol[c + 1] = 0;
-                                            }
-                                        }
-                                    }
-                                    else {
-                                        imgLabels_row[c] = 0;
-                                        imgLabels_row_fol[c] = 0;
-                                        if (c + 1 < imgLabels_.cols) {
-                                            imgLabels_row[c + 1] = 0;
-                                            imgLabels_row_fol[c + 1] = 0;
-                                        }
-                                    }
-                                }
-                            }
-                        }// END case 3
-                        else {
-                            //Case 4: nothing odd
-                            for (; r < rowEnd; r += 2) {
-                                // Get rows pointer
-                                const PixelT* const img_row = img_.ptr<PixelT>(r);
-                                const PixelT* const img_row_fol = (PixelT*)(((char*)img_row) + img_.step.p[0]);
-                                LabelT* const imgLabels_row = imgLabels_.ptr<LabelT>(r);
-                                LabelT* const imgLabels_row_fol = (LabelT*)(((char*)imgLabels_row) + imgLabels_.step.p[0]);
-                                // Get rows pointer
-                                for (int c = 0; c < imgLabels_.cols; c += 2) {
-                                    LabelT iLabel = imgLabels_row[c];
-                                    if (iLabel > 0) {
-                                        iLabel = P_[iLabel];
-                                        if (img_row[c] > 0) {
-                                            imgLabels_row[c] = iLabel;
-                                            sop_(r, c, iLabel);
-                                        }
-                                        else {
-                                            imgLabels_row[c] = 0;
-                                        }
-                                        if (img_row[c + 1] > 0) {
-                                            imgLabels_row[c + 1] = iLabel;
-                                            sop_(r, c + 1, iLabel);
-                                        }
-                                        else {
-                                            imgLabels_row[c + 1] = 0;
-                                        }
-                                        if (img_row_fol[c] > 0) {
-                                            imgLabels_row_fol[c] = iLabel;
-                                            sop_(r + 1, c, iLabel);
-                                        }
-                                        else {
-                                            imgLabels_row_fol[c] = 0;
-                                        }
-                                        if (img_row_fol[c + 1] > 0) {
-                                            imgLabels_row_fol[c + 1] = iLabel;
-                                            sop_(r + 1, c + 1, iLabel);
-                                        }
-                                        else {
-                                            imgLabels_row_fol[c + 1] = 0;
-                                        }
-                                    }
-                                    else {
-                                        imgLabels_row[c] = 0;
-                                        imgLabels_row[c + 1] = 0;
-                                        imgLabels_row_fol[c] = 0;
-                                        imgLabels_row_fol[c + 1] = 0;
-                                    }
-                                }
-                            }//END case 4
-                        }
-                    }
-                }
+                spaghettiSecondScan<PixelT>(img_, imgLabels_, range, P_, sop, nLabels_);
             }
         };
 
@@ -1160,7 +844,7 @@ namespace cv{
             cv::parallel_for_(range2, SecondScan(img, imgLabels, P.data(), sop, sopArray.data(), nLabels), nParallelStripes);
 
             StatsOp::mergeStats(imgLabels, sopArray.data(), sop, nLabels);
-            sop.setBackgroundStats(img);
+            sop.setRemainingStats(img, Range(0, h), 0);
             sop.finish();
 
             return nLabels;
@@ -1183,8 +867,6 @@ namespace cv{
 
             const int e_rows = h & -2;
             const bool o_rows = h % 2 == 1;
-            const int e_cols = w & -2;
-            const bool o_cols = w % 2 == 1;
 
             // A quick and dirty upper bound for the maximum number of labels.
             // Following formula comes from the fact that a 2x2 block in 8-connectivity case
@@ -1378,130 +1060,8 @@ namespace cv{
             LabelT nLabels = flattenL(P, lunique);
             sop.init(nLabels);
 
-            int r = 0;
-            for (; r < e_rows; r += 2) {
-                // Get rows pointer
-                const PixelT * const img_row = img.ptr<PixelT>(r);
-                const PixelT * const img_row_fol = (PixelT *)(((char*)img_row) + img.step.p[0]);
-                LabelT * const img_labels_row = imgLabels.ptr<LabelT>(r);
-                LabelT * const img_labels_row_fol = (LabelT *)(((char*)img_labels_row) + imgLabels.step.p[0]);
-                int c = 0;
-                for (; c < e_cols; c += 2) {
-                    LabelT iLabel = img_labels_row[c];
-                    if (iLabel > 0) {
-                        iLabel = P[iLabel];
-                        if (img_row[c] > 0) {
-                            img_labels_row[c] = iLabel;
-                            sop(r, c, iLabel);
-                        }
-                        else {
-                            img_labels_row[c] = 0;
-                        }
-                        if (img_row[c + 1] > 0) {
-                            img_labels_row[c + 1] = iLabel;
-                            sop(r, c + 1, iLabel);
-                        }
-                        else {
-                            img_labels_row[c + 1] = 0;
-                        }
-                        if (img_row_fol[c] > 0) {
-                            img_labels_row_fol[c] = iLabel;
-                            sop(r + 1, c, iLabel);
-                        }
-                        else {
-                            img_labels_row_fol[c] = 0;
-                        }
-                        if (img_row_fol[c + 1] > 0) {
-                            img_labels_row_fol[c + 1] = iLabel;
-                            sop(r + 1, c + 1, iLabel);
-                        }
-                        else {
-                            img_labels_row_fol[c + 1] = 0;
-                        }
-                    }
-                    else {
-                        img_labels_row[c] = 0;
-                        img_labels_row[c + 1] = 0;
-                        img_labels_row_fol[c] = 0;
-                        img_labels_row_fol[c + 1] = 0;
-                    }
-                }
-                // Last column if the number of columns is odd
-                if (o_cols) {
-                    LabelT iLabel = img_labels_row[c];
-                    if (iLabel > 0) {
-                        iLabel = P[iLabel];
-                        if (img_row[c] > 0) {
-                            img_labels_row[c] = iLabel;
-                            sop(r, c, iLabel);
-                        }
-                        else {
-                            img_labels_row[c] = 0;
-                        }
-                        if (img_row_fol[c] > 0) {
-                            img_labels_row_fol[c] = iLabel;
-                            sop(r + 1, c, iLabel);
-                        }
-                        else {
-                            img_labels_row_fol[c] = 0;
-                        }
-                    }
-                    else {
-                        img_labels_row[c] = 0;
-                        img_labels_row_fol[c] = 0;
-                    }
-                }
-            }
-            // Last row if the number of rows is odd
-            if (o_rows) {
-                // Get rows pointer
-                const PixelT * const img_row = img.ptr<PixelT>(r);
-                LabelT * const img_labels_row = imgLabels.ptr<LabelT>(r);
-                int c = 0;
-                for (; c < e_cols; c += 2) {
-                    LabelT iLabel = img_labels_row[c];
-                    if (iLabel > 0) {
-                        iLabel = P[iLabel];
-                        if (img_row[c] > 0) {
-                            img_labels_row[c] = iLabel;
-                            sop(r, c, iLabel);
-                        }
-                        else {
-                            img_labels_row[c] = 0;
-                        }
-                        if (img_row[c + 1] > 0) {
-                            img_labels_row[c + 1] = iLabel;
-                            sop(r, c + 1, iLabel);
-                        }
-                        else {
-                            img_labels_row[c + 1] = 0;
-                        }
-                    }
-                    else {
-                        img_labels_row[c] = 0;
-                        img_labels_row[c + 1] = 0;
-                    }
-                }
-                // Last column if the number of columns is odd
-                if (o_cols) {
-                    LabelT iLabel = img_labels_row[c];
-                    if (iLabel > 0) {
-                        iLabel = P[iLabel];
-                        if (img_row[c] > 0) {
-                            img_labels_row[c] = iLabel;
-                            sop(r, c, iLabel);
-                        }
-                        else {
-                            img_labels_row[c] = 0;
-                        }
-                    }
-                    else {
-                        img_labels_row[c] = 0;
-                    }
-                }
-            }
-
-            sop.setBackgroundStats(img);
+            spaghettiSecondScan<PixelT>(img, imgLabels, Range(0, h), P, sop, nLabels);
+            sop.setRemainingStats(img, Range(0, h), 0);
             sop.finish();
             return nLabels;
         }//End function LabelingBolelli operator()

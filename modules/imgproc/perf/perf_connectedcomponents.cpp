@@ -41,7 +41,7 @@ static Mat makeConnectedComponentsMask(Size size, int pattern)
     return mask;
 }
 
-// Labels-only baseline for the unchanged labeling path.
+// Labels-only baseline for comparison with the statistics overload.
 PERF_TEST_P(ConnectedComponents, connectedComponents_8u,
             Combine(Values(szVGA, sz1080p), ConnectedComponentsMask::all()))
 {
