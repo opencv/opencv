@@ -800,6 +800,15 @@ void cv::reduce(InputArray _src, OutputArray _dst, int dim, int op, int dtype)
         cv::reduce(_src, _dst, cv::ReduceParams(op, {dim}, true, dtype < 0 && _dst.fixedType() ? _dst.depth() : dtype));
         return;
     }
+    // same range as the n-dimensional path above, so a negative dim selects the same axis for every op
+    const int sdims = _src.dims();
+    if (sdims > 0)
+    {
+        CV_CheckGE(dim, -sdims, "reduce: dim is out of range");
+        CV_CheckLT(dim, sdims, "reduce: dim is out of range");
+        if (dim < 0)
+            dim += sdims;
+    }
     int op0 = op;
     int stype = _src.type(), sdepth = CV_MAT_DEPTH(stype), cn = CV_MAT_CN(stype);
     if( dtype < 0 )

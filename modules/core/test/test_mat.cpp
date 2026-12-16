@@ -1284,6 +1284,31 @@ TEST(Core_Reduce, wide_sum_of_8bit_input)
     }
 }
 
+TEST(Core_Reduce, dim_range_matches_nd_path)
+{
+    Mat src(2, 3, CV_32F);
+    for (int i = 0; i < 6; i++)
+        src.at<float>(i / 3, i % 3) = (float)(i + 1);
+
+    for (int op : { REDUCE_SUM, REDUCE_AVG, REDUCE_MAX, REDUCE_MIN, REDUCE_SUM2, REDUCE_PROD })
+    {
+        // a negative dim counts from the end, the same way for every op
+        for (int dim : { 0, 1 })
+        {
+            Mat expected, actual;
+            reduce(src, expected, dim, op);
+            reduce(src, actual, dim - 2, op);
+            ASSERT_EQ(expected.size(), actual.size()) << "op = " << op << ", dim = " << dim - 2;
+            EXPECT_EQ(0, cvtest::norm(expected, actual, NORM_INF)) << "op = " << op << ", dim = " << dim - 2;
+        }
+        for (int dim : { -3, 2, 5 })
+        {
+            Mat dst;
+            EXPECT_THROW(reduce(src, dst, dim, op), cv::Exception) << "op = " << op << ", dim = " << dim;
+        }
+    }
+}
+
 TEST(Core_Reduce, int8_signed_extremes)
 {
     for (int dim = 0; dim <= 1; dim++)
