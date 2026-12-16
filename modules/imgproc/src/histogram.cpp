@@ -257,19 +257,38 @@ calcHist_( std::vector<uchar*>& _ptrs, const std::vector<int>& _deltas,
             double v0_lo = _ranges[0][0];
             double v0_hi = _ranges[0][1];
 
+            bool useSIMD = false;
 #if (CV_SIMD || CV_SIMD_SCALABLE)
-            // Scaling uint16 values by a power of two in [2^-16, 1] is exact in float.
-            // Other mappings must retain the double precision of the scalar loop.
+            // The vector path maps in float, the scalar path in double. They agree only
+            // where the scale is a power of two in [2^-16, 1], which is exact for uint16.
             int scaleExponent = 0;
-            const bool exactFloatMapping = d0 == 1 && sizeof(T) == 2 && b == 0 &&
-                                           std::frexp(a, &scaleExponent) == 0.5 &&
-                                           scaleExponent >= -15 && scaleExponent <= 1;
-#if (CV_SIMD_64F || CV_SIMD_SCALABLE_64F)
-            const bool useSIMD = d0 == 1 && sizeof(T) == 2;
-#else
-            const bool useSIMD = exactFloatMapping;
+            useSIMD = d0 == 1 && sizeof(T) == 2 && b == 0 &&
+                      std::frexp(a, &scaleExponent) == 0.5 &&
+                      scaleExponent >= -15 && scaleExponent <= 1;
 #endif
-#endif
+
+            // Mapping each distinct value once costs a pass over the 65536 possible values,
+            // so it needs at least as many pixels as the stripe split requires.
+            const bool useTable = sizeof(T) == 2 && !mask && !useSIMD &&
+                                  (int64)imsize.width*imsize.height >= (int64)256*1024;
+            if( useTable )
+            {
+                // Only integers in [v0_lo, v0_hi) reach a bin, so only those are mapped.
+                const int tabLo = cvCeil(std::max(0.0, std::min(65536.0, v0_lo)));
+                const int tabHi = cvCeil(std::max(0.0, std::min(65536.0, v0_hi)));
+                std::vector<int> counts(65536, 0);
+                for( ; imsize.height--; p0 += step0 )
+                    for( x = 0; x < imsize.width; x++, p0 += d0 )
+                        counts[(int)*p0]++;
+                for( i = tabLo; i < tabHi; i++ )
+                {
+                    if( counts[i] == 0 )
+                        continue;
+                    int idx = CV_CLAMP_INT(cvFloor((double)i*a + b), 0, sz - 1);
+                    ((int*)H)[idx] += counts[i];
+                }
+                return;
+            }
 
             for( ; imsize.height--; p0 += step0, mask += mstep )
             {
@@ -283,10 +302,6 @@ calcHist_( std::vector<uchar*>& _ptrs, const std::vector<int>& _deltas,
 
                         const v_float32 va   = vx_setall_f32((float)a);
                         const v_float32 vb   = vx_setall_f32((float)b);
-#if (CV_SIMD_64F || CV_SIMD_SCALABLE_64F)
-                        const v_float64 vda  = vx_setall_f64(a);
-                        const v_float64 vdb  = vx_setall_f64(b);
-#endif
                         const v_float32 vlo  = vx_setall_f32((float)v0_lo);
                         const v_float32 vhi  = vx_setall_f32((float)v0_hi);
                         const v_int32   vi0  = vx_setall_s32(0);
@@ -303,25 +318,8 @@ calcHist_( std::vector<uchar*>& _ptrs, const std::vector<int>& _deltas,
                             v_uint32 rlo = v_reinterpret_as_u32(v_and(v_ge(flo, vlo), v_lt(flo, vhi)));
                             v_uint32 rhi = v_reinterpret_as_u32(v_and(v_ge(fhi, vlo), v_lt(fhi, vhi)));
 
-                            v_int32 idx_lo, idx_hi;
-#if (CV_SIMD_64F || CV_SIMD_SCALABLE_64F)
-                            if( !exactFloatMapping )
-                            {
-                                idx_lo = v_combine_low(
-                                    v_trunc(v_add(v_mul(v_cvt_f64(flo), vda), vdb)),
-                                    v_trunc(v_add(v_mul(v_cvt_f64_high(flo), vda), vdb)));
-                                idx_hi = v_combine_low(
-                                    v_trunc(v_add(v_mul(v_cvt_f64(fhi), vda), vdb)),
-                                    v_trunc(v_add(v_mul(v_cvt_f64_high(fhi), vda), vdb)));
-                            }
-                            else
-#endif
-                            {
-                                idx_lo = v_trunc(v_fma(flo, va, vb));
-                                idx_hi = v_trunc(v_fma(fhi, va, vb));
-                            }
-                            idx_lo = v_max(vi0, v_min(visz, idx_lo));
-                            idx_hi = v_max(vi0, v_min(visz, idx_hi));
+                            v_int32 idx_lo = v_max(vi0, v_min(visz, v_trunc(v_fma(flo, va, vb))));
+                            v_int32 idx_hi = v_max(vi0, v_min(visz, v_trunc(v_fma(fhi, va, vb))));
 
                             int idxbuf[2 * VTraits<v_int32>::max_nlanes];
                             v_store(idxbuf, idx_lo);

@@ -1995,7 +1995,8 @@ TEST_P(Imgproc_Hist_BinPrecision, uint16_uniform)
 INSTANTIATE_TEST_CASE_P(Imgproc_Hist, Imgproc_Hist_BinPrecision, ::testing::Combine(
     ::testing::Values(HistBinPrecisionCase(0.f, 10000.f, 180, 2500, 45),
                       HistBinPrecisionCase(0.f, 65535.f, 4096, 65423, 4088),
-                      HistBinPrecisionCase(-1000.f, 9000.f, 180, 1500, 45)),
+                      HistBinPrecisionCase(-1000.f, 9000.f, 180, 1500, 45),
+                      HistBinPrecisionCase(0.f, 65536.f, 256, 65535, 255)),
     ::testing::Values(1, 7, 8, 9, 65, 257),
     ::testing::Bool()));
 
@@ -2008,18 +2009,23 @@ TEST_P(Imgproc_Hist_MaskConsistency, uint16_uniform)
     const int bins = std::get<2>(GetParam());
     const float* ranges[] = { range };
     const int* channels = NULL;  // Exercise the built-in path rather than a HAL implementation.
-    Mat image(256, 256, CV_16UC1);
-    for (int y = 0; y < image.rows; ++y)
-        for (int x = 0; x < image.cols; ++x)
-            image.at<ushort>(y, x) = static_cast<ushort>(y * image.cols + x);
-    Mat mask(image.size(), CV_8U, Scalar(255));
+    // Every uint16 value, once and then in an image large enough for the lookup table.
+    for (int rows = 256; rows <= 1024; rows *= 4)
+    {
+        SCOPED_TRACE(rows);
+        Mat image(rows, 256, CV_16UC1);
+        for (int y = 0; y < image.rows; ++y)
+            for (int x = 0; x < image.cols; ++x)
+                image.at<ushort>(y, x) = static_cast<ushort>(y * image.cols + x);
+        Mat mask(image.size(), CV_8U, Scalar(255));
 
-    Mat expected, hist;
-    calcHist(&image, 1, channels, mask, expected, 1, &bins, ranges);
-    calcHist(&image, 1, channels, Mat(), hist, 1, &bins, ranges);
-    EXPECT_EQ(0, cvtest::norm(expected, hist, NORM_INF));
-    calcHist(&image, 1, channels, Mat(), hist, 1, &bins, ranges, true, true);
-    EXPECT_EQ(0, cvtest::norm(expected * 2, hist, NORM_INF));
+        Mat expected, hist;
+        calcHist(&image, 1, channels, mask, expected, 1, &bins, ranges);
+        calcHist(&image, 1, channels, Mat(), hist, 1, &bins, ranges);
+        EXPECT_EQ(0, cvtest::norm(expected, hist, NORM_INF));
+        calcHist(&image, 1, channels, Mat(), hist, 1, &bins, ranges, true, true);
+        EXPECT_EQ(0, cvtest::norm(expected * 2, hist, NORM_INF));
+    }
 }
 
 INSTANTIATE_TEST_CASE_P(Imgproc_Hist, Imgproc_Hist_MaskConsistency, ::testing::Values(
