@@ -41,13 +41,9 @@ void reprojectImageTo3D( InputArray _disparity, OutputArray __3dImage,
     Matx44d _Q;
     Q.convertTo(_Q, CV_64F);
 
-    int x, cols = disparity.cols;
+    int cols = disparity.cols;
     CV_Assert( cols >= 0 );
 
-    std::vector<float> _sbuf(cols);
-    std::vector<Vec3f> _dbuf(cols);
-    float* sbuf = &_sbuf[0];
-    Vec3f* dbuf = &_dbuf[0];
     double minDisparity = FLT_MAX;
 
     // NOTE: here we quietly assume that at least one pixel in the disparity map is not defined.
@@ -55,63 +51,72 @@ void reprojectImageTo3D( InputArray _disparity, OutputArray __3dImage,
     if( handleMissingValues )
         cv::minMaxIdx( disparity, &minDisparity, 0, 0, 0 );
 
-    for( int y = 0; y < disparity.rows; y++ )
+    parallel_for_(Range(0, disparity.rows), [&](const Range& range)
     {
-        float* sptr = sbuf;
-        Vec3f* dptr = dbuf;
+        std::vector<float> _sbuf(cols);
+        std::vector<Vec3f> _dbuf(cols);
+        float* sbuf = &_sbuf[0];
+        Vec3f* dbuf = &_dbuf[0];
+        int x;
 
-        if( stype == CV_8UC1 )
+        for( int y = range.start; y < range.end; y++ )
         {
-            const uchar* sptr0 = disparity.ptr<uchar>(y);
-            for( x = 0; x < cols; x++ )
-                sptr[x] = (float)sptr0[x];
-        }
-        else if( stype == CV_16SC1 )
-        {
-            const short* sptr0 = disparity.ptr<short>(y);
-            for( x = 0; x < cols; x++ )
-                sptr[x] = (float)sptr0[x];
-        }
-        else if( stype == CV_32SC1 )
-        {
-            const int* sptr0 = disparity.ptr<int>(y);
-            for( x = 0; x < cols; x++ )
-                sptr[x] = (float)sptr0[x];
-        }
-        else
-            sptr = disparity.ptr<float>(y);
+            float* sptr = sbuf;
+            Vec3f* dptr = dbuf;
 
-        if( dtype == CV_32FC3 )
-            dptr = _3dImage.ptr<Vec3f>(y);
-
-        for( x = 0; x < cols; x++)
-        {
-            double d = sptr[x];
-            Vec4d homg_pt = _Q*Vec4d(x, y, d, 1.0);
-            dptr[x] = Vec3d(homg_pt.val);
-            dptr[x] /= homg_pt[3];
-
-            if( fabs(d-minDisparity) <= FLT_EPSILON )
-                dptr[x][2] = bigZ;
-        }
-
-        if( dtype == CV_16SC3 )
-        {
-            Vec3s* dptr0 = _3dImage.ptr<Vec3s>(y);
-            for( x = 0; x < cols; x++ )
+            if( stype == CV_8UC1 )
             {
-                dptr0[x] = dptr[x];
+                const uchar* sptr0 = disparity.ptr<uchar>(y);
+                for( x = 0; x < cols; x++ )
+                    sptr[x] = (float)sptr0[x];
+            }
+            else if( stype == CV_16SC1 )
+            {
+                const short* sptr0 = disparity.ptr<short>(y);
+                for( x = 0; x < cols; x++ )
+                    sptr[x] = (float)sptr0[x];
+            }
+            else if( stype == CV_32SC1 )
+            {
+                const int* sptr0 = disparity.ptr<int>(y);
+                for( x = 0; x < cols; x++ )
+                    sptr[x] = (float)sptr0[x];
+            }
+            else
+                sptr = disparity.ptr<float>(y);
+
+            if( dtype == CV_32FC3 )
+                dptr = _3dImage.ptr<Vec3f>(y);
+
+            for( x = 0; x < cols; x++)
+            {
+                double d = sptr[x];
+                Vec4d homg_pt = _Q*Vec4d(x, y, d, 1.0);
+                dptr[x] = Vec3d(homg_pt.val);
+                dptr[x] /= homg_pt[3];
+
+                if( fabs(d-minDisparity) <= FLT_EPSILON )
+                    dptr[x][2] = bigZ;
+            }
+
+            if( dtype == CV_16SC3 )
+            {
+                Vec3s* dptr0 = _3dImage.ptr<Vec3s>(y);
+                for( x = 0; x < cols; x++ )
+                {
+                    dptr0[x] = dptr[x];
+                }
+            }
+            else if( dtype == CV_32SC3 )
+            {
+                Vec3i* dptr0 = _3dImage.ptr<Vec3i>(y);
+                for( x = 0; x < cols; x++ )
+                {
+                    dptr0[x] = dptr[x];
+                }
             }
         }
-        else if( dtype == CV_32SC3 )
-        {
-            Vec3i* dptr0 = _3dImage.ptr<Vec3i>(y);
-            for( x = 0; x < cols; x++ )
-            {
-                dptr0[x] = dptr[x];
-            }
-        }
-    }
+    }, disparity.total()/(double)(1<<16));
 }
 
 void stereoRectify( InputArray _cameraMatrix1, InputArray _distCoeffs1,
