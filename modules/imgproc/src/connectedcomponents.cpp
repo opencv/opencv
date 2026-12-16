@@ -47,7 +47,6 @@
 //M*/
 //
 #include "precomp.hpp"
-#include <cstring>
 #include <vector>
 
 namespace cv{
@@ -135,13 +134,20 @@ namespace cv{
             integrals.resize(nlabels, Point2ui64(0, 0));
         }
 
+        static unsigned& areaOf(int* row)
+        {
+            // Use unsigned arithmetic throughout, including partial counts in parallel scans.
+            return reinterpret_cast<unsigned&>(row[CC_STAT_AREA]);
+        }
+
+        inline
         void operator()(int r, int c, int l){
             int *row =& statsv.at<int>(l, 0);
             row[CC_STAT_LEFT] = MIN(row[CC_STAT_LEFT], c);
             row[CC_STAT_WIDTH] = MAX(row[CC_STAT_WIDTH], c);
             row[CC_STAT_TOP] = MIN(row[CC_STAT_TOP], r);
             row[CC_STAT_HEIGHT] = MAX(row[CC_STAT_HEIGHT], r);
-            row[CC_STAT_AREA]++;
+            ++areaOf(row);
             Point2ui64& integral = integrals[l];
             integral.x += c;
             integral.y += r;
@@ -152,96 +158,39 @@ namespace cv{
         {
             const uint64 width = img.cols, height = img.rows;
             uint64 area = width * height;
-            Point2ui64 sum(0, 0);
-            const bool useForegroundTotals = area <= INT_MAX;
-            if (useForegroundTotals)
+            Point2ui64 sum(width * (width - 1) / 2 * height, height * (height - 1) / 2 * width);
+            for (int l = 1; l < statsv.rows; ++l)
             {
-                // Subtract the foreground from the area and first moments of the whole image.
-                sum.x = width * (width - 1) / 2 * height;
-                sum.y = height * (height - 1) / 2 * width;
-                for (int l = 1; l < statsv.rows; ++l)
-                {
-                    area -= statsv.ptr<int>(l)[CC_STAT_AREA];
-                    sum.x -= integrals[l].x;
-                    sum.y -= integrals[l].y;
-                }
-                if (area <= 1)
-                {
-                    // For a single background pixel, the coordinate sums are its position.
-                    if (area == 1)
-                        (*this)(static_cast<int>(sum.y), static_cast<int>(sum.x), 0);
-                    return;
-                }
+                area -= areaOf(statsv.ptr<int>(l));
+                sum.x -= integrals[l].x;
+                sum.y -= integrals[l].y;
             }
-
-            // Return the first background column in [0, end), or end if there is none.
-            const auto firstZero = [](const uchar* row, int end)
+            if (area <= 1)
             {
-                const uchar* p = static_cast<const uchar*>(std::memchr(row, 0, end));
-                return p ? static_cast<int>(p - row) : end;
-            };
-
-            // Seed both horizontal bounds from the first and last rows containing a zero.
-            int top = 0, bottom = img.rows - 1;
-            int left = firstZero(img.ptr(top), img.cols);
-            while (left == img.cols && top < bottom)
-                left = firstZero(img.ptr(++top), img.cols);
-            if (left == img.cols)
+                // For a single background pixel its coordinate sums give its position.
+                if (area == 1)
+                    (*this)(static_cast<int>(sum.y), static_cast<int>(sum.x), 0);
                 return;
-            int right = firstZero(img.ptr(bottom), img.cols);
-            while (right == img.cols)
-                right = firstZero(img.ptr(--bottom), img.cols);
-            if (left > right)
-                std::swap(left, right);
-            if (img.ptr(bottom)[img.cols - 1] == 0)
-                right = img.cols - 1;
-
-            // Only search outside the known bounds.
-            for (int r = top; r <= bottom && (left > 0 || right < img.cols - 1); ++r)
-            {
-                const uchar* row = img.ptr(r);
-                left = firstZero(row, left);
-                if (std::memchr(row + right + 1, 0, img.cols - right - 1))
-                {
-                    right = img.cols - 1;
-                    while (row[right] != 0)
-                        --right;
-                }
             }
 
-            if (!useForegroundTotals)
-            {
-                // A foreground area can overflow its signed counter. Count zeros directly.
-                area = 0;
-                for (int r = top; r <= bottom; ++r)
-                {
-                    const uchar* row = img.ptr(r);
-                    for (int c = left; c <= right; ++c)
-                    {
-                        if (row[c] == 0)
-                        {
-                            ++area;
-                            sum.x += c;
-                            sum.y += r;
-                        }
-                    }
-                }
-            }
-
-            // finish() converts inclusive maxima to width and height for all labels.
+            // Two background pixels in opposite corners establish all four bounds.
+            Rect bounds(0, 0, img.cols, img.rows);
+            if (img.ptr(0)[0] || img.ptr(img.rows - 1)[img.cols - 1])
+                bounds = boundingRect(img == 0);
+            // finish() converts inclusive maxima to width and height.
             int* stats = statsv.ptr<int>(0);
-            stats[CC_STAT_LEFT] = left;
-            stats[CC_STAT_TOP] = top;
-            stats[CC_STAT_WIDTH] = right;
-            stats[CC_STAT_HEIGHT] = bottom;
-            reinterpret_cast<unsigned*>(stats)[CC_STAT_AREA] = static_cast<unsigned>(area);
+            stats[CC_STAT_LEFT] = bounds.x;
+            stats[CC_STAT_TOP] = bounds.y;
+            stats[CC_STAT_WIDTH] = bounds.x + bounds.width - 1;
+            stats[CC_STAT_HEIGHT] = bounds.y + bounds.height - 1;
+            areaOf(stats) = static_cast<unsigned>(area);
             integrals[0] = sum;
         }
 
         void finish(){
             for (int l = 0; l < statsv.rows; ++l){
                 int *row =& statsv.at<int>(l, 0);
-                double area = ((unsigned*)row)[CC_STAT_AREA];
+                double area = areaOf(row);
                 double *centroid = &centroidsv.at<double>(l, 0);
                 if (area > 0){
                     row[CC_STAT_WIDTH] = row[CC_STAT_WIDTH] - row[CC_STAT_LEFT] + 1;
@@ -274,13 +223,13 @@ namespace cv{
                     //merge between sopNext and sop
                     for (int l = 0; l < nLabels; ++l){
                         int *rowNext = (int*)sopArray[nextLoc].statsv.ptr(l);
-                        if (rowNext[CC_STAT_AREA] > 0){ //if changed merge all the stats
+                        if (areaOf(rowNext) != 0){ //if changed merge all the stats
                             int *rowMerged = (int*)sop.statsv.ptr(l);
                             rowMerged[CC_STAT_LEFT] = MIN(rowMerged[CC_STAT_LEFT], rowNext[CC_STAT_LEFT]);
                             rowMerged[CC_STAT_WIDTH] = MAX(rowMerged[CC_STAT_WIDTH], rowNext[CC_STAT_WIDTH]);
                             rowMerged[CC_STAT_TOP] = MIN(rowMerged[CC_STAT_TOP], rowNext[CC_STAT_TOP]);
                             rowMerged[CC_STAT_HEIGHT] = MAX(rowMerged[CC_STAT_HEIGHT], rowNext[CC_STAT_HEIGHT]);
-                            rowMerged[CC_STAT_AREA] += rowNext[CC_STAT_AREA];
+                            areaOf(rowMerged) += areaOf(rowNext);
 
                             sop.integrals[l].x += sopArray[nextLoc].integrals[l].x;
                             sop.integrals[l].y += sopArray[nextLoc].integrals[l].y;
