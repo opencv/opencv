@@ -35,4 +35,25 @@ TEST(Features2D_KeypointUtils, retainBest_issue_12594)
     EXPECT_EQ(ANSWER, unsorted_cv.size());
 }
 
+TEST(Features2D_KeypointUtils, runByPixelsMask_outside_mask)
+{
+    // the mask is a view into a taller buffer, so reading past its last column
+    // or row would hit pixels that are set in the parent
+    Mat buffer(4, 3, CV_8U, Scalar(0));
+    Mat mask = buffer.rowRange(0, 3);
+    mask.at<uchar>(1, 0) = 255;
+    buffer.at<uchar>(3, 1) = 255;
+
+    std::vector<cv::KeyPoint> keypoints = {
+        cv::KeyPoint(0.f, 1.f, 1.f),   // inside, kept
+        cv::KeyPoint(2.6f, 0.f, 1.f),  // rounds to column 3
+        cv::KeyPoint(1.f, 2.6f, 1.f),  // rounds to row 3
+        cv::KeyPoint(-1.6f, 1.f, 1.f), // rounds to column -1
+    };
+    cv::KeyPointsFilter::runByPixelsMask(keypoints, mask);
+
+    ASSERT_EQ(1u, keypoints.size());
+    EXPECT_EQ(Point2f(0.f, 1.f), keypoints[0].pt);
+}
+
 }} // namespace
