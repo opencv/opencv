@@ -2330,7 +2330,8 @@ Rect getValidDisparityROI( Rect roi1, Rect roi2,
     int maxD = minDisparity + numberOfDisparities - 1;
 
     int xmin = std::max(roi1.x, roi2.x + maxD) + SW2;
-    int xmax = std::min(roi1.x + roi1.width, roi2.x + roi2.width) - SW2;
+    // the match of x is x - d with d >= minDisparity, so x - minDisparity must stay inside roi2
+    int xmax = std::min(roi1.x + roi1.width, roi2.x + roi2.width + minDisparity) - SW2;
     int ymin = std::max(roi1.y, roi2.y) + SW2;
     int ymax = std::min(roi1.y + roi1.height, roi2.y + roi2.height) - SW2;
 

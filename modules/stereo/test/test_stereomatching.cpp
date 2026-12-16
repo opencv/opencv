@@ -1031,4 +1031,31 @@ TEST(Calib3d_StereoSGBM_HH4, regression)
     CV_Assert( countNonZero(diff)==0);
 }
 
+TEST(Calib3d_StereoBM, validDisparityROI_negative_minDisparity)
+{
+    const Rect roi(0, 0, 100, 80);
+    // the right edge moves left by -minDisparity when minDisparity is negative
+    EXPECT_EQ(Rect(17, 2, 65, 76), getValidDisparityROI(roi, roi, -16, 32, 5));
+    EXPECT_EQ(Rect(33, 2, 65, 76), getValidDisparityROI(roi, roi, 0, 32, 5));
+    EXPECT_EQ(Rect(49, 2, 49, 76), getValidDisparityROI(roi, roi, 16, 32, 5));
+
+    // StereoBM computes every pixel inside the reported ROI
+    Mat left(roi.size(), CV_8U), right;
+    theRNG().state = 123;
+    randu(left, 0, 256);
+    left.copyTo(right);
+    const int minDisparity = -16, numDisparities = 32, blockSize = 5;
+    Ptr<StereoBM> bm = StereoBM::create(numDisparities, blockSize);
+    bm->setMinDisparity(minDisparity);
+    bm->setTextureThreshold(0);
+    bm->setUniquenessRatio(0);
+    bm->setSpeckleWindowSize(0);
+    bm->setDisp12MaxDiff(-1);
+    Mat disp;
+    bm->compute(left, right, disp);
+    const short invalid = (short)((minDisparity - 1) * StereoMatcher::DISP_SCALE);
+    const Rect valid = getValidDisparityROI(roi, roi, minDisparity, numDisparities, blockSize);
+    EXPECT_EQ(0, countNonZero(disp(valid) == invalid));
+}
+
 }} // namespace
