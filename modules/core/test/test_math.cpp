@@ -3332,7 +3332,9 @@ template<typename T> static void testPerspectiveTransformDenominator()
                 EXPECT_EQ(valid ? std::copysign(inf, w) : T(0), actual[i * dcn]) << i;
                 EXPECT_EQ(T(3. * inv), actual[i * dcn + 1]) << i;
                 if (dcn == 3)
+                {
                     EXPECT_EQ(T(4. * inv), actual[i * dcn + 2]) << i;
+                }
             }
         }
 }

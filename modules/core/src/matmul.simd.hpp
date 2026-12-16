@@ -1970,7 +1970,8 @@ static void
 transform_8u( const uchar* src, uchar* dst, const float* m, int len, int scn, int dcn )
 {
 #if (CV_SIMD || CV_SIMD_SCALABLE)
-    const int BITS = 10, SCALE = 1 << BITS;
+    static constexpr int BITS = 10;
+    const int SCALE = 1 << BITS;
     const float MAX_M = (float)(1 << (15 - BITS));
 
     if( scn == 3 && dcn == 3 &&
