@@ -100,6 +100,19 @@ OCL_TEST_P(MedianFilter, Mat)
     }
 }
 
+OCL_TEST_P(MedianFilter, Inplace)
+{
+    for (int j = 0; j < test_loop_times; j++)
+    {
+        generateTestData();
+
+        OCL_OFF(cv::medianBlur(src_roi, dst_roi, ksize));
+        OCL_ON(cv::medianBlur(usrc_roi, usrc_roi, ksize));
+
+        EXPECT_MAT_NEAR(dst_roi, usrc_roi, 0);
+    }
+}
+
 OCL_INSTANTIATE_TEST_CASE_P(ImageProc, MedianFilter, Combine(
                                 Values(CV_8U, CV_16U, CV_16S, CV_32F),
                                 OCL_ALL_CHANNELS,
@@ -107,27 +120,9 @@ OCL_INSTANTIATE_TEST_CASE_P(ImageProc, MedianFilter, Combine(
                                 Bool())
                            );
 
-OCL_TEST(MedianFilter, Inplace)
+OCL_TEST(MedianFilter, InplaceVectorized)
 {
     const int ksizes[] = { 3, 5 };
-    const int types[] = { CV_8UC1, CV_8UC3, CV_32FC1 };
-
-    for (int type : types)
-    {
-        Mat src(32, 32, type);
-        theRNG().fill(src, RNG::UNIFORM, 0, 256);
-
-        for (int k : ksizes)
-        {
-            Mat dstRef;
-            OCL_OFF(cv::medianBlur(src, dstRef, k));
-
-            UMat usrc;
-            src.copyTo(usrc);
-            OCL_ON(cv::medianBlur(usrc, usrc, k));
-            EXPECT_LE(cv::norm(usrc, dstRef, NORM_INF), 0.0);
-        }
-    }
 
     // Exercise the 4-pixel vectorized fast path (medianFilter*_u) on >= 128x128 CV_8UC1
     Mat parent(160, 160, CV_8UC1);
@@ -144,7 +139,7 @@ OCL_TEST(MedianFilter, Inplace)
         parent.copyTo(uparent);
         UMat uRoi = uparent(roi);
         OCL_ON(cv::medianBlur(uRoi, uRoi, k));
-        EXPECT_LE(cv::norm(uRoi, dstRef, NORM_INF), 0.0);
+        EXPECT_MAT_NEAR(dstRef, uRoi, 0);
     }
 }
 
