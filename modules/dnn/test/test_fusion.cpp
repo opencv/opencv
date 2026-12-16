@@ -955,7 +955,8 @@ TEST(Fusion, BatchNormKeepsPerRowMul)
 
 // counts: the number of layers of each type expected after fusion
 static void checkMatMulIntegerFusion(const std::string& name,
-                                     const std::vector<std::pair<const char*, int> >& counts)
+                                     const std::vector<std::pair<const char*, int> >& counts,
+                                     double l1 = 1e-5, double lInf = 1e-4)
 {
     Net net = readNetFromONNX(findDataFile("dnn/onnx/models/" + name + ".onnx"), ENGINE_OPENCV);
     ASSERT_TRUE(net.getMainGraph());
@@ -966,7 +967,7 @@ static void checkMatMulIntegerFusion(const std::string& name,
     for (const auto& c : counts)
         EXPECT_EQ(c.second, fusedCount(net, c.first)) << name << ": " << c.first;
     normAssert(blobFromNPY(findDataFile("dnn/onnx/data/output_" + name + ".npy")), out,
-               name.c_str());
+               name.c_str(), l1, lInf);
 }
 
 // Cast -> Mul [-> Add(bias)] folds into each MatMulInteger and so does the DynamicQuantizeLinear
@@ -977,11 +978,12 @@ TEST(Fusion, MatMulIntegerDequantization)
                              {"NaryEltwise", 3}, {"DynamicQuantizeLinear", 1}});
 }
 
-// Without DynamicQuantizeLinear, a constant per-column scale and the bias fold in too
+// Without DynamicQuantizeLinear, a constant per-column scale and the bias fold in too. They must
+// round apart as the Mul and Add do, so an FMA in the epilogue fails this exact comparison
 TEST(Fusion, MatMulIntegerConstantScale)
 {
     checkMatMulIntegerFusion("matmulinteger_fusion_const_scale",
-                             {{"MatMulInt8", 1}, {"Cast2", 0}, {"NaryEltwise", 0}});
+                             {{"MatMulInt8", 1}, {"Cast2", 0}, {"NaryEltwise", 0}}, 0, 0);
 }
 
 // DynamicQuantizeLinear -> MatMulInteger -> Cast -> Mul -> Add -> Reshape -> Transpose(0, 2, 1, 3)

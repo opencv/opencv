@@ -111,6 +111,9 @@ public:
                 rows *= ap[i];
             // per-row correction term, used when B is uint8 or has a nonzero zero point
             internals.assign(1, MatShape({std::max(rows, 1)}));
+            // A quantized to uint8 here
+            if (quantize_input)
+                internals.push_back(MatShape({std::max((int)total(inputs[0]), 1)}));
             return false;
         }
         CV_CheckEQ(inputs.size(), (size_t)1, "");
@@ -146,6 +149,8 @@ public:
                          "DNN/MatMulInteger: B must be uint8 or int8");
             outputs.assign(requiredOutputs, dequant_output ? CV_32F : CV_32S);
             internals.assign(requiredInternals, CV_32S);
+            if (quantize_input && requiredInternals > 1)
+                internals[1] = CV_8U;
             return;
         }
         outputs.assign(requiredOutputs, output_type);
@@ -244,6 +249,7 @@ private:
         inputs_arr.getMatVector(input);
         outputs_arr.getMatVector(output);
         internals_arr.getMatVector(internals);
+        internals.resize(std::max(internals.size(), (size_t)(quantize_input ? 2 : 1)));
         const int ninputs = (int)input.size();
         Mat A = input[0];
         Mat Y = output[0];
@@ -254,6 +260,9 @@ private:
             CV_CheckType(A.type(), A.type() == CV_32FC1, "DNN/MatMulInteger: A must be float");
             if (!quantizeLayer)
                 quantizeLayer = DynamicQuantizeLinearLayer::create(LayerParams());
+            // fit() reuses the internal buffer, which may be any other layer's when the
+            // output shapes are only known at run time, and allocates when it is too small
+            std::vector<Mat> quantized(1, internals[1]);
             quantizeLayer->forward(std::vector<Mat>(1, A), quantized, noArray());
             aScale = quantized[1].ptr<float>()[0];
             qzp = quantized[2].ptr<uchar>()[0];
@@ -351,10 +360,9 @@ private:
 
         const uchar* a = A.ptr<uchar>();
         // a layer with runtime output shapes gets other layers' scratch buffers, of any type
-        if (internals.empty() || internals[0].type() != CV_32S ||
-            internals[0].total() < (size_t)std::max(R, 1)) {
+        if (internals[0].type() != CV_32S || internals[0].total() < (size_t)std::max(R, 1)) {
             rowtermBuf.fit(MatShape({std::max(R, 1)}), CV_32S);
-            internals.assign(1, rowtermBuf);
+            internals[0] = rowtermBuf;
         }
         int* rowterm = internals[0].ptr<int>();
         if (hasCorr) {
@@ -605,7 +613,6 @@ private:
     Mat epilogue;              // per-column scale and bias of the dequant_output mode
     Mat rowtermBuf;            // the per-row term when the engine gives no internals
     Ptr<DynamicQuantizeLinearLayer> quantizeLayer;  // quantizes A in the quantize_input mode
-    std::vector<Mat> quantized;                     // its outputs: A, the scale and the zero point
 };
 
 Ptr<MatMulInt8Layer> MatMulInt8Layer::create(const LayerParams& params)

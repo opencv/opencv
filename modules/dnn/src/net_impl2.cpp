@@ -1996,6 +1996,11 @@ void Net::Impl::forwardGraph(Ptr<Graph>& graph, InputArrayOfArrays inputs_,
                     for (int i = 0; i < n_accum; i++)
                         history[i].push_back(outputs[1 + n_state + i].clone());
                 }
+                // with no iteration the state is still the inputs, whose memory must not become
+                // an output buffer that later layers write
+                if (iter == 0)
+                    for (Mat& s : state)
+                        s = s.clone();
 
                 outMats.assign(state.begin(), state.end());
                 outMats.resize(n_state + n_accum);
@@ -2069,8 +2074,9 @@ void Net::Impl::forwardGraph(Ptr<Graph>& graph, InputArrayOfArrays inputs_,
                 }
                 CV_Assert(T >= 0);
 
+                // with no iteration the state is returned as is, so copy the inputs as Loop does
                 std::vector<Mat> state(S);
-                for (int i = 0; i < S; i++) state[i] = inpMats[i];
+                for (int i = 0; i < S; i++) state[i] = T == 0 ? inpMats[i].clone() : inpMats[i];
 
                 std::vector<std::vector<Mat> > history(K);
                 std::vector<Mat> inputs(bodyNIn), outputs;
