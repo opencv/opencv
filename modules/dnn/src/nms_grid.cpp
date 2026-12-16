@@ -31,7 +31,8 @@ class RetainedCenters
 {
     enum { buckets = 256 };
     int heads[buckets];
-    std::vector<int> next;
+    int depth[buckets] = {};
+    AutoBuffer<int, buckets> next;
     int xshift, yshift;
 
     static int shift(int extent)
@@ -63,17 +64,20 @@ public:
 
     void build(const std::vector<Rect>& boxes, const std::vector<int>& kept)
     {
-        // Use the mean extent of the initial survivors so a single box
-        // at the end of the prefix does not set the scale of both axes.
-        int width = 0, height = 0;
+        // Exclude the largest extent on each axis so a single enclosing
+        // box cannot coarsen the grid for every other candidate.
+        int width = 0, height = 0, maxWidth = 0, maxHeight = 0;
         for (int index : kept)
         {
-            width += boxes[index].width;
-            height += boxes[index].height;
+            const Rect& r = boxes[index];
+            width += r.width;
+            height += r.height;
+            maxWidth = std::max(maxWidth, r.width);
+            maxHeight = std::max(maxHeight, r.height);
         }
-        xshift = shift(width / static_cast<int>(kept.size()));
-        yshift = shift(height / static_cast<int>(kept.size()));
-        next.reserve(buckets);
+        const int count = static_cast<int>(kept.size()) - 1;
+        xshift = shift((width - maxWidth) / count);
+        yshift = shift((height - maxHeight) / count);
         std::fill(heads, heads + buckets, -1);
         for (int index : kept)
             insert(boxes[index]);
@@ -82,6 +86,7 @@ public:
     void insert(const Rect& r)
     {
         unsigned h = bucket(cell(r.x + r.width / 2, xshift), cell(r.y + r.height / 2, yshift));
+        ++depth[h];
         next.push_back(heads[h]);
         heads[h] = static_cast<int>(next.size()) - 1;
     }
@@ -96,11 +101,24 @@ public:
         {
             for (unsigned y = y0; y <= y1; ++y)
                 for (unsigned x = x0; x <= x1; ++x)
-                    for (int j = heads[bucket(x, y)]; j >= 0; j = next[j])
+                {
+                    const unsigned h = bucket(x, y);
+                    // Long chains visit low scores first. Scan in score order only
+                    // when a single bucket holds a substantial share of the boxes.
+                    if (depth[h] >= 8 && depth[h] >= static_cast<int>(kept.size()) / 16)
+                        return scan(r, boxes, kept, threshold);
+                    for (int j = heads[h]; j >= 0; j = next[j])
                         if (integerRectOverlap(r, boxes[kept[j]]) > threshold)
                             return j;
+                }
             return -1;
         }
+        return scan(r, boxes, kept, threshold);
+    }
+
+    static int scan(const Rect& r, const std::vector<Rect>& boxes, const std::vector<int>& kept,
+                    float threshold)
+    {
         for (int j = 0; j < static_cast<int>(kept.size()); ++j)
             if (integerRectOverlap(r, boxes[kept[j]]) > threshold)
                 return j;
@@ -115,8 +133,10 @@ void suppressIntegerBoxes(const std::vector<Rect>& boxes, const std::vector<floa
                           std::vector<int>& indices)
 {
     std::vector<std::pair<float, int> > ranked;
-    // Limit the initial allocation when score filtering discards most boxes.
-    ranked.reserve(std::min(scores.size(), size_t(512)));
+    // Avoid reserving a large buffer when few scores pass the cutoff.
+    // The caller has already checked that there are at least 64 inputs.
+    if (scores[0] > scoreThreshold && scores[1] > scoreThreshold)
+        ranked.reserve(std::min(scores.size(), size_t(512)));
     GetMaxScoreIndex(scores, scoreThreshold, topK, ranked);
     indices.clear();
     const bool bounded = std::all_of(ranked.begin(), ranked.end(), [&](const std::pair<float, int>& p) {

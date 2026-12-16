@@ -102,4 +102,44 @@ PERF_TEST(NMSBoxes_Integer, mixedSizes)
     SANITY_CHECK_NOTHING();
 }
 
+// Only the rank of the box suppressing the repeated proposals changes.
+PERF_TEST_P(NMSBoxes_Integer, clustered, testing::Values(4, 5))
+{
+    const int rank = GetParam();
+    std::vector<Rect> boxes;
+    for (int i = 0; i < 63; ++i)
+    {
+        if (i == 15)
+            boxes.emplace_back(0, 0, 2048, 2048);
+        boxes.emplace_back(2 + i % 8 * 14, 2 + i / 8 * 14, 12, 12);
+    }
+    for (int i = 0; i < 448; ++i)
+        boxes.push_back(boxes[rank - 1] + Point(i % 3 - 1, i / 3 % 3 - 1));
+
+    const std::vector<float> scores(boxes.size(), 1.f);
+    std::vector<int> indices;
+    TEST_CYCLE()
+    {
+        NMSBoxes(boxes, scores, 0.25f, 0.5f, indices, 1.f, 300);
+    }
+    ASSERT_EQ(64u, indices.size());
+    SANITY_CHECK_NOTHING();
+}
+
+PERF_TEST_P(NMSBoxes_Integer, filtered, testing::Values(0, 1))
+{
+    const int eligible = GetParam();
+    const std::vector<Rect> boxes(512, Rect(0, 0, 12, 12));
+    std::vector<float> scores(boxes.size(), 0.125f);
+    std::fill_n(scores.begin(), eligible, 0.75f);
+
+    std::vector<int> indices;
+    TEST_CYCLE()
+    {
+        NMSBoxes(boxes, scores, 0.25f, 0.5f, indices, 1.f, 300);
+    }
+    ASSERT_EQ(static_cast<size_t>(eligible), indices.size());
+    SANITY_CHECK_NOTHING();
+}
+
 } // namespace opencv_test

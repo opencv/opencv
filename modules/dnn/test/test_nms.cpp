@@ -122,6 +122,40 @@ TEST(NMS, IntegerMixedSizes)
     EXPECT_EQ(expected, indices);
 }
 
+TEST(NMS, IntegerClusteredBoxes)
+{
+    std::vector<Rect> boxes;
+    for (int i = 0; i < 63; ++i)
+    {
+        if (i == 15)
+            boxes.emplace_back(0, 0, 2048, 2048);
+        boxes.emplace_back(2 + i % 8 * 14, 2 + i / 8 * 14, 12, 12);
+    }
+    // Switch from the fourth to the fifth retained box, then fill the last free location.
+    for (int i = 0; i < 234; ++i)
+        boxes.push_back(boxes[i < 117 ? 3 : 4] + Point(i % 3 - 1, i / 3 % 3 - 1));
+    boxes.emplace_back(100, 100, 12, 12);
+    boxes.emplace_back(101, 100, 12, 12);
+    boxes.emplace_back(200, 200, 12, 12);  // Tied, but outside the top 300.
+
+    std::vector<int> expected;
+    for (int i = 0; i < 64; ++i)
+        expected.push_back(i);
+    expected.push_back(298);
+
+    std::vector<int> indices;
+    std::vector<float> scores(boxes.size(), 0.75f);
+    cv::dnn::NMSBoxes(boxes, scores, 0.25f, 0.5f, indices, 1.f, 300);
+    EXPECT_EQ(expected, indices);
+
+    // Reuse the output when no scores, then only the last score, pass the cutoff.
+    cv::dnn::NMSBoxes(boxes, scores, 0.75f, 0.5f, indices, 1.f, 300);
+    EXPECT_TRUE(indices.empty());
+    scores.back() = 1.f;
+    cv::dnn::NMSBoxes(boxes, scores, 0.75f, 0.5f, indices, 1.f, 300);
+    EXPECT_EQ(std::vector<int>{300}, indices);
+}
+
 TEST(BatchedNMS, Accuracy)
 {
     //reference results obtained using tf.image.non_max_suppression with iou_threshold=0.5
