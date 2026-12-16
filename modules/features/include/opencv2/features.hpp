@@ -1313,16 +1313,7 @@ protected:
     int normType;
     bool crossCheck;
 
-    void checkTrainMasks( InputArrayOfArrays masks, int queryDescriptorsCount ) const;
-
 private:
-    struct TrainDescInfo
-    {
-        bool isUMat;
-        size_t index;
-    };
-    std::vector<TrainDescInfo> trainDescCollectionOrder;
-
     void convertTrainDescCollectionToMat();
 };
 
