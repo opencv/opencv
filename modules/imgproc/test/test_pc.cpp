@@ -266,4 +266,37 @@ TEST_P(Imgproc_PhaseCorrelatorTest_IterativeOddDimensions, accuracy)
 INSTANTIATE_TEST_CASE_P(FFTSize, Imgproc_PhaseCorrelatorTest_IterativeOddDimensions,
     testing::Values(Size(64, 64), Size(64, 65), Size(65, 64), Size(65, 65)));
 
+typedef testing::TestWithParam<tuple<Size, int> > Imgproc_PhaseCorrelatorTest_1D;
+
+TEST_P(Imgproc_PhaseCorrelatorTest_1D, accuracy)
+{
+    const Size size = get<0>(GetParam());
+    const int type = get<1>(GetParam());
+
+    Mat src1 = Mat::zeros(size, type);
+    const Point p0(size.width / 2, size.height / 2);
+    if (type == CV_32F)
+        src1.at<float>(p0) = 1.0f;
+    else
+        src1.at<double>(p0) = 1.0;
+
+    const Point delta = size.width > 1 ? Point(2, 0) : Point(0, -2);
+    Mat src2 = Mat::zeros(size, type);
+    if (type == CV_32F)
+        src2.at<float>(p0 + delta) = 1.0f;
+    else
+        src2.at<double>(p0 + delta) = 1.0;
+
+    double response = 0.0;
+    Point2d shift;
+    ASSERT_NO_THROW(shift = phaseCorrelate(src1, src2, noArray(), &response));
+    EXPECT_NEAR(delta.x, shift.x, 1e-5);
+    EXPECT_NEAR(delta.y, shift.y, 1e-5);
+    EXPECT_NEAR(1.0, response, 1e-5);
+}
+
+INSTANTIATE_TEST_CASE_P(OneD, Imgproc_PhaseCorrelatorTest_1D,
+    testing::Combine(testing::Values(Size(16, 1), Size(15, 1), Size(1, 16), Size(1, 15)),
+                     testing::Values(CV_32F, CV_64F)));
+
 }} // namespace
