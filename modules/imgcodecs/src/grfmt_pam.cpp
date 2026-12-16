@@ -693,7 +693,7 @@ bool PAMDecoder::readData(Mat& img)
 
     /* PAM stores 3 and 4 channel data in RGB(A) order. When the number of channels
        does not change the rows are copied as they are, so reorder them here. */
-    if (m_channels >= 3 && target_channels == m_channels && !bit_mode && rgb_order != m_use_rgb)
+    if (m_channels >= 3 && target_channels == m_channels && rgb_order != m_use_rgb)
     {
         for (int y = 0; y < m_height; y++)
             swapRedBlueRow(img.ptr(y), m_width, target_channels, img.depth());
