@@ -240,7 +240,7 @@ TEST(Imgproc_ConnectedComponents, missing_background_pixels)
 
 TEST(Imgproc_ConnectedComponents, spaghetti_bbdt_sauf_stats)
 {
-    cv::Mat1b img({16, 16}, {
+    cv::Mat1b img({16, 16}, { (unsigned char)
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         0, 1, 1, 1, 0, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0,
         0, 1, 1, 1, 0, 1, 1, 1, 1, 0, 0, 1, 1, 1, 0, 0,
@@ -361,8 +361,8 @@ TEST(Imgproc_ConnectedComponents, spaghetti_bbdt_sauf_stats)
 
 TEST(Imgproc_ConnectedComponents, chessboard_even)
 {
-    const auto size = {16, 16};
-    cv::Mat1b input(size, {
+    auto size = {16, 16};
+    cv::Mat1b input(size, { (unsigned char)
         1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0,
         0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1,
         1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0,
@@ -445,8 +445,8 @@ TEST(Imgproc_ConnectedComponents, chessboard_even)
 
 TEST(Imgproc_ConnectedComponents, chessboard_odd)
 {
-    const auto size = {15, 15};
-    cv::Mat1b input(size, {
+    auto size = {15, 15};
+    cv::Mat1b input(size, { (unsigned char)
         1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1,
         0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0,
         1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1,
@@ -526,8 +526,8 @@ TEST(Imgproc_ConnectedComponents, chessboard_odd)
 
 TEST(Imgproc_ConnectedComponents, maxlabels_8conn_even)
 {
-    const auto size = {16, 16};
-    cv::Mat1b input(size, {
+    auto size = {16, 16};
+    cv::Mat1b input(size, { (unsigned char)
         1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0,
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0,
@@ -607,8 +607,8 @@ TEST(Imgproc_ConnectedComponents, maxlabels_8conn_even)
 
 TEST(Imgproc_ConnectedComponents, maxlabels_8conn_odd)
 {
-   const auto size = {15, 15};
-    cv::Mat1b input(size, {
+    auto size = {15, 15};
+    cv::Mat1b input(size, { (unsigned char)
         1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1,
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1,
@@ -685,7 +685,7 @@ TEST(Imgproc_ConnectedComponents, maxlabels_8conn_odd)
 
 TEST(Imgproc_ConnectedComponents, single_row)
 {
-    const auto size = {1, 15};
+    auto size = {1, 15};
     cv::Mat1b input(size, {1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1});
     cv::Mat1i output_8c(size, {1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 0, 7, 0, 8});
     cv::Mat1i output_4c(size, {1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 0, 7, 0, 8});
@@ -715,8 +715,8 @@ TEST(Imgproc_ConnectedComponents, single_row)
 
 TEST(Imgproc_ConnectedComponents, single_column)
 {
-    const auto size = {15, 1};
-    cv::Mat1b input(size, {1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1});
+    auto size = {15, 1};
+    cv::Mat1b input(size, {(unsigned char)1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1});
     cv::Mat1i output_8c(size, {1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 0, 7, 0, 8});
     cv::Mat1i output_4c(size, {1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 0, 7, 0, 8});
 
@@ -792,6 +792,69 @@ TEST(Imgproc_ConnectedComponents, regression_27568)
                         image, labels, stats, centroids, connectivity, CV_32S, ccltype));
             }
         }
+    }
+}
+
+TEST(Imgproc_ConnectedComponents, regression_29854)
+{
+    for (const Size& size : {Size(400, 0), Size(0, 400), Size(0, 0)})
+    {
+        Mat image = Mat::zeros(size, CV_8UC1);
+
+        for (const int connectivity : {4, 8})
+        {
+            for (const int ccltype : {CCL_DEFAULT, CCL_WU, CCL_GRANA, CCL_BOLELLI, CCL_SAUF, CCL_BBDT, CCL_SPAGHETTI})
+            {
+                Mat labels, stats, centroids;
+                EXPECT_THROW(connectedComponents(
+                    image, labels, connectivity, CV_32S, ccltype), Exception);
+                EXPECT_THROW(connectedComponentsWithStats(
+                    image, labels, stats, centroids, connectivity, CV_32S, ccltype), Exception);
+            }
+        }
+    }
+}
+
+// See https://github.com/opencv/opencv/issues/25014
+TEST(Imgproc_ConnectedComponents, regression_25014)
+{
+    applyTestTag(CV_TEST_TAG_VERYLONG);
+    applyTestTag(CV_TEST_TAG_MEMORY_14GB);
+
+    if (cv::currentParallelFramework() == NULL || cv::getNumThreads() < 2)
+        throw SkipTestException("Parallel backend with at least 2 threads is required");
+
+    // Scale height with thread count so parallel mode is active (h / nThreads >= 2,
+    // 2-row stripes ending at lastStripeY = h - 2) and lastStripeY * w > INT_MAX
+    // while (lastStripeY / 2) * w + 1 still fits in int32.
+    const int nThreads = cv::getNumThreads();
+    const int h = nThreads * 8;
+    const int lastStripeY = h - 2;
+    const int w = static_cast<int>(uint64(INT_MAX) / uint64(lastStripeY) + 1);
+    Mat image = Mat::zeros(h, w, CV_8UC1);
+    image.at<uchar>(0, 0) = 255;
+    image.at<uchar>(lastStripeY, 0) = 255;
+    image.at<uchar>(lastStripeY, 1) = 255;
+    image.at<uchar>(lastStripeY + 1, 1) = 255;
+
+    Mat labels(h, w, CV_32SC1);
+    for (const int ccltype : {CCL_SPAGHETTI, CCL_WU})
+    {
+        int nLabels = connectedComponents(image, labels, 4, CV_32S, ccltype);
+        EXPECT_EQ(3, nLabels) << "ccltype=" << ccltype;
+        const int l0 = labels.at<int>(0, 0);
+        const int l1 = labels.at<int>(lastStripeY, 0);
+        EXPECT_GT(l0, 0);
+        EXPECT_GT(l1, 0);
+        EXPECT_NE(l0, l1);
+        EXPECT_EQ(l1, labels.at<int>(lastStripeY, 1));
+        EXPECT_EQ(l1, labels.at<int>(lastStripeY + 1, 1));
+        EXPECT_EQ(0, labels.at<int>(0, 1));
+
+        int64 nonZeroLabels = 0;
+        for (int r = 0; r < h; ++r)
+            nonZeroLabels += countNonZero(labels.row(r));
+        EXPECT_EQ((int64)4, nonZeroLabels) << "ccltype=" << ccltype;
     }
 }
 

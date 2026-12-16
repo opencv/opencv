@@ -38,6 +38,15 @@ TrackerVit::Params::Params()
 
 #ifdef HAVE_OPENCV_DNN
 
+// Per-channel 1/(255*std). Note: (1.0 / Scalar) is the quaternion inverse, not an elementwise reciprocal
+static Scalar getScaleFactor(const Scalar& stdvalue)
+{
+    Scalar scalefactor;
+    for (int i = 0; i < 4; i++)
+        scalefactor[i] = stdvalue[i] != 0 ? 1.0 / (stdvalue[i] * 255.0) : 0.0;
+    return scalefactor;
+}
+
 class TrackerVitImpl : public TrackerVit
 {
 public:
@@ -50,7 +59,7 @@ public:
         net.setPreferableTarget(parameters.target);
 
         i2bp.mean = parameters.meanvalue * 255.0;
-        i2bp.scalefactor = (1.0 / parameters.stdvalue) * (1 / 255.0);
+        i2bp.scalefactor = getScaleFactor(parameters.stdvalue);
         tracking_score_threshold = parameters.tracking_score_threshold;
     }
 
@@ -60,7 +69,7 @@ public:
 
         net = model;
         i2bp.mean = meanvalue * 255.0;
-        i2bp.scalefactor = (1.0 / stdvalue) * (1 / 255.0);
+        i2bp.scalefactor = getScaleFactor(stdvalue);
         tracking_score_threshold = _tracking_score_threshold;
     }
 
@@ -69,7 +78,7 @@ public:
     float getTrackingScore() CV_OVERRIDE;
 
     Rect rect_last;
-    float tracking_score;
+    float tracking_score = -1.f;
 
     float tracking_score_threshold;
     dnn::Image2BlobParams i2bp;
@@ -82,6 +91,7 @@ protected:
     const Size templateSize{128, 128};
 
     Mat hanningWindow;
+    Mat templateBlob;
 
     dnn::Net net;
 };
@@ -89,7 +99,9 @@ protected:
 static int crop_image(const Mat& src, Mat& dst, Rect box, int factor)
 {
     int x = box.x, y = box.y, w = box.width, h = box.height;
-    int crop_sz = cvCeil(sqrt(w * h) * factor);
+    CV_CheckGT(w, 0, "Bounding box width must be positive");
+    CV_CheckGT(h, 0, "Bounding box height must be positive");
+    int crop_sz = cvCeil(sqrt(static_cast<double>(w) * h) * factor);
 
     int x1 = x + (w - crop_sz) / 2;
     int x2 = x1 + crop_sz;
@@ -98,12 +110,13 @@ static int crop_image(const Mat& src, Mat& dst, Rect box, int factor)
 
     int x1_pad = std::max(0, -x1);
     int y1_pad = std::max(0, -y1);
-    int x2_pad = std::max(x2 - src.size[1] + 1, 0);
-    int y2_pad = std::max(y2 - src.size[0] + 1, 0);
+    int x2_pad = std::max(x2 - src.size[1], 0);
+    int y2_pad = std::max(y2 - src.size[0], 0);
 
     Rect roi(x1 + x1_pad, y1 + y1_pad, x2 - x2_pad - x1 - x1_pad, y2 - y2_pad - y1 - y1_pad);
     Mat im_crop = src(roi);
-    copyMakeBorder(im_crop, dst, y1_pad, y2_pad, x1_pad, x2_pad, BORDER_CONSTANT);
+    // Keep padding inside src when src is itself an ROI of a larger image.
+    copyMakeBorder(im_crop, dst, y1_pad, y2_pad, x1_pad, x2_pad, BORDER_CONSTANT | BORDER_ISOLATED);
 
     return crop_sz;
 }
@@ -162,17 +175,36 @@ static void updateLastRect(float cx, float cy, float w, float h, int crop_size, 
     rect_last.height = cvFloor(h * crop_size);
 }
 
+static void clipRect(Rect &rect, Size imgSize, int margin)
+{
+    int mx = std::min(margin, imgSize.width);
+    int my = std::min(margin, imgSize.height);
+    int x1 = std::min(std::max(0, rect.x), imgSize.width - mx);
+    int y1 = std::min(std::max(0, rect.y), imgSize.height - my);
+    int x2 = std::min(std::max(mx, rect.x + rect.width), imgSize.width);
+    int y2 = std::min(std::max(my, rect.y + rect.height), imgSize.height);
+    rect = Rect(x1, y1, std::max(mx, x2 - x1), std::max(my, y2 - y1));
+}
+
 void TrackerVitImpl::init(InputArray image_, const Rect &boundingBox_)
 {
     Mat image = image_.getMat();
+    CV_Assert(!image.empty());
+    CV_CheckGT(boundingBox_.width, 0, "Bounding box width must be positive");
+    CV_CheckGT(boundingBox_.height, 0, "Bounding box height must be positive");
+    CV_CheckLE(boundingBox_.width, image.cols, "Bounding box width exceeds image width");
+    CV_CheckLE(boundingBox_.height, image.rows, "Bounding box height exceeds image height");
+    CV_Assert(boundingBox_.x < image.cols && boundingBox_.y < image.rows &&
+              boundingBox_.x > -boundingBox_.width && boundingBox_.y > -boundingBox_.height);
     Mat crop;
     crop_image(image, crop, boundingBox_, 2);
     Mat blob;
     preprocess(crop, blob, templateSize);
-    net.setInput(blob, "template");
     Size size(16, 16);
     hanningWindow = hann2d(size, true);
+    templateBlob = blob;
     rect_last = boundingBox_;
+    tracking_score = -1.f;
 }
 
 bool TrackerVitImpl::update(InputArray image_, Rect &boundingBoxRes)
@@ -182,6 +214,8 @@ bool TrackerVitImpl::update(InputArray image_, Rect &boundingBoxRes)
     int crop_size = crop_image(image, crop, rect_last, 4); // crop: [crop_size, crop_size]
     Mat blob;
     preprocess(crop, blob, searchSize);
+    // Restore template in case net is shared across trackers.
+    net.setInput(templateBlob, "template");
     net.setInput(blob, "search");
     std::vector<String> outputName = {"output1", "output2", "output3"};
     std::vector<Mat> outs;
@@ -206,6 +240,7 @@ bool TrackerVitImpl::update(InputArray image_, Rect &boundingBoxRes)
         float h = size_map.at<float>(1, maxLoc.y, maxLoc.x);
 
         updateLastRect(cx, cy, w, h, crop_size, rect_last);
+        clipRect(rect_last, image.size(), 10);
         boundingBoxRes = rect_last;
         return true;
     } else {

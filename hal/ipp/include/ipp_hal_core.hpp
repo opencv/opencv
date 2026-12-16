@@ -12,8 +12,10 @@
 int ipp_hal_meanStdDev(const uchar* src_data, size_t src_step, int width, int height, int src_type,
                        double* mean_val, double* stddev_val, uchar* mask, size_t mask_step);
 
-#undef cv_hal_meanStdDev
-#define cv_hal_meanStdDev ipp_hal_meanStdDev
+// IPP version is less efficient than implementation with universtal intrinsics
+// See https://github.com/opencv/opencv/pull/29339
+//#undef cv_hal_meanStdDev
+//#define cv_hal_meanStdDev ipp_hal_meanStdDev
 
 int ipp_hal_minMaxIdxMaskStep(const uchar* src_data, size_t src_step, int width, int height, int depth,
                               double* _minVal, double* _maxVal, int* _minIdx, int* _maxIdx, uchar* mask, size_t mask_step);
@@ -32,6 +34,26 @@ int ipp_hal_minMaxIdxMaskStep(const uchar* src_data, size_t src_step, int width,
 # else
 # define IPP_DISABLE_NORM_INF_16U_C1MR   0
 #endif
+
+// segmentation fault in ippiNorm[Diff]_Inf_32f_C3CMR: originally seen only with
+// the macOS ippicv (2021.9.1), but also reproduced on Linux with ippicv 2026.1.0
+// (same mask buffer over-read as IPP_DISABLE_NORM_INF_32F_C1MR below), so this is
+// no longer platform-gated
+#define IPP_DISABLE_NORM_INF_32F_C3CMR  1
+
+// ippiNorm_Inf_32f_C1MR over-reads past the mask buffer, see #30804 and #31143
+#define IPP_DISABLE_NORM_INF_32F_C1MR   1
+
+// Same mask buffer over-read in L1/L2 masked 32f and 16u norm primitives
+// (ippiNorm_*, ippiNormRel_*, ippiNormDiff_* in norm_ipp.cpp), see #30804 and #30884
+#define IPP_DISABLE_NORM_L1_32F_C1MR    1
+#define IPP_DISABLE_NORM_L2_32F_C1MR    1
+#define IPP_DISABLE_NORM_L1_32F_C3CMR   1
+#define IPP_DISABLE_NORM_L2_32F_C3CMR   1
+#define IPP_DISABLE_NORM_L1_16U_C1MR    1
+#define IPP_DISABLE_NORM_L2_16U_C1MR    1
+#define IPP_DISABLE_NORM_L1_16U_C3CMR   1
+#define IPP_DISABLE_NORM_L2_16U_C3CMR   1
 
 int ipp_hal_norm(const uchar* src, size_t src_step, const uchar* mask, size_t mask_step,
                  int width, int height, int type, int norm_type, double* result);
@@ -73,6 +95,33 @@ int ipp_hal_transpose2d(const uchar* src_data, size_t src_step, uchar* dst_data,
 
 #undef cv_hal_transpose2d
 #define cv_hal_transpose2d ipp_hal_transpose2d
+
+int ipp_hal_invSqrt32f(const float* src, float* dst, int len);
+int ipp_hal_invSqrt64f(const double* src, double* dst, int len);
+
+#undef cv_hal_invSqrt32f
+#define cv_hal_invSqrt32f ipp_hal_invSqrt32f
+
+#undef cv_hal_invSqrt64f
+#define cv_hal_invSqrt64f ipp_hal_invSqrt64f
+
+int ipp_hal_exp32f(const float* src, float* dst, int len);
+int ipp_hal_exp64f(const double* src, double* dst, int len);
+
+#undef cv_hal_exp32f
+#define cv_hal_exp32f ipp_hal_exp32f
+
+#undef cv_hal_exp64f
+#define cv_hal_exp64f ipp_hal_exp64f
+
+int ipp_hal_log32f(const float* src, float* dst, int len);
+int ipp_hal_log64f(const double* src, double* dst, int len);
+
+#undef cv_hal_log32f
+#define cv_hal_log32f ipp_hal_log32f
+
+#undef cv_hal_log64f
+#define cv_hal_log64f ipp_hal_log64f
 
 //! @endcond
 

@@ -161,7 +161,7 @@ public:
     inline void put_bits(unsigned bits, int len)
     {
         CV_Assert(len >=0 && len < 32);
-        if((m_pos == (data.size() - 1) && len > bits_free) || m_pos == data.size())
+        if((m_pos == (data.size() - 1) && len >= bits_free) || m_pos == data.size())
         {
             resize(int(2*data.size()));
         }
@@ -1137,7 +1137,7 @@ inline void convertToYUV(int colorspace, int channels, int input_channels, short
         for( i = 0; i < y_limit; i++, pix_data += step, Y_data += Y_step )
         {
             for( j = 0; j < x_limit; j++ )
-                Y_data[j] = (short)(pix_data[j]*4 - 128*4);
+                Y_data[j] = (short)(pix_data[j] - 128);
         }
     }
 }

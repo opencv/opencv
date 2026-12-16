@@ -518,9 +518,12 @@ This latter conversion can be useful when using a rendering software to mimic a 
 
     \f[\begin{array}{l} x = Xc_1 \\ y = Xc_2 \\ z = Xc_3 \end{array} \f]
 
-    The pinhole projection coordinates of P is [a; b] where
+    The ray angle is measured from the positive optical axis:
 
-    \f[\begin{array}{l} a = x / z \ and \ b = y / z \\ r^2 = a^2 + b^2 \\ \theta = atan(r) \end{array} \f]
+    \f[\rho = \sqrt{x^2 + y^2}, \qquad
+       \theta = \operatorname{atan2}(\rho, z)\f]
+
+    This definition preserves the ray direction at and beyond 90 degrees.
 
     Fisheye distortion:
 
@@ -528,12 +531,29 @@ This latter conversion can be useful when using a rendering software to mimic a 
 
     The distorted point coordinates are [x'; y'] where
 
-    \f[\begin{array}{l} x' = (\theta_d / r) a \\ y' = (\theta_d / r) b \end{array} \f]
+    \f[\begin{array}{l} x' = (\theta_d / \rho) x \\ y' = (\theta_d / \rho) y \end{array} \f]
 
     Finally, conversion into pixel coordinates: The final pixel coordinates vector [u; v] where:
 
     \f[\begin{array}{l} u = f_x (x' + \alpha y') + c_x \\
     v = f_y y' + c_y \end{array} \f]
+
+    where \f$\alpha\f$ is the skew coefficient. @ref fisheye::calibrate and @ref fisheye::stereoCalibrate
+    estimate it unless @ref fisheye::CALIB_FIX_SKEW is set, or, for @ref fisheye::stereoCalibrate only,
+    @ref fisheye::CALIB_FIX_INTRINSIC (its default), and store it in the camera matrix as
+    \f$K_{0,1} = f_x \alpha\f$. When the skew is held fixed and the calibration starts from supplied camera
+    matrices (@ref fisheye::CALIB_USE_INTRINSIC_GUESS, or @ref fisheye::CALIB_FIX_INTRINSIC for @ref fisheye::stereoCalibrate), it keeps the
+    supplied value \f$K_{0,1}/f_x\f$. @ref fisheye::projectPoints and @ref fisheye::distortPoints take
+    \f$\alpha\f$ as a separate argument (default 0). @ref fisheye::undistortPoints,
+    @ref fisheye::initUndistortRectifyMap and @ref fisheye::undistortImage ignore the source
+    \f$K_{0,1}\f$ and assume \f$\alpha = 0\f$ when removing distortion; they apply the leading 3x3 part of
+    the new camera matrix \f$P\f$ in full, including its skew term, and ignore the fourth column of a
+    3x4 \f$P\f$. @ref fisheye::estimateNewCameraMatrixForUndistortRectify and
+    @ref fisheye::stereoRectify also ignore the source \f$K_{0,1}\f$. @ref fisheye::solvePnP and
+    @ref fisheye::solvePnPRansac remove distortion with \f$\alpha = 0\f$ but then use the full camera
+    matrix, including \f$K_{0,1}\f$, so a nonzero skew makes the estimated pose inconsistent. If you
+    intend to use any of these functions, calibrate with @ref fisheye::CALIB_FIX_SKEW and make sure that
+    any supplied camera matrix has \f$K_{0,1} = 0\f$.
 
     Summary:
     Generic camera model @cite Kannala2006 with perspective projection and without distortion correction
@@ -575,7 +595,8 @@ enum SolvePnPMethod {
                               //!< Object points must be coplanar.
     SOLVEPNP_IPPE_SQUARE = 7, //!< Infinitesimal Plane-Based Pose Estimation @cite Collins14 \n
                               //!< This is a special case suitable for marker pose estimation.\n
-                              //!< 4 coplanar object points must be defined in the following order:
+                              //!< 4 coplanar object points must be defined in the following order,
+                              //!< and image points must be given in the same order (imagePoints[i] is the projection of objectPoints[i]):
                               //!<   - point 0: [-squareLength / 2,  squareLength / 2, 0]
                               //!<   - point 1: [ squareLength / 2,  squareLength / 2, 0]
                               //!<   - point 2: [ squareLength / 2, -squareLength / 2, 0]
@@ -881,7 +902,8 @@ CV_EXPORTS_W Vec3d RQDecomp3x3( InputArray src, OutputArray mtxR, OutputArray mt
 @param projMatrix 3x4 input projection matrix P.
 @param cameraMatrix Output 3x3 camera intrinsic matrix \f$\cameramatrix{A}\f$.
 @param rotMatrix Output 3x3 external rotation matrix R.
-@param transVect Output 4x1 translation vector T.
+@param transVect Output 4x1 vector representing the camera position in homogeneous coordinates.
+To obtain the translation vector, use t = -rotMatrix * transVect[:3].
 @param rotMatrixX Optional 3x3 rotation matrix around x-axis.
 @param rotMatrixY Optional 3x3 rotation matrix around y-axis.
 @param rotMatrixZ Optional 3x3 rotation matrix around z-axis.
@@ -1020,9 +1042,11 @@ Check @ref tutorial_homography "the corresponding tutorial" for more details
 This function returns the rotation and the translation vectors that transform a 3D point expressed in the object
 coordinate frame to the camera coordinate frame, using different methods:
 - P3P methods (@ref SOLVEPNP_P3P, @ref SOLVEPNP_AP3P): need 4 input points to return a unique solution.
+- @ref SOLVEPNP_EPNP With exactly 4 input points, the pose of EPnP is compared with the poses of @ref SOLVEPNP_P3P, solved with each of the 4 points in turn as the point that selects the solution, and the pose with the smallest reprojection error is returned. The result does not depend on the order of the points.
 - @ref SOLVEPNP_IPPE Input points must be >= 4 and object points must be coplanar.
 - @ref SOLVEPNP_IPPE_SQUARE Special case suitable for marker pose estimation.
-Number of input points must be 4. Object points must be defined in the following order:
+Number of input points must be 4. Object points must be defined in the following order,
+and image points must be given in the same order (imagePoints[i] is the projection of objectPoints[i]):
   - point 0: [-squareLength / 2,  squareLength / 2, 0]
   - point 1: [ squareLength / 2,  squareLength / 2, 0]
   - point 2: [ squareLength / 2, -squareLength / 2, 0]
@@ -1072,7 +1096,8 @@ More information about Perspective-n-Points is described in @ref calib3d_solvePn
        solution quality assessment.
    -   With @ref SOLVEPNP_IPPE input points must be >= 4 and object points must be coplanar.
    -   With @ref SOLVEPNP_IPPE_SQUARE this is a special case suitable for marker pose estimation.
-       Number of input points must be 4. Object points must be defined in the following order:
+       Number of input points must be 4. Object points must be defined in the following order,
+       and image points must be given in the same order (imagePoints[i] is the projection of objectPoints[i]):
          - point 0: [-squareLength / 2,  squareLength / 2, 0]
          - point 1: [ squareLength / 2,  squareLength / 2, 0]
          - point 2: [ squareLength / 2, -squareLength / 2, 0]
@@ -1250,9 +1275,11 @@ CV_EXPORTS_W void solvePnPRefineVVS( InputArray objectPoints, InputArray imagePo
 This function returns a list of all the possible solutions (a solution is a <rotation vector, translation vector>
 couple), depending on the number of input points and the chosen method:
 - P3P methods (@ref SOLVEPNP_P3P, @ref SOLVEPNP_AP3P): 3 or 4 input points. Number of returned solutions can be between 0 and 4 with 3 input points.
+- @ref SOLVEPNP_EPNP With exactly 4 input points, the pose of EPnP is compared with the poses of @ref SOLVEPNP_P3P, solved with each of the 4 points in turn as the point that selects the solution, and the pose with the smallest reprojection error is returned (1 solution). The result does not depend on the order of the points.
 - @ref SOLVEPNP_IPPE Input points must be >= 4 and object points must be coplanar. Returns 2 solutions.
 - @ref SOLVEPNP_IPPE_SQUARE Special case suitable for marker pose estimation.
-Number of input points must be 4 and 2 solutions are returned. Object points must be defined in the following order:
+Number of input points must be 4 and 2 solutions are returned. Object points must be defined in the following order,
+and image points must be given in the same order (imagePoints[i] is the projection of objectPoints[i]):
   - point 0: [-squareLength / 2,  squareLength / 2, 0]
   - point 1: [ squareLength / 2,  squareLength / 2, 0]
   - point 2: [ squareLength / 2, -squareLength / 2, 0]
@@ -1309,7 +1336,8 @@ More information is described in @ref calib3d_solvePnP
        global solution to converge.
    -   With @ref SOLVEPNP_IPPE input points must be >= 4 and object points must be coplanar.
    -   With @ref SOLVEPNP_IPPE_SQUARE this is a special case suitable for marker pose estimation.
-       Number of input points must be 4. Object points must be defined in the following order:
+       Number of input points must be 4. Object points must be defined in the following order,
+       and image points must be given in the same order (imagePoints[i] is the projection of objectPoints[i]):
          - point 0: [-squareLength / 2,  squareLength / 2, 0]
          - point 1: [ squareLength / 2,  squareLength / 2, 0]
          - point 2: [ squareLength / 2, -squareLength / 2, 0]
@@ -3854,6 +3882,11 @@ map_y(u,v)  \leftarrow y''' f_y + c_y
 where \f$(k_1, k_2, p_1, p_2[, k_3[, k_4, k_5, k_6[, s_1, s_2, s_3, s_4[, \tau_x, \tau_y]]]])\f$
 are the distortion coefficients.
 
+@note The rational distortion model used by OpenCV can be seen as a
+combination of the Brown-Conrady Model and the Division Model @cite Fitzgibbon01.
+It should not be confused with the Rational Function Model @cite Claus05a, which
+uses conics to represent lens distortion.
+
 In case of a stereo camera, this function is called twice: once for each camera head, after
 #stereoRectify, which in its turn is called after #stereoCalibrate. But if the stereo camera
 was not calibrated, it is still possible to compute the rectification transformations directly from
@@ -4115,6 +4148,8 @@ namespace fisheye
     camera parameters. Optionally, the function computes Jacobians - matrices of partial derivatives of
     image points coordinates (as functions of all the input parameters) with respect to the particular
     parameters, intrinsic and/or extrinsic.
+    The ray angle uses \f$\operatorname{atan2}(\sqrt{x^2 + y^2}, z)\f$ in camera
+    coordinates, so rays at and beyond 90 degrees retain their direction.
      */
     CV_EXPORTS void projectPoints(InputArray objectPoints, OutputArray imagePoints, const Affine3d& affine,
         InputArray K, InputArray D, double alpha = 0, OutputArray jacobian = noArray());
@@ -4435,7 +4470,8 @@ optimization. It is the \f$max(width,height)/\pi\f$ or the provided \f$f_x\f$, \
     - P3P methods (@ref SOLVEPNP_P3P, @ref SOLVEPNP_AP3P): need 4 input points to return a unique solution.
     - @ref SOLVEPNP_IPPE Input points must be >= 4 and object points must be coplanar.
     - @ref SOLVEPNP_IPPE_SQUARE Special case suitable for marker pose estimation.
-    Number of input points must be 4. Object points must be defined in the following order:
+    Number of input points must be 4. Object points must be defined in the following order,
+    and image points must be given in the same order (imagePoints[i] is the projection of objectPoints[i]):
     - point 0: [-squareLength / 2,  squareLength / 2, 0]
     - point 1: [ squareLength / 2,  squareLength / 2, 0]
     - point 2: [ squareLength / 2, -squareLength / 2, 0]

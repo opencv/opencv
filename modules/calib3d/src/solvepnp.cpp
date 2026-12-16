@@ -42,7 +42,6 @@
 
 #include "precomp.hpp"
 //#include "upnp.h"
-#include "dls.h"
 #include "epnp.h"
 #include "p3p.h"
 #include "ap3p.h"
@@ -55,7 +54,6 @@
 
 namespace cv
 {
-#if !defined(NDEBUG) || defined(CV_STATIC_ANALYSIS)
 static bool isPlanarObjectPoints(InputArray _objectPoints, double threshold)
 {
     CV_CheckType(_objectPoints.type(), _objectPoints.type() == CV_32FC3 || _objectPoints.type() == CV_64FC3,
@@ -82,6 +80,7 @@ static bool isPlanarObjectPoints(InputArray _objectPoints, double threshold)
     return (w.at<double>(2) < w.at<double>(1) * threshold);
 }
 
+#if !defined(NDEBUG) || defined(CV_STATIC_ANALYSIS)
 static bool approxEqual(double a, double b, double eps)
 {
     return std::fabs(a-b) < eps;
@@ -147,6 +146,16 @@ bool solvePnP( InputArray opoints, InputArray ipoints,
     }
 
     return solutions > 0;
+}
+
+static double squaredReprojectionError(const std::vector<Point3d>& opoints,
+                                       const std::vector<Point2d>& ipoints,
+                                       const Mat& cameraMatrix, const Mat& distCoeffs,
+                                       const Mat& rvec, const Mat& tvec)
+{
+    std::vector<Point2d> projected;
+    projectPoints(opoints, rvec, tvec, cameraMatrix, distCoeffs, projected);
+    return norm(projected, ipoints, NORM_L2SQR);
 }
 
 class PnPRansacCallback CV_FINAL : public PointSetRegistrator::Callback
@@ -245,11 +254,31 @@ bool solvePnPRansac(InputArray _opoints, InputArray _ipoints,
     CV_Assert(ipoints.depth() == CV_32F || ipoints.depth() == CV_64F);
     CV_Assert((ipoints.rows == 1 && ipoints.channels() == 2) || ipoints.cols*ipoints.channels() == 2);
 
+    // Read the guess before create(), which reallocates a CV_32F or 1x3 guess.
+    // As in solvePnPGeneric, only SOLVEPNP_ITERATIVE reads the guess.
+    // An empty guess is treated as no guess.
+    Mat rvec = Mat::zeros(3, 1, CV_64FC1), tvec = Mat::zeros(3, 1, CV_64FC1);
+    if (flags != SOLVEPNP_ITERATIVE || _rvec.empty() || _tvec.empty())
+        useExtrinsicGuess = false;
+    if (useExtrinsicGuess)
+    {
+        int rtype = _rvec.type(), ttype = _tvec.type();
+        Size rsize = _rvec.size(), tsize = _tvec.size();
+        CV_Assert( (rtype == CV_32FC1 || rtype == CV_64FC1) &&
+                   (ttype == CV_32FC1 || ttype == CV_64FC1) );
+        CV_Assert( (rsize == Size(1, 3) || rsize == Size(3, 1)) &&
+                   (tsize == Size(1, 3) || tsize == Size(3, 1)) );
+        _rvec.getMat().reshape(1, 3).convertTo(rvec, CV_64F);
+        _tvec.getMat().reshape(1, 3).convertTo(tvec, CV_64F);
+    }
+
     _rvec.create(3, 1, CV_64FC1);
     _tvec.create(3, 1, CV_64FC1);
-
-    Mat rvec = useExtrinsicGuess ? _rvec.getMat() : Mat(3, 1, CV_64FC1);
-    Mat tvec = useExtrinsicGuess ? _tvec.getMat() : Mat(3, 1, CV_64FC1);
+    if (useExtrinsicGuess)
+    {
+        rvec.copyTo(_rvec);
+        tvec.copyTo(_tvec);
+    }
     Mat cameraMatrix = _cameraMatrix.getMat(), distCoeffs = _distCoeffs.getMat();
 
     int model_points = 5;
@@ -332,10 +361,18 @@ bool solvePnPRansac(InputArray _opoints, InputArray _ipoints,
 
     opoints_inliers.resize(npoints1);
     ipoints_inliers.resize(npoints1);
+    Mat rvecInit, tvecInit;
+    bool initFound = false;
     try
     {
        if (flags == SOLVEPNP_ITERATIVE && !useExtrinsicGuess)
        {
+          // For a planar object the minimal sample model can be the mirrored pose, and the
+          // refinement below stays in that local minimum. Also refine from the homography
+          // based initialization of SOLVEPNP_ITERATIVE and keep the pose with the lower error.
+          if (isPlanarObjectPoints(opoints_inliers, 1e-3))
+             initFound = solvePnP(opoints_inliers, ipoints_inliers, cameraMatrix, distCoeffs,
+                                  rvecInit, tvecInit, false, SOLVEPNP_ITERATIVE);
           rvec = _local_model.col(0).clone();
           tvec = _local_model.col(1).clone();
           useExtrinsicGuess = true;
@@ -363,6 +400,16 @@ bool solvePnPRansac(InputArray _opoints, InputArray _ipoints,
             // raise other exceptions
             throw;
         }
+    }
+
+    if (result > 0 && initFound &&
+        squaredReprojectionError(opoints_inliers, ipoints_inliers, cameraMatrix, distCoeffs,
+                                 rvecInit, tvecInit) <
+        squaredReprojectionError(opoints_inliers, ipoints_inliers, cameraMatrix, distCoeffs,
+                                 rvec, tvec))
+    {
+        rvec = rvecInit;
+        tvec = tvecInit;
     }
 
     if (result <= 0)
@@ -750,14 +797,14 @@ static void solvePnPRefine(InputArray _objectPoints, InputArray _imagePoints,
         Mat params(6, 1, CV_64FC1);
         for (int i = 0; i < 3; i++)
         {
-            params.at<double>(i,0) = rvec.at<double>(i,0);
-            params.at<double>(i+3,0) = tvec.at<double>(i,0);
+            params.at<double>(i,0) = rvec.at<double>(i);
+            params.at<double>(i+3,0) = tvec.at<double>(i);
         }
 
         LMSolver::create(makePtr<SolvePnPRefineLMCallback>(opoints, ipoints, cameraMatrix, distCoeffs), _criteria.maxCount, _criteria.epsilon)->run(params);
 
-        params.rowRange(0, 3).convertTo(rvec0, rvec0.depth());
-        params.rowRange(3, 6).convertTo(tvec0, tvec0.depth());
+        params.rowRange(0, 3).reshape(1, rvec0.rows).convertTo(rvec0, rvec0.depth());
+        params.rowRange(3, 6).reshape(1, tvec0.rows).convertTo(tvec0, tvec0.depth());
     }
     else if (_flags == SOLVEPNP_REFINE_VVS)
     {
@@ -765,6 +812,10 @@ static void solvePnPRefine(InputArray _objectPoints, InputArray _imagePoints,
         Mat rvec, tvec;
         rvec0.convertTo(rvec, CV_64F);
         tvec0.convertTo(tvec, CV_64F);
+        // tvec is used in matrix arithmetic below (R1 * tvec) which requires
+        // a Size(3,1) column vector; rvec0/tvec0 (and hence rvec/tvec) may
+        // be Size(1,3) row vectors per this function's own precondition check.
+        tvec = tvec.reshape(1, 3);
 
         std::vector<Point2d> ipoints_normalized;
         undistortPoints(ipoints, ipoints_normalized, cameraMatrix, distCoeffs);
@@ -799,8 +850,8 @@ static void solvePnPRefine(InputArray _objectPoints, InputArray _imagePoints,
         }
 
         Rodrigues(R, rvec);
-        rvec.convertTo(rvec0, rvec0.depth());
-        tvec.convertTo(tvec0, tvec0.depth());
+        rvec.reshape(1, rvec0.rows).convertTo(rvec0, rvec0.depth());
+        tvec.reshape(1, tvec0.rows).convertTo(tvec0, tvec0.depth());
     }
 }
 
@@ -879,6 +930,39 @@ int solvePnPGeneric( InputArray _opoints, InputArray _ipoints,
         Mat rvec, tvec, R;
         PnP.compute_pose(R, tvec);
         Rodrigues(R, rvec);
+
+        // EPnP is not reliable with exactly 4 points. Also try P3P, which solves from 3 points and
+        // uses the 4th one only to rank its solutions, with each of the 4 points in turn as the 4th
+        // one, and keep the pose with the smallest reprojection error. The result does not depend
+        // on the order of the points, and it is never worse than EPnP alone.
+        if (npoints == 4)
+        {
+            std::vector<Point3d> object;
+            std::vector<Point2d> image;
+            opoints.convertTo(object, CV_64F);
+            ipoints.convertTo(image, CV_64F);
+
+            double bestError = squaredReprojectionError(object, image, cameraMatrix, distCoeffs, rvec, tvec);
+            for (int first = 0; first < 4; first++)
+            {
+                std::vector<Mat> rvecs, tvecs;
+                solveP3P(object, image, cameraMatrix, distCoeffs, rvecs, tvecs, SOLVEPNP_P3P);
+                if (!rvecs.empty())
+                {
+                    const double error = squaredReprojectionError(object, image, cameraMatrix, distCoeffs, rvecs[0], tvecs[0]);
+                    if (!cvIsNaN(error) && (error < bestError || cvIsNaN(bestError)))
+                    {
+                        bestError = error;
+                        rvec = rvecs[0];
+                        tvec = tvecs[0];
+                    }
+                }
+
+                // the next pass uses the next point as the 4th one
+                std::rotate(object.begin(), object.begin() + 1, object.end());
+                std::rotate(image.begin(), image.begin() + 1, image.end());
+            }
+        }
 
         vec_rvecs.push_back(rvec);
         vec_tvecs.push_back(tvec);

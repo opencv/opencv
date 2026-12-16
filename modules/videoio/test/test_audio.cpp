@@ -40,7 +40,7 @@ protected:
         for (unsigned int nCh = 0; nCh < audioData.size(); nCh++)
         {
 #ifdef _WIN32
-            if (audioData[nCh].size() == 132924 && numberOfSamples == 131819 && fileName == "test_audio.mp4")
+            if ((audioData[nCh].size() == 132924 || audioData[nCh].size() == 133104) && numberOfSamples == 131819 && fileName == "test_audio.mp4")
                 throw SkipTestException("Detected failure observed on legacy Windows versions. SKIP");
 #endif
             ASSERT_EQ(numberOfSamples, audioData[nCh].size()) << "nCh=" << nCh;
@@ -362,6 +362,16 @@ TEST(AudioOpenCheck, bad_arg_invalid_audio_sample_per_second)
     };
     VideoCapture cap;
     cap.open(findDataFile(fileName), cv::CAP_ANY, params);
+    ASSERT_FALSE(cap.isOpened());
+}
+
+TEST(AudioOpenCheck, MSMF_audio_only_video_stream_rejected)
+{
+    if (!videoio_registry::hasBackend(cv::VideoCaptureAPIs(cv::CAP_MSMF)))
+        throw SkipTestException("CAP_MSMF backend was not found");
+
+    VideoCapture cap;
+    cap.open(findDataFile("audio/test_audio.wav"), cv::CAP_MSMF);
     ASSERT_FALSE(cap.isOpened());
 }
 

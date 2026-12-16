@@ -120,9 +120,10 @@ FastNlMeansMultiDenoisingInvoker<T, IT, UIT, D, WT>::FastNlMeansMultiDenoisingIn
     temporal_window_size_ = temporal_window_half_size_ * 2 + 1;
 
     border_size_ = search_window_half_size_ + template_window_half_size_;
+    // Isolate sub-matrix ROIs so border padding does not read pixels outside the ROI.
     for (int i = 0; i < temporal_window_size_; i++)
         copyMakeBorder(srcImgs[imgToDenoiseIndex - temporal_window_half_size_ + i], extended_srcs_[i],
-            border_size_, border_size_, border_size_, border_size_, cv::BORDER_DEFAULT);
+            border_size_, border_size_, border_size_, border_size_, cv::BORDER_DEFAULT | cv::BORDER_ISOLATED);
 
     main_extended_src_ = extended_srcs_[temporal_window_half_size_];
     const IT max_estimate_sum_value =
@@ -225,7 +226,27 @@ void FastNlMeansMultiDenoisingInvoker<T, IT, UIT, D, WT>::operator() (const Rang
                             const T* b_up_ptr = cur_extended_src.ptr<T>(start_by - template_window_half_size_ - 1 + y);
                             const T* b_down_ptr = cur_extended_src.ptr<T>(start_by + template_window_half_size_ + y);
 
-                            for (int x = 0; x < search_window_size; x++)
+                            int x = 0;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+                            if (nlmLanes_<T>::supported)
+                            {
+                                const int nlanes = VTraits<v_int32>::vlanes();
+                                const v_int32 v_a_up = nlmLanes_<T>::setall(a_up);
+                                const v_int32 v_a_down = nlmLanes_<T>::setall(a_down);
+                                for (; x <= search_window_size - nlanes; x += nlanes)
+                                {
+                                    v_int32 v_col = v_add(vx_load(up_col_dist_sums_row + x),
+                                        D::calcUpDownDistLanes(v_a_up, v_a_down,
+                                                               nlmLanes_<T>::load(b_up_ptr + start_bx + x),
+                                                               nlmLanes_<T>::load(b_down_ptr + start_bx + x)));
+                                    v_int32 v_dist = v_sub(vx_load(dist_sums_row + x), vx_load(col_dist_sums_row + x));
+                                    v_store(dist_sums_row + x, v_add(v_dist, v_col));
+                                    v_store(col_dist_sums_row + x, v_col);
+                                    v_store(up_col_dist_sums_row + x, v_col);
+                                }
+                            }
+#endif
+                            for (; x < search_window_size; x++)
                             {
                                 dist_sums_row[x] -= col_dist_sums_row[x];
 

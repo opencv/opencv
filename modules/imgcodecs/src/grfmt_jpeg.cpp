@@ -825,10 +825,12 @@ bool JpegEncoder::write( const Mat& img, const std::vector<int>& params )
 
         if( (channels > 1) && ( sampling_factor != 0 ) )
         {
-            cinfo.comp_info[0].v_samp_factor = (sampling_factor >> 16 ) & 0xF;
             cinfo.comp_info[0].h_samp_factor = (sampling_factor >> 20 ) & 0xF;
-            cinfo.comp_info[1].v_samp_factor = 1;
-            cinfo.comp_info[1].h_samp_factor = 1;
+            cinfo.comp_info[0].v_samp_factor = (sampling_factor >> 16 ) & 0xF;
+            cinfo.comp_info[1].h_samp_factor = (sampling_factor >> 12 ) & 0xF;
+            cinfo.comp_info[1].v_samp_factor = (sampling_factor >> 8 ) & 0xF;
+            cinfo.comp_info[2].h_samp_factor = (sampling_factor >> 4 ) & 0xF;
+            cinfo.comp_info[2].v_samp_factor = (sampling_factor >> 0 ) & 0xF;
         }
 
         if (luma_quality >= 0 && chroma_quality >= 0)
@@ -843,6 +845,8 @@ bool JpegEncoder::write( const Mat& img, const std::vector<int>& params )
                 cinfo.comp_info[0].h_samp_factor = 1;
                 cinfo.comp_info[1].v_samp_factor = 1;
                 cinfo.comp_info[1].h_samp_factor = 1;
+                cinfo.comp_info[2].v_samp_factor = 1;
+                cinfo.comp_info[2].h_samp_factor = 1;
             }
             jpeg_default_qtables( &cinfo, TRUE );
 #else
@@ -934,6 +938,19 @@ _exit_:
     }
 
     jpeg_destroy_compress( &cinfo );
+
+    if( fw.f )
+    {
+        const int stream_error = ferror(fw.f);
+        const int close_result = fclose(fw.f);
+        fw.f = 0;
+        if( stream_error != 0 || close_result != 0 )
+        {
+            if( result )
+                m_last_error = "Failed to write or close JPEG output file";
+            result = false;
+        }
+    }
 
     return result;
 }

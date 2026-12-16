@@ -1474,6 +1474,7 @@ PARAM_TEST_CASE(sortIdx, MatDepth, SortRowCol, SortOrder, Size, bool)
             {
             case CV_8U: check_<uchar>(values_row, idx_row); break;
             case CV_8S: check_<char>(values_row, idx_row); break;
+            case CV_16U: check_<ushort>(values_row, idx_row); break;
             case CV_16S: check_<short>(values_row, idx_row); break;
             case CV_32S: check_<int>(values_row, idx_row); break;
             case CV_32F: check_<float>(values_row, idx_row); break;
@@ -1496,10 +1497,115 @@ TEST_P(sortIdx, simple)
 }
 
 INSTANTIATE_TEST_CASE_P(Core, sortIdx, Combine(
-        Values(CV_8U, CV_8S, CV_16S, CV_32S, CV_32F, CV_64F), // depth
+        Values(CV_8U, CV_8S, CV_16U, CV_16S, CV_32S, CV_32F, CV_64F), // depth
         Values(SORT_EVERY_COLUMN, SORT_EVERY_ROW),
         Values(SORT_ASCENDING, SORT_DESCENDING),
-        Values(Size(3, 3), Size(16, 8)),
+        Values(Size(3, 3), Size(16, 8), Size(100, 10), Size(300, 5), Size(5, 300)),
+        ::testing::Bool()
+));
+
+
+typedef tuple<int, int, int, Size, bool> sort_accuracy_params;
+
+struct sort_accuracy : public ::testing::TestWithParam<sort_accuracy_params>
+{
+    int depth, sortDir, sortOrder;
+    Size sz;
+    bool useRoi;
+    cv::Mat src, dst;
+
+    void SetUp() override
+    {
+        depth = get<0>(GetParam());
+        sortDir = get<1>(GetParam());
+        sortOrder = get<2>(GetParam());
+        sz = get<3>(GetParam());
+        useRoi = get<4>(GetParam());
+    }
+
+    void generateData()
+    {
+        cv::RNG& rng = cvtest::TS::ptr()->get_rng();
+        double lo = 0, hi = 256;
+        if (depth == CV_8S || depth == CV_16U || depth == CV_16S)
+        {
+            lo = cvtest::getMinVal(depth);
+            hi = cvtest::getMaxVal(depth) + 1;
+        }
+        if (useRoi)
+        {
+            Mat srcWhole(sz.height + 2, sz.width + 3, depth);
+            cvtest::randUni(rng, srcWhole, Scalar::all(lo), Scalar::all(hi));
+            src = srcWhole(Rect(1, 1, sz.width, sz.height));
+            Mat dstWhole(sz.height + 2, sz.width + 3, depth, Scalar::all(0));
+            dst = dstWhole(Rect(2, 1, sz.width, sz.height));
+        }
+        else
+        {
+            src.create(sz, depth);
+            cvtest::randUni(rng, src, Scalar::all(lo), Scalar::all(hi));
+            dst.release();
+        }
+    }
+
+    template<typename T>
+    void validate()
+    {
+        int flags = sortDir | sortOrder;
+        bool isRow = (flags & SORT_EVERY_COLUMN) == 0;
+        int len  = isRow ? src.cols : src.rows;
+        int nseq = isRow ? src.rows : src.cols;
+
+        for (int i = 0; i < nseq; i++)
+        {
+            std::vector<T> ref(len);
+            if (isRow)
+                for (int j = 0; j < len; j++) ref[j] = src.at<T>(i, j);
+            else
+                for (int j = 0; j < len; j++) ref[j] = src.at<T>(j, i);
+
+            if ((flags & SORT_DESCENDING) == SORT_DESCENDING)
+                std::sort(ref.begin(), ref.end(), std::greater<T>());
+            else
+                std::sort(ref.begin(), ref.end());
+
+            for (int j = 0; j < len; j++)
+            {
+                T got = isRow ? dst.at<T>(i, j) : dst.at<T>(j, i);
+                ASSERT_EQ(ref[j], got) << "row/col=" << i << " pos=" << j
+                    << " depth=" << depth << " flags=" << flags;
+            }
+        }
+    }
+};
+
+TEST_P(sort_accuracy, simple)
+{
+    for (int iter = 0; iter < 5; iter++)
+    {
+        generateData();
+        int flags = sortDir | sortOrder;
+        cv::sort(src, dst, flags);
+        ASSERT_EQ(useRoi, dst.isSubmatrix());
+        switch (depth)
+        {
+        case CV_8U:  validate<uchar>();  break;
+        case CV_8S:  validate<schar>();  break;
+        case CV_16U: validate<ushort>(); break;
+        case CV_16S: validate<short>();  break;
+        case CV_32S: validate<int>();    break;
+        case CV_32F: validate<float>();  break;
+        case CV_64F: validate<double>(); break;
+        default: ASSERT_FALSE(true) << "Unsupported depth: " << depth;
+        }
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(Core, sort_accuracy, Combine(
+        Values(CV_8U, CV_8S, CV_16U, CV_16S, CV_32S, CV_32F, CV_64F),
+        Values(SORT_EVERY_COLUMN, SORT_EVERY_ROW),
+        Values(SORT_ASCENDING, SORT_DESCENDING),
+        Values(Size(3, 3), Size(16, 8), Size(100, 10), Size(300, 5), Size(5, 300)),
         ::testing::Bool()
 ));
 
@@ -1527,6 +1633,21 @@ TEST(Core_sortIdx, regression_8941)
     EXPECT_EQ(0, cvtest::norm(expected, result, NORM_INF)) <<
         "result=" << std::endl << result << std::endl <<
         "expected=" << std::endl << expected;
+}
+
+TEST(Core_sortIdx, empty_input)
+{
+    const Size sizes[] = { Size(0, 0), Size(5, 0), Size(0, 5) };
+    for (const Size& sz : sizes)
+    {
+        for (int flags : { SORT_EVERY_ROW, SORT_EVERY_COLUMN })
+        {
+            Mat src(sz, CV_32F), dst;
+            ASSERT_NO_THROW(cv::sortIdx(src, dst, flags)) << "size=" << sz << " flags=" << flags;
+            EXPECT_EQ(src.size(), dst.size());
+            EXPECT_EQ(CV_32S, dst.type());
+        }
+    }
 }
 
 TEST(Core_Mat, augmentation_operations_9688)
@@ -1561,6 +1682,37 @@ TEST(Core_MatExpr, empty_check_15760)
     EXPECT_THROW(Mat c = Mat().cross(Mat()), cv::Exception);
 }
 
+// https://github.com/opencv/opencv/issues/23577
+// A scalar passed to Mat::mul() binds to _InputArray(const double&), i.e. to a temporary
+// double on the caller's stack. The returned MatExpr used to keep a Mat header pointing at
+// that stack slot after it died. The helpers are called through volatile function pointers
+// so they cannot be inlined, which makes the stale-stack read deterministic.
+MatExpr makeScalarMulExpr(const Mat& m, double scale)
+{
+    return m.mul(scale);
+}
+
+void overwriteStackFrame()
+{
+    volatile double buf[256];
+    for (int i = 0; i < 256; i++)
+        buf[i] = -1.0;
+    (void)buf;
+}
+
+TEST(Core_MatExpr, mul_scalar_use_after_scope_23577)
+{
+    MatExpr (*volatile makeExprFn)(const Mat&, double) = makeScalarMulExpr;
+    void (*volatile overwriteFn)() = overwriteStackFrame;
+
+    Mat m(2, 3, CV_32FC1, Scalar::all(3.0f));
+    MatExpr e = makeExprFn(m, 7.0);
+    overwriteFn();
+    Mat res = e;
+
+    EXPECT_EQ(0, cvtest::norm(res, Mat(2, 3, CV_32FC1, Scalar::all(21.0f)), NORM_INF));
+}
+
 TEST(Core_Arithm, scalar_handling_19599)  // https://github.com/opencv/opencv/issues/19599 (OpenCV 4.x+ only)
 {
     Mat a(1, 1, CV_32F, Scalar::all(1));
@@ -1569,6 +1721,33 @@ TEST(Core_Arithm, scalar_handling_19599)  // https://github.com/opencv/opencv/is
     EXPECT_NO_THROW(cv::multiply(a, b, c));
     EXPECT_EQ(1, c.cols);
     EXPECT_EQ(1, c.rows);
+}
+
+TEST(Core_ExtractChannel, twoChannel8uSubmatrix)
+{
+    Mat sourceStorage(5, 37, CV_8UC2);
+    randu(sourceStorage, 0, 256);
+    Mat source = sourceStorage(Rect(3, 1, 31, 3));
+    ASSERT_FALSE(source.isContinuous());
+
+    for (int channel = 0; channel < 2; ++channel)
+    {
+        Mat destinationStorage(5, 37, CV_8UC1, Scalar::all(0));
+        Mat destination = destinationStorage(Rect(3, 1, source.cols, source.rows));
+        Mat expected(source.size(), CV_8UC1);
+        ASSERT_FALSE(destination.isContinuous());
+
+        for (int row = 0; row < source.rows; ++row)
+        {
+            const uchar* sourceRow = source.ptr<uchar>(row);
+            uchar* expectedRow = expected.ptr<uchar>(row);
+            for (int column = 0; column < source.cols; ++column)
+                expectedRow[column] = sourceRow[column * 2 + channel];
+        }
+
+        extractChannel(source, destination, channel);
+        EXPECT_EQ(0, cvtest::norm(expected, destination, NORM_INF));
+    }
 }
 
 // https://github.com/opencv/opencv/issues/24163

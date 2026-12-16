@@ -1416,6 +1416,24 @@ template<typename R> struct TheTest
 
         return *this;
     }
+
+    TheTest & test_float_rounding()
+    {
+        Data<R> inputData;
+        inputData[0] = 2.5f;
+        inputData[1] = 3.5f;
+        inputData[2] = -2.5f;
+        inputData[3] = -3.5f;
+        R input = inputData;
+        Data<typename V_RegTraits<R>::round_reg> result = v_round(input);
+
+        EXPECT_EQ(cvRound(2.5f), result[0]);
+        EXPECT_EQ(cvRound(3.5f), result[1]);
+        EXPECT_EQ(cvRound(-2.5f), result[2]);
+        EXPECT_EQ(cvRound(-3.5f), result[3]);
+
+        return *this;
+    }
 #if (CV_SIMD_64F || CV_SIMD_SCALABLE_64F)
     TheTest & test_round_pair_f64()
     {
@@ -1487,6 +1505,33 @@ template<typename R> struct TheTest
         return *this;
     }
 
+    // exact for the full int32 range; float32's 24-bit mantissa would corrupt |x| > 2^24
+    TheTest & test_cvt64_int32_precision()
+    {
+#if (CV_SIMD_64F || CV_SIMD_SCALABLE_64F)
+        typedef v_float64 Rt;
+        // min()+1, not min(): min() is a power of two and converts exactly even with the old bug
+        Data<R> dataA(std::numeric_limits<LaneType>::max()),
+                dataB(std::numeric_limits<LaneType>::min() + 1);
+        R a = dataA, b = dataB;
+        Rt (*volatile cvt)(const R&) = v_cvt_f64;
+        Rt (*volatile cvt_high)(const R&) = v_cvt_f64_high;
+        Rt loA = cvt(a), hiA = cvt_high(a);
+        Rt loB = cvt(b), hiB = cvt_high(b);
+        Data<Rt> resLoA = loA, resHiA = hiA, resLoB = loB, resHiB = hiB;
+        int n = std::min<int>(VTraits<Rt>::vlanes(), VTraits<R>::vlanes());
+        for (int i = 0; i < n; ++i)
+        {
+            SCOPED_TRACE(cv::format("i=%d", i));
+            EXPECT_EQ((double)dataA[i], resLoA[i]);
+            EXPECT_EQ((double)dataA[i], resHiA[i]);
+            EXPECT_EQ((double)dataB[i], resLoB[i]);
+            EXPECT_EQ((double)dataB[i], resHiB[i]);
+        }
+#endif
+        return *this;
+    }
+
     TheTest & test_cvt64_double()
     {
 #if (CV_SIMD_64F || CV_SIMD_SCALABLE_64F)
@@ -1519,9 +1564,8 @@ template<typename R> struct TheTest
         R v = dataV, a = dataA, b = dataB, c = dataC, d = dataD;
 
         Data<R> res = v_matmul(v, a, b, c, d);
-        // for (int i = 0; i < VTraits<R>::vlanes(); i += 4)
-        // {
-            int i = 0;
+        for (int i = 0; i < VTraits<R>::vlanes(); i += 4)
+        {
             for (int j = i; j < i + 4; ++j)
             {
                 SCOPED_TRACE(cv::format("i=%d j=%d", i, j));
@@ -1531,12 +1575,11 @@ template<typename R> struct TheTest
                              + dataV[i + 3] * dataD[j];
                 EXPECT_COMPARE_EQ(val, res[j]);
             }
-        // }
+        }
 
         Data<R> resAdd = v_matmuladd(v, a, b, c, d);
-        // for (int i = 0; i < VTraits<R>::vlanes(); i += 4)
-        // {
-            i = 0;
+        for (int i = 0; i < VTraits<R>::vlanes(); i += 4)
+        {
             for (int j = i; j < i + 4; ++j)
             {
                 SCOPED_TRACE(cv::format("i=%d j=%d", i, j));
@@ -1546,7 +1589,7 @@ template<typename R> struct TheTest
                              + dataD[j];
                 EXPECT_COMPARE_EQ(val, resAdd[j]);
             }
-        // }
+        }
         return *this;
     }
 
@@ -2259,6 +2302,7 @@ void test_hal_intrin_int32()
         .test_broadcast_element<0>().test_broadcast_element<1>()
         .test_float_cvt32()
         .test_float_cvt64()
+        .test_cvt64_int32_precision()
         .test_transpose()
         .test_extract_highest()
         .test_broadcast_highest()
@@ -2331,6 +2375,7 @@ void test_hal_intrin_float32()
         .test_mask()
         .test_unpack()
         .test_float_math()
+        .test_float_rounding()
         .test_float_cvt64()
         .test_matmul()
         .test_transpose()

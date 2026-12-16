@@ -540,6 +540,142 @@ TEST(Core_InputOutput, FileStorageSpaces)
     EXPECT_EQ(0, remove(fileName.c_str()));
 }
 
+TEST(Core_InputOutput, FileStorage_state_after_release)
+{
+    cv::FileStorage fs("dummy.yml", cv::FileStorage::WRITE | cv::FileStorage::MEMORY);
+    fs.startWriteStruct("m", cv::FileNode::MAP);
+    ASSERT_NE(cv::FileStorage::UNDEFINED, fs.state);
+    fs.release();
+    EXPECT_EQ(cv::FileStorage::UNDEFINED, fs.state);
+
+    ASSERT_TRUE(fs.open("dummy.yml", cv::FileStorage::WRITE | cv::FileStorage::MEMORY));
+    fs.startWriteStruct("m", cv::FileNode::MAP);
+    fs.releaseAndGetString();
+    EXPECT_EQ(cv::FileStorage::UNDEFINED, fs.state);
+
+    ASSERT_TRUE(fs.open("dummy.yml", cv::FileStorage::WRITE | cv::FileStorage::MEMORY));
+    ASSERT_NE(cv::FileStorage::UNDEFINED, fs.state);
+    std::string missing = cv::tempfile(".yml");
+    remove(missing.c_str());
+    EXPECT_FALSE(fs.open(missing, cv::FileStorage::READ));
+    EXPECT_EQ(cv::FileStorage::UNDEFINED, fs.state);
+}
+
+TEST(Core_InputOutput, FileStorage_release_with_delayed_base64_sequence)
+{
+    const int flags = cv::FileStorage::WRITE | cv::FileStorage::MEMORY | cv::FileStorage::BASE64;
+    cv::FileStorage fs("dummy.yml", flags);
+    fs.write("a", 1);
+    fs.startWriteStruct("s", cv::FileNode::SEQ);  // delayed: Base64 or not is decided by the next write
+    cv::FileStorage reader(fs.releaseAndGetString(), cv::FileStorage::READ | cv::FileStorage::MEMORY);
+    EXPECT_EQ(1, (int)reader["a"]);
+    ASSERT_TRUE(reader["s"].isSeq());
+    EXPECT_EQ((size_t)0, reader["s"].size());
+
+    // the storage is reusable, and a delayed sequence closed by hand is written as an empty sequence
+    ASSERT_TRUE(fs.open("dummy.yml", flags));
+    fs.startWriteStruct("t", cv::FileNode::SEQ);
+    EXPECT_NO_THROW(fs.endWriteStruct());
+    EXPECT_NO_THROW(fs << "u" << "[" << "]");
+    fs.write("b", 2);
+    ASSERT_TRUE(reader.open(fs.releaseAndGetString(), cv::FileStorage::READ | cv::FileStorage::MEMORY));
+    ASSERT_TRUE(reader["t"].isSeq());
+    EXPECT_EQ((size_t)0, reader["t"].size());
+    ASSERT_TRUE(reader["u"].isSeq());
+    EXPECT_EQ((size_t)0, reader["u"].size());
+    EXPECT_EQ(2, (int)reader["b"]);
+}
+
+TEST(Core_InputOutput, FileStorage_base64_raw_write_into_map)
+{
+    // raw data has no key, so a map rejects it, as without BASE64
+    const int data[3] = {1, 2, 3};
+    cv::FileStorage fs("dummy.yml", cv::FileStorage::WRITE | cv::FileStorage::MEMORY | cv::FileStorage::BASE64);
+    EXPECT_THROW(fs.writeRaw("i", data, sizeof(data)), cv::Exception);
+    fs.startWriteStruct("m", cv::FileNode::MAP);
+    fs.startWriteStruct("e", cv::FileNode::MAP);
+    fs.endWriteStruct();
+    EXPECT_THROW(fs.writeRaw("i", data, sizeof(data)), cv::Exception);
+    fs.write("k", 1);
+    fs.endWriteStruct();
+    EXPECT_THROW(fs.writeRaw("i", data, sizeof(data)), cv::Exception);
+    fs.write("b", 2);
+    cv::FileStorage reader(fs.releaseAndGetString(), cv::FileStorage::READ | cv::FileStorage::MEMORY);
+    EXPECT_EQ(1, (int)reader["m"]["k"]);
+    EXPECT_EQ(2, (int)reader["b"]);
+}
+
+TEST(Core_InputOutput, FileStorage_unbalanced_endWriteStruct)
+{
+    cv::FileStorage fs("dummy.yml", cv::FileStorage::WRITE | cv::FileStorage::MEMORY);
+    EXPECT_THROW(fs.endWriteStruct(), cv::Exception);
+
+    // the failed call leaves the storage usable
+    fs.startWriteStruct("m", cv::FileNode::MAP);
+    fs.write("k", 1);
+    fs.endWriteStruct();
+    EXPECT_THROW(fs.endWriteStruct(), cv::Exception);
+    try
+    {
+        fs << "}";
+        ADD_FAILURE() << "an extra closing bracket was accepted";
+    }
+    catch (const cv::Exception& e)
+    {
+        EXPECT_EQ(cv::Error::StsError, e.code);  // the "Extra closing" check, not the assertion in endWriteStruct()
+    }
+    cv::FileStorage reader(fs.releaseAndGetString(), cv::FileStorage::READ | cv::FileStorage::MEMORY);
+    EXPECT_EQ(1, (int)reader["m"]["k"]);
+}
+
+// A throwing destructor terminates the process, so these tests end the run if the exception escapes.
+TEST(Core_InputOutput, FileStorage_write_struct_context_closed_by_hand)
+{
+    cv::FileStorage fs("dummy.yml", cv::FileStorage::WRITE | cv::FileStorage::MEMORY);
+    {
+        cv::internal::WriteStructContext ctx(fs, "m", cv::FileNode::MAP);
+        fs.endWriteStruct();  // the destructor of ctx finds nothing to close
+    }
+    fs.write("k", 1);
+    cv::FileStorage reader(fs.releaseAndGetString(), cv::FileStorage::READ | cv::FileStorage::MEMORY);
+    ASSERT_TRUE(reader["m"].isMap());
+    EXPECT_EQ(1, (int)reader["k"]);
+}
+
+TEST(Core_InputOutput, FileStorage_base64_write_vector_with_empty_name)
+{
+    // the emitter rejects the empty key of the delayed sequence, then the destructor of the context finds nothing to close
+    const std::vector<int> vec(3, 1);
+    cv::FileStorage fs("dummy.yml", cv::FileStorage::WRITE | cv::FileStorage::MEMORY | cv::FileStorage::BASE64);
+    EXPECT_THROW(cv::write(fs, "", vec), cv::Exception);
+    fs.write("k", 1);
+    cv::FileStorage reader(fs.releaseAndGetString(), cv::FileStorage::READ | cv::FileStorage::MEMORY);
+    EXPECT_EQ(1, (int)reader["k"]);
+}
+
+TEST(Core_InputOutput, FileStorage_destructor_with_rejected_delayed_sequence)
+{
+    // the delayed sequence has an empty key, so the first release in the destructor throws
+    const char* const exts[] = { ".yml", ".json", ".xml" };
+    for (const char* ext : exts)
+    {
+        const std::string fname = cv::tempfile(ext);
+        SCOPED_TRACE(fname);
+        {
+            cv::FileStorage fs(fname, cv::FileStorage::WRITE | cv::FileStorage::BASE64);
+            fs.write("a", 1);
+            fs.write("b", 2);
+            fs.startWriteStruct("", cv::FileNode::SEQ);
+        }
+        {
+            cv::FileStorage reader(fname, cv::FileStorage::READ);  // a JSON file without its closing bracket throws here
+            EXPECT_EQ(1, (int)reader["a"]);
+            EXPECT_EQ(2, (int)reader["b"]);
+        }
+        EXPECT_EQ(0, remove(fname.c_str()));  // fails on Windows if the file is still open
+    }
+}
+
 struct data_t
 {
     typedef uchar  u;
@@ -805,6 +941,61 @@ TEST(Core_InputOutput, filestorage_heap_overflow)
     // This just shouldn't segfault, otherwise it's fine
     EXPECT_ANY_THROW(FileStorage(name, FileStorage::READ));
     EXPECT_EQ(0, remove(name.c_str()));
+}
+
+TEST(Core_InputOutput, filestorage_nd_matrix_too_many_dims)
+{
+    // A declared dimension count above CV_MAX_DIM used to write the sizes list
+    // past the fixed-size sizes[CV_MAX_DIM] stack buffer in cv::read().
+    std::string sizes;
+    for (int i = 0; i < CV_MAX_DIM + 8; i++)
+        sizes += "2, ";
+    sizes += "2";
+
+    const std::string content =
+        "%YAML:1.0\n---\n"
+        "m: !!opencv-nd-matrix\n"
+        "   sizes: [ " + sizes + " ]\n"
+        "   dt: f\n"
+        "   data: [ 0., 0. ]\n"
+        "sm: !!opencv-sparse-matrix\n"
+        "   sizes: [ " + sizes + " ]\n"
+        "   dt: f\n"
+        "   data: [ ]\n";
+
+    FileStorage fs(content, FileStorage::READ | FileStorage::MEMORY);
+
+    Mat m;
+    EXPECT_ANY_THROW(fs["m"] >> m);
+
+    SparseMat sm;
+    EXPECT_ANY_THROW(fs["sm"] >> sm);
+}
+
+TEST(Core_InputOutput, filestorage_matrix_dt_too_long)
+{
+    // A "dt" string with many distinct adjacent types makes decodeFormat()
+    // emit more pairs than the caller buffer holds. decodeSimpleFormat() sized
+    // its fmt_pairs buffer as CV_FS_MAX_FMT_PAIRS ints while decodeFormat writes
+    // up to 2*CV_FS_MAX_FMT_PAIRS ints, so a long enough dt wrote past the stack
+    // buffer before the length guard could reject it.
+    // CV_FS_MAX_FMT_PAIRS is 128; well over 2x that many distinct pairs.
+    std::string dt;
+    for (int i = 0; i < 300; i++)
+        dt += (i & 1) ? 'c' : 'u';
+
+    const std::string content =
+        "%YAML:1.0\n---\n"
+        "m: !!opencv-matrix\n"
+        "   rows: 1\n"
+        "   cols: 1\n"
+        "   dt: \"" + dt + "\"\n"
+        "   data: [ 0 ]\n";
+
+    FileStorage fs(content, FileStorage::READ | FileStorage::MEMORY);
+
+    Mat m;
+    EXPECT_ANY_THROW(fs["m"] >> m);
 }
 
 TEST(Core_InputOutput, filestorage_base64_valid_call)
@@ -1688,6 +1879,13 @@ TEST(Core_InputOutput, FileStorage_YAML_empty_key)
     ASSERT_EQ(0, std::remove(fileName.c_str()));
 }
 
+TEST(Core_InputOutput, FileStorage_YAML_dash_line_after_first_document)
+{
+    // a line that starts with '-' but is not '---' after the first document
+    const std::string content = "%YAML:1.0\n---\na: 1\n...\n- 2\n";
+    EXPECT_THROW(FileStorage(content, FileStorage::READ | FileStorage::MEMORY), cv::Exception);
+}
+
 TEST(Core_InputOutput, FileStorage_write_to_sequence)
 {
     const std::vector<std::string> formatExts = { ".yml", ".json", ".xml" };
@@ -2099,6 +2297,24 @@ TEST(Core_InputOutput, FileStorage_int64_26829)
     }
 }
 
+TEST(Core_InputOutput, FileStorage_read_bigint_as_real_29363)
+{
+    // An integer above INT_MAX (e.g. from externally-produced json/yaml/xml) must
+    // convert to float/double without truncating to int32. Regression for #29363.
+    String content =
+        "%YAML:1.0\n"
+        "a: 6662329666\n"   // ~6.6e9, exact in double
+        "b: -9876543210\n"
+        "c: 4294967296\n";  // 2^32, exact in double and float
+    FileStorage fs(content, FileStorage::READ | FileStorage::MEMORY);
+
+    EXPECT_EQ(6662329666.0,  (double)fs["a"]);
+    EXPECT_EQ(-9876543210.0, (double)fs["b"]);
+    EXPECT_EQ(4294967296.0,  (double)fs["c"]);
+    EXPECT_EQ(4294967296.0f, (float)fs["c"]);
+    EXPECT_EQ((int64_t)6662329666LL, (int64_t)fs["a"]);  // int64 path unchanged
+}
+
 template <typename T>
 T fsWriteRead(const T& expectedValue, const char* ext)
 {
@@ -2155,5 +2371,32 @@ TEST_P(FileStorage_exact_type, long_int)
 INSTANTIATE_TEST_CASE_P(Core_InputOutput,
     FileStorage_exact_type, Values(".yml", ".xml", ".json", ".xml.gz", ".xml.gz0", ".xml.gz9")
 );
+
+TEST(Core_InputOutput, filestorage_read_uppercase_exponent)
+{
+    // JSON, YAML and XML all allow an upper-case exponent marker. A number whose
+    // mantissa has no '.' was only read as a real for a lower-case 'e', so "1E5"
+    // was read as the integer 1 followed by stray "E5".
+    const char* contents[] = {
+        "{\n  \"a\": 1E5,\n  \"b\": -3E-2,\n  \"c\": 1e5\n}\n",
+        "%YAML:1.0\n---\na: 1E5\nb: -3E-2\nc: 1e5\n",
+        "<?xml version=\"1.0\"?>\n<opencv_storage>\n<a>1E5</a>\n<b>-3E-2</b>\n<c>1e5</c>\n</opencv_storage>\n",
+    };
+    for (const char* content : contents)
+    {
+        SCOPED_TRACE(content);
+        double a = 0, b = 0, c = 0;
+        ASSERT_NO_THROW({
+            FileStorage fs(content, FileStorage::READ | FileStorage::MEMORY);
+            EXPECT_TRUE(fs["a"].isReal());
+            fs["a"] >> a;
+            fs["b"] >> b;
+            fs["c"] >> c;
+        });
+        EXPECT_EQ(1e5, a);
+        EXPECT_EQ(-3e-2, b);
+        EXPECT_EQ(1e5, c);
+    }
+}
 
 }} // namespace

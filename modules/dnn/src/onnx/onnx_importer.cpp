@@ -24,6 +24,7 @@
 
 #include <array>
 #include <iostream>
+#include <set>
 #include <fstream>
 #include <string>
 #include <limits>
@@ -59,6 +60,7 @@ template <typename T>
 static T getScalarFromMat(Mat m)
 {
     CV_Assert(m.total() == 1);
+    CV_CheckTypeEQ(m.type(), cv::traits::Type<T>::value, "DNN/ONNX: scalar Mat type mismatch");
     return m.at<T>(0);
 }
 
@@ -118,6 +120,8 @@ protected:
 
     std::map<std::string, Mat> constBlobs;
     std::map<std::string, TensorInfo> constBlobsExtraInfo;
+
+    std::set<std::string> dynamicQuantScaleZpOutputs;  // Byte-encoded scale/zp tensors produced by DynamicQuantizeLinear.
 
     std::map<std::string, MatShape> outShapes;  // List of internal blobs shapes.
     bool hasDynamicShapes;  // Whether the model has inputs with dynamic shapes
@@ -197,11 +201,13 @@ private:
     void parseLayerNorm            (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
     void parseTopK                 (LayerParams& LayerParams, const opencv_onnx::NodeProto& node_proto);
     void parseSimpleLayers         (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
+    void parseGelu                 (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
     void parseEinsum               (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
 
     // Domain: com.microsoft
     // URL: https://github.com/microsoft/onnxruntime/blob/master/docs/ContribOperators.md
     void parseQuantDequant         (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
+    void parseDynamicQuantizeLinear (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
     void parseQConv                (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
     void parseQMatMul              (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
     void parseQEltwise             (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
@@ -483,13 +489,30 @@ LayerParams ONNXImporter::getLayerParams(const opencv_onnx::NodeProto& node_prot
                 {
                     // Convolution or pooling.
                     CV_Assert(attribute_proto.ints_size() == 2 || attribute_proto.ints_size() == 4 || attribute_proto.ints_size() == 6);
-                    lp.set("pad", parse(attribute_proto.ints()));
+                    // MaxUnpool reads a 2-element "pad" as (w, h), so keep
+                    // it on the old path (gh-31140).
+                    if (attribute_proto.ints_size() == 2 && node_proto.op_type() != "MaxUnpool")
+                    {
+                        // 1D convolution or pooling: pass the begin/end pads of
+                        // the single spatial axis separately via pad_t/pad_b.
+                        lp.set("pad_t", saturate_cast<int32_t>(attribute_proto.ints(0)));
+                        lp.set("pad_b", saturate_cast<int32_t>(attribute_proto.ints(1)));
+                        lp.set("pad_l", 0);
+                        lp.set("pad_r", 0);
+                    }
+                    else
+                    {
+                        lp.set("pad", parse(attribute_proto.ints()));
+                    }
                 }
             }
             else if(attribute_name == "auto_pad")
             {
-                if (attribute_proto.s() == "SAME_UPPER" || attribute_proto.s() == "SAME_LOWER") {
-                    lp.set("pad_mode",  "SAME");
+                if (attribute_proto.s() == "SAME_UPPER") {
+                    lp.set("pad_mode", "SAME");
+                }
+                else if (attribute_proto.s() == "SAME_LOWER") {
+                    lp.set("pad_mode", "SAME_LOWER");
                 }
                 else if (attribute_proto.s() == "VALID") {
                     lp.set("pad_mode", "VALID");
@@ -727,6 +750,7 @@ static bool ifInt8Output(const String& layerType)
     // ai.onnx opset 15
     static std::vector<String> input8output8List = {
             "QuantizeLinear",
+            "DynamicQuantizeLinear",
             "QLinearAdd",
             "QLinearMul",
             "QLinearAveragePool",
@@ -1130,7 +1154,10 @@ void ONNXImporter::parseAveragePool(LayerParams& layerParams, const opencv_onnx:
     layerParams.type = "Pooling";
     layerParams.set("pool", "AVE");
     setCeilMode(layerParams);
-    layerParams.set("ave_pool_padded_area", framework_name == "pytorch");
+    // count_include_pad says whether padded values count towards the kernel area.
+    // Keep the previous producer-based default when the attribute is missing.
+    const bool countIncludePad = layerParams.get<int>("count_include_pad", framework_name == "pytorch") != 0;
+    layerParams.set("ave_pool_padded_area", countIncludePad);
     addLayer(layerParams, node_proto);
 }
 
@@ -1189,17 +1216,21 @@ void ONNXImporter::parseReduce(LayerParams& layerParams, const opencv_onnx::Node
 
     // "axes" is turned to one of the inputs since opset 18,
     // except for ReduceSum, which has "axes" input since opset 13.
-    if (!layerParams.has("axes") && num_inputs == 2 && constBlobs.find(node_proto.input(1)) != constBlobs.end()) {
-        Mat mat_axes = getBlob(node_proto, 1);
-        int num_axes = mat_axes.total();
-        std::vector<int> axes(num_axes);
-        for (int i = 0; i < num_axes; ++i)
-            axes[i] = mat_axes.at<int>(i);
-        layerParams.set("axes", DictValue::arrayInt(&axes[0], num_axes));
+    if (!layerParams.has("axes") && num_inputs == 2 && !node_proto.input(1).empty()) {
+        if (constBlobs.find(node_proto.input(1)) != constBlobs.end()) {
+            Mat mat_axes = getBlob(node_proto, 1);
+            int num_axes = mat_axes.total();
+            std::vector<int> axes(num_axes);
+            for (int i = 0; i < num_axes; ++i)
+                axes[i] = mat_axes.at<int>(i);
+            layerParams.set("axes", DictValue::arrayInt(&axes[0], num_axes));
+        } else {
+            CV_Error(Error::StsNotImplemented, "DNN/ONNX: Non-constant axes in Reduce layers are not supported");
+        }
     }
 
     layerParams.type = "Reduce";
-    addLayer(layerParams, node_proto);
+    addLayer(layerParams, node_proto, 1);
 }
 
 void ONNXImporter::parseSlice(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
@@ -1748,6 +1779,8 @@ void ONNXImporter::parseGRU(LayerParams& layerParams, const opencv_onnx::NodePro
 
     MatShape gruShape = outShapes[node_proto.output(0)];
 
+    CV_CheckFalse(gruShape.empty(), "ERROR outShapes[node_proto.output(0)] is empty");
+
     // Add fake 1 as it is done in ONNX
     gruShape.insert(gruShape.begin() + 1, 1);
 
@@ -2044,6 +2077,11 @@ void ONNXImporter::parseConvTranspose(LayerParams& layerParams, const opencv_onn
 {
     CV_Assert(node_proto.input_size() >= 2);
     layerParams.type = "Deconvolution";
+    if (layerParams.has("pad_mode") && layerParams.get<String>("pad_mode") == "SAME_LOWER")
+    {
+        CV_LOG_WARNING(NULL, "DNN/ONNXImporter: ConvTranspose with auto_pad=SAME_LOWER is not supported and will be computed as SAME_UPPER");
+        layerParams.set("pad_mode", "SAME");
+    }
     for (int j = 1; j < node_proto.input_size(); j++) {
         layerParams.blobs.push_back(getBlob(node_proto, j));
     }
@@ -2673,6 +2711,24 @@ void ONNXImporter::parseGatherElements(LayerParams& layerParams, const opencv_on
     addLayer(layerParams, node_proto);
 }
 
+// Both folded Concat paths reshape every constant to the largest input rank.
+// The selected axis must also exist in each source before its dimension is read.
+static void reshapeFoldedConcatInputs(std::vector<Mat>& inputs, const MatShape& inputShape, int axis)
+{
+    const int inputDims = static_cast<int>(inputShape.size());
+    CV_Check(axis, axis >= -inputDims && axis < inputDims, "DNN/ONNX: Concat axis is outside input rank");
+    axis = normalize_axis(axis, inputDims);
+    for (size_t i = 0; i < inputs.size(); ++i)
+    {
+        const MatShape sourceShape = shape(inputs[i]);
+        CV_CheckLT(axis, static_cast<int>(sourceShape.size()), "DNN/ONNX: Concat axis exceeds an input rank");
+        MatShape targetShape = inputShape;
+        targetShape[axis] = sourceShape[axis];
+        CV_CheckEQ(total(targetShape), total(sourceShape), "");
+        inputs[i] = inputs[i].reshape(0, targetShape);
+    }
+}
+
 void ONNXImporter::parseConcat(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
 {
     bool hasVariableInps = false;
@@ -2705,15 +2761,7 @@ void ONNXImporter::parseConcat(LayerParams& layerParams, const opencv_onnx::Node
         }
 
         // Concat-1 has default value for axis is 1: https://github.com/onnx/onnx/blob/master/docs/Changelog.md#Concat-1
-        int axis = layerParams.get<int>("axis", 1);
-        axis = normalize_axis(axis, inputShape.size());
-        for (size_t i = 0; i < inputs.size(); ++i)
-        {
-            MatShape targetShape = inputShape;
-            targetShape[axis] = shape(inputs[i])[axis];
-            CV_CheckEQ(total(targetShape), total(shape(inputs[i])), "");
-            inputs[i] = inputs[i].reshape(0, targetShape);
-        }
+        reshapeFoldedConcatInputs(inputs, inputShape, layerParams.get<int>("axis", 1));
         runLayer(layerParams, inputs, concatenated);
 
         CV_Assert(concatenated.size() == 1);
@@ -2780,6 +2828,7 @@ void ONNXImporter::parseResize(LayerParams& layerParams, const opencv_onnx::Node
         CV_CheckEQ(scales.total(), (size_t)4, "HCHW layout is expected");
         layerParams.set("zoom_factor_y", scales.at<float>(2));
         layerParams.set("zoom_factor_x", scales.at<float>(3));
+        layerParams.set("zoom_factor_is_scale", true);
     }
     else if (node_proto.input_size() >= 4)  // opset-11 [x, roi, scales, sizes] or opset-13: input = [X, "", "", sizes]
     {
@@ -2852,6 +2901,7 @@ void ONNXImporter::parseUpsample(LayerParams& layerParams, const opencv_onnx::No
             CV_Assert(scales.total() == 4);
             layerParams.set("zoom_factor_y", scales.at<float>(2));
             layerParams.set("zoom_factor_x", scales.at<float>(3));
+            layerParams.set("zoom_factor_is_scale", true);
         }
     }
     replaceLayerParam(layerParams, "mode", "interpolation");
@@ -3132,13 +3182,14 @@ void ONNXImporter::parseTile(LayerParams& layerParams, const opencv_onnx::NodePr
         // input2 in tile-1: axis, 1d tensor of shape [1]
         Mat input2_blob = getBlob(node_proto, 2);
         CV_CheckEQ(input2_blob.total(), 1ull, "ONNX/Tile: axis must be a 0D tensor or 1D tensor of shape [1].");
-        int axis = input2_blob.at<int>(0);
+        int axis = normalize_axis(input2_blob.at<int>(0), input0_dims);
         repeats_vec[axis] = tiles;
     }
     else
     {
         // input1 in tile>1: repeats
         CV_CheckEQ(input1_blob.dims, 2, "ONNX/Tile: repeats must be a 1D tensor."); // 1D tensor is represented as a 2D Mat
+        CV_CheckEQ((int)input1_blob.total(), input0_dims, "ONNX/Tile: repeats length must match the input rank.");
         for (int i = 0; i < input1_blob.total(); i++)
             repeats_vec[i] = input1_blob.at<int>(i);
     }
@@ -3217,6 +3268,16 @@ void ONNXImporter::parseTopK(LayerParams& layerParams, const opencv_onnx::NodePr
     }
 
     addLayer(layerParams, node_proto);
+}
+
+// Gelu(approximate='tanh') is 0.5*x*(1+tanh(sqrt(2/pi)*(x + 0.044715*x^3))), a different
+// function from the exact (erf-based) Gelu it is an approximation of. It has a layer of its
+// own, so route the attribute there instead of computing the exact form.
+void ONNXImporter::parseGelu(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
+{
+    if (layerParams.get<String>("approximate", "none") == "tanh")
+        layerParams.type = "GeluApproximation";
+    parseSimpleLayers(layerParams, node_proto);
 }
 
 void ONNXImporter::parseSimpleLayers(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
@@ -3344,11 +3405,17 @@ void ONNXImporter::parseQuantDequant(LayerParams& layerParams, const opencv_onnx
 
     // If scale is not defined as a constant blob, it is considered an external input.
     if(constBlobs.find(node_proto.input(1)) == constBlobs.end()){
+        // Scale produced by DynamicQuantizeLinear is byte-encoded (1x4 CV_8S); route to
+        // DequantizeDynamic which knows how to decode it.
+        if (layerParams.type == "Dequantize" &&
+            dynamicQuantScaleZpOutputs.count(node_proto.input(1)))
+            layerParams.type = "DequantizeDynamic";
         addLayer(layerParams, node_proto);
         return;
     }
 
     Mat scaleMat = getBlob(node_proto, 1);
+    CV_CheckTypeEQ(scaleMat.type(), CV_32F, "DNN/ONNX: scale tensor type must be CV_32F");
     if(scaleMat.total() > 1) is1D = true;
 
     Mat zpMat;
@@ -3401,6 +3468,21 @@ void ONNXImporter::parseQuantDequant(LayerParams& layerParams, const opencv_onnx
         addLayer(layerParams, node_proto);
 }
 
+void ONNXImporter::parseDynamicQuantizeLinear(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
+{
+    // DynamicQuantizeLinear (opset 11): 1 input (FP32 data), 3 outputs (UINT8/INT8 data, scale, zeropoint)
+    CV_Assert(node_proto.input_size() == 1);
+    layerParams.type = "QuantizeDynamic";
+    layerParams.set("depth", CV_8S);
+    // Outputs 1 (y_scale) and 2 (y_zero_point) use a byte-encoded convention (see
+    // quantization_utils.cpp); record their names so consumers can be routed properly.
+    if (node_proto.output_size() > 1 && !node_proto.output(1).empty())
+        dynamicQuantScaleZpOutputs.insert(node_proto.output(1));
+    if (node_proto.output_size() > 2 && !node_proto.output(2).empty())
+        dynamicQuantScaleZpOutputs.insert(node_proto.output(2));
+    addLayer(layerParams, node_proto);
+}
+
 void ONNXImporter::parseQConv(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto_)
 {
     opencv_onnx::NodeProto node_proto = node_proto_;
@@ -3409,6 +3491,25 @@ void ONNXImporter::parseQConv(LayerParams& layerParams, const opencv_onnx::NodeP
 
     float inp_sc = getScalarFromMat<float>(getBlob(node_proto, 1));
     int inp_zp = (int)getScalarFromMat<int8_t>(getBlob(node_proto, 2));
+
+    // Asymmetric pads are not supported by the int8 convolution, so route
+    // them through an explicit PaddingInt8 layer (gh-31140).
+    auto addPaddingInt8 = [&](const std::vector<int>& paddings)
+    {
+        LayerParams padLp;
+        padLp.name = layerParams.name + "/pad";
+        padLp.type = "PaddingInt8";
+        padLp.set("paddings", DictValue::arrayInt(&paddings[0], paddings.size()));
+        padLp.set("depth", CV_8S);
+        padLp.set("value", inp_zp);
+
+        opencv_onnx::NodeProto proto;
+        proto.add_input(node_proto.input(0));
+        proto.add_output(padLp.name);
+
+        addLayer(padLp, proto);
+        node_proto.set_input(0, padLp.name);
+    };
 
     if (layerParams.has("pad"))
     {
@@ -3433,25 +3534,29 @@ void ONNXImporter::parseQConv(LayerParams& layerParams, const opencv_onnx::NodeP
                 paddings.push_back(pads.get<int>(i));
                 paddings.push_back(pads.get<int>(dims + i));
             }
-            LayerParams padLp;
-            padLp.name = layerParams.name + "/pad";
-            padLp.type = "PaddingInt8";
-            padLp.set("paddings", DictValue::arrayInt(&paddings[0], paddings.size()));
-            padLp.set("depth", CV_8S);
-            padLp.set("value", inp_zp);
+            addPaddingInt8(paddings);
+        }
+    }
+    else if (layerParams.has("pad_t") && layerParams.has("pad_b"))
+    {
+        // 1D case: pads arrive via pad_t/pad_b instead of "pad" (gh-31140).
+        // Same escape hatch as above, with one spatial axis.
+        const int pad_t = layerParams.get<int>("pad_t");
+        const int pad_b = layerParams.get<int>("pad_b");
+        if (pad_t != pad_b)
+        {
+            std::vector<int> paddings = {0, 0, 0, 0, pad_t, pad_b};
+            addPaddingInt8(paddings);
 
-            opencv_onnx::NodeProto proto;
-            proto.add_input(node_proto.input(0));
-            proto.add_output(padLp.name);
-
-            addLayer(padLp, proto);
-            node_proto.set_input(0, padLp.name);
+            layerParams.set("pad_t", 0);
+            layerParams.set("pad_b", 0);
         }
     }
 
     Mat weights = getBlob(node_proto, 3);
     int outCn = weights.size[0];
     Mat w_scale = getBlob(node_proto, 4);
+    CV_CheckTypeEQ(w_scale.type(), CV_32F, "DNN/ONNX: scale tensor type must be CV_32F");
     CV_Assert(w_scale.total() == 1 || w_scale.total() == outCn);
     bool per_channel = w_scale.total() == outCn;
     Mat wt_sc = (w_scale.total() == outCn) ? w_scale : Mat(1, outCn, CV_32F, Scalar(w_scale.at<float>(0)));
@@ -3471,6 +3576,7 @@ void ONNXImporter::parseQConv(LayerParams& layerParams, const opencv_onnx::NodeP
     }
 
     layerParams.type = "ConvolutionInt8";
+    layerParams.set("depth", CV_8S);
     layerParams.set("num_output", outCn);
     layerParams.set("input_zeropoint", inp_zp);
     layerParams.set("input_scale",inp_sc);
@@ -3501,6 +3607,7 @@ void ONNXImporter::parseQMatMul(LayerParams& layerParams, const opencv_onnx::Nod
     int secondInpDims = weights.dims;
 
     Mat w_scale = getBlob(node_proto, 4);
+    CV_CheckTypeEQ(w_scale.type(), CV_32F, "DNN/ONNX: scale tensor type must be CV_32F");
     CV_Assert(w_scale.total() == 1 || w_scale.total() == outCn);
     bool per_channel = w_scale.total() == outCn ? true : false;
     Mat wt_sc = (w_scale.total() == outCn) ? w_scale : Mat(1, outCn, CV_32F, Scalar(w_scale.at<float>(0)));
@@ -3562,6 +3669,7 @@ void ONNXImporter::parseQGemm(LayerParams& layerParams, const opencv_onnx::NodeP
     int secondInpDims = weights.dims;
 
     Mat w_scale = getBlob(node_proto, 4);
+    CV_CheckTypeEQ(w_scale.type(), CV_32F, "DNN/ONNX: scale tensor type must be CV_32F");
     CV_Assert(w_scale.total() == 1 || w_scale.total() == outCn);
     bool per_channel = w_scale.total() == outCn;
     Mat wt_sc = (w_scale.total() == outCn) ? w_scale : Mat(1, outCn, CV_32F, Scalar(w_scale.at<float>(0)));
@@ -3894,14 +4002,7 @@ void ONNXImporter::parseQConcat(LayerParams& layerParams, const opencv_onnx::Nod
             inputs.push_back(blob);
         }
 
-        int axis = layerParams.get<int>("axis", 1);
-        for (size_t i = 0; i < inputs.size(); ++i)
-        {
-            MatShape targetShape = inputShape;
-            targetShape[axis] = shape(inputs[i])[axis];
-            CV_CheckEQ(total(targetShape), total(shape(inputs[i])), "");
-            inputs[i] = inputs[i].reshape(0, targetShape);
-        }
+        reshapeFoldedConcatInputs(inputs, inputShape, layerParams.get<int>("axis", 1));
         runLayer(layerParams, inputs, concatenated);
         CV_Assert(concatenated.size() == 1);
         addConstant(layerParams.name, concatenated[0]);
@@ -4044,15 +4145,17 @@ void ONNXImporter::buildDispatchMap_ONNX_AI(int opset_version)
     std::vector<std::string> simpleLayers{"Acos", "Acosh", "Asin", "Asinh", "Atan", "Atanh", "Ceil", "Celu", "Cos",
                                           "Cosh", "Dropout", "Erf", "Exp", "Floor", "HardSigmoid", "HardSwish",
                                           "Identity", "Log", "Round", "Reciprocal", "Selu", "Sign", "Sigmoid", "Sin", "Sinh",
-                                          "Softplus", "Softsign", "Shrink", "Sqrt", "Tan", "ThresholdedRelu", "Gelu",
+                                          "Softplus", "Softsign", "Shrink", "Sqrt", "Tan", "ThresholdedRelu",
                                           "GeluApproximation"};
     for (const auto& name : simpleLayers)
     {
         dispatch[name] = &ONNXImporter::parseSimpleLayers;
     }
+    dispatch["Gelu"] = &ONNXImporter::parseGelu;
 
     // ai.onnx: opset 10+
     dispatch["QuantizeLinear"] = dispatch["DequantizeLinear"] = &ONNXImporter::parseQuantDequant;
+    dispatch["DynamicQuantizeLinear"] = &ONNXImporter::parseDynamicQuantizeLinear;
     dispatch["QLinearConv"] = &ONNXImporter::parseQConv;
     dispatch["QLinearMatMul"] = &ONNXImporter::parseQMatMul;
 

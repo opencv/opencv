@@ -571,6 +571,10 @@ CV_EXPORTS_W Ptr<CalibrateDebevec> createCalibrateDebevec(int samples = 70, floa
 /** @brief Inverse camera response function is extracted for each brightness value by minimizing an objective
 function as linear system. This algorithm uses all image pixels.
 
+Brightness values that occur in none of the images get a response of 0. The curve is scaled so
+that the middle value is 1; if the middle value has no usable estimate, the nearest value that has
+one keeps its previous estimate instead.
+
 For more information see @cite RB99 .
  */
 class CV_EXPORTS_W CalibrateRobertson : public CalibrateCRF
@@ -612,13 +616,29 @@ public:
 /** @brief The resulting HDR image is calculated as weighted average of the exposures considering exposure
 values and camera response.
 
+Input images must be 1-channel or 3-channel (CV_8U, CV_16U, or CV_32F).
+
 For more information see @cite DM97 .
  */
 class CV_EXPORTS_W MergeDebevec : public MergeExposures
 {
 public:
+    /** @brief Merges images.
+
+    @param src vector of input images, all 1-channel or all 3-channel, CV_8U, CV_16U, or CV_32F
+    @param dst result image
+    @param times vector of exposure time values for each image
+    @param response 256x1 or 65536x1 matrix with inverse camera response function for each pixel value; it must
+    have the same number of channels as images (empty means a linear response)
+     */
     CV_WRAP virtual void process(InputArrayOfArrays src, OutputArray dst,
                                  InputArray times, InputArray response) CV_OVERRIDE = 0;
+    /** @brief Short version of process that uses a linear camera response.
+
+    @param src vector of input images, all 1-channel or all 3-channel, CV_8U, CV_16U, or CV_32F
+    @param dst result image
+    @param times vector of exposure time values for each image
+     */
     CV_WRAP virtual void process(InputArrayOfArrays src, OutputArray dst, InputArray times) = 0;
 };
 

@@ -829,6 +829,12 @@ TEST_P(Test_ONNX_layers, AveragePooling)
     testONNXModels("average_pooling");
 }
 
+// PyTorch model with count_include_pad=0: the attribute must override the producer-based default
+TEST_P(Test_ONNX_layers, AveragePooling_exclude_pad)
+{
+    testONNXModels("average_pooling_exclude_pad");
+}
+
 TEST_P(Test_ONNX_layers, MaxPooling3D)
 {
 #if defined(INF_ENGINE_RELEASE) && INF_ENGINE_VER_MAJOR_EQ(2022010000)
@@ -1077,6 +1083,12 @@ TEST_P(Test_ONNX_layers, Resize)
     if (backend == DNN_BACKEND_INFERENCE_ENGINE_NN_BUILDER_2019)
         applyTestTag(CV_TEST_TAG_DNN_SKIP_IE_NN_BUILDER);
     testONNXModels("resize_bilinear");
+}
+
+TEST_P(Test_ONNX_layers, Resize_bilinear_scale_not_exact)
+{
+    testONNXModels("resize_bilinear_scale_down_not_exact");
+    testONNXModels("resize_bilinear_scale_up_not_exact");
 }
 
 TEST_P(Test_ONNX_layers, ResizeUnfused)
@@ -1591,6 +1603,19 @@ TEST_P(Test_ONNX_layers, Conv1d_bias)
     testONNXModels("conv1d_bias");
 }
 
+TEST_P(Test_ONNX_layers, Conv1d_asymmetric_pads)
+{
+    // Conv1d with padding="same" and an even kernel: pads=[1, 2].
+    // The end pad must not be dropped (see gh-31140).
+    testONNXModels("conv1d_asym_pads");
+}
+
+TEST_P(Test_ONNX_layers, Conv1d_causal_pads)
+{
+    // Causal Conv1d (left padding only, folded into the Conv): pads=[4, 0].
+    testONNXModels("conv1d_causal_pads");
+}
+
 TEST_P(Test_ONNX_layers, Conv1d_variable_weight)
 {
     if (backend == DNN_BACKEND_CUDA)
@@ -1924,6 +1949,18 @@ TEST_P(Test_ONNX_layers, AvePool1d)
     testONNXModels("average_pooling_1d");
 }
 
+TEST_P(Test_ONNX_layers, MaxPool1d_asymmetric_pads)
+{
+    // MaxPool with kernel_shape=[3] and pads=[0, 2] (see gh-31140).
+    testONNXModels("maxpool1d_asym_pads");
+}
+
+TEST_P(Test_ONNX_layers, AvePool1d_asymmetric_pads)
+{
+    // AveragePool with kernel_shape=[3] and pads=[2, 0] (see gh-31140).
+    testONNXModels("averagepool1d_asym_pads");
+}
+
 TEST_P(Test_ONNX_layers, PoolConv1d)
 {
 #if defined(INF_ENGINE_RELEASE) && INF_ENGINE_VER_MAJOR_LT(2021040000)
@@ -2011,6 +2048,9 @@ TEST_P(Test_ONNX_layers, Quantized_Convolution)
         testONNXModels("quantized_conv_int8_weights", npy, 0.03, 0.5);
         testONNXModels("quantized_conv_per_channel_weights", npy, 0.06, 0.4);
         testONNXModels("quantized_conv_asymmetric_pads_int8_weights");
+        // 1D QLinearConv with pads=[2, 0]. The int8 conv rejects asymmetric
+        // pads, so the importer routes them through a PaddingInt8 layer.
+        testONNXModels("quantized_conv1d_asymmetric_pads");
     }
 
     {
@@ -2128,6 +2168,189 @@ TEST_P(Test_ONNX_layers, Quantized_Constant)
 {
     testONNXModels("quantized_constant", npy, 0.002, 0.008);
 }
+
+// Custom accuracy tests for DynamicQuantizeLinear.
+// Conformance tests are denylisted because the framework's single-dtype-per-layer
+// constraint prevents correct mixed-type (uint8 + float32) output blobs.
+// These tests reproduce the exact ONNX conformance test cases:
+//   test_dynamicquantizelinear, test_dynamicquantizelinear_max_adjusted,
+//   test_dynamicquantizelinear_min_adjusted
+// using direct layer invocation to verify quantize + dequantize correctness.
+
+// Helper: run QuantizeDynamic forward and verify outputs against ONNX spec.
+static void testDynamicQuantizeLinear(const float* inputData, int rows, int cols,
+                                      const uint8_t* expected_uint8, int numElements,
+                                      float expected_scale, uint8_t expected_zp_uint8)
+{
+    LayerParams qp;
+    qp.name = "test_quantize_dynamic";
+    qp.type = "QuantizeDynamic";
+    qp.set("depth", CV_8S);
+
+    Ptr<Layer> qlayer = LayerFactory::createLayerInstance("QuantizeDynamic", qp);
+    ASSERT_FALSE(qlayer.empty());
+
+    Mat input(rows, cols, CV_32F);
+    memcpy(input.ptr<float>(), inputData, numElements * sizeof(float));
+
+    std::vector<Mat> inputs = {input};
+    std::vector<Mat> outputs = {
+        Mat(rows, cols, CV_8S),
+        Mat(1, 4, CV_8S),   // scale: float encoded as 4 x int8 raw bytes
+        Mat(1, 1, CV_8S)    // zeropoint
+    };
+    std::vector<Mat> internals;
+
+    qlayer->forward(inputs, outputs, internals);
+
+    // Verify scale (decode from 4 raw bytes)
+    float decoded_sc;
+    memcpy(&decoded_sc, outputs[1].ptr(), sizeof(float));
+    EXPECT_NEAR(decoded_sc, expected_scale, 1e-6f) << "Scale mismatch";
+
+    // Verify zero point (stored as int8 = uint8_value - 128)
+    int8_t stored_zp = outputs[2].at<int8_t>(0);
+    int recovered_zp_uint8 = (int)stored_zp + 128;
+    EXPECT_EQ(recovered_zp_uint8, (int)expected_zp_uint8) << "Zero point mismatch";
+
+    // Verify quantized values (compare in uint8 space)
+    const int8_t* qdata = outputs[0].ptr<int8_t>();
+    for (int i = 0; i < numElements; i++)
+    {
+        int actual_uint8 = (int)qdata[i] + 128;
+        EXPECT_EQ(actual_uint8, (int)expected_uint8[i])
+            << "Quantized value mismatch at index " << i
+            << " (expected uint8=" << (int)expected_uint8[i]
+            << ", got uint8=" << actual_uint8 << ")";
+    }
+
+    // Verify round-trip: QuantizeDynamic -> DequantizeDynamic
+    {
+        LayerParams dp;
+        dp.name = "test_dequantize_dynamic";
+        dp.type = "DequantizeDynamic";
+
+        Ptr<Layer> dlayer = LayerFactory::createLayerInstance("DequantizeDynamic", dp);
+        ASSERT_FALSE(dlayer.empty());
+
+        std::vector<Mat> dq_inputs = {outputs[0], outputs[1], outputs[2]};
+        std::vector<Mat> dq_outputs = {Mat(rows, cols, CV_32F)};
+        std::vector<Mat> dq_internals;
+
+        dlayer->forward(dq_inputs, dq_outputs, dq_internals);
+
+        const float* outData = dq_outputs[0].ptr<float>();
+        for (int i = 0; i < numElements; i++)
+        {
+            EXPECT_NEAR(outData[i], inputData[i], 0.5f * expected_scale + 1e-6f)
+                << "Round-trip dequantized value mismatch at index " << i;
+        }
+    }
+}
+
+// test_dynamicquantizelinear: mixed positive/negative input
+// Input: [0, 2, -3, -2.5, 1.34, 0.5]
+// Expected: scale=0.0196078438, zp=153
+TEST_P(Test_ONNX_layers, DynamicQuantizeLinear_Basic)
+{
+    if (backend != DNN_BACKEND_OPENCV || target != DNN_TARGET_CPU)
+        return;
+
+    float X[] = {0.f, 2.f, -3.f, -2.5f, 1.34f, 0.5f};
+    float x_min = -3.f, x_max = 2.f;
+    float scale = (x_max - x_min) / 255.f;
+    uint8_t zp = saturate_cast<uchar>(cvRound(-x_min / scale));  // 153
+
+    uint8_t expected_Y[6];
+    for (int i = 0; i < 6; i++)
+        expected_Y[i] = saturate_cast<uchar>(cvRound(X[i] / scale) + (int)zp);
+
+    SCOPED_TRACE("test_dynamicquantizelinear");
+    testDynamicQuantizeLinear(X, 1, 6, expected_Y, 6, scale, zp);
+}
+
+// test_dynamicquantizelinear_max_adjusted: all negative input, max adjusted to 0
+// Input: [-1.0, -2.1, -1.3, -2.5, -3.34, -4.0]
+// Expected: scale=0.0156862754, zp=255
+TEST_P(Test_ONNX_layers, DynamicQuantizeLinear_MaxAdjusted)
+{
+    if (backend != DNN_BACKEND_OPENCV || target != DNN_TARGET_CPU)
+        return;
+
+    float X[] = {-1.0f, -2.1f, -1.3f, -2.5f, -3.34f, -4.0f};
+    float x_min = -4.f, x_max = 0.f;  // max adjusted to 0
+    float scale = (x_max - x_min) / 255.f;
+    uint8_t zp = saturate_cast<uchar>(cvRound(-x_min / scale));  // 255
+
+    uint8_t expected_Y[6];
+    for (int i = 0; i < 6; i++)
+        expected_Y[i] = saturate_cast<uchar>(cvRound(X[i] / scale) + (int)zp);
+
+    SCOPED_TRACE("test_dynamicquantizelinear_max_adjusted");
+    testDynamicQuantizeLinear(X, 1, 6, expected_Y, 6, scale, zp);
+}
+
+// test_dynamicquantizelinear_min_adjusted: all positive input (3x4), min adjusted to 0
+// Input: [[1, 2.1, 1.3, 2.5], [3.34, 4.0, 1.5, 2.6], [3.9, 4.0, 3.0, 2.345]]
+// Expected: scale=0.0156862754, zp=0
+TEST_P(Test_ONNX_layers, DynamicQuantizeLinear_MinAdjusted)
+{
+    if (backend != DNN_BACKEND_OPENCV || target != DNN_TARGET_CPU)
+        return;
+
+    float X[] = {1.f, 2.1f, 1.3f, 2.5f, 3.34f, 4.0f, 1.5f, 2.6f, 3.9f, 4.0f, 3.0f, 2.345f};
+    float x_min = 0.f, x_max = 4.f;  // min adjusted to 0
+    float scale = (x_max - x_min) / 255.f;
+    uint8_t zp = saturate_cast<uchar>(cvRound(-x_min / scale));  // 0
+
+    uint8_t expected_Y[12];
+    for (int i = 0; i < 12; i++)
+        expected_Y[i] = saturate_cast<uchar>(cvRound(X[i] / scale) + (int)zp);
+
+    SCOPED_TRACE("test_dynamicquantizelinear_min_adjusted");
+    testDynamicQuantizeLinear(X, 3, 4, expected_Y, 12, scale, zp);
+}
+
+// Net-level round trip: QuantizeDynamic -> DequantizeDynamic wired through a Net,
+// mirroring how the importer routes DynamicQuantizeLinear -> DequantizeLinear
+// (the dequantize node consumes the byte-encoded scale/zp output tensors).
+TEST_P(Test_ONNX_layers, DynamicQuantizeLinear_DequantizeRoundTrip)
+{
+    if (backend != DNN_BACKEND_OPENCV || target != DNN_TARGET_CPU)
+        return;
+
+    Net net;
+
+    LayerParams qp;
+    qp.name = "quant";
+    qp.type = "QuantizeDynamic";
+    qp.set("depth", CV_8S);
+    int qid = net.addLayerToPrev(qp.name, qp.type, CV_8S, qp);
+
+    LayerParams dp;
+    dp.name = "dequant";
+    dp.type = "DequantizeDynamic";
+    dp.set("depth", CV_32F);
+    int did = net.addLayer(dp.name, dp.type, CV_32F, dp);
+    net.connect(qid, 0, did, 0);  // INT8 data
+    net.connect(qid, 1, did, 1);  // byte-encoded scale
+    net.connect(qid, 2, did, 2);  // zeropoint
+
+    float X[] = {0.f, 2.f, -3.f, -2.5f, 1.34f, 0.5f};
+    Mat input(1, 6, CV_32F, X);
+    float scale = (2.f - (-3.f)) / 255.f;
+
+    net.setInput(input);
+    net.setPreferableBackend(DNN_BACKEND_OPENCV);
+    Mat out = net.forward(dp.name);
+
+    ASSERT_EQ(out.total(), (size_t)6);
+    const float* outData = out.ptr<float>();
+    for (int i = 0; i < 6; i++)
+        EXPECT_NEAR(outData[i], X[i], 0.5f * scale + 1e-6f)
+            << "Round-trip dequantized value mismatch at index " << i;
+}
+
 
 TEST_P(Test_ONNX_layers, OutputRegistration)
 {
@@ -3039,6 +3262,9 @@ TEST_P(Test_ONNX_nets, YOLOv5n)
 TEST_P(Test_ONNX_layers, Tile)
 {
     testONNXModels("tile", pb);
+    // tile-1 (opset 1) form with a negative axis; the parser must normalize it
+    // against the input rank instead of indexing the repeats buffer directly.
+    testONNXModels("tile_neg_axis");
 }
 
 TEST_P(Test_ONNX_layers, Gelu)
@@ -3279,6 +3505,275 @@ TEST_P(Test_ONNX_layers, RandomNormalLike_complex)
     Mat out2 = net.forward();
     EXPECT_EQ(countNonZero(out != out2), 0);
 }
+
+// OpenCV 5.x imports these nodes through ONNXImporter2, which has a separate
+// Concat implementation. Keep these focused tests on the 4.x folded path.
+#if CV_VERSION_MAJOR < 5
+static std::string concatAxisModel(const char* name)
+{
+    return _tf(std::string("models/concat_axis_") + name);
+}
+
+static void expectConcatImportRejected(const char* name, const char* reason)
+{
+    try
+    {
+        (void)readNetFromONNX(concatAxisModel(name));
+        FAIL() << "Invalid Concat model was accepted";
+    }
+    catch (const cv::Exception& e)
+    {
+        EXPECT_NE(std::string(e.what()).find(reason), std::string::npos);
+    }
+}
+
+TEST(Test_ONNX_Importer, QLinearConcatAxisBounds)
+{
+    EXPECT_NO_THROW(readNetFromONNX(concatAxisModel("control-mixed-rank.onnx")));
+    EXPECT_NO_THROW(readNetFromONNX(concatAxisModel("control-negative-axis.onnx")));
+    expectConcatImportRejected("invalid-source-rank.onnx", "Concat axis exceeds an input rank");
+    expectConcatImportRejected("invalid-axis-range.onnx", "Concat axis is outside input rank");
+}
+
+TEST(Test_ONNX_Importer, ConcatAxisBounds)
+{
+    EXPECT_NO_THROW(readNetFromONNX(concatAxisModel("plain-control-mixed-rank-axis0.onnx")));
+    EXPECT_NO_THROW(readNetFromONNX(concatAxisModel("plain-control-same-rank-axis15.onnx")));
+    expectConcatImportRejected("plain-invalid-mixed-rank-axis15.onnx", "Concat axis exceeds an input rank");
+}
+
+TEST(Test_ONNX_Importer, ConcatPaddingRankBounds)
+{
+    EXPECT_NO_THROW(readNetFromONNX(concatAxisModel("padding-control-same-rank.onnx")));
+    expectConcatImportRejected("padding-crafted-mixed-rank.onnx", "curShape.size() == outputs[0].size()");
+}
+#endif
+
+// OpenCV 5.x imports QuantizeLinear through ONNXImporter2. Keep this test on the 4.x path.
+#if CV_VERSION_MAJOR < 5
+namespace onnx_fixture {
+
+// A minimal protobuf encoder for the ONNX messages these models need. Field numbers follow
+// ONNX's ModelProto, GraphProto, NodeProto, TensorProto, ValueInfoProto and OperatorSetIdProto.
+enum { FLOAT = 1, INT8 = 3 };
+
+static std::string varint(uint64_t value)
+{
+    std::string out;
+    while (value > 127)
+    {
+        out.push_back((char)((value & 0x7f) | 0x80));
+        value >>= 7;
+    }
+    out.push_back((char)value);
+    return out;
+}
+
+static std::string varintField(int number, int64_t value)
+{
+    return varint((uint64_t)number << 3) + varint((uint64_t)value);
+}
+
+static std::string bytesField(int number, const std::string& value)
+{
+    return varint(((uint64_t)number << 3) | 2) + varint(value.size()) + value;
+}
+
+static std::string floats(const std::vector<float>& values)
+{
+    std::string out;
+    for (size_t i = 0; i < values.size(); i++)
+    {
+        uint32_t bits;
+        std::memcpy(&bits, &values[i], sizeof(bits));
+        for (int b = 0; b < 4; b++)
+            out.push_back((char)((bits >> (8 * b)) & 0xff));
+    }
+    return out;
+}
+
+static std::string bytes(std::initializer_list<int> values)
+{
+    std::string out;
+    for (std::initializer_list<int>::const_iterator it = values.begin(); it != values.end(); ++it)
+        out.push_back((char)*it);
+    return out;
+}
+
+// TensorProto: dims=1, data_type=2, name=8, raw_data=9.
+static std::string tensor(const std::string& name, const std::vector<int>& dims, int type, const std::string& raw)
+{
+    std::string out;
+    for (size_t i = 0; i < dims.size(); i++)
+        out += varintField(1, dims[i]);
+    return out + varintField(2, type) + bytesField(8, name) + bytesField(9, raw);
+}
+
+static std::string valueInfo(const std::string& name, int type, const std::vector<int>& dims)
+{
+    std::string shape;
+    for (size_t i = 0; i < dims.size(); i++)
+        shape += bytesField(1, varintField(1, dims[i]));
+    const std::string tensorType = varintField(1, type) + bytesField(2, shape);
+    return bytesField(1, name) + bytesField(2, bytesField(1, tensorType));
+}
+
+struct Model
+{
+    std::string opType, domain, graphName;
+    std::vector<std::string> nodeInputs;                      // an empty name is an omitted optional input
+    std::vector<std::pair<std::string, std::string> > initializers;  // name -> serialized TensorProto
+    std::string inputName, outputName;
+    int inputType, outputType;
+    std::vector<int> inputDims, outputDims;
+};
+
+static std::string serialize(const Model& m)
+{
+    std::string node;
+    for (size_t i = 0; i < m.nodeInputs.size(); i++)
+        node += bytesField(1, m.nodeInputs[i]);
+    node += bytesField(2, m.outputName) + bytesField(3, "node") + bytesField(4, m.opType);
+    if (!m.domain.empty())
+        node += bytesField(7, m.domain);
+
+    std::string graph = bytesField(1, node) + bytesField(2, m.graphName);
+    for (size_t i = 0; i < m.initializers.size(); i++)
+        graph += bytesField(5, m.initializers[i].second);
+    graph += bytesField(11, valueInfo(m.inputName, m.inputType, m.inputDims));
+    graph += bytesField(12, valueInfo(m.outputName, m.outputType, m.outputDims));
+
+    std::string model = varintField(1, 8) + bytesField(7, graph) + bytesField(8, varintField(2, 13));
+    if (!m.domain.empty())
+        model += bytesField(8, bytesField(1, m.domain) + varintField(2, 1));
+    return model;
+}
+
+static Model quantizeLinear(int scaleType, const std::string& scaleRaw, const std::vector<int>& scaleDims,
+                            int zeroPointType, const std::string& zeroPointRaw)
+{
+    Model m;
+    m.opType = "QuantizeLinear";
+    m.graphName = "quantize";
+    m.nodeInputs = {"x", "y_scale", "y_zero_point"};
+    m.initializers.push_back(std::make_pair("y_scale", tensor("y_scale", scaleDims, scaleType, scaleRaw)));
+    m.initializers.push_back(std::make_pair("y_zero_point",
+                                            tensor("y_zero_point", scaleDims, zeroPointType, zeroPointRaw)));
+    const std::vector<int> dims = scaleDims.empty() ? std::vector<int>{1, 4} : std::vector<int>{1, scaleDims[0]};
+    m.inputName = "x"; m.outputName = "y";
+    m.inputType = FLOAT; m.outputType = INT8;
+    m.inputDims = m.outputDims = dims;
+    return m;
+}
+
+static std::string scalarFloat(const std::string& name, float v)
+{
+    return tensor(name, std::vector<int>(), FLOAT, floats(std::vector<float>(1, v)));
+}
+
+static std::string scalarInt8(const std::string& name)
+{
+    return tensor(name, std::vector<int>(), INT8, bytes({0}));
+}
+
+// QLinearConv with a 2-output-channel 1x1 kernel. `inputScale` is the raw x_scale initializer.
+static Model qlinearConv(int weightScaleType, const std::string& weightScaleRaw, const std::string& inputScale)
+{
+    Model m;
+    m.opType = "QLinearConv";
+    m.graphName = "qlinearconv";
+    m.nodeInputs = {"x", "x_scale", "x_zero_point", "weights", "w_scale", "w_zero_point", "y_scale", "y_zero_point"};
+    m.initializers.push_back(std::make_pair("x_scale", inputScale));
+    m.initializers.push_back(std::make_pair("x_zero_point", scalarInt8("x_zero_point")));
+    m.initializers.push_back(std::make_pair("weights", tensor("weights", {2, 1, 1, 1}, INT8, bytes({1, 2}))));
+    m.initializers.push_back(std::make_pair("w_scale", tensor("w_scale", {2}, weightScaleType, weightScaleRaw)));
+    m.initializers.push_back(std::make_pair("w_zero_point", tensor("w_zero_point", {2}, INT8, bytes({0, 0}))));
+    m.initializers.push_back(std::make_pair("y_scale", scalarFloat("y_scale", 0.25f)));
+    m.initializers.push_back(std::make_pair("y_zero_point", scalarInt8("y_zero_point")));
+    m.inputName = "x"; m.outputName = "y";
+    m.inputType = INT8; m.outputType = INT8;
+    m.inputDims = {1, 1, 1, 1};
+    m.outputDims = {1, 2, 1, 1};
+    return m;
+}
+
+// QLinearMatMul (domain empty) or QGemm (domain com.microsoft) with a 2x2 weight matrix.
+static Model qMatrix(bool gemm, int weightScaleType, const std::string& weightScaleRaw)
+{
+    Model m;
+    m.opType = gemm ? "QGemm" : "QLinearMatMul";
+    m.domain = gemm ? "com.microsoft" : "";
+    m.graphName = "qmatrix";
+    m.nodeInputs = {"a", "a_scale", "a_zero_point", "b", "b_scale", "b_zero_point"};
+    if (gemm)
+        m.nodeInputs.push_back("");  // omitted C
+    m.nodeInputs.push_back("y_scale");
+    m.nodeInputs.push_back("y_zero_point");
+    m.initializers.push_back(std::make_pair("a_scale", scalarFloat("a_scale", 0.5f)));
+    m.initializers.push_back(std::make_pair("a_zero_point", scalarInt8("a_zero_point")));
+    m.initializers.push_back(std::make_pair("b", tensor("b", {2, 2}, INT8, bytes({1, 2, 3, 4}))));
+    m.initializers.push_back(std::make_pair("b_scale", tensor("b_scale", {2}, weightScaleType, weightScaleRaw)));
+    m.initializers.push_back(std::make_pair("b_zero_point", tensor("b_zero_point", {2}, INT8, bytes({0, 0}))));
+    m.initializers.push_back(std::make_pair("y_scale", scalarFloat("y_scale", 0.25f)));
+    m.initializers.push_back(std::make_pair("y_zero_point", scalarInt8("y_zero_point")));
+    m.inputName = "a"; m.outputName = "y";
+    m.inputType = INT8; m.outputType = INT8;
+    m.inputDims = m.outputDims = std::vector<int>{1, 2};
+    return m;
+}
+
+}  // namespace onnx_fixture
+
+static void expectONNXAccepted(const onnx_fixture::Model& model)
+{
+    const std::string data = onnx_fixture::serialize(model);
+    EXPECT_NO_THROW(readNetFromONNX(data.data(), data.size()));
+}
+
+static void expectONNXScaleImportRejected(const onnx_fixture::Model& model, const char* reason)
+{
+    SCOPED_TRACE(reason);
+    const std::string data = onnx_fixture::serialize(model);
+    try
+    {
+        (void)readNetFromONNX(data.data(), data.size());
+        FAIL() << "ONNX model with an invalid scalar or scale tensor was accepted";
+    }
+    catch (const cv::Exception& e)
+    {
+        EXPECT_NE(std::string(e.what()).find(reason), std::string::npos) << e.what();
+    }
+}
+
+TEST(Test_ONNX_Importer, QuantizationScaleTypes)
+{
+    using namespace onnx_fixture;
+    const char* scaleType = "scale tensor type must be CV_32F";
+    const std::string halfScale = floats(std::vector<float>(1, 0.5f));
+
+    expectONNXAccepted(quantizeLinear(FLOAT, halfScale, std::vector<int>(), INT8, bytes({0})));
+    expectONNXScaleImportRejected(quantizeLinear(INT8, bytes({2}), std::vector<int>(), INT8, bytes({0})), scaleType);
+    expectONNXScaleImportRejected(quantizeLinear(INT8, bytes({2, 3}), {2}, INT8, bytes({0, 0})), scaleType);
+    expectONNXScaleImportRejected(qlinearConv(INT8, bytes({2, 3}), scalarFloat("x_scale", 0.5f)), scaleType);
+    expectONNXAccepted(qMatrix(false, FLOAT, floats({0.25f, 0.5f})));
+    expectONNXScaleImportRejected(qMatrix(false, INT8, bytes({2, 3})), scaleType);
+    expectONNXAccepted(qMatrix(true, FLOAT, floats({0.25f, 0.5f})));
+    expectONNXScaleImportRejected(qMatrix(true, INT8, bytes({2, 3})), scaleType);
+}
+
+TEST(Test_ONNX_Importer, QuantizationScalarHelper)
+{
+    using namespace onnx_fixture;
+    // A zero point of the wrong element type reaches getScalarFromMat<int8_t> as a CV_32F Mat.
+    expectONNXScaleImportRejected(
+        quantizeLinear(FLOAT, floats({0.5f}), std::vector<int>(), FLOAT, floats({0.f})),
+        "scalar Mat type mismatch");
+    // An input scale with two elements reaches getScalarFromMat<float> and fails its cardinality check.
+    expectONNXScaleImportRejected(
+        qlinearConv(FLOAT, floats({0.25f, 0.5f}), tensor("x_scale", {2}, FLOAT, floats({0.5f, 0.5f}))),
+        "m.total() == 1");
+}
+#endif
 
 INSTANTIATE_TEST_CASE_P(/**/, Test_ONNX_nets, dnnBackendsAndTargets());
 

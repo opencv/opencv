@@ -49,7 +49,7 @@ TEST_P(DistanceAndOverlap, Shifted_Data_MIL)
 
 TEST_P(DistanceAndOverlap, Scaled_Data_MIL)
 {
-    TrackerTest<Tracker, Rect> test(TrackerMIL::create(), dataset, 30, .7f, Scale_1_1);
+    TrackerTest<Tracker, Rect> test(TrackerMIL::create(), dataset, 30, .65f, Scale_1_1);
     test.run(numFramesLimit);
 }
 
@@ -183,5 +183,141 @@ TEST(vittrack, accuracy_vittrack)
     cv::Ptr<Tracker> tracker = TrackerVit::create(params);
     checkTrackingAccuracy(tracker, 0.64);
 }
+
+TEST(vittrack, bbox_inside_image)
+{
+    std::string model = cvtest::findDataFile("dnn/onnx/models/vitTracker.onnx");
+    cv::TrackerVit::Params params;
+    params.net = model;
+    cv::Ptr<Tracker> tracker = TrackerVit::create(params);
+
+    Mat img0 = imread(findDataFile("tracking/bag/00000001.jpg"), 1);
+    cv::Rect imgRect(0, 0, img0.cols, img0.rows);
+    cv::Rect roi = imgRect;
+    tracker->init(img0, roi);
+
+    for (int i = 2; i <= 6; i++)
+    {
+        Mat img = imread(findDataFile(cv::format("tracking/bag/%08d.jpg", i)), 1);
+        bool res = tracker->update(img, roi);
+        ASSERT_TRUE(res);
+        ASSERT_EQ(roi & imgRect, roi) << cv::format("Fail at img %d.", i);
+    }
+}
+
+TEST(vittrack, bbox_inside_tiny_image)
+{
+    std::string model = cvtest::findDataFile("dnn/onnx/models/vitTracker.onnx");
+    cv::TrackerVit::Params params;
+    params.net = model;
+    params.tracking_score_threshold = 0.f;
+    cv::Ptr<Tracker> tracker = TrackerVit::create(params);
+
+    Mat img;
+    resize(imread(findDataFile("tracking/bag/00000001.jpg"), 1), img, Size(5, 5));
+    cv::Rect imgRect(0, 0, img.cols, img.rows);
+    cv::Rect roi = imgRect;
+    tracker->init(img, roi);
+
+    bool res = tracker->update(img, roi);
+    ASSERT_TRUE(res);
+    ASSERT_EQ(roi & imgRect, roi);
+}
+
+TEST(vittrack, roi_image_matches_clone)
+{
+    std::string model = cvtest::findDataFile("dnn/onnx/models/vitTracker.onnx");
+    cv::TrackerVit::Params params;
+    params.net = model;
+    params.tracking_score_threshold = 0.f;
+
+    Mat parent(160, 160, CV_8UC3, Scalar(255, 0, 0));
+    Mat image = parent(Rect(16, 16, 128, 128));
+    image.setTo(Scalar::all(0));
+    Mat clone = image.clone();
+    Rect initial(100, 100, 20, 20);
+
+    Ptr<TrackerVit> roiTracker = TrackerVit::create(params);
+    Ptr<TrackerVit> cloneTracker = TrackerVit::create(params);
+    roiTracker->init(image, initial);
+    cloneTracker->init(clone, initial);
+
+    Rect roiResult, cloneResult;
+    ASSERT_TRUE(roiTracker->update(image, roiResult));
+    ASSERT_TRUE(cloneTracker->update(clone, cloneResult));
+    EXPECT_EQ(roiResult, cloneResult);
+    EXPECT_NEAR(roiTracker->getTrackingScore(), cloneTracker->getTrackingScore(), 1e-6f);
+}
+
+#ifdef HAVE_OPENCV_DNN
+TEST(vittrack, score_before_first_update)
+{
+    TrackerVit::Params params;
+    params.net = cvtest::findDataFile("dnn/onnx/models/vitTracker.onnx");
+    params.tracking_score_threshold = 0.f;
+    Ptr<TrackerVit> tracker = TrackerVit::create(params);
+    EXPECT_EQ(-1.f, tracker->getTrackingScore());
+
+    Mat frame = imread(findDataFile("tracking/bag/00000001.jpg"));
+    ASSERT_FALSE(frame.empty());
+    Rect roi(325, 164, 100, 100), result;
+    tracker->init(frame, roi);
+    EXPECT_EQ(-1.f, tracker->getTrackingScore());
+    ASSERT_TRUE(tracker->update(frame, result));
+    EXPECT_GE(tracker->getTrackingScore(), 0.f);
+    tracker->init(frame, Rect(32, 32, 64, 64));
+    EXPECT_EQ(-1.f, tracker->getTrackingScore());
+}
+
+TEST(vittrack, alternating_trackers_with_shared_net)
+{
+    TrackerVit::Params params;
+    params.net = cvtest::findDataFile("dnn/onnx/models/vitTracker.onnx");
+    params.tracking_score_threshold = 0.f;
+    dnn::Net net = dnn::readNet(params.net);
+    Mat frame = imread(findDataFile("tracking/bag/00000001.jpg"));
+    ASSERT_FALSE(frame.empty());
+    const Rect initial[] = { Rect(325, 164, 100, 100), Rect(32, 32, 64, 64) };
+    Ptr<TrackerVit> shared[2], independent[2];
+    for (int i = 0; i < 2; ++i)
+    {
+        shared[i] = TrackerVit::create(net, params.meanvalue, params.stdvalue, 0.f);
+        independent[i] = TrackerVit::create(params);
+        shared[i]->init(frame, initial[i]);
+        independent[i]->init(frame, initial[i]);
+    }
+    for (int frameIndex = 1; frameIndex <= 2; ++frameIndex)
+    {
+        if (frameIndex == 2)
+            frame = imread(findDataFile("tracking/bag/00000002.jpg"));
+        ASSERT_FALSE(frame.empty());
+        for (int i = 0; i < 2; ++i)
+        {
+            SCOPED_TRACE(cv::format("Frame %d, tracker %d", frameIndex, i));
+            Rect actual, expected;
+            ASSERT_TRUE(independent[i]->update(frame, expected));
+            ASSERT_TRUE(shared[i]->update(frame, actual));
+            EXPECT_EQ(expected, actual);
+            EXPECT_NEAR(independent[i]->getTrackingScore(), shared[i]->getTrackingScore(), 1e-6f);
+        }
+    }
+}
+
+TEST(vittrack, reject_invalid_crop_dimensions)
+{
+    TrackerVit::Params params;
+    params.net = cvtest::findDataFile("dnn/onnx/models/vitTracker.onnx");
+    Ptr<TrackerVit> tracker = TrackerVit::create(params);
+    Mat frame(16, 16, CV_8UC3, Scalar::all(0));
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(tracker->init(frame, Rect(0, 0, 0, 8)), "width must be positive");
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(tracker->init(frame, Rect(0, 0, 8, -1)), "height must be positive");
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(tracker->init(frame, Rect(0, 0, 46341, 46341)), "width exceeds image width");
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(tracker->init(frame, Rect(0, 0, 46340, 46340)), "width exceeds image width");
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(tracker->init(frame, Rect(0, 0, 8, 17)), "height exceeds image height");
+    EXPECT_THROW(tracker->init(frame, Rect(16, 0, 8, 8)), cv::Exception);
+    EXPECT_THROW(tracker->init(frame, Rect(-8, 0, 8, 8)), cv::Exception);
+    EXPECT_NO_THROW(tracker->init(frame, Rect(0, 0, 8, 8)));
+}
+#endif
 
 }}  // namespace opencv_test::

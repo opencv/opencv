@@ -1364,4 +1364,57 @@ TEST(Objdetect_CascadeDetector, small_img)
     }
 }
 
+// See https://github.com/opencv/opencv/issues/23580
+// HOGDescriptor::compute() overflowed the gaussian weights buffer when the block
+// was taller than it was wide: the SIMD store loop for the width buffer (_dj) was
+// bounded by blockSize.height instead of blockSize.width. The block is chosen wide
+// enough that the buffer is heap allocated, so the overflow is a real out-of-bounds
+// write. "Done" is simply that compute() runs without crashing.
+TEST(Objdetect_HOGDescriptor, issue_23580_tall_block_no_overflow)
+{
+    Size winSize(272, 2048); // height > width, width > AutoBuffer stack size
+    HOGDescriptor hog(winSize, /*blockSize*/ winSize, /*blockStride*/ Size(8, 8),
+                      /*cellSize*/ Size(8, 8), /*nbins*/ 9);
+
+    Mat src(winSize, CV_8UC1, Scalar::all(0));
+    std::vector<float> descriptors;
+    ASSERT_NO_THROW(hog.compute(src, descriptors));
+    EXPECT_FALSE(descriptors.empty());
+}
+
+TEST(Objdetect_HOGDescriptor, issue_23989_small_image)
+{
+    HOGDescriptor hog;
+    hog.setSVMDetector(HOGDescriptor::getDefaultPeopleDetector());
+
+    std::vector<float> descriptors;
+    std::vector<Point> hits;
+    std::vector<double> weights;
+
+    Mat small_h = Mat::zeros(16, 193, CV_8UC1);
+    EXPECT_THROW(hog.compute(small_h, descriptors), cv::Exception);
+    ASSERT_NO_THROW(hog.detect(small_h, hits, weights));
+    EXPECT_TRUE(hits.empty());
+    EXPECT_TRUE(weights.empty());
+
+    Mat small_both = Mat::zeros(10, 10, CV_8UC1);
+    EXPECT_THROW(hog.compute(small_both, descriptors), cv::Exception);
+    ASSERT_NO_THROW(hog.detect(small_both, hits, weights));
+    EXPECT_TRUE(hits.empty());
+    EXPECT_TRUE(weights.empty());
+    ASSERT_NO_THROW(hog.detect(small_both, hits, weights, 0.0, Size(2, 2)));
+    EXPECT_TRUE(hits.empty());
+    EXPECT_TRUE(weights.empty());
+
+    Mat off_by_one = Mat::zeros(hog.winSize.height - 1, hog.winSize.width, CV_8UC1);
+    EXPECT_THROW(hog.compute(off_by_one, descriptors), cv::Exception);
+    ASSERT_NO_THROW(hog.detect(off_by_one, hits, weights));
+    EXPECT_TRUE(hits.empty());
+    EXPECT_TRUE(weights.empty());
+
+    Mat padded_small = Mat::zeros(hog.winSize.height - 16, hog.winSize.width - 16, CV_8UC1);
+    ASSERT_NO_THROW(hog.compute(padded_small, descriptors, Size(), Size(8, 8)));
+    EXPECT_EQ(hog.getDescriptorSize(), descriptors.size());
+}
+
 }} // namespace

@@ -39,12 +39,34 @@
 //
 //M*/
 
+// Copyright (C) 2026, Advanced Micro Devices, Inc., all rights reserved.
+
 #include "precomp.hpp"
 #include "opencl_kernels_imgproc.hpp"
-#include "opencv2/core/hal/intrin.hpp"
 
 namespace cv
 {
+
+typedef void (*MomentsInTileFunc)(const Mat& img, double* moments);
+MomentsInTileFunc getMomentsInTileFunc(int depth);
+
+template<typename T, typename WT, typename MT>
+#if defined(__GNUC__) && __GNUC__ >= 4 && (__GNUC__ > 4 || __GNUC_MINOR__ >= 5)
+__attribute__((optimize("no-tree-vectorize")))
+#endif
+void momentsInTileAccumulateRow(const T* ptr, int x0, int len, WT& s0, WT& s1, WT& s2, MT& s3)
+{
+    for (int x = x0; x < len; ++x)
+    {
+        WT p = ptr[x];
+        WT xp = x * p, xxp;
+        s0 += p;
+        s1 += xp;
+        xxp = xp * x;
+        s2 += xxp;
+        s3 += xxp * x;
+    }
+}
 
 // The function calculates center of gravity and the central second order moments
 static void completeMomentState( Moments* moments )
@@ -199,163 +221,6 @@ static Moments contourMoments( const Mat& contour )
     return m;
 }
 
-
-/****************************************************************************************\
-*                                Spatial Raster Moments                                  *
-\****************************************************************************************/
-
-template<typename T, typename WT, typename MT>
-struct MomentsInTile_SIMD
-{
-    int operator() (const T *, int, WT &, WT &, WT &, MT &)
-    {
-        return 0;
-    }
-};
-
-#if CV_SIMD128
-
-template <>
-struct MomentsInTile_SIMD<uchar, int, int>
-{
-    MomentsInTile_SIMD()
-    {
-        // nothing
-    }
-
-    int operator() (const uchar * ptr, int len, int & x0, int & x1, int & x2, int & x3)
-    {
-        int x = 0;
-
-        {
-            v_int16x8 dx = v_setall_s16(8), qx = v_int16x8(0, 1, 2, 3, 4, 5, 6, 7);
-            v_uint32x4 z = v_setzero_u32(), qx0 = z, qx1 = z, qx2 = z, qx3 = z;
-
-            for( ; x <= len - 8; x += 8 )
-            {
-                v_int16x8 p = v_reinterpret_as_s16(v_load_expand(ptr + x));
-                v_int16x8 sx = v_mul_wrap(qx, qx);
-
-                qx0 = v_add(qx0, v_reinterpret_as_u32(p));
-                qx1 = v_reinterpret_as_u32(v_dotprod(p, qx, v_reinterpret_as_s32(qx1)));
-                qx2 = v_reinterpret_as_u32(v_dotprod(p, sx, v_reinterpret_as_s32(qx2)));
-                qx3 = v_reinterpret_as_u32(v_dotprod(v_mul_wrap(p, qx), sx, v_reinterpret_as_s32(qx3)));
-
-                qx = v_add(qx, dx);
-            }
-
-            x0 = v_reduce_sum(qx0);
-            x0 = (x0 & 0xffff) + (x0 >> 16);
-            x1 = v_reduce_sum(qx1);
-            x2 = v_reduce_sum(qx2);
-            x3 = v_reduce_sum(qx3);
-        }
-
-        return x;
-    }
-};
-
-template <>
-struct MomentsInTile_SIMD<ushort, int, int64>
-{
-    MomentsInTile_SIMD()
-    {
-        // nothing
-    }
-
-    int operator() (const ushort * ptr, int len, int & x0, int & x1, int & x2, int64 & x3)
-    {
-        int x = 0;
-
-        {
-            v_int32x4 v_delta = v_setall_s32(4), v_ix0 = v_int32x4(0, 1, 2, 3);
-            v_uint32x4 z = v_setzero_u32(), v_x0 = z, v_x1 = z, v_x2 = z;
-            v_uint64x2 v_x3 = v_reinterpret_as_u64(z);
-
-            for( ; x <= len - 4; x += 4 )
-            {
-                v_int32x4 v_src = v_reinterpret_as_s32(v_load_expand(ptr + x));
-
-                v_x0 = v_add(v_x0, v_reinterpret_as_u32(v_src));
-                v_x1 = v_add(v_x1, v_reinterpret_as_u32(v_mul(v_src, v_ix0)));
-
-                v_int32x4 v_ix1 = v_mul(v_ix0, v_ix0);
-                v_x2 = v_add(v_x2, v_reinterpret_as_u32(v_mul(v_src, v_ix1)));
-
-                v_ix1 = v_mul(v_ix0, v_ix1);
-                v_src = v_mul(v_src, v_ix1);
-                v_uint64x2 v_lo, v_hi;
-                v_expand(v_reinterpret_as_u32(v_src), v_lo, v_hi);
-                v_x3 = v_add(v_x3, v_add(v_lo, v_hi));
-
-                v_ix0 = v_add(v_ix0, v_delta);
-            }
-
-            x0 = v_reduce_sum(v_x0);
-            x1 = v_reduce_sum(v_x1);
-            x2 = v_reduce_sum(v_x2);
-            v_store_aligned(buf64, v_reinterpret_as_s64(v_x3));
-            x3 = buf64[0] + buf64[1];
-        }
-
-        return x;
-    }
-
-    int64 CV_DECL_ALIGNED(16) buf64[2];
-};
-
-#endif
-
-template<typename T, typename WT, typename MT>
-#if defined __GNUC__ && __GNUC__ == 4 && __GNUC_MINOR__ >= 5 && __GNUC_MINOR__ < 9
-// Workaround for http://gcc.gnu.org/bugzilla/show_bug.cgi?id=60196
-__attribute__((optimize("no-tree-vectorize")))
-#endif
-static void momentsInTile( const Mat& img, double* moments )
-{
-    Size size = img.size();
-    int x, y;
-    MT mom[10] = {0,0,0,0,0,0,0,0,0,0};
-    MomentsInTile_SIMD<T, WT, MT> vop;
-
-    for( y = 0; y < size.height; y++ )
-    {
-        const T* ptr = img.ptr<T>(y);
-        WT x0 = 0, x1 = 0, x2 = 0;
-        MT x3 = 0;
-        x = vop(ptr, size.width, x0, x1, x2, x3);
-
-        for( ; x < size.width; x++ )
-        {
-            WT p = ptr[x];
-            WT xp = x * p, xxp;
-
-            x0 += p;
-            x1 += xp;
-            xxp = xp * x;
-            x2 += xxp;
-            x3 += xxp * x;
-        }
-
-        WT py = y * x0, sy = y*y;
-
-        mom[9] += ((MT)py) * sy;  // m03
-        mom[8] += ((MT)x1) * sy;  // m12
-        mom[7] += ((MT)x2) * y;  // m21
-        mom[6] += x3;             // m30
-        mom[5] += x0 * sy;        // m02
-        mom[4] += x1 * y;         // m11
-        mom[3] += x2;             // m20
-        mom[2] += py;             // m01
-        mom[1] += x1;             // m10
-        mom[0] += x0;             // m00
-    }
-
-    for( x = 0; x < 10; x++ )
-        moments[x] = (double)mom[x];
-}
-
-typedef void (*MomentsInTileFunc)(const Mat& img, double* moments);
 
 Moments::Moments()
 {
@@ -559,6 +424,69 @@ static bool ipp_moments(Mat &src, Moments &m )
 }
 #endif
 
+template void momentsInTileAccumulateRow<uchar, int, int>(const uchar*, int, int, int&, int&, int&, int&);
+template void momentsInTileAccumulateRow<ushort, int, int64>(const ushort*, int, int, int&, int&, int&, int64&);
+template void momentsInTileAccumulateRow<float, double, double>(const float*, int, int, double&, double&, double&, double&);
+template void momentsInTileAccumulateRow<double, double, double>(const double*, int, int, double&, double&, double&, double&);
+
+template<typename T, typename WT, typename MT>
+struct MomentsInTile_SIMD
+{
+    int operator() (const T *, int, WT &, WT &, WT &, MT &)
+    {
+        return 0;
+    }
+};
+
+template<typename T, typename WT, typename MT>
+#if defined __GNUC__ && __GNUC__ == 4 && __GNUC_MINOR__ >= 5 && __GNUC_MINOR__ < 9
+// Workaround for http://gcc.gnu.org/bugzilla/show_bug.cgi?id=60196
+__attribute__((optimize("no-tree-vectorize")))
+#endif
+static void momentsInTile( const Mat& img, double* moments )
+{
+    Size size = img.size();
+    int x, y;
+    MT mom[10] = {0,0,0,0,0,0,0,0,0,0};
+    MomentsInTile_SIMD<T, WT, MT> vop;
+
+    for( y = 0; y < size.height; y++ )
+    {
+        const T* ptr = img.ptr<T>(y);
+        WT x0 = 0, x1 = 0, x2 = 0;
+        MT x3 = 0;
+        x = vop(ptr, size.width, x0, x1, x2, x3);
+
+        for( ; x < size.width; x++ )
+        {
+            WT p = ptr[x];
+            WT xp = x * p, xxp;
+
+            x0 += p;
+            x1 += xp;
+            xxp = xp * x;
+            x2 += xxp;
+            x3 += xxp * x;
+        }
+
+        WT py = y * x0, sy = y*y;
+
+        mom[9] += ((MT)py) * sy;  // m03
+        mom[8] += ((MT)x1) * sy;  // m12
+        mom[7] += ((MT)x2) * y;  // m21
+        mom[6] += x3;             // m30
+        mom[5] += x0 * sy;        // m02
+        mom[4] += x1 * y;         // m11
+        mom[3] += x2;             // m20
+        mom[2] += py;             // m01
+        mom[1] += x1;             // m10
+        mom[0] += x0;             // m00
+    }
+
+    for( x = 0; x < 10; x++ )
+        moments[x] = (double)mom[x];
+}
+
 }
 
 namespace cv { namespace hal {
@@ -596,9 +524,8 @@ cv::Moments cv::moments( InputArray _src, bool binary )
 {
     CV_INSTRUMENT_REGION();
 
-    const int TILE_SIZE = 32;
+    static constexpr int TILE_SIZE = 32;
     MomentsInTileFunc func = 0;
-    uchar nzbuf[TILE_SIZE*TILE_SIZE];
     Moments m;
     int type = _src.type(), depth = CV_MAT_DEPTH(type), cn = CV_MAT_CN(type);
     Size size = _src.size();
@@ -624,81 +551,101 @@ cv::Moments cv::moments( InputArray _src, bool binary )
     CV_IPP_RUN(!binary, ipp_moments(mat, m), m);
 
     if( binary || depth == CV_8U )
-        func = momentsInTile<uchar, int, int>;
+        func = getMomentsInTileFunc(CV_8U);
     else if( depth == CV_16U )
-        func = momentsInTile<ushort, int, int64>;
+        func = getMomentsInTileFunc(CV_16U);
     else if( depth == CV_16S )
         func = momentsInTile<short, int, int64>;
     else if( depth == CV_32F )
-        func = momentsInTile<float, double, double>;
+        func = getMomentsInTileFunc(CV_32F);
     else if( depth == CV_64F )
-        func = momentsInTile<double, double, double>;
+        func = getMomentsInTileFunc(CV_64F);
     else
         CV_Error( cv::Error::StsUnsupportedFormat, "" );
 
     Mat src0(mat);
 
-    for( int y = 0; y < size.height; y += TILE_SIZE )
+    const int xtiles = (size.width + TILE_SIZE - 1) / TILE_SIZE;
+    const int ytiles = (size.height + TILE_SIZE - 1) / TILE_SIZE;
+    AutoBuffer<double> tileMoments((size_t)ytiles * xtiles * 10);
+
+    parallel_for_(Range(0, ytiles), [&](const Range& range)
     {
-        Size tileSize;
-        tileSize.height = std::min(TILE_SIZE, size.height - y);
+        uchar nzbuf[TILE_SIZE*TILE_SIZE];
 
-        for( int x = 0; x < size.width; x += TILE_SIZE )
+        for( int ty = range.start; ty < range.end; ty++ )
         {
-            tileSize.width = std::min(TILE_SIZE, size.width - x);
-            Mat src(src0, cv::Rect(x, y, tileSize.width, tileSize.height));
+            int y = ty * TILE_SIZE;
+            Size tileSize;
+            tileSize.height = std::min(TILE_SIZE, size.height - y);
 
-            if( binary )
+            double* tmom = &tileMoments[(size_t)ty * xtiles * 10];
+
+            for( int x = 0; x < size.width; x += TILE_SIZE, tmom += 10 )
             {
-                cv::Mat tmp(tileSize, CV_8U, nzbuf);
-                cv::compare( src, 0, tmp, cv::CMP_NE );
-                src = tmp;
+                tileSize.width = std::min(TILE_SIZE, size.width - x);
+                Mat src(src0, cv::Rect(x, y, tileSize.width, tileSize.height));
+
+                if( binary )
+                {
+                    cv::Mat tmp(tileSize, CV_8U, nzbuf);
+                    cv::compare( src, 0, tmp, cv::CMP_NE );
+                    src = tmp;
+                }
+
+                double mom[10];
+                func( src, mom );
+
+                if(binary)
+                {
+                    double s = 1./255;
+                    for( int k = 0; k < 10; k++ )
+                        mom[k] *= s;
+                }
+
+                double xm = x * mom[0], ym = y * mom[0];
+
+                // contribution of the tile to the moments of the whole image
+
+                // m00'
+                tmom[0] = mom[0];
+
+                // m10' + x*m00'
+                tmom[1] = mom[1] + xm;
+
+                // m01' + y*m00'
+                tmom[2] = mom[2] + ym;
+
+                // m20' + 2*x*m10' + x*x*m00'
+                tmom[3] = mom[3] + x * (mom[1] * 2 + xm);
+
+                // m11' + x*m01' + y*m10' + x*y*m00'
+                tmom[4] = mom[4] + x * (mom[2] + ym) + y * mom[1];
+
+                // m02' + 2*y*m01' + y*y*m00'
+                tmom[5] = mom[5] + y * (mom[2] * 2 + ym);
+
+                // m30' + 3*x*m20' + 3*x*x*m10' + x*x*x*m00'
+                tmom[6] = mom[6] + x * (3. * mom[3] + x * (3. * mom[1] + xm));
+
+                // m21' + x*(2*m11' + 2*y*m10' + x*m01' + x*y*m00') + y*m20'
+                tmom[7] = mom[7] + x * (2 * (mom[4] + y * mom[1]) + x * (mom[2] + ym)) + y * mom[3];
+
+                // m12' + y*(2*m11' + 2*x*m01' + y*m10' + x*y*m00') + x*m02'
+                tmom[8] = mom[8] + y * (2 * (mom[4] + x * mom[2]) + y * (mom[1] + xm)) + x * mom[5];
+
+                // m03' + 3*y*m02' + 3*y*y*m01' + y*y*y*m00'
+                tmom[9] = mom[9] + y * (3. * mom[5] + y * (3. * mom[2] + ym));
             }
-
-            double mom[10];
-            func( src, mom );
-
-            if(binary)
-            {
-                double s = 1./255;
-                for( int k = 0; k < 10; k++ )
-                    mom[k] *= s;
-            }
-
-            double xm = x * mom[0], ym = y * mom[0];
-
-            // accumulate moments computed in each tile
-
-            // + m00 ( = m00' )
-            m.m00 += mom[0];
-
-            // + m10 ( = m10' + x*m00' )
-            m.m10 += mom[1] + xm;
-
-            // + m01 ( = m01' + y*m00' )
-            m.m01 += mom[2] + ym;
-
-            // + m20 ( = m20' + 2*x*m10' + x*x*m00' )
-            m.m20 += mom[3] + x * (mom[1] * 2 + xm);
-
-            // + m11 ( = m11' + x*m01' + y*m10' + x*y*m00' )
-            m.m11 += mom[4] + x * (mom[2] + ym) + y * mom[1];
-
-            // + m02 ( = m02' + 2*y*m01' + y*y*m00' )
-            m.m02 += mom[5] + y * (mom[2] * 2 + ym);
-
-            // + m30 ( = m30' + 3*x*m20' + 3*x*x*m10' + x*x*x*m00' )
-            m.m30 += mom[6] + x * (3. * mom[3] + x * (3. * mom[1] + xm));
-
-            // + m21 ( = m21' + x*(2*m11' + 2*y*m10' + x*m01' + x*y*m00') + y*m20')
-            m.m21 += mom[7] + x * (2 * (mom[4] + y * mom[1]) + x * (mom[2] + ym)) + y * mom[3];
-
-            // + m12 ( = m12' + y*(2*m11' + 2*x*m01' + y*m10' + x*y*m00') + x*m02')
-            m.m12 += mom[8] + y * (2 * (mom[4] + x * mom[2]) + y * (mom[1] + xm)) + x * mom[5];
-
-            // + m03 ( = m03' + 3*y*m02' + 3*y*y*m01' + y*y*y*m00' )
-            m.m03 += mom[9] + y * (3. * mom[5] + y * (3. * mom[2] + ym));
         }
+    }, (size.width * (double)size.height) / (double)(1 << 16));
+
+    const double* tmom = tileMoments.data();
+    for( size_t t = 0; t < (size_t)ytiles * xtiles; t++, tmom += 10 )
+    {
+        m.m00 += tmom[0]; m.m10 += tmom[1]; m.m01 += tmom[2];
+        m.m20 += tmom[3]; m.m11 += tmom[4]; m.m02 += tmom[5];
+        m.m30 += tmom[6]; m.m21 += tmom[7]; m.m12 += tmom[8]; m.m03 += tmom[9];
     }
 
     completeMomentState( &m );

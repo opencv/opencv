@@ -14,6 +14,8 @@
 #define CV_LOG_STRIP_LEVEL CV_LOG_LEVEL_VERBOSE + 1
 #include <opencv2/core/utils/logger.hpp>
 
+#include <limits>
+
 namespace cv {
 namespace dnn {
 CV__DNN_INLINE_NS_BEGIN
@@ -95,12 +97,16 @@ Mat TFLiteImporter::parseTensor(const Tensor& tensor)
         shape.assign(tensor_shape->begin(), tensor_shape->end());
     else
         shape.resize(1, 1);
-    int bufferIdx = tensor.buffer();
+    const uint32_t bufferIdx = tensor.buffer();
     CV_Assert(bufferIdx != 0);  // 0th buffer is a no-data buffer
+    CV_CheckLT((size_t)bufferIdx, (size_t)model->buffers()->size(),
+               "DNN/TFLite: tensor buffer index is out of range");
     const Buffer* buffer = model->buffers()->Get(bufferIdx);
     CV_Assert(buffer);
     const auto buffer_data = buffer->data();
-    if (!buffer_data)
+    if (tensor.sparsity())
+        CV_Error(Error::StsNotImplemented, "DNN/TFLite: sparse tensors are not supported");
+    if (!buffer_data || buffer_data->size() == 0)
         return Mat();
 
     const void* data = buffer_data->data();
@@ -121,6 +127,31 @@ Mat TFLiteImporter::parseTensor(const Tensor& tensor)
         break;
     default:
         CV_Error(Error::StsNotImplemented, format("Parse tensor with type %s", EnumNameTensorType(tensor.type())));
+    }
+
+    size_t requiredBytes = CV_ELEM_SIZE(dtype);
+    bool hasZeroDimension = false;
+    for (size_t i = 0; i < shape.size(); ++i)
+    {
+        if (shape[i] < 0)
+            CV_Error(Error::StsBadSize, "DNN/TFLite: tensor shape contains a negative dimension");
+        const size_t dimension = static_cast<size_t>(shape[i]);
+        if (dimension == 0)
+        {
+            hasZeroDimension = true;
+            continue;
+        }
+        if (requiredBytes > std::numeric_limits<size_t>::max() / dimension)
+            CV_Error(Error::StsOutOfRange, "DNN/TFLite: tensor byte size overflows size_t");
+        requiredBytes *= dimension;
+    }
+    if (hasZeroDimension)
+        requiredBytes = 0;
+    if (requiredBytes > static_cast<size_t>(buffer_data->size()))
+    {
+        CV_Error(Error::StsBadSize,
+                 format("DNN/TFLite: tensor requires %zu bytes but its buffer has %zu bytes",
+                        requiredBytes, static_cast<size_t>(buffer_data->size())));
     }
     Mat res = Mat(shape, dtype, const_cast<void*>(data));
     // workaround for scalars support
@@ -190,6 +221,9 @@ void TFLiteImporter::populateNet()
     for (size_t i = 0; i < subgraph_inputs_size; ++i)
     {
         int idx = subgraph_inputs->Get(i);
+        CV_CheckGE(idx, 0, "DNN/TFLite: subgraph input tensor index must be non-negative");
+        CV_CheckLT(static_cast<size_t>(idx), static_cast<size_t>(modelTensors->size()),
+                   "DNN/TFLite: subgraph input tensor index out of range");
         layerIds[idx] = std::make_pair(0, i);
         const auto tensor = modelTensors->Get(idx);
         if (!tensor)
@@ -197,7 +231,9 @@ void TFLiteImporter::populateNet()
         layouts[idx] = estimateLayout(*tensor);
 
         // Keep info about origin inputs names and shapes
-        inputsNames[i] = tensor->name()->str();
+        const auto inputName = tensor->name();
+        CV_Assert(inputName);
+        inputsNames[i] = inputName->str();
         std::vector<int> shape(tensor->shape()->begin(), tensor->shape()->end());
         if (layouts[idx] == DNN_LAYOUT_NHWC) {
             CV_CheckEQ(shape.size(), (size_t)4, "");
@@ -223,14 +259,43 @@ void TFLiteImporter::populateNet()
         CV_Assert(op_inputs);
         const auto op_outputs = op->outputs();
         CV_Assert(op_outputs);
-        int idx = op->opcode_index();
+        CV_CheckGT(static_cast<size_t>(op_outputs->size()), size_t(0),
+                   "DNN/TFLite: operator has no outputs");
+        // Every output is registered as a layer output, and an operator that consumes it
+        // indexes the layout table with it, so all of them must be valid tensor indexes.
+        for (const int tensorIndex : *op_outputs)
+        {
+            CV_CheckGE(tensorIndex, 0, "DNN/TFLite: operator output tensor index must be non-negative");
+            CV_CheckLT(static_cast<size_t>(tensorIndex), static_cast<size_t>(modelTensors->size()),
+                       "DNN/TFLite: operator output tensor index out of range");
+        }
+        // -1 marks an omitted optional input.
+        for (const int tensorIndex : *op_inputs)
+        {
+            if (tensorIndex == -1)
+                continue;
+            CV_CheckGE(tensorIndex, 0, "DNN/TFLite: operator input tensor index must be non-negative or -1");
+            CV_CheckLT(static_cast<size_t>(tensorIndex), static_cast<size_t>(modelTensors->size()),
+                       "DNN/TFLite: operator input tensor index out of range");
+        }
+        const int outputIndex = op_outputs->Get(0);
+        const auto outputTensor = modelTensors->Get(outputIndex);
+        CV_Assert(outputTensor);
+        const auto outputName = outputTensor->name();
+        CV_Assert(outputName);
+        CV_CheckLT(static_cast<size_t>(op->opcode_index()), static_cast<size_t>(opCodes->size()),
+                   "DNN/TFLite: operator opcode_index out of range");
+        const auto opCode = opCodes->Get(op->opcode_index());
+        CV_Assert(opCode);
 
         LayerParams layerParams;
-        layerParams.name = modelTensors->Get(op_outputs->Get(0))->name()->str();
+        layerParams.name = outputName->str();
 
-        std::string type = EnumNameBuiltinOperator(BuiltinOperator(opCodes->Get(idx)->deprecated_builtin_code()));
+        std::string type = EnumNameBuiltinOperator(BuiltinOperator(opCode->deprecated_builtin_code()));
         if (type == "CUSTOM") {
-            type = opCodes->Get(idx)->custom_code()->str();
+            const auto customCode = opCode->custom_code();
+            CV_Assert(customCode);
+            type = customCode->str();
         }
 
         CV_LOG_DEBUG(NULL, "DNN/TFLite: processing operator (" << op_idx << "/" << all_operators_size << ") with " << op_inputs->size() << " inputs: "
@@ -239,6 +304,9 @@ void TFLiteImporter::populateNet()
         try
         {
             if (type == "DEQUANTIZE") {
+                CV_CheckGE(static_cast<size_t>(op_inputs->size()), size_t(1),
+                           "DNN/TFLite: DEQUANTIZE operator requires an input");
+                CV_CheckNE(op_inputs->Get(0), -1, "DNN/TFLite: DEQUANTIZE input must not be omitted");
                 // Convert from FP16 to FP32
                 Mat data = allTensors[op_inputs->Get(0)];
                 if (!data.empty()) {
@@ -442,6 +510,7 @@ void TFLiteImporter::parseConvolution(const Operator& op, const std::string& opc
         if (filterScales->size() == 1) {
             layerParams.blobs[2].setTo(inpScale * filterScales->Get(0) / outScale);
         } else {
+            CV_CheckEQ((int)filterScales->size(), oc, "TFLite: number of filter quantization scales must match the number of output channels");
             for (size_t i = 0; i < filterScales->size(); ++i) {
                 layerParams.blobs[2].at<float>(i) = inpScale * filterScales->Get(i) / outScale;
             }
@@ -504,6 +573,7 @@ void TFLiteImporter::parseDWConvolution(const Operator& op, const std::string& o
         if (filterScales->size() == 1) {
             layerParams.blobs[2].setTo(inpScale * filterScales->Get(0) / outScale);
         } else {
+            CV_CheckEQ((int)filterScales->size(), oc, "TFLite: number of filter quantization scales must match the number of output channels");
             for (size_t i = 0; i < filterScales->size(); ++i) {
                 layerParams.blobs[2].at<float>(i) = inpScale * filterScales->Get(i) / outScale;
             }
@@ -527,16 +597,19 @@ void TFLiteImporter::parsePadding(const Operator& op, const std::string& opcode,
     Mat paddings = allTensors[op.inputs()->Get(1)].clone();
 
     CV_CheckTypeEQ(paddings.type(), CV_32S, "");
-    //  N    H    W    C
-    // 0 1  2 3  4 5  6 7
-    std::swap(paddings.at<int32_t>(2), paddings.at<int32_t>(6));
-    std::swap(paddings.at<int32_t>(3), paddings.at<int32_t>(7));
-    //  N    C    W    H
-    // 0 1  2 3  4 5  6 7
-    std::swap(paddings.at<int32_t>(4), paddings.at<int32_t>(6));
-    std::swap(paddings.at<int32_t>(5), paddings.at<int32_t>(7));
-    //  N    C    H    W
-    // 0 1  2 3  4 5  6 7
+    if (paddings.total() == 8)
+    {
+        //  N    H    W    C
+        // 0 1  2 3  4 5  6 7
+        std::swap(paddings.at<int32_t>(2), paddings.at<int32_t>(6));
+        std::swap(paddings.at<int32_t>(3), paddings.at<int32_t>(7));
+        //  N    C    W    H
+        // 0 1  2 3  4 5  6 7
+        std::swap(paddings.at<int32_t>(4), paddings.at<int32_t>(6));
+        std::swap(paddings.at<int32_t>(5), paddings.at<int32_t>(7));
+        //  N    C    H    W
+        // 0 1  2 3  4 5  6 7
+    }
 
     layerParams.set("paddings", DictValue::arrayInt<int32_t*>((int32_t*)paddings.data, paddings.total()));
     addLayer(layerParams, op);
@@ -649,7 +722,12 @@ void TFLiteImporter::parseEltwise(const Operator& op, const std::string& opcode,
 void TFLiteImporter::parsePooling(const Operator& op, const std::string& opcode, LayerParams& layerParams) {
     layerParams.type = "Pooling";
 
-    auto options = reinterpret_cast<const Pool2DOptions*>(op.builtin_options());
+    auto options = op.builtin_options_as_Pool2DOptions();
+    CV_Assert(options);
+    CV_CheckGT(options->stride_w(), 0, "DNN/TFLite: pooling stride_w must be positive");
+    CV_CheckGT(options->stride_h(), 0, "DNN/TFLite: pooling stride_h must be positive");
+    CV_CheckGT(options->filter_width(), 0, "DNN/TFLite: pooling filter_w must be positive");
+    CV_CheckGT(options->filter_height(), 0, "DNN/TFLite: pooling filter_h must be positive");
     layerParams.set("pad_mode", EnumNamePadding(options->padding()));
     layerParams.set("stride_w", options->stride_w());
     layerParams.set("stride_h", options->stride_h());
@@ -665,11 +743,26 @@ void TFLiteImporter::parsePooling(const Operator& op, const std::string& opcode,
     parseFusedActivation(op, options->fused_activation_function());
 }
 
+static const TfLitePoolParams* getValidatedPoolParams(const Operator& op)
+{
+    // MediaPipe MaxPoolingWithArgmax2D / MaxUnpooling2D serialize the fields up to and
+    // including TfLitePoolParams::activation, without the trailing `computed` struct.
+    CV_Assert(op.custom_options() != nullptr);
+    CV_CheckGE(static_cast<size_t>(op.custom_options()->size()),
+               offsetof(TfLitePoolParams, activation) + sizeof(TfLiteFusedActivation),
+               "DNN/TFLite: custom_options too small for TfLitePoolParams");
+    const auto* params = reinterpret_cast<const TfLitePoolParams*>(op.custom_options()->Data());
+    CV_CheckGT(params->stride_width, 0, "DNN/TFLite: pooling stride_w must be positive");
+    CV_CheckGT(params->stride_height, 0, "DNN/TFLite: pooling stride_h must be positive");
+    CV_CheckGT(params->filter_width, 0, "DNN/TFLite: pooling filter_w must be positive");
+    CV_CheckGT(params->filter_height, 0, "DNN/TFLite: pooling filter_h must be positive");
+    return params;
+}
+
 void TFLiteImporter::parsePoolingWithArgmax(const Operator& op, const std::string& opcode, LayerParams& layerParams) {
     layerParams.type = "Pooling";
 
-    CV_CheckLE(op.custom_options()->size(), sizeof(TfLitePoolParams), "");
-    const auto* params = reinterpret_cast<const TfLitePoolParams*>(op.custom_options()->Data());
+    const auto* params = getValidatedPoolParams(op);
     if (params->activation != kTfLiteActNone) {
         CV_Error(Error::StsNotImplemented, "Argmax pooling with fused activation");
     }
@@ -686,8 +779,7 @@ void TFLiteImporter::parsePoolingWithArgmax(const Operator& op, const std::strin
 void TFLiteImporter::parseUnpooling(const Operator& op, const std::string& opcode, LayerParams& layerParams) {
     layerParams.type = "MaxUnpool";
 
-    CV_CheckLE(op.custom_options()->size(), sizeof(TfLitePoolParams), "");
-    const auto* params = reinterpret_cast<const TfLitePoolParams*>(op.custom_options()->Data());
+    const auto* params = getValidatedPoolParams(op);
     if (params->activation != kTfLiteActNone) {
         CV_Error(Error::StsNotImplemented, "Unpooling with fused activation");
     }
@@ -826,6 +918,7 @@ void TFLiteImporter::parseResize(const Operator& op, const std::string& opcode, 
         layerParams.set("half_pixel_centers", options->half_pixel_centers());
     }
     Mat shape = allTensors[op.inputs()->Get(1)].reshape(1, 1);
+    CV_CheckGE(shape.total(), (size_t)2, "TFLite Resize: size tensor must hold height and width");
     layerParams.set("height", shape.at<int>(0, 0));
     layerParams.set("width", shape.at<int>(0, 1));
     addLayer(layerParams, op);
@@ -950,8 +1043,12 @@ int TFLiteImporter::addConstLayer(const Mat& blob, const std::string& name)
 void TFLiteImporter::parseDeconvolution(const Operator& op, const std::string& opcode, LayerParams& layerParams) {
     layerParams.type = "Deconvolution";
 
-    CV_CheckLE(op.custom_options()->size(), sizeof(TfLiteTransposeConvParams), "");
+    CV_Assert(op.custom_options() != nullptr);
+    CV_CheckGE(static_cast<size_t>(op.custom_options()->size()), sizeof(TfLiteTransposeConvParams),
+               "DNN/TFLite: custom_options too small for TfLiteTransposeConvParams");
     const auto* params = reinterpret_cast<const TfLiteTransposeConvParams*>(op.custom_options()->Data());
+    CV_CheckGT(params->stride_width, 0, "DNN/TFLite: transpose convolution stride_w must be positive");
+    CV_CheckGT(params->stride_height, 0, "DNN/TFLite: transpose convolution stride_h must be positive");
     if (params->padding != kTfLitePaddingUnknown)
         layerParams.set("pad_mode", params->padding == kTfLitePaddingSame ? "SAME" : "VALID");
     layerParams.set("stride_w", params->stride_width);

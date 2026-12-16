@@ -41,6 +41,7 @@
 
 #include "precomp.hpp"
 #include "opencl_kernels_imgproc.hpp"
+#include "opencv2/core/hal/intrin.hpp"
 
 ////////////////////////////////////////////////// matchTemplate //////////////////////////////////////////////////////////
 
@@ -568,7 +569,6 @@ void crossCorr( const Mat& img, const Mat& _templ, Mat& corr,
 {
     const double blockScale = 4.5;
     const int minBlockSize = 256;
-    std::vector<uchar> buf;
 
     Mat templ = _templ;
     int depth = img.depth(), cn = img.channels();
@@ -624,7 +624,7 @@ void crossCorr( const Mat& img, const Mat& _templ, Mat& corr,
     if( (ccn > 1 || cn > 1) && cdepth != maxDepth )
         bufSize = std::max( bufSize, blocksize.width*blocksize.height*CV_ELEM_SIZE(cdepth));
 
-    buf.resize(bufSize);
+    AutoBuffer<uchar> buf(bufSize);
 
     Ptr<hal::DFT2D> c = hal::DFT2D::create(dftsize.width, dftsize.height, dftTempl.depth(), 1, 1, CV_HAL_DFT_IS_INPLACE, templ.rows);
 
@@ -870,28 +870,29 @@ static void matchTemplateMask( InputArray _img, InputArray _templ, OutputArray _
             // norm(T')
             double norm_templx = norm(mask.mul(templ - sum(mask.mul(templ)).div(mask_sum)),
                                       NORM_L2);
+            if (norm_templx < DBL_EPSILON || cvIsNaN(norm_templx))
+            {
+                result = Scalar::all(1);
+                return;
+            }
             // norm(I') = sqrt{ CCorr(I^2, M^2) - 2*CCorr(I, M^2)/sum(M)*CCorr(I, M)
             //                  + sum(M^2)*CCorr(I, M)^2/sum(M)^2 }
             //          = sqrt{ CCorr(I^2, M^2)
             //                  + CCorr(I, M)/sum(M)*{ sum(M^2) / sum(M) * CCorr(I,M)
             //                  - 2 * CCorr(I, M^2) } }
-            Mat norm_imgx(corrSize, CV_32F);
+            Mat img_energy(corrSize, CV_32F);
             Mat img2 = img.mul(img);
             Mat mask2 = mask.mul(mask);
             Scalar mask2_sum = sum(mask2);
             Mat img_mask2_corr(corrSize, img.type());
-            crossCorr(img2, mask2, norm_imgx, Point(0,0), 0, 0);
+            crossCorr(img2, mask2, img_energy, Point(0,0), 0, 0);
             crossCorr(img, mask2, img_mask2_corr, Point(0,0), 0, 0);
             Mat temp_res1;
             multiply(img_mask_corr, Scalar(1.0, 1.0, 1.0, 1.0).div(mask_sum), temp_res1);
             Mat temp_res2;
             multiply(img_mask_corr, mask2_sum.div(mask_sum), temp_res2);
             temp_res = temp_res1.mul(temp_res2 - 2 * img_mask2_corr);
-            if (img.channels() == 1)
-            {
-                norm_imgx += temp_res;
-            }
-            else
+            if (img.channels() != 1)
             {
                 // Sum channels of expression
                 temp_res = temp_res.reshape(1, result.rows*result.cols);
@@ -899,10 +900,83 @@ static void matchTemplateMask( InputArray _img, InputArray _templ, OutputArray _
                 // reduce sums columns (= channels)
                 reduce(temp_res, temp_res, 1, REDUCE_SUM);
                 // transform back, but now with only one channel
-                norm_imgx += temp_res.reshape(1, result.rows);
+                temp_res = temp_res.reshape(1, result.rows);
             }
-            sqrt(norm_imgx, norm_imgx);
-            result /= norm_imgx * norm_templx;
+            const float templ_norm = static_cast<float>(norm_templx);
+            int rows = result.rows;
+            int cols = result.cols;
+            if (result.isContinuous() && temp_res.isContinuous() && img_energy.isContinuous())
+            {
+                cols *= rows;
+                rows = 1;
+            }
+#if CV_SIMD
+            const int vlanes = VTraits<v_float32>::vlanes();
+            const v_float32 v_zero = vx_setzero_f32();
+            const v_float32 v_one = vx_setall_f32(1.0f);
+            const v_float32 v_neg_one = vx_setall_f32(-1.0f);
+            const v_float32 v_half = vx_setall_f32(0.5f);
+            const v_float32 v_eps_scale = vx_setall_f32(10.0f * FLT_EPSILON);
+            const v_float32 v_clamp_scale = vx_setall_f32(1.125f);
+            const v_float32 v_templ_norm = vx_setall_f32(templ_norm);
+#endif
+            for (int i = 0; i < rows; i++)
+            {
+                float* res_row = result.ptr<float>(i);
+                const float* energy_row = img_energy.ptr<float>(i);
+                const float* temp_row = temp_res.ptr<float>(i);
+                int j = 0;
+#if CV_SIMD
+                for (; j <= cols - vlanes; j += vlanes)
+                {
+                    v_float32 v_energy = vx_load(energy_row + j);
+                    v_float32 v_var = v_add(v_energy, vx_load(temp_row + j));
+                    v_float32 v_thresh = v_min(v_half, v_mul(v_eps_scale, v_energy));
+                    v_float32 v_valid = v_gt(v_var, v_thresh);
+
+                    v_float32 v_safe_var = v_select(v_valid, v_var, v_one);
+                    v_float32 v_den = v_mul(v_sqrt(v_safe_var), v_templ_norm);
+
+                    v_float32 v_num = vx_load(res_row + j);
+                    v_float32 v_abs_num = v_abs(v_num);
+                    v_float32 v_lt_den = v_lt(v_abs_num, v_den);
+                    v_float32 v_lt_clamp = v_lt(v_abs_num, v_mul(v_clamp_scale, v_den));
+                    v_float32 v_sign = v_select(v_gt(v_num, v_zero), v_one, v_neg_one);
+
+                    v_float32 v_out = v_select(v_lt_den, v_div(v_num, v_den),
+                                      v_select(v_lt_clamp, v_sign, v_zero));
+                    v_store(res_row + j, v_select(v_valid, v_out, v_zero));
+                }
+#endif
+                for (; j < cols; j++)
+                {
+                    const float energy = energy_row[j];
+                    const float var = energy + temp_row[j];
+                    if (cvIsNaN(var) || var <= std::min(0.5f, 10.0f * FLT_EPSILON * energy))
+                    {
+                        res_row[j] = 0.0f;
+                        continue;
+                    }
+
+                    const float num = res_row[j];
+                    const float den = std::sqrt(var) * templ_norm;
+                    if (std::abs(num) < den)
+                    {
+                        res_row[j] = num / den;
+                    }
+                    else if (std::abs(num) < 1.125f * den)
+                    {
+                        res_row[j] = num > 0 ? 1.0f : -1.0f;
+                    }
+                    else
+                    {
+                        res_row[j] = 0.0f;
+                    }
+                }
+            }
+#if CV_SIMD
+            vx_cleanup();
+#endif
         }
     }
 }
@@ -975,13 +1049,14 @@ static void common_matchTemplate( Mat& img, Mat& templ, Mat& result, int method,
 
     for( i = 0; i < result.rows; i++ )
     {
-        float* rrow = result.ptr<float>(i);
+        float*  rrow  = result.depth() == CV_32F ? result.ptr<float>(i)  : nullptr;
+        double* drow  = result.depth() == CV_64F ? result.ptr<double>(i) : nullptr;
         int idx = i * sumstep;
         int idx2 = i * sqstep;
 
         for( j = 0; j < result.cols; j++, idx += cn, idx2 += cn )
         {
-            double num = rrow[j], t;
+            double num = rrow ? (double)rrow[j] : drow[j], t;
             double wndMean2 = 0, wndSum2 = 0;
 
             if( numType == 1 )
@@ -1027,135 +1102,12 @@ static void common_matchTemplate( Mat& img, Mat& templ, Mat& result, int method,
                     num = method != cv::TM_SQDIFF_NORMED ? 0 : 1;
             }
 
-            rrow[j] = (float)num;
+            if (rrow) rrow[j] = (float)num;
+            else       drow[j] = num;
         }
     }
 }
 }
-
-
-#if defined HAVE_IPP
-namespace cv
-{
-typedef IppStatus (CV_STDCALL * ippimatchTemplate)(const void*, int, IppiSize, const void*, int, IppiSize, Ipp32f* , int , IppEnum , Ipp8u*);
-
-static bool ipp_crossCorr(const Mat& src, const Mat& tpl, Mat& dst, bool normed)
-{
-    CV_INSTRUMENT_REGION_IPP();
-
-    IppStatus status;
-
-    IppiSize srcRoiSize = {src.cols,src.rows};
-    IppiSize tplRoiSize = {tpl.cols,tpl.rows};
-
-    IppAutoBuffer<Ipp8u> buffer;
-    int bufSize=0;
-
-    int depth = src.depth();
-
-    ippimatchTemplate ippiCrossCorrNorm =
-            depth==CV_8U ? (ippimatchTemplate)ippiCrossCorrNorm_8u32f_C1R:
-            depth==CV_32F? (ippimatchTemplate)ippiCrossCorrNorm_32f_C1R: 0;
-
-    if (ippiCrossCorrNorm==0)
-        return false;
-
-    IppEnum funCfg = (IppEnum)(+ippAlgAuto | ippiROIValid);
-    if(normed)
-        funCfg |= ippiNorm;
-    else
-        funCfg |= ippiNormNone;
-
-    status = ippiCrossCorrNormGetBufferSize(srcRoiSize, tplRoiSize, funCfg, &bufSize);
-    if ( status < 0 )
-        return false;
-
-    buffer.allocate( bufSize );
-
-    status = CV_INSTRUMENT_FUN_IPP(ippiCrossCorrNorm, src.ptr(), (int)src.step, srcRoiSize, tpl.ptr(), (int)tpl.step, tplRoiSize, dst.ptr<Ipp32f>(), (int)dst.step, funCfg, buffer);
-    return status >= 0;
-}
-
-static bool ipp_sqrDistance(const Mat& src, const Mat& tpl, Mat& dst)
-{
-    CV_INSTRUMENT_REGION_IPP();
-
-    IppStatus status;
-
-    IppiSize srcRoiSize = {src.cols,src.rows};
-    IppiSize tplRoiSize = {tpl.cols,tpl.rows};
-
-    IppAutoBuffer<Ipp8u> buffer;
-    int bufSize=0;
-
-    int depth = src.depth();
-
-    ippimatchTemplate ippiSqrDistanceNorm =
-            depth==CV_8U ? (ippimatchTemplate)ippiSqrDistanceNorm_8u32f_C1R:
-            depth==CV_32F? (ippimatchTemplate)ippiSqrDistanceNorm_32f_C1R: 0;
-
-    if (ippiSqrDistanceNorm==0)
-        return false;
-
-    IppEnum funCfg = (IppEnum)(+ippAlgAuto | ippiROIValid | ippiNormNone);
-    status = ippiSqrDistanceNormGetBufferSize(srcRoiSize, tplRoiSize, funCfg, &bufSize);
-    if ( status < 0 )
-        return false;
-
-    buffer.allocate( bufSize );
-
-    status = CV_INSTRUMENT_FUN_IPP(ippiSqrDistanceNorm, src.ptr(), (int)src.step, srcRoiSize, tpl.ptr(), (int)tpl.step, tplRoiSize, dst.ptr<Ipp32f>(), (int)dst.step, funCfg, buffer);
-    dst = cv::max(dst, 0); // handle edge case from rounding in variance computation which can result in negative values
-    return status >= 0;
-}
-
-static bool ipp_matchTemplate( Mat& img, Mat& templ, Mat& result, int method)
-{
-    CV_INSTRUMENT_REGION_IPP();
-
-    if(img.channels() != 1)
-        return false;
-
-    // These functions are not efficient if template size is comparable with image size
-    if(templ.size().area()*4 > img.size().area())
-        return false;
-
-    if(method == cv::TM_SQDIFF)
-    {
-        if(ipp_sqrDistance(img, templ, result))
-            return true;
-    }
-    else if(method == cv::TM_SQDIFF_NORMED)
-    {
-        if(ipp_crossCorr(img, templ, result, false))
-        {
-            common_matchTemplate(img, templ, result, cv::TM_SQDIFF_NORMED, 1);
-            return true;
-        }
-    }
-    else if(method == cv::TM_CCORR)
-    {
-        if(ipp_crossCorr(img, templ, result, false))
-            return true;
-    }
-    else if(method == cv::TM_CCORR_NORMED)
-    {
-        if(ipp_crossCorr(img, templ, result, true))
-            return true;
-    }
-    else if(method == cv::TM_CCOEFF || method == cv::TM_CCOEFF_NORMED)
-    {
-        if(ipp_crossCorr(img, templ, result, false))
-        {
-            common_matchTemplate(img, templ, result, method, 1);
-            return true;
-        }
-    }
-
-    return false;
-}
-}
-#endif
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -1190,11 +1142,35 @@ void cv::matchTemplate( InputArray _img, InputArray _templ, OutputArray _result,
     _result.create(corrSize, CV_32F);
     Mat result = _result.getMat();
 
-    CV_IPP_RUN_FAST(ipp_matchTemplate(img, templ, result, method))
+    {
+        int hal_res = cv_hal_matchTemplate(img.data, img.step, img.cols, img.rows,
+                                           templ.data, templ.step, templ.cols, templ.rows,
+                                           result.ptr<float>(), result.step, depth, cn, method);
+        if (hal_res == CV_HAL_ERROR_OK)
+        {
+            if (method == cv::TM_SQDIFF_NORMED || method == cv::TM_CCOEFF || method == cv::TM_CCOEFF_NORMED)
+                common_matchTemplate(img, templ, result, method, 1);
+            return;
+        }
+        else if (hal_res != CV_HAL_ERROR_NOT_IMPLEMENTED)
+        {
+            CV_Error_(cv::Error::StsInternal,
+                ("HAL implementation matchTemplate ==> cv_hal_matchTemplate returned %d (0x%08x)", hal_res, hal_res));
+        }
+    }
 
-    crossCorr( img, templ, result, Point(0,0), 0, 0);
+    bool use64f = (depth == CV_8U) && (method == cv::TM_SQDIFF || method == cv::TM_SQDIFF_NORMED);
+    Mat result64f;
+    Mat& workResult = use64f ? result64f : result;
+    if (use64f)
+        result64f.create(corrSize, CV_64F);
 
-    common_matchTemplate(img, templ, result, method, cn);
+    crossCorr( img, templ, workResult, Point(0,0), 0, 0);
+
+    common_matchTemplate(img, templ, workResult, method, cn);
+
+    if (use64f)
+        result64f.convertTo(result, CV_32F);
 }
 
 CV_IMPL void

@@ -294,7 +294,6 @@ void undistort( InputArray _src, OutputArray _dst, InputArray _cameraMatrix,
     CV_Assert( dst.data != src.data );
 
     int stripe_size0 = std::min(std::max(1, (1 << 12) / std::max(src.cols, 1)), src.rows);
-    Mat map1(stripe_size0, src.cols, CV_16SC2), map2(stripe_size0, src.cols, CV_16UC1);
 
     Mat_<double> A, Ar, I = Mat_<double>::eye(3,3);
 
@@ -313,18 +312,33 @@ void undistort( InputArray _src, OutputArray _dst, InputArray _cameraMatrix,
         A.copyTo(Ar);
 
     double v0 = Ar(1, 2);
-    for( int y = 0; y < src.rows; y += stripe_size0 )
+    int nstripes = (src.rows + stripe_size0 - 1) / stripe_size0;
+    auto processStripes = [&](const Range& range)
     {
-        int stripe_size = std::min( stripe_size0, src.rows - y );
-        Ar(1, 2) = v0 - y;
-        Mat map1_part = map1.rowRange(0, stripe_size),
-            map2_part = map2.rowRange(0, stripe_size),
-            dst_part = dst.rowRange(y, y + stripe_size);
+        Mat_<double> Ar_local = Ar.clone();
+        Mat map1_local(stripe_size0, src.cols, CV_16SC2);
+        Mat map2_local(stripe_size0, src.cols, CV_16UC1);
 
-        initUndistortRectifyMap( A, distCoeffs, I, Ar, Size(src.cols, stripe_size),
-                                 map1_part.type(), map1_part, map2_part );
-        remap( src, dst_part, map1_part, map2_part, INTER_LINEAR, BORDER_CONSTANT );
-    }
+        for( int s = range.start; s < range.end; s++ )
+        {
+            int y = s * stripe_size0;
+            int stripe_size = std::min( stripe_size0, src.rows - y );
+            Ar_local(1, 2) = v0 - y;
+            Mat map1_part = map1_local.rowRange(0, stripe_size),
+                map2_part = map2_local.rowRange(0, stripe_size),
+                dst_part  = dst.rowRange(y, y + stripe_size);
+
+            initUndistortRectifyMap( A, distCoeffs, I, Ar_local,
+                                     Size(src.cols, stripe_size),
+                                     map1_part.type(), map1_part, map2_part );
+            remap( src, dst_part, map1_part, map2_part,
+                   INTER_LINEAR, BORDER_CONSTANT );
+        }
+    };
+
+    processStripes(Range(0, 1));
+    if (nstripes > 1)
+        parallel_for_(Range(1, nstripes), processStripes);
 }
 
 static void undistortPointsInternal( const Mat& _src, Mat& _dst, const Mat& _cameraMatrix,
@@ -655,7 +669,6 @@ float initWideAngleProjMap(InputArray _cameraMatrix0, InputArray _distCoeffs0,
     double k[14] = {0,0,0,0,0,0,0,0,0,0,0,0,0,0}, M[9]={0,0,0,0,0,0,0,0,0};
     Mat distCoeffs(distCoeffs0.rows, distCoeffs0.cols, CV_MAKETYPE(CV_64F,distCoeffs0.channels()), k);
     Mat cameraMatrix(3,3,CV_64F,M);
-    Point2f scenter((float)cameraMatrix.at<double>(0,2), (float)cameraMatrix.at<double>(1,2));
     Point2f dcenter((destImageWidth-1)*0.5f, 0.f);
     float xmin = FLT_MAX, xmax = -FLT_MAX, ymin = FLT_MAX, ymax = -FLT_MAX;
     int N = 9;
@@ -690,8 +703,8 @@ float initWideAngleProjMap(InputArray _cameraMatrix0, InputArray _distCoeffs0,
     dcenter.y = (dsize.height - 1)*0.5f;
 
     Mat mapxy(dsize, CV_32FC2);
-    double k1 = k[0], k2 = k[1], k3 = k[2], p1 = k[3], p2 = k[4], k4 = k[5], k5 = k[6], k6 = k[7], s1 = k[8], s2 = k[9], s3 = k[10], s4 = k[11];
-    double fx = cameraMatrix.at<double>(0,0), fy = cameraMatrix.at<double>(1,1), cx = scenter.x, cy = scenter.y;
+    double k1 = k[0], k2 = k[1], p1 = k[2], p2 = k[3], k3 = k[4], k4 = k[5], k5 = k[6], k6 = k[7], s1 = k[8], s2 = k[9], s3 = k[10], s4 = k[11];
+    double fx = cameraMatrix.at<double>(0,0), fy = cameraMatrix.at<double>(1,1), cx = cameraMatrix.at<double>(0,2), cy = cameraMatrix.at<double>(1,2);
     Matx33d matTilt;
     detail::computeTiltProjectionMatrix(k[12], k[13], &matTilt);
 
@@ -709,7 +722,7 @@ float initWideAngleProjMap(InputArray _cameraMatrix0, InputArray _distCoeffs0,
             }
             double x2 = q.x*q.x, y2 = q.y*q.y;
             double r2 = x2 + y2, _2xy = 2*q.x*q.y;
-            double kr = 1 + ((k3*r2 + k2)*r2 + k1)*r2/(1 + ((k6*r2 + k5)*r2 + k4)*r2);
+            double kr = (1 + ((k3*r2 + k2)*r2 + k1)*r2)/(1 + ((k6*r2 + k5)*r2 + k4)*r2);
             double xd = (q.x*kr + p1*_2xy + p2*(r2 + 2*x2) + s1*r2+ s2*r2*r2);
             double yd = (q.y*kr + p1*(r2 + 2*y2) + p2*_2xy + s3*r2+ s4*r2*r2);
             cv::Vec3d vecTilt = matTilt*cv::Vec3d(xd, yd, 1);

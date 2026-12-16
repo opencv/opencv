@@ -121,6 +121,34 @@ TEST(DenseOpticalFlow_DIS, ReferenceAccuracy)
     }
 }
 
+TEST(DenseOpticalFlow_DIS, StaleInitialFlow)
+{
+    Mat frame1(240, 320, CV_8UC1), frame2(240, 320, CV_8UC1);
+    theRNG().fill(frame1, RNG::UNIFORM, 0, 256);
+    GaussianBlur(frame1, frame1, Size(5, 5), 1.0);
+    Mat M = (Mat_<double>(2, 3) << 1, 0, 2.0, 0, 1, -1.0);
+    warpAffine(frame1, frame2, M, frame1.size(), INTER_LINEAR, BORDER_REFLECT);
+
+    Ptr<DISOpticalFlow> dis = DISOpticalFlow::create(DISOpticalFlow::PRESET_MEDIUM);
+    Mat initial(frame1.size(), CV_32FC2, Scalar(5.f, -3.f));
+    dis->calc(frame1, frame2, initial);
+
+    Mat flow, reference;
+    dis->calc(frame1, frame2, flow);
+    DISOpticalFlow::create(DISOpticalFlow::PRESET_MEDIUM)->calc(frame1, frame2, reference);
+    EXPECT_EQ(0.0, cvtest::norm(flow, reference, NORM_INF));
+
+    Mat small1 = frame1(Rect(0, 0, 160, 120)).clone();
+    Mat small2 = frame2(Rect(0, 0, 160, 120)).clone();
+    Ptr<DISOpticalFlow> dis_grow = DISOpticalFlow::create(DISOpticalFlow::PRESET_MEDIUM);
+    Mat small_initial(small1.size(), CV_32FC2, Scalar(5.f, -3.f));
+    dis_grow->calc(small1, small2, small_initial);
+
+    Mat grown_flow;
+    dis_grow->calc(frame1, frame2, grown_flow);
+    EXPECT_EQ(0.0, cvtest::norm(grown_flow, reference, NORM_INF));
+}
+
 TEST(DenseOpticalFlow_DIS, InvalidImgSize_CoarsestLevelLessThanZero)
 {
     cv::Ptr<cv::DISOpticalFlow> of = cv::DISOpticalFlow::create();
@@ -147,6 +175,56 @@ TEST(DenseOpticalFlow_DIS, InvalidImgSize_CoarsestLevelLessThanFinestLevel)
 
     ASSERT_EQ(flow.rows, mat_size);
     ASSERT_EQ(flow.cols, mat_size);
+}
+
+// https://github.com/opencv/opencv/issues/31380
+typedef testing::TestWithParam<Size> DenseOpticalFlow_DIS_ThinImages;
+TEST_P(DenseOpticalFlow_DIS_ThinImages, SmallImageFallbackClamped)
+{
+    const Size sz = GetParam();
+    const Mat M = (Mat_<double>(2, 3) << 1, 0, 1.0, 0, 1, 0.0);
+    Mat frame1(sz, CV_8UC1), frame2, flow;
+    theRNG().fill(frame1, RNG::UNIFORM, 0, 256);
+    warpAffine(frame1, frame2, M, frame1.size(), INTER_LINEAR, BORDER_REPLICATE);
+
+    Ptr<DISOpticalFlow> dis = DISOpticalFlow::create(DISOpticalFlow::PRESET_MEDIUM);
+    ASSERT_NO_THROW(dis->calc(frame1, frame2, flow));
+    EXPECT_EQ(sz, flow.size());
+    EXPECT_EQ(CV_32FC2, flow.type());
+    EXPECT_TRUE(checkRange(flow));
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, DenseOpticalFlow_DIS_ThinImages,
+                        testing::Values(Size(64, 12), Size(200, 10), Size(200, 12),
+                                        Size(800, 8), Size(800, 12), Size(800, 16), Size(12, 200)));
+
+TEST(DenseOpticalFlow_DIS, ThinImages_EdgeCases)
+{
+    // finest_scale=3 fallback must not select patch_size=12 when min_side < 12
+    {
+        Mat frame1(8, 200, CV_8UC1), frame2(8, 200, CV_8UC1), flow;
+        theRNG().fill(frame1, RNG::UNIFORM, 0, 256);
+        theRNG().fill(frame2, RNG::UNIFORM, 0, 256);
+        Ptr<DISOpticalFlow> dis = DISOpticalFlow::create(DISOpticalFlow::PRESET_FAST);
+        dis->setFinestScale(3);
+        ASSERT_NO_THROW(dis->calc(frame1, frame2, flow));
+        EXPECT_EQ(Size(200, 8), flow.size());
+    }
+
+    // Short side smaller than patch_size (6 < 8) must fail cleanly instead of reading out of bounds
+    {
+        Mat frame1(6, 800, CV_8UC1, Scalar(42)), frame2(6, 800, CV_8UC1, Scalar(42)), flow;
+        Ptr<DISOpticalFlow> dis = DISOpticalFlow::create(DISOpticalFlow::PRESET_MEDIUM);
+        ASSERT_THROW(dis->calc(frame1, frame2, flow), cv::Exception);
+    }
+
+    // Even if initial patch_size=4, fallback raises patch_size to 8 and must reject height < 8
+    {
+        Mat frame1(6, 200, CV_8UC1, Scalar(42)), frame2(6, 200, CV_8UC1, Scalar(42)), flow;
+        Ptr<DISOpticalFlow> dis = DISOpticalFlow::create(DISOpticalFlow::PRESET_MEDIUM);
+        dis->setPatchSize(4);
+        ASSERT_THROW(dis->calc(frame1, frame2, flow), cv::Exception);
+    }
 }
 
 TEST(DenseOpticalFlow_VariationalRefinement, ReferenceAccuracy)
@@ -197,4 +275,109 @@ TEST(DenseOpticalFlow_DIS, ManualCoarsestScale)
     EXPECT_EQ(dis->getCoarsestScale(), -1);
 }
 
+// See https://github.com/opencv/opencv/issues/20185
+TEST(DenseOpticalFlow_DIS, calc_after_collectGarbage)
+{
+    Mat frame1(240, 320, CV_8UC1), frame2(240, 320, CV_8UC1);
+    theRNG().fill(frame1, RNG::UNIFORM, 0, 256);
+    GaussianBlur(frame1, frame1, Size(5, 5), 1.0);
+    Mat warp = (Mat_<double>(2, 3) << 1, 0, 2.0, 0, 1, -1.0);
+    warpAffine(frame1, frame2, warp, frame1.size(), INTER_LINEAR, BORDER_REFLECT);
+
+    Mat reference;
+    DISOpticalFlow::create(DISOpticalFlow::PRESET_MEDIUM)->calc(frame1, frame2, reference);
+
+    // collectGarbage() between two calc() calls and after an initial-flow call
+    {
+        Ptr<DISOpticalFlow> dis = DISOpticalFlow::create(DISOpticalFlow::PRESET_MEDIUM);
+        Mat flow1, flow2;
+        dis->calc(frame1, frame2, flow1);
+        dis->collectGarbage();
+        dis->calc(frame1, frame2, flow2);
+        EXPECT_EQ(0, cvtest::norm(flow1, reference, NORM_INF));
+        EXPECT_EQ(0, cvtest::norm(flow2, reference, NORM_INF));
+
+        Mat initial(frame1.size(), CV_32FC2, Scalar(5.f, -3.f));
+        dis->calc(frame1, frame2, initial);
+        dis->collectGarbage();
+        Mat flowAfterInitial;
+        dis->calc(frame1, frame2, flowAfterInitial);
+        EXPECT_EQ(0, cvtest::norm(flowAfterInitial, reference, NORM_INF));
+    }
+
+    // collectGarbage() before the first calc() and after parameter changes
+    {
+        Ptr<DISOpticalFlow> dis = DISOpticalFlow::create(DISOpticalFlow::PRESET_MEDIUM);
+        dis->collectGarbage();
+        Mat flow1;
+        dis->calc(frame1, frame2, flow1);
+        EXPECT_EQ(0, cvtest::norm(flow1, reference, NORM_INF));
+
+        dis->setFinestScale(2);
+        dis->setVariationalRefinementIterations(0);
+        dis->collectGarbage();
+        Mat flowNoVarRef, refNoVarRef;
+        dis->calc(frame1, frame2, flowNoVarRef);
+        Ptr<DISOpticalFlow> refDis = DISOpticalFlow::create(DISOpticalFlow::PRESET_MEDIUM);
+        refDis->setFinestScale(2);
+        refDis->setVariationalRefinementIterations(0);
+        refDis->calc(frame1, frame2, refNoVarRef);
+        EXPECT_EQ(0, cvtest::norm(flowNoVarRef, refNoVarRef, NORM_INF));
+    }
+
+    // UMat / OpenCL path
+    {
+        UMat uFrame1, uFrame2, uFlow1, uFlow2, uRef;
+        frame1.copyTo(uFrame1);
+        frame2.copyTo(uFrame2);
+
+        Ptr<DISOpticalFlow> dis = DISOpticalFlow::create(DISOpticalFlow::PRESET_FAST);
+        dis->collectGarbage();
+        dis->calc(uFrame1, uFrame2, uFlow1);
+        dis->collectGarbage();
+        dis->calc(uFrame1, uFrame2, uFlow2);
+
+        DISOpticalFlow::create(DISOpticalFlow::PRESET_FAST)->calc(uFrame1, uFrame2, uRef);
+        ASSERT_EQ(uFrame1.size(), uFlow1.size());
+        ASSERT_EQ(uFrame1.size(), uFlow2.size());
+        EXPECT_EQ(0, cvtest::norm(uFlow1, uRef, NORM_INF));
+        EXPECT_EQ(0, cvtest::norm(uFlow2, uRef, NORM_INF));
+    }
+}
+
+TEST(DenseOpticalFlow_DIS, regression_20185_patch_larger_than_border)
+{
+    Mat prev(240, 320, CV_8UC1), next(240, 320, CV_8UC1);
+    theRNG().fill(prev, RNG::UNIFORM, 0, 256);
+    theRNG().fill(next, RNG::UNIFORM, 0, 256);
+
+    Ptr<DISOpticalFlow> dis = DISOpticalFlow::create(DISOpticalFlow::PRESET_MEDIUM);
+    dis->setPatchStride(10);
+
+    Mat flow(prev.size(), CV_32FC2, Scalar(60.f, 60.f));
+    ASSERT_NO_THROW(dis->calc(prev, next, flow));
+    EXPECT_EQ(flow.size(), prev.size());
+
+    dis->setPatchSize(25);
+    flow.setTo(Scalar(60.f, 60.f));
+    ASSERT_NO_THROW(dis->calc(prev, next, flow));
+    EXPECT_EQ(flow.size(), prev.size());
+}
+TEST(Video_OpticalFlowFarneback, InitialFlow_Validation)
+{
+    cv::Mat frame1 = cv::Mat::zeros(100, 100, CV_8UC1);
+    cv::Mat frame2 = cv::Mat::zeros(100, 100, CV_8UC1);
+    cv::Mat flow;
+
+    // Test 1: Empty flow with OPTFLOW_USE_INITIAL_FLOW flag
+    EXPECT_ANY_THROW(cv::calcOpticalFlowFarneback(frame1, frame2, flow, 0.5, 3, 15, 3, 5, 1.2, cv::OPTFLOW_USE_INITIAL_FLOW));
+
+    // Test 2: Mismatched size (image is 100x100, but flow is 50x50)
+    cv::Mat wrong_size_flow = cv::Mat::zeros(50, 50, CV_32FC2);
+    EXPECT_ANY_THROW(cv::calcOpticalFlowFarneback(frame1, frame2, wrong_size_flow, 0.5, 3, 15, 3, 5, 1.2, cv::OPTFLOW_USE_INITIAL_FLOW));
+
+    // Test 3: Mismatched type (CV_8UC1 instead of CV_32FC2)
+    cv::Mat wrong_type_flow = cv::Mat::zeros(100, 100, CV_8UC1);
+    EXPECT_ANY_THROW(cv::calcOpticalFlowFarneback(frame1, frame2, wrong_type_flow, 0.5, 3, 15, 3, 5, 1.2, cv::OPTFLOW_USE_INITIAL_FLOW));
+}
 }} // namespace

@@ -1128,4 +1128,89 @@ TEST(Drawing, line_connectivity_regression_26413)
     EXPECT_GT(count4, 15) << "LINE_4 diagonal should have significantly more pixels due to staircase";
 }
 
+//This test ensures that the tipLength geometric ratio is strictly bounded  within the logical range (0.0, 1.0].
+TEST(Imgproc_Drawing, arrowedLine_tipLength_validation)
+{
+    // Create a simple miniature canvas for testing. Added cv:: prefix.
+    cv::Mat img = cv::Mat::zeros(100, 100, CV_8UC3);
+    cv::Point pt1(10, 10), pt2(90, 90);
+
+    // 1. Validate legal parameters: should not throw any exceptions (Normal cases)
+    EXPECT_NO_THROW(cv::arrowedLine(img, pt1, pt2, cv::Scalar(255, 255, 255), 1, 8, 0, 0.1));
+    EXPECT_NO_THROW(cv::arrowedLine(img, pt1, pt2, cv::Scalar(255, 255, 255), 1, 8, 0, 1.0));
+
+    // 2. Validate illegal parameters: expect cv::Exception to be thrown (Boundary violations)
+    // Negative ratio (tipLength <= 0.0)
+    EXPECT_THROW(cv::arrowedLine(img, pt1, pt2, cv::Scalar(255, 255, 255), 1, 8, 0, -0.5), cv::Exception);
+
+    // Overflow ratio (tipLength > 1.0)
+    EXPECT_THROW(cv::arrowedLine(img, pt1, pt2, cv::Scalar(255, 255, 255), 1, 8, 0, 1.5), cv::Exception);
+}
+
+// The hierarchy is given by the caller. A hierarchy that is shorter than the contours, a link that points
+// outside of it and a loop of links used to read outside of the hierarchy or to never end.
+static std::vector<std::vector<Point> > makeFourSquares()
+{
+    std::vector<std::vector<Point> > contours;
+    for (int i = 0; i < 4; i++)
+    {
+        const int x = 1 + 4 * i;
+        contours.push_back({Point(x, 1), Point(x + 2, 1), Point(x + 2, 3), Point(x, 3)});
+    }
+    return contours;
+}
+
+TEST(Drawing, drawContours_hierarchy_shorter_than_contours)
+{
+    Mat img = Mat::zeros(20, 20, CV_8UC1);
+    const std::vector<std::vector<Point> > contours = makeFourSquares();
+    const std::vector<Vec4i> too_short(2, Vec4i(-1, -1, -1, -1));
+
+    EXPECT_THROW(drawContours(img, contours, -1, Scalar(255), 1, LINE_8, too_short, 1), cv::Exception);
+    EXPECT_THROW(drawContours(img, contours, 3, Scalar(255), 1, LINE_8, too_short, 1), cv::Exception);
+}
+
+TEST(Drawing, drawContours_hierarchy_link_outside)
+{
+    Mat img = Mat::zeros(20, 20, CV_8UC1);
+    const std::vector<std::vector<Point> > contours = makeFourSquares();
+
+    std::vector<Vec4i> hierarchy(4, Vec4i(-1, -1, -1, -1));
+    hierarchy[0] = Vec4i(-1, -1, 9, -1);    // the first child is record 9
+    EXPECT_THROW(drawContours(img, contours, -1, Scalar(255), 1, LINE_8, hierarchy, 1), cv::Exception);
+
+    hierarchy[0] = Vec4i(-1, -1, -1, -1);
+    hierarchy[1] = Vec4i(-1, -1, -1, 9);    // the parent is record 9
+    EXPECT_THROW(drawContours(img, contours, 1, Scalar(255), 1, LINE_8, hierarchy, 1), cv::Exception);
+}
+
+TEST(Drawing, drawContours_hierarchy_parent_loop)
+{
+    Mat img = Mat::zeros(20, 20, CV_8UC1);
+    const std::vector<std::vector<Point> > contours = makeFourSquares();
+
+    // a hierarchy filled with zeros: every contour is its own parent
+    const std::vector<Vec4i> zeros(4, Vec4i(0, 0, 0, 0));
+    EXPECT_THROW(drawContours(img, contours, 0, Scalar(255), 1, LINE_8, zeros, 1), cv::Exception);
+
+    // 1 and 2 are parents of each other
+    std::vector<Vec4i> hierarchy(4, Vec4i(-1, -1, -1, -1));
+    hierarchy[1] = Vec4i(-1, -1, -1, 2);
+    hierarchy[2] = Vec4i(-1, -1, -1, 1);
+    EXPECT_THROW(drawContours(img, contours, 1, Scalar(255), 1, LINE_8, hierarchy, 1), cv::Exception);
+}
+
+TEST(Drawing, drawContours_hierarchy_sibling_loop)
+{
+    Mat img = Mat::zeros(20, 20, CV_8UC1);
+    const std::vector<std::vector<Point> > contours = makeFourSquares();
+
+    // 1 and 2 are the next siblings of each other
+    std::vector<Vec4i> hierarchy(4, Vec4i(-1, -1, -1, -1));
+    hierarchy[0] = Vec4i(-1, -1, 1, -1);
+    hierarchy[1] = Vec4i(2, -1, -1, 0);
+    hierarchy[2] = Vec4i(1, -1, -1, 0);
+    EXPECT_THROW(drawContours(img, contours, -1, Scalar(255), 1, LINE_8, hierarchy, 2), cv::Exception);
+}
+
 }} // namespace

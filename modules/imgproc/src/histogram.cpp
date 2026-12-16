@@ -260,16 +260,74 @@ calcHist_( std::vector<uchar*>& _ptrs, const std::vector<int>& _deltas,
             for( ; imsize.height--; p0 += step0, mask += mstep )
             {
                 if( !mask )
-                    for( x = 0; x < imsize.width; x++, p0 += d0 )
+                {
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+                    if( d0 == 1 && sizeof(T) == 2 )
                     {
-                        double v0 = (double)*p0;
-                        int idx = cvFloor(v0*a + b);
-                        if (v0 < v0_lo || v0 >= v0_hi)
-                            continue;
-                        idx = CV_CLAMP_INT(idx, 0, sz - 1);
-                        CV_DbgAssert((unsigned)idx < (unsigned)sz);
-                        ((int*)H)[idx]++;
+                        const ushort* p  = (const ushort*)p0;
+                        const int nlanes = VTraits<v_uint16>::vlanes();
+
+                        const v_float32 va   = vx_setall_f32((float)a);
+                        const v_float32 vb   = vx_setall_f32((float)b);
+                        const v_float32 vlo  = vx_setall_f32((float)v0_lo);
+                        const v_float32 vhi  = vx_setall_f32((float)v0_hi);
+                        const v_int32   vi0  = vx_setall_s32(0);
+                        const v_int32   visz = vx_setall_s32(sz - 1);
+
+                        x = 0;
+                        for( ; x <= imsize.width - nlanes; x += nlanes )
+                        {
+                            v_uint16 pix = vx_load(&p[x]);
+                            v_uint32 lo32, hi32;
+                            v_expand(pix, lo32, hi32);
+                            v_float32 flo = v_cvt_f32(v_reinterpret_as_s32(lo32));
+                            v_float32 fhi = v_cvt_f32(v_reinterpret_as_s32(hi32));
+                            v_uint32 rlo = v_reinterpret_as_u32(v_and(v_ge(flo, vlo), v_lt(flo, vhi)));
+                            v_uint32 rhi = v_reinterpret_as_u32(v_and(v_ge(fhi, vlo), v_lt(fhi, vhi)));
+
+                            v_int32 idx_lo = v_max(vi0, v_min(visz, v_floor(v_fma(flo, va, vb))));
+                            v_int32 idx_hi = v_max(vi0, v_min(visz, v_floor(v_fma(fhi, va, vb))));
+
+                            int idxbuf[2 * VTraits<v_int32>::max_nlanes];
+                            v_store(idxbuf, idx_lo);
+                            v_store(idxbuf + nlanes / 2, idx_hi);
+
+                            if( v_check_all(v_reinterpret_as_s32(rlo)) && v_check_all(v_reinterpret_as_s32(rhi)) )
+                            {
+                                for( int k = 0; k < nlanes; k++ )
+                                    ((int*)H)[idxbuf[k]]++;
+                            }
+                            else
+                            {
+                                int deltabuf[2 * VTraits<v_int32>::max_nlanes];
+                                v_store(deltabuf, v_reinterpret_as_s32(rlo));
+                                v_store(deltabuf + nlanes / 2, v_reinterpret_as_s32(rhi));
+                                for( int k = 0; k < nlanes; k++ )
+                                    ((int*)H)[idxbuf[k]] += (deltabuf[k] != 0);
+                            }
+                        }
+                        for( ; x < imsize.width; x++ )
+                        {
+                            double v0 = (double)p[x];
+                            int delta = int(v0_lo <= v0) & int(v0 < v0_hi);
+                            int idx   = CV_CLAMP_INT(cvFloor(v0*a + b), 0, sz-1);
+                            ((int*)H)[idx] += delta;
+                        }
+                        p0 = (const T*)(p + imsize.width);
                     }
+                    else
+#endif
+                        for( x = 0; x < imsize.width; x++, p0 += d0 )
+                        {
+                            double v0 = (double)*p0;
+                            int idx = cvFloor(v0*a + b);
+                            if (v0 < v0_lo || v0 >= v0_hi)
+                                continue;
+                            idx = CV_CLAMP_INT(idx, 0, sz - 1);
+                            CV_DbgAssert((unsigned)idx < (unsigned)sz);
+                            ((int*)H)[idx]++;
+                        }
+                }
                 else
                     for( x = 0; x < imsize.width; x++, p0 += d0 )
                         if( mask[x] )
@@ -688,152 +746,6 @@ calcHist_8u( std::vector<uchar*>& _ptrs, const std::vector<int>& _deltas,
     }
 }
 
-#ifdef HAVE_IPP
-
-typedef IppStatus(CV_STDCALL * IppiHistogram_C1)(const void* pSrc, int srcStep,
-    IppiSize roiSize, Ipp32u* pHist, const IppiHistogramSpec* pSpec, Ipp8u* pBuffer);
-
-static IppiHistogram_C1 getIppiHistogramFunction_C1(int type)
-{
-    IppiHistogram_C1 ippFunction =
-        (type == CV_8UC1) ? (IppiHistogram_C1)ippiHistogram_8u_C1R :
-        (type == CV_16UC1) ? (IppiHistogram_C1)ippiHistogram_16u_C1R :
-        (type == CV_32FC1) ? (IppiHistogram_C1)ippiHistogram_32f_C1R :
-        NULL;
-
-    return ippFunction;
-}
-
-class ipp_calcHistParallelTLS
-{
-public:
-    ipp_calcHistParallelTLS() {}
-
-    IppAutoBuffer<IppiHistogramSpec> spec;
-    IppAutoBuffer<Ipp8u>  buffer;
-    IppAutoBuffer<Ipp32u> thist;
-};
-
-class ipp_calcHistParallel: public ParallelLoopBody
-{
-public:
-    ipp_calcHistParallel(const Mat &src, Mat &hist, Ipp32s histSize, const float *ranges, bool uniform, bool &ok):
-        ParallelLoopBody(), m_src(src), m_hist(hist), m_ok(ok)
-    {
-        ok = true;
-
-        m_uniform        = uniform;
-        m_ranges         = ranges;
-        m_histSize       = histSize;
-        m_type           = ippiGetDataType(src.type());
-        m_levelsNum      = histSize+1;
-        ippiHistogram_C1 = getIppiHistogramFunction_C1(src.type());
-        m_fullRoi    = ippiSize(src.size());
-        m_bufferSize = 0;
-        m_specSize   = 0;
-        if(!ippiHistogram_C1)
-        {
-            ok = false;
-            return;
-        }
-
-        if(ippiHistogramGetBufferSize(m_type, m_fullRoi, &m_levelsNum, 1, 1, &m_specSize, &m_bufferSize) < 0)
-        {
-            ok = false;
-            return;
-        }
-
-        hist.setTo(0);
-    }
-
-    virtual void operator() (const Range & range) const CV_OVERRIDE
-    {
-        CV_INSTRUMENT_REGION_IPP();
-
-        if(!m_ok)
-            return;
-
-        ipp_calcHistParallelTLS *pTls = m_tls.get();
-
-        IppiSize roi = {m_src.cols, range.end - range.start };
-        bool     mtLoop = false;
-        if(m_fullRoi.height != roi.height)
-            mtLoop = true;
-
-        if(!pTls->spec)
-        {
-            pTls->spec.allocate(m_specSize);
-            if(!pTls->spec.get())
-            {
-                m_ok = false;
-                return;
-            }
-
-            pTls->buffer.allocate(m_bufferSize);
-            if(!pTls->buffer.get() && m_bufferSize)
-            {
-                m_ok = false;
-                return;
-            }
-
-            if(m_uniform)
-            {
-                if(ippiHistogramUniformInit(m_type, (Ipp32f*)&m_ranges[0], (Ipp32f*)&m_ranges[1], (Ipp32s*)&m_levelsNum, 1, pTls->spec) < 0)
-                {
-                    m_ok = false;
-                    return;
-                }
-            }
-            else
-            {
-                if(ippiHistogramInit(m_type, (const Ipp32f**)&m_ranges, (Ipp32s*)&m_levelsNum, 1, pTls->spec) < 0)
-                {
-                    m_ok = false;
-                    return;
-                }
-            }
-
-            pTls->thist.allocate(m_histSize*sizeof(Ipp32u));
-        }
-
-        if(CV_INSTRUMENT_FUN_IPP(ippiHistogram_C1, m_src.ptr(range.start), (int)m_src.step, roi, pTls->thist, pTls->spec, pTls->buffer) < 0)
-        {
-            m_ok = false;
-            return;
-        }
-
-        if(mtLoop)
-        {
-            for(int i = 0; i < m_histSize; i++)
-                CV_XADD((int*)(m_hist.ptr(i)), *(int*)((Ipp32u*)pTls->thist + i));
-        }
-        else
-            ippiCopy_32s_C1R((Ipp32s*)pTls->thist.get(), sizeof(Ipp32u), (Ipp32s*)m_hist.ptr(), (int)m_hist.step, ippiSize(1, m_histSize));
-    }
-
-private:
-    const Mat      &m_src;
-    Mat            &m_hist;
-    Ipp32s          m_histSize;
-    const float    *m_ranges;
-    bool            m_uniform;
-
-    IppiHistogram_C1    ippiHistogram_C1;
-    IppiSize            m_fullRoi;
-    IppDataType         m_type;
-    Ipp32s              m_levelsNum;
-    int                 m_bufferSize;
-    int                 m_specSize;
-
-    mutable Mutex                    m_syncMutex;
-    TLSData<ipp_calcHistParallelTLS> m_tls;
-
-    volatile bool &m_ok;
-    const ipp_calcHistParallel & operator = (const ipp_calcHistParallel & );
-};
-
-#endif
-
 }
 
 #ifdef HAVE_OPENVX
@@ -894,57 +806,82 @@ namespace cv
 }
 #endif
 
-#ifdef HAVE_IPP
-#define IPP_HISTOGRAM_PARALLEL 1
 namespace cv
 {
-static bool ipp_calchist(const Mat &image, Mat &hist, int histSize, const float** ranges, bool uniform, bool accumulate)
+
+template<typename CalcFunc>
+static void calcHistRunParallel( std::vector<uchar*>& ptrs, const std::vector<int>& deltas,
+                                 Size imsize, Mat& hist, int dims, const float** ranges,
+                                 const double* uniranges, bool uniform, int esz1, CalcFunc calcFunc )
 {
-    CV_INSTRUMENT_REGION_IPP();
+    const int64 N = (int64)imsize.width * imsize.height;
+    const size_t M = hist.total();
 
-#if IPP_VERSION_X100 < 201801
-    // No SSE42 optimization for uniform 32f
-    if(uniform && image.depth() == CV_32F && cv::ipp::getIppTopFeatures() == ippCPUID_SSE42)
-        return false;
-#endif
-
-    // IPP_DISABLE_HISTOGRAM - https://github.com/opencv/opencv/issues/11544
-    // and https://github.com/opencv/opencv/issues/21595
-    if ((uniform && (ranges[0][1] - ranges[0][0]) != histSize) || abs(ranges[0][0]) != cvFloor(ranges[0][0]))
-        return false;
-
-    Mat ihist = hist;
-    if(accumulate)
-        ihist.create(1, &histSize, CV_32S);
-
-    bool  ok      = true;
-    int   threads = ippiSuggestThreadsNum(image, (1+((double)ihist.total()/image.total()))*2);
-    Range range(0, image.rows);
-    ipp_calcHistParallel invoker(image, ihist, histSize, ranges[0], uniform, ok);
-    if(!ok)
-        return false;
-
-    if(IPP_HISTOGRAM_PARALLEL && threads > 1)
-        parallel_for_(range, invoker, threads*2);
-    else
-        invoker(range);
-
-    if(ok)
+    if( N < (int64)256 * 1024 )
     {
-        if(accumulate)
-        {
-            IppiSize histRoi = ippiSize(1, histSize);
-            IppAutoBuffer<Ipp32f> fhist(histSize*sizeof(Ipp32f));
-            CV_INSTRUMENT_FUN_IPP(ippiConvert_32s32f_C1R, (Ipp32s*)ihist.ptr(), (int)ihist.step, (Ipp32f*)fhist, sizeof(Ipp32f), histRoi);
-            CV_INSTRUMENT_FUN_IPP(ippiAdd_32f_C1IR, (Ipp32f*)fhist, sizeof(Ipp32f), (Ipp32f*)hist.ptr(), (int)hist.step, histRoi);
-        }
-        else
-            CV_INSTRUMENT_FUN_IPP(ippiConvert_32s32f_C1R, (Ipp32s*)ihist.ptr(), (int)ihist.step, (Ipp32f*)hist.ptr(), (int)hist.step, ippiSize(1, histSize));
+        calcFunc( ptrs, deltas, imsize, hist, dims, ranges, uniranges, uniform );
+        return;
     }
-    return ok;
+
+    int nstripes = M > 0 ? std::max(1, std::min(8, cvRound((double)N * 1e-3 / (double)M))) : 1;
+    nstripes = std::min( nstripes, getNumThreads() );
+    if( nstripes <= 1 )
+    {
+        calcFunc( ptrs, deltas, imsize, hist, dims, ranges, uniranges, uniform );
+        return;
+    }
+
+    const bool splitByRows = imsize.height > 1;
+    const int splitDim = splitByRows ? imsize.height : imsize.width;
+    nstripes = std::min( nstripes, splitDim );
+
+    std::vector<Mat> local_hists( nstripes );
+
+    parallel_for_( Range( 0, nstripes ), [&]( const Range& r )
+    {
+        for( int s = r.start; s < r.end; s++ )
+        {
+            const int start = (int)((int64)s * splitDim / nstripes);
+            const int end   = (int)((int64)(s + 1) * splitDim / nstripes);
+            if( start >= end )
+                continue;
+
+            std::vector<uchar*> local_ptrs = ptrs;
+            Size local_size;
+
+            if( splitByRows )
+            {
+                for( int i = 0; i < dims; i++ )
+                {
+                    size_t row_step = ((size_t)imsize.width * deltas[i*2] + deltas[i*2 + 1]) * esz1;
+                    local_ptrs[i] = (uchar*)((const uchar*)local_ptrs[i] + (size_t)start * row_step);
+                }
+                if( local_ptrs[dims] )
+                    local_ptrs[dims] = (uchar*)((const uchar*)local_ptrs[dims] + (size_t)start * deltas[dims*2 + 1]);
+                local_size = Size( imsize.width, end - start );
+            }
+            else
+            {
+                for( int i = 0; i < dims; i++ )
+                    local_ptrs[i] = (uchar*)((const uchar*)local_ptrs[i] + (size_t)start * deltas[i*2] * esz1);
+                if( local_ptrs[dims] )
+                    local_ptrs[dims] = (uchar*)((const uchar*)local_ptrs[dims] + (size_t)start * deltas[dims*2]);
+                local_size = Size( end - start, 1 );
+            }
+
+            local_hists[s] = Mat::zeros( hist.dims, hist.size.p, hist.type() );
+            calcFunc( local_ptrs, deltas, local_size, local_hists[s], dims, ranges, uniranges, uniform );
+        }
+    });
+
+    for( int s = 0; s < nstripes; s++ )
+    {
+        if( !local_hists[s].empty() )
+            hist += local_hists[s];
+    }
 }
-}
-#endif
+
+} // namespace cv
 
 void cv::calcHist( const Mat* images, int nimages, const int* channels,
                    InputArray _mask, OutputArray _hist, int dims, const int* histSize,
@@ -973,11 +910,6 @@ void cv::calcHist( const Mat* images, int nimages, const int* channels,
     if(histdata != hist.data)
         accumulate = false;
 
-    CV_IPP_RUN(
-        nimages == 1 && dims == 1 && channels && channels[0] == 0
-            && _mask.empty() && images[0].dims <= 2 && ranges && ranges[0],
-        ipp_calchist(images[0], hist, histSize[0], ranges, uniform, accumulate));
-
     if (nimages == 1 && dims == 1 && channels && channels[0] == 0 && _mask.empty() && images[0].dims <= 2 && ranges && ranges[0]) {
         CALL_HAL(calcHist, cv_hal_calcHist, images[0].data, images[0].step, images[0].type(), images[0].cols, images[0].rows,
                                             hist.ptr<float>(), histSize[0], ranges, uniform, accumulate);
@@ -1002,13 +934,14 @@ void cv::calcHist( const Mat* images, int nimages, const int* channels,
     const double* _uniranges = uniform ? &uniranges[0] : 0;
 
     int depth = images[0].depth();
+    int esz1 = (int)images[0].elemSize1();
 
     if( depth == CV_8U )
-        calcHist_8u(ptrs, deltas, imsize, ihist, dims, ranges, _uniranges, uniform );
+        calcHistRunParallel( ptrs, deltas, imsize, ihist, dims, ranges, _uniranges, uniform, esz1, &calcHist_8u );
     else if( depth == CV_16U )
-        calcHist_<ushort>(ptrs, deltas, imsize, ihist, dims, ranges, _uniranges, uniform );
+        calcHistRunParallel( ptrs, deltas, imsize, ihist, dims, ranges, _uniranges, uniform, esz1, &calcHist_<ushort> );
     else if( depth == CV_32F )
-        calcHist_<float>(ptrs, deltas, imsize, ihist, dims, ranges, _uniranges, uniform );
+        calcHistRunParallel( ptrs, deltas, imsize, ihist, dims, ranges, _uniranges, uniform, esz1, &calcHist_<float> );
     else
         CV_Error(cv::Error::StsUnsupportedFormat, "");
 
@@ -2022,6 +1955,239 @@ void cv::calcBackProject( InputArrayOfArrays images, const std::vector<int>& cha
 
 ////////////////// C O M P A R E   H I S T O G R A M S ////////////////////////
 
+namespace cv {
+
+struct CompareHistAccum
+{
+    double result, s1, s2, s11, s12, s22;
+    CompareHistAccum() : result(0.), s1(0.), s2(0.), s11(0.), s12(0.), s22(0.) {}
+};
+
+static CV_ALWAYS_INLINE CompareHistAccum compareHistPlaneRange( const float* h1, const float* h2,
+                                                                int start, int end, int method )
+{
+    double result = 0, s1 = 0, s2 = 0, s11 = 0, s12 = 0, s22 = 0;
+    int j = start;
+
+    if( (method == CV_COMP_CHISQR) || (method == CV_COMP_CHISQR_ALT))
+    {
+#if CV_SIMD_64F || CV_SIMD_SCALABLE_64F
+        v_float64 v_eps = vx_setall_f64(DBL_EPSILON);
+        v_float64 v_one = vx_setall_f64(1.f);
+        v_float64 v_zero = vx_setzero_f64();
+        v_float64 v_res = vx_setzero_f64();
+        for ( ; j <= end - VTraits<v_float32>::vlanes(); j += VTraits<v_float32>::vlanes())
+        {
+            v_float32 v_h1 = vx_load(h1 + j), v_h2 = vx_load(h2 + j);
+            v_float64 v_h1_l = v_cvt_f64(v_h1), v_h1_h = v_cvt_f64_high(v_h1);
+            v_float64 v_h2_l = v_cvt_f64(v_h2), v_h2_h = v_cvt_f64_high(v_h2);
+
+            v_float64 v_a_l, v_a_h;
+            v_a_l = v_sub(v_h1_l, v_h2_l);
+            v_a_h = v_sub(v_h1_h, v_h2_h);
+
+            v_float64 v_b_l, v_b_h;
+            if (method == CV_COMP_CHISQR)
+            {
+                v_b_l = v_h1_l;
+                v_b_h = v_h1_h;
+            }
+            else
+            {
+                v_b_l = v_add(v_h1_l, v_h2_l);
+                v_b_h = v_add(v_h1_h, v_h2_h);
+            }
+
+            // low part
+            auto v_res_l = v_mul(v_mul(v_a_l, v_a_l), v_div(v_one, v_b_l));
+            auto mask = v_gt(v_abs(v_b_l), v_eps);
+            v_res_l = v_select(mask, v_res_l, v_zero);
+            v_res = v_add(v_res, v_res_l);
+            // high part
+            auto v_res_h = v_mul(v_mul(v_a_h, v_a_h), v_div(v_one, v_b_h));
+            mask = v_gt(v_abs(v_b_h), v_eps);
+            v_res_h = v_select(mask, v_res_h, v_zero);
+            v_res = v_add(v_res, v_res_h);
+        }
+        result += v_reduce_sum(v_res);
+#endif
+        for( ; j < end; j++ )
+        {
+            double a = h1[j] - h2[j];
+            double b = (method == CV_COMP_CHISQR) ? h1[j] : h1[j] + h2[j];
+            if( fabs(b) > DBL_EPSILON )
+                result += a*a/b;
+        }
+    }
+    else if( method == CV_COMP_CORREL )
+    {
+#if (CV_SIMD_64F || CV_SIMD_SCALABLE_64F)
+        v_float64 v_s1 = vx_setzero_f64();
+        v_float64 v_s2 = vx_setzero_f64();
+        v_float64 v_s11 = vx_setzero_f64();
+        v_float64 v_s12 = vx_setzero_f64();
+        v_float64 v_s22 = vx_setzero_f64();
+        for ( ; j <= end - VTraits<v_float32>::vlanes(); j += VTraits<v_float32>::vlanes())
+        {
+            v_float32 v_a = vx_load(h1 + j);
+            v_float32 v_b = vx_load(h2 + j);
+
+            // 0-1
+            v_float64 v_ad = v_cvt_f64(v_a);
+            v_float64 v_bd = v_cvt_f64(v_b);
+            v_s12 = v_muladd(v_ad, v_bd, v_s12);
+            v_s11 = v_muladd(v_ad, v_ad, v_s11);
+            v_s22 = v_muladd(v_bd, v_bd, v_s22);
+            v_s1 = v_add(v_s1, v_ad);
+            v_s2 = v_add(v_s2, v_bd);
+
+            // 2-3
+            v_ad = v_cvt_f64_high(v_a);
+            v_bd = v_cvt_f64_high(v_b);
+            v_s12 = v_muladd(v_ad, v_bd, v_s12);
+            v_s11 = v_muladd(v_ad, v_ad, v_s11);
+            v_s22 = v_muladd(v_bd, v_bd, v_s22);
+            v_s1 = v_add(v_s1, v_ad);
+            v_s2 = v_add(v_s2, v_bd);
+        }
+        s12 += v_reduce_sum(v_s12);
+        s11 += v_reduce_sum(v_s11);
+        s22 += v_reduce_sum(v_s22);
+        s1 += v_reduce_sum(v_s1);
+        s2 += v_reduce_sum(v_s2);
+#elif CV_SIMD && 0 //Disable vectorization for CV_COMP_CORREL if f64 is unsupported due to low precision
+        v_float32 v_s1 = vx_setzero_f32();
+        v_float32 v_s2 = vx_setzero_f32();
+        v_float32 v_s11 = vx_setzero_f32();
+        v_float32 v_s12 = vx_setzero_f32();
+        v_float32 v_s22 = vx_setzero_f32();
+        for (; j <= end - VTraits<v_float32>::vlanes(); j += VTraits<v_float32>::vlanes())
+        {
+            v_float32 v_a = vx_load(h1 + j);
+            v_float32 v_b = vx_load(h2 + j);
+
+            v_s12 = v_muladd(v_a, v_b, v_s12);
+            v_s11 = v_muladd(v_a, v_a, v_s11);
+            v_s22 = v_muladd(v_b, v_b, v_s22);
+            v_s1 += v_a;
+            v_s2 += v_b;
+        }
+        s12 += v_reduce_sum(v_s12);
+        s11 += v_reduce_sum(v_s11);
+        s22 += v_reduce_sum(v_s22);
+        s1 += v_reduce_sum(v_s1);
+        s2 += v_reduce_sum(v_s2);
+#endif
+        for( ; j < end; j++ )
+        {
+            double a = h1[j];
+            double b = h2[j];
+
+            s12 += a*b;
+            s1 += a;
+            s11 += a*a;
+            s2 += b;
+            s22 += b*b;
+        }
+    }
+    else if( method == CV_COMP_INTERSECT )
+    {
+#if (CV_SIMD_64F || CV_SIMD_SCALABLE_64F)
+        v_float64 v_result = vx_setzero_f64();
+        for ( ; j <= end - VTraits<v_float32>::vlanes(); j += VTraits<v_float32>::vlanes())
+        {
+            v_float32 v_src = v_min(vx_load(h1 + j), vx_load(h2 + j));
+            v_result = v_add(v_result, v_add(v_cvt_f64(v_src), v_cvt_f64_high(v_src)));
+        }
+        result += v_reduce_sum(v_result);
+#elif CV_SIMD && 0 // Disable vectorization for CV_COMP_INTERSECT if f64 is unsupported due to low precision
+                   // See https://github.com/opencv/opencv/issues/24757
+        v_float32 v_result = vx_setzero_f32();
+        for (; j <= end - VTraits<v_float32>::vlanes(); j += VTraits<v_float32>::vlanes())
+        {
+            v_float32 v_src = v_min(vx_load(h1 + j), vx_load(h2 + j));
+            v_result = v_add(v_result, v_src);
+        }
+        result += v_reduce_sum(v_result);
+#endif
+        for( ; j < end; j++ )
+            result += std::min(h1[j], h2[j]);
+    }
+    else if( method == CV_COMP_BHATTACHARYYA )
+    {
+#if (CV_SIMD_64F || CV_SIMD_SCALABLE_64F)
+        v_float64 v_s1 = vx_setzero_f64();
+        v_float64 v_s2 = vx_setzero_f64();
+        v_float64 v_result = vx_setzero_f64();
+        for ( ; j <= end - VTraits<v_float32>::vlanes(); j += VTraits<v_float32>::vlanes())
+        {
+            v_float32 v_a = vx_load(h1 + j);
+            v_float32 v_b = vx_load(h2 + j);
+
+            v_float64 v_ad = v_cvt_f64(v_a);
+            v_float64 v_bd = v_cvt_f64(v_b);
+            v_s1 = v_add(v_s1, v_ad);
+            v_s2 = v_add(v_s2, v_bd);
+            v_result = v_add(v_result, v_sqrt(v_mul(v_ad, v_bd)));
+
+            v_ad = v_cvt_f64_high(v_a);
+            v_bd = v_cvt_f64_high(v_b);
+            v_s1 = v_add(v_s1, v_ad);
+            v_s2 = v_add(v_s2, v_bd);
+            v_result = v_add(v_result, v_sqrt(v_mul(v_ad, v_bd)));
+        }
+        s1 += v_reduce_sum(v_s1);
+        s2 += v_reduce_sum(v_s2);
+        result += v_reduce_sum(v_result);
+#elif CV_SIMD && 0 //Disable vectorization for CV_COMP_BHATTACHARYYA if f64 is unsupported due to low precision
+        v_float32 v_s1 = vx_setzero_f32();
+        v_float32 v_s2 = vx_setzero_f32();
+        v_float32 v_result = vx_setzero_f32();
+        for (; j <= end - VTraits<v_float32>::vlanes(); j += VTraits<v_float32>::vlanes())
+        {
+            v_float32 v_a = vx_load(h1 + j);
+            v_float32 v_b = vx_load(h2 + j);
+            v_s1 += v_a;
+            v_s2 += v_b;
+            v_result += v_sqrt(v_a * v_b);
+        }
+        s1 += v_reduce_sum(v_s1);
+        s2 += v_reduce_sum(v_s2);
+        result += v_reduce_sum(v_result);
+#endif
+        for( ; j < end; j++ )
+        {
+            double a = h1[j];
+            double b = h2[j];
+            result += std::sqrt(a*b);
+            s1 += a;
+            s2 += b;
+        }
+    }
+    else if( method == CV_COMP_KL_DIV )
+    {
+        for( ; j < end; j++ )
+        {
+            double p = h1[j];
+            double q = h2[j];
+            if( fabs(p) <= DBL_EPSILON ) {
+                continue;
+            }
+            if(  fabs(q) <= DBL_EPSILON ) {
+                q = 1e-10;
+            }
+            result += p * std::log( p / q );
+        }
+    }
+
+    CompareHistAccum acc;
+    acc.result = result; acc.s1 = s1; acc.s2 = s2;
+    acc.s11 = s11; acc.s12 = s12; acc.s22 = s22;
+    return acc;
+}
+
+} // namespace cv
+
 double cv::compareHist( InputArray _H1, InputArray _H2, int method )
 {
     CV_INSTRUMENT_REGION();
@@ -2031,233 +2197,52 @@ double cv::compareHist( InputArray _H1, InputArray _H2, int method )
     Mat planes[2];
     NAryMatIterator it(arrays, planes);
     double result = 0;
-    int j;
 
     CV_Assert( H1.type() == H2.type() && H1.depth() == CV_32F );
+
+    if( method != CV_COMP_CORREL && method != CV_COMP_CHISQR &&
+        method != CV_COMP_INTERSECT && method != CV_COMP_BHATTACHARYYA &&
+        method != CV_COMP_CHISQR_ALT && method != CV_COMP_KL_DIV )
+        CV_Error( cv::Error::StsBadArg, "Unknown comparison method" );
 
     double s1 = 0, s2 = 0, s11 = 0, s12 = 0, s22 = 0;
 
     CV_Assert( it.planes[0].isContinuous() && it.planes[1].isContinuous() );
+
+    const int stripe = 1 << 16;
 
     for( size_t i = 0; i < it.nplanes; i++, ++it )
     {
         const float* h1 = it.planes[0].ptr<float>();
         const float* h2 = it.planes[1].ptr<float>();
         const int len = it.planes[0].rows*it.planes[0].cols*H1.channels();
-        j = 0;
 
-        if( (method == CV_COMP_CHISQR) || (method == CV_COMP_CHISQR_ALT))
+        const int nstripes = len / stripe + (len % stripe != 0);
+        AutoBuffer<CompareHistAccum, 1> parts(nstripes);
+
+        auto body = [&](const Range& range)
         {
-#if CV_SIMD_64F || CV_SIMD_SCALABLE_64F
-            v_float64 v_eps = vx_setall_f64(DBL_EPSILON);
-            v_float64 v_one = vx_setall_f64(1.f);
-            v_float64 v_zero = vx_setzero_f64();
-            v_float64 v_res = vx_setzero_f64();
-            for ( ; j <= len - VTraits<v_float32>::vlanes(); j += VTraits<v_float32>::vlanes())
+            for (int k = range.start; k < range.end; k++)
             {
-                v_float32 v_h1 = vx_load(h1 + j), v_h2 = vx_load(h2 + j);
-                v_float64 v_h1_l = v_cvt_f64(v_h1), v_h1_h = v_cvt_f64_high(v_h1);
-                v_float64 v_h2_l = v_cvt_f64(v_h2), v_h2_h = v_cvt_f64_high(v_h2);
-
-                v_float64 v_a_l, v_a_h;
-                v_a_l = v_sub(v_h1_l, v_h2_l);
-                v_a_h = v_sub(v_h1_h, v_h2_h);
-
-                v_float64 v_b_l, v_b_h;
-                if (method == CV_COMP_CHISQR)
-                {
-                    v_b_l = v_h1_l;
-                    v_b_h = v_h1_h;
-                }
-                else
-                {
-                    v_b_l = v_add(v_h1_l, v_h2_l);
-                    v_b_h = v_add(v_h1_h, v_h2_h);
-                }
-
-                // low part
-                auto v_res_l = v_mul(v_mul(v_a_l, v_a_l), v_div(v_one, v_b_l));
-                auto mask = v_gt(v_abs(v_b_l), v_eps);
-                v_res_l = v_select(mask, v_res_l, v_zero);
-                v_res = v_add(v_res, v_res_l);
-                // high part
-                auto v_res_h = v_mul(v_mul(v_a_h, v_a_h), v_div(v_one, v_b_h));
-                mask = v_gt(v_abs(v_b_h), v_eps);
-                v_res_h = v_select(mask, v_res_h, v_zero);
-                v_res = v_add(v_res, v_res_h);
+                int jstart = k * stripe;
+                int jend = jstart + std::min(stripe, len - jstart);
+                parts[k] = compareHistPlaneRange(h1, h2, jstart, jend, method);
             }
-            result += v_reduce_sum(v_res);
-#endif
-            for( ; j < len; j++ )
-            {
-                double a = h1[j] - h2[j];
-                double b = (method == CV_COMP_CHISQR) ? h1[j] : h1[j] + h2[j];
-                if( fabs(b) > DBL_EPSILON )
-                    result += a*a/b;
-            }
-        }
-        else if( method == CV_COMP_CORREL )
-        {
-#if (CV_SIMD_64F || CV_SIMD_SCALABLE_64F)
-            v_float64 v_s1 = vx_setzero_f64();
-            v_float64 v_s2 = vx_setzero_f64();
-            v_float64 v_s11 = vx_setzero_f64();
-            v_float64 v_s12 = vx_setzero_f64();
-            v_float64 v_s22 = vx_setzero_f64();
-            for ( ; j <= len - VTraits<v_float32>::vlanes(); j += VTraits<v_float32>::vlanes())
-            {
-                v_float32 v_a = vx_load(h1 + j);
-                v_float32 v_b = vx_load(h2 + j);
-
-                // 0-1
-                v_float64 v_ad = v_cvt_f64(v_a);
-                v_float64 v_bd = v_cvt_f64(v_b);
-                v_s12 = v_muladd(v_ad, v_bd, v_s12);
-                v_s11 = v_muladd(v_ad, v_ad, v_s11);
-                v_s22 = v_muladd(v_bd, v_bd, v_s22);
-                v_s1 = v_add(v_s1, v_ad);
-                v_s2 = v_add(v_s2, v_bd);
-
-                // 2-3
-                v_ad = v_cvt_f64_high(v_a);
-                v_bd = v_cvt_f64_high(v_b);
-                v_s12 = v_muladd(v_ad, v_bd, v_s12);
-                v_s11 = v_muladd(v_ad, v_ad, v_s11);
-                v_s22 = v_muladd(v_bd, v_bd, v_s22);
-                v_s1 = v_add(v_s1, v_ad);
-                v_s2 = v_add(v_s2, v_bd);
-            }
-            s12 += v_reduce_sum(v_s12);
-            s11 += v_reduce_sum(v_s11);
-            s22 += v_reduce_sum(v_s22);
-            s1 += v_reduce_sum(v_s1);
-            s2 += v_reduce_sum(v_s2);
-#elif CV_SIMD && 0 //Disable vectorization for CV_COMP_CORREL if f64 is unsupported due to low precision
-            v_float32 v_s1 = vx_setzero_f32();
-            v_float32 v_s2 = vx_setzero_f32();
-            v_float32 v_s11 = vx_setzero_f32();
-            v_float32 v_s12 = vx_setzero_f32();
-            v_float32 v_s22 = vx_setzero_f32();
-            for (; j <= len - VTraits<v_float32>::vlanes(); j += VTraits<v_float32>::vlanes())
-            {
-                v_float32 v_a = vx_load(h1 + j);
-                v_float32 v_b = vx_load(h2 + j);
-
-                v_s12 = v_muladd(v_a, v_b, v_s12);
-                v_s11 = v_muladd(v_a, v_a, v_s11);
-                v_s22 = v_muladd(v_b, v_b, v_s22);
-                v_s1 += v_a;
-                v_s2 += v_b;
-            }
-            s12 += v_reduce_sum(v_s12);
-            s11 += v_reduce_sum(v_s11);
-            s22 += v_reduce_sum(v_s22);
-            s1 += v_reduce_sum(v_s1);
-            s2 += v_reduce_sum(v_s2);
-#endif
-            for( ; j < len; j++ )
-            {
-                double a = h1[j];
-                double b = h2[j];
-
-                s12 += a*b;
-                s1 += a;
-                s11 += a*a;
-                s2 += b;
-                s22 += b*b;
-            }
-        }
-        else if( method == CV_COMP_INTERSECT )
-        {
-#if (CV_SIMD_64F || CV_SIMD_SCALABLE_64F)
-            v_float64 v_result = vx_setzero_f64();
-            for ( ; j <= len - VTraits<v_float32>::vlanes(); j += VTraits<v_float32>::vlanes())
-            {
-                v_float32 v_src = v_min(vx_load(h1 + j), vx_load(h2 + j));
-                v_result = v_add(v_result, v_add(v_cvt_f64(v_src), v_cvt_f64_high(v_src)));
-            }
-            result += v_reduce_sum(v_result);
-#elif CV_SIMD && 0 // Disable vectorization for CV_COMP_INTERSECT if f64 is unsupported due to low precision
-                   // See https://github.com/opencv/opencv/issues/24757
-            v_float32 v_result = vx_setzero_f32();
-            for (; j <= len - VTraits<v_float32>::vlanes(); j += VTraits<v_float32>::vlanes())
-            {
-                v_float32 v_src = v_min(vx_load(h1 + j), vx_load(h2 + j));
-                v_result = v_add(v_result, v_src);
-            }
-            result += v_reduce_sum(v_result);
-#endif
-            for( ; j < len; j++ )
-                result += std::min(h1[j], h2[j]);
-        }
-        else if( method == CV_COMP_BHATTACHARYYA )
-        {
-#if (CV_SIMD_64F || CV_SIMD_SCALABLE_64F)
-            v_float64 v_s1 = vx_setzero_f64();
-            v_float64 v_s2 = vx_setzero_f64();
-            v_float64 v_result = vx_setzero_f64();
-            for ( ; j <= len - VTraits<v_float32>::vlanes(); j += VTraits<v_float32>::vlanes())
-            {
-                v_float32 v_a = vx_load(h1 + j);
-                v_float32 v_b = vx_load(h2 + j);
-
-                v_float64 v_ad = v_cvt_f64(v_a);
-                v_float64 v_bd = v_cvt_f64(v_b);
-                v_s1 = v_add(v_s1, v_ad);
-                v_s2 = v_add(v_s2, v_bd);
-                v_result = v_add(v_result, v_sqrt(v_mul(v_ad, v_bd)));
-
-                v_ad = v_cvt_f64_high(v_a);
-                v_bd = v_cvt_f64_high(v_b);
-                v_s1 = v_add(v_s1, v_ad);
-                v_s2 = v_add(v_s2, v_bd);
-                v_result = v_add(v_result, v_sqrt(v_mul(v_ad, v_bd)));
-            }
-            s1 += v_reduce_sum(v_s1);
-            s2 += v_reduce_sum(v_s2);
-            result += v_reduce_sum(v_result);
-#elif CV_SIMD && 0 //Disable vectorization for CV_COMP_BHATTACHARYYA if f64 is unsupported due to low precision
-            v_float32 v_s1 = vx_setzero_f32();
-            v_float32 v_s2 = vx_setzero_f32();
-            v_float32 v_result = vx_setzero_f32();
-            for (; j <= len - VTraits<v_float32>::vlanes(); j += VTraits<v_float32>::vlanes())
-            {
-                v_float32 v_a = vx_load(h1 + j);
-                v_float32 v_b = vx_load(h2 + j);
-                v_s1 += v_a;
-                v_s2 += v_b;
-                v_result += v_sqrt(v_a * v_b);
-            }
-            s1 += v_reduce_sum(v_s1);
-            s2 += v_reduce_sum(v_s2);
-            result += v_reduce_sum(v_result);
-#endif
-            for( ; j < len; j++ )
-            {
-                double a = h1[j];
-                double b = h2[j];
-                result += std::sqrt(a*b);
-                s1 += a;
-                s2 += b;
-            }
-        }
-        else if( method == CV_COMP_KL_DIV )
-        {
-            for( ; j < len; j++ )
-            {
-                double p = h1[j];
-                double q = h2[j];
-                if( fabs(p) <= DBL_EPSILON ) {
-                    continue;
-                }
-                if(  fabs(q) <= DBL_EPSILON ) {
-                    q = 1e-10;
-                }
-                result += p * std::log( p / q );
-            }
-        }
+        };
+        if( nstripes > 1 )
+            parallel_for_(Range(0, nstripes), body);
         else
-            CV_Error( cv::Error::StsBadArg, "Unknown comparison method" );
+            body(Range(0, nstripes));
+
+        for (int k = 0; k < nstripes; k++)
+        {
+            result += parts[k].result;
+            s1 += parts[k].s1;
+            s2 += parts[k].s2;
+            s11 += parts[k].s11;
+            s12 += parts[k].s12;
+            s22 += parts[k].s22;
+        }
     }
 
     if( method == CV_COMP_CHISQR_ALT )
@@ -2312,6 +2297,21 @@ double cv::compareHist( const SparseMat& H1, const SparseMat& H2, int method )
             double b = (method == CV_COMP_CHISQR) ? v1 : v1 + v2;
             if( fabs(b) > DBL_EPSILON )
                 result += a*a/b;
+        }
+        if( method == CV_COMP_CHISQR_ALT )
+        {
+            // Include bins present only in H2; bins stored in H1 were counted above.
+            it = PH2->begin();
+            for( i = 0; i < N2; i++, ++it )
+            {
+                const SparseMat::Node* node = it.node();
+                if( !PH1->find<float>(node->idx, (size_t*)&node->hashval) )
+                {
+                    double v2 = it.value<float>();
+                    if( fabs(v2) > DBL_EPSILON )
+                        result += v2;
+                }
+            }
         }
     }
     else if( method == CV_COMP_CORREL )
@@ -2758,6 +2758,19 @@ cvCompareHist( const CvHistogram* hist1,
             double b = (method == CV_COMP_CHISQR) ? v1 : v1 + v2;
             if( fabs(b) > DBL_EPSILON )
                 result += a*a/b;
+        }
+        if( method == CV_COMP_CHISQR_ALT )
+        {
+            for( node2 = cvInitSparseMatIterator( mat2, &iterator );
+                 node2 != 0; node2 = cvGetNextSparseNode( &iterator ))
+            {
+                if( !cvPtrND(mat1, CV_NODE_IDX(mat2,node2), 0, 0, &node2->hashval) )
+                {
+                    double v2 = *(float*)CV_NODE_VAL(mat2,node2);
+                    if( fabs(v2) > DBL_EPSILON )
+                        result += v2;
+                }
+            }
         }
     }
     else if( method == CV_COMP_CORREL )
@@ -3274,10 +3287,8 @@ public:
 
     void operator()( const cv::Range& rowRange ) const CV_OVERRIDE
     {
-        int localHistogram[HIST_SZ] = {0, };
-
+        int subHist[4][HIST_SZ];
         const size_t sstep = src_.step;
-
         int width = src_.cols;
         int height = rowRange.end - rowRange.start;
 
@@ -3286,26 +3297,58 @@ public:
             width *= height;
             height = 1;
         }
+        const bool single = (size_t)width * height < (size_t)(1 << 14);
+        memset(subHist, 0, (single ? 1 : 4) * sizeof(subHist[0]));
 
         for (const uchar* ptr = src_.ptr<uchar>(rowRange.start); height--; ptr += sstep)
         {
             int x = 0;
-            for (; x <= width - 4; x += 4)
+            if (single)
             {
-                int t0 = ptr[x], t1 = ptr[x+1];
-                localHistogram[t0]++; localHistogram[t1]++;
-                t0 = ptr[x+2]; t1 = ptr[x+3];
-                localHistogram[t0]++; localHistogram[t1]++;
+                for (; x <= width - 4; x += 4)
+                {
+                    int t0 = ptr[x], t1 = ptr[x+1];
+                    subHist[0][t0]++; subHist[0][t1]++;
+                    t0 = ptr[x+2]; t1 = ptr[x+3];
+                    subHist[0][t0]++; subHist[0][t1]++;
+                }
             }
-
+            else
+            {
+                for (; x <= width - 16; x += 16)
+                {
+                    uint64 lo, hi;
+                    memcpy(&lo, ptr + x, sizeof(lo));
+                    memcpy(&hi, ptr + x + 8, sizeof(hi));
+                    for (int k = 0; k < 2; k++, lo >>= 32, hi >>= 32)
+                    {
+                        subHist[0][lo & 0xFF]++;
+                        subHist[1][(lo >> 8) & 0xFF]++;
+                        subHist[2][(lo >> 16) & 0xFF]++;
+                        subHist[3][(lo >> 24) & 0xFF]++;
+                        subHist[0][hi & 0xFF]++;
+                        subHist[1][(hi >> 8) & 0xFF]++;
+                        subHist[2][(hi >> 16) & 0xFF]++;
+                        subHist[3][(hi >> 24) & 0xFF]++;
+                    }
+                }
+            }
             for (; x < width; ++x)
-                localHistogram[ptr[x]]++;
+                subHist[0][ptr[x]]++;
         }
 
         cv::AutoLock lock(*histogramLock_);
 
-        for( int i = 0; i < HIST_SZ; i++ )
-            globalHistogram_[i] += localHistogram[i];
+        if (single)
+        {
+            for( int i = 0; i < HIST_SZ; i++ )
+                globalHistogram_[i] += subHist[0][i];
+        }
+        else
+        {
+            for( int i = 0; i < HIST_SZ; i++ )
+                globalHistogram_[i] += subHist[0][i] + subHist[1][i] + subHist[2][i] + subHist[3][i];
+        }
     }
 
     static bool isWorthParallel( const cv::Mat& src )
@@ -3319,71 +3362,6 @@ private:
     cv::Mat& src_;
     int* globalHistogram_;
     cv::Mutex* histogramLock_;
-};
-
-class EqualizeHistLut_Invoker : public cv::ParallelLoopBody
-{
-public:
-    EqualizeHistLut_Invoker( cv::Mat& src, cv::Mat& dst, int* lut )
-        : src_(src),
-          dst_(dst),
-          lut_(lut)
-    { }
-
-    void operator()( const cv::Range& rowRange ) const CV_OVERRIDE
-    {
-        const size_t sstep = src_.step;
-        const size_t dstep = dst_.step;
-
-        int width = src_.cols;
-        int height = rowRange.end - rowRange.start;
-        int* lut = lut_;
-
-        if (src_.isContinuous() && dst_.isContinuous())
-        {
-            width *= height;
-            height = 1;
-        }
-
-        const uchar* sptr = src_.ptr<uchar>(rowRange.start);
-        uchar* dptr = dst_.ptr<uchar>(rowRange.start);
-
-        for (; height--; sptr += sstep, dptr += dstep)
-        {
-            int x = 0;
-            for (; x <= width - 4; x += 4)
-            {
-                int v0 = sptr[x];
-                int v1 = sptr[x+1];
-                int x0 = lut[v0];
-                int x1 = lut[v1];
-                dptr[x] = (uchar)x0;
-                dptr[x+1] = (uchar)x1;
-
-                v0 = sptr[x+2];
-                v1 = sptr[x+3];
-                x0 = lut[v0];
-                x1 = lut[v1];
-                dptr[x+2] = (uchar)x0;
-                dptr[x+3] = (uchar)x1;
-            }
-
-            for (; x < width; ++x)
-                dptr[x] = (uchar)lut[sptr[x]];
-        }
-    }
-
-    static bool isWorthParallel( const cv::Mat& src )
-    {
-        return ( src.total() >= 640*480 );
-    }
-
-private:
-    EqualizeHistLut_Invoker& operator=(const EqualizeHistLut_Invoker&);
-
-    cv::Mat& src_;
-    cv::Mat& dst_;
-    int* lut_;
 };
 
 CV_IMPL void cvEqualizeHist( const CvArr* srcarr, CvArr* dstarr )
@@ -3464,14 +3442,13 @@ void cv::equalizeHist( InputArray _src, OutputArray _dst )
 
     const int hist_sz = EqualizeHistCalcHist_Invoker::HIST_SZ;
     int hist[hist_sz] = {0,};
-    int lut[hist_sz];
+    uchar lut_u8[hist_sz] = {0,};
 
     EqualizeHistCalcHist_Invoker calcBody(src, hist, &histogramLockInstance);
-    EqualizeHistLut_Invoker      lutBody(src, dst, lut);
     cv::Range heightRange(0, src.rows);
 
     if(EqualizeHistCalcHist_Invoker::isWorthParallel(src))
-        parallel_for_(heightRange, calcBody);
+        parallel_for_(heightRange, calcBody, src.total()/(double)(1<<16));
     else
         calcBody(heightRange);
 
@@ -3488,16 +3465,13 @@ void cv::equalizeHist( InputArray _src, OutputArray _dst )
     float scale = (hist_sz - 1.f)/(total - hist[i]);
     int sum = 0;
 
-    for (lut[i++] = 0; i < hist_sz; ++i)
+    for (lut_u8[i++] = 0; i < hist_sz; ++i)
     {
         sum += hist[i];
-        lut[i] = saturate_cast<uchar>(sum * scale);
+        lut_u8[i] = saturate_cast<uchar>(sum * scale);
     }
 
-    if(EqualizeHistLut_Invoker::isWorthParallel(src))
-        parallel_for_(heightRange, lutBody);
-    else
-        lutBody(heightRange);
+    LUT(src, Mat(1, hist_sz, CV_8U, lut_u8), dst);
 }
 
 #if 0

@@ -555,6 +555,21 @@ class Arguments(NewOpenCVTests):
             with self.assertRaises((TypeError), msg=get_no_exception_msg(not_convertible)):
                 _ = cv.utils.dumpString(not_convertible)
 
+    @unittest.skipIf(sys.version_info[0] < 3, 'lone surrogates need Python 3 str')
+    def test_parse_to_string_not_encodable(self):
+        # A lone surrogate can't be encoded as UTF-8; this used to crash the interpreter
+        not_encodable = 'a\udcff'
+        for func in (cv.utils.dumpString, cv.utils.dumpCString):
+            with self.assertRaises(UnicodeEncodeError, msg=get_no_exception_msg(not_encodable)):
+                _ = func(not_encodable)
+        # Functions with several overloads report the encoding error through cv.error
+        for call in (lambda: cv.putText(np.zeros((8, 8), np.uint8), not_encodable, (0, 7),
+                                        cv.FONT_HERSHEY_SIMPLEX, 0.3, 255),
+                     lambda: cv.imread(not_encodable),
+                     lambda: cv.imwrite(not_encodable, np.zeros((2, 2), np.uint8))):
+            with self.assertRaises((cv.error, UnicodeEncodeError), msg=get_no_exception_msg(not_encodable)):
+                call()
+
     def test_parse_to_rect_convertible(self):
         Rect = namedtuple('Rect', ('x', 'y', 'w', 'h'))
         try_to_convert = partial(self._try_to_convert, cv.utils.dumpRect)
@@ -795,6 +810,23 @@ class Arguments(NewOpenCVTests):
         self.assertTrue(isinstance(rr, tuple), msg=type(rrv))
         self.assertEqual(len(rr), 3)
 
+    def test_function_module_issue_19349(self):
+        self.assertEqual(cv.GaussianBlur.__module__, "cv2")
+        self.assertEqual(str(cv.GaussianBlur), "<built-in function GaussianBlur>")
+
+    def test_function_module(self):
+        import inspect
+        import pickle
+
+        for module, function in ((cv, cv.GaussianBlur),
+                                 (cv.utils, cv.utils.dumpInputArray),
+                                 (cv.utils.nested, cv.utils.nested.testEchoBooleanFunction)):
+            self.assertEqual(function.__module__, module.__name__)
+            self.assertIs(inspect.getmodule(function), module)
+            self.assertTrue(inspect.isbuiltin(function))
+            self.assertIsNone(function.__self__)
+            self.assertIs(pickle.loads(pickle.dumps(function)), function)
+
     def test_nested_function_availability(self):
         self.assertTrue(hasattr(cv.utils, "nested"),
                         msg="Module is not generated for nested namespace")
@@ -991,6 +1023,47 @@ class AlgorithmImplHit(NewOpenCVTests):
     def test_callable(self):
         res = cv.getDefaultAlgorithmHint()
         self.assertTrue(res is not None)
+
+class LoaderFailure_test(NewOpenCVTests):
+    def test_failed_native_import_restores_sys_path(self):
+        # https://github.com/opencv/opencv/issues/28766
+        if sys.version_info[0] < 3:
+            raise unittest.SkipTest('Python 2.x is not supported')
+        import os, shutil, subprocess, tempfile, textwrap
+
+        loader_dir = os.path.dirname(os.path.abspath(cv.__file__))
+        if not os.path.exists(os.path.join(loader_dir, 'load_config_py3.py')):
+            raise unittest.SkipTest('cv2 is not imported through the Python loader')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # Loader package whose native module fails to load
+            pkg = os.path.join(tmp, 'cv2')
+            os.mkdir(pkg)
+            for name in ('__init__.py', 'load_config_py3.py'):
+                shutil.copy(os.path.join(loader_dir, name), pkg)
+            with open(os.path.join(pkg, 'config.py'), 'w') as f:
+                f.write('PYTHON_EXTENSIONS_PATHS = [LOADER_DIR]\n')
+            open(os.path.join(pkg, 'config-3.py'), 'w').close()
+            with open(os.path.join(pkg, 'cv2.py'), 'w') as f:
+                f.write("raise ImportError('simulated native load failure')\n")
+
+            code = textwrap.dedent("""
+                import sys
+                before = list(sys.path)
+                try:
+                    import cv2
+                except ImportError as e:
+                    assert 'simulated native load failure' in str(e), e
+                else:
+                    raise SystemExit('import unexpectedly succeeded')
+                assert sys.path == before, [p for p in sys.path if p not in before]
+                assert not hasattr(sys, 'OpenCV_LOADER')
+            """)
+            env = dict(os.environ, PYTHONPATH=tmp)
+            p = subprocess.Popen([sys.executable, '-c', code], env=env,
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+            out, _ = p.communicate()
+            self.assertEqual(p.returncode, 0, out)
 
 if __name__ == '__main__':
     NewOpenCVTests.bootstrap()

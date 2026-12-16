@@ -1034,7 +1034,7 @@ int CV_CompareHistTest::validate_test_results( int /*test_case_idx*/ )
             if( fabs(v0) > DBL_EPSILON )
                 result0[CV_COMP_CHISQR] += (v0 - v1)*(v0 - v1)/v0;
             if( fabs(v0 + v1) > DBL_EPSILON )
-                result0[CV_COMP_CHISQR_ALT] += (v0 - v1)*(v0 - v1)/(v0 + v1);
+                result0[CV_COMP_CHISQR_ALT] += v0*v1/(v0 + v1);
             s0 += v0;
             sq0 += v0*v0;
             result0[CV_COMP_BHATTACHARYYA] += sqrt(v0*v1);
@@ -1056,7 +1056,12 @@ int CV_CompareHistTest::validate_test_results( int /*test_case_idx*/ )
         }
     }
 
-    result0[CV_COMP_CHISQR_ALT] *= 2;
+    if( hist_type == CV_HIST_ARRAY )
+        result0[CV_COMP_CHISQR_ALT] *= 2;
+    else
+        // Generated counts are nonnegative; tiny denominators are tested separately below.
+        // (a-b)^2/(a+b) = a+b - 4ab/(a+b), including bins missing from either histogram.
+        result0[CV_COMP_CHISQR_ALT] = 2*(s0 + s1) - 8*result0[CV_COMP_CHISQR_ALT];
 
     t = (sq0 - s0*s0/total_size)*(sq1 - s1*s1/total_size);
     result0[CV_COMP_CORREL] = fabs(t) > DBL_EPSILON ?
@@ -2027,10 +2032,78 @@ TEST(Imgproc_Hist_Calc, IPP_ranges_with_nonequal_exponent_21595)
     ASSERT_EQ(histogram_u.at<float>(2), 4.f) << "1 not counts correctly, res: " << histogram_u.at<float>(2);
 }
 
+typedef testing::TestWithParam< testing::tuple<int, int, Size> > Imgproc_Hist_Calc_Parallel;
+
+TEST_P(Imgproc_Hist_Calc_Parallel, consistency)
+{
+    int type = testing::get<0>(GetParam());
+    int dims = testing::get<1>(GetParam());
+    Size sz  = testing::get<2>(GetParam());
+
+    int cn = dims;
+
+    Mat buf(Size(sz.width + 1, sz.height), CV_MAKETYPE(type, cn));
+    randu(buf, Scalar::all(0), Scalar::all(256));
+    Mat src = buf(Rect(0, 0, sz.width, sz.height));
+
+    Mat mask;
+    if( dims == 1 )
+    {
+        mask.create(sz, CV_8UC1);
+        randu(mask, Scalar::all(0), Scalar::all(2));
+    }
+
+    std::vector<int> ch(dims), hs(dims);
+    std::vector<std::vector<float> > rv(dims);
+    std::vector<const float*> rp(dims);
+    for( int i = 0; i < dims; i++ )
+    {
+        ch[i] = i;
+        hs[i] = (dims == 1) ? 64 : (dims == 2) ? 8 : 4;
+        rv[i].assign(2, 0.f);
+        rv[i][1] = 256.f;
+        rp[i] = &rv[i][0];
+    }
+
+    // Row-by-row: every call stays below the parallel threshold.
+    Mat baseline;
+    for( int y = 0; y < src.rows; y++ )
+    {
+        Mat row = src.row(y);
+        Mat mask_row = (dims == 1) ? mask.row(y) : Mat();
+        bool acc = (y > 0);
+        calcHist(&row, 1, ch.data(), mask_row, baseline, dims, hs.data(), rp.data(), true, acc);
+    }
+
+    setNumThreads(8);
+    Mat parallel_result;
+    calcHist(&src, 1, ch.data(), mask, parallel_result, dims, hs.data(), rp.data(), true, false);
+
+    // Flattened to one row: column-split path.
+    Mat contiguous = src.clone();
+    Mat contiguous_result;
+    calcHist(&contiguous, 1, ch.data(), mask, contiguous_result, dims, hs.data(), rp.data(), true, false);
+    setNumThreads(-1);
+
+    EXPECT_EQ(0.0, cv::norm(baseline, parallel_result, NORM_INF))
+        << "row-split, type=" << type << " dims=" << dims << " size=" << sz;
+    EXPECT_EQ(0.0, cv::norm(baseline, contiguous_result, NORM_INF))
+        << "column-split, type=" << type << " dims=" << dims << " size=" << sz;
+}
+
+INSTANTIATE_TEST_CASE_P(/*nothing*/, Imgproc_Hist_Calc_Parallel,
+    testing::Combine(
+        testing::Values(CV_8U, CV_16U, CV_32F),
+        testing::Values(1, 2, 3),
+        testing::Values(Size(640, 480), Size(1920, 1080), Size(7, 13))
+    )
+);
+
 ////////////////////////////////////////// equalizeHist() /////////////////////////////////////////
 
 void equalizeHistReference(const Mat& src, Mat& dst)
 {
+    dst.create(src.size(), CV_8U);
     std::vector<int> hist(256, 0);
     for (int y = 0; y < src.rows; y++)
     {
@@ -2062,22 +2135,31 @@ void equalizeHistReference(const Mat& src, Mat& dst)
         lut[i] = saturate_cast<uchar>(sum * scale);
     }
 
-    cv::LUT(src, lut, dst);
+    for (int y = 0; y < src.rows; y++)
+    {
+        const uchar* srow = src.ptr(y);
+        uchar* drow = dst.ptr(y);
+        for (int x = 0; x < src.cols; x++)
+            drow[x] = lut[srow[x]];
+    }
 }
 
-typedef ::testing::TestWithParam<std::tuple<cv::Size, int>> Imgproc_Equalize_Hist;
+typedef ::testing::TestWithParam<std::tuple<cv::Size, int, bool>> Imgproc_Equalize_Hist;
 
 TEST_P(Imgproc_Equalize_Hist, accuracy)
 {
     auto p = GetParam();
     cv::Size size = std::get<0>(p);
     int idx = std::get<1>(p);
+    bool roi = std::get<2>(p);
 
     RNG &rng = cvtest::TS::ptr()->get_rng();
     rng.state += idx;
 
-    cv::Mat src(size, CV_8U);
-    cvtest::randUni(rng, src, Scalar::all(0), Scalar::all(255));
+    cv::Mat src_buf(roi ? size + cv::Size(3, 2) : size, CV_8U);
+    cvtest::randUni(rng, src_buf, Scalar::all(0), Scalar::all(255));
+    cv::Mat src = src_buf(cv::Rect(roi ? cv::Point(1, 1) : cv::Point(), size));
+    ASSERT_EQ(roi, !src.isContinuous());
 
     cv::Mat dst, gold;
 
@@ -2093,8 +2175,9 @@ TEST_P(Imgproc_Equalize_Hist, accuracy)
 }
 
 INSTANTIATE_TEST_CASE_P(Imgproc_Hist, Imgproc_Equalize_Hist, ::testing::Combine(
-                        ::testing::Values(cv::Size(123, 321), cv::Size(256, 256), cv::Size(1024, 768)),
-                        ::testing::Range(0, 10)));
+                        ::testing::Values(cv::Size(127, 61), cv::Size(123, 321), cv::Size(256, 256), cv::Size(1024, 768)),
+                        ::testing::Range(0, 10),
+                        ::testing::Bool()));
 
 // See https://github.com/opencv/opencv/issues/24757
 TEST(Imgproc_Hist_Compare, intersect_regression_24757)
@@ -2109,6 +2192,158 @@ TEST(Imgproc_Hist_Compare, intersect_regression_24757)
     src1.at<float>(32 * 3,0) = -1.0f;        // work = 0.0          -1.0
 
     EXPECT_DOUBLE_EQ(compareHist(src1, src2, cv::HISTCMP_INTERSECT), 0.0);
+}
+
+typedef testing::TestWithParam<std::tuple<int, bool> > Imgproc_Hist_CompareSparseChiSquare;
+
+TEST_P(Imgproc_Hist_CompareSparseChiSquare, accuracy)
+{
+    const int dims = std::get<0>(GetParam());
+    const bool explicitZeros = std::get<1>(GetParam());
+    int sizes[] = {2, 2, 2};
+    const float histograms[][2][4] = {
+        {{1, 0, 0, 0}, {1, 2, 0, 0}}, // second histogram has an additional bin
+        {{1, 0, 0, 0}, {0, 3, 0, 0}}, // disjoint support
+        {{1, 2, 0, 0}, {3, 0, 4, 0}}, // partially overlapping support
+        {{0, 0, 0, 0}, {1, 3, 0, 0}}, // empty first histogram
+        {{0, 0, 0, 0}, {0, 0, 0, 0}}, // both empty
+        {{1, 2, 0, 0}, {1, 2, 0, 0}}, // identical histograms
+        {{0, 0, 0, 0}, {1e-20f, 0, 0, 0}} // denominator below the comparison threshold
+    };
+    const double expected[] = {4, 8, 14, 8, 0, 0, 0};
+
+    for (size_t i = 0; i < sizeof(expected) / sizeof(expected[0]); ++i)
+    {
+        SCOPED_TRACE(i);
+        Mat dense1(dims, sizes, CV_32F, Scalar(0));
+        Mat dense2(dims, sizes, CV_32F, Scalar(0));
+        for (int j = 0; j < 4; ++j)
+        {
+            dense1.ptr<float>()[j] = histograms[i][0][j];
+            dense2.ptr<float>()[j] = histograms[i][1][j];
+        }
+        SparseMat sparse1(dense1), sparse2(dense2);
+        CvHistogram* legacy1 = cvCreateHist(dims, sizes, CV_HIST_SPARSE);
+        CvHistogram* legacy2 = cvCreateHist(dims, sizes, CV_HIST_SPARSE);
+        for (int j = 0; j < 4; ++j)
+        {
+            const int idx[] = {0, j / 2, j % 2};
+            if (explicitZeros || histograms[i][0][j] != 0)
+                cvSetRealND(legacy1->bins, idx + (3 - dims), histograms[i][0][j]);
+            if (explicitZeros || histograms[i][1][j] != 0)
+                cvSetRealND(legacy2->bins, idx + (3 - dims), histograms[i][1][j]);
+        }
+        if (explicitZeros)
+        {
+            for (int j = 0; j < 4; ++j)
+            {
+                const int idx[] = {0, j / 2, j % 2};
+                sparse1.ref<float>(idx + (3 - dims)) = histograms[i][0][j];
+                sparse2.ref<float>(idx + (3 - dims)) = histograms[i][1][j];
+            }
+        }
+        const size_t count1 = sparse1.nzcount(), count2 = sparse2.nzcount();
+
+        EXPECT_DOUBLE_EQ(expected[i], compareHist(dense1, dense2, HISTCMP_CHISQR_ALT));
+        EXPECT_DOUBLE_EQ(expected[i], compareHist(sparse1, sparse2, HISTCMP_CHISQR_ALT));
+        EXPECT_DOUBLE_EQ(expected[i], compareHist(sparse2, sparse1, HISTCMP_CHISQR_ALT));
+        EXPECT_DOUBLE_EQ(expected[i], cvCompareHist(legacy1, legacy2, CV_COMP_CHISQR_ALT));
+        EXPECT_DOUBLE_EQ(expected[i], cvCompareHist(legacy2, legacy1, CV_COMP_CHISQR_ALT));
+        EXPECT_DOUBLE_EQ(compareHist(dense1, dense2, HISTCMP_CHISQR),
+                         compareHist(sparse1, sparse2, HISTCMP_CHISQR));
+        EXPECT_DOUBLE_EQ(compareHist(dense2, dense1, HISTCMP_CHISQR),
+                         compareHist(sparse2, sparse1, HISTCMP_CHISQR));
+        EXPECT_EQ(count1, sparse1.nzcount());
+        EXPECT_EQ(count2, sparse2.nzcount());
+        cvReleaseHist(&legacy1);
+        cvReleaseHist(&legacy2);
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(Imgproc, Imgproc_Hist_CompareSparseChiSquare,
+                       testing::Combine(testing::Values(2, 3), testing::Bool()));
+
+
+static double compareHistReference(const Mat& H1, const Mat& H2, int method)
+{
+    const float* h1 = H1.ptr<float>();
+    const float* h2 = H2.ptr<float>();
+    const size_t len = H1.total() * H1.channels();
+    double result = 0, s1 = 0, s2 = 0, s11 = 0, s12 = 0, s22 = 0;
+    for (size_t j = 0; j < len; j++)
+    {
+        const double a = h1[j], b = h2[j];
+        if (method == HISTCMP_CHISQR || method == HISTCMP_CHISQR_ALT)
+        {
+            const double d = a - b, q = (method == HISTCMP_CHISQR) ? a : a + b;
+            if (std::fabs(q) > DBL_EPSILON)
+                result += d * d / q;
+        }
+        else if (method == HISTCMP_CORREL)
+        {
+            s12 += a * b; s1 += a; s11 += a * a; s2 += b; s22 += b * b;
+        }
+        else if (method == HISTCMP_INTERSECT)
+            result += std::min(a, b);
+        else if (method == HISTCMP_BHATTACHARYYA)
+        {
+            result += std::sqrt(a * b); s1 += a; s2 += b;
+        }
+        else if (method == HISTCMP_KL_DIV && std::fabs(a) > DBL_EPSILON)
+            result += a * std::log(a / (std::fabs(b) <= DBL_EPSILON ? 1e-10 : b));
+    }
+    if (method == HISTCMP_CHISQR_ALT)
+        result *= 2;
+    else if (method == HISTCMP_CORREL)
+    {
+        const double scale = 1. / H1.total();
+        const double num = s12 - s1 * s2 * scale;
+        const double denom2 = (s11 - s1 * s1 * scale) * (s22 - s2 * s2 * scale);
+        result = std::abs(denom2) > DBL_EPSILON ? num / std::sqrt(denom2) : 1.;
+    }
+    else if (method == HISTCMP_BHATTACHARYYA)
+    {
+        const double p = s1 * s2;
+        result = std::sqrt(std::max(1. - result * (std::fabs(p) > FLT_EPSILON ? 1. / std::sqrt(p) : 1.), 0.));
+    }
+    return result;
+}
+
+typedef ::testing::TestWithParam<int> Imgproc_Hist_CompareLarge;
+
+// Large histograms are split into stripes and processed in parallel
+TEST_P(Imgproc_Hist_CompareLarge, accuracy)
+{
+    const int method = GetParam();
+    const int len = (1 << 20) + 13;
+    Mat h1(1, len, CV_32F), h2(1, len, CV_32F);
+    RNG rng(0x1234);
+    rng.fill(h1, RNG::UNIFORM, 0, 256);
+    rng.fill(h2, RNG::UNIFORM, 0, 256);
+    h1.colRange(0, 1000).setTo(0); // exercise zero bins (CHISQR / KL_DIV branches)
+
+    const double ref = compareHistReference(h1, h2, method);
+    const double res = compareHist(h1, h2, method);
+    const double eps = (method == HISTCMP_CHISQR || method == HISTCMP_CHISQR_ALT) ? 1e-6 : 1e-9;
+    EXPECT_LE(std::fabs(res - ref), eps * std::max(1., std::fabs(ref)));
+
+    // the result must not depend on the number of threads
+    const int nthreads = getNumThreads();
+    setNumThreads(1);
+    const double res1 = compareHist(h1, h2, method);
+    setNumThreads(nthreads);
+    EXPECT_EQ(res1, res);
+}
+
+INSTANTIATE_TEST_CASE_P(Imgproc, Imgproc_Hist_CompareLarge,
+                        ::testing::Values(HISTCMP_CORREL, HISTCMP_CHISQR, HISTCMP_INTERSECT,
+                                          HISTCMP_BHATTACHARYYA, HISTCMP_CHISQR_ALT, HISTCMP_KL_DIV));
+
+TEST(Imgproc_Hist_Compare, invalid_method)
+{
+    Mat h1(1, 16, CV_32F, Scalar(1)), h2(1, 16, CV_32F, Scalar(2));
+    EXPECT_THROW(compareHist(h1, h2, -1), cv::Exception);
+    EXPECT_THROW(compareHist(h1, h2, HISTCMP_KL_DIV + 1), cv::Exception);
 }
 
 }} // namespace

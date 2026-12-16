@@ -1917,6 +1917,78 @@ TEST(Calib3d_SolvePnP, refine)
     }
 }
 
+// EPnP alone is not reliable with exactly 4 points, so solvePnP also tries P3P with each point in turn
+// as the one that ranks its solutions, and keeps the pose with the smallest reprojection error.
+static void checkEpnpFourPointsInAnyOrder(const std::vector<Point3d>& points, const Vec3d& rvec_gt, const Vec3d& tvec_gt)
+{
+    const Matx33d K(600, 0, 320, 0, 600, 240, 0, 0, 1);
+    int order[4] = {0, 1, 2, 3};
+    do
+    {
+        std::vector<Point3d> object;
+        for (int i = 0; i < 4; i++)
+            object.push_back(points[order[i]]);
+        std::vector<Point2d> image;
+        projectPoints(object, rvec_gt, tvec_gt, K, noArray(), image);
+
+        Mat rvec, tvec;
+        ASSERT_TRUE(solvePnP(object, image, K, noArray(), rvec, tvec, false, SOLVEPNP_EPNP));
+        std::vector<Point2d> reprojected;
+        projectPoints(object, rvec, tvec, K, noArray(), reprojected);
+        EXPECT_LE(cv::norm(image, reprojected, NORM_INF), 1e-6)
+            << "order " << order[0] << order[1] << order[2] << order[3];
+    }
+    while (std::next_permutation(order, order + 4));
+}
+
+TEST(Calib3d_SolvePnP, epnp_four_points_regression)
+{
+    const Matx33d K(600, 0, 320, 0, 600, 240, 0, 0, 1);
+    const Vec3d rvec_gt(0.078, 0.013, -0.074), tvec_gt(0.012, -0.258, 4.721);
+    const std::vector<Point3d> object = {Point3d(0.277, 0.219, -0.808), Point3d(0.322, 0.264, 0.648),
+                                         Point3d(0.607, -0.346, 0.444), Point3d(0.735, 0.786, -0.677)};
+    std::vector<Point2d> image;
+    projectPoints(object, rvec_gt, tvec_gt, K, noArray(), image);
+
+    Mat rvec, tvec;
+    ASSERT_TRUE(solvePnP(object, image, K, noArray(), rvec, tvec, false, SOLVEPNP_EPNP));
+    EXPECT_LE(cvtest::norm(Mat(rvec_gt), rvec, NORM_INF), 1e-6);
+    EXPECT_LE(cvtest::norm(Mat(tvec_gt), tvec, NORM_INF), 1e-6);
+
+    checkEpnpFourPointsInAnyOrder(object, rvec_gt, tvec_gt);
+}
+
+// The first three points are collinear, so a P3P solution based on them is meaningless.
+TEST(Calib3d_SolvePnP, epnp_four_points_first_three_collinear)
+{
+    const Vec3d rvec_gt(-0.521, -0.401, -0.408), tvec_gt(-0.105, -0.694, 4.173);
+    const std::vector<Point3d> object = {Point3d(-0.124, -0.255, -0.786), Point3d(-0.145, -0.514, -1.029),
+                                         Point3d(-0.166, -0.773, -1.272), Point3d(-0.631, -0.612, 0.628)};
+    checkEpnpFourPointsInAnyOrder(object, rvec_gt, tvec_gt);
+}
+
+TEST(Calib3d_SolvePnP, epnp_four_points_random)
+{
+    const Matx33d K(600, 0, 320, 0, 600, 240, 0, 0, 1);
+    RNG& rng = theRNG();
+    for (int i = 0; i < 100; i++)
+    {
+        const Vec3d rvec_gt(rng.gaussian(0.3), rng.gaussian(0.3), rng.gaussian(0.3));
+        const Vec3d tvec_gt(rng.gaussian(0.3), rng.gaussian(0.3), rng.uniform(3., 6.));
+        std::vector<Point3d> object;
+        for (int j = 0; j < 4; j++)
+            object.push_back(Point3d(rng.uniform(-1., 1.), rng.uniform(-1., 1.), rng.uniform(-1., 1.)));
+        std::vector<Point2d> image;
+        projectPoints(object, rvec_gt, tvec_gt, K, noArray(), image);
+
+        Mat rvec, tvec;
+        ASSERT_TRUE(solvePnP(object, image, K, noArray(), rvec, tvec, false, SOLVEPNP_EPNP)) << "iteration " << i;
+        std::vector<Point2d> reprojected;
+        projectPoints(object, rvec, tvec, K, noArray(), reprojected);
+        EXPECT_LE(cv::norm(image, reprojected, NORM_INF), 1e-3) << "iteration " << i;
+    }
+}
+
 TEST(Calib3d_SolvePnPRansac, minPoints)
 {
     //https://github.com/opencv/opencv/issues/14423
@@ -2107,6 +2179,61 @@ TEST(Calib3d_SolvePnPRansac, inputShape)
 
         EXPECT_LE(cvtest::norm(true_rvec, rvec, NORM_INF), 1e-6);
         EXPECT_LE(cvtest::norm(true_tvec, Tvec, NORM_INF), 1e-6);
+    }
+}
+
+TEST(Calib3d_SolvePnP, refine_row_vector)
+{
+    // solvePnPRefineLM()/VVS() explicitly accept rvec/tvec as either
+    // Size(1,3) (row vector) or Size(3,1) (column vector) per their
+    // own precondition check, but historically only the column-vector
+    // shape was exercised. Verify both orientations converge to the
+    // same, correct result.
+    Matx33d intrinsics(605.4, 0.0, 317.35,
+                       0.0, 601.2, 242.63,
+                       0.0, 0.0, 1.0);
+
+    double L = 0.1;
+    vector<Point3d> p3d;
+    p3d.push_back(Point3d(-L, -L, 0.0));
+    p3d.push_back(Point3d(L, -L, 0.0));
+    p3d.push_back(Point3d(L, L, 0.0));
+    p3d.push_back(Point3d(-L, L, L/2));
+    p3d.push_back(Point3d(0, 0, -L/2));
+
+    Mat rvec_ground_truth = (Mat_<double>(3,1) << 0.3, -0.2, 0.75);
+    Mat tvec_ground_truth = (Mat_<double>(3,1) << 0.15, -0.2, 1.5);
+
+    vector<Point2d> p2d;
+    projectPoints(p3d, rvec_ground_truth, tvec_ground_truth, intrinsics, noArray(), p2d);
+
+    for (int method = 0; method < 2; method++)
+    {
+        Mat rvec_col = (Mat_<double>(3,1) << 0.1, -0.1, 0.1);
+        Mat tvec_col = (Mat_<double>(3,1) << 0.0, -0.5, 1.0);
+        Mat rvec_row = rvec_col.reshape(1, 1).clone();
+        Mat tvec_row = tvec_col.reshape(1, 1).clone();
+
+        if (method == 0)
+        {
+            solvePnPRefineLM(p3d, p2d, intrinsics, noArray(), rvec_col, tvec_col);
+            solvePnPRefineLM(p3d, p2d, intrinsics, noArray(), rvec_row, tvec_row);
+        }
+        else
+        {
+            solvePnPRefineVVS(p3d, p2d, intrinsics, noArray(), rvec_col, tvec_col);
+            solvePnPRefineVVS(p3d, p2d, intrinsics, noArray(), rvec_row, tvec_row);
+        }
+
+        EXPECT_LE(cvtest::norm(rvec_ground_truth, rvec_col, NORM_INF), 1e-6);
+        EXPECT_LE(cvtest::norm(tvec_ground_truth, tvec_col, NORM_INF), 1e-6);
+
+        // the row-vector call must converge to the same result as the
+        // column-vector call, and must actually write back into rvec_row/
+        // tvec_row (a shape mismatch during write-back previously left
+        // these unmodified even after fixing the read-side OOB)
+        EXPECT_LE(cvtest::norm(rvec_col, rvec_row.reshape(1, 3), NORM_INF), 1e-9);
+        EXPECT_LE(cvtest::norm(tvec_col, tvec_row.reshape(1, 3), NORM_INF), 1e-9);
     }
 }
 
@@ -2347,6 +2474,65 @@ TEST(AP3P, ctheta1p_nan_23607)
         }
         EXPECT_LE(cvtest::norm(res.colRange(0, 2), expected, NORM_INF), 3.34e-16);
     }
+}
+
+TEST(Calib3d_SolvePnP, regression_30402)
+{
+    // A tag seen exactly head-on: the pose has a 180 degree rotation about X.
+    const double L = 0.05;
+    std::vector<Point3d> objectPoints = {
+        Point3d(-L,  L, 0), Point3d( L,  L, 0), Point3d( L, -L, 0), Point3d(-L, -L, 0)
+    };
+    Matx33d intrinsics(800, 0, 320,
+                       0, 800, 240,
+                       0, 0, 1);
+    Vec3d rvecGT(CV_PI, 0, 0), tvecGT(0, 0, 0.5);
+
+    std::vector<Point2d> imagePoints;
+    projectPoints(objectPoints, rvecGT, tvecGT, intrinsics, noArray(), imagePoints);
+
+    Mat rvec, tvec;
+    ASSERT_TRUE(solvePnP(objectPoints, imagePoints, intrinsics, noArray(), rvec, tvec,
+                         false, SOLVEPNP_IPPE_SQUARE));
+
+    Mat R, RGT;
+    cv::Rodrigues(rvec, R);
+    cv::Rodrigues(rvecGT, RGT);
+    EXPECT_LE(cvtest::norm(R, RGT, NORM_INF), 1e-6);
+    EXPECT_LE(cvtest::norm(tvec, Mat(tvecGT), NORM_INF), 1e-6);
+}
+
+TEST(Calib3d_SolvePnPRansac, regression_27098)
+{
+    // Planar target seen at an angle: refining only from the minimal sample model
+    // converged to the mirrored pose, which misses several points by about 10 px.
+    std::vector<Point3f> objectPoints = {
+        Point3f(20, 17.5f, 0), Point3f(208, 17.5f, 0), Point3f(208, 40.5f, 0),
+        Point3f(20, 40.5f, 0), Point3f(440, 97.5f, 0), Point3f(440, 120.5f, 0),
+        Point3f(20, 137.5f, 0), Point3f(208, 137.5f, 0), Point3f(208, 160.5f, 0),
+        Point3f(20, 160.5f, 0)
+    };
+    std::vector<Point2f> imagePoints = {
+        Point2f(545.44006f, 387.48523f), Point2f(613.87695f, 387.2843f),
+        Point2f(613.37036f, 391.72394f), Point2f(544.3327f, 391.97958f),
+        Point2f(700.9006f, 403.2526f), Point2f(701.5016f, 408.12985f),
+        Point2f(538.9222f, 411.964f), Point2f(611.1791f, 411.69757f),
+        Point2f(610.6426f, 416.74878f), Point2f(537.5011f, 416.98953f)
+    };
+    Matx33d intrinsics(609.472778, 0, 642.603699,
+                       0, 609.341736, 393.885529,
+                       0, 0, 1);
+    std::vector<double> distCoeffs = {
+        -1.117186, 0.620454, 0.000008, 0.000002, -0.116633, -1.098497, 0.594703, -0.106835
+    };
+
+    Mat rvec, tvec;
+    ASSERT_TRUE(solvePnPRansac(objectPoints, imagePoints, intrinsics, distCoeffs, rvec, tvec,
+                               false, 1000, 3.0f, 0.99, noArray(), SOLVEPNP_ITERATIVE));
+
+    std::vector<Point2f> projected;
+    projectPoints(objectPoints, rvec, tvec, intrinsics, distCoeffs, projected);
+    EXPECT_LE(cvtest::norm(projected, imagePoints, NORM_INF), 1.0);
 }
 
 }} // namespace
