@@ -1277,6 +1277,10 @@ bool checkRange(InputArray _src, bool quiet, Point* pt, double minVal, double ma
         return true;
     }
 
+    // an empty array has no element that can be out of range
+    if (src.empty())
+        return true;
+
     int depth = src.depth();
     Point badPt(-1, -1);
 

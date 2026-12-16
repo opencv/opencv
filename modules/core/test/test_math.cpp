@@ -3025,6 +3025,17 @@ TEST(Core_CheckRange_Empty, accuracy)
     ASSERT_TRUE( cv::checkRange(m) );
 }
 
+TEST(Core_CheckRange_Empty, bounds_without_integers)
+{
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    cv::Mat m;
+
+    ASSERT_TRUE( cv::checkRange(m, true, NULL, 1.2, 1.8) );
+    ASSERT_TRUE( cv::checkRange(m, true, NULL, nan, 16.0) );
+    ASSERT_TRUE( cv::checkRange(m, true, NULL, 0.0, nan) );
+    ASSERT_NO_THROW( cv::checkRange(m, false, NULL, 1.2, 1.8) );
+}
+
 TEST(Core_CheckRange_INT_MAX, accuracy)
 {
     cv::Mat m(3, 3, CV_32SC1, cv::Scalar(INT_MAX));
