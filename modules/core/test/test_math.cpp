@@ -2762,27 +2762,33 @@ TEST(Core_FastAtan2, tiny_inputs)
                 << "y=" << c.y << " x=" << c.x;
     }
 
-    // Exercise vectorized v_atan_f32 (blocks + tail) via cv::phase
+    // Exercise HAL/SIMD array angle paths (cv::phase and cv::cartToPolar, blocks + tail)
     const int len = 67;
-    Mat x(1, len, CV_32FC1), y(1, len, CV_32FC1), angle;
+    Mat x(1, len, CV_32FC1), y(1, len, CV_32FC1), phaseAngle, mag, cartAngle;
     for (int i = 0; i < len; ++i)
     {
         const Case& c = cases[i % nCases];
         x.at<float>(0, i) = c.x;
         y.at<float>(0, i) = c.y;
     }
-    cv::phase(x, y, angle, true);
-    ASSERT_EQ(len, angle.cols);
-    for (int i = 0; i < len; ++i)
-    {
-        const Case& c = cases[i % nCases];
-        float got = angle.at<float>(0, i);
-        if (c.x == 0.0f && c.y == 0.0f)
-            EXPECT_EQ(0.0f, got) << "phase idx " << i;
-        else
-            EXPECT_NEAR(c.expected, static_cast<double>(got), maxErr)
-                << "phase idx " << i << " y=" << c.y << " x=" << c.x;
-    }
+    cv::phase(x, y, phaseAngle, true);
+    cv::cartToPolar(x, y, mag, cartAngle, true);
+
+    auto checkAngles = [&](const char* api, const Mat& angles) {
+        ASSERT_EQ(len, angles.cols) << api;
+        for (int i = 0; i < len; ++i)
+        {
+            const Case& c = cases[i % nCases];
+            float got = angles.at<float>(0, i);
+            if (c.x == 0.0f && c.y == 0.0f)
+                EXPECT_EQ(0.0f, got) << api << " idx " << i;
+            else
+                EXPECT_NEAR(c.expected, static_cast<double>(got), maxErr)
+                    << api << " idx " << i << " y=" << c.y << " x=" << c.x;
+        }
+    };
+    checkAngles("phase", phaseAngle);
+    checkAngles("cartToPolar", cartAngle);
 }
 
 TEST(Core_SVD, flt)
