@@ -149,7 +149,9 @@ public:
         std::vector<Mat> in32(rawInputs.size()), out32(rawOutputs.size());
         for (size_t i = 0; i < rawInputs.size(); ++i)
         {
-            if (rawInputs[i].empty()) continue;
+            // Only the optional slots can be absent. A required tensor with a zero-length
+            // dimension is empty too, but it keeps the shape that is read below.
+            if (i >= 3 && rawInputs[i].empty()) continue;
             CV_CheckType(rawInputs[i].type(), rawInputs[i].type() == CV_32F || rawInputs[i].type() == CV_16F,
                          "LinearAttention: all inputs must be FP32 or FP16");
             if (rawInputs[i].depth() == CV_16F) rawInputs[i].convertTo(in32[i], CV_32F);

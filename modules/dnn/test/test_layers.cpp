@@ -7329,6 +7329,15 @@ TEST(Layer_Test_LinearAttention, RejectMismatchedInputShapes)
     EXPECT_NO_THROW(run({q, k, v, past, decay, beta}));
     EXPECT_NO_THROW(run({q, k, v, Mat(), rnd({B, T, H}), rnd({B, T, 1})}));
 
+    // a zero-length sequence runs no steps, so present_state is past_state unchanged
+    const std::vector<int> emptySeq{B, 0, H * D};
+    const Mat q0(emptySeq, CV_32F), k0(emptySeq, CV_32F), v0(emptySeq, CV_32F);
+    std::vector<Mat> emptySeqOuts;
+    ASSERT_NO_THROW(emptySeqOuts = run({q0, k0, v0, past}));
+    ASSERT_EQ(emptySeqOuts.size(), (size_t)2);
+    EXPECT_TRUE(emptySeqOuts[0].empty());
+    normAssert(past, emptySeqOuts[1], "present_state");
+
     // an fp16 past_state is widened per tensor, so it must give the same result as the
     // identical state passed in as fp32
     const Mat past16 = rnd({B, H, D, D}, CV_16F);
