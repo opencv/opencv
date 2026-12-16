@@ -312,10 +312,8 @@ void Domain_Filter::init(const Mat &img, int flags, float sigma_s, float sigma_r
 
     ////////////////////////////////////     horizontal and vertical partial derivatives /////////////////////////////////
 
-    Mat derivx = Mat::zeros(h,w-1,CV_32FC3);
     Mat derivy = Mat::zeros(h-1,w,CV_32FC3);
 
-    diffx(img,derivx);
     diffy(img,derivy);
 
     Mat distx = Mat::zeros(h,w,CV_32FC1);
@@ -323,13 +321,18 @@ void Domain_Filter::init(const Mat &img, int flags, float sigma_s, float sigma_r
 
     //////////////////////// Compute the l1-norm distance of neighbor pixels ////////////////////////////////////////////////
 
-    for(int i = 0; i < h; i++)
+    if (w > 1)
     {
-        const float* dxRow   = derivx.ptr<float>(i);
-        float* dstxRow = distx.ptr<float>(i);
-        for(int j = 0, k = 1; j < w-1; j++, k++)
-            for(int c = 0; c < channel; c++)
-                dstxRow[k] += std::abs(dxRow[j*channel+c]);
+        Mat derivx = Mat::zeros(h,w-1,CV_32FC3);
+        diffx(img,derivx);
+        for(int i = 0; i < h; i++)
+        {
+            const float* dxRow = derivx.ptr<float>(i);
+            float* dstxRow = distx.ptr<float>(i);
+            for(int j = 0, k = 1; j < w-1; j++, k++)
+                for(int c = 0; c < channel; c++)
+                    dstxRow[k] += std::abs(dxRow[j*channel+c]);
+        }
     }
 
     for(int i = 0, k = 1; i < h-1; i++, k++)
