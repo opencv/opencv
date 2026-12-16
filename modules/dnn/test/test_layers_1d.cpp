@@ -10,6 +10,10 @@
 #include <opencv2/dnn/all_layers.hpp>
 #include <opencv2/dnn/layer.details.hpp>  // CV_DNN_REGISTER_LAYER_CLASS
 
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
 namespace opencv_test { namespace {
 
 class Layer_Test_01D: public testing::TestWithParam<tuple<std::vector<int>>>
@@ -1277,6 +1281,124 @@ INSTANTIATE_TEST_CASE_P(/*nothing*/, Layer_Scatter_Test, Combine(
 ));
 
 
+
+static Mat runLegacyReduceLogSumExp(const Mat& input, const std::vector<int>& axes)
+{
+    LayerParams params;
+    params.set("reduce", "log_sum_exp");
+    params.set("axes", DictValue::arrayInt(axes.data(), (int)axes.size()));
+    params.set("keepdims", true);
+
+    Ptr<ReduceLayer> layer = ReduceLayer::create(params);
+    std::vector<Mat> inputs{input}, outputs;
+    runLayer(layer, inputs, outputs);
+    CV_Assert(outputs.size() == 1);
+    return outputs[0];
+}
+
+static double stableLogSumExpReference(const std::vector<float>& values)
+{
+    double maxValue = -std::numeric_limits<double>::infinity();
+    for (float value : values)
+        maxValue = std::max(maxValue, (double)value);
+
+    double expSum = 0.0;
+    for (float value : values)
+        expSum += std::exp((double)value - maxValue);
+    return maxValue + std::log(expSum);
+}
+
+TEST(Layer_Reduce, LogSumExpFiniteInputs)
+{
+    const float maxFinite = std::numeric_limits<float>::max();
+    const std::vector<std::vector<float>> cases = {
+        {100.0f, 101.0f},
+        {-100.0f, -101.0f},
+        {-2.0f, 0.0f, 1.0f},
+        {7.0f, 7.0f, 7.0f, 7.0f},
+        {maxFinite, -maxFinite},
+        {maxFinite, maxFinite}
+    };
+
+    for (const std::vector<float>& values : cases)
+    {
+        Mat input(1, (int)values.size(), CV_32F);
+        for (size_t i = 0; i < values.size(); ++i)
+            input.at<float>(0, (int)i) = values[i];
+
+        Mat output = runLegacyReduceLogSumExp(input, {1});
+        ASSERT_EQ(CV_32F, output.type());
+        ASSERT_EQ(1u, output.total());
+        EXPECT_TRUE(std::isfinite(output.at<float>(0, 0)));
+        const double expected = stableLogSumExpReference(values);
+        const double tolerance = std::max(1e-5, std::abs(expected) * std::numeric_limits<float>::epsilon());
+        EXPECT_NEAR(expected, output.at<float>(0, 0), tolerance);
+    }
+}
+
+TEST(Layer_Reduce, LogSumExpMultiAxis)
+{
+    const int sizes[] = {2, 2, 2};
+    Mat input(3, sizes, CV_32F);
+    input.at<float>(0, 0, 0) = 100.0f;
+    input.at<float>(0, 1, 0) = 99.0f;
+    input.at<float>(1, 0, 0) = 98.0f;
+    input.at<float>(1, 1, 0) = 101.0f;
+    input.at<float>(0, 0, 1) = 103.0f;
+    input.at<float>(0, 1, 1) = 102.0f;
+    input.at<float>(1, 0, 1) = 105.0f;
+    input.at<float>(1, 1, 1) = 104.0f;
+
+    Mat output = runLegacyReduceLogSumExp(input, {0, 1});
+    const std::vector<float> values0 = {100.0f, 99.0f, 98.0f, 101.0f};
+    const std::vector<float> values1 = {103.0f, 102.0f, 105.0f, 104.0f};
+    ASSERT_EQ(CV_32F, output.type());
+    ASSERT_EQ(3, output.dims);
+    EXPECT_EQ(1, output.size[0]);
+    EXPECT_EQ(1, output.size[1]);
+    ASSERT_EQ(2, output.size[2]);
+    EXPECT_NEAR(stableLogSumExpReference(values0), output.at<float>(0, 0, 0), 1e-5);
+    EXPECT_NEAR(stableLogSumExpReference(values1), output.at<float>(0, 0, 1), 1e-5);
+}
+
+TEST(Layer_Reduce, LogSumExpSpecialValues)
+{
+    const float negativeInfinity = -std::numeric_limits<float>::infinity();
+    const float positiveInfinity = std::numeric_limits<float>::infinity();
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+
+    Mat allNegativeInfinity(1, 2, CV_32F);
+    allNegativeInfinity.at<float>(0, 0) = negativeInfinity;
+    allNegativeInfinity.at<float>(0, 1) = negativeInfinity;
+    float allNegativeInfinityResult = runLegacyReduceLogSumExp(allNegativeInfinity, {1}).at<float>(0, 0);
+    EXPECT_TRUE(std::isinf(allNegativeInfinityResult) && allNegativeInfinityResult < 0.0f);
+
+    Mat negativeInfinityAndFinite(1, 2, CV_32F);
+    negativeInfinityAndFinite.at<float>(0, 0) = negativeInfinity;
+    negativeInfinityAndFinite.at<float>(0, 1) = 3.0f;
+    EXPECT_FLOAT_EQ(3.0f, runLegacyReduceLogSumExp(negativeInfinityAndFinite, {1}).at<float>(0, 0));
+
+    Mat positiveInfinityInput(1, 2, CV_32F);
+    positiveInfinityInput.at<float>(0, 0) = 1.0f;
+    positiveInfinityInput.at<float>(0, 1) = positiveInfinity;
+    float positiveInfinityResult = runLegacyReduceLogSumExp(positiveInfinityInput, {1}).at<float>(0, 0);
+    EXPECT_TRUE(std::isinf(positiveInfinityResult) && positiveInfinityResult > 0.0f);
+
+    Mat nanInput(1, 2, CV_32F);
+    nanInput.at<float>(0, 0) = 1.0f;
+    nanInput.at<float>(0, 1) = nan;
+    EXPECT_TRUE(std::isnan(runLegacyReduceLogSumExp(nanInput, {1}).at<float>(0, 0)));
+
+    Mat positiveInfinityThenNaN(1, 2, CV_32F);
+    positiveInfinityThenNaN.at<float>(0, 0) = positiveInfinity;
+    positiveInfinityThenNaN.at<float>(0, 1) = nan;
+    EXPECT_TRUE(std::isnan(runLegacyReduceLogSumExp(positiveInfinityThenNaN, {1}).at<float>(0, 0)));
+
+    Mat nanThenPositiveInfinity(1, 2, CV_32F);
+    nanThenPositiveInfinity.at<float>(0, 0) = nan;
+    nanThenPositiveInfinity.at<float>(0, 1) = positiveInfinity;
+    EXPECT_TRUE(std::isnan(runLegacyReduceLogSumExp(nanThenPositiveInfinity, {1}).at<float>(0, 0)));
+}
 
 typedef testing::TestWithParam<tuple<std::vector<int>, std::string, int>> Layer_Reduce_Test;
 TEST_P(Layer_Reduce_Test, Accuracy_01D)

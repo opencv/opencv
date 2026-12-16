@@ -7,6 +7,11 @@
 
 #include "../op_cann.hpp"
 
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <type_traits>
+
 
 namespace cv { namespace dnn {
 
@@ -258,17 +263,60 @@ public:
         }
     };
 
-    // FIXME: overflow caution
     template <typename T>
     class ReduceLogSumExp : public ReduceBase<T> {
     public:
-        ReduceLogSumExp(size_t n, const T& init) : ReduceBase<T>(n, 0) {}
+        ReduceLogSumExp(size_t n, const T& init)
+            : ReduceBase<T>(n, 0),
+              log_sum_exp_max_(-std::numeric_limits<double>::infinity()),
+              log_sum_exp_scaled_sum_(0.0) {}
         void update(const T& a) override {
-            this->accumulator_ += static_cast<T>(std::exp(a));
+            if constexpr (std::is_floating_point<T>::value) {
+                const double value = static_cast<double>(a);
+                if (std::isnan(value) || std::isnan(log_sum_exp_max_)) {
+                    log_sum_exp_max_ = std::numeric_limits<double>::quiet_NaN();
+                    log_sum_exp_scaled_sum_ = std::numeric_limits<double>::quiet_NaN();
+                    return;
+                }
+                if (value == -std::numeric_limits<double>::infinity())
+                    return;
+                if (value == std::numeric_limits<double>::infinity()) {
+                    log_sum_exp_max_ = value;
+                    log_sum_exp_scaled_sum_ = 1.0;
+                    return;
+                }
+                if (log_sum_exp_max_ == std::numeric_limits<double>::infinity())
+                    return;
+                if (log_sum_exp_max_ == -std::numeric_limits<double>::infinity()) {
+                    log_sum_exp_max_ = value;
+                    log_sum_exp_scaled_sum_ = 1.0;
+                    return;
+                }
+
+                if (value > log_sum_exp_max_) {
+                    log_sum_exp_scaled_sum_ = log_sum_exp_scaled_sum_ * std::exp(log_sum_exp_max_ - value) + 1.0;
+                    log_sum_exp_max_ = value;
+                } else {
+                    log_sum_exp_scaled_sum_ += std::exp(value - log_sum_exp_max_);
+                }
+            } else {
+                // Preserve the legacy integer accumulation and conversion behavior.
+                this->accumulator_ += static_cast<T>(std::exp(a));
+            }
         }
         T get_value() override {
-            return static_cast<T>(std::log(this->accumulator_));
+            if constexpr (std::is_floating_point<T>::value) {
+                if (!std::isfinite(log_sum_exp_max_))
+                    return static_cast<T>(log_sum_exp_max_);
+                return static_cast<T>(log_sum_exp_max_ + std::log(log_sum_exp_scaled_sum_));
+            } else {
+                return static_cast<T>(std::log(this->accumulator_));
+            }
         }
+
+    private:
+        double log_sum_exp_max_;
+        double log_sum_exp_scaled_sum_;
     };
 
 
