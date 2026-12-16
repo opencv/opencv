@@ -109,7 +109,15 @@ public:
             CV_CheckEQ(inputs[3][2], dk, "LinearAttention: past_state head_size must equal query head_size");
             CV_CheckEQ(inputs[3][3], dv, "LinearAttention: past_state v_head_size must equal value head_size");
         }
-        // decay and beta are only read by the update rules that use them
+        // decay and beta are only read by the update rules that use them, and a rule that
+        // reads one must get it: an omitted tensor would quietly run a different rule.
+        // dims < 0 is an omitted input, so a zero-length sequence still counts as given.
+        if (use_decay)
+            CV_Check(update_rule, inputs.size() > (size_t)4 && inputs[4].dims >= 0,
+                     "LinearAttention: decay is required by the gated and gated_delta update rules");
+        if (use_delta)
+            CV_Check(update_rule, inputs.size() > (size_t)5 && inputs[5].dims >= 0,
+                     "LinearAttention: beta is required by the delta and gated_delta update rules");
         if (use_decay && present(inputs, 4))
         {
             CV_CheckEQ(inputs[4].dims, 3, "LinearAttention: decay must be 3D");

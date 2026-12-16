@@ -7322,20 +7322,36 @@ TEST(Layer_Test_LinearAttention, RejectMismatchedInputShapes)
     EXPECT_THROW(run({q, k, rnd({B, T, H * D + 1})}), cv::Exception);
 
     // every input is read as float after the fp16 conversion
-    EXPECT_THROW(run({q, rnd({B, T, H * D}, CV_8U), v}), cv::Exception);
-    EXPECT_THROW(run({q, k, v, rnd({B, H, D, D}, CV_8U)}), cv::Exception);
+    EXPECT_THROW(run({q, rnd({B, T, H * D}, CV_8U), v, Mat(), decay, beta}), cv::Exception);
+    EXPECT_THROW(run({q, k, v, rnd({B, H, D, D}, CV_8U), decay, beta}), cv::Exception);
+
+    // the update rule decides which optional tensors are required: gated_delta reads both
+    EXPECT_THROW(run({q, k, v, past}), cv::Exception);
+    EXPECT_THROW(run({q, k, v, past, decay}), cv::Exception);
+    {
+        // a rule that reads neither still loads without them
+        LayerParams lp_linear = lp;
+        lp_linear.set("update_rule", "linear");
+        Ptr<Layer> linear = LayerFactory::createLayerInstance(lp.type, lp_linear);
+        ASSERT_TRUE(linear);
+        std::vector<MatShape> outShapes, intShapes;
+        EXPECT_NO_THROW(linear->getMemoryShapes({shape(q), shape(k), shape(v)}, 2, outShapes, intShapes));
+    }
 
     // valid layouts, including per-head decay and broadcast beta
     EXPECT_NO_THROW(run({q, k, v, past, decay, beta}));
     EXPECT_NO_THROW(run({q, k, v, Mat(), rnd({B, T, H}), rnd({B, T, 1})}));
 
-    // a zero-length sequence runs no steps, so present_state is past_state unchanged
+    // a zero-length sequence runs no steps, so the output keeps its rank with an empty
+    // middle axis and present_state is the non-zero past_state unchanged
     const std::vector<int> emptySeq{B, 0, H * D};
     const Mat q0(emptySeq, CV_32F), k0(emptySeq, CV_32F), v0(emptySeq, CV_32F);
+    const Mat decay0(emptySeq, CV_32F), beta0(std::vector<int>{B, 0, H}, CV_32F);
     std::vector<Mat> emptySeqOuts;
-    ASSERT_NO_THROW(emptySeqOuts = run({q0, k0, v0, past}));
+    ASSERT_NO_THROW(emptySeqOuts = run({q0, k0, v0, past, decay0, beta0}));
     ASSERT_EQ(emptySeqOuts.size(), (size_t)2);
-    EXPECT_TRUE(emptySeqOuts[0].empty());
+    EXPECT_EQ(shape(emptySeqOuts[0]), MatShape({B, 0, H * D}));
+    EXPECT_EQ(shape(emptySeqOuts[1]), MatShape({B, H, D, D}));
     normAssert(past, emptySeqOuts[1], "present_state");
 
     // an fp16 past_state is widened per tensor, so it must give the same result as the
