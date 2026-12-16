@@ -423,8 +423,32 @@ TEST(Test_ONNX_OpenVINO_Wrapper, NonAsciiPath)
 }
 #endif
 
-// Covers the multi-output path on real detectors: four named detection tensors per graph.
-static void runSSDDetectorOpenVINO(const std::string& model)
+// The first num_detections entries of the TF SSD outputs: boxes [1, N, 4] as (ymin, xmin, ymax,
+// xmax), scores [1, N], classes [1, N] and num_detections [1]
+static void readSSDDetections(const std::vector<cv::Mat>& outs, std::vector<int>& classIds,
+                              std::vector<float>& scores, std::vector<cv::Rect2d>& boxes)
+{
+    for (const cv::Mat& m : outs)
+        ASSERT_EQ(m.depth(), CV_32F);
+    ASSERT_EQ(outs[0].total(), 4 * outs[1].total());
+    ASSERT_EQ(outs[1].total(), outs[2].total());
+    const int n = cvRound(outs[3].ptr<float>()[0]);
+    ASSERT_LE((size_t)n, outs[1].total());
+
+    const float* b = outs[0].ptr<float>();
+    const float* s = outs[1].ptr<float>();
+    const float* c = outs[2].ptr<float>();
+    for (int i = 0; i < n; i++)
+    {
+        classIds.push_back(cvRound(c[i]));
+        scores.push_back(s[i]);
+        boxes.push_back(cv::Rect2d(b[4 * i + 1], b[4 * i], b[4 * i + 3] - b[4 * i + 1], b[4 * i + 2] - b[4 * i]));
+    }
+}
+
+// Covers the multi-output path on real detectors: the four named detection tensors are compared
+// with ENGINE_OPENCV on the same blob, so outputs returned from the wrong port fail.
+static void runSSDDetectorOpenVINO(const std::string& model, bool checkClasses = true)
 {
     cv::Mat img = imread(findDataFile("dnn/street.png"));
     ASSERT_FALSE(img.empty());
@@ -436,17 +460,39 @@ static void runSSDDetectorOpenVINO(const std::string& model)
     cv::Mat blob(4, s, CV_8U, rgb.data);
 
     // fetched by download_models.py, so skip when missing
-    cv::dnn::Net net = readNetFromONNX_OpenVINO(_tf("models/" + model, false));
-    net.setPreferableBackend(cv::dnn::DNN_BACKEND_OPENCV);
+    const std::string path = _tf("models/" + model, false);
+    const std::vector<std::string> names = {
+        "detection_boxes:0", "detection_scores:0", "detection_classes:0", "num_detections:0"};
+
+    cv::dnn::Net refNet = cv::dnn::readNetFromONNX(path, cv::dnn::ENGINE_OPENCV);
+    refNet.setInput(blob);
+    std::vector<cv::Mat> refs;
+    refNet.forward(refs, names);
+    ASSERT_EQ(refs.size(), 4u);
+    ASSERT_GE(cvRound(refs[3].ptr<float>()[0]), 1) << "the reference finds nothing in the image";
+
+    cv::dnn::Net net = readNetFromONNX_OpenVINO(path);
     net.setPreferableTarget(cv::dnn::DNN_TARGET_CPU);
     net.setInput(blob);
-
     std::vector<cv::Mat> outs;
-    net.forward(outs, std::vector<std::string>{
-        "detection_boxes:0", "detection_scores:0", "detection_classes:0", "num_detections:0"});
+    net.forward(outs, names);
     ASSERT_EQ(outs.size(), 4u);
-    int nd = static_cast<int>(outs[3].ptr<float>()[0]);
-    EXPECT_GE(nd, 1);
+
+    normAssert(refs[3], outs[3], "num_detections", 0.0, 0.0);
+
+    // Detections are matched by class, score and box, not by position: two detections with almost
+    // equal scores can come out in either order (on SSD MobileNet v2 two classes swap places).
+    std::vector<int> refIds, ids;
+    std::vector<float> refScores, scores;
+    std::vector<cv::Rect2d> refBoxes, boxes;
+    readSSDDetections(refs, refIds, refScores, refBoxes);
+    readSSDDetections(outs, ids, scores, boxes);
+    if (!checkClasses)
+    {
+        std::fill(refIds.begin(), refIds.end(), 0);
+        std::fill(ids.begin(), ids.end(), 0);
+    }
+    normAssertDetections(refIds, refScores, refBoxes, ids, scores, boxes, "SSD detections");
 }
 
 TEST(Test_ONNX_OpenVINO_Wrapper, SSD_MobileNet_v1)
@@ -456,7 +502,10 @@ TEST(Test_ONNX_OpenVINO_Wrapper, SSD_MobileNet_v1)
 
 TEST(Test_ONNX_OpenVINO_Wrapper, SSD_MobileNet_v2)
 {
-    runSSDDetectorOpenVINO("ssd_mobilenet_v2_coco_2018_03_29.onnx");
+    // OpenVINO itself (2026.5, also called directly) returns the right boxes and scores but wrong
+    // classes on this model, e.g. bicycle for the car that ENGINE_OPENCV labels car, so only
+    // boxes and scores are compared
+    runSSDDetectorOpenVINO("ssd_mobilenet_v2_coco_2018_03_29.onnx", false);
 }
 
 TEST(Test_ONNX_OpenVINO_Wrapper, SSD_Inception_v2)

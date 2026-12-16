@@ -505,34 +505,36 @@ void Net::Impl::setOpenVINOInput(const Mat& blob, const std::string& name)
         blob.convertTo(eng.inputs[idx], depth);
 }
 
-// As forward() does with ENGINE_OPENCV: a caller's Mat of the right size and type is filled in
-// place, otherwise it takes over the private copy.
-static void assignOpenVINOOutputs(OutputArrayOfArrays outBlobs, const std::vector<Mat>& outs)
+// The views point into OpenVINO's output buffers, which the next inference overwrites, so each
+// output is copied once and no view is handed out. As forward() does with ENGINE_OPENCV, a
+// caller's Mat of the right size and type is filled in place, otherwise it gets a new copy.
+static void assignOpenVINOOutputs(OutputArrayOfArrays outBlobs, const std::vector<Mat>& views)
 {
     const _InputArray::KindFlag kind = outBlobs.kind();
     if (kind == _InputArray::STD_VECTOR_MAT)
     {
         std::vector<Mat>& dst = outBlobs.getMatVecRef();
-        dst.resize(outs.size());
-        for (size_t i = 0; i < outs.size(); i++)
+        dst.resize(views.size());
+        for (size_t i = 0; i < views.size(); i++)
         {
-            if (!dst[i].empty() && dst[i].size == outs[i].size && dst[i].type() == outs[i].type())
-                outs[i].copyTo(dst[i]);
+            if (!dst[i].empty() && dst[i].size == views[i].size && dst[i].type() == views[i].type())
+                views[i].copyTo(dst[i]);
             else
-                dst[i] = outs[i];
+                dst[i] = views[i].clone();
         }
     }
     else if (kind == _InputArray::STD_VECTOR_UMAT)
     {
         std::vector<UMat>& dst = outBlobs.getUMatVecRef();
-        dst.resize(outs.size());
-        for (size_t i = 0; i < outs.size(); i++)
-            outs[i].copyTo(dst[i]);
+        dst.resize(views.size());
+        for (size_t i = 0; i < views.size(); i++)
+            views[i].copyTo(dst[i]);
     }
     else if (kind == _InputArray::MAT || kind == _InputArray::UMAT)
     {
-        CV_CheckEQ(outs.size(), (size_t)1, "DNN/OpenVINO: a single Mat or UMat takes exactly one output");
-        outBlobs.assign(outs[0]);
+        CV_CheckEQ(views.size(), (size_t)1, "DNN/OpenVINO: a single Mat or UMat takes exactly one output");
+        // assign() shares a Mat's data but copies into a UMat
+        outBlobs.assign(kind == _InputArray::MAT ? views[0].clone() : views[0]);
     }
     else
     {
@@ -606,11 +608,15 @@ void Net::Impl::forwardOpenVINO(OutputArrayOfArrays outBlobs, const std::vector<
         }
     }
 
-    std::vector<Mat> outs;
-    outs.reserve(outIdxs.size());
+    // views of OpenVINO's output buffers, the tensors keep them alive until each is copied once
+    std::vector<ov::Tensor> tensors;
+    std::vector<Mat> views;
+    tensors.reserve(outIdxs.size());
+    views.reserve(outIdxs.size());
     for (size_t idx : outIdxs)
     {
-        ov::Tensor tensor = eng.request.get_output_tensor(idx);
+        tensors.push_back(eng.request.get_output_tensor(idx));
+        const ov::Tensor& tensor = tensors.back();
         const ov::Shape shape = tensor.get_shape();  // the actual shape, also for dynamic models
         std::vector<int> dims;
         dims.reserve(shape.size());
@@ -619,11 +625,9 @@ void Net::Impl::forwardOpenVINO(OutputArrayOfArrays outBlobs, const std::vector<
             CV_CheckLE(d, (size_t)INT_MAX, "DNN/OpenVINO: output dimension is too large");
             dims.push_back((int)d);
         }
-        const void* data = tensor.data();
-        // OpenVINO writes the next result into the same buffer, so hand out a copy
-        outs.push_back(Mat(dims, engineCvType(tensor.get_element_type()), const_cast<void*>(data)).clone());
+        views.push_back(Mat(dims, engineCvType(tensor.get_element_type()), const_cast<void*>(tensor.data())));
     }
-    assignOpenVINOOutputs(outBlobs, outs);
+    assignOpenVINOOutputs(outBlobs, views);
 }
 
 CV__DNN_INLINE_NS_END
