@@ -1072,8 +1072,10 @@ TEST_P(Imgproc_MedianBlur16f, accuracy)
     for (int y = 0; y < dstStorage.rows; ++y)
         for (int x = 0; x < dstStorage.cols; ++x)
             if (!roi.contains(Point(x, y)))
+            {
                 for (int c = 0; c < cn; ++c)
                     EXPECT_EQ(-123.f, (float)dstStorage.ptr<hfloat>(y)[x * cn + c]);
+            }
 
     Mat expectedStorage = storage.clone();
     expected.copyTo(expectedStorage(roi));
