@@ -626,6 +626,8 @@ public:
                         d = *++ptr;
                         if( d == '\"' || d == '\\' || d == '\'' || d == '/' || d == ' ' || d == '\t' )
                             buf[len++] = d;
+                        else if( d == '0' )
+                            buf[len++] = '\0';
                         else if( d == 'a' )
                             buf[len++] = '\a';
                         else if( d == 'b' )
@@ -664,19 +666,11 @@ public:
                             buf[len++] = (char)0x80;
                             buf[len++] = (char)0xa9;
                         }
-                        else if( d == 'x' )
-                        {
-                            int hi = parseHexDigit(ptr[1]);
-                            int lo = hi >= 0 ? parseHexDigit(ptr[2]) : -1;
-                            if( lo < 0 )
-                                CV_PARSE_ERROR_CPP( "Invalid hex escape sequence" );
-                            buf[len++] = (char)((hi << 4) | lo);
-                            ptr += 2;
-                        }
-                        else if( d == 'u' || d == 'U' )
+                        // \xNN, \uNNNN and \UNNNNNNNN name a code point, stored UTF-8 encoded
+                        else if( d == 'x' || d == 'u' || d == 'U' )
                         {
                             uint32_t cp = 0;
-                            int ndigits = d == 'u' ? 4 : 8;
+                            int ndigits = d == 'x' ? 2 : d == 'u' ? 4 : 8;
                             for( int k = 0; k < ndigits; k++ )
                             {
                                 int digit = parseHexDigit(ptr[1]);
@@ -730,23 +724,6 @@ public:
                                 buf[len++] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
                                 buf[len++] = (char)(0x80u | (cp & 0x3Fu));
                             }
-                        }
-                        else if( '0' <= d && d <= '7' )
-                        {
-                            int val = d - '0';
-                            if( '0' <= ptr[1] && ptr[1] <= '7' )
-                            {
-                                val = (val << 3) + (ptr[1] - '0');
-                                ++ptr;
-                                if( '0' <= ptr[1] && ptr[1] <= '7' )
-                                {
-                                    val = (val << 3) + (ptr[1] - '0');
-                                    ++ptr;
-                                }
-                            }
-                            if( val > 0xff )
-                                CV_PARSE_ERROR_CPP( "Octal escape sequence out of range" );
-                            buf[len++] = (char)val;
                         }
                         else
                         {

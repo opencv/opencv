@@ -2485,8 +2485,9 @@ TEST(Core_InputOutput, filestorage_yaml_escape_string)
 
     const String yaml_escapes =
         "%YAML:1.0\n---\n"
-        "oct: \"\\101\\060\\377!\"\n"
         "nul: \"a\\0b\"\n"
+        "nul_digits: \"\\012\"\n"
+        "latin1: \"caf\\xE9\"\n"
         "legacy_sq: \"O\\'Reilly\"\n"
         "ctrl: \"\\a\\b\\t\\n\\v\\f\\r\\e\\ \\\"\\/\\\\\"\n"
         "named: \"\\N\\_\\L\\P\"\n"
@@ -2494,8 +2495,9 @@ TEST(Core_InputOutput, filestorage_yaml_escape_string)
         "supp: \"\\U0001F600\"\n"
         "surr: \"\\uD83D\\uDE00\"\n";
     FileStorage reader_esc(yaml_escapes, FileStorage::READ | FileStorage::MEMORY);
-    EXPECT_EQ(String("A0\xff" "!"), (String)reader_esc["oct"]);
     EXPECT_EQ(std::string("a\0b", 3), (String)reader_esc["nul"]);
+    EXPECT_EQ(std::string("\0" "12", 3), (String)reader_esc["nul_digits"]);
+    EXPECT_EQ(String("caf\xc3\xa9"), (String)reader_esc["latin1"]);
     EXPECT_EQ(String("O'Reilly"), (String)reader_esc["legacy_sq"]);
     EXPECT_EQ(String("\a\b\t\n\v\f\r\x1b" " \"/\\"), (String)reader_esc["ctrl"]);
     EXPECT_EQ(String("\xc2\x85\xc2\xa0\xe2\x80\xa8\xe2\x80\xa9"), (String)reader_esc["named"]);
