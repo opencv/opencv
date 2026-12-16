@@ -3,13 +3,12 @@
 // of this distribution and at http://opencv.org/license.html
 
 #include "precomp.hpp"
+#include "reduce_narrow.hpp"
 
 #include "reduce_narrow.simd.hpp"
 #include "reduce_narrow.simd_declarations.hpp"
 
 namespace cv {
-
-typedef void (*ReduceSumFunc)(const Mat& src, Mat& dst);
 
 static ReduceSumFunc getNarrowFunc(int op, int ddepth, int ncols)
 {
@@ -18,7 +17,6 @@ static ReduceSumFunc getNarrowFunc(int op, int ddepth, int ncols)
         CV_CPU_DISPATCH_MODES_ALL);
 }
 
-// Selects the single-pass kernel for a continuous 8-bit matrix that is 2..4 values wide, or null.
 ReduceSumFunc getReduceRNarrow8uFunc(int dim, int sdepth, const Mat& src, int tempDepth, int op, int ddepth)
 {
     const int ncols = src.cols*src.channels();

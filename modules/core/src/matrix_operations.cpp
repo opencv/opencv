@@ -5,6 +5,7 @@
 #include "precomp.hpp"
 #include "opencv2/core/mat.hpp"
 #include "opencl_kernels_core.hpp"
+#include "reduce_narrow.hpp"
 
 #define IPP_DISABLE_REDUCE 1
 #define IPP_DISABLE_SORT   0
@@ -328,7 +329,6 @@ typedef void (*ReduceSumFunc)(const Mat& src, Mat& dst);
 ReduceSumFunc getReduceCSumFunc(int sdepth, int ddepth);
 ReduceSumFunc getReduceRSumFunc(int sdepth, int ddepth);
 ReduceSumFunc getReduceRSum2Func(int sdepth, int ddepth);
-ReduceSumFunc getReduceRNarrow8uFunc(int dim, int sdepth, const Mat& src, int tempDepth, int op, int ddepth);
 
 template <typename T, typename WT, typename Op>
 struct ReduceR_SIMD
