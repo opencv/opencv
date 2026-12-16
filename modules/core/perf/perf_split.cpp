@@ -47,7 +47,13 @@ PERF_TEST_P( Size_Depth_Channels, splitRoi,
     randu(parent, 0, 255);
     Mat src = parent(Rect(1, 0, sz.width, sz.height));
 
+    // ROI planes, so that they do not start on the cache line boundaries that newly allocated matrices have.
     vector<Mat> mv;
+    for (int i = 0; i < channels; ++i)
+    {
+        Mat plane(sz.height, sz.width + 2, depth);
+        mv.push_back(plane(Rect(1, 0, sz.width, sz.height)));
+    }
     int runs = (sz.width <= 640) ? 8 : 1;
     TEST_CYCLE_MULTIRUN(runs) split(src, mv);
 

@@ -48,7 +48,8 @@ vecmerge_( const T** src, T* dst, int len, int cn )
     // Non-temporal stores pay off on long rows and on rows that own their cache lines. Elsewhere the cached stores
     // at the row ends, or those of the neighbouring row, hit the same lines, which is up to 16 times slower.
     const size_t rowBytes = (size_t)len*dstElemSize;
-    const bool stream = rowBytes >= (1 << 14) || (((size_t)(void*)dst | rowBytes) % 64) == 0;
+    // A row with a partial last vector stores it through the cache, so it cannot own its lines.
+    const bool stream = rowBytes >= (1 << 14) || (len % VECSZ == 0 && (((size_t)(void*)dst | rowBytes) % 64) == 0);
 
     hal::StoreMode mode = stream ? hal::STORE_ALIGNED_NOCACHE : hal::STORE_UNALIGNED;
     if( r != 0 )

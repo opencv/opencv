@@ -3825,7 +3825,7 @@ TEST(Core_Mat, ScalarChannelsCheck)
     EXPECT_THROW(m8u = Scalar::all(1), cv::Exception);
 }
 
-}typedef testing::TestWithParam<tuple<int, int, int, int> > Core_SplitMerge_Rows;
+typedef testing::TestWithParam<tuple<int, int, int, int> > Core_SplitMerge_Rows;
 
 // Rows of every length class of the vectorized split and merge, starting at every kind of address.
 TEST_P(Core_SplitMerge_Rows, roi)
@@ -3867,7 +3867,7 @@ TEST_P(Core_SplitMerge_Rows, roi)
 INSTANTIATE_TEST_CASE_P(/**/, Core_SplitMerge_Rows, testing::Combine(
     testing::Values(CV_8U, CV_16U, CV_32F, CV_64F),
     testing::Values(2, 3, 4),
-    testing::Values(1, 31, 64, 200, 224, 4096, 8192, 16411),
+    testing::Values(1, 31, 64, 200, 224, 720, 4096, 8192, 16411),
     testing::Values(0, 1, 16, 33)));
 
-} // namespace
+}} // namespace
