@@ -583,7 +583,7 @@ TEST(Calib3d_FilterDecomposeHomography, mismatchedInputCounts)
     filterHomographyDecompByVisibleRefpoints(rotations, normals, before, after, solutions);
     ASSERT_EQ(vector<int>{0}, solutions);
 
-    after.emplace_back(3, 4);
+    after.emplace_back(3.f, 4.f);
     EXPECT_THROW(filterHomographyDecompByVisibleRefpoints(rotations, normals, before, after, solutions),
                  cv::Exception);
 
