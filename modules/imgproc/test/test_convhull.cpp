@@ -631,6 +631,38 @@ TEST(Imgproc_minEnclosingTriangle, regression_mat_with_diff_channels)
     EXPECT_NO_THROW(minEnclosingTriangle(pointsNx1, triangle));
 }
 
+// Area of the convex hull in double precision. The differences of float coordinates and their products are
+// exact in double, so unlike convexHull() on float points this is right for nearly collinear points.
+static double exactConvexHullArea(vector<Point2f> points)
+{
+    std::sort(points.begin(), points.end(), [](const Point2f& a, const Point2f& b) { return a.x < b.x || (a.x == b.x && a.y < b.y); });
+    vector<Point2f> hull(2 * points.size());
+    size_t k = 0;
+    for (int pass = 0; pass < 2; pass++)
+    {
+        const size_t start = k;
+        for (size_t i = 0; i < points.size(); i++)
+        {
+            const Point2f& p = pass == 0 ? points[i] : points[points.size() - 1 - i];
+            while (k >= start + 2 &&
+                   ((double)hull[k - 1].x - hull[k - 2].x) * ((double)p.y - hull[k - 2].y) -
+                   ((double)hull[k - 1].y - hull[k - 2].y) * ((double)p.x - hull[k - 2].x) <= 0)
+                k--;
+            hull[k++] = p;
+        }
+        k--;  // the last point of a chain is the first of the next one
+    }
+    hull.resize(k);
+    double area = 0;
+    for (size_t i = 0; i < hull.size(); i++)
+    {
+        const Point2f& p = hull[i];
+        const Point2f& q = hull[(i + 1) % hull.size()];
+        area += (double)p.x * q.y - (double)q.x * p.y;
+    }
+    return std::abs(area) / 2;
+}
+
 // Nearly collinear float points used to send the algorithm into an endless loop. The convex hull of
 // each set has a small but non-zero area, so a minimum enclosing triangle exists and has to be returned.
 TEST(Imgproc_minEnclosingTriangle, nearly_collinear_points)
@@ -638,7 +670,8 @@ TEST(Imgproc_minEnclosingTriangle, nearly_collinear_points)
     const vector<Point2f> sets[] = {
         vector<Point2f>{Point2f(45.4611397f, 127.84198f), Point2f(90.790451f, 263.829926f), Point2f(22.3418026f, 58.4839745f), Point2f(75.3010254f, 217.361633f)},
         vector<Point2f>{Point2f(45.1573868f, 130.187454f), Point2f(76.6496582f, 224.664261f), Point2f(26.0454617f, 72.8516769f), Point2f(16.5287418f, 44.3015137f), Point2f(29.6532612f, 83.6750717f)},
-        vector<Point2f>{Point2f(83.5745926f, 53.0253334f), Point2f(77.1588211f, 49.8174477f), Point2f(48.8217621f, 35.6489182f), Point2f(33.4582901f, 27.9671803f), Point2f(65.8952713f, 44.1856728f), Point2f(20.3496151f, 21.4128437f)}
+        vector<Point2f>{Point2f(83.5745926f, 53.0253334f), Point2f(77.1588211f, 49.8174477f), Point2f(48.8217621f, 35.6489182f), Point2f(33.4582901f, 27.9671803f), Point2f(65.8952713f, 44.1856728f), Point2f(20.3496151f, 21.4128437f)},
+        vector<Point2f>{Point2f(1.43398392f, -25.7221832f), Point2f(23.3293915f, 30.0517845f), Point2f(8.52229023f, -7.66620731f), Point2f(81.3048782f, 177.732208f)}
     };
 
     for (size_t i = 0; i < sizeof(sets) / sizeof(sets[0]); i++)
@@ -649,9 +682,7 @@ TEST(Imgproc_minEnclosingTriangle, nearly_collinear_points)
         ASSERT_NO_THROW(area = minEnclosingTriangle(sets[i], triangle)) << "set " << i;
         ASSERT_EQ(3u, triangle.size()) << "set " << i;
         // the area of the minimum enclosing triangle of a convex polygon is between one and two times its area
-        vector<Point2f> hull;
-        convexHull(sets[i], hull);
-        const double hullArea = contourArea(hull);
+        const double hullArea = exactConvexHullArea(sets[i]);
         ASSERT_GT(hullArea, 0.0) << "set " << i;
         EXPECT_GE(area, hullArea) << "set " << i;
         EXPECT_LE(area, 2 * hullArea) << "set " << i;

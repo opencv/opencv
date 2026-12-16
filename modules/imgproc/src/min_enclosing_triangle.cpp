@@ -423,11 +423,23 @@ static bool findMinimumAreaEnclosingTriangleOfThinPolygon(const std::vector<cv::
                                            (float)((-dx * uy + dy * ux) / shortScale));
     }
 
+    // The hull of the thin polygon was computed with the rounding errors of its coordinates, so it can keep
+    // a vertex that is inside the polygon. The algorithm needs a convex polygon, so compute the hull again
+    // on the normalised one, where the polygon is not thin.
+    std::vector<cv::Point2f> normalisedHull;
+    cv::convexHull(normalisedPolygon, normalisedHull, true, true);
+
     std::vector<cv::Point2f> normalisedTriangle;
     double normalisedArea;
     initialise(normalisedTriangle, normalisedArea);
-    if (!findMinimumAreaEnclosingTriangle(normalisedPolygon, normalisedTriangle, normalisedArea) ||
-        normalisedTriangle.empty()) {
+    if (normalisedHull.size() > 3) {
+        if (!findMinimumAreaEnclosingTriangle(normalisedHull, normalisedTriangle, normalisedArea) ||
+            normalisedTriangle.empty()) {
+            return false;
+        }
+    } else if (normalisedHull.size() == 3) {
+        returnMinimumAreaEnclosingTriangle(normalisedHull, normalisedTriangle, normalisedArea);
+    } else {
         return false;
     }
 
@@ -469,29 +481,11 @@ static bool isTriangleEnclosingPolygon(const std::vector<cv::Point2f> &polygon,
     }
     const double tolerance = 1e-5 * scale;
 
-    // the inside is on the left of every side if the triangle is counter-clockwise and on the right otherwise
-    const double orientation = ((double)triangle[1].x - triangle[0].x) * ((double)triangle[2].y - triangle[0].y) -
-                               ((double)triangle[1].y - triangle[0].y) * ((double)triangle[2].x - triangle[0].x);
-    if (!(orientation != 0)) {
-        return false;
-    }
-    const double direction = orientation > 0 ? 1 : -1;
-
-    for (size_t side = 0; side < 3; side++) {
-        const cv::Point2f &start = triangle[side];
-        const cv::Point2f &end = triangle[(side + 1) % 3];
-        const double sideX = (double)end.x - start.x;
-        const double sideY = (double)end.y - start.y;
-        const double length = std::sqrt(sideX * sideX + sideY * sideY);
-        if (!(length > 0)) {
+    // the distance to the triangle is negative outside of it, and it is measured to the sides, not to their
+    // lines, because the vertex of a very thin triangle can be far beyond its end
+    for (size_t i = 0; i < polygon.size(); i++) {
+        if (!(cv::pointPolygonTest(triangle, polygon[i], true) >= -tolerance)) {
             return false;
-        }
-        for (size_t i = 0; i < polygon.size(); i++) {
-            const double distance = direction * (sideX * ((double)polygon[i].y - start.y) -
-                                                 sideY * ((double)polygon[i].x - start.x)) / length;
-            if (!(distance >= -tolerance)) {
-                return false;
-            }
         }
     }
 
