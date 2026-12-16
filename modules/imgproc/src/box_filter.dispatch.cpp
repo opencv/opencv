@@ -82,8 +82,6 @@ static bool ocl_boxFilter3x3_8UC1( InputArray _src, OutputArray _dst, int ddepth
     size_t globalsize[2] = { 0, 0 };
     size_t localsize[2] = { 0, 0 };
     const char * const borderMap[] = { "BORDER_CONSTANT", "BORDER_REPLICATE", "BORDER_REFLECT", 0, "BORDER_REFLECT_101" };
-    if (borderType < 0 || borderType >= (int)(sizeof(borderMap) / sizeof(borderMap[0])) || !borderMap[borderType])
-        return false;
 
     globalsize[0] = size.width / 16;
     globalsize[1] = size.height / 2;

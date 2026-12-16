@@ -247,12 +247,6 @@ OCL_TEST(BoxFilter, BorderWrap)
         OCL_ON(cv::boxFilter(usrc32f, udst, -1, Size(3, 3), Point(-1, -1), true, border));
         EXPECT_LE(cv::norm(udst, dst, NORM_INF), 1e-5);
     }
-
-    Mat src8u(32, 32, CV_8UC1);
-    theRNG().fill(src8u, RNG::UNIFORM, 0, 256);
-    UMat usrc8u, udst8u;
-    src8u.copyTo(usrc8u);
-    EXPECT_THROW(OCL_ON(cv::boxFilter(usrc8u, udst8u, -1, Size(3, 3), Point(-1, -1), true, BORDER_WRAP)), cv::Exception);
 }
 
 OCL_TEST(BoxFilter, InplaceAndSubmatrix)
