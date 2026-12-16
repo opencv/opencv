@@ -7327,4 +7327,38 @@ TEST(Layer_Test_ScatterND, IndexBoundsCheck)
     }
 }
 
+TEST(Layer_Test_LpPool, GlobalPooling)
+{
+    // one block of 8 channels with a 5x7 feature map each
+    const int C0 = 8, spatial = 5 * 7;
+    Mat input(MatShape({1, 1, 5, 7, C0}, DATA_LAYOUT_BLOCK, C0), CV_32F);
+    randu(input, -1.0f, 1.0f);
+
+    for (int p = 1; p <= 3; p++)
+    {
+        LayerParams lp;
+        lp.type = "LpPool";
+        lp.name = "global_lppool";
+        lp.set("global_pooling", true);
+        lp.set("p", p);
+        Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+        ASSERT_TRUE(layer);
+
+        std::vector<MatShape> inpShapes(1, input.shape()), outShapes, internals;
+        layer->getMemoryShapes(inpShapes, 1, outShapes, internals);
+        ASSERT_EQ(MatShape({1, 1, 1, 1, C0}, DATA_LAYOUT_BLOCK, C0), outShapes[0]);
+        std::vector<Mat> inputs(1, input), outputs(1, Mat(outShapes[0], CV_32F));
+        layer->forward(inputs, outputs, std::vector<Mat>());
+
+        const float* x = input.ptr<float>();
+        for (int c = 0; c < C0; c++)
+        {
+            double sum = 0;
+            for (int i = 0; i < spatial; i++)
+                sum += std::pow(std::abs((double)x[i * C0 + c]), p);
+            EXPECT_NEAR(std::pow(sum, 1.0 / p), outputs[0].ptr<float>()[c], 1e-5) << "p=" << p;
+        }
+    }
+}
+
 }} // namespace
