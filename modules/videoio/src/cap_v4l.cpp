@@ -976,6 +976,7 @@ bool CvCaptureCAM_V4L::read_frame_v4l2()
                 // Maybe buffer not in the queue? Try to put there
                 if (!tryIoctl(VIDIOC_QBUF, &buf))
                     return false;
+                ++invalidFrameCount;
                 continue;
             }
             /* display the error and stop processing */
@@ -1037,7 +1038,7 @@ bool CvCaptureCAM_V4L::read_frame_v4l2()
     if (!validFrame)
     {
         CV_LOG_WARNING(NULL, "VIDEOIO(V4L2:" << deviceName << "): stopping after "
-                       << invalidFrameCount << " consecutive invalid frames");
+                       << invalidFrameCount << " consecutive invalid frames or dequeue errors");
         return false;
     }
 
