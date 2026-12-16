@@ -20,6 +20,7 @@
 #include <opencv2/core.hpp>
 
 #include <cstddef>
+#include <limits>
 #include <memory>
 #include <iterator>
 
@@ -327,13 +328,21 @@ namespace cv { namespace dnn {
             const Ptr<GenericCUDABackendWrapper> base = base_.dynamicCast<GenericCUDABackendWrapper>();
             CV_Assert(base);
 
+            const std::size_t max_elems = std::numeric_limits<std::size_t>::max() /
+                (sizeof(T) > sizeof(float) ? sizeof(T) : sizeof(float));
+            const std::size_t numel = shape_.empty() ? std::size_t{ 0 } :
+                cuda4dnn::csl::detail::checked_shape_product(
+                    std::begin(shape_), std::end(shape_), max_elems,
+                    Error::StsNoMem, "tensor size overflow");
+
             shape = shape_;
             offset = 0;
             shared_block = base->shared_block;
 
-            auto numel = total(shape_);
             if (numel > shared_block->device.size())
             {
+                shared_block->device.reset(numel);
+
                 /* if the host memory was already page-locked, release it and register again with the new size */
                 shared_block->memGuard = cuda4dnn::csl::MemoryLockGuard();
                 try {
@@ -343,7 +352,6 @@ namespace cv { namespace dnn {
                     /* a common reason for failure is that the host system (for example, a Jetson device) does not support it */
                     /* we ignore the failure as this is just an optimization and not a requirement */
                 }
-                shared_block->device.reset(numel);
             }
         }
 
@@ -437,10 +445,14 @@ namespace cv { namespace dnn {
         }
 
         void update(const MatShape& shape_, std::size_t offset_) override {
-            auto total = std::accumulate(std::begin(shape_), std::end(shape_), 1, std::multiplies<MatShape::value_type>());
-            if (offset_ + total > shared_block->device.size()) {
+            CV_Assert(!shape_.empty() && shape_.size() <= CSL_MAX_TENSOR_RANK);
+            if (offset_ > shared_block->device.size()) {
                 CV_Error(Error::BadOffset, "shape and offset provided can potentially leads to OOB access");
             }
+            const std::size_t remaining = shared_block->device.size() - offset_;
+            cuda4dnn::csl::detail::checked_shape_product(
+                std::begin(shape_), std::end(shape_), remaining,
+                Error::BadOffset, "shape and offset provided can potentially leads to OOB access");
             shape = shape_;
             offset = offset_;
         }

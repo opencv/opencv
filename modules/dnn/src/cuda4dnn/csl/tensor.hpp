@@ -63,7 +63,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
         template <class ForwardItr>
         inline std::size_t checked_shape_product(
             ForwardItr start, ForwardItr end, std::size_t max_elems,
-            int overflow_code, const char* overflow_msg)
+            Error::Code overflow_code, const char* overflow_msg)
         {
             std::size_t total = 1;
             for (auto it = start; it != end; ++it) {
@@ -831,7 +831,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
 
         /** creates a subview of a tensor (or span or view); refer to subview method for more details */
         template <class... Args>
-        TensorView(TensorView other, size_type offset, Args&&... args) noexcept
+        TensorView(TensorView other, size_type offset, Args&&... args)
             : TensorView(other.subview(offset, std::forward<Args>(args)...)) { }
 
         TensorView& operator=(const TensorView&) = default;
