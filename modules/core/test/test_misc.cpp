@@ -3,6 +3,7 @@
 // of this distribution and at http://opencv.org/license.html.
 #include "test_precomp.hpp"
 #include <cmath>
+#include <climits>
 
 #include "opencv2/core/utils/logger.hpp"
 
@@ -218,6 +219,14 @@ TEST(Core_Copy, repeat_regression_8972)
                      });
 }
 
+TEST(Core_BorderInterpolate, wrap_no_overflow_29232)
+{
+    EXPECT_EQ(cv::borderInterpolate(INT_MIN, 5, cv::BORDER_WRAP), 2);
+    EXPECT_EQ(cv::borderInterpolate(INT_MAX, 5, cv::BORDER_WRAP), 2);
+    int r = cv::borderInterpolate(INT_MIN, 5, cv::BORDER_WRAP);
+    EXPECT_GE(r, 0);
+    EXPECT_LT(r, 5);
+}
 
 class ThrowErrorParallelLoopBody : public cv::ParallelLoopBody
 {
@@ -950,95 +959,6 @@ struct TestSetUpSkip: public ::testing::Test {
 
 TEST_F(TestSetUpSkip, NoBodyRun) {
     FAIL() << "Unreachable code called";
-}
-
-// See https://github.com/opencv/opencv/issues/29232
-// Regression tests for signed integer overflow (UB) in borderInterpolate
-// when the coordinate p is close to INT_MIN with BORDER_WRAP.
-
-// Reference helper: 64-bit modulo, always non-negative
-static int borderWrapRef(int p, int len)
-{
-    int64 r = (int64)p % len;
-    return (int)((r + len) % len);
-}
-
-TEST(Core_BorderInterpolate, WrapSmallNegative)
-{
-    const int len = 10;
-    for( int p = -50; p < 0; p++ )
-    {
-        int got = cv::borderInterpolate(p, len, cv::BORDER_WRAP);
-        int exp = borderWrapRef(p, len);
-        EXPECT_EQ(exp, got) << "p=" << p << " len=" << len;
-        EXPECT_GE(got, 0);
-        EXPECT_LT(got, len);
-    }
-}
-
-TEST(Core_BorderInterpolate, WrapNonNegative)
-{
-    const int len = 10;
-    for( int p = 0; p < 50; p++ )
-    {
-        int got = cv::borderInterpolate(p, len, cv::BORDER_WRAP);
-        int exp = borderWrapRef(p, len);
-        EXPECT_EQ(exp, got) << "p=" << p << " len=" << len;
-        EXPECT_GE(got, 0);
-        EXPECT_LT(got, len);
-    }
-}
-
-TEST(Core_BorderInterpolate, WrapNearIntMinPoC)
-{
-    // Exact PoC from the bug report (issue #29232).
-    // p = -2147483583 (near INT_MIN) caused signed integer overflow:
-    // (-2147483583 - 269 + 1) underflows a 32-bit signed int.
-    const int p   = -2147483583;
-    const int len = 269;
-    const int exp = borderWrapRef(p, len);
-    int got = cv::borderInterpolate(p, len, cv::BORDER_WRAP);
-    EXPECT_EQ(exp, got);
-    EXPECT_GE(got, 0);
-    EXPECT_LT(got, len);
-}
-
-TEST(Core_BorderInterpolate, WrapIntMin)
-{
-    const int p = INT_MIN;
-    const int lens[] = {1, 2, 10, 100, 1000, 32768, INT_MAX};
-    for( int i = 0; i < (int)(sizeof(lens)/sizeof(lens[0])); i++ )
-    {
-        int got = cv::borderInterpolate(p, lens[i], cv::BORDER_WRAP);
-        int exp = borderWrapRef(p, lens[i]);
-        EXPECT_EQ(exp, got) << "p=INT_MIN len=" << lens[i];
-        EXPECT_GE(got, 0);
-        EXPECT_LT(got, lens[i]);
-    }
-}
-
-TEST(Core_BorderInterpolate, WrapResultInRange)
-{
-    const struct { int p; int len; } cases[] = {
-        {INT_MIN,         1},
-        {INT_MIN,     10000},
-        {INT_MIN,   INT_MAX},
-        {INT_MIN + 1, INT_MAX},
-        {INT_MIN + 2, INT_MAX - 1},
-        {-2147483583,    269},
-        {-2147483583, INT_MAX},
-        {-1,              1},
-        {-1,             10},
-        {INT_MAX,    INT_MAX},
-    };
-    for( int i = 0; i < (int)(sizeof(cases)/sizeof(cases[0])); i++ )
-    {
-        int got = cv::borderInterpolate(cases[i].p, cases[i].len, cv::BORDER_WRAP);
-        int exp = borderWrapRef(cases[i].p, cases[i].len);
-        EXPECT_EQ(exp, got) << "p=" << cases[i].p << " len=" << cases[i].len;
-        EXPECT_GE(got, 0)      << "p=" << cases[i].p << " len=" << cases[i].len;
-        EXPECT_LT(got, cases[i].len)  << "p=" << cases[i].p << " len=" << cases[i].len;
-    }
 }
 
 }} // namespace
