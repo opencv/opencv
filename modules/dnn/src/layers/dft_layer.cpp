@@ -236,23 +236,10 @@ public:
 private:
     static int64_t readDftInt64Scalar(const Mat& t, const char* fieldName)
     {
-        if (t.total() != 1)
-            CV_Error_(Error::StsBadArg, ("DFT: %s must be a scalar (got %zu elements)", fieldName, t.total()));
         const int d = t.depth();
-        if (d != CV_8U && d != CV_8S && d != CV_16U && d != CV_16S &&
-            d != CV_32U && d != CV_32S && d != CV_64U && d != CV_64S)
-            CV_Error_(Error::BadDepth, ("DFT: %s must have an integer dtype", fieldName));
-        if (d == CV_64U)
-        {
-            uint64_t uval = 0;
-            tensorToScalar(t, CV_64U, &uval);
-            if (uval > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()))
-                CV_Error_(Error::StsOutOfRange, ("DFT: %s exceeds int64_t range", fieldName));
-            return static_cast<int64_t>(uval);
-        }
-        int64_t val = 0;
-        tensorToScalar(t, CV_64S, &val);
-        return val;
+        if (d != CV_32S && d != CV_64S)
+            CV_Error_(Error::BadDepth, ("DFT: %s must have int32 or int64 dtype", fieldName));
+        return tensorToScalar<int64_t>(t);
     }
 
     static int readDftLength(const Mat& t)
