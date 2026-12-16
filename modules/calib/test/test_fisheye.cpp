@@ -57,6 +57,10 @@ protected:
     const static cv::Vec3d T;
     std::string datasets_repository_path;
 
+    void createStereoViews(std::vector<std::vector<cv::Point3d>>& objects,
+                           std::vector<std::vector<cv::Point2d>>& left,
+                           std::vector<std::vector<cv::Point2d>>& right) const;
+
     virtual void SetUp() {
         datasets_repository_path = combine(cvtest::TS::ptr()->get_data_path(), "cv/cameracalibration/fisheye");
     }
@@ -668,19 +672,87 @@ TEST_F(fisheyeTest, EstimateUncertainties)
     CV_Assert(errors.alpha == 0);
 }
 
-TEST_F(fisheyeTest, StereoCalibrateRejectsMismatchedViewCounts)
+void fisheyeTest::createStereoViews(std::vector<std::vector<cv::Point3d>>& objects,
+                                    std::vector<std::vector<cv::Point2d>>& left,
+                                    std::vector<std::vector<cv::Point2d>>& right) const
 {
     const std::vector<cv::Point3d> board = {
         {-1, -1, 0}, {0, -1, 0}, {1, -1, 0},
         {-1,  1, 0}, {0,  1, 0}, {1,  1, 0}};
-    std::vector<std::vector<cv::Point3d>> objects(1, board);
-    std::vector<std::vector<cv::Point2d>> left(2), right(2);
+    objects.assign(2, board);
+    left.resize(2);
+    right.resize(2);
     for (int i = 0; i < 2; ++i)
     {
         const cv::Vec3d rotation(0.1, -0.2, 0.05 * i), translation(0, 0, 4 + i);
         cv::fisheye::projectPoints(board, left[i], rotation, translation, K, D);
         cv::fisheye::projectPoints(board, right[i], rotation, translation + T, K, D);
     }
+}
+
+class FisheyePoseOutputTest : public fisheyeTest, public ::testing::WithParamInterface<bool>
+{
+};
+
+TEST_P(FisheyePoseOutputTest, IndependentPoseOutputs)
+{
+    std::vector<std::vector<cv::Point3d>> objects;
+    std::vector<std::vector<cv::Point2d>> left, right;
+    createStereoViews(objects, left, right);
+    const bool stereo = GetParam();
+    const auto calibrate = [&](cv::OutputArrayOfArrays rotations, cv::OutputArrayOfArrays translations) {
+        cv::Matx33d K1 = K, K2 = K, rotation;
+        cv::Vec4d D1 = D, D2 = D;
+        cv::Vec3d translation;
+        if (stereo)
+            cv::fisheye::stereoCalibrate(objects, left, right, K1, D1, K2, D2, imageSize,
+                                         rotation, translation, rotations, translations, cv::CALIB_FIX_INTRINSIC);
+        else
+            cv::fisheye::calibrate(objects, left, imageSize, K1, D1, rotations, translations,
+                                   fixedIntrinsicCalibrationFlags(false), cv::TermCriteria(cv::TermCriteria::COUNT, 1, 0));
+    };
+
+    std::vector<cv::Vec3d> expectedR, expectedT;
+    calibrate(expectedR, expectedT);
+    const auto check = [&](const auto& actual, const std::vector<cv::Vec3d>& expected) {
+        ASSERT_EQ(objects.size(), actual.size());
+        ASSERT_EQ(objects.size(), expected.size());
+        for (size_t i = 0; i < objects.size(); ++i)
+            EXPECT_MAT_NEAR(cv::Mat(expected[i]), cv::Mat(actual[i]), 1e-10);
+    };
+
+    std::vector<cv::Mat> rotations, translations;
+    calibrate(rotations, cv::noArray());
+    check(rotations, expectedR);
+    calibrate(cv::noArray(), translations);
+    check(translations, expectedT);
+
+    // Reuse the outputs with different initial view counts.
+    rotations.resize(1);
+    translations.resize(3);
+    calibrate(rotations, translations);
+    check(rotations, expectedR);
+    check(translations, expectedT);
+
+    std::vector<cv::Vec3d> mixed;
+    rotations.clear();
+    calibrate(rotations, mixed);
+    check(rotations, expectedR);
+    check(mixed, expectedT);
+    translations.clear();
+    calibrate(mixed, translations);
+    check(mixed, expectedR);
+    check(translations, expectedT);
+}
+
+INSTANTIATE_TEST_CASE_P(Fisheye, FisheyePoseOutputTest, ::testing::Bool());
+
+TEST_F(fisheyeTest, StereoCalibrateRejectsMismatchedViewCounts)
+{
+    std::vector<std::vector<cv::Point3d>> objects;
+    std::vector<std::vector<cv::Point2d>> left, right;
+    createStereoViews(objects, left, right);
+    objects.resize(1);
 
     cv::Matx33d K1 = K, K2 = K, rotation;
     cv::Vec4d D1 = D, D2 = D;

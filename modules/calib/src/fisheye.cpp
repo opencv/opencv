@@ -180,6 +180,31 @@ private:
     internal::IntrinsicParams params_;
 };
 
+void writePoseVectors(const std::vector<Vec3d>& poses, OutputArrayOfArrays output, bool asColumn)
+{
+    if (!output.needed())
+        return;
+
+    if (output.isMatVector())
+    {
+        const int count = static_cast<int>(poses.size());
+        output.create(count, 1, CV_64FC3);
+        for (int i = 0; i < count; ++i)
+        {
+            output.create(3, 1, CV_64F, i, true);
+            memcpy(output.getMat(i).ptr(), poses[i].val, sizeof(Vec3d));
+        }
+    }
+    else
+    {
+        // calibrate returns an N x 1 Mat, while stereoCalibrate keeps the vector layout.
+        Mat values(poses);
+        if (asColumn)
+            values = values.reshape(3, static_cast<int>(poses.size()));
+        values.convertTo(output, output.empty() ? CV_64FC3 : output.type());
+    }
+}
+
 const int fisheyeCalibrateFlags = CALIB_USE_INTRINSIC_GUESS | CALIB_RECOMPUTE_EXTRINSIC | CALIB_CHECK_COND |
                                   CALIB_FIX_SKEW | CALIB_FIX_K1 | CALIB_FIX_K2 | CALIB_FIX_K3 | CALIB_FIX_K4 |
                                   CALIB_FIX_PRINCIPAL_POINT | CALIB_FIX_FOCAL_LENGTH;
@@ -200,8 +225,8 @@ double cv::fisheye::calibrate(InputArrayOfArrays objectPoints, InputArrayOfArray
     CV_Assert(imagePoints.type() == CV_32FC2 || imagePoints.type() == CV_64FC2);
     CV_Assert(K.empty() || (K.size() == Size(3,3)));
     CV_Assert(D.empty() || (D.total() == 4));
-    CV_Assert(rvecs.empty() || (rvecs.channels() == 3));
-    CV_Assert(tvecs.empty() || (tvecs.channels() == 3));
+    CV_Assert(rvecs.empty() || rvecs.isMatVector() || rvecs.channels() == 3);
+    CV_Assert(tvecs.empty() || tvecs.isMatVector() || tvecs.channels() == 3);
 
     CV_Assert((!K.empty() && !D.empty()) || !(flags & CALIB_USE_INTRINSIC_GUESS));
     if (flags & ~fisheyeCalibrateFlags)
@@ -349,32 +374,8 @@ double cv::fisheye::calibrate(InputArrayOfArrays objectPoints, InputArrayOfArray
 
     if (K.needed()) Mat(_K).convertTo(K, K.empty() ? CV_64FC1 : K.type());
     if (D.needed()) Mat(finalParam.k).convertTo(D, D.empty() ? CV_64FC1 : D.type());
-    if (rvecs.isMatVector())
-    {
-        int N = static_cast<int>(numberOfViews);
-
-        if(rvecs.empty())
-            rvecs.create(N, 1, CV_64FC3);
-
-        if(tvecs.empty())
-            tvecs.create(N, 1, CV_64FC3);
-
-        for(int i = 0; i < N; i++ )
-        {
-            rvecs.create(3, 1, CV_64F, i, true);
-            tvecs.create(3, 1, CV_64F, i, true);
-            memcpy(rvecs.getMat(i).ptr(), omc[i].val, sizeof(Vec3d));
-            memcpy(tvecs.getMat(i).ptr(), physicalTranslations[i].val,
-                   sizeof(Vec3d));
-        }
-    }
-    else
-    {
-        if (rvecs.needed()) Mat(omc).reshape(3, (int)omc.size()).convertTo(rvecs, rvecs.empty() ? CV_64FC3 : rvecs.type());
-        if (tvecs.needed())
-            Mat(physicalTranslations).reshape(3, (int)physicalTranslations.size()).convertTo(
-                tvecs, tvecs.empty() ? CV_64FC3 : tvecs.type());
-    }
+    writePoseVectors(omc, rvecs, true);
+    writePoseVectors(physicalTranslations, tvecs, true);
 
     return rms;
 }
@@ -634,27 +635,8 @@ double cv::fisheye::stereoCalibrate(InputArrayOfArrays objectPoints, InputArrayO
     if (D2.needed()) Mat(intrinsicRight.k).convertTo(D2, D2.empty() ? CV_64FC1 : D2.type());
     if (R.needed()) _R.convertTo(R, R.empty() ? CV_64FC1 : R.type());
     if (T.needed()) Mat(Tcur).convertTo(T, T.empty() ? CV_64FC1 : T.type());
-    if (rvecs.isMatVector())
-    {
-        if(rvecs.empty())
-            rvecs.create(n_images, 1, CV_64FC3);
-
-        if(tvecs.empty())
-            tvecs.create(n_images, 1, CV_64FC3);
-
-        for(int i = 0; i < n_images; i++ )
-        {
-            rvecs.create(3, 1, CV_64F, i, true);
-            tvecs.create(3, 1, CV_64F, i, true);
-            rvecs1[i].copyTo(rvecs.getMat(i));
-            tvecs1[i].copyTo(tvecs.getMat(i));
-        }
-    }
-    else
-    {
-        if (rvecs.needed()) cv::Mat(rvecs1).convertTo(rvecs, rvecs.empty() ? CV_64FC3 : rvecs.type());
-        if (tvecs.needed()) cv::Mat(tvecs1).convertTo(tvecs, tvecs.empty() ? CV_64FC3 : tvecs.type());
-    }
+    writePoseVectors(rvecs1, rvecs, false);
+    writePoseVectors(tvecs1, tvecs, false);
 
     return rms;
 }
