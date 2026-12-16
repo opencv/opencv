@@ -585,6 +585,122 @@ static void depthwiseConv16xf(const void* inp__, const void* residual__, void* o
     });
 }
 
+#if CV_SIMD128_FP16
+// Native FP16 (NEON_FP16 build): one v_float16x8 per pixel holds its 8 channels, 8 pixels at a time.
+template <>
+void depthwiseConv16xf<hfloat>(const void* inp__, const void* residual__, void* out__,
+                               const ConvState& cs, const void* weights__,
+                               const float* scale__, const float* bias__)
+{
+    // static, so the lambda below does not capture them as array bounds
+    static constexpr int MAX_CONV_DIMS = ConvState::MAX_CONV_DIMS;
+    static constexpr int C0 = 8, NB = 8;
+
+    CV_Assert(cs.inpshape.layout == DATA_LAYOUT_BLOCK);
+    CV_Assert(cs.outshape.layout == DATA_LAYOUT_BLOCK);
+    CV_Assert(cs.inpshape.dims == cs.outshape.dims);
+    CV_Assert(cs.nspatialdims <= MAX_CONV_DIMS && MAX_CONV_DIMS == 3);
+    CV_Assert(C0 == cs.inpshape.back());
+
+    const int sdims = cs.nspatialdims;
+    const int C = cs.inpshape.C;
+    const int C1 = cs.inpshape[1];
+    const int NC1 = cs.inpshape[0]*C1;
+    const int Di = sdims > 2 ? cs.inpshape[sdims - 1] : 1;
+    const int Hi = sdims > 1 ? cs.inpshape[sdims] : 1;
+    const int Wi = cs.inpshape[sdims + 1];
+    const int D = sdims > 2 ? cs.outshape[sdims - 1] : 1;
+    const int H = sdims > 1 ? cs.outshape[sdims] : 1;
+    const int W = cs.outshape[sdims + 1];
+    const size_t iplanesize = (size_t)Di*Hi*Wi*C0;
+    const size_t planesize = (size_t)D*H*W*C0;
+    const int planeblocks = D*H*W;
+    const int SZ = cs.strides[0], SY = cs.strides[1], SX = cs.strides[2];
+    const int padZ0 = cs.pads[0], padY0 = cs.pads[1], padX0 = cs.pads[2];
+    const int ksize = (int)cs.ofstab.size();
+    const int* zyxtab = cs.coordtab.data();
+
+    FastActivation fastActivation;
+    const float* activParams;
+    ActivationFunc activation;
+    float maxval, defaultAlpha;
+    setupActivation(cs, C, fastActivation, activParams, activation, maxval, defaultAlpha);
+
+    parallel_for_(Range(0, NC1), [&](const Range& range) {
+        float scalebuf[C0], biasbuf[C0], alphabuf[C0];
+        hfloat zbuf[C0];
+        const v_float16x8 vzero = v_setzero_f16(), vmax = v_setall_f16(hfloat(maxval));
+        v_store(zbuf, vzero);
+        std::vector<float> actbuf(activation ? planesize : 0);
+
+        for (int nc1 = range.start; nc1 < range.end; nc1++) {
+            const int n = nc1 / C1;
+            const int c_base = (nc1 - n*C1)*C0;
+            const int c_count = std::min(C0, C - c_base);
+            const hfloat* weights = (const hfloat*)weights__ + (c_base/C0)*ksize*C0;
+            const hfloat* inp = (const hfloat*)inp__ + (size_t)nc1*iplanesize;
+            hfloat* out = (hfloat*)out__ + (size_t)nc1*planesize;
+            const hfloat* residual = residual__ ? (const hfloat*)residual__ + (size_t)nc1*planesize : nullptr;
+
+            fillCoeffBufs(fastActivation, activParams, defaultAlpha, c_count, c_base,
+                          scale__, bias__, scalebuf, biasbuf, alphabuf, C0);
+            // the per-channel coefficients come as float; narrow them once per block
+            const v_float16x8 sc = v_cvt_f16(v_load(scalebuf), v_load(scalebuf + 4));
+            const v_float16x8 b = v_cvt_f16(v_load(biasbuf), v_load(biasbuf + 4));
+            const v_float16x8 a = v_cvt_f16(v_load(alphabuf), v_load(alphabuf + 4));
+
+            for (int p = 0; p < planeblocks; p += NB) {
+                // a short last block repeats its last pixel; those lanes are not stored
+                const int nb = std::min(NB, planeblocks - p);
+                int zi0[NB], yi0[NB], xi0[NB];
+                for (int j = 0; j < NB; j++) {
+                    const int pj = p + std::min(j, nb - 1);
+                    const int z0 = pj / (H*W), yx = pj - z0*(H*W);
+                    const int y0 = yx / W, x0 = yx - y0*W;
+                    zi0[j] = z0*SZ - padZ0;
+                    yi0[j] = y0*SY - padY0;
+                    xi0[j] = x0*SX - padX0;
+                }
+
+                v_float16x8 s[NB];
+                for (int j = 0; j < NB; j++)
+                    s[j] = v_setzero_f16();
+
+                for (int k = 0; k < ksize; k++) {
+                    const int* ofs = zyxtab + k*MAX_CONV_DIMS;
+                    const v_float16x8 wv = v_load(weights + k*C0);
+                    for (int j = 0; j < NB; j++) {
+                        const int zi = zi0[j] + ofs[0], yi = yi0[j] + ofs[1], xi = xi0[j] + ofs[2];
+                        const bool inside = (unsigned)zi < (unsigned)Di &&
+                                            (unsigned)yi < (unsigned)Hi &&
+                                            (unsigned)xi < (unsigned)Wi;
+                        const hfloat* inptr = inside ? inp + (size_t)((zi*Hi + yi)*Wi + xi)*C0 : zbuf;
+                        s[j] = v_fma(v_load(inptr), wv, s[j]);
+                    }
+                }
+
+                for (int j = 0; j < nb; j++) {
+                    const size_t outofs = (size_t)(p + j)*C0;
+                    v_float16x8 v = v_fma(s[j], sc, b);
+                    if (residual)
+                        v = v_add(v, v_load(residual + outofs));
+                    v = v_min(v_select(v_ge(v, vzero), v, v_mul(v, a)), vmax);
+                    v_store(out + outofs, v);
+                }
+            }
+
+            if (activation) {
+                for (size_t i = 0; i < planesize; i++)
+                    actbuf[i] = (float)out[i];
+                activation(actbuf.data(), actbuf.data(), planesize, activParams);
+                for (size_t i = 0; i < planesize; i++)
+                    out[i] = hfloat(actbuf[i]);
+            }
+        }
+    });
+}
+#endif // CV_SIMD128_FP16
+
 static void depthwiseConv16f(const void* inp, const void* residual, void* out,
                              const ConvState& cs, const void* weights,
                              const float* scale, const float* bias)

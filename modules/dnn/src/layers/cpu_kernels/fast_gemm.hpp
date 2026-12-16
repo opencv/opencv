@@ -21,6 +21,7 @@ struct FastGemmOpt {
     bool use_avx;
     bool use_avx2;
     bool use_neon;
+    bool use_neon_fp16;
     bool use_lasx;
     bool use_rvv;
     bool multi_thread;
@@ -29,6 +30,7 @@ struct FastGemmOpt {
         use_avx = false;
         use_avx2 = false;
         use_neon = false;
+        use_neon_fp16 = false;
         use_lasx = false;
         use_rvv = false;
         multi_thread = false;
@@ -38,6 +40,7 @@ struct FastGemmOpt {
         use_avx = checkHardwareSupport(CPU_AVX);
         use_avx2 = checkHardwareSupport(CPU_AVX2);
         use_neon = checkHardwareSupport(CPU_NEON);
+        use_neon_fp16 = checkHardwareSupport(CPU_NEON_FP16);
         use_lasx = checkHardwareSupport(CPU_LASX);
         use_rvv = checkHardwareSupport(CPU_RVV);
         multi_thread = true;

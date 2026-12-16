@@ -256,7 +256,7 @@ public:
         mlas_packed_B_.release();
         mlas_packed_M_ = mlas_packed_K_ = 0;
         if (!depthwise && ngroups == 1 && weights_.type() == CV_32F &&
-            wtype == CV_32F && mlasAvailable() && conv_gemm_mode_ != CONV2_GEMM_FORCED)
+            mlasAvailable() && conv_gemm_mode_ != CONV2_GEMM_FORCED)
         {
             bool ksize_all_one = wshape0.dims >= 3;
             for (int k = 2; k < wshape0.dims; k++)

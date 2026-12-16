@@ -2582,6 +2582,27 @@ static void conv32fC8(const void* inp__, const void* residual__, void* out__,
 #pragma GCC pop_options
 #endif
 
+// A generic fused activation takes float*, so the half output goes through float tile by tile.
+template <typename _Tp>
+static void applyHalfActivation(_Tp* out, size_t total, const ConvState& cs)
+{
+    // about 8 tiles per thread, each between 1 KB and 16 KB of float
+    const size_t TILE = std::clamp<size_t>(total / ((size_t)getNumThreads()*8), 256, 4096);
+    const int ntiles = (int)((total + TILE - 1)/TILE);
+    parallel_for_(Range(0, ntiles), [&](const Range& r) {
+        std::vector<float> buf(TILE);
+        for (int t = r.start; t < r.end; t++) {
+            const size_t start = (size_t)t*TILE;
+            const size_t len = std::min(TILE, total - start);
+            for (size_t i = 0; i < len; i++)
+                buf[i] = (float)out[start + i];
+            cs.activation(buf.data(), buf.data(), len, cs.activParams.data());
+            for (size_t i = 0; i < len; i++)
+                out[start + i] = _Tp(buf[i]);
+        }
+    });
+}
+
 // FP16/BF16 convolution, C0 == 8. 16-bit storage, FP32 accumulation: the operands are
 // expanded to v_float32 on load and packed back on store, so the MAC chain runs on the
 // same FMA lanes the CV_32F kernels use. Lives here rather than in conv2_kernels.cpp so
@@ -2790,23 +2811,183 @@ static void conv16xfC8(const void* inp__, const void* residual__, void* out__,
         }
     });
 
-    if (cs.activation) {
-        const int TILE = 1024;
-        const int ntiles = (int)((outtotal + TILE - 1)/TILE);
-        parallel_for_(Range(0, ntiles), [&](const Range& r) {
-            std::vector<float> buf(TILE);
-            for (int t = r.start; t < r.end; t++) {
-                const size_t start = (size_t)t*TILE;
-                const size_t len = std::min((size_t)TILE, outtotal - start);
-                for (size_t i = 0; i < len; i++)
-                    buf[i] = (float)out[start + i];
-                cs.activation(buf.data(), buf.data(), len, activParams);
-                for (size_t i = 0; i < len; i++)
-                    out[start + i] = _Tp(buf[i]);
-            }
-        });
-    }
+    if (cs.activation)
+        applyHalfActivation(out, outtotal, cs);
 }
+
+#if CV_SIMD128_FP16
+// Native FP16 (NEON_FP16 build): 8 pixels share each weight load and the sums stay in fp16.
+template <>
+void conv16xfC8<hfloat>(const void* inp__, const void* residual__, void* out__,
+                        const ConvState& cs, const void* weights__,
+                        const float* scale__, const float* bias__)
+{
+    // static, so the lambda below does not capture them as array bounds
+    static constexpr int C0 = 8, K0 = 8, NB = 8;
+    const MatShape& inpshape = cs.inpshape;
+    const MatShape& outshape = cs.outshape;
+
+    CV_Assert_N(inpshape.layout == DATA_LAYOUT_BLOCK, outshape.layout == DATA_LAYOUT_BLOCK);
+    CV_Assert(cs.nspatialdims <= ConvState::MAX_CONV_DIMS);
+    CV_Assert(cs.wshape.dims == 5);
+    CV_Assert(inpshape.back() == C0 && outshape.back() == K0);
+
+    const int sdims = cs.nspatialdims;
+    const int N = outshape[0];
+    const int C = inpshape.channels(), K = outshape.channels();
+    const int C1 = inpshape[1], K1 = outshape[1];
+
+    const int Di = sdims > 2 ? inpshape[sdims - 1] : 1;
+    const int Hi = sdims > 1 ? inpshape[sdims] : 1;
+    const int Wi = inpshape[sdims + 1];
+    const int D  = sdims > 2 ? outshape[sdims - 1] : 1;
+    const int H  = sdims > 1 ? outshape[sdims] : 1;
+    const int W  = outshape[sdims + 1];
+
+    const int ngroups = cs.ngroups;
+    const int Cg = C / ngroups, Kg = K / ngroups;
+    const int Kblk = cs.wshape[1], ksize = cs.wshape[2], C1Max = cs.wshape[3];
+
+    const int SZ = cs.strides[0], SY = cs.strides[1], SX = cs.strides[2];
+    const int padZ0 = cs.pads[0], padY0 = cs.pads[1], padX0 = cs.pads[2];
+    const int* coordtab = cs.coordtab.data();
+
+    const hfloat* inp = (const hfloat*)inp__;
+    const hfloat* res = (const hfloat*)residual__;
+    hfloat* out = (hfloat*)out__;
+    const hfloat* wdata = (const hfloat*)weights__;
+
+    FastActivation fastActivation;
+    const float* activParams;
+    ActivationFunc activation;
+    float maxval, defaultAlpha;
+    setupActivation(cs, K, fastActivation, activParams, activation, maxval, defaultAlpha);
+
+    const size_t inpplane = (size_t)Di*Hi*Wi*C0;
+    const size_t outplane = (size_t)D*H*W*K0;
+    const size_t wKblkStride = (size_t)ksize*C1Max*C0*K0;
+    const size_t outtotal = outshape.total();
+
+    if (K % K0 != 0)
+        memset(out__, 0, outtotal*sizeof(hfloat));
+
+    const int nblocks = N*ngroups*Kblk;
+    const int planeblocks = D*H*W;
+    const int nSpatChunks = computeSpatChunks(nblocks, planeblocks, convBlockMacsPerPixel(cs));
+
+    parallel_for_(Range(0, nblocks*nSpatChunks), [&](const Range& r) {
+        float scvec[K0], bvec[K0], avec[K0];
+        hfloat zbuf[C0], buf[K0];
+        const v_float16x8 vzero = v_setzero_f16(), vmax = v_setall_f16(hfloat(maxval));
+        v_store(zbuf, vzero);
+
+        for (int t = r.start; t < r.end; t++) {
+            const int task = t / nSpatChunks, chunk = t - task*nSpatChunks;
+            const int p0 = chunk*planeblocks/nSpatChunks;
+            const int p1 = (chunk + 1)*planeblocks/nSpatChunks;
+            const int n = task / (ngroups*Kblk);
+            const int rem = task - n*(ngroups*Kblk);
+            const int g = rem / Kblk;
+            const int kblk = rem - g*Kblk;
+
+            const int c00 = (g*Cg) & (C0 - 1);
+            const int cblocks = (c00 + Cg + C0 - 1) / C0;
+            const int kbase = g*Kg + kblk*K0;
+            const int k0end = std::min(K0, Kg - kblk*K0);
+            const bool contiguous_k = (kbase % K0) == 0 && k0end == K0;
+
+            const hfloat* inpbase = inp + ((size_t)n*C1 + (g*Cg) / C0)*inpplane;
+            const hfloat* wblk = wdata + (size_t)(g*Kblk + kblk)*wKblkStride;
+
+            fillCoeffBufs(fastActivation, activParams, defaultAlpha, k0end, kbase,
+                          scale__, bias__, scvec, bvec, avec, K0);
+            // the per-channel coefficients come as float; narrow them once per block
+            const v_float16x8 sc = v_cvt_f16(v_load(scvec), v_load(scvec + 4));
+            const v_float16x8 b = v_cvt_f16(v_load(bvec), v_load(bvec + 4));
+            const v_float16x8 a = v_cvt_f16(v_load(avec), v_load(avec + 4));
+
+            for (int p = p0; p < p1; p += NB) {
+                // a short last block repeats its last pixel; those lanes are not stored
+                const int nb = std::min(NB, p1 - p);
+                int zi0[NB], yi0[NB], xi0[NB];
+                for (int j = 0; j < NB; j++) {
+                    const int pj = p + std::min(j, nb - 1);
+                    const int z0 = pj / (H*W), yx = pj - z0*(H*W);
+                    const int y0 = yx / W, x0 = yx - y0*W;
+                    zi0[j] = z0*SZ - padZ0;
+                    yi0[j] = y0*SY - padY0;
+                    xi0[j] = x0*SX - padX0;
+                }
+
+                v_float16x8 s[NB];
+                for (int j = 0; j < NB; j++)
+                    s[j] = v_setzero_f16();
+
+                for (int i = 0; i < ksize; i++) {
+                    const int* ofs = coordtab + i*ConvState::MAX_CONV_DIMS;
+                    const hfloat* iptr[NB];
+                    size_t istep[NB];
+                    for (int j = 0; j < NB; j++) {
+                        const int zi = zi0[j] + ofs[0], yi = yi0[j] + ofs[1], xi = xi0[j] + ofs[2];
+                        const bool inside = (unsigned)zi < (unsigned)Di &&
+                                            (unsigned)yi < (unsigned)Hi &&
+                                            (unsigned)xi < (unsigned)Wi;
+                        iptr[j] = inside ? inpbase + ((size_t)(zi*Hi + yi)*Wi + xi)*C0 : zbuf;
+                        istep[j] = inside ? inpplane : 0;
+                    }
+
+                    const hfloat* wtap = wblk + (size_t)i*C1Max*C0*K0;
+                    for (int c1 = 0; c1 < cblocks; c1++) {
+                        v_float16x8 x[NB];
+                        for (int j = 0; j < NB; j++)
+                            x[j] = v_load(iptr[j] + c1*istep[j]);
+                        const hfloat* w = wtap + (size_t)c1*C0*K0;
+                        #define CONV16F_LANE_FMA(c0) { \
+                            const v_float16x8 wv = v_load(w + (c0)*K0); \
+                            for (int j = 0; j < NB; j++) \
+                                s[j] = v_fma(v_broadcast_element<c0>(x[j]), wv, s[j]); }
+                        CONV16F_LANE_FMA(0) CONV16F_LANE_FMA(1) CONV16F_LANE_FMA(2) CONV16F_LANE_FMA(3)
+                        CONV16F_LANE_FMA(4) CONV16F_LANE_FMA(5) CONV16F_LANE_FMA(6) CONV16F_LANE_FMA(7)
+                        #undef CONV16F_LANE_FMA
+                    }
+                }
+
+                for (int j = 0; j < nb; j++) {
+                    const size_t spatofs = (size_t)(p + j)*K0;
+                    const size_t outofs = ((size_t)n*K1 + kbase/K0)*outplane + spatofs;
+                    // a partial K block spans two output blocks, so its lanes are gathered/scattered
+                    auto chofs = [&](int k0) {
+                        const int k = kbase + k0;
+                        return ((size_t)n*K1 + k/K0)*outplane + (k % K0) + spatofs;
+                    };
+                    v_float16x8 v = v_fma(s[j], sc, b);
+                    if (res) {
+                        if (contiguous_k) {
+                            v = v_add(v, v_load(res + outofs));
+                        } else {
+                            v_store(buf, vzero);
+                            for (int k0 = 0; k0 < k0end; k0++)
+                                buf[k0] = res[chofs(k0)];
+                            v = v_add(v, v_load(buf));
+                        }
+                    }
+                    v = v_min(v_select(v_ge(v, vzero), v, v_mul(v, a)), vmax);
+                    if (contiguous_k) {
+                        v_store(out + outofs, v);
+                    } else {
+                        v_store(buf, v);
+                        for (int k0 = 0; k0 < k0end; k0++)
+                            out[chofs(k0)] = buf[k0];
+                    }
+                }
+            }
+        }
+    });
+
+    if (activation)
+        applyHalfActivation(out, outtotal, cs);
+}
+#endif // CV_SIMD128_FP16
 
 static void conv16fC8(const void* inp, const void* residual, void* out,
                       const ConvState& cs, const void* weights,

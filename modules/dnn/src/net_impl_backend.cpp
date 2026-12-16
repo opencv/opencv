@@ -375,27 +375,20 @@ void Net::Impl::setPreferableTarget(int targetId)
 
     if (mainGraph)
     {
-        if (targetId == DNN_TARGET_CPU
-#ifdef HAVE_CUDA
-            || IS_DNN_CUDA_TARGET(targetId)
-#endif
-            )
         // DNN_TARGET_CPU_FP16 keeps fp16/bf16 tensors in half instead of widening them to float.
         // It must be chosen before the first forward(): preparing the net widens half constants.
         if (IS_DNN_CPU_TARGET(targetId))
         {
             bool fp16 = targetId == DNN_TARGET_CPU_FP16;
-            if (fp16 && !haveFP16) {
-                CV_LOG_WARNING(NULL, "DNN: fall back to DNN_TARGET_CPU. This CPU has no FP16 support.");
-                fp16 = false;
-            }
             if (fp16 != enableFP16 && prepared) {
                 CV_LOG_WARNING(NULL, "DNN: DNN_TARGET_CPU_FP16 must be set before the first forward(); the target is not changed.");
                 return;
             }
+            if (fp16 && !haveFP16)
+                CV_LOG_INFO(NULL, "DNN: no native FP16 on this CPU; FP16 kernels compute in FP32 internally.");
             if (fp16 != enableFP16) {
-                // setInput() may already have stored half inputs for the old setting: widened
-                // to float with FP16 off, kept in half with it on. Bring them to the new one.
+                enableFP16 = fp16;
+                // setInput() may already have stored half inputs for the old setting; bring them to the new one.
                 for (const Arg& inp : mainGraph->inputs()) {
                     const int atype = argData(inp).type;
                     Mat& t = argTensor(inp);
@@ -410,10 +403,8 @@ void Net::Impl::setPreferableTarget(int targetId)
                     }
                 }
             }
-            enableFP16 = fp16;
-            int target = fp16 ? DNN_TARGET_CPU_FP16 : DNN_TARGET_CPU;
-            if (preferableTarget != target) {
-                preferableTarget = target;
+            if (preferableTarget != targetId) {
+                preferableTarget = targetId;
                 finalized = false;  // re-select per-op executors on next finalize()
             }
             return;
@@ -427,6 +418,7 @@ void Net::Impl::setPreferableTarget(int targetId)
             }
             return;
         }
+#endif
         CV_LOG_WARNING(NULL, "Targets are not supported by the new graph engine for now");
         return;
     }

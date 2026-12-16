@@ -1152,6 +1152,11 @@ void fastGemmHalfRow(int depth, int N, int K, const void* A, size_t a_ks,
         opt_RVV::fastGemmHalfRowKernel(depth, N, K, a, a_ks, b, b_ks, b_ns, acc);
     } else
 #endif
+#if CV_TRY_NEON_FP16
+    if (opt.use_neon_fp16) {
+        opt_NEON_FP16::fastGemmHalfRowKernel(depth, N, K, a, a_ks, b, b_ks, b_ns, acc);
+    } else
+#endif
 #if CV_TRY_NEON
     if (opt.use_neon) {
         opt_NEON::fastGemmHalfRowKernel(depth, N, K, a, a_ks, b, b_ks, b_ns, acc);

@@ -2939,8 +2939,6 @@ INSTANTIATE_TEST_CASE_P(/*nothing*/, Test_ONNX_layers, dnnBackendsAndTargets());
 // FP16 output. dnnBackendsAndTargets() lists CPU_FP16 only on ARM, so the targets are explicit.
 static Mat runFP16Model(const std::string& basename, int target, const Mat& inp)
 {
-    if (target == DNN_TARGET_CPU_FP16 && !checkHardwareSupport(CV_CPU_FP16))
-        throw SkipTestException("CPU has no FP16 support");
     Net net = readNetFromONNX(_tf("models/" + basename + ".onnx"));
     CV_Assert(!net.empty());
     net.setPreferableBackend(DNN_BACKEND_OPENCV);

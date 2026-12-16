@@ -194,12 +194,12 @@ static void fastNormMeanInvStdDevImpl(const Mat& input, Mat& mean, Mat& invStdDe
                 }
             }
             m *= inv_norm_size;
-            T var = std::max((T)0, mean_square * inv_norm_size - m * m);
+            WT var = std::max((WT)0, mean_square * inv_norm_size - m * m);
             if constexpr (std::is_same<T, float>::value)
                 normRefineMeanVar(x, norm_size, m, var);
-            const T stdev = std::sqrt(var + epsilon);
-            mean_data[i] = m;
-            invstd_data[i] = (T)1 / stdev;
+            const WT stdev = std::sqrt(var + epsilon);
+            mean_data[i] = saturate_cast<T>(m);
+            invstd_data[i] = saturate_cast<T>((WT)1 / stdev);
         }
     };
 
@@ -265,12 +265,12 @@ static void fastNormImpl(const Mat &input, const Mat &scale, Mat &output, typena
             }
 
             mean *= inv_norm_size;
-            T var = std::max((T)0, mean_square * inv_norm_size - mean * mean);
+            WT var = std::max((WT)0, mean_square * inv_norm_size - mean * mean);
             if constexpr (std::is_same<T, float>::value) {
                 if (recenter)
                     normRefineMeanVar(x, norm_size, mean, var);
             }
-            T inv_stdev = (T)1 / std::sqrt(var + epsilon);
+            WT inv_stdev = (WT)1 / std::sqrt(var + epsilon);
 
             size_t j = 0;
             if constexpr (std::is_same<T, float>::value) {
@@ -348,10 +348,10 @@ static void fastNormImpl(const Mat &input, const Mat &scale, const Mat &bias, Ma
             }
 
             mean *= inv_norm_size;
-            T var = std::max((T)0, mean_square * inv_norm_size - mean * mean);
+            WT var = std::max((WT)0, mean_square * inv_norm_size - mean * mean);
             if constexpr (std::is_same<T, float>::value)
                 normRefineMeanVar(x, norm_size, mean, var);
-            T inv_stdev = (T)1 / std::sqrt(var + epsilon);
+            WT inv_stdev = (WT)1 / std::sqrt(var + epsilon);
 
             size_t j = 0;
             if constexpr (std::is_same<T, float>::value) {
@@ -756,9 +756,9 @@ static void fastNormChannelImpl(const Mat &input, const Mat &scale, const Mat &b
             }
 
             const double dm = dmean / norm_size;
-            T mean = (T)dm;
-            T var = (T)std::max(0., dmean_sq / norm_size - dm * dm);
-            T inv_stdev = (T)1 / std::sqrt(var + epsilon);
+            WT mean = (WT)dm;
+            WT var = (WT)std::max(0., dmean_sq / norm_size - dm * dm);
+            WT inv_stdev = (WT)1 / std::sqrt(var + epsilon);
 
             size_t c = i % C;
             WT s = (WT)scale_data[c] * inv_stdev, b = (WT)bias_data[c];
@@ -1133,9 +1133,9 @@ static void fastNormGroupImpl(const Mat &input, const Mat &scale, const Mat &bia
             }
 
             const double dm = dmean / norm_size;
-            T mean = (T)dm;
-            T var = (T)std::max(0., dmean_sq / norm_size - dm * dm);
-            T inv_stdev = (T)1 / std::sqrt(var + epsilon);
+            WT mean = (WT)dm;
+            WT var = (WT)std::max(0., dmean_sq / norm_size - dm * dm);
+            WT inv_stdev = (WT)1 / std::sqrt(var + epsilon);
             // Channel-outer loop avoids a per-element j/step division and lets T=float vectorize below.
             size_t group_idx = i % num_groups * channels_per_group;
             size_t j = 0;
