@@ -2236,6 +2236,9 @@ undistorted image. See roi1, roi2 description in #stereoRectify .
 @param centerPrincipalPoint Optional flag that indicates whether in the new camera intrinsic matrix the
 principal point should be at the image center or not. By default, the principal point is chosen to
 best fit a subset of the source image (determined by alpha) to the corrected image.
+@param ignoreCorners Optional flag that indicates whether to ignore the corners of the image when computing
+the valid pixel region (alpha < 1 and validPixROI). Useful for strong barrel distortion, where the corners
+may fail to undistort. By default, the corners are included.
 @return new_camera_matrix Output new camera intrinsic matrix.
 
 The function computes and returns the optimal new camera intrinsic matrix based on the free scaling parameter.
@@ -2246,6 +2249,13 @@ When alpha\>0 , the undistorted result is likely to have some black pixels corre
 coefficients, the computed new camera intrinsic matrix, and newImageSize should be passed to
 #initUndistortRectifyMap to produce the maps for #remap .
  */
+CV_EXPORTS_W Mat getOptimalNewCameraMatrix( InputArray cameraMatrix, InputArray distCoeffs,
+                                            Size imageSize, double alpha, Size newImgSize,
+                                            CV_OUT Rect* validPixROI,
+                                            bool centerPrincipalPoint,
+                                            bool ignoreCorners );
+
+/** @overload */
 CV_EXPORTS_W Mat getOptimalNewCameraMatrix( InputArray cameraMatrix, InputArray distCoeffs,
                                             Size imageSize, double alpha, Size newImgSize = Size(),
                                             CV_OUT Rect* validPixROI = 0,
