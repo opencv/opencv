@@ -28,7 +28,7 @@ void matMulInt8Int32(const uchar* A, size_t lda, const int8_t* packedB, const in
 #pragma GCC optimize("fp-contract=off")
 #endif
 
-static constexpr int MMI8_NR = 16, MMI8_KR = 4;
+static constexpr int MMI8_NR = MATMUL_INT8_NR, MMI8_KR = MATMUL_INT8_KR;
 static constexpr int MMI8_PSTEP = MMI8_NR * MMI8_KR; // packed bytes per group of KR rows
 
 // dpbusd matches the vector width: zmm with AVX-512 VNNI, ymm with AVX-VNNI in a 256-bit build
