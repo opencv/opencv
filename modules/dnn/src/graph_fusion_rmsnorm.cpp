@@ -9,6 +9,7 @@
 
 #include "precomp.hpp"
 #include "net_impl.hpp"
+#include "op_cuda.hpp"
 
 namespace cv { namespace dnn {
 CV__DNN_INLINE_NS_BEGIN
@@ -98,6 +99,8 @@ struct ModelFusionRMSNorm
             if (pow_layer->inputs.size() != 2 || pow_layer->outputs.size() != 1) continue;
 
             Arg X = pow_layer->inputs[0];
+            const int xtype = netimpl->argData(X).type;
+            if (xtype >= 0 && xtype != CV_32F) continue;
             float exponent = 0.f;
             if (!constScalar(pow_layer->inputs[1], exponent) || exponent != 2.f) continue;
 
@@ -138,9 +141,10 @@ struct ModelFusionRMSNorm
             if (!nary(prog[scale_idx], NaryEltwiseLayer::OPERATION::PROD)) continue;
             Arg scale = otherInput(prog[scale_idx], prog[mul_idx]->outputs[0]);
             if (scale.empty() || !netimpl->isConstArg(scale)) continue;
-            // RMSNormalization needs a rank-1 scale; Mul would have broadcast anything.
-            const MatShape sshape = netimpl->argTensor(scale).shape();
-            if (sshape.dims != 1 || sshape[0] < 2) continue;
+            // RMSNormalization needs a rank-1 FP32 scale; Mul would have broadcast anything.
+            const Mat& scaleMat = netimpl->argTensor(scale);
+            const MatShape sshape = scaleMat.shape();
+            if (scaleMat.type() != CV_32F || sshape.dims != 1 || sshape[0] < 2) continue;
 
             LayerParams lp;
             lp.name = prog[scale_idx]->name;   // keep the name for profiling continuity
@@ -177,8 +181,14 @@ struct ModelFusionRMSNorm
 
 void Net::Impl::fuseRMSNorm()
 {
-    // RMSNormalization has no CUDA exec, and one such op sends the whole graph to the CPU.
-    if (preferableBackend != DNN_BACKEND_OPENCV || preferableTarget != DNN_TARGET_CPU)
+    const bool cpu = preferableBackend == DNN_BACKEND_OPENCV && preferableTarget == DNN_TARGET_CPU;
+#ifdef HAVE_CUDA
+    const bool cuda = preferableBackend == DNN_BACKEND_CUDA &&
+        (preferableTarget == DNN_TARGET_CPU || IS_DNN_CUDA_TARGET(preferableTarget));
+#else
+    const bool cuda = false;
+#endif
+    if (!cpu && !cuda)
         return;
     ModelFusionRMSNorm pass(this);
     pass.fuse();

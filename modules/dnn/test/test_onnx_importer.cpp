@@ -4239,6 +4239,50 @@ TEST_P(Test_ONNX_layers, RMSNormalization_PreNormFFN_CUDA)
     else
         normAssert(ref, out, "", 1e-4, 5e-4);
 }
+
+TEST_P(Test_ONNX_layers, RMSNormalization_Fusion_CUDA)
+{
+    if (backend != DNN_BACKEND_CUDA)
+        throw SkipTestException("CUDA-only RMSNormalization fusion dispatch test");
+
+    const std::string modelPath = findDataFile("dnn/onnx/models/rms_norm_expanded.onnx");
+    const int shape[] = {1, 2, 4};
+    Mat inp1(3, shape, CV_32F), inp2(3, shape, CV_32F);
+    for (int i = 0; i < 8; ++i)
+    {
+        inp1.ptr<float>()[i] = static_cast<float>(i + 1);
+        inp2.ptr<float>()[i] = static_cast<float>(8 - i) * 0.5f - 1.25f;
+    }
+
+    Net cpu = readNetFromONNX(modelPath, ENGINE_OPENCV);
+    cpu.setPreferableBackend(DNN_BACKEND_OPENCV);
+    cpu.setPreferableTarget(DNN_TARGET_CPU);
+    cpu.setInput(inp1);
+    Mat ref1 = cpu.forward().clone();
+    cpu.setInput(inp2);
+    Mat ref2 = cpu.forward().clone();
+    ASSERT_GT(cvtest::norm(ref1, ref2, NORM_INF), 0.1);
+
+    Net gpu = readNetFromONNX(modelPath, ENGINE_OPENCV);
+    gpu.setPreferableBackend(backend);
+    gpu.setPreferableTarget(target);
+    const double l1 = (target == DNN_TARGET_CUDA_FP16) ? 2e-3 : 1e-5;
+    const double lInf = (target == DNN_TARGET_CUDA_FP16) ? 1e-2 : 1e-5;
+    // Forward #1 runs eagerly, #2 records a CUDA Graph, and #3 replays it with updated input data.
+    for (int iter = 1; iter <= 3; ++iter)
+    {
+        gpu.setInput(iter < 3 ? inp1 : inp2);
+        Mat out = gpu.forward().clone();
+        ASSERT_TRUE(cv::checkRange(out));
+        normAssert(iter < 3 ? ref1 : ref2, out, cv::format("forward #%d", iter).c_str(), l1, lInf);
+    }
+
+    Ptr<Graph> mainGraph = gpu.getMainGraph();
+    ASSERT_TRUE(mainGraph);
+    ASSERT_EQ(1u, mainGraph->prog().size());
+    EXPECT_EQ("RMSNormalization", mainGraph->prog()[0]->type);
+    EXPECT_EQ(DNN_BACKEND_CUDA, mainGraph->opBackend(0));
+}
 #endif
 
 TEST_P(Test_ONNX_layers, Resize1D) {
