@@ -1551,6 +1551,7 @@ Mat::Mat(const Mat& m, const std::vector<Range>& ranges)
 Mat Mat::diag(int d) const
 {
     CV_Assert( dims == 2 );
+    CV_Check(d, -rows < d && d < cols, "Diagonal index is out of range");
     Mat m = *this;
     size_t esz = elemSize();
     int len;

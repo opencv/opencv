@@ -964,6 +964,7 @@ UMat::UMat(const UMat& m, const std::vector<Range>& ranges)
 UMat UMat::diag(int d) const
 {
     CV_Assert( dims <= 2 );
+    CV_Check(d, -rows < d && d < cols, "Diagonal index is out of range");
     UMat m = *this;
     size_t esz = elemSize();
     int len;
