@@ -1066,18 +1066,6 @@ TEST_P(RotatePaddedTest, accuracy)
     cv::rotate(packed, packedResult, rotateCode);
     expectRotateBytes(expected, packedResult);
 
-    if (type == CV_8UC4)
-    {
-        // The row steps are multiples of four, but both data pointers are unaligned.
-        vector<uchar> input(src.total() * src.elemSize() + 1);
-        vector<uchar> output(input.size());
-        Mat unalignedSrc(size, type, input.data() + 1);
-        Mat unalignedDst(dstSize, type, output.data() + 1);
-        src.copyTo(unalignedSrc);
-        cv::rotate(unalignedSrc, unalignedDst, rotateCode);
-        expectRotateBytes(expected, unalignedDst);
-    }
-
     Mat inplaceStorage = storage.clone();
     Mat inplace = inplaceStorage(Rect(1, 1, size.width, size.height));
     cv::rotate(inplace, inplace, rotateCode);
@@ -1108,6 +1096,30 @@ INSTANTIATE_TEST_CASE_P(Core_Rotate_Packed, RotatePaddedTest, testing::Combine(
 INSTANTIATE_TEST_CASE_P(Core_Rotate_TiledC3, RotatePaddedTest, testing::Combine(
     testing::Values(CV_8UC3, CV_16UC3, CV_32FC3, CV_64FC3),
     testing::Values(Size(641, 513), Size(1081, 1921)),
+    testing::Values(ROTATE_90_CLOCKWISE, ROTATE_90_COUNTERCLOCKWISE)));
+
+typedef testing::TestWithParam<tuple<Size, int> > RotateUnalignedTest;
+
+TEST_P(RotateUnalignedTest, accuracy)
+{
+    const Size size = get<0>(GetParam());
+    const int rotateCode = get<1>(GetParam());
+    Mat src(size, CV_8UC4), expected;
+    theRNG().fill(src, RNG::UNIFORM, 0, 256);
+    reference::rotate(src, expected, rotateCode);
+
+    // Offset both pointers by one byte while keeping the row steps divisible by four.
+    vector<uchar> input(src.total() * src.elemSize() + 1);
+    vector<uchar> output(input.size());
+    Mat unalignedSrc(size, CV_8UC4, input.data() + 1);
+    Mat unalignedDst(expected.size(), CV_8UC4, output.data() + 1);
+    src.copyTo(unalignedSrc);
+    cv::rotate(unalignedSrc, unalignedDst, rotateCode);
+    expectRotateBytes(expected, unalignedDst);
+}
+
+INSTANTIATE_TEST_CASE_P(Core_Rotate, RotateUnalignedTest, testing::Combine(
+    testing::Values(Size(17, 1), Size(127, 65), Size(128, 64), Size(64, 640), Size(641, 513)),
     testing::Values(ROTATE_90_CLOCKWISE, ROTATE_90_COUNTERCLOCKWISE)));
 
 typedef testing::TestWithParam<tuple<Size, int, bool, bool> > FlipWideTest;
