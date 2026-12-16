@@ -59,7 +59,7 @@ PyObject* failmsgp(const char *fmt, ...)
 static PyObject* pyStringFromUtf8Lossy(const std::string& s)
 {
 #if PY_MAJOR_VERSION >= 3
-    return PyUnicode_DecodeUTF8(s.c_str(), (Py_ssize_t)strlen(s.c_str()), "replace");
+    return PyUnicode_DecodeUTF8(s.c_str(), (Py_ssize_t)s.size(), "replace");
 #else
     return PyString_FromString(s.c_str());
 #endif
