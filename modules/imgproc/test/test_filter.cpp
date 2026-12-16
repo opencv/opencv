@@ -272,9 +272,10 @@ void CV_SobelTest::get_test_array_types_and_sizes( int test_case_idx,
 
 void CV_SobelTest::run_func()
 {
+    // cvtest::filter2D extrapolates from the ROI itself.
     cv::Sobel( test_mat[inplace ? OUTPUT : INPUT][0],
                test_mat[OUTPUT][0], test_mat[OUTPUT][0].depth(),
-               dx, dy, _aperture_size, 1, 0, border );
+               dx, dy, _aperture_size, 1, 0, border | BORDER_ISOLATED );
 }
 
 
@@ -338,13 +339,14 @@ void CV_SpatialGradientTest::prepare_to_validation( int /*test_case_idx*/ )
 {
     int dx, dy;
 
+    // spatialGradient treats the input as an isolated image.
     dx = 1; dy = 0;
     Sobel( test_mat[INPUT][0], test_mat[REF_OUTPUT][0], CV_16SC1, dx, dy, ksize,
-           1, 0, border );
+           1, 0, border | BORDER_ISOLATED );
 
     dx = 0; dy = 1;
     Sobel( test_mat[INPUT][0], test_mat[REF_OUTPUT][1], CV_16SC1, dx, dy, ksize,
-           1, 0, border );
+           1, 0, border | BORDER_ISOLATED );
 }
 
 
@@ -391,7 +393,7 @@ void CV_LaplaceTest::run_func()
 {
     cv::Laplacian( test_mat[inplace ? OUTPUT : INPUT][0],
                    test_mat[OUTPUT][0],test_mat[OUTPUT][0].depth(),
-                   _aperture_size, 1, 0, cv::BORDER_REPLICATE );
+                   _aperture_size, 1, 0, cv::BORDER_REPLICATE | BORDER_ISOLATED );
 }
 
 
@@ -521,7 +523,7 @@ CV_PreCornerDetectTest::CV_PreCornerDetectTest() : CV_FeatureSelBaseTest( 1 )
 
 void CV_PreCornerDetectTest::run_func()
 {
-    cv::preCornerDetect( test_mat[INPUT][0], test_mat[OUTPUT][0], aperture_size, BORDER_REPLICATE );
+    cv::preCornerDetect( test_mat[INPUT][0], test_mat[OUTPUT][0], aperture_size, BORDER_REPLICATE | BORDER_ISOLATED );
 }
 
 
@@ -586,7 +588,35 @@ void CV_PreCornerDetectTest::prepare_to_validation( int /*test_case_idx*/ )
 
 TEST(Imgproc_Sobel, accuracy) { CV_SobelTest test; test.safe_run(); }
 TEST(Imgproc_SpatialGradient, accuracy) { CV_SpatialGradientTest test; test.safe_run(); }
+
+// Single-column images must not read past column 0 (run under ASan to catch OOB).
+// The source is wrapped around a tightly-sized buffer so there is no padding.
+typedef testing::TestWithParam<testing::tuple<int, int> > Imgproc_SpatialGradient_SingleColumn;
+
+TEST_P(Imgproc_SpatialGradient_SingleColumn, no_oob)
+{
+    const int border = get<0>(GetParam());
+    const int H      = get<1>(GetParam());
+
+    std::vector<uchar> buf(H);
+    for (int i = 0; i < H; i++)
+        buf[i] = (uchar)(i * 37 + 11);
+    Mat src(H, 1, CV_8UC1, buf.data());
+
+    Mat dx, dy, ref_dx, ref_dy;
+    ASSERT_NO_THROW(spatialGradient(src, dx, dy, 3, border));
+    Sobel(src, ref_dx, CV_16SC1, 1, 0, 3, 1, 0, border);
+    Sobel(src, ref_dy, CV_16SC1, 0, 1, 3, 1, 0, border);
+
+    EXPECT_EQ(0, cvtest::norm(dx, ref_dx, NORM_INF));
+    EXPECT_EQ(0, cvtest::norm(dy, ref_dy, NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Imgproc_SpatialGradient_SingleColumn,
+                        testing::Combine(testing::Values(BORDER_DEFAULT, BORDER_REPLICATE),
+                                         testing::Values(1, 2, 5, 33)));
 TEST(Imgproc_Laplace, accuracy) { CV_LaplaceTest test; test.safe_run(); }
+
 TEST(Imgproc_PreCornerDetect, accuracy) { CV_PreCornerDetectTest test; test.safe_run(); }
 
 //////////////////////////////////////////////////////////////////////////////////
@@ -1069,6 +1099,20 @@ TEST(Imgproc_Pyrdown, issue_12961)
     ASSERT_EQ(0.0, cv::norm(dst));
 }
 
+
+typedef testing::TestWithParam<tuple<perf::MatDepth, int> > Imgproc_Laplacian_KernelType;
+
+// the 3x3 kernel used to be created with the source depth and filled with 9 doubles
+TEST_P(Imgproc_Laplacian_KernelType, unsupported_depth_throws)
+{
+    const int depth = get<0>(GetParam()), ksize = get<1>(GetParam());
+    Mat src(8, 8, CV_MAKETYPE(depth, 1), Scalar(1)), dst;
+    EXPECT_THROW(Laplacian(src, dst, -1, ksize), cv::Exception);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Imgproc_Laplacian_KernelType, testing::Combine(
+    testing::Values(CV_16F, CV_16BF, CV_Bool, CV_32U, CV_8F_E4M3FN, CV_8F_E4M3FNUZ),
+    testing::Values(1, 3)));
 
 // https://github.com/opencv/opencv/issues/16857
 TEST(Imgproc, filter_empty_src_16857)

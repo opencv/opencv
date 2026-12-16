@@ -2,8 +2,12 @@
 // It is subject to the license terms in the LICENSE file found in the top-level directory
 // of this distribution and at http://opencv.org/license.html.
 #include "test_precomp.hpp"
+#if defined __APPLE__ && defined __MACH__ && (defined __aarch64__ || defined __arm64__)
+#include <sys/sysctl.h>
+#endif
 #include <cmath>
 #include <climits>
+#include <cstdlib>
 #include <limits>
 
 #include "opencv2/core/utils/logger.hpp"
@@ -14,6 +18,67 @@
 #include <thread>
 
 namespace opencv_test { namespace {
+
+TEST(Core_ArrayTest, roi_26244)
+{
+    struct Probe : cvtest::ArrayTest
+    {
+        Probe()
+        {
+            test_mat[INPUT].resize(1);
+            min_log_array_size = max_log_array_size = 3;
+        }
+
+        const Mat& prepare(int idx)
+        {
+            prepare_test_case(idx);
+            return test_mat[INPUT][0];
+        }
+    };
+
+    cvtest::DefaultRngAuto restoreRng;
+    cv::setRNGSeed(42);
+    Probe probe;
+    bool previousWasStridedROI = false, sawPlainAfterROI = false;
+    bool sawLeft = false, sawRight = false, sawTop = false, sawBottom = false;
+    for (int i = 0; i < 128; ++i)
+    {
+        const Mat& m = probe.prepare(i);
+        ASSERT_EQ(Size(8, 8), m.size());
+        if (!m.isSubmatrix())
+        {
+            if (previousWasStridedROI)
+                sawPlainAfterROI = true;
+            previousWasStridedROI = false;
+            continue;
+        }
+        Size whole;
+        Point offset;
+        m.locateROI(whole, offset);
+        // Count an edge only when the ROI can move along that axis.
+        if (whole.width > m.cols)
+        {
+            sawLeft |= offset.x == 0;
+            sawRight |= offset.x + m.cols == whole.width;
+        }
+        if (whole.height > m.rows)
+        {
+            sawTop |= offset.y == 0;
+            sawBottom |= offset.y + m.rows == whole.height;
+        }
+        previousWasStridedROI = whole.width > m.cols && offset != Point();
+        if (previousWasStridedROI)
+        {
+            EXPECT_FALSE(m.isContinuous());
+            EXPECT_NE(m.datastart, m.data);
+        }
+    }
+    EXPECT_TRUE(sawPlainAfterROI);
+    EXPECT_TRUE(sawLeft);
+    EXPECT_TRUE(sawRight);
+    EXPECT_TRUE(sawTop);
+    EXPECT_TRUE(sawBottom);
+}
 
 TEST(Core_OutputArrayCreate, _1997)
 {
@@ -329,6 +394,124 @@ TEST(Core_CopyMakeBorder, empty_src_and_overflow)
     Mat src(5, 5, CV_8UC1, Scalar(1));
     EXPECT_THROW(cv::copyMakeBorder(src, dst, INT_MAX, 1, 0, 0, cv::BORDER_CONSTANT, cv::Scalar(0)), cv::Exception);
     EXPECT_THROW(cv::copyMakeBorder(src, dst, 0, 0, INT_MAX, 1, cv::BORDER_CONSTANT, cv::Scalar(0)), cv::Exception);
+}
+
+typedef testing::TestWithParam<testing::tuple<int, int, bool, bool> > Core_CopyMakeBorderValues;
+
+TEST_P(Core_CopyMakeBorderValues, matches_scalar_per_channel)
+{
+    const int channels = get<0>(GetParam());
+    const int depth = get<1>(GetParam());
+    const bool stridedValues = get<2>(GetParam());
+    const bool useUMat = get<3>(GetParam());
+    Mat1f sourceFloat(4, 7 * channels);
+    theRNG().fill(sourceFloat, RNG::UNIFORM, 0, 128);
+    Mat src;
+    sourceFloat.reshape(channels).convertTo(src, depth);
+
+    Mat1d storage(channels, 2);
+    for (int channel = 0; channel < channels; ++channel)
+        storage(channel, 0) = channel * 50.25 - 20.;
+    Mat values = storage.col(0);
+    if (!stridedValues)
+        values = values.t();
+
+    Mat dst;
+    if (useUMat)
+    {
+        UMat uSrc = src.getUMat(ACCESS_READ), uDst;
+        copyMakeBorderWithBorderValues(uSrc, uDst, 1, 2, 2, 1, BORDER_CONSTANT, values);
+        dst = uDst.getMat(ACCESS_READ).clone();
+    }
+    else
+    {
+        copyMakeBorderWithBorderValues(src, dst, 1, 2, 2, 1, BORDER_CONSTANT, values);
+    }
+    ASSERT_EQ(Size(10, 7), dst.size());
+    ASSERT_EQ(src.type(), dst.type());
+
+    std::vector<Mat> planes;
+    split(src, planes);
+    for (int channel = 0; channel < channels; ++channel)
+        cv::copyMakeBorder(planes[channel], planes[channel], 1, 2, 2, 1,
+                           BORDER_CONSTANT, Scalar(storage(channel, 0)));
+    Mat expected, actualFloat, expectedFloat;
+    merge(planes, expected);
+    dst.convertTo(actualFloat, CV_32F);
+    expected.convertTo(expectedFloat, CV_32F);
+    EXPECT_EQ(0., cv::norm(actualFloat, expectedFloat, NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_CopyMakeBorderValues,
+                        testing::Combine(testing::Values(1, 3, 9),
+                                         testing::Values(CV_8U, CV_16F, CV_32F),
+                                         testing::Bool(),
+                                         testing::Bool()));
+
+typedef testing::TestWithParam<bool> Core_CopyMakeBorderValuesROI;
+
+TEST_P(Core_CopyMakeBorderValuesROI, parent_pixels_and_preallocated_destination)
+{
+    const bool isolated = GetParam();
+    const int channels = 9;
+    const Mat1b values({1, channels}, {3, 6, 9, 12, 15, 18, 21, 24, 27});
+    Mat parent(4, 5, CV_8UC(channels));
+    theRNG().fill(parent, RNG::UNIFORM, 64, 128);
+    Mat roi = parent(Rect(1, 1, 3, 2));
+    Mat dstStorage(7, 8, parent.type());
+    Mat dst = dstStorage(Rect(1, 1, 6, 5));
+    uchar* const dstData = dst.data;
+
+    copyMakeBorderWithBorderValues(roi, dst, 2, 1, 2, 1,
+                                   BORDER_CONSTANT | (isolated ? BORDER_ISOLATED : 0), values);
+    EXPECT_EQ(dstData, dst.data);
+
+    Mat expected = repeat(values.reshape(channels), 5, 6);
+    if (isolated)
+        roi.copyTo(expected(Rect(2, 2, 3, 2)));
+    else
+        parent.copyTo(expected(Rect(1, 1, 5, 4)));
+    EXPECT_EQ(0., cv::norm(dst, expected, NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_CopyMakeBorderValuesROI, testing::Bool());
+
+TEST(Core_CopyMakeBorder, with_values_keeps_center_in_place)
+{
+    const Mat1b values({1, 9}, {0, 1, 2, 3, 4, 5, 6, 7, 8});
+    Mat dst(4, 5, CV_8UC(9));
+    Mat src = dst(Rect(1, 1, 3, 2));
+    theRNG().fill(src, RNG::UNIFORM, 32, 128);
+    Mat expected = repeat(values.reshape(9), 4, 5);
+    src.copyTo(expected(Rect(1, 1, 3, 2)));
+
+    copyMakeBorderWithBorderValues(src, dst, 1, 1, 1, 1, BORDER_CONSTANT | BORDER_ISOLATED, values);
+    EXPECT_EQ(0., cv::norm(dst, expected, NORM_INF));
+}
+
+TEST(Core_CopyMakeBorder, with_values_keeps_64bit_integers_exact)
+{
+    const int64_t big = (int64_t(1) << 53) + 1;  // not representable as double
+    const Mat_<int64_t> values({1, 3}, {big, -big, 7});
+    Mat src(2, 2, CV_64SC3, Scalar::all(0)), dst;
+
+    copyMakeBorderWithBorderValues(src, dst, 1, 0, 0, 0, BORDER_CONSTANT, values);
+    ASSERT_EQ(CV_64SC3, dst.type());
+    const int64_t* corner = dst.ptr<int64_t>(0);
+    EXPECT_EQ(big, corner[0]);
+    EXPECT_EQ(-big, corner[1]);
+    EXPECT_EQ(7, corner[2]);
+}
+
+TEST(Core_CopyMakeBorder, with_values_validates_vector_and_mode)
+{
+    Mat src(2, 3, CV_8UC(9)), dst;
+    Mat1d values(1, 9, 0.);
+    EXPECT_THROW(copyMakeBorderWithBorderValues(src, dst, 1, 1, 1, 1, BORDER_CONSTANT, values.colRange(0, 8)),
+                 cv::Exception);
+    EXPECT_THROW(copyMakeBorderWithBorderValues(src, dst, 1, 1, 1, 1, BORDER_CONSTANT, values.reshape(1, 3)),
+                 cv::Exception);
+    EXPECT_THROW(copyMakeBorderWithBorderValues(src, dst, 1, 1, 1, 1, BORDER_REPLICATE, values), cv::Exception);
 }
 
 TEST(Core_MixChannels, empty_and_mismatched_inputs)
@@ -1144,6 +1327,58 @@ TEST(Core_HardwareSupport, OutOfBounds) {
     EXPECT_TRUE(cv::getHardwareFeatureName(-1).empty());
     EXPECT_TRUE(cv::getHardwareFeatureName(CV_HARDWARE_MAX_FEATURE).empty());
     EXPECT_TRUE(cv::getHardwareFeatureName(652214343).empty());
+}
+
+TEST(Core_HardwareSupport, NeonFeatures) {
+    EXPECT_EQ(cv::String("NEON"), cv::getHardwareFeatureName(CV_CPU_NEON));
+    EXPECT_EQ(cv::String("NEON_FP16"), cv::getHardwareFeatureName(CV_CPU_NEON_FP16));
+    EXPECT_EQ(cv::String("NEON_DOTPROD"), cv::getHardwareFeatureName(CV_CPU_NEON_DOTPROD));
+    EXPECT_EQ(cv::String("NEON_BF16"), cv::getHardwareFeatureName(CV_CPU_NEON_BF16));
+    EXPECT_EQ(cv::String("SME"), cv::getHardwareFeatureName(CV_CPU_SME));
+#if !defined __ARM_NEON && !defined __aarch64__ && !defined __arm64__ && \
+    !defined __arm__ && !defined _M_ARM && !defined _M_ARM64 && !defined _M_ARM64EC
+    EXPECT_FALSE(cv::checkHardwareSupport(CV_CPU_NEON));
+    EXPECT_FALSE(cv::checkHardwareSupport(CV_CPU_NEON_FP16));
+    EXPECT_FALSE(cv::checkHardwareSupport(CV_CPU_NEON_DOTPROD));
+    EXPECT_FALSE(cv::checkHardwareSupport(CV_CPU_NEON_BF16));
+    EXPECT_FALSE(cv::checkHardwareSupport(CV_CPU_SME));
+#endif
+#if defined __APPLE__ && defined __MACH__ && (defined __aarch64__ || defined __arm64__)
+    const char* disabled = std::getenv("OPENCV_CPU_DISABLE");
+    if (cv::useOptimized() && (!disabled || disabled[0] == '\0'))
+    {
+        const auto querySysctlBool = [](const char* name, bool& supported) -> bool {
+            int value = 0;
+            size_t size = sizeof(value);
+            if (sysctlbyname(name, &value, &size, nullptr, 0) != 0 || size != sizeof(value))
+                return false;
+            supported = (value != 0);
+            return true;
+        };
+#if defined __ARM_NEON
+        EXPECT_TRUE(cv::checkHardwareSupport(CV_CPU_NEON));
+#if defined __ARM_FP && ((__ARM_FP & 0x2) != 0)
+        EXPECT_TRUE(cv::checkHardwareSupport(CV_CPU_FP16));
+#endif
+#endif
+        bool expected_fp16 = false;
+        const bool has_fp16_key = querySysctlBool("hw.optional.arm.FEAT_FP16", expected_fp16) ||
+                                  querySysctlBool("hw.optional.neon_fp16", expected_fp16);
+        EXPECT_EQ(has_fp16_key && expected_fp16, cv::checkHardwareSupport(CV_CPU_NEON_FP16));
+
+        bool expected_dotprod = false;
+        const bool has_dotprod_key = querySysctlBool("hw.optional.arm.FEAT_DotProd", expected_dotprod);
+        EXPECT_EQ(has_dotprod_key && expected_dotprod, cv::checkHardwareSupport(CV_CPU_NEON_DOTPROD));
+
+        bool expected_bf16 = false;
+        const bool has_bf16_key = querySysctlBool("hw.optional.arm.FEAT_BF16", expected_bf16);
+        EXPECT_EQ(has_bf16_key && expected_bf16, cv::checkHardwareSupport(CV_CPU_NEON_BF16));
+
+        bool expected_sme = false;
+        const bool has_sme_key = querySysctlBool("hw.optional.arm.FEAT_SME", expected_sme);
+        EXPECT_EQ(has_sme_key && expected_sme, cv::checkHardwareSupport(CV_CPU_SME));
+    }
+#endif
 }
 
 TEST(Core_KeyPoint, ConvertOutOfBounds) {

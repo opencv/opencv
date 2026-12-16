@@ -179,6 +179,31 @@ PERF_TEST_P(MatInfo_Size_Scale, ResizeAreaFast,
     SANITY_CHECK(dst, 1);
 }
 
+PERF_TEST_P(MatInfo_Size_Scale, ResizeAreaFast_16S_32F,
+            testing::Combine(
+                testing::Values(CV_16SC1, CV_16SC3, CV_16SC4, CV_32FC1, CV_32FC3, CV_32FC4),
+                testing::Values(szVGA, szqHD, sz720p, sz1080p),
+                testing::Values(2)
+                )
+            )
+{
+    int matType = get<0>(GetParam());
+    Size from = get<1>(GetParam());
+    int scale = get<2>(GetParam());
+
+    from.width = (from.width/scale)*scale;
+    from.height = (from.height/scale)*scale;
+
+    cv::Mat src(from, matType);
+    cv::Mat dst(from.height / scale, from.width / scale, matType);
+
+    declare.in(src, WARMUP_RNG).out(dst);
+
+    TEST_CYCLE_MULTIRUN(15) resize(src, dst, dst.size(), 0, 0, INTER_AREA);
+
+    SANITY_CHECK_NOTHING();
+}
+
 
 PERF_TEST_P(MatInfo_Size_Size, resizeDownAreaFractional,
             testing::Values(MatInfo_Size_Size_t(CV_8UC3, szVGA, Size(224, 224)),
@@ -220,6 +245,27 @@ PERF_TEST_P(MatInfo_Size_Scale_Area, ResizeArea,
 
     //difference equal to 1 is allowed because of different possible rounding modes: round-to-nearest vs bankers' rounding
     SANITY_CHECK(dst, 1);
+}
+
+// integer scales other than 2x2, given as Size(scale_x, scale_y)
+PERF_TEST_P(MatInfo_Size_Size, ResizeAreaInteger,
+            testing::Combine(
+                testing::Values(CV_8UC1, CV_8UC3, CV_8UC4),
+                testing::Values(sz1080p),
+                testing::Values(Size(3, 3), Size(3, 2), Size(5, 5), Size(8, 8))
+                )
+            )
+{
+    int matType = get<0>(GetParam());
+    Size from = get<1>(GetParam()), scale = get<2>(GetParam());
+    Size to(from.width / scale.width, from.height / scale.height);
+
+    Mat src(Size(to.width * scale.width, to.height * scale.height), matType), dst(to, matType);
+    declare.in(src, WARMUP_RNG).out(dst);
+
+    TEST_CYCLE() resize(src, dst, dst.size(), 0, 0, INTER_AREA);
+
+    SANITY_CHECK_NOTHING();
 }
 
 typedef MatInfo_Size_Scale_Area MatInfo_Size_Scale_NN;

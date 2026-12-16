@@ -1253,7 +1253,7 @@ void BFMatcher::radiusMatchImpl( InputArray _queryDescriptors, std::vector<std::
         std::sort( matches[qIdx0].begin(), matches[qIdx0].end() );
         qIdx0++;
     }
-
+    matches.resize(qIdx0);
 }
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////////

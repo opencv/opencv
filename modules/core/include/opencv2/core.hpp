@@ -255,6 +255,29 @@ CV_EXPORTS_W void copyMakeBorder(InputArray src, OutputArray dst,
                                  int top, int bottom, int left, int right,
                                  int borderType, const Scalar& value = Scalar() );
 
+/** @brief Copies an image and fills its constant border with one value per channel.
+
+The source ROI and destination follow the same rules as in #copyMakeBorder. With up to four
+channels, except for CV_64S and CV_64U sources, the values are passed to #copyMakeBorder as a
+Scalar, so its OpenCL and IPP paths apply. Otherwise the border is filled on the CPU.
+
+@param src Source image.
+@param dst Destination image of the same type as src and of size
+`Size(src.cols + left + right, src.rows + top + bottom)`.
+@param top Number of border pixels above the source.
+@param bottom Number of border pixels below the source.
+@param left Number of border pixels to the left of the source.
+@param right Number of border pixels to the right of the source.
+@param borderType #BORDER_CONSTANT, optionally combined with #BORDER_ISOLATED.
+@param borderValues Single-channel 1-D, row, or column vector with one element per source channel.
+Values are converted to the source depth with saturation where applicable.
+
+@sa copyMakeBorder
+*/
+CV_EXPORTS_W void copyMakeBorderWithBorderValues(InputArray src, OutputArray dst,
+                                                int top, int bottom, int left, int right,
+                                                int borderType, InputArray borderValues);
+
 /** @brief Calculates the per-element sum of two arrays or an array and a scalar.
 
 The function add calculates:
@@ -897,7 +920,9 @@ obtained. For example, the function can be used to compute horizontal and vertic
 raster image. In case of #REDUCE_MAX and #REDUCE_MIN, the output image should have the same type as the source one.
 In case of #REDUCE_SUM, #REDUCE_SUM2 and #REDUCE_AVG, the output may have a larger element bit-depth to preserve accuracy.
 And multi-channel arrays are also supported in these two reduction modes.
-On the CPU, CV_16F inputs use the n-dimensional reduction kernels (see cv::ReduceParams).
+For CV_16F, CV_16BF, CV_Bool, CV_32U, CV_64U and CV_64S inputs on the CPU, #REDUCE_SUM, #REDUCE_AVG and #REDUCE_SUM2
+accumulate in float or double (double for 32- and 64-bit integers and for CV_64F output), so CV_64S and CV_64U sums
+beyond 2^53 are rounded. These three operations do not support CV_Bool output for such inputs.
 
 The following code demonstrates its usage for a single channel matrix.
 @snippet snippets/core_reduce.cpp example
@@ -949,6 +974,7 @@ input. The input may be non-continuous (e.g. a sub-array) and of any depth.
 The accumulation is done in the source type for #REDUCE_MAX and #REDUCE_MIN (in float for 16-bit
 floating-point types) and in float or double for the other operations (double for 32- and 64-bit
 integers, for CV_64F, and when the output depth is CV_64F).
+CV_Bool output is supported only for #REDUCE_MAX and #REDUCE_MIN.
 
 @code{.cpp}
     Mat blob(std::vector<int>{1, 256, 80, 80}, CV_32F), channelMeans;

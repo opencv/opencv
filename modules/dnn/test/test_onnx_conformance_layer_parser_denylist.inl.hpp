@@ -13,7 +13,6 @@
 "test_ai_onnx_ml_tree_ensemble_set_membership",
 "test_ai_onnx_ml_tree_ensemble_single_tree",
 "test_attention_4d_diff_heads_mask4d_padded_kv", // needs the nonpad_kv_seqlen input (padded-KV variant) which is not supported yet
-"test_averagepool_2d_ceil_last_window_starts_on_pad",
 "test_batchnorm_epsilon_training_mode",  // ---- same as above ---
 "test_batchnorm_example_training_mode",  // ---- same as above ---
 "test_bernoulli",  // Issues::Layer::Can't create layer "onnx_node_output_0!y" of type "Bernoulli" in function 'getLayerInstance'
@@ -140,7 +139,3 @@
 "test_dequantizelinear_uint2",
 "test_quantizelinear_int2",
 "test_quantizelinear_uint2",
-// ===== ONNX 1.22 additions: forward/accuracy not yet supported =====
-// Attention softcap accuracy
-// CausalConvWithState fp16 (expanded) accuracy
-"test_causal_conv_with_state_silu_fp16_expanded",
