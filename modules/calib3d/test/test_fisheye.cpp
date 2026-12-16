@@ -200,6 +200,50 @@ TEST_F(fisheyeTest, distortUndistortPoints)
     }
 }
 
+TEST_F(fisheyeTest, undistortPointsNear180Fov)
+{
+    const cv::Matx33d camera(675.6, 0., 966.63333333,
+                            0., 676.3, 641.43333333,
+                            0., 0., 1.);
+    const cv::Vec4d distortion(0.056743, -0.0048614, -0.00011769, -0.00029011);
+    const cv::Point2d invalid(-1000000., -1000000.);
+
+    // The 1.5 rad ray is valid even though its distorted radius exceeds pi/2.
+    const std::vector<cv::Point2d> inside = {cv::Point2d(std::tan(1.5), 0.), cv::Point2d()};
+    std::vector<cv::Point2d> distorted, undistorted;
+    cv::fisheye::distortPoints(inside, distorted, camera, distortion);
+    ASSERT_GT((distorted[0].x - camera(0, 2)) / camera(0, 0), CV_PI / 2);
+
+    const std::vector<cv::Point2d> outside(1, cv::Point2d(camera(0, 2) + 1.76 * camera(0, 0),
+                                                          camera(1, 2)));
+    const std::vector<cv::Point2d> boundary(1, cv::Point2d(CV_PI / 2, 0.));
+    const cv::TermCriteria criteria[] = {
+        cv::TermCriteria(cv::TermCriteria::MAX_ITER | cv::TermCriteria::EPS, 10, 1e-8),
+        cv::TermCriteria(cv::TermCriteria::MAX_ITER, 10, 0.)
+    };
+
+    for (const cv::TermCriteria& criterion : criteria)
+    {
+        SCOPED_TRACE(criterion.type);
+        cv::fisheye::undistortPoints(distorted, undistorted, camera, distortion,
+                                    cv::noArray(), cv::noArray(), criterion);
+        ASSERT_EQ(inside.size(), undistorted.size());
+        EXPECT_NEAR(inside[0].x, undistorted[0].x, 1e-6);
+        EXPECT_NEAR(inside[0].y, undistorted[0].y, 1e-6);
+        EXPECT_EQ(inside[1], undistorted[1]);
+
+        cv::fisheye::undistortPoints(outside, undistorted, camera, distortion,
+                                    cv::noArray(), cv::noArray(), criterion);
+        ASSERT_EQ(1u, undistorted.size());
+        EXPECT_EQ(invalid, undistorted[0]);
+
+        cv::fisheye::undistortPoints(boundary, undistorted, cv::Matx33d::eye(), cv::Vec4d::all(0.),
+                                    cv::noArray(), cv::noArray(), criterion);
+        ASSERT_EQ(1u, undistorted.size());
+        EXPECT_EQ(invalid, undistorted[0]);
+    }
+}
+
 TEST_F(fisheyeTest, distortUndistortPointsNewCameraFixed)
 {
     int width = imageSize.width;
@@ -1766,6 +1810,37 @@ TEST_F(fisheyeTest, estimateNewCameraMatrixForUndistortRectify)
     cv::fisheye::estimateNewCameraMatrixForUndistortRectify(K_fullhd, D_fullhd, size, E, K_new, 0.0, size);
 
     EXPECT_MAT_NEAR(K_new, K_new_truth, 1e-6);
+}
+
+TEST_F(fisheyeTest, estimateNewCameraMatrixForUndistortRectifySingleAxis)
+{
+    const cv::Size sizes[] = {cv::Size(440, 200), cv::Size(200, 440)};
+    const cv::Point2d centers[] = {cv::Point2d(300., 100.), cv::Point2d(100., 300.)};
+    const double theta = std::sqrt(0.8 * 0.8 + 1.);
+    const double focal = 100. * theta / std::tan(theta);
+
+    for (int i = 0; i < 2; ++i)
+    {
+        SCOPED_TRACE(sizes[i]);
+        const cv::Point2d& center = centers[i];
+        const cv::Matx33d camera(100., 0., center.x, 0., 100., center.y, 0., 0., 1.);
+        const cv::Matx33d expected(focal, 0., center.x, 0., focal, center.y, 0., 0., 1.);
+        cv::Matx33d actual;
+
+        // The long axis has one valid midpoint. Only the short axis may contribute.
+        cv::fisheye::estimateNewCameraMatrixForUndistortRectify(camera, cv::Vec4d::all(0.),
+                                                              sizes[i], cv::noArray(), actual);
+        EXPECT_MAT_NEAR(cv::Mat(expected), cv::Mat(actual), 1e-9);
+    }
+}
+
+TEST_F(fisheyeTest, estimateNewCameraMatrixForUndistortRectifyNoValidAxis)
+{
+    const cv::Matx33d camera(100., 0., 200., 0., 100., 200., 0., 0., 1.);
+    cv::Matx33d actual;
+    EXPECT_THROW(cv::fisheye::estimateNewCameraMatrixForUndistortRectify(
+                     camera, cv::Vec4d::all(0.), cv::Size(400, 400), cv::noArray(), actual),
+                 cv::Exception);
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////

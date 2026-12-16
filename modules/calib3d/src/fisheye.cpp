@@ -58,6 +58,8 @@ namespace cv { namespace
 namespace cv { namespace
 {
 
+const Vec2d invalidFisheyePoint(-1000000.0, -1000000.0);
+
 static double normalizePoints(const Mat& points,
                               Mat& normalizedPoints,
                               Mat& pointMean)
@@ -776,12 +778,11 @@ void cv::fisheye::undistortPoints( InputArray distorted, OutputArray undistorted
         // Note: theta_d is not really the incident angle and it does not require filtering at first.
         double theta_d = sqrt(pw[0]*pw[0] + pw[1]*pw[1]);
 
-        bool converged = false;
+        const bool solve = theta_d > (isEps ? criteria.epsilon : 0.0);
+        bool converged = !solve;
         double theta = theta_d;
 
-        double scale = 0.0;
-
-        if (!isEps || fabs(theta_d) > criteria.epsilon)
+        if (solve)
         {
             // compensate distortion iteratively using Newton method
 
@@ -805,24 +806,6 @@ void cv::fisheye::undistortPoints( InputArray distorted, OutputArray undistorted
                     break;
                 }
             }
-
-            // Here we need to filter invalid solutions. The thetas should be within 90deg
-            if (theta <= -CV_PI/2. || theta >= CV_PI/2.)
-            {
-                converged = false;  // This will set the point to (-1000000.0, -1000000.0) later
-            }
-            else
-            {
-                // x' = (theta_d / r) * a, y' = (theta_d / r) * b =>
-                // a = x' * r / theta_d, b = y' * r / theta_d =>
-                // (theta = atan(r) => r = tan(theta), scale := r / theta_d = tan(theta) / theta_d)
-                // a = x' * scale, b = y' * scale
-                scale = std::tan(theta) / theta_d;
-            }
-        }
-        else
-        {
-            converged = true;
         }
 
         // theta is monotonously increasing or decreasing depending on the sign of theta
@@ -830,10 +813,11 @@ void cv::fisheye::undistortPoints( InputArray distorted, OutputArray undistorted
         // so we can check whether theta has changed the sign during the optimization
         bool theta_flipped = ((theta_d < 0 && theta > 0) || (theta_d > 0 && theta < 0));
 
-        if ((converged || !isEps) && !theta_flipped)
+        const bool theta_in_range = std::abs(theta) < CV_PI / 2;
+        if ((converged || !isEps) && !theta_flipped && theta_in_range)
         {
-            // a = x' * scale, b = y' * scale
-            Vec2d pu = pw * scale; //undistorted point
+            // Scale by r / theta_d, where r = tan(theta). The optical center maps to zero.
+            const Vec2d pu = solve ? pw * (std::tan(theta) / theta_d) : Vec2d::all(0.0);
             Vec2d fi;
 
             if (!R.empty() || !P.empty())
@@ -854,13 +838,10 @@ void cv::fisheye::undistortPoints( InputArray distorted, OutputArray undistorted
         }
         else
         {
-            // Vec2d fi(std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::quiet_NaN());
-            Vec2d fi(-1000000.0, -1000000.0);
-
             if( sdepth == CV_32F )
-                dstf[i] = fi;
+                dstf[i] = invalidFisheyePoint;
             else
-                dstd[i] = fi;
+                dstd[i] = invalidFisheyePoint;
         }
     }
 }
@@ -1010,33 +991,53 @@ void cv::fisheye::estimateNewCameraMatrixForUndistortRectify(InputArray K, Input
     pptr[3] = Vec2d(0, h/2);
 
     fisheye::undistortPoints(points, points, K, D, R);
-    cv::Scalar center_mass = mean(points);
-    cv::Vec2d cn(center_mass.val);
+    const auto isValid = [](const Vec2d& point)
+    {
+        return point != invalidFisheyePoint && std::isfinite(point[0]) && std::isfinite(point[1]);
+    };
+    const bool use_y = isValid(pptr[0]) && isValid(pptr[2]);
+    const bool use_x = isValid(pptr[1]) && isValid(pptr[3]);
+    if (!use_x && !use_y)
+        CV_Error(Error::StsOutOfRange, "No pair of opposite image edge midpoints can be undistorted");
 
     double aspect_ratio = (K.depth() == CV_32F) ? K.getMat().at<float >(0,0)/K.getMat().at<float> (1,1)
                                                 : K.getMat().at<double>(0,0)/K.getMat().at<double>(1,1);
 
-    // convert to identity ratio
-    cn[1] *= aspect_ratio;
-    for(size_t i = 0; i < points.total(); ++i)
-        pptr[i][1] *= aspect_ratio;
-
+    Vec2d cn(0.0, 0.0);
+    int count = 0;
     double minx = DBL_MAX, miny = DBL_MAX, maxx = -DBL_MAX, maxy = -DBL_MAX;
-    for(size_t i = 0; i < points.total(); ++i)
+    for (size_t i = 0; i < points.total(); ++i)
     {
-        miny = std::min(miny, pptr[i][1]);
-        maxy = std::max(maxy, pptr[i][1]);
+        if (!(i % 2 == 0 ? use_y : use_x))
+            continue;
+        cn += pptr[i];
+        ++count;
+        // Convert to unit aspect ratio for the focal length calculation.
+        const double y = pptr[i][1] * aspect_ratio;
+        miny = std::min(miny, y);
+        maxy = std::max(maxy, y);
         minx = std::min(minx, pptr[i][0]);
         maxx = std::max(maxx, pptr[i][0]);
     }
 
-    double f1 = w * 0.5/(cn[0] - minx);
-    double f2 = w * 0.5/(maxx - cn[0]);
-    double f3 = h * 0.5 * aspect_ratio/(cn[1] - miny);
-    double f4 = h * 0.5 * aspect_ratio/(maxy - cn[1]);
+    cn *= 1.0 / count;
+    cn[1] *= aspect_ratio;
 
-    double fmin = std::min(f1, std::min(f2, std::min(f3, f4)));
-    double fmax = std::max(f1, std::max(f2, std::max(f3, f4)));
+    double fmin = DBL_MAX, fmax = -DBL_MAX;
+    if (use_x)
+    {
+        const double f1 = w * 0.5 / (cn[0] - minx);
+        const double f2 = w * 0.5 / (maxx - cn[0]);
+        fmin = std::min(f1, f2);
+        fmax = std::max(f1, f2);
+    }
+    if (use_y)
+    {
+        const double f3 = h * 0.5 * aspect_ratio / (cn[1] - miny);
+        const double f4 = h * 0.5 * aspect_ratio / (maxy - cn[1]);
+        fmin = std::min(fmin, std::min(f3, f4));
+        fmax = std::max(fmax, std::max(f3, f4));
+    }
 
     double f = balance * fmin + (1.0 - balance) * fmax;
     f *= fov_scale > 0 ? 1.0/fov_scale : 1.0;
