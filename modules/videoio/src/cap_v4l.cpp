@@ -947,6 +947,8 @@ bool CvCaptureCAM_V4L::open(const std::string & _deviceName)
 
 bool CvCaptureCAM_V4L::read_frame_v4l2()
 {
+    // grabFrame() has already requeued the previous buffer, so no buffer is held until DQBUF succeeds
+    bufferIndex = -1;
     v4l2_buffer buf = v4l2_buffer();
     v4l2_plane mplanes[VIDEO_MAX_PLANES];
     buf.type = type;
@@ -1024,7 +1026,6 @@ bool CvCaptureCAM_V4L::read_frame_v4l2()
         CV_LOG_DEBUG(NULL, "VIDEOIO(V4L2:" << deviceName << "): dropping incomplete or errored frame"
                      << " (flags=" << buf.flags << ", payload=" << payloadSize
                      << ", minimum=" << minimumPayloadSize << ")");
-        bufferIndex = -1;
         if (!tryIoctl(VIDIOC_QBUF, &buf))
         {
             CV_LOG_DEBUG(NULL, "VIDEOIO(V4L2:" << deviceName << "): failed to requeue invalid frame: errno="
