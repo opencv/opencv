@@ -74,6 +74,10 @@ void Domain_Filter::diffx(const Mat &img, Mat &temp)
     int h = img.size().height;
     int w = img.size().width;
 
+    // an image one pixel wide has no horizontal differences and temp is empty
+    if (w < 2)
+        return;
+
     for(int i = 0; i < h; i++)
     {
         const float* src = img.ptr<float>(i);
@@ -323,7 +327,8 @@ void Domain_Filter::init(const Mat &img, int flags, float sigma_s, float sigma_r
 
     //////////////////////// Compute the l1-norm distance of neighbor pixels ////////////////////////////////////////////////
 
-    for(int i = 0; i < h; i++)
+    // derivx is empty for an image one pixel wide
+    for(int i = 0; w >= 2 && i < h; i++)
     {
         const float* dxRow   = derivx.ptr<float>(i);
         float* dstxRow = distx.ptr<float>(i);
