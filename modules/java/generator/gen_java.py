@@ -1423,6 +1423,7 @@ def sanitize_java_documentation_string(doc, type):
         .replace("@sa", "SEE:") \
         .replace("@see", "SEE:") \
         .replace("@snippet", "SNIPPET:") \
+        .replace("@throws cv::Error", "@throws org.opencv.core.CvException") \
         .replace("@todo", "TODO:") \
         .replace("@warning ", "WARNING: ")
 
