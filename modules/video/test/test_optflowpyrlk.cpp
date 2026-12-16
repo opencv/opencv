@@ -252,7 +252,7 @@ TEST(Video_OpticalFlowPyrLK, submat)
 TEST(Video_OpticalFlowPyrLK, buildOpticalFlowPyramid)
 {
     cv::Mat img(240, 320, CV_8UC1);
-    cv::RNG rng(12345);
+    cv::RNG& rng = cv::theRNG();
     rng.fill(img, cv::RNG::UNIFORM, 0, 256);
     cv::GaussianBlur(img, img, cv::Size(5, 5), 2);
     const cv::Size winSize(21, 21);
@@ -285,6 +285,7 @@ TEST(Video_OpticalFlowPyrLK, buildOpticalFlowPyramid)
         cv::Point offset;
         image.locateROI(wholeSize, offset);
         EXPECT_EQ(cv::Point(winSize.width, winSize.height), offset);
+        EXPECT_EQ(image.size() + winSize + winSize, wholeSize);
     }
 
     // 320x240 -> 40x30 is the last level larger than the window
@@ -293,12 +294,27 @@ TEST(Video_OpticalFlowPyrLK, buildOpticalFlowPyramid)
 
     EXPECT_EQ(3, cv::buildOpticalFlowPyramid(img, pyramid, winSize, 10, false));
     EXPECT_EQ(4u, pyramid.size());
+
+    // an input ROI with enough padding around it is used as level 0 without copying
+    cv::Mat padded;
+    cv::copyMakeBorder(img, padded, winSize.height, winSize.height, winSize.width, winSize.width, cv::BORDER_REFLECT_101);
+    cv::Mat roi = padded(cv::Rect(winSize.width, winSize.height, img.cols, img.rows));
+
+    std::vector<cv::Mat> reused, copied;
+    cv::buildOpticalFlowPyramid(roi, reused, winSize, 3, true, cv::BORDER_REFLECT_101, cv::BORDER_CONSTANT, true);
+    cv::buildOpticalFlowPyramid(roi, copied, winSize, 3, true, cv::BORDER_REFLECT_101, cv::BORDER_CONSTANT, false);
+    EXPECT_EQ(roi.data, reused[0].data);
+    EXPECT_NE(roi.data, copied[0].data);
+
+    ASSERT_EQ(reused.size(), copied.size());
+    for (size_t i = 0; i < reused.size(); i++)
+        EXPECT_EQ(0, cvtest::norm(reused[i], copied[i], cv::NORM_INF)) << "entry " << i;
 }
 
 TEST(Video_OpticalFlowPyrLK, prebuilt_pyramid)
 {
     cv::Mat prevImg(240, 320, CV_8UC1);
-    cv::RNG rng(12345);
+    cv::RNG& rng = cv::theRNG();
     rng.fill(prevImg, cv::RNG::UNIFORM, 0, 256);
     cv::GaussianBlur(prevImg, prevImg, cv::Size(5, 5), 2);
 
