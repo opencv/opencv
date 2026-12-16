@@ -7338,6 +7338,22 @@ TEST(Layer_Test_LinearAttention, RejectMismatchedInputShapes)
         EXPECT_NO_THROW(linear->getMemoryShapes({shape(q), shape(k), shape(v)}, 2, outShapes, intShapes));
     }
 
+    // the output width q_num_heads*v_head_size is an int product, so a value head size that
+    // wraps it must be rejected instead of allocating a short output. Shapes only: the
+    // tensors it describes are too large to allocate.
+    {
+        LayerParams lp_gqa = lp;
+        lp_gqa.set("kv_num_heads", 1);   // dk = D, dv comes from the value width alone
+        Ptr<Layer> gqa = LayerFactory::createLayerInstance(lp.type, lp_gqa);
+        ASSERT_TRUE(gqa);
+        const MatShape q_s({B, T, H * D}), kv_s({B, T, D}), d_s({B, T, D}), b_s({B, T, 1});
+        std::vector<MatShape> outShapes, intShapes;
+        EXPECT_THROW(gqa->getMemoryShapes({q_s, kv_s, MatShape({B, T, 1 << 29}), MatShape(), d_s, b_s},
+                                          2, outShapes, intShapes), cv::Exception);
+        EXPECT_NO_THROW(gqa->getMemoryShapes({q_s, kv_s, kv_s, MatShape(), d_s, b_s},
+                                             2, outShapes, intShapes));
+    }
+
     // valid layouts, including per-head decay and broadcast beta
     EXPECT_NO_THROW(run({q, k, v, past, decay, beta}));
     EXPECT_NO_THROW(run({q, k, v, Mat(), rnd({B, T, H}), rnd({B, T, 1})}));

@@ -135,6 +135,11 @@ public:
                          "LinearAttention: beta last dimension must be kv_num_heads or 1");
         }
 
+        // the output width is an int product, so reject a split that wraps it instead of
+        // allocating a short output and writing q_num_heads*v_head_size values per step
+        CV_Check(dv, (int64_t)q_num_heads * dv <= (int64_t)INT_MAX,
+                 "LinearAttention: q_num_heads*v_head_size exceeds INT_MAX");
+
         const MatShape stateShape{batch, kv_num_heads, dk, dv};
         outputs.assign(1, MatShape{batch, seq, q_num_heads * dv});   // output
         internals.clear();
