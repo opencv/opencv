@@ -717,4 +717,41 @@ TEST(Photo_MergeRobertson, bug_23526)
         EXPECT_TRUE(checkRange(hdr));
     }
 }
+
+TEST(Photo_CalibrateRobertson, multi_channel)
+{
+    const int channelsList[] = {1, 2, 3, 4, 5};
+    const vector<float> times = {0.25f, 1.0f, 4.0f};
+    Ptr<CalibrateRobertson> calibrate = createCalibrateRobertson(5, 0.01f);
+
+    for (int channels : channelsList)
+    {
+        vector<Mat> images;
+        for (size_t e = 0; e < times.size(); ++e)
+        {
+            Mat img(16, 16, CV_MAKE_TYPE(CV_8U, channels));
+            uchar* ptr = img.ptr<uchar>();
+            for (int idx = 0; idx < 256; ++idx)
+            {
+                for (int c = 0; c < channels; ++c)
+                {
+                    ptr[idx * channels + c] = static_cast<uchar>((idx + e * 32 + c * 17) % 256);
+                }
+            }
+            images.push_back(img);
+        }
+
+        Mat response;
+        ASSERT_NO_THROW(calibrate->process(images, response, times));
+        EXPECT_EQ(Size(1, 256), response.size());
+        EXPECT_EQ(CV_MAKE_TYPE(CV_32F, channels), response.type());
+        EXPECT_TRUE(cv::checkRange(response));
+
+        const float* mid_ptr = response.ptr<float>(128);
+        for (int c = 0; c < channels; ++c)
+        {
+            EXPECT_NEAR(1.0f, mid_ptr[c], 1e-5f) << "channels=" << channels << " c=" << c;
+        }
+    }
+}
 }} // namespace
