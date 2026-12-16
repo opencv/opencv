@@ -5838,6 +5838,45 @@ TEST(Layer_Test_PadMode, QLinearAveragePoolSAME_LOWER_ExcludePad)
     EXPECT_EQ(cv::norm(out, expected, NORM_INF), 0.0);
 }
 
+TEST(Layer_Test_PadMode, PoolingSAME_LOWER_CUDASupport)
+{
+    const int inSz[] = {1, 1, 4, 4};
+    const int outSz[] = {1, 1, 2, 2};
+    std::vector<Mat> inputs = { Mat(4, inSz, CV_32F, Scalar(0)) };
+    std::vector<Mat> outputs = { Mat(4, outSz, CV_32F, Scalar(0)) };
+
+    auto makePool = [&](const std::string& poolType, const std::string& padMode, int paddedArea,
+                        bool explicitAsym = false) -> Ptr<Layer> {
+        LayerParams lp;
+        lp.name = "pool";
+        lp.type = "Pooling";
+        lp.set("pool", poolType);
+        lp.set("kernel_h", 3);
+        lp.set("kernel_w", 3);
+        lp.set("stride_h", 2);
+        lp.set("stride_w", 2);
+        if (!padMode.empty())
+            lp.set("pad_mode", padMode);
+        if (explicitAsym)
+        {
+            lp.set("pad_t", 1);
+            lp.set("pad_b", 0);
+            lp.set("pad_l", 1);
+            lp.set("pad_r", 0);
+        }
+        lp.set("ave_pool_padded_area", paddedArea);
+        Ptr<Layer> layer = LayerFactory::createLayerInstance("Pooling", lp);
+        layer->finalize(inputs, outputs);
+        return layer;
+    };
+
+    EXPECT_FALSE(makePool("max", "SAME_LOWER", 1)->supportBackend(DNN_BACKEND_CUDA));
+    EXPECT_FALSE(makePool("ave", "SAME_LOWER", 1)->supportBackend(DNN_BACKEND_CUDA));
+    EXPECT_FALSE(makePool("ave", "SAME_LOWER", 0)->supportBackend(DNN_BACKEND_CUDA));
+    EXPECT_FALSE(makePool("max", "", 1, true)->supportBackend(DNN_BACKEND_CUDA));
+    EXPECT_TRUE(makePool("max", "SAME_UPPER", 1)->supportBackend(DNN_BACKEND_CUDA));
+}
+
 typedef testing::TestWithParam<MatDepth> Layer_Test_OneHot_ValuesDepth;
 TEST_P(Layer_Test_OneHot_ValuesDepth, Accuracy)
 {

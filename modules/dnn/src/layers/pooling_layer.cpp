@@ -189,14 +189,11 @@ public:
     {
         if (backendId == DNN_BACKEND_CUDA)
         {
-            if (type == AVE && !avePoolPaddedArea)
-            {
-                if (padMode == "SAME_LOWER")
+            if (padMode == "SAME_LOWER")
+                return false;
+            for (size_t i = 0; i < std::min(pads_begin.size(), pads_end.size()); ++i)
+                if (pads_begin[i] > pads_end[i])
                     return false;
-                for (size_t i = 0; i < std::min(pads_begin.size(), pads_end.size()); ++i)
-                    if (pads_begin[i] > pads_end[i])
-                        return false;
-            }
             return type == MAX || type == AVE || type == ROI;
         }
 #ifdef HAVE_CANN
@@ -418,7 +415,7 @@ public:
             config.window_size.assign(std::begin(kernel_size), std::end(kernel_size));
             config.strides.assign(std::begin(strides), std::end(strides));
 
-            if (padMode.empty() || padMode == "SAME_LOWER")
+            if (padMode.empty())
             {
                 config.padMode = MaxPoolingConfiguration::PaddingMode::MANUAL;
                 config.pads_begin.assign(std::begin(pads_begin), std::end(pads_begin));
@@ -499,7 +496,7 @@ public:
         config.window_size.assign(std::begin(kernel_size), std::end(kernel_size));
         config.strides.assign(std::begin(strides), std::end(strides));
 
-        if (padMode.empty() || padMode == "SAME_LOWER")
+        if (padMode.empty())
         {
             config.padMode = PoolingConfiguration::PaddingMode::MANUAL;
             config.pads_begin.assign(std::begin(pads_begin), std::end(pads_begin));
