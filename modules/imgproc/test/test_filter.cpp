@@ -3081,10 +3081,6 @@ TEST_P(Imgproc_Integral_f32, sum_bitexact)
 
     Mat sum;
     integral(src, sum, CV_32F);
-#ifdef __riscv
-    // The RVV HAL computes 32F sum-only for images with a side >= 256 itself, in a different order.
-    if (sz.width < 256 && sz.height < 256)
-#endif
     EXPECT_EQ(0, cvtest::norm(sum, ref, NORM_INF));
 
     Mat sum2, sqsum;
