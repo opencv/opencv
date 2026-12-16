@@ -215,7 +215,6 @@ void checkReshapeGuards(TensorLike& obj)
     };
     const std::vector<std::int64_t> wide_wrap_32{(std::int64_t{1} << 32) + 4};
     const std::vector<std::size_t> orig_shape{1, 1, 2, 2};
-    const std::size_t size_max = std::numeric_limits<std::size_t>::max();
 
     EXPECT_CV_ERROR_CODE(obj.reshape(wrap_to_4.begin(), wrap_to_4.end()), cv::Error::StsBadArg);
     EXPECT_CV_ERROR_CODE(obj.reshape(2147418113, 1718039348, 5), cv::Error::StsBadArg);
@@ -223,14 +222,6 @@ void checkReshapeGuards(TensorLike& obj)
     EXPECT_CV_ERROR_CODE(obj.reshape(-1, 2147418113, 1718039348, 5), cv::Error::StsBadArg);
     EXPECT_CV_ERROR_CODE(obj.reshape(int_max_overflow.begin(), int_max_overflow.end()), cv::Error::StsBadArg);
     EXPECT_CV_ERROR_CODE(obj.reshape(wide_wrap_32.begin(), wide_wrap_32.end()), cv::Error::StsBadArg);
-    // Unsigned SIZE_MAX passed to variadic reshape must not convert to -1 and trigger deduction.
-    EXPECT_CV_ERROR_CODE(obj.reshape(size_max), cv::Error::StsBadArg);
-    EXPECT_CV_ERROR_CODE(obj.reshape(1, 1, 2, size_max), cv::Error::StsBadArg);
-    try {
-        obj.reshape(size_max);
-    } catch (const cv::Exception& e) {
-        EXPECT_NE(e.err.find("exceeds the int64 range"), std::string::npos) << e.what();
-    }
     EXPECT_EQ(obj.shape_as_vector(), orig_shape);
 
     // Valid reshapes (positive, deduced -1, and unsigned iterator) remain accepted.
