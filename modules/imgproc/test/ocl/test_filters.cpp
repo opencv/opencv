@@ -760,15 +760,17 @@ OCL_INSTANTIATE_TEST_CASE_P(Filter, MorphologyEx, Combine(
                             Values(1, 2, 3),
                             Bool()));
 
-PARAM_TEST_CASE(Deriv3x3_BorderIsolated, BorderType, bool)
+PARAM_TEST_CASE(Deriv3x3_BorderIsolated, BorderType, bool, bool)
 {
     int borderType;
     bool isolated;
+    bool useRoi;
 
     virtual void SetUp() CV_OVERRIDE
     {
         borderType = GET_PARAM(0);
         isolated = GET_PARAM(1);
+        useRoi = GET_PARAM(2);
     }
 };
 
@@ -779,32 +781,29 @@ OCL_TEST_P(Deriv3x3_BorderIsolated, Mat)
     randu(parent, 0, 256);
     UMat uparent = parent.getUMat(ACCESS_READ);
 
-    const Rect rois[] = { Rect(0, 0, 32, 32), Rect(0, 0, 16, 16) };
-    for (size_t ri = 0; ri < sizeof(rois) / sizeof(rois[0]); ++ri)
-    {
-        const Rect& roi = rois[ri];
-        Mat src = (ri == 0) ? parent : parent(roi);
-        UMat usrc = (ri == 0) ? uparent : UMat(uparent, roi);
+    const Rect roi(0, 0, 16, 16);
+    Mat src = useRoi ? parent(roi) : parent;
+    UMat usrc = useRoi ? UMat(uparent, roi) : uparent;
 
-        Mat cpuSobel, cpuScharr, cpuLap;
-        UMat uSobel, uScharr, uLap;
+    Mat cpuSobel, cpuScharr, cpuLap;
+    UMat uSobel, uScharr, uLap;
 
-        OCL_OFF(cv::Sobel(src, cpuSobel, CV_8U, 1, 0, 3, 1.0, 0.0, btype));
-        OCL_ON(cv::Sobel(usrc, uSobel, CV_8U, 1, 0, 3, 1.0, 0.0, btype));
-        EXPECT_MAT_NEAR(cpuSobel, uSobel, 1.0);
+    OCL_OFF(cv::Sobel(src, cpuSobel, CV_8U, 1, 0, 3, 1.0, 0.0, btype));
+    OCL_ON(cv::Sobel(usrc, uSobel, CV_8U, 1, 0, 3, 1.0, 0.0, btype));
+    EXPECT_MAT_NEAR(cpuSobel, uSobel, 1.0);
 
-        OCL_OFF(cv::Scharr(src, cpuScharr, CV_8U, 1, 0, 1.0, 0.0, btype));
-        OCL_ON(cv::Scharr(usrc, uScharr, CV_8U, 1, 0, 1.0, 0.0, btype));
-        EXPECT_MAT_NEAR(cpuScharr, uScharr, 1.0);
+    OCL_OFF(cv::Scharr(src, cpuScharr, CV_8U, 1, 0, 1.0, 0.0, btype));
+    OCL_ON(cv::Scharr(usrc, uScharr, CV_8U, 1, 0, 1.0, 0.0, btype));
+    EXPECT_MAT_NEAR(cpuScharr, uScharr, 1.0);
 
-        OCL_OFF(cv::Laplacian(src, cpuLap, CV_8U, 3, 1.0, 0.0, btype));
-        OCL_ON(cv::Laplacian(usrc, uLap, CV_8U, 3, 1.0, 0.0, btype));
-        EXPECT_MAT_NEAR(cpuLap, uLap, 1.0);
-    }
+    OCL_OFF(cv::Laplacian(src, cpuLap, CV_8U, 3, 1.0, 0.0, btype));
+    OCL_ON(cv::Laplacian(usrc, uLap, CV_8U, 3, 1.0, 0.0, btype));
+    EXPECT_MAT_NEAR(cpuLap, uLap, 1.0);
 }
 
 OCL_INSTANTIATE_TEST_CASE_P(Filter, Deriv3x3_BorderIsolated, Combine(
                             FILTER_BORDER_SET_NO_WRAP_NO_ISOLATED,
+                            Bool(),
                             Bool()));
 
 OCL_TEST(Deriv3x3, BorderWrapSafe)
@@ -813,42 +812,32 @@ OCL_TEST(Deriv3x3, BorderWrapSafe)
     randu(src, 0, 256);
     UMat usrc = src.getUMat(ACCESS_READ);
 
-    const int wrapTypes[] = { BORDER_WRAP, BORDER_WRAP | BORDER_ISOLATED };
-    for (int btype : wrapTypes)
-    {
-        Mat cpuLap;
-        UMat uLap;
-        EXPECT_THROW(OCL_OFF(cv::Laplacian(src, cpuLap, CV_8U, 3, 1.0, 0.0, btype)), cv::Exception);
-        EXPECT_THROW(OCL_ON(cv::Laplacian(usrc, uLap, CV_8U, 3, 1.0, 0.0, btype)), cv::Exception);
-    }
-
-    Mat padded, refSobelFull, refScharrFull;
+    Mat padded, refSobelFull, refScharrFull, refLapFull;
     cv::copyMakeBorder(src, padded, 1, 1, 1, 1, BORDER_WRAP);
     OCL_OFF(cv::Sobel(padded, refSobelFull, CV_8U, 1, 0, 3, 1.0, 0.0, BORDER_ISOLATED));
     OCL_OFF(cv::Scharr(padded, refScharrFull, CV_8U, 1, 0, 1.0, 0.0, BORDER_ISOLATED));
+    OCL_OFF(cv::Laplacian(padded, refLapFull, CV_8U, 3, 1.0, 0.0, BORDER_ISOLATED));
     const Mat refSobel = refSobelFull(Rect(1, 1, src.cols, src.rows));
     const Mat refScharr = refScharrFull(Rect(1, 1, src.cols, src.rows));
+    const Mat refLap = refLapFull(Rect(1, 1, src.cols, src.rows));
 
+    const int wrapTypes[] = { BORDER_WRAP, BORDER_WRAP | BORDER_ISOLATED };
     OCL_ON(
         if (cv::ocl::useOpenCL())
         {
             for (int btype : wrapTypes)
             {
-                UMat uSobel, uScharr;
-                try
-                {
-                    cv::Sobel(usrc, uSobel, CV_8U, 1, 0, 3, 1.0, 0.0, btype);
-                    EXPECT_MAT_NEAR(refSobel, uSobel, 1.0);
-                }
-                catch (const cv::Exception& e)
-                {
-                    EXPECT_EQ(Error::StsAssert, e.code);
-                }
+                UMat uSobel, uScharr, uLap;
+                cv::Sobel(usrc, uSobel, CV_8U, 1, 0, 3, 1.0, 0.0, btype);
+                EXPECT_MAT_NEAR(refSobel, uSobel, 1.0);
+
+                cv::Scharr(usrc, uScharr, CV_8U, 1, 0, 1.0, 0.0, btype);
+                EXPECT_MAT_NEAR(refScharr, uScharr, 1.0);
 
                 try
                 {
-                    cv::Scharr(usrc, uScharr, CV_8U, 1, 0, 1.0, 0.0, btype);
-                    EXPECT_MAT_NEAR(refScharr, uScharr, 1.0);
+                    cv::Laplacian(usrc, uLap, CV_8U, 3, 1.0, 0.0, btype);
+                    EXPECT_MAT_NEAR(refLap, uLap, 1.0);
                 }
                 catch (const cv::Exception& e)
                 {

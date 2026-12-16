@@ -79,7 +79,7 @@
             t = max(min(t, (maxT) - 1), (minT)); \
         }
     #elif defined BORDER_WRAP
-        #define EXTRAPOLATE(x, minT, maxT) \
+        #define EXTRAPOLATE(t, minT, maxT) \
         { \
             if (t < (minT)) \
                 t -= ((t - (maxT) + 1) / (maxT)) * (maxT); \
