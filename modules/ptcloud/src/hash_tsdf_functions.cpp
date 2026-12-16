@@ -6,6 +6,7 @@
 // Copyright(c) 2012, Anatoly Baksheev. All rights reserved.
 
 #include "precomp.hpp"
+#include "rendering.hpp"
 #include "hash_tsdf_functions.hpp"
 #include "opencl_kernels_ptcloud.hpp"
 #ifdef OPENCV_PTCLOUD_TESTS
@@ -1202,6 +1203,7 @@ void raycastHashTsdfVolumeUnit(
 
     if (canRasterize && !triangleIndices.empty() && maxDepth > zNear)
     {
+        const float normalizedFar = detail::normalizedFarDepth(zNear, zFar);
         depthBuffer = Mat(height, width, CV_32FC1, Scalar(zFar));
 
         // Some parallel backends may return a non-positive thread count.
@@ -1213,7 +1215,7 @@ void raycastHashTsdfVolumeUnit(
 
         TriangleRasterizeSettings rasterSettings;
         rasterSettings.setCullingMode(RASTERIZE_CULLING_NONE);
-        rasterSettings.setGlCompatibleMode(RASTERIZE_COMPAT_DISABLED);
+        rasterSettings.setGlCompatibleMode(RASTERIZE_COMPAT_INVDEPTH);
 
         parallel_for_(Range(0, numThreads), [&](const Range& range)
         {
@@ -1231,7 +1233,7 @@ void raycastHashTsdfVolumeUnit(
                 const Mat localVertices(1, vertexEnd - vertexBegin, CV_32FC3, cubeVertices.data() + vertexBegin);
                 const Mat localIndices(1, triangleCount, CV_32SC3, triangleIndices.data());
 
-                partialDepthBuffers[i] = Mat(height, width, CV_32FC1, Scalar(zFar));
+                partialDepthBuffers[i] = Mat(height, width, CV_32FC1, Scalar(normalizedFar));
 
                 triangleRasterizeDepth(
                     localVertices,
@@ -1243,6 +1245,7 @@ void raycastHashTsdfVolumeUnit(
                     zFar,
                     rasterSettings
                 );
+                detail::linearizeRasterizedDepth(partialDepthBuffers[i], zNear, zFar);
             }
         });
 

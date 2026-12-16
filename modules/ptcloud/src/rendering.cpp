@@ -3,6 +3,7 @@
 // of this distribution and at http://opencv.org/license.html
 
 #include "precomp.hpp"
+#include "rendering.hpp"
 
 namespace cv {
 
@@ -118,7 +119,7 @@ static void drawTriangle(Vec4f verts[3], Vec3f colors[3], Mat& depthBuf, Mat& co
 static void linearizeDepth(const Mat& inbuf, const Mat& validMask, Mat outbuf, double zFar, double zNear)
 {
     CV_Assert(inbuf.type() == CV_32FC1);
-    CV_Assert(validMask.type() == CV_8UC1 || validMask.type() == CV_8SC1 || validMask.type() == CV_BoolC1);
+    CV_Assert(validMask.empty() || validMask.type() == CV_8UC1 || validMask.type() == CV_8SC1 || validMask.type() == CV_BoolC1);
     CV_Assert(outbuf.type() == CV_32FC1);
     CV_Assert(outbuf.size() == inbuf.size());
 
@@ -127,11 +128,11 @@ static void linearizeDepth(const Mat& inbuf, const Mat& validMask, Mat outbuf, d
     for (int y = 0; y < inbuf.rows; y++)
     {
         const float* inp = inbuf.ptr<float>(y);
-        const uchar * validPtr = validMask.ptr<uchar>(y);
+        const uchar* validPtr = validMask.empty() ? nullptr : validMask.ptr<uchar>(y);
         float * outp = outbuf.ptr<float>(y);
         for (int x = 0; x < inbuf.cols; x++)
         {
-            if (validPtr[x])
+            if (!validPtr || validPtr[x])
             {
                 float d = inp[x];
                 // precision-optimized version of this:
@@ -171,6 +172,20 @@ static void invertDepth(const Mat& inbuf, Mat& outbuf, Mat& validMask, double zN
     }
 }
 
+
+float detail::normalizedFarDepth(double zNear, double zFar)
+{
+    // Keep the same float rounding as the original full-frame conversion.
+    Mat normalized, valid;
+    invertDepth(Mat(1, 1, CV_32FC1, Scalar(zFar)), normalized, valid, zNear, zFar);
+    return normalized.at<float>(0, 0);
+}
+
+void detail::linearizeRasterizedDepth(Mat& depth, double zNear, double zFar)
+{
+    // All input pixels were initialized with a valid far depth.
+    linearizeDepth(depth, Mat(), depth, zFar, zNear);
+}
 
 static void triangleRasterizeInternal(InputArray _vertices, InputArray _indices, InputArray _colors,
                                       Mat& colorBuf, Mat& depthBuf,
