@@ -2108,6 +2108,23 @@ TEST(Core_InputOutput, FileStorage_YAML_empty_key)
     ASSERT_EQ(0, std::remove(fileName.c_str()));
 }
 
+TEST(Core_InputOutput, FileStorage_YAML_string_trailing_spaces)
+{
+    const std::vector<std::string> values = { "a ", "a  ", " a ", "  ", "a b " };
+    FileStorage fs("dummy.yml", FileStorage::WRITE | FileStorage::MEMORY);
+    fs << "seq" << values;
+    for (size_t i = 0; i < values.size(); i++)
+        fs << cv::format("v%d", (int)i) << values[i];
+    const std::string content = fs.releaseAndGetString();
+
+    FileStorage fsIn(content, FileStorage::READ | FileStorage::MEMORY);
+    std::vector<std::string> seq;
+    fsIn["seq"] >> seq;
+    EXPECT_EQ(values, seq);
+    for (size_t i = 0; i < values.size(); i++)
+        EXPECT_EQ(values[i], (std::string)fsIn[cv::format("v%d", (int)i)]) << content;
+}
+
 TEST(Core_InputOutput, FileStorage_write_to_sequence)
 {
     const std::vector<std::string> formatExts = { ".yml", ".json", ".xml" };
