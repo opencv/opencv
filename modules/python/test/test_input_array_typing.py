@@ -97,6 +97,25 @@ class input_array_typing_test(NewOpenCVTests):
         self.assertEqual(res_4x1.shape, (4, 1))
         np.testing.assert_array_equal(res_4x1, np.full((4, 1), 3.0, dtype=np.float64))
 
+        # Genuine 2D (4, 1) float64 array with a distinct 4-tuple treats the tuple as cv::Scalar
+        res_4x1_tuple = cv.add(a_4x1, (1.0, 2.0, 3.0, 4.0))
+        self.assertEqual(res_4x1_tuple.shape, (4, 1))
+        self.assertEqual(res_4x1_tuple.dtype, np.float64)
+        np.testing.assert_array_equal(res_4x1_tuple, np.full((4, 1), 3.0, dtype=np.float64))
+
+        res_4x1_tuple_rev = cv.add((1.0, 2.0, 3.0, 4.0), a_4x1)
+        self.assertEqual(res_4x1_tuple_rev.shape, (4, 1))
+        self.assertEqual(res_4x1_tuple_rev.dtype, np.float64)
+        np.testing.assert_array_equal(res_4x1_tuple_rev, np.full((4, 1), 3.0, dtype=np.float64))
+
+        # Genuine 2D (4, 1) uint8/int32/float32 arrays with scalar number preserve shape and dtype
+        for dtype in [np.uint8, np.int32, np.float32]:
+            a_4x1_typed = np.full((4, 1), 2, dtype=dtype)
+            res_4x1_typed = cv.add(a_4x1_typed, 1.0)
+            self.assertEqual(res_4x1_typed.shape, (4, 1))
+            self.assertEqual(res_4x1_typed.dtype, dtype)
+            np.testing.assert_array_equal(res_4x1_typed, np.full((4, 1), 3, dtype=dtype))
+
         # Genuine 2D (4, 1) array combined with (1, 1) array must broadcast to (4, 1)
         b_1x1_2 = np.full((1, 1), 2.0, dtype=np.float64)
         a_4x1_vals = np.array([[1.0], [3.0], [2.0], [4.0]], dtype=np.float64)
