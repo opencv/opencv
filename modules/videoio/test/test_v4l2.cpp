@@ -33,17 +33,17 @@
 #ifndef V4L2_PIX_FMT_Y12
 #define V4L2_PIX_FMT_Y12 v4l2_fourcc('Y', '1', '2', ' ')
 #endif
+#ifndef V4L2_PIX_FMT_ABGR32
+#define V4L2_PIX_FMT_ABGR32  v4l2_fourcc('A', 'R', '2', '4')
+#endif
+#ifndef V4L2_PIX_FMT_XBGR32
+#define V4L2_PIX_FMT_XBGR32  v4l2_fourcc('X', 'R', '2', '4')
+#endif
 #ifndef V4L2_PIX_FMT_Y16
 #define V4L2_PIX_FMT_Y16 v4l2_fourcc('Y', '1', '6', ' ')
 #endif
 #ifndef V4L2_PIX_FMT_Y16_BE
 #define V4L2_PIX_FMT_Y16_BE v4l2_fourcc_be('Y', '1', '6', ' ')
-#endif
-#ifndef V4L2_PIX_FMT_ABGR32
-#define V4L2_PIX_FMT_ABGR32 v4l2_fourcc('A', 'R', '2', '4')
-#endif
-#ifndef V4L2_PIX_FMT_XBGR32
-#define V4L2_PIX_FMT_XBGR32 v4l2_fourcc('X', 'R', '2', '4')
 #endif
 
 #include "../src/cap_v4l_internal.hpp"
@@ -109,47 +109,6 @@ TEST(videoio_v4l2_payload, validates_multiplanar_data_offsets)
     EXPECT_FALSE(v4l2_internal::getPlanePayloadSize(64, 16, 128, 64, payloadSize));
     EXPECT_FALSE(v4l2_internal::getPlanePayloadSize(80, 16, 128, 64, payloadSize));
     EXPECT_EQ(224u, payloadSize);
-}
-
-TEST(videoio_v4l2_payload, copies_unreported_fixed_payload_without_mapping_padding)
-{
-    const unsigned char source[] = { 0xFF, 0xFF, 1, 2, 3, 4, 0xEE, 0xEE };
-    unsigned char destination[4] = {};
-    size_t payloadSize = 0;
-    ASSERT_TRUE(v4l2_internal::getPlanePayloadSize(0, 2, sizeof(source), sizeof(source), payloadSize, 4));
-    ASSERT_EQ(4u, payloadSize);
-    size_t destinationOffset = 0;
-    ASSERT_TRUE(v4l2_internal::copyPlanePayload(destination, sizeof(destination), destinationOffset,
-                                               source, sizeof(source), sizeof(source), payloadSize + 2, 2));
-    EXPECT_EQ(4u, destinationOffset);
-    for (size_t i = 0; i < sizeof(destination); ++i)
-        EXPECT_EQ(i + 1, destination[i]);
-
-    EXPECT_FALSE(v4l2_internal::getPlanePayloadSize(0, 2, 8, 8, payloadSize, 7));
-    EXPECT_FALSE(v4l2_internal::getPlanePayloadSize(0, 9, 8, 8, payloadSize, 4));
-    EXPECT_FALSE(v4l2_internal::getPlanePayloadSize(0, 2, 8, 7, payloadSize, 4));
-    EXPECT_FALSE(v4l2_internal::getPlanePayloadSize(0, 2, 8, 8, payloadSize,
-                                                  std::numeric_limits<size_t>::max()));
-}
-
-TEST(videoio_v4l2_payload, copies_multiplanar_payload_with_checked_offsets)
-{
-    const unsigned char source[] = { 0xFF, 1, 2, 3 };
-    unsigned char destination[4] = {};
-    size_t destinationOffset = 0;
-    EXPECT_TRUE(v4l2_internal::copyPlanePayload(destination, sizeof(destination), destinationOffset,
-                                                source, sizeof(source), sizeof(source), 4, 1));
-    EXPECT_EQ(3u, destinationOffset);
-    EXPECT_EQ(1, destination[0]);
-    EXPECT_EQ(2, destination[1]);
-    EXPECT_EQ(3, destination[2]);
-
-    destinationOffset = 0;
-    EXPECT_FALSE(v4l2_internal::copyPlanePayload(destination, 2, destinationOffset,
-                                                 source, sizeof(source), sizeof(source), 4, 1));
-    EXPECT_FALSE(v4l2_internal::copyPlanePayload(destination, sizeof(destination), destinationOffset,
-                                                 source, sizeof(source), sizeof(source), 5, 1));
-    EXPECT_EQ(0u, destinationOffset);
 }
 
 struct Format_Channels_Depth

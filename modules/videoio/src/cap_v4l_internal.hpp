@@ -6,7 +6,6 @@
 #define OPENCV_VIDEOIO_CAP_V4L_INTERNAL_HPP
 
 #include <cstddef>
-#include <cstring>
 #include <limits>
 
 namespace cv { namespace v4l2_internal {
@@ -99,24 +98,6 @@ inline bool getPlanePayloadSize(std::size_t bytesUsed, std::size_t dataOffset,
     if (bytesUsed < dataOffset || bytesUsed > planeLength)
         return false;
     payloadSize = bytesUsed - dataOffset;
-    return true;
-}
-
-inline bool copyPlanePayload(void* destination, std::size_t destinationLength,
-                             std::size_t& destinationOffset, const void* source,
-                             std::size_t planeLength, std::size_t mappedLength,
-                             std::size_t bytesUsed, std::size_t dataOffset)
-{
-    std::size_t planePayloadSize = 0;
-    if (!destination || !source ||
-        !getPlanePayloadSize(bytesUsed, dataOffset, planeLength, mappedLength, planePayloadSize) ||
-        destinationOffset > destinationLength ||
-        planePayloadSize > destinationLength - destinationOffset)
-        return false;
-
-    std::memcpy(static_cast<unsigned char*>(destination) + destinationOffset,
-                static_cast<const unsigned char*>(source) + dataOffset, planePayloadSize);
-    destinationOffset += planePayloadSize;
     return true;
 }
 

@@ -351,8 +351,9 @@ struct Buffer
 {
     Memory memories[VIDEO_MAX_PLANES];
     v4l2_plane planes[VIDEO_MAX_PLANES] = {};
-    // Keep inferred copy sizes separate from the driver metadata used for QBUF.
-    size_t planeBytesUsed[VIDEO_MAX_PLANES] = {};
+    // Payload of each plane without data_offset.
+    // Kept apart from planes[] so QBUF gets the driver's values back.
+    size_t planePayload[VIDEO_MAX_PLANES] = {};
     // Total number of bytes occupied by data in the all planes (payload)
     __u32 bytesused;
     // This is dequeued buffer. It used for to put it back in the queue.
@@ -954,14 +955,14 @@ bool CvCaptureCAM_V4L::read_frame_v4l2()
         buf.m.planes = mplanes;
         buf.length = VIDEO_MAX_PLANES;
     }
-    const size_t maxInvalidFrameCount = req.count > 0 ? req.count : 1;
+    const size_t maxInvalidFrameCount = 30; // about one second of frames at the default 30 FPS
     size_t invalidFrameCount = 0;
     size_t payloadSize = 0;
     const size_t frameWidth = V4L2_TYPE_IS_MULTIPLANAR(type) ? form.fmt.pix_mp.width : form.fmt.pix.width;
     const size_t frameHeight = V4L2_TYPE_IS_MULTIPLANAR(type) ? form.fmt.pix_mp.height : form.fmt.pix.height;
     const size_t minimumPayloadSize = v4l2_internal::minimumPayloadSize(palette, frameWidth, frameHeight);
     const size_t maxPayloadSize = static_cast<size_t>(std::numeric_limits<int>::max());
-    size_t planeBytesUsed[VIDEO_MAX_PLANES] = {};
+    size_t planePayload[VIDEO_MAX_PLANES] = {};
     bool validFrame = false;
     while (invalidFrameCount < maxInvalidFrameCount)
     {
@@ -990,8 +991,7 @@ bool CvCaptureCAM_V4L::read_frame_v4l2()
             {
                 const v4l2_plane& plane = buf.m.planes[n_planes];
                 const size_t mappedLength = buffers[buf.index].memories[n_planes].length;
-                const size_t fallbackPayloadSize = minimumPayloadSize == 0 ? 0 :
-                    (num_planes == 1 ? minimumPayloadSize : form.fmt.pix_mp.plane_fmt[n_planes].sizeimage);
+                const size_t fallbackPayloadSize = num_planes == 1 ? minimumPayloadSize : 0;
                 size_t planePayloadSize = 0;
                 if (!v4l2_internal::getPlanePayloadSize(plane.bytesused, plane.data_offset,
                                                        plane.length, mappedLength, planePayloadSize,
@@ -1001,7 +1001,7 @@ bool CvCaptureCAM_V4L::read_frame_v4l2()
                     validPayload = false;
                     break;
                 }
-                planeBytesUsed[n_planes] = planePayloadSize + plane.data_offset;
+                planePayload[n_planes] = planePayloadSize;
                 payloadSize += planePayloadSize;
             }
         }
@@ -1054,7 +1054,7 @@ bool CvCaptureCAM_V4L::read_frame_v4l2()
         buffers[buf.index].buffer.m.planes = buffers[buf.index].planes;
         memcpy(buffers[buf.index].planes, buf.m.planes, sizeof(mplanes));
         for (unsigned char n_planes = 0; n_planes < num_planes; n_planes++)
-            buffers[buf.index].planeBytesUsed[n_planes] = planeBytesUsed[n_planes];
+            buffers[buf.index].planePayload[n_planes] = planePayload[n_planes];
     }
     buffers[buf.index].bytesused = static_cast<__u32>(payloadSize);
 
@@ -1478,13 +1478,14 @@ void CvCaptureCAM_V4L::convertToRgb(const Buffer &currentBuffer)
     if (V4L2_TYPE_IS_MULTIPLANAR(type)) {
         size_t offset = 0;
         start = (unsigned char*)buffers[MAX_V4L_BUFFERS].memories[MEMORY_ORIG].start;
+        const size_t length = buffers[MAX_V4L_BUFFERS].memories[MEMORY_ORIG].length;
         for (unsigned char n_planes = 0; n_planes < num_planes; n_planes++) {
-            const v4l2_plane& plane = currentBuffer.planes[n_planes];
-            const Memory& memory = currentBuffer.memories[n_planes];
-            CV_Assert(v4l2_internal::copyPlanePayload(start,
-                                                      buffers[MAX_V4L_BUFFERS].memories[MEMORY_ORIG].length,
-                                                      offset, memory.start, plane.length, memory.length,
-                                                      currentBuffer.planeBytesUsed[n_planes], plane.data_offset));
+            const size_t payload = currentBuffer.planePayload[n_planes];
+            CV_CheckLE(payload, length - offset, "V4L2: plane payload exceeds the conversion buffer");
+            memcpy(start + offset,
+                   (char *)currentBuffer.memories[n_planes].start + currentBuffer.planes[n_planes].data_offset,
+                   payload);
+            offset += payload;
         }
 
         imageSize = cv::Size(form.fmt.pix_mp.width, form.fmt.pix_mp.height);
@@ -2177,9 +2178,10 @@ bool CvCaptureCAM_V4L::retrieveFrame(int, OutputArray ret)
             for (unsigned char n_planes = 0; n_planes < num_planes; n_planes++) {
                 const v4l2_plane & cur_plane = currentBuffer.planes[n_planes];
                 const Memory & cur_mem = currentBuffer.memories[n_planes];
-                CV_Assert(v4l2_internal::copyPlanePayload(frame.data, frame.total(), offset,
-                                                          cur_mem.start, cur_plane.length, cur_mem.length,
-                                                          currentBuffer.planeBytesUsed[n_planes], cur_plane.data_offset));
+                memcpy(frame.data + offset,
+                       (char*)cur_mem.start + cur_plane.data_offset,
+                       currentBuffer.planePayload[n_planes]);
+                offset += currentBuffer.planePayload[n_planes];
             }
         } else {
             initFrameNonBGR();
