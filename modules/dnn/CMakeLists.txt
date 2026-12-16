@@ -618,6 +618,11 @@ if(DNN_ENABLE_PLUGINS)
   endif()
 endif()
 
+if(OPENCV_DNN_CUDA AND HAVE_CUDA AND HAVE_CUBLAS AND (HAVE_CUDNN OR HAVE_CUDNNJIT) AND TARGET opencv_test_dnn)
+  ocv_target_compile_definitions(opencv_test_dnn PRIVATE "CV_CUDA4DNN=1")
+  ocv_target_include_directories(opencv_test_dnn ${CUDA_TOOLKIT_INCLUDE} ${CUDNN_INCLUDE_DIRS} ${CUDNNJIT_INCLUDE_DIRS})
+endif()
+
 ocv_option(OPENCV_TEST_DNN_OPENVINO "Build test with OpenVINO code" (TARGET ocv.3rdparty.openvino))
 if(TARGET ocv.3rdparty.openvino AND OPENCV_TEST_DNN_OPENVINO)
   if(TARGET opencv_test_dnn)
