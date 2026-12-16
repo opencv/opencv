@@ -120,6 +120,69 @@ class dnn_test(NewOpenCVTests):
         targets = cv.dnn.getAvailableTargets(cv.dnn.DNN_BACKEND_OPENCV)
         self.assertTrue(cv.dnn.DNN_TARGET_CPU in targets)
 
+    def test_matshape_mapping(self):
+        params = {
+            "kernel_w": 3,
+            "kernel_h": 3,
+            "stride_w": 3,
+            "stride_h": 3,
+            "pool": "ave",
+        }
+
+        def make_pool_net():
+            n = cv.dnn.Net()
+            n.addLayerToPrev("pool", "Pooling", cv.CV_32F, params)
+            n.setInputsNames(["data"])
+            return n
+
+        # setInputShape with list, tuple, and 1D integer numpy arrays (int32 & int64)
+        for shape in (
+            [1, 2, 9, 12],
+            (1, 2, 9, 12),
+            np.array([1, 2, 9, 12], dtype=np.int32),
+            np.array([1, 2, 9, 12], dtype=np.int64),
+        ):
+            n = make_pool_net()
+            n.setInputShape("data", shape)
+            n.setInput(np.zeros((1, 2, 9, 12), dtype=np.float32), "data")
+            out = n.forward()
+            self.assertEqual(out.shape, (1, 2, 3, 4))
+
+        net = make_pool_net()
+
+        # getFLOPS, getMemoryConsumption, getLayerShapes with vector<MatShape>
+        flops = net.getFLOPS([[1, 2, 9, 12]], [cv.CV_32F])
+        self.assertGreaterEqual(flops, 0)
+
+        weights, blobs = net.getMemoryConsumption([(1, 2, 9, 12)], [cv.CV_32F])
+        self.assertGreaterEqual(weights, 0)
+        self.assertGreater(blobs, 0)
+
+        pool_id = net.getLayerId("pool")
+        in_shapes, out_shapes = net.getLayerShapes(
+            [np.array([1, 2, 9, 12], dtype=np.int64)], [cv.CV_32F], pool_id
+        )
+        self.assertEqual(len(in_shapes), 1)
+        self.assertEqual(len(out_shapes), 1)
+        self.assertFalse(out_shapes[0].empty())
+
+        # Passing an existing MatShape instance still works
+        net_existing = make_pool_net()
+        net_existing.setInputShape("data", in_shapes[0])
+
+        # Maximum allowed dimensionality (MAX_DIMS == 10) succeeds; > MAX_DIMS raises TypeError
+        net_10d = make_pool_net()
+        net_10d.setInputShape("data", [1] * 10)
+        with self.assertRaisesRegex(TypeError, "at most 10"):
+            make_pool_net().setInputShape("data", [1] * 11)
+        with self.assertRaises(TypeError):
+            net.getFLOPS([[1] * 11], [cv.CV_32F])
+
+        # Non-integer elements raise TypeError
+        for bad_shape in (["a", "b"], [1.5, 2.0], [True, False], "1234"):
+            with self.assertRaises(TypeError):
+                make_pool_net().setInputShape("data", bad_shape)
+
     def test_blobRectsToImageRects(self):
         paramNet = cv.dnn.Image2BlobParams()
         paramNet.size = (226, 226)

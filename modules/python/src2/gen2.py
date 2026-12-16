@@ -1351,7 +1351,8 @@ class PythonWrapperGenerator(object):
         self.parser = hdr_parser.CppHeaderParser(
             generate_umat_decls=True,
             generate_gpumat_decls=True,
-            preprocessor_definitions=preprocessor_definitions
+            preprocessor_definitions=preprocessor_definitions,
+            generate_mappable_decls=True
         )
 
         # step 1: scan the headers and build more descriptive maps of classes, consts, functions

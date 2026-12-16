@@ -174,9 +174,10 @@ def evaluate_conditional_inclusion_directive(directive, preprocessor_definitions
 class CppHeaderParser(object):
 
     def __init__(self, generate_umat_decls = False, generate_gpumat_decls = False,
-                 preprocessor_definitions = None):
+                 preprocessor_definitions = None, generate_mappable_decls = False):
         self._generate_umat_decls = generate_umat_decls
         self._generate_gpumat_decls = generate_gpumat_decls
+        self._generate_mappable_decls = generate_mappable_decls
         if preprocessor_definitions is None:
             preprocessor_definitions = {}
         elif not isinstance(preprocessor_definitions, dict):
@@ -596,6 +597,8 @@ class CppHeaderParser(object):
             func_modlist.append("/phantom")
         npos = decl_str.find("CV_WRAP_MAPPABLE")
         if npos >= 0:
+            if not self._generate_mappable_decls:
+                return []
             mappable, npos3 = self.get_macro_arg(decl_str, npos)
             func_modlist.append("/mappable="+mappable)
             classname = top[1]

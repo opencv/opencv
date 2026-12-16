@@ -109,6 +109,7 @@ CV_EXPORTS std::string layoutToString(DataLayout layout);
 struct CV_EXPORTS_W_SIMPLE MatShape
 {
     enum {MAX_DIMS=10};
+    CV_WRAP_MAPPABLE(std::vector<int>);
 
     MatShape();
     explicit MatShape(size_t dims, const int* sizes=nullptr, DataLayout layout=DATA_LAYOUT_UNKNOWN, int C=0);
