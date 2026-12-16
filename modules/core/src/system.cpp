@@ -1276,8 +1276,7 @@ static void cv_terminate_handler() {
 
 static cv::Mutex& getErrorCallbackMutex()
 {
-    static cv::Mutex mutex;
-    return mutex;
+    CV_SINGLETON_LAZY_INIT_REF(cv::Mutex, new cv::Mutex())
 }
 
 void error( const Exception& exc )

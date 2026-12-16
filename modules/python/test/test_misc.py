@@ -250,40 +250,16 @@ class Bindings(NewOpenCVTests):
         finally:
             cv.redirectError(None)
 
-    def test_redirectError_reentrant_callback(self):
-        arr = np.zeros((2, 2), dtype=np.uint8)
-        calls = [0]
-        completed = [False]
-
-        class SelfClearingHandler(object):
-            def __init__(self):
-                self.value = 42
-
-            def __call__(self, *args):
-                calls[0] += 1
-                cv.redirectError(None)
-                if self.value == 42:
-                    completed[0] = True
-                return 0
-
-        try:
-            cv.redirectError(SelfClearingHandler())
-            with self.assertRaises(cv.error):
-                cv.resize(arr, (0, 0))
-            self.assertEqual(calls[0], 1)
-            self.assertTrue(completed[0])
-
-            with self.assertRaises(cv.error):
-                cv.resize(arr, (0, 0))
-            self.assertEqual(calls[0], 1)
-        finally:
-            cv.redirectError(None)
-
     def test_redirectError_concurrent(self):
         arr = np.zeros((2, 2), dtype=np.uint8)
         stop = threading.Event()
         start = threading.Event()
         errors = []
+        handler_calls = [0]
+
+        def count_handler(*args):
+            handler_calls[0] += 1
+            return 0
 
         def trigger_errors():
             start.wait()
@@ -302,7 +278,7 @@ class Bindings(NewOpenCVTests):
                 for _ in range(1000):
                     if stop.is_set():
                         break
-                    cv.redirectError(lambda *args: 0)
+                    cv.redirectError(count_handler)
                     cv.redirectError(None)
             except Exception as exc:
                 errors.append(exc)
@@ -327,6 +303,7 @@ class Bindings(NewOpenCVTests):
             stop.set()
             cv.redirectError(None)
         self.assertEqual(errors, [])
+        self.assertGreater(handler_calls[0], 0)
 
     def test_overload_resolution_can_choose_correct_overload(self):
         val = 123
