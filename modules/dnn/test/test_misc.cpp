@@ -876,36 +876,61 @@ static void testForwardOutputsArePrivate(EngineType engine)
     normAssert(dup[0], dup[1]);
 }
 
-typedef testing::TestWithParam<tuple<Backend, Target> > Net_CudaGraphCoherence;
-TEST_P(Net_CudaGraphCoherence, SetParamInvalidatesCapturedGraph)
+static void requireMainGraphSetParamTarget(Backend backendId, Target targetId)
 {
     if (static_cast<EngineType>(utils::getConfigurationParameterSizeT(
             "OPENCV_FORCE_DNN_ENGINE", ENGINE_AUTO)) == ENGINE_ORT)
         throw SkipTestException("ENGINE_ORT does not expose OpenCV graph params for setParam()");
 
-    const Backend backendId = get<0>(GetParam());
-    const Target targetId = get<1>(GetParam());
     const bool supported =
         (backendId == DNN_BACKEND_OPENCV && targetId == DNN_TARGET_CPU) ||
         (backendId == DNN_BACKEND_CUDA && (targetId == DNN_TARGET_CUDA || targetId == DNN_TARGET_CUDA_FP16));
     if (!supported)
         throw SkipTestException("Tests mainGraph setParam weight refresh on CPU and CUDA targets");
+}
+
+static void requireClassicSetParamTarget(Backend backendId, Target targetId)
+{
+    if (backendId != DNN_BACKEND_OPENCV && backendId != DNN_BACKEND_CUDA)
+        throw SkipTestException("Tests classic Net setParam weight refresh on OpenCV and CUDA backends");
+    if (targetId == DNN_TARGET_OPENCL_FP16)
+        throw SkipTestException("Gemm/MatMul layers do not accept CV_16F inputs on OpenCL FP16");
+}
+
+static Mat evalMainGraphSetParamCpuRef(const std::string& model, const Mat& inp,
+                                       const Mat& w, const Mat& b = Mat())
+{
+    Net refNet = readNetFromONNX(model, ENGINE_OPENCV);
+    refNet.setPreferableBackend(DNN_BACKEND_OPENCV);
+    refNet.setPreferableTarget(DNN_TARGET_CPU);
+    if (!w.empty())
+        refNet.setParam("Y", 0, w);
+    if (!b.empty())
+        refNet.setParam("Y", 1, b);
+    refNet.setInput(inp);
+    return refNet.forward().clone();
+}
+
+static void expectMainGraphOpBackend(Net& n, Backend backendId, int expected)
+{
+    if (backendId != DNN_BACKEND_CUDA)
+        return;
+    Ptr<Graph> mg = n.getMainGraph();
+    ASSERT_TRUE(mg);
+    ASSERT_GT(mg->prog().size(), 0u);
+    EXPECT_EQ(expected, mg->opBackend(0));
+}
+
+typedef testing::TestWithParam<tuple<Backend, Target> > Net_CudaGraphCoherence;
+
+TEST_P(Net_CudaGraphCoherence, SetParamGemmByName)
+{
+    const Backend backendId = get<0>(GetParam());
+    const Target targetId = get<1>(GetParam());
+    requireMainGraphSetParamTarget(backendId, targetId);
 
     double l1 = 0.0, lInf = 0.0;
     DNNTestLayer::getDefaultThresholds(backendId, targetId, &l1, &lInf);
-
-    // Reference: a fresh CPU net from the same model, with params set before its first forward()
-    auto cpuRef = [](const std::string& model, const Mat& inp, const Mat& w, const Mat& b = Mat()) {
-        Net refNet = readNetFromONNX(model, ENGINE_OPENCV);
-        refNet.setPreferableBackend(DNN_BACKEND_OPENCV);
-        refNet.setPreferableTarget(DNN_TARGET_CPU);
-        if (!w.empty())
-            refNet.setParam("Y", 0, w);
-        if (!b.empty())
-            refNet.setParam("Y", 1, b);
-        refNet.setInput(inp);
-        return refNet.forward().clone();
-    };
 
     // Y = X * W + B with X [M, K], W [K, N], B [N]
     const std::string gemmModel = findDataFile("dnn/onnx/models/gemm_setparam.onnx");
@@ -921,9 +946,9 @@ TEST_P(Net_CudaGraphCoherence, SetParamInvalidatesCapturedGraph)
     Mat X(M, K, CV_32F);
     randu(X, -1.f, 1.f);
     net.setInput(X);
-    const Mat refW1 = cpuRef(gemmModel, X, Mat());
-    const Mat refW2 = cpuRef(gemmModel, X, W2);
-    const Mat refW3 = cpuRef(gemmModel, X, W3);
+    const Mat refW1 = evalMainGraphSetParamCpuRef(gemmModel, X, Mat());
+    const Mat refW2 = evalMainGraphSetParamCpuRef(gemmModel, X, W2);
+    const Mat refW3 = evalMainGraphSetParamCpuRef(gemmModel, X, W3);
     ASSERT_GT(cvtest::norm(refW1, refW2, NORM_INF), 0.1)
         << "the reference does not see W2 set by setParam()";
     ASSERT_GT(cvtest::norm(refW2, refW3, NORM_INF), 0.1)
@@ -951,51 +976,57 @@ TEST_P(Net_CudaGraphCoherence, SetParamInvalidatesCapturedGraph)
     randu(W3Mut, -1.f, 1.f);
     W3Mut.copyTo(W3);
     ASSERT_EQ(w3DataPtr, W3.data);
-    const Mat refW3InPlace = cpuRef(gemmModel, X, W3.clone());
+    const Mat refW3InPlace = evalMainGraphSetParamCpuRef(gemmModel, X, W3.clone());
     ASSERT_GT(cvtest::norm(refW3, refW3InPlace, NORM_INF), 0.1)
         << "in-place mutated W3 is too close to previous W3";
     net.setParam("Y", 0, W3);
     normAssert(refW3InPlace, net.forward(), "call7b_inplace_same_mat_W3", l1, lInf);
     normAssert(refW3InPlace, net.forward(), "call7c_inplace_same_mat_record", l1, lInf);
     normAssert(refW3InPlace, net.forward(), "call7d_inplace_same_mat_replay", l1, lInf);
-    const Mat refW3Current = refW3InPlace;
 
     // Replace bias with a scalar [1] bias: Gemm flips from CUDA-supported to CPU fallback.
     // Restoring a vector [N] bias flips it back to CUDA. setParam() must clear finalized on
     // either transition so the graph re-selects the matching executor.
-    auto expectOpBackend = [&](Net& n, int expected) {
-        if (backendId != DNN_BACKEND_CUDA)
-            return;
-        Ptr<Graph> mg = n.getMainGraph();
-        ASSERT_TRUE(mg);
-        ASSERT_GT(mg->prog().size(), 0u);
-        EXPECT_EQ(expected, mg->opBackend(0));
-    };
-    expectOpBackend(net, DNN_BACKEND_CUDA);
+    expectMainGraphOpBackend(net, backendId, DNN_BACKEND_CUDA);
 
     const float scalarBias = 2.5f;
     Mat B4(std::vector<int>{1}, CV_32F, Scalar(scalarBias));
-    const Mat refW3ScalarBias = cpuRef(gemmModel, X, W3, B4);
-    ASSERT_GT(cvtest::norm(refW3Current, refW3ScalarBias, NORM_INF), 0.1)
+    const Mat refW3ScalarBias = evalMainGraphSetParamCpuRef(gemmModel, X, W3, B4);
+    ASSERT_GT(cvtest::norm(refW3InPlace, refW3ScalarBias, NORM_INF), 0.1)
         << "the reference does not see scalar bias set by setParam()";
     net.setParam("Y", 1, B4);
     normAssert(refW3ScalarBias, net.forward(), "call8_W3_scalar_bias_fallback", l1, lInf);
-    expectOpBackend(net, DNN_BACKEND_OPENCV);
+    expectMainGraphOpBackend(net, backendId, DNN_BACKEND_OPENCV);
     normAssert(refW3ScalarBias, net.forward(), "call9_W3_scalar_bias_repeat", l1, lInf);
 
     Mat B5(std::vector<int>{N}, CV_32F);
     randu(B5, -1.f, 1.f);
-    const Mat refW3VecBias = cpuRef(gemmModel, X, W3, B5);
+    const Mat refW3VecBias = evalMainGraphSetParamCpuRef(gemmModel, X, W3, B5);
     ASSERT_GT(cvtest::norm(refW3ScalarBias, refW3VecBias, NORM_INF), 0.1)
         << "the reference does not see restored vector bias set by setParam()";
     net.setParam("Y", 1, B5);
     normAssert(refW3VecBias, net.forward(), "call10_W3_vector_bias_restore", l1, lInf);
-    expectOpBackend(net, DNN_BACKEND_CUDA);
+    expectMainGraphOpBackend(net, backendId, DNN_BACKEND_CUDA);
     normAssert(refW3VecBias, net.forward(), "call11_W3_vector_bias_record", l1, lInf);
     normAssert(refW3VecBias, net.forward(), "call12_W3_vector_bias_replay", l1, lInf);
-    expectOpBackend(net, DNN_BACKEND_CUDA);
+    expectMainGraphOpBackend(net, backendId, DNN_BACKEND_CUDA);
+}
 
-    // Exercise the layer-ID overload on the same CUDA -> CPU -> CUDA round-trip.
+TEST_P(Net_CudaGraphCoherence, SetParamGemmById)
+{
+    const Backend backendId = get<0>(GetParam());
+    const Target targetId = get<1>(GetParam());
+    requireMainGraphSetParamTarget(backendId, targetId);
+
+    double l1 = 0.0, lInf = 0.0;
+    DNNTestLayer::getDefaultThresholds(backendId, targetId, &l1, &lInf);
+
+    const std::string gemmModel = findDataFile("dnn/onnx/models/gemm_setparam.onnx");
+    const int M = 4, K = 8, N = 6;
+    Mat X(M, K, CV_32F);
+    randu(X, -1.f, 1.f);
+    const Mat refW1 = evalMainGraphSetParamCpuRef(gemmModel, X, Mat());
+
     Net netById = readNetFromONNX(gemmModel, ENGINE_OPENCV);
     netById.setPreferableBackend(backendId);
     netById.setPreferableTarget(targetId);
@@ -1003,25 +1034,38 @@ TEST_P(Net_CudaGraphCoherence, SetParamInvalidatesCapturedGraph)
     normAssert(refW1, netById.forward(), "byId_call1_W1", l1, lInf);
     normAssert(refW1, netById.forward(), "byId_call2_record_W1", l1, lInf);
     normAssert(refW1, netById.forward(), "byId_call3_replay_W1", l1, lInf);
-    expectOpBackend(netById, DNN_BACKEND_CUDA);
-    const int gemmId2 = netById.getLayerId("gemm_setparam");
-    ASSERT_GE(gemmId2, 0);
-    const Mat refW1ScalarBias = cpuRef(gemmModel, X, Mat(), B4);
-    ASSERT_GT(cvtest::norm(refW1, refW1ScalarBias, NORM_INF), 0.1);
-    netById.setParam(gemmId2, 1, B4);
-    normAssert(refW1ScalarBias, netById.forward(), "byId_call4_scalar_bias_fallback", l1, lInf);
-    expectOpBackend(netById, DNN_BACKEND_OPENCV);
+    expectMainGraphOpBackend(netById, backendId, DNN_BACKEND_CUDA);
 
-    const Mat refW1VecBias = cpuRef(gemmModel, X, Mat(), B5);
+    const int gemmId = netById.getLayerId("gemm_setparam");
+    ASSERT_GE(gemmId, 0);
+    Mat B4(std::vector<int>{1}, CV_32F, Scalar(2.5f));
+    const Mat refW1ScalarBias = evalMainGraphSetParamCpuRef(gemmModel, X, Mat(), B4);
+    ASSERT_GT(cvtest::norm(refW1, refW1ScalarBias, NORM_INF), 0.1);
+    netById.setParam(gemmId, 1, B4);
+    normAssert(refW1ScalarBias, netById.forward(), "byId_call4_scalar_bias_fallback", l1, lInf);
+    expectMainGraphOpBackend(netById, backendId, DNN_BACKEND_OPENCV);
+
+    Mat B5(std::vector<int>{N}, CV_32F);
+    randu(B5, -1.f, 1.f);
+    const Mat refW1VecBias = evalMainGraphSetParamCpuRef(gemmModel, X, Mat(), B5);
     ASSERT_GT(cvtest::norm(refW1ScalarBias, refW1VecBias, NORM_INF), 0.1);
-    netById.setParam(gemmId2, 1, B5);
+    netById.setParam(gemmId, 1, B5);
     normAssert(refW1VecBias, netById.forward(), "byId_call5_vector_bias_restore", l1, lInf);
-    expectOpBackend(netById, DNN_BACKEND_CUDA);
+    expectMainGraphOpBackend(netById, backendId, DNN_BACKEND_CUDA);
     normAssert(refW1VecBias, netById.forward(), "byId_call6_vector_bias_record", l1, lInf);
     normAssert(refW1VecBias, netById.forward(), "byId_call7_vector_bias_replay", l1, lInf);
-    expectOpBackend(netById, DNN_BACKEND_CUDA);
+    expectMainGraphOpBackend(netById, backendId, DNN_BACKEND_CUDA);
+}
 
-    // Also check Conv2 setParam before and after CUDA Graph capture and replay
+TEST_P(Net_CudaGraphCoherence, SetParamConv2)
+{
+    const Backend backendId = get<0>(GetParam());
+    const Target targetId = get<1>(GetParam());
+    requireMainGraphSetParamTarget(backendId, targetId);
+
+    double l1 = 0.0, lInf = 0.0;
+    DNNTestLayer::getDefaultThresholds(backendId, targetId, &l1, &lInf);
+
     const std::string convModel = findDataFile("dnn/onnx/models/conv_setparam.onnx");
     Mat cW2({4, 3, 3, 3}, CV_32F), cW3({4, 3, 3, 3}, CV_32F);
     randu(cW2, -0.5f, 0.5f);
@@ -1034,9 +1078,9 @@ TEST_P(Net_CudaGraphCoherence, SetParamInvalidatesCapturedGraph)
     Mat cX({1, 3, 6, 6}, CV_32F);
     randu(cX, -1.f, 1.f);
     convNet.setInput(cX);
-    const Mat refConv1 = cpuRef(convModel, cX, Mat());
-    const Mat refConv2 = cpuRef(convModel, cX, cW2);
-    const Mat refConv3 = cpuRef(convModel, cX, cW3);
+    const Mat refConv1 = evalMainGraphSetParamCpuRef(convModel, cX, Mat());
+    const Mat refConv2 = evalMainGraphSetParamCpuRef(convModel, cX, cW2);
+    const Mat refConv3 = evalMainGraphSetParamCpuRef(convModel, cX, cW3);
     ASSERT_GT(cvtest::norm(refConv1, refConv2, NORM_INF), 0.1)
         << "the reference does not see cW2 set by setParam()";
     ASSERT_GT(cvtest::norm(refConv2, refConv3, NORM_INF), 0.1)
@@ -1054,8 +1098,18 @@ TEST_P(Net_CudaGraphCoherence, SetParamInvalidatesCapturedGraph)
     normAssert(refConv3, convNet.forward(), "conv_call5_W3", l1, lInf);
     normAssert(refConv3, convNet.forward(), "conv_call6_record_W3", l1, lInf);
     normAssert(refConv3, convNet.forward(), "conv_call7_replay_W3", l1, lInf);
+}
 
-    // Also check MatMul (3D constant B stays MatMulLayer) with same-Mat in-place weight update.
+TEST_P(Net_CudaGraphCoherence, SetParamMatMul)
+{
+    const Backend backendId = get<0>(GetParam());
+    const Target targetId = get<1>(GetParam());
+    requireMainGraphSetParamTarget(backendId, targetId);
+
+    double l1 = 0.0, lInf = 0.0;
+    DNNTestLayer::getDefaultThresholds(backendId, targetId, &l1, &lInf);
+
+    // 3D constant B stays MatMulLayer; check same-Mat in-place weight update across graph capture/replay.
     const std::string matmulModel = findDataFile("dnn/onnx/models/matmul_3d_init.onnx");
     const int MB = 5, MM = 2, MK = 3, MN = 4;
     Mat mA(std::vector<int>{MB, MM, MK}, CV_32F);
@@ -1075,6 +1129,7 @@ TEST_P(Net_CudaGraphCoherence, SetParamInvalidatesCapturedGraph)
         }
         return out;
     };
+
     Net mmNet = readNetFromONNX(matmulModel, ENGINE_OPENCV);
     mmNet.setPreferableBackend(backendId);
     mmNet.setPreferableTarget(targetId);
@@ -1096,14 +1151,11 @@ TEST_P(Net_CudaGraphCoherence, SetParamInvalidatesCapturedGraph)
     normAssert(refMM2, mmNet.forward(), "matmul_call6_inplace_replay", l1, lInf);
 }
 
-TEST_P(Net_CudaGraphCoherence, ClassicNetSetParamRebuildsBackendNode)
+TEST_P(Net_CudaGraphCoherence, ClassicNetSetParamGemm)
 {
     const Backend backendId = get<0>(GetParam());
     const Target targetId = get<1>(GetParam());
-    if (backendId != DNN_BACKEND_OPENCV && backendId != DNN_BACKEND_CUDA)
-        throw SkipTestException("Tests classic Net setParam weight refresh on OpenCV and CUDA backends");
-    if (targetId == DNN_TARGET_OPENCL_FP16)
-        throw SkipTestException("Gemm layer does not accept CV_16F inputs on OpenCL FP16");
+    requireClassicSetParamTarget(backendId, targetId);
 
     double l1 = 0.0, lInf = 0.0;
     DNNTestLayer::getDefaultThresholds(backendId, targetId, &l1, &lInf);
@@ -1189,11 +1241,24 @@ TEST_P(Net_CudaGraphCoherence, ClassicNetSetParamRebuildsBackendNode)
     ASSERT_GT(cvtest::norm(ref4, ref5, NORM_INF), 0.1);
     net.setParam(id, 1, B5);
     normAssert(ref5, net.forward(), "classic_W3_vector_bias_restore", l1, lInf);
+}
 
-    // Same-Mat in-place mutation on classic MatMul: prepackWeights() must reset last_packed_input_B_data.
-    Mat MW(K, N, CV_32F), MW2(K, N, CV_32F);
+TEST_P(Net_CudaGraphCoherence, ClassicNetSetParamMatMul)
+{
+    const Backend backendId = get<0>(GetParam());
+    const Target targetId = get<1>(GetParam());
+    requireClassicSetParamTarget(backendId, targetId);
+
+    double l1 = 0.0, lInf = 0.0;
+    DNNTestLayer::getDefaultThresholds(backendId, targetId, &l1, &lInf);
+
+    const int M = 3, K = 8, N = 6;
+    Mat X(M, K, CV_32F), MW(K, N, CV_32F), MW2(K, N, CV_32F);
+    randu(X, -1.f, 1.f);
     randu(MW, -1.f, 1.f);
     randu(MW2, -1.f, 1.f);
+
+    // Same-Mat in-place mutation on classic MatMul: prepackWeights() must reset last_packed_input_B_data.
     LayerParams mp;
     mp.type = "MatMul";
     mp.name = "classic_matmul";
