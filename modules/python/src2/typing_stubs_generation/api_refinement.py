@@ -114,6 +114,8 @@ def make_optional_arg(*arg_names: str) -> Callable[[NamespaceNode, SymbolName], 
                 if arg_idx is None:
                     continue
 
+                found_overload_with_arg = True
+
                 # Avoid multiplying optional qualification
                 if isinstance(overload.arguments[arg_idx].type_node, OptionalTypeNode):
                     continue
@@ -121,8 +123,6 @@ def make_optional_arg(*arg_names: str) -> Callable[[NamespaceNode, SymbolName], 
                 overload.arguments[arg_idx].type_node = OptionalTypeNode(
                     cast(TypeNode, overload.arguments[arg_idx].type_node)
                 )
-
-                found_overload_with_arg = True
 
             if not found_overload_with_arg:
                 raise RuntimeError(
