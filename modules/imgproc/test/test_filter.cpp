@@ -588,7 +588,35 @@ void CV_PreCornerDetectTest::prepare_to_validation( int /*test_case_idx*/ )
 
 TEST(Imgproc_Sobel, accuracy) { CV_SobelTest test; test.safe_run(); }
 TEST(Imgproc_SpatialGradient, accuracy) { CV_SpatialGradientTest test; test.safe_run(); }
+
+// Single-column images must not read past column 0 (run under ASan to catch OOB).
+// The source is wrapped around a tightly-sized buffer so there is no padding.
+typedef testing::TestWithParam<testing::tuple<int, int> > Imgproc_SpatialGradient_SingleColumn;
+
+TEST_P(Imgproc_SpatialGradient_SingleColumn, no_oob)
+{
+    const int border = get<0>(GetParam());
+    const int H      = get<1>(GetParam());
+
+    std::vector<uchar> buf(H);
+    for (int i = 0; i < H; i++)
+        buf[i] = (uchar)(i * 37 + 11);
+    Mat src(H, 1, CV_8UC1, buf.data());
+
+    Mat dx, dy, ref_dx, ref_dy;
+    ASSERT_NO_THROW(spatialGradient(src, dx, dy, 3, border));
+    Sobel(src, ref_dx, CV_16SC1, 1, 0, 3, 1, 0, border);
+    Sobel(src, ref_dy, CV_16SC1, 0, 1, 3, 1, 0, border);
+
+    EXPECT_EQ(0, cvtest::norm(dx, ref_dx, NORM_INF));
+    EXPECT_EQ(0, cvtest::norm(dy, ref_dy, NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Imgproc_SpatialGradient_SingleColumn,
+                        testing::Combine(testing::Values(BORDER_DEFAULT, BORDER_REPLICATE),
+                                         testing::Values(1, 2, 5, 33)));
 TEST(Imgproc_Laplace, accuracy) { CV_LaplaceTest test; test.safe_run(); }
+
 TEST(Imgproc_PreCornerDetect, accuracy) { CV_PreCornerDetectTest test; test.safe_run(); }
 
 //////////////////////////////////////////////////////////////////////////////////
