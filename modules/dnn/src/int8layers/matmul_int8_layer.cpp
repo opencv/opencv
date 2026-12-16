@@ -245,10 +245,11 @@ private:
     void forwardInt32(InputArrayOfArrays inputs_arr, OutputArrayOfArrays outputs_arr,
                       OutputArrayOfArrays internals_arr)
     {
-        std::vector<Mat> input, output, internals;
+        std::vector<Mat> input, output;
         inputs_arr.getMatVector(input);
         outputs_arr.getMatVector(output);
-        internals_arr.getMatVector(internals);
+        // by reference: the engine keeps the scratch buffers that are grown here
+        std::vector<Mat>& internals = internals_arr.getMatVecRef();
         internals.resize(std::max(internals.size(), (size_t)(quantize_input ? 2 : 1)));
         const int ninputs = (int)input.size();
         Mat A = input[0];
@@ -266,7 +267,7 @@ private:
             quantizeLayer->forward(std::vector<Mat>(1, A), quantized, noArray());
             aScale = quantized[1].ptr<float>()[0];
             qzp = quantized[2].ptr<uchar>()[0];
-            A = quantized[0];
+            A = internals[1] = quantized[0];
         }
         CV_CheckType(A.type(), A.type() == CV_8UC1 || A.type() == CV_8SC1,
                      "DNN/MatMulInteger: A must be uint8 or int8");
@@ -360,10 +361,7 @@ private:
 
         const uchar* a = A.ptr<uchar>();
         // a layer with runtime output shapes gets other layers' scratch buffers, of any type
-        if (internals[0].type() != CV_32S || internals[0].total() < (size_t)std::max(R, 1)) {
-            rowtermBuf.fit(MatShape({std::max(R, 1)}), CV_32S);
-            internals[0] = rowtermBuf;
-        }
+        internals[0].fit(MatShape({std::max(R, 1)}), CV_32S);
         int* rowterm = internals[0].ptr<int>();
         if (hasCorr) {
             parallel_for_(Range(0, R), [&](const Range& range) {
@@ -611,7 +609,6 @@ private:
     Mat packedB, colsum, corr; // int32 mode
     int packedLayout = -1;     // matMulInt8PackLayout() when packedB was packed
     Mat epilogue;              // per-column scale and bias of the dequant_output mode
-    Mat rowtermBuf;            // the per-row term when the engine gives no internals
     Ptr<DynamicQuantizeLinearLayer> quantizeLayer;  // quantizes A in the quantize_input mode
 };
 
