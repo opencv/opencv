@@ -808,44 +808,55 @@ OCL_INSTANTIATE_TEST_CASE_P(Filter, Deriv3x3_BorderIsolated, Combine(
 
 OCL_TEST(Deriv3x3, BorderWrapSafe)
 {
-    Mat src(32, 32, CV_8UC1);
-    randu(src, 0, 256);
-    UMat usrc = src.getUMat(ACCESS_READ);
+    Mat parent(32, 32, CV_8UC1);
+    randu(parent, 0, 256);
+    UMat uparent = parent.getUMat(ACCESS_READ);
 
-    Mat padded, refSobelFull, refScharrFull, refLapFull;
-    cv::copyMakeBorder(src, padded, 1, 1, 1, 1, BORDER_WRAP);
-    OCL_OFF(cv::Sobel(padded, refSobelFull, CV_8U, 1, 0, 3, 1.0, 0.0, BORDER_ISOLATED));
-    OCL_OFF(cv::Scharr(padded, refScharrFull, CV_8U, 1, 0, 1.0, 0.0, BORDER_ISOLATED));
-    OCL_OFF(cv::Laplacian(padded, refLapFull, CV_8U, 3, 1.0, 0.0, BORDER_ISOLATED));
-    const Mat refSobel = refSobelFull(Rect(1, 1, src.cols, src.rows));
-    const Mat refScharr = refScharrFull(Rect(1, 1, src.cols, src.rows));
-    const Mat refLap = refLapFull(Rect(1, 1, src.cols, src.rows));
+    const Rect rois[] = { Rect(0, 0, 32, 32), Rect(5, 7, 16, 16), Rect(5, 7, 2, 2) };
+    for (size_t ri = 0; ri < sizeof(rois) / sizeof(rois[0]); ++ri)
+    {
+        const Rect& roi = rois[ri];
+        Mat src = (ri == 0) ? parent : parent(roi);
+        UMat usrc = (ri == 0) ? uparent : UMat(uparent, roi);
 
-    const int wrapTypes[] = { BORDER_WRAP, BORDER_WRAP | BORDER_ISOLATED };
-    OCL_ON(
-        if (cv::ocl::useOpenCL())
-        {
-            for (int btype : wrapTypes)
+        Mat padded, refSobelFull, refScharrFull, refLapFull;
+        cv::copyMakeBorder(src, padded, 1, 1, 1, 1, BORDER_WRAP);
+        OCL_OFF(cv::Sobel(padded, refSobelFull, CV_8U, 1, 0, 3, 1.0, 0.0, BORDER_ISOLATED));
+        OCL_OFF(cv::Scharr(padded, refScharrFull, CV_8U, 1, 0, 1.0, 0.0, BORDER_ISOLATED));
+        OCL_OFF(cv::Laplacian(padded, refLapFull, CV_8U, 3, 1.0, 0.0, BORDER_ISOLATED));
+        const Mat refSobel = refSobelFull(Rect(1, 1, src.cols, src.rows));
+        const Mat refScharr = refScharrFull(Rect(1, 1, src.cols, src.rows));
+        const Mat refLap = refLapFull(Rect(1, 1, src.cols, src.rows));
+
+        const int wrapTypes[] = { BORDER_WRAP, BORDER_WRAP | BORDER_ISOLATED };
+        const size_t numTypes = (ri == 0) ? 2 : 1;
+        const size_t startType = (ri == 0) ? 0 : 1;
+        OCL_ON(
+            if (cv::ocl::useOpenCL())
             {
-                UMat uSobel, uScharr, uLap;
-                cv::Sobel(usrc, uSobel, CV_8U, 1, 0, 3, 1.0, 0.0, btype);
-                EXPECT_MAT_NEAR(refSobel, uSobel, 1.0);
-
-                cv::Scharr(usrc, uScharr, CV_8U, 1, 0, 1.0, 0.0, btype);
-                EXPECT_MAT_NEAR(refScharr, uScharr, 1.0);
-
-                try
+                for (size_t ti = startType; ti < startType + numTypes; ++ti)
                 {
-                    cv::Laplacian(usrc, uLap, CV_8U, 3, 1.0, 0.0, btype);
-                    EXPECT_MAT_NEAR(refLap, uLap, 1.0);
-                }
-                catch (const cv::Exception& e)
-                {
-                    EXPECT_EQ(Error::StsAssert, e.code);
+                    const int btype = wrapTypes[ti];
+                    UMat uSobel, uScharr, uLap;
+                    cv::Sobel(usrc, uSobel, CV_8U, 1, 0, 3, 1.0, 0.0, btype);
+                    EXPECT_MAT_NEAR(refSobel, uSobel, 1.0);
+
+                    cv::Scharr(usrc, uScharr, CV_8U, 1, 0, 1.0, 0.0, btype);
+                    EXPECT_MAT_NEAR(refScharr, uScharr, 1.0);
+
+                    try
+                    {
+                        cv::Laplacian(usrc, uLap, CV_8U, 3, 1.0, 0.0, btype);
+                        EXPECT_MAT_NEAR(refLap, uLap, 1.0);
+                    }
+                    catch (const cv::Exception& e)
+                    {
+                        EXPECT_EQ(Error::StsAssert, e.code);
+                    }
                 }
             }
-        }
-    );
+        );
+    }
 }
 
 } } // namespace opencv_test::ocl
