@@ -4093,6 +4093,14 @@ TEST(Core_Arithm, multi_channel_mat_scalar)
     bitwise_xor(src, Scalar(3, 5, 9), expected);
     EXPECT_EQ(0.0, cv::norm(actual, expected, NORM_INF));
 
+    Mat highValue(1, 1, CV_8UC3, Scalar(15, 40, 60));
+    cv::max(src, highValue, actual);
+    cv::max(src, Scalar(15, 40, 60), expected);
+    EXPECT_EQ(0.0, cv::norm(actual, expected, NORM_INF));
+    cv::min(src, value, actual);
+    cv::min(src, Scalar(3, 5, 9), expected);
+    EXPECT_EQ(0.0, cv::norm(actual, expected, NORM_INF));
+
     // UMat output allows the OpenCL implementation to process the Mat scalar.
     UMat usrc, uactual;
     src.copyTo(usrc);
