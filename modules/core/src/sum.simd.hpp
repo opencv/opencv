@@ -356,6 +356,31 @@ static int sum_(const T* src0, const uchar* mask, ST* dst, int len, int cn )
 }
 
 
+// Only the zero/non-zero state of a CV_Bool byte is meaningful: a Mat wrapping an external
+// buffer never passes through saturate_cast<bool>, so the byte can hold any value. Mirrors
+// normL1_Bool, so sum, norm and countNonZero agree.
+static int sumBool( const uchar* src, const uchar* mask, int* dst, int len, int cn )
+{
+    CV_INSTRUMENT_REGION();
+    if( !mask )
+    {
+        for( int i = 0; i < len; i++, src += cn )
+            for( int k = 0; k < cn; k++ )
+                dst[k] += (int)(src[k] != 0);
+        return len;
+    }
+
+    int nzm = 0;
+    for( int i = 0; i < len; i++, src += cn )
+        if( mask[i] )
+        {
+            for( int k = 0; k < cn; k++ )
+                dst[k] += (int)(src[k] != 0);
+            nzm++;
+        }
+    return nzm;
+}
+
 static int sum8u( const uchar* src, const uchar* mask, int* dst, int len, int cn )
 { CV_INSTRUMENT_REGION(); return sum_(src, mask, dst, len, cn); }
 
@@ -374,11 +399,14 @@ static int sum32u( const unsigned* src, const uchar* mask, double* dst, int len,
 static int sum32s( const int* src, const uchar* mask, double* dst, int len, int cn )
 { CV_INSTRUMENT_REGION(); return sum_<int, double, int64>(src, mask, dst, len, cn); }
 
+// The work type is double rather than a wider integer, as used for the 32-bit depths above: the
+// unrolled step adds four elements together before the accumulator sees them, and no integer type
+// is wide enough to hold that partial sum for 64-bit inputs.
 static int sum64u( const uint64* src, const uchar* mask, double* dst, int len, int cn )
-{ CV_INSTRUMENT_REGION(); return sum_(src, mask, dst, len, cn); }
+{ CV_INSTRUMENT_REGION(); return sum_<uint64, double, double>(src, mask, dst, len, cn); }
 
 static int sum64s( const int64* src, const uchar* mask, double* dst, int len, int cn )
-{ CV_INSTRUMENT_REGION(); return sum_(src, mask, dst, len, cn); }
+{ CV_INSTRUMENT_REGION(); return sum_<int64, double, double>(src, mask, dst, len, cn); }
 
 static int sum32f( const float* src, const uchar* mask, double* dst, int len, int cn )
 { CV_INSTRUMENT_REGION(); return sum_(src, mask, dst, len, cn); }
@@ -411,7 +439,7 @@ SumFunc getSumFunc(int depth)
         sumWrap<double, double, sum64f>,
         sumWrap<hfloat, float, sum16f>,
         sumWrap<bfloat, float, sum16bf>,
-        0,
+        sumWrap<uchar, int, sumBool>,
         sumWrap<uint64, double, sum64u>,
         sumWrap<int64, double, sum64s>,
         sumWrap<unsigned, double, sum32u>,

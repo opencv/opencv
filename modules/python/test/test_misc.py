@@ -585,6 +585,21 @@ class Arguments(NewOpenCVTests):
             with self.assertRaises((TypeError), msg=get_no_exception_msg(not_convertible)):
                 _ = cv.utils.dumpString(not_convertible)
 
+    @unittest.skipIf(sys.version_info[0] < 3, 'lone surrogates need Python 3 str')
+    def test_parse_to_string_not_encodable(self):
+        # A lone surrogate can't be encoded as UTF-8; this used to crash the interpreter
+        not_encodable = 'a\udcff'
+        for func in (cv.utils.dumpString, cv.utils.dumpCString):
+            with self.assertRaises(UnicodeEncodeError, msg=get_no_exception_msg(not_encodable)):
+                _ = func(not_encodable)
+        # Functions with several overloads report the encoding error through cv.error
+        for call in (lambda: cv.putText(np.zeros((8, 8), np.uint8), not_encodable, (0, 7),
+                                        cv.FONT_HERSHEY_SIMPLEX, 0.3, 255),
+                     lambda: cv.imread(not_encodable),
+                     lambda: cv.imwrite(not_encodable, np.zeros((2, 2), np.uint8))):
+            with self.assertRaises((cv.error, UnicodeEncodeError), msg=get_no_exception_msg(not_encodable)):
+                call()
+
     def test_parse_to_rect_convertible(self):
         Rect = namedtuple('Rect', ('x', 'y', 'w', 'h'))
         try_to_convert = partial(self._try_to_convert, cv.utils.dumpRect)
@@ -1011,6 +1026,27 @@ class AlgorithmImplHit(NewOpenCVTests):
     def test_callable(self):
         res = cv.getDefaultAlgorithmHint()
         self.assertTrue(res is not None)
+
+
+class CopyMakeBorderTest(NewOpenCVTests):
+
+    def test_copy_make_border_with_values(self):
+        image = np.arange(3 * 4 * 9, dtype=np.uint8).reshape(3, 4, 9)
+        values = (-20.5, 1.25, 2.75, 3., 4., 5., 6., 254.75, 300.)
+        backing = np.empty((7, 8, 9), dtype=np.uint8)
+        dst = backing[1:-1, 1:-1]
+
+        expected = np.empty_like(dst)
+        expected[...] = [0, 1, 3, 3, 4, 5, 6, 255, 255]
+        expected[1:-1, 1:-1] = image
+        for border_values in (values, np.array(values)):
+            with self.subTest(type=type(border_values)):
+                dst.fill(231)
+                result = cv.copyMakeBorderWithBorderValues(image, 1, 1, 1, 1,
+                                                           cv.BORDER_CONSTANT, border_values, dst=dst)
+                self.assertIs(result, dst)
+                np.testing.assert_array_equal(result, expected)
+
 
 if __name__ == '__main__':
     NewOpenCVTests.bootstrap()
