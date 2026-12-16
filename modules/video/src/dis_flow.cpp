@@ -49,6 +49,9 @@
 #endif
 #include "opencv2/core/hal/intrin.hpp"
 #if CV_AVX512_SKX
+#if CV_SIMD_WIDTH != 32
+#error "Invalid build configuration"
+#endif
 #undef CV__SIMD_FORCE_WIDTH
 #endif
 #include "opencl_kernels_video.hpp"
