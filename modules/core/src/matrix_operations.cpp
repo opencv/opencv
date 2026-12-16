@@ -812,11 +812,11 @@ void cv::reduce(InputArray _src, OutputArray _dst, int dim, int op, int dtype)
                op == REDUCE_MIN || op == REDUCE_AVG ||
                op == REDUCE_SUM2);
 
-    // A 1D Mat has a single axis to reduce along. Normalize it before the OCL
-    // path so the OpenCL and CPU backends reduce over the same axis.
-    if (_src.dims() == 1)
+    // A 0-D or 1D Mat has a single axis to reduce along. Normalize it before
+    // the OCL path so the OpenCL and CPU backends reduce over the same axis.
+    if (_src.dims() <= 1)
     {
-        CV_CheckEQ(dim, 0, "reduce: dim is out of range for a 1D input");
+        CV_CheckEQ(dim, 0, "reduce: dim is out of range for a 0-D or 1D input");
         dim = 1;
     }
 
@@ -837,7 +837,7 @@ void cv::reduce(InputArray _src, OutputArray _dst, int dim, int op, int dtype)
     {
         if (src.dims <= 1)
         {
-            // dim has already been normalized to 1 for 1D input above.
+            // dim has already been normalized to 1 for a 0-D or 1D input above.
             src = src.reshape(cn, {1, src.cols});
             dim = 1;
         }

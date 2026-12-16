@@ -3719,11 +3719,10 @@ TEST(Core_Mat, ScalarChannelsCheck)
     Mat m8u(4, 4, CV_8UC(8));
     EXPECT_NO_THROW(m8u = Scalar::all(0));
     EXPECT_THROW(m8u = Scalar::all(1), cv::Exception);
+}
 
-// 1D Mats must stay 1D through output-producing operations. The defect class was
-// confirmed by issues #30703/#30705/#30713/#30777 and the merged fix
-// "core: keep 1D Mat 1D in cv::flip" (#30778); these tests extend the same
-// contract to transpose, repeat and reduce on the 5.x branch.
+// 1D Mat inputs must stay 1D through operations that produce their own output
+// (transpose, single-row repeat); reduce keeps returning a 1x1 2D Mat.
 static Mat make1DMat(int n)
 {
     Mat m(1, &n, CV_32F);
@@ -3844,6 +3843,16 @@ TEST(Core_1DMat, reduceKeeps2D1x1UMat)
     EXPECT_EQ(1, dst.cols);
     Mat h = dst.getMat(ACCESS_READ);
     EXPECT_EQ(10.f, h.at<float>(0, 0));
+}
+
+TEST(Core_1DMat, reduceRejectsZeroDimInputWithNonZeroAxis)
+{
+    // A 0-D input has one axis (dim 0) too, so dim 1 stays out of range.
+    Mat src;
+    ASSERT_EQ(0, src.dims);
+
+    Mat dst;
+    EXPECT_THROW(cv::reduce(src, dst, 1, REDUCE_SUM, CV_32F), cv::Exception);
 }
 
 TEST(Core_1DMat, reduceKeeps2D1x1ForCV16F)
