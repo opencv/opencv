@@ -308,17 +308,17 @@ calcHist_( std::vector<uchar*>& _ptrs, const std::vector<int>& _deltas,
                             if( !exactFloatMapping )
                             {
                                 idx_lo = v_combine_low(
-                                    v_floor(v_add(v_mul(v_cvt_f64(flo), vda), vdb)),
-                                    v_floor(v_add(v_mul(v_cvt_f64_high(flo), vda), vdb)));
+                                    v_trunc(v_add(v_mul(v_cvt_f64(flo), vda), vdb)),
+                                    v_trunc(v_add(v_mul(v_cvt_f64_high(flo), vda), vdb)));
                                 idx_hi = v_combine_low(
-                                    v_floor(v_add(v_mul(v_cvt_f64(fhi), vda), vdb)),
-                                    v_floor(v_add(v_mul(v_cvt_f64_high(fhi), vda), vdb)));
+                                    v_trunc(v_add(v_mul(v_cvt_f64(fhi), vda), vdb)),
+                                    v_trunc(v_add(v_mul(v_cvt_f64_high(fhi), vda), vdb)));
                             }
                             else
 #endif
                             {
-                                idx_lo = v_floor(v_fma(flo, va, vb));
-                                idx_hi = v_floor(v_fma(fhi, va, vb));
+                                idx_lo = v_trunc(v_fma(flo, va, vb));
+                                idx_hi = v_trunc(v_fma(fhi, va, vb));
                             }
                             idx_lo = v_max(vi0, v_min(visz, idx_lo));
                             idx_hi = v_max(vi0, v_min(visz, idx_hi));
