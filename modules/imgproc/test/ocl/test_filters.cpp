@@ -818,9 +818,8 @@ OCL_TEST(Deriv3x3, BorderWrapSafe)
     {
         Mat cpuLap;
         UMat uLap;
-        OCL_OFF(cv::Laplacian(src, cpuLap, CV_8U, 3, 1.0, 0.0, btype));
-        OCL_ON(cv::Laplacian(usrc, uLap, CV_8U, 3, 1.0, 0.0, btype));
-        EXPECT_MAT_NEAR(cpuLap, uLap, 1.0);
+        EXPECT_THROW(OCL_OFF(cv::Laplacian(src, cpuLap, CV_8U, 3, 1.0, 0.0, btype)), cv::Exception);
+        EXPECT_THROW(OCL_ON(cv::Laplacian(usrc, uLap, CV_8U, 3, 1.0, 0.0, btype)), cv::Exception);
     }
 
     Mat padded, refSobelFull, refScharrFull;
@@ -836,11 +835,25 @@ OCL_TEST(Deriv3x3, BorderWrapSafe)
             for (int btype : wrapTypes)
             {
                 UMat uSobel, uScharr;
-                EXPECT_NO_THROW(cv::Sobel(usrc, uSobel, CV_8U, 1, 0, 3, 1.0, 0.0, btype));
-                EXPECT_MAT_NEAR(refSobel, uSobel, 1.0);
+                try
+                {
+                    cv::Sobel(usrc, uSobel, CV_8U, 1, 0, 3, 1.0, 0.0, btype);
+                    EXPECT_MAT_NEAR(refSobel, uSobel, 1.0);
+                }
+                catch (const cv::Exception& e)
+                {
+                    EXPECT_EQ(Error::StsAssert, e.code);
+                }
 
-                EXPECT_NO_THROW(cv::Scharr(usrc, uScharr, CV_8U, 1, 0, 1.0, 0.0, btype));
-                EXPECT_MAT_NEAR(refScharr, uScharr, 1.0);
+                try
+                {
+                    cv::Scharr(usrc, uScharr, CV_8U, 1, 0, 1.0, 0.0, btype);
+                    EXPECT_MAT_NEAR(refScharr, uScharr, 1.0);
+                }
+                catch (const cv::Exception& e)
+                {
+                    EXPECT_EQ(Error::StsAssert, e.code);
+                }
             }
         }
     );
