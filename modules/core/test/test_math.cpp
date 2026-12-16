@@ -3253,6 +3253,95 @@ TEST(Core_MulTransposed, accuracy) { Core_MulTransposedTest test; test.safe_run(
 TEST(Core_Transform, accuracy) { Core_TransformTest test; test.safe_run(); }
 TEST(Core_TransformLarge, accuracy) { Core_TransformLargeTest test; test.safe_run(); }
 TEST(Core_PerspectiveTransform, accuracy) { Core_PerspectiveTransformTest test; test.safe_run(); }
+
+TEST(Core_Transform, fixedPointStripes)
+{
+    const Matx34f matrix(2.f, -1.f, 0.f, 13.f,
+                         0.f, 1.f, 1.f, -20.f,
+                         1.f, 0.f, -1.f, 30.f);
+    // An odd number of pixels exercises the scalar tail after multiple stripes.
+    Mat src(3, 65549, CV_8UC3);
+    RNG(29097).fill(src, RNG::UNIFORM, 0, 256);
+    Mat dst(src.size(), src.type(), Scalar::all(0));
+    cv::transform(src, dst, matrix);
+
+    Mat expected(src.size(), src.type());
+    for (int y = 0; y < src.rows; ++y)
+    {
+        const Vec3b* in = src.ptr<Vec3b>(y);
+        Vec3b* out = expected.ptr<Vec3b>(y);
+        for (int x = 0; x < src.cols; ++x)
+        {
+            const Vec3b& p = in[x];
+            out[x] = Vec3b(saturate_cast<uchar>(2 * p[0] - p[1] + 13),
+                           saturate_cast<uchar>(p[1] + p[2] - 20),
+                           saturate_cast<uchar>(p[0] - p[2] + 30));
+        }
+    }
+    EXPECT_EQ(0., cvtest::norm(expected, dst, NORM_INF));
+}
+
+TEST(Core_Transform, fixedPointAccumulatorRange)
+{
+    const Matx34f matrix(31.f, 31.f, 8191.f, 8191.f,
+                         -31.f, -31.f, -8191.f, -8191.f,
+                         0.f, 0.f, 0.f, 127.f);
+    Mat src(1, 67, CV_8UC3, Scalar::all(255)), dst;
+    cv::transform(src, dst, matrix);
+    Mat expected(src.size(), src.type(), Scalar(255, 0, 127));
+    EXPECT_EQ(0., cvtest::norm(expected, dst, NORM_INF));
+}
+
+template<typename T> static void testPerspectiveTransformDenominator()
+{
+    const T eps = T(FLT_EPSILON);
+    const T aboveEps = std::nextafter(eps, T(1));
+    const T inf = std::numeric_limits<T>::infinity();
+    const T xValues[] = {0, eps, -eps, aboveEps, -aboveEps, T(1),
+                         std::numeric_limits<T>::quiet_NaN()};
+
+    for (int scn = 2; scn <= 3; ++scn)
+        for (int dcn = 2; dcn <= scn; ++dcn)
+        {
+            SCOPED_TRACE(cv::format("%d -> %d", scn, dcn));
+            Mat matrix = Mat::zeros(dcn + 1, scn + 1, CV_64F);
+            matrix.at<double>(0, 1) = std::numeric_limits<double>::infinity();
+            matrix.at<double>(1, 1) = 2.;
+            matrix.at<double>(1, scn) = -1.;
+            if (dcn == 3)
+                matrix.at<double>(2, 2) = 1.;
+            matrix.at<double>(dcn, 0) = 1.;
+
+            Mat src(1, 67, CV_MAKETYPE(traits::Depth<T>::value, scn)), dst;
+            T* points = src.ptr<T>();
+            for (int i = 0; i < src.cols; ++i)
+            {
+                points[i * scn] = xValues[i % (sizeof(xValues) / sizeof(xValues[0]))];
+                points[i * scn + 1] = T(2);
+                if (scn == 3)
+                    points[i * scn + 2] = T(4);
+            }
+            cv::perspectiveTransform(src, dst, matrix);
+
+            const T* actual = dst.ptr<T>();
+            for (int i = 0; i < src.cols; ++i)
+            {
+                const T w = points[i * scn];
+                const bool valid = std::abs(w) > eps;
+                const double inv = valid ? 1. / w : 0.;
+                EXPECT_EQ(valid ? std::copysign(inf, w) : T(0), actual[i * dcn]) << i;
+                EXPECT_EQ(T(3. * inv), actual[i * dcn + 1]) << i;
+                if (dcn == 3)
+                {
+                    EXPECT_EQ(T(4. * inv), actual[i * dcn + 2]) << i;
+                }
+            }
+        }
+}
+
+TEST(Core_PerspectiveTransform, denominator32f) { testPerspectiveTransformDenominator<float>(); }
+TEST(Core_PerspectiveTransform, denominator64f) { testPerspectiveTransformDenominator<double>(); }
+
 TEST(Core_Pow, accuracy) { Core_PowTest test; test.safe_run(); }
 TEST(Core_SolveLinearSystem, accuracy) { Core_SolveTest test; test.safe_run(); }
 TEST(Core_SVD, accuracy) { Core_SVDTest test; test.safe_run(); }
