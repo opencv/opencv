@@ -2098,16 +2098,34 @@ bool _OutputArray::create(const _InputArray& like, const MatShape& shape, int mt
 
     const accel::Device device = accel::getDevice(ref);
     const MatAllocator* refAlloc = device.empty() ? umatAllocator(ref) : 0;
-    if (!isSameUMatMemory(u, ref))
-        u.release();
-    u.allocator = (device.empty() && refAlloc != UMat::getStdAllocator())
-                  ? const_cast<MatAllocator*>(refAlloc) : 0;
+    MatAllocator* const targetAlloc = (device.empty() && refAlloc != UMat::getStdAllocator())
+                                      ? const_cast<MatAllocator*>(refAlloc) : 0;
 
+    if (isSameUMatMemory(u, ref) && !u.empty() && u.type() == mtype)
+    {
+        const int size0 = shape.dims > 0 ? shape[0] : 1;
+        const int size1 = shape.dims > 1 ? shape[1] : 1;
+        if (u.shape() == shape ||
+            (k == _InputArray::UMAT && shape.dims <= 2 && u.dims <= 2 && u.rows == size0 && u.cols == size1))
+        {
+            u.allocator = targetAlloc;
+            return true;
+        }
+    }
+
+    // Allocate into a temporary first so that if allocation falls back to another allocator
+    // (e.g. OpenCL falling back to host memory), u keeps its existing buffer untouched for CPU fallback.
+    UMat tmp;
+    tmp.usageFlags = u.usageFlags;
+    tmp.allocator = targetAlloc;
     if (device.empty())
-        create(shape, mtype, i);
+        tmp.create(shape, mtype);
     else
-        u.createOn(device, shape, mtype);
-    return isSameUMatMemory(u, ref);
+        tmp.createOn(device, shape, mtype);
+    if (!isSameUMatMemory(tmp, ref))
+        return false;
+    u = tmp;
+    return true;
 }
 
 void _OutputArray::fit(int d, const int* sizes, int mtype, int i,

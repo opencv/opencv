@@ -1093,7 +1093,12 @@ static void arithmIntoDepth(int op, InputArray x, InputArray y, OutputArray z, i
 
 // Mat-Mat arithmetic into another depth takes its vector width from the inputs and from an output it keeps, so the
 // kernel stays vectorized and still fits an output region that starts one element in.
-TEST_F(Core_Accel, opencl_arithm_into_another_depth_matches_the_cpu)
+class Core_Accel_OpenCL_ArithmDepth : public Core_Accel,
+    public testing::WithParamInterface<std::tuple<int, int> >
+{
+};
+
+TEST_P(Core_Accel_OpenCL_ArithmDepth, opencl_arithm_into_another_depth_matches_the_cpu)
 {
     if (!cv::ocl::haveOpenCL())
         throw SkipTestException("OpenCL is not available");
@@ -1101,6 +1106,8 @@ TEST_F(Core_Accel, opencl_arithm_into_another_depth_matches_the_cpu)
     if (!cv::ocl::useOpenCL())
         throw SkipTestException("OpenCL is not active");
 
+    const int op = std::get<0>(GetParam());
+    const int ddepth = std::get<1>(GetParam());
     static const char* const names[] = {"add", "subtract", "multiply", "divide", "addWeighted"};
     const Mat a = randomMat(Size(64, 9), CV_8UC1);
     Mat b = randomMat(Size(64, 9), CV_8UC1);
@@ -1108,27 +1115,25 @@ TEST_F(Core_Accel, opencl_arithm_into_another_depth_matches_the_cpu)
     UMat ua, ub;
     a.copyTo(ua);
     b.copyTo(ub);
-    for (int ddepth : {CV_16S, CV_32F})
-    {
-        UMat big(a.rows, a.cols + 1, ddepth, Scalar::all(0));
-        UMat region = big(Rect(1, 0, a.cols, a.rows));
-        for (int op = 0; op < 5; op++)
-        {
-            const double eps = op < 2 ? 0 : (ddepth == CV_32F ? 1e-4 : 1);
-            Mat expected;
-            arithmIntoDepth(op, a, b, expected, ddepth);
-            UMat fresh;
-            arithmIntoDepth(op, ua, ub, fresh, ddepth);
-            EXPECT_LE(cvtest::norm(expected, toHost(fresh), NORM_INF), eps)
-                << names[op] << ", depth " << ddepth << ", new output";
-            arithmIntoDepth(op, ua, ub, region, ddepth);
-            EXPECT_LE(cvtest::norm(expected, toHost(region), NORM_INF), eps)
-                << names[op] << ", depth " << ddepth << ", region output";
-        }
-        EXPECT_EQ(0, cvtest::norm(Mat::zeros(a.rows, 1, ddepth), toHost(big.col(0)), NORM_INF))
-            << "depth " << ddepth << ": the column left of the region";
-    }
+
+    UMat big(a.rows, a.cols + 1, ddepth, Scalar::all(0));
+    UMat region = big(Rect(1, 0, a.cols, a.rows));
+    const double eps = op < 2 ? 0 : (ddepth == CV_32F ? 1e-4 : 1);
+    Mat expected;
+    arithmIntoDepth(op, a, b, expected, ddepth);
+    UMat fresh;
+    arithmIntoDepth(op, ua, ub, fresh, ddepth);
+    EXPECT_LE(cvtest::norm(expected, toHost(fresh), NORM_INF), eps)
+        << names[op] << ", depth " << ddepth << ", new output";
+    arithmIntoDepth(op, ua, ub, region, ddepth);
+    EXPECT_LE(cvtest::norm(expected, toHost(region), NORM_INF), eps)
+        << names[op] << ", depth " << ddepth << ", region output";
+    EXPECT_EQ(0, cvtest::norm(Mat::zeros(a.rows, 1, ddepth), toHost(big.col(0)), NORM_INF))
+        << names[op] << ", depth " << ddepth << ": the column left of the region";
 }
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_Accel_OpenCL_ArithmDepth,
+    testing::Combine(testing::Range(0, 5), testing::Values(CV_16S, CV_32F)));
 
 TEST_F(Core_Accel, merge_and_split_inplace_aliasing_umats)
 {
@@ -1301,6 +1306,22 @@ TEST_F(Core_Accel, output_created_where_like_is)
             EXPECT_EQ((MatAllocator*)0, u.allocator);
             {
                 ScopedUseOpenCL off(false);
+                // When OpenCL allocation falls back to host memory, create(like) must return false
+                // without replacing existing buffers (protecting in-place and masked CPU fallbacks).
+                UMat inplace = oclRef.clone();
+                const UMatData* inplaceData = inplace.u;
+                EXPECT_FALSE(_OutputArray(inplace).create(oclRef, oclRef.shape(), CV_32FC3));
+                EXPECT_EQ(inplaceData, inplace.u);
+                EXPECT_EQ(CV_8UC3, inplace.type());
+                EXPECT_EQ(0, cvtest::norm(host, toHost(inplace), NORM_INF));
+
+                UMat foreignMasked = host.upload(d);
+                const UMatData* foreignData = foreignMasked.u;
+                EXPECT_FALSE(_OutputArray(foreignMasked).create(oclRef, oclRef.shape(), oclRef.type()));
+                EXPECT_EQ(foreignData, foreignMasked.u);
+                EXPECT_EQ(d, accel::getDevice(foreignMasked));
+                EXPECT_EQ(0, cvtest::norm(host, toHost(foreignMasked), NORM_INF));
+
                 u.create(Size(25, 17), CV_8UC3);
                 EXPECT_EQ(Mat::getDefaultAllocator(), u.u->currAllocator);
             }
@@ -1510,6 +1531,23 @@ TEST_F(Core_Accel, opencl_output_follows_opencl_inputs)
         cv::inRange(regular(f), Scalar(64.0), Scalar(192.0), rangeOut);
         EXPECT_TRUE(onOpenCL(rangeOut)) << "inRange follows input";
         EXPECT_EQ(0, cvtest::norm(expected, toHost(rangeOut), NORM_INF)) << "inRange follows input";
+
+        // Two-channel 8-bit inRange with array bounds and even widths (exercises KERCN == 4, CN == 2).
+        for (int w : {30, 32})
+        {
+            const Mat src2 = randomMat(Size(w, 17), CV_8UC2);
+            Mat lo2(Size(w, 17), CV_8UC2), hi2(Size(w, 17), CV_8UC2);
+            randu(lo2, 0, 140);
+            randu(hi2, 115, 255);
+            Mat exp2;
+            cv::inRange(src2, lo2, hi2, exp2);
+            ASSERT_GT(cv::countNonZero(exp2), 0);
+            ASSERT_LT(cv::countNonZero(exp2), static_cast<int>(exp2.total()));
+            UMat out2 = deviceOutput(src2.size(), CV_8UC1);
+            cv::inRange(regular(src2), regular(lo2), regular(hi2), out2);
+            EXPECT_TRUE(onOpenCL(out2)) << "inRange CV_8UC2 array bounds w=" << w;
+            EXPECT_EQ(0, cvtest::norm(exp2, toHost(out2), NORM_INF)) << "inRange CV_8UC2 array bounds w=" << w;
+        }
     }
     // In-place UMat scalar aliasing in add and compare
     {
