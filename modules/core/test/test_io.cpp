@@ -2505,6 +2505,13 @@ TEST(Core_InputOutput, filestorage_yaml_escape_string)
     EXPECT_EQ(String("\xf0\x9f\x98\x80"), (String)reader_esc["supp"]);
     EXPECT_EQ(String("\xf0\x9f\x98\x80"), (String)reader_esc["surr"]);
 
+    // the emitter measures with strlen, so a value is truncated at its first NUL
+    FileStorage nul_writer("test.yml", FileStorage::WRITE | FileStorage::MEMORY);
+    nul_writer << "text" << (String)reader_esc["nul"];
+    const String nul_yaml = nul_writer.releaseAndGetString();
+    FileStorage nul_reader(nul_yaml, FileStorage::READ | FileStorage::MEMORY);
+    EXPECT_EQ(String("a"), (String)nul_reader["text"]);
+
     const char* bad_inputs[] = {
         "%YAML:1.0\n---\nv: \"\\x-1Z\"\n",
         "%YAML:1.0\n---\nv: \"\\x 1Z\"\n",
@@ -2515,7 +2522,9 @@ TEST(Core_InputOutput, filestorage_yaml_escape_string)
         "%YAML:1.0\n---\nv: \"\\q\"\n",
         "%YAML:1.0\n---\nv: \"\\u123Z\"\n",
         "%YAML:1.0\n---\nv: \"\\uD800\"\n",
+        "%YAML:1.0\n---\nv: \"\\uD800\\u0041\"\n",
         "%YAML:1.0\n---\nv: \"\\uDC00\"\n",
+        "%YAML:1.0\n---\nv: \"\\U0000D800\"\n",
         "%YAML:1.0\n---\nv: \"\\U00110000\"\n",
     };
     for (const char* bad : bad_inputs)

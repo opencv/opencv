@@ -22,6 +22,30 @@ static inline int parseHexDigit(char c)
     return -1;
 }
 
+static inline void appendUtf8(char* buf, int& len, uint32_t cp)
+{
+    if( cp <= 0x7Fu )
+        buf[len++] = (char)cp;
+    else if( cp <= 0x7FFu )
+    {
+        buf[len++] = (char)(0xC0u | (cp >> 6));
+        buf[len++] = (char)(0x80u | (cp & 0x3Fu));
+    }
+    else if( cp <= 0xFFFFu )
+    {
+        buf[len++] = (char)(0xE0u | (cp >> 12));
+        buf[len++] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+        buf[len++] = (char)(0x80u | (cp & 0x3Fu));
+    }
+    else
+    {
+        buf[len++] = (char)(0xF0u | (cp >> 18));
+        buf[len++] = (char)(0x80u | ((cp >> 12) & 0x3Fu));
+        buf[len++] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+        buf[len++] = (char)(0x80u | (cp & 0x3Fu));
+    }
+}
+
 class YAMLEmitter : public FileStorageEmitter
 {
 public:
@@ -624,8 +648,10 @@ public:
                     else if( c == '\\' )
                     {
                         d = *++ptr;
+                        // \' is not a YAML escape; accepted so files from older OpenCV still load
                         if( d == '\"' || d == '\\' || d == '\'' || d == '/' || d == ' ' || d == '\t' )
                             buf[len++] = d;
+                        // the emitter uses strlen, so a NUL read here cannot be written back
                         else if( d == '0' )
                             buf[len++] = '\0';
                         else if( d == 'a' )
@@ -645,27 +671,13 @@ public:
                         else if( d == 'e' )
                             buf[len++] = (char)0x1b;
                         else if( d == 'N' )
-                        {
-                            buf[len++] = (char)0xc2;
-                            buf[len++] = (char)0x85;
-                        }
+                            appendUtf8(buf, len, 0x85u);
                         else if( d == '_' )
-                        {
-                            buf[len++] = (char)0xc2;
-                            buf[len++] = (char)0xa0;
-                        }
+                            appendUtf8(buf, len, 0xA0u);
                         else if( d == 'L' )
-                        {
-                            buf[len++] = (char)0xe2;
-                            buf[len++] = (char)0x80;
-                            buf[len++] = (char)0xa8;
-                        }
+                            appendUtf8(buf, len, 0x2028u);
                         else if( d == 'P' )
-                        {
-                            buf[len++] = (char)0xe2;
-                            buf[len++] = (char)0x80;
-                            buf[len++] = (char)0xa9;
-                        }
+                            appendUtf8(buf, len, 0x2029u);
                         // \xNN, \uNNNN and \UNNNNNNNN name a code point, stored UTF-8 encoded
                         else if( d == 'x' || d == 'u' || d == 'U' )
                         {
@@ -702,28 +714,7 @@ public:
                                 CV_PARSE_ERROR_CPP( "Invalid Unicode code point" );
                             }
 
-                            if( cp <= 0x7Fu )
-                            {
-                                buf[len++] = (char)cp;
-                            }
-                            else if( cp <= 0x7FFu )
-                            {
-                                buf[len++] = (char)(0xC0u | (cp >> 6));
-                                buf[len++] = (char)(0x80u | (cp & 0x3Fu));
-                            }
-                            else if( cp <= 0xFFFFu )
-                            {
-                                buf[len++] = (char)(0xE0u | (cp >> 12));
-                                buf[len++] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
-                                buf[len++] = (char)(0x80u | (cp & 0x3Fu));
-                            }
-                            else
-                            {
-                                buf[len++] = (char)(0xF0u | (cp >> 18));
-                                buf[len++] = (char)(0x80u | ((cp >> 12) & 0x3Fu));
-                                buf[len++] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
-                                buf[len++] = (char)(0x80u | (cp & 0x3Fu));
-                            }
+                            appendUtf8(buf, len, cp);
                         }
                         else
                         {
