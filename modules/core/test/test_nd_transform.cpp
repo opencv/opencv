@@ -580,34 +580,27 @@ typedef testing::TestWithParam<tuple<perf::MatType, int> > Core_Flip_Depths;
 TEST_P(Core_Flip_Depths, keeps_bits)
 {
     const int type = get<0>(GetParam()), flipCode = get<1>(GetParam());
-    const size_t esz = CV_ELEM_SIZE(type);
-    const auto bytes = [esz](const Mat& m) { return Mat(m.rows, (int)(m.cols * esz), CV_8U, m.data, m.step); };
+    // Random bytes, so that NaN payloads are among the floating values.
+    const Mat src = randomArray(theRNG(), {33, 67}, type, true);
 
-    // Random bytes, so that NaN payloads are among the floating values, in a submatrix.
-    Mat buf(37, 71, type);
-    Mat all = bytes(buf);
-    theRNG().fill(all, RNG::UNIFORM, 0, 256);
-    const Mat src = buf(Rect(1, 1, 67, 33));
-
-    Mat expected(src.size(), type);
-    for (int y = 0; y < src.rows; y++)
-        for (int x = 0; x < src.cols; x++)
-            memcpy(expected.ptr(y) + x * esz,
-                   src.ptr(flipCode <= 0 ? src.rows - 1 - y : y) + (flipCode != 0 ? src.cols - 1 - x : x) * esz, esz);
+    Mat expected = src;
+    if (flipCode <= 0)
+        expected = refFlip(expected, 0);
+    if (flipCode != 0)
+        expected = refFlip(expected, 1);
 
     Mat dst;
     cv::flip(src, dst, flipCode);
-    ASSERT_EQ(type, dst.type());
-    EXPECT_SAME(bytes(expected), bytes(dst));
+    EXPECT_SAME(expected, dst);
 
     Mat inplace = src.clone();
     cv::flip(inplace, inplace, flipCode);
-    EXPECT_SAME(bytes(expected), bytes(inplace));
+    EXPECT_SAME(expected, inplace);
 }
 
 INSTANTIATE_TEST_CASE_P(/**/, Core_Flip_Depths, testing::Combine(
-    testing::Values(CV_BoolC1, CV_BoolC3, CV_16FC1, CV_16FC2, CV_16FC3, CV_16FC4, CV_16FC(5), CV_16BFC1,
-                    CV_16BFC3, CV_32UC1, CV_32UC3, CV_32UC4, CV_64UC1, CV_64SC3),
+    testing::Values(CV_BoolC1, CV_BoolC3, CV_8F_E4M3FNC1, CV_8F_E4M3FNUZC3, CV_16FC1, CV_16FC2, CV_16FC3, CV_16FC4,
+                    CV_16FC(5), CV_16BFC1, CV_16BFC3, CV_32UC1, CV_32UC3, CV_32UC4, CV_64UC1, CV_64SC3),
     testing::Values(-1, 0, 1)));
 
 }} // namespace
