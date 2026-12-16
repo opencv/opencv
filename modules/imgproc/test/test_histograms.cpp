@@ -73,6 +73,27 @@ TEST(Imgproc_Hist_Calc, calcHist_regression_11544)
     }
 }
 
+TEST(Imgproc_Hist_BackProject, packed_3d_histogram)
+{
+    Mat image(1, 2, CV_8UC3);
+    image.at<Vec3b>(0, 0) = Vec3b(10, 20, 30);
+    image.at<Vec3b>(0, 1) = Vec3b(10, 20, 130);
+
+    const std::vector<Mat> images{image};
+    const std::vector<int> channels{0, 1, 2};
+    const std::vector<float> ranges{0, 256, 0, 256, 0, 256};
+    Mat histogram = Mat::zeros(2, 2, CV_32FC2);
+    histogram.at<Vec2f>(0, 0)[0] = 1.0f;
+
+    Mat backProject;
+    cv::calcBackProject(images, channels, histogram, backProject, ranges, 255.0);
+
+    ASSERT_EQ(Size(2, 1), backProject.size());
+    ASSERT_EQ(CV_8UC1, backProject.type());
+    EXPECT_EQ(255, backProject.at<uchar>(0, 0));
+    EXPECT_EQ(0, backProject.at<uchar>(0, 1));
+}
+
 TEST(Imgproc_Hist_Calc, badarg)
 {
     const int channels[] = {0};
