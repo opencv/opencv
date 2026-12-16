@@ -2938,4 +2938,23 @@ TEST(Core_InputOutput, filestorage_64s_real_values)
     }
 }
 
+TEST(Core_InputOutput, filestorage_getDefaultObjectName_long_name)
+{
+    // A file name with no path separator and no extension is its own base name,
+    // and a leading '_' is prepended because it does not start with a letter, so
+    // the result is one character longer than the input. 1031 is the last length
+    // that fits in the AutoBuffer local storage and 1547 the last that fits in
+    // its first heap block, so those two and anything past them used to write the
+    // terminator one byte past the buffer.
+    const size_t lengths[] = { 1031, 1547, 4096 };
+    for( size_t i = 0; i < sizeof(lengths)/sizeof(lengths[0]); i++ )
+    {
+        const std::string filename(lengths[i], '1');
+        EXPECT_EQ("_" + filename, FileStorage::getDefaultObjectName(filename));
+    }
+
+    EXPECT_EQ("unnamed", FileStorage::getDefaultObjectName("_"));
+    EXPECT_EQ("_2data", FileStorage::getDefaultObjectName("/tmp/dir/2data.yml.gz"));
+}
+
 }} // namespace
