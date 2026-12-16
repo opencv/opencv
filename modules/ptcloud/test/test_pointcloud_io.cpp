@@ -375,6 +375,44 @@ TEST(PointCloud, LoadObjFaceExtraSlashFields)
     std::remove(path.c_str());
 }
 
+TEST(PointCloud, LoadObjRelativeFaceIndices)
+{
+    // negative OBJ indices count back from the last element read so far
+    const std::string header = "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 1 0\n"
+                               "vt 0 0\nvt 1 0\nvt 0 1\nvt 1 1\n"
+                               "vn 0 0 1\nvn 0 0 1\nvn 0 0 1\nvn 0 0 1\n";
+    const std::string absPath = tempfile("absolute_faces.obj"), relPath = tempfile("relative_faces.obj");
+    {
+        std::ofstream file(absPath, std::ios::binary);
+        file << header << "f 2/2/2 3/3/3 4/4/4\nf 1 2 3\n";
+    }
+    {
+        std::ofstream file(relPath, std::ios::binary);
+        file << header << "f -3/-3/-3 -2/-2/-2 -1/-1/-1\nf -4 -3 -2\n";
+    }
+
+    std::vector<cv::Point3f> points, normals, colors, pointsRel, normalsRel, colorsRel;
+    std::vector<cv::Point2f> texCoords, texCoordsRel;
+    std::vector<std::vector<int32_t>> indices, indicesRel;
+    cv::loadMesh(absPath, points, indices, normals, colors, texCoords);
+    ASSERT_NO_THROW(cv::loadMesh(relPath, pointsRel, indicesRel, normalsRel, colorsRel, texCoordsRel));
+    ASSERT_EQ(size_t(2), indices.size());
+    EXPECT_EQ(indices, indicesRel);
+    EXPECT_EQ(points, pointsRel);
+
+    // an index that points before the first vertex is rejected
+    {
+        std::ofstream file(relPath, std::ios::binary);
+        file << "v 0 0 0\nv 1 0 0\nv 0 1 0\nf -3 -2 -4\n";
+    }
+    indicesRel.clear();
+    EXPECT_NO_THROW(cv::loadMesh(relPath, pointsRel, indicesRel, normalsRel, colorsRel, texCoordsRel));
+    EXPECT_TRUE(indicesRel.empty());
+
+    std::remove(absPath.c_str());
+    std::remove(relPath.c_str());
+}
+
 TEST(PointCloud, LoadObjAttributeCountMismatch)
 {
     // OBJ keeps "vn" and per-vertex colors independent of "v"
