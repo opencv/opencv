@@ -6003,4 +6003,19 @@ TEST(Core_BoolReductionsRaw, non_canonical_bytes_count_as_one)
             }
 }
 
+TEST(Core_Rotate, invalid_rotate_code)
+{
+    Mat src(2, 3, CV_8UC1, Scalar(1));
+    Mat dst(2, 3, CV_8UC1, Scalar(7));
+    for (int code : { -1, 3, 100 })
+    {
+        EXPECT_THROW(cv::rotate(src, dst, code), cv::Exception) << "code = " << code;
+        EXPECT_THROW(cv::rotate(Mat(), dst, code), cv::Exception) << "code = " << code;
+
+        UMat usrc = src.getUMat(ACCESS_READ), udst;
+        EXPECT_THROW(cv::rotate(usrc, udst, code), cv::Exception) << "code = " << code;
+    }
+    EXPECT_EQ(0, cvtest::norm(dst, Mat(2, 3, CV_8UC1, Scalar(7)), NORM_INF));
+}
+
 }} // namespace
