@@ -804,8 +804,11 @@ class LSTM2LayerImpl CV_FINAL : public LSTM2Layer
             CV_CheckEQ(wDims[0], numDirs, "LSTM input W direction count mismatch");
             CV_CheckEQ(rDims[0], numDirs, "LSTM input R direction count mismatch");
             CV_CheckEQ(rDims[2], numHidden, "LSTM hidden_size must match R's last dimension");
-            CV_CheckEQ(wDims[1], 4 * numHidden, "LSTM input W gate count must match 4 * hidden_size");
-            CV_CheckEQ(rDims[1], 4 * numHidden, "LSTM input R gate count must match 4 * hidden_size");
+            const int64_t expectedGateSize = int64_t(4) * static_cast<int64_t>(numHidden);
+            if (static_cast<int64_t>(wDims[1]) != expectedGateSize)
+                CV_Error_(Error::StsError, ("LSTM input W gate count must match 4 * hidden_size (got %d, expected %lld)", wDims[1], static_cast<long long>(expectedGateSize)));
+            if (static_cast<int64_t>(rDims[1]) != expectedGateSize)
+                CV_Error_(Error::StsError, ("LSTM input R gate count must match 4 * hidden_size (got %d, expected %lld)", rDims[1], static_cast<long long>(expectedGateSize)));
         }
 
         // Shape-independent, so it runs once for constant weights.

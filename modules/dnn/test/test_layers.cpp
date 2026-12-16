@@ -854,6 +854,18 @@ TEST(Layer_LSTM2_Test_Guards, InputValidation)
     std::vector<Mat> fwdWrongHiddenR = {validX, validW, wrongHiddenR};
     expectGuardError([&]() { layer->forward(fwdWrongHiddenR, dummyOut, dummyInternals); },
                      "LSTM hidden_size must match R's last dimension");
+
+    // Out-of-range hidden_size where 4 * hidden_size overflows 32-bit int must be rejected without wrapping
+    const int overflowHidden = (1 << 30) + 1; // 4 * overflowHidden wraps to 4 in 32-bit signed arithmetic
+    LayerParams overflowLp;
+    overflowLp.type = "LSTM2";
+    overflowLp.name = "lstm2_overflow_guard";
+    overflowLp.set("hidden_size", overflowHidden);
+    Ptr<Layer> overflowLayer = LayerFactory::createLayerInstance(overflowLp.type, overflowLp);
+    ASSERT_TRUE(overflowLayer);
+    std::vector<MatShape> overflowGateW = {shape(1, 1, 8), shape(1, 4, 8), shape(1, 4, overflowHidden)};
+    expectGuardError([&]() { overflowLayer->getMemoryShapes(overflowGateW, 1, outShapes, internalShapes); },
+                     "LSTM input W gate count must match 4 * hidden_size");
 }
 
 TEST(Layer_LSTM2_Test_Accuracy_, CellOutputOnly)
