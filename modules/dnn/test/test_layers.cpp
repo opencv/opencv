@@ -2387,6 +2387,97 @@ TEST(Layer_Test_Norm_LargeOffset, Accuracy_CPU)
     }
 }
 
+typedef testing::TestWithParam<tuple<std::string, tuple<Backend, Target> > > Layer_Test_CUDA_Norm_LargeOffset;
+TEST_P(Layer_Test_CUDA_Norm_LargeOffset, CenteredVariance)
+{
+    const std::string layerType = get<0>(GetParam());
+    const Backend backendId = get<0>(get<1>(GetParam()));
+    const Target targetId = get<1>(get<1>(GetParam()));
+    if (backendId != DNN_BACKEND_CUDA || targetId != DNN_TARGET_CUDA)
+        throw SkipTestException("Tests FP32 centered variance in CUDA normalization kernels");
+
+    const float eps = 1e-5f;
+    // float holds a mean of 10000 to half an ulp, 2^-11; over stddev 1/sqrt(12), outputs move by ~1.7e-3
+    const double l1 = 2.5e-3, lInf = 3e-3;
+
+    auto runCase = [&](const std::vector<int>& shape4d, int rows, int rowLen, const char* label)
+    {
+        Mat x(shape4d, CV_32F);
+        randu(x, -0.5f, 0.5f);
+        x += Scalar(10000);
+
+        Net net;
+        LayerParams lp;
+        lp.type = layerType;
+        lp.name = layerType + "_large_offset";
+        if (layerType == "MVN")
+        {
+            lp.set("normalize_variance", true);
+            lp.set("eps", eps);
+            net.addLayerToPrev(lp.name, lp.type, lp);
+            net.setInput(x);
+        }
+        else if (layerType == "LayerNormalization")
+        {
+            Mat x3d = x.reshape(1, std::vector<int>{shape4d[0], shape4d[1], shape4d[2] * shape4d[3]});
+            Mat ones(std::vector<int>{rowLen}, CV_32F, Scalar(1));
+            Mat zeros(std::vector<int>{rowLen}, CV_32F, Scalar(0));
+            lp.set("axis", 2);
+            lp.set("epsilon", eps);
+            int id = net.addLayer(lp.name, lp.type, lp);
+            net.connect(0, 0, id, 0);
+            net.connect(0, 1, id, 1);
+            net.connect(0, 2, id, 2);
+            net.setInputsNames({"X", "scale", "bias"});
+            net.setInput(x3d, "X");
+            net.setInput(ones, "scale");
+            net.setInput(zeros, "bias");
+        }
+        else
+        {
+            const int C = shape4d[1];
+            Mat ones(std::vector<int>{C}, CV_32F, Scalar(1));
+            Mat zeros(std::vector<int>{C}, CV_32F, Scalar(0));
+            lp.set("epsilon", eps);
+            if (layerType == "GroupNormalization")
+                lp.set("num_groups", 2);
+            int id = net.addLayer(lp.name, lp.type, lp);
+            net.connect(0, 0, id, 0);
+            net.connect(0, 1, id, 1);
+            net.connect(0, 2, id, 2);
+            net.setInputsNames({"X", "scale", "bias"});
+            net.setInput(x, "X");
+            net.setInput(ones, "scale");
+            net.setInput(zeros, "bias");
+        }
+        net.setPreferableBackend(backendId);
+        net.setPreferableTarget(targetId);
+        Mat out = net.forward();
+        EXPECT_NE(net.dump().find("CUDA/CUDA"), std::string::npos) << label << " did not dispatch to CUDA";
+        ASSERT_TRUE(checkRange(out)) << label << " produced NaN/Inf";
+        Mat ref = normRowsRef64F(x, rows, rowLen, eps);
+        if (layerType == "LayerNormalization")
+            ref = ref.reshape(1, std::vector<int>{shape4d[0], shape4d[1], shape4d[2] * shape4d[3]});
+        normAssert(ref, out, label, l1, lInf);
+    };
+
+    const int groupDiv = (layerType == "GroupNormalization") ? 2 : 1;
+    // 1. Short row (< 256): 64 (or 128 for GroupNormalization)
+    runCase({2, 4, 8, 8}, 8 / groupDiv, 64 * groupDiv, "short row (< 256)");
+    // 2. Multi-stride row with non-multiple-of-256 tail: 517 = 2*256 + 5 (or 1034 for GroupNormalization)
+    runCase({2, 4, 1, 517}, 8 / groupDiv, 517 * groupDiv, "strided row with tail (517)");
+    // 3. Long row (1024 x 1024): float pass-1 sum drops mean digits, exercising sum(diff) correction
+    if (layerType == "GroupNormalization")
+        runCase({1, 2, 1024, 1024}, 2, 1024 * 1024, "long row (1024x1024)");
+    else
+        runCase({1, 1, 1024, 1024}, 1, 1024 * 1024, "long row (1024x1024)");
+}
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_CUDA_Norm_LargeOffset,
+    testing::Combine(
+        testing::Values(std::string("MVN"), std::string("LayerNormalization"),
+                        std::string("InstanceNormalization"), std::string("GroupNormalization")),
+        dnnBackendsAndTargets()));
+
 typedef testing::TestWithParam<tuple<Vec4i, int, tuple<Backend, Target> > > Layer_Test_ShuffleChannel;
 TEST_P(Layer_Test_ShuffleChannel, Accuracy)
 {

@@ -97,19 +97,18 @@ namespace cv { namespace dnn { namespace cuda4dnn {
                     auto ws_allocator = csl::WorkspaceAllocator(workspace);
 
                     auto means = ws_allocator.get_span<float>(outer_size);
-                    kernels::fill<float>(stream, means, 0);
 
                     if (normalize_variance)
                     {
                         auto scales = ws_allocator.get_span<float>(outer_size);
-                        kernels::fill<float>(stream, scales, 0);
 
-                        kernels::reduce_mean_sqr_sum<T>(stream, means, scales, input, inner_size);
-                        kernels::compute_normalization_scale(stream, scales, means, scales, inner_size, epsilon);
+                        kernels::reduce_mean_sq_diff<T>(stream, means, scales, input, inner_size);
+                        kernels::compute_normalization_scale(stream, scales, scales, inner_size, epsilon);
                         kernels::normalize_mean_variance<T>(stream, output, input, means, scales, inner_size);
                     }
                     else
                     {
+                        kernels::fill<float>(stream, means, 0);
                         kernels::reduce_mean<T>(stream, means, input, inner_size);
                         kernels::normalize_mean<T>(stream, output, input, means, inner_size);
                     }
