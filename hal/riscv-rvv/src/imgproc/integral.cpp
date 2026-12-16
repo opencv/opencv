@@ -134,6 +134,11 @@ int integral(int depth, int sdepth, int sqdepth,
         return CV_HAL_ERROR_NOT_IMPLEMENTED;
     }
 
+    // CV_32F sum of CV_32F source is kept on the generic path too, so all platforms give the same result
+    if (depth == CV_32F && sdepth == CV_32F) {
+        return CV_HAL_ERROR_NOT_IMPLEMENTED;
+    }
+
     // Skip images that are too small
     if (!(width >> 8 || height >> 8)) {
         return CV_HAL_ERROR_NOT_IMPLEMENTED;
