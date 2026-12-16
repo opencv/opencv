@@ -3150,9 +3150,6 @@ TEST_P(Layer_Test_Slice, negative_step_minus_one_negative_bounds)
 {
     int backendId = get<0>(GetParam());
     int targetId = get<1>(GetParam());
-    if (backendId != DNN_BACKEND_OPENCV)
-        throw SkipTestException("Slice with a negative step is only supported by the default backend");
-
     int begins[] = {0, -1, 0};
     int ends[] = {INT_MAX, -5, INT_MAX};
     int steps[] = {1, -1, 1};
@@ -3170,6 +3167,7 @@ TEST_P(Layer_Test_Slice, negative_step_minus_one_negative_bounds)
 
     for (int rowsNum = 6; rowsNum <= 8; rowsNum += 2)
     {
+        SCOPED_TRACE(cv::format("rows=%d", rowsNum));
         const int inpShape[] = {2, rowsNum, 3};
         Mat input(3, inpShape, CV_32F);
         for (int i = 0; i < (int)input.total(); ++i)
