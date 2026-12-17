@@ -640,8 +640,9 @@ static void arithm_op(InputArray _src1, InputArray _src2, OutputArray _dst,
     bool haveScalar = false, swapped12 = false;
 
     if( dims1 != dims2 || sz1 != sz2 || cn != cn2 ||
-        (kind1 == _InputArray::MATX && (sz1 == Size(1,4) || sz1 == Size(1,1))) ||
-        (kind2 == _InputArray::MATX && (sz2 == Size(1,4) || sz2 == Size(1,1))) )
+        (((kind1 == _InputArray::MATX && (sz1 == Size(1,4) || sz1 == Size(1,1))) ||
+          (kind2 == _InputArray::MATX && (sz2 == Size(1,4) || sz2 == Size(1,1)))) &&
+         (kind1 != kind2 || type1 != type2)) )
     {
         if ((type1 == CV_64F && (sz1.height == 1 || sz1.height == 4)) && src1Scalar)
         {
