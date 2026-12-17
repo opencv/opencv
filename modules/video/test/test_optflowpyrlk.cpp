@@ -286,6 +286,18 @@ TEST(Video_OpticalFlowPyrLK, buildOpticalFlowPyramid)
         image.locateROI(wholeSize, offset);
         EXPECT_EQ(cv::Point(winSize.width, winSize.height), offset);
         EXPECT_EQ(image.size() + winSize + winSize, wholeSize);
+
+        // the padding must hold the border pixels, not only have the right size
+        cv::Mat paddedImage = image, paddedDeriv = pyramid[level * 2 + 1];
+        paddedImage.adjustROI(winSize.height, winSize.height, winSize.width, winSize.width);
+        paddedDeriv.adjustROI(winSize.height, winSize.height, winSize.width, winSize.width);
+
+        cv::Mat expectedImage, dxy, expectedDeriv;
+        cv::copyMakeBorder(expected, expectedImage, winSize.height, winSize.height, winSize.width, winSize.width, cv::BORDER_REFLECT_101);
+        cv::merge(std::vector<cv::Mat>{dx, dy}, dxy);
+        cv::copyMakeBorder(dxy, expectedDeriv, winSize.height, winSize.height, winSize.width, winSize.width, cv::BORDER_CONSTANT);
+        EXPECT_EQ(0, cvtest::norm(paddedImage, expectedImage, cv::NORM_INF));
+        EXPECT_EQ(0, cvtest::norm(paddedDeriv, expectedDeriv, cv::NORM_INF));
     }
 
     // 320x240 -> 40x30 is the last level larger than the window
