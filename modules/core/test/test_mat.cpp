@@ -1481,6 +1481,24 @@ TEST(Core_Mat, diag_index_out_of_range)
     EXPECT_THROW(um.diag(-3), cv::Exception);
 }
 
+TEST(Core_Mat, diag_of_empty_matrix)
+{
+    Mat m(0, 0, CV_8U);
+    EXPECT_TRUE(m.diag(0).empty());
+    EXPECT_THROW(m.diag(1), cv::Exception);
+    EXPECT_THROW(m.diag(-1), cv::Exception);
+
+    UMat um(0, 0, CV_8U);
+    EXPECT_TRUE(um.diag(0).empty());
+    EXPECT_THROW(um.diag(1), cv::Exception);
+    EXPECT_THROW(um.diag(-1), cv::Exception);
+
+    Mat eye;
+    EXPECT_NO_THROW(eye = Mat::eye(0, 0, CV_8U));
+    EXPECT_TRUE(eye.empty());
+    EXPECT_EQ(Scalar(0), trace(Mat(0, 0, CV_8U)));
+}
+
 TEST(Core_Mat, reshape_1942)
 {
     cv::Mat A = cv::Mat_<float>({2, 3}, {3.4884074f, 1.4159607f, 0.78737736f,  2.3456569f, -0.88010466f, 0.3009364f});

@@ -1551,7 +1551,8 @@ Mat::Mat(const Mat& m, const std::vector<Range>& ranges)
 Mat Mat::diag(int d) const
 {
     CV_Assert( dims == 2 );
-    CV_Check(d, -rows < d && d < cols, "Diagonal index is out of range");
+    // d == 0 is always accepted, so the main diagonal of an empty matrix is an empty matrix
+    CV_Check(d, d == 0 || (-rows < d && d < cols), "Diagonal index is out of range");
     Mat m = *this;
     size_t esz = elemSize();
     int len;
