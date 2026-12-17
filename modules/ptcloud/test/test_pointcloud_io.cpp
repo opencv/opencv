@@ -377,18 +377,22 @@ TEST(PointCloud, LoadObjFaceExtraSlashFields)
 
 TEST(PointCloud, LoadObjRelativeFaceIndices)
 {
-    // negative OBJ indices count back from the last element read so far
-    const std::string header = "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 1 0\n"
-                               "vt 0 0\nvt 1 0\nvt 0 1\nvt 1 1\n"
-                               "vn 0 0 1\nvn 0 0 1\nvn 0 0 1\nvn 0 0 1\n";
+    // negative OBJ indices count back from the last element of the same kind read so far;
+    // v, vt and vn have different counts here, and new elements come between the faces
     const std::string absPath = tempfile("absolute_faces.obj"), relPath = tempfile("relative_faces.obj");
     {
         std::ofstream file(absPath, std::ios::binary);
-        file << header << "f 2/2/2 3/3/3 4/4/4\nf 1 2 3\n";
+        file << "v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvn 0 0 1\n"
+                "f 1/1/1 2/2/1 3/1/1\n"
+                "v 1 1 0\nv 2 1 0\nvt 0 1\nvn 0 0 -1\n"
+                "f 3/2/1 4/3/2 5/3/2\n";
     }
     {
         std::ofstream file(relPath, std::ios::binary);
-        file << header << "f -3/-3/-3 -2/-2/-2 -1/-1/-1\nf -4 -3 -2\n";
+        file << "v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvn 0 0 1\n"
+                "f -3/-2/-1 -2/-1/-1 -1/-2/-1\n"
+                "v 1 1 0\nv 2 1 0\nvt 0 1\nvn 0 0 -1\n"
+                "f -3/-2/-2 -2/-1/-1 -1/-1/-1\n";
     }
 
     std::vector<cv::Point3f> points, normals, colors, pointsRel, normalsRel, colorsRel;
@@ -399,11 +403,13 @@ TEST(PointCloud, LoadObjRelativeFaceIndices)
     ASSERT_EQ(size_t(2), indices.size());
     EXPECT_EQ(indices, indicesRel);
     EXPECT_EQ(points, pointsRel);
+    EXPECT_EQ(normals, normalsRel);
+    EXPECT_EQ(texCoords, texCoordsRel);
 
-    // an index that points before the first vertex is rejected
+    // a texture coordinate index that points before the first one is rejected
     {
         std::ofstream file(relPath, std::ios::binary);
-        file << "v 0 0 0\nv 1 0 0\nv 0 1 0\nf -3 -2 -4\n";
+        file << "v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nf 1/-2 2/1 3/1\n";
     }
     indicesRel.clear();
     EXPECT_NO_THROW(cv::loadMesh(relPath, pointsRel, indicesRel, normalsRel, colorsRel, texCoordsRel));
