@@ -3965,6 +3965,26 @@ TEST(Core_Arithm, regression_31045_small_array_with_scalar)
     EXPECT_DOUBLE_EQ(4.0, dst.at<double>(1, 0));
     EXPECT_DOUBLE_EQ(3.0, dst.at<double>(2, 0));
     EXPECT_DOUBLE_EQ(5.0, dst.at<double>(3, 0));
+
+    // Equal-size same-type Scalar (MATX) operands with explicit dtype or mask operate elementwise
+    Scalar s1(1.0, 2.0, 3.0, 4.0);
+    Scalar s2(5.0, 6.0, 7.0, 8.0);
+    cv::add(s1, s2, dst, noArray(), CV_32S);
+    EXPECT_EQ(Size(1, 4), dst.size());
+    EXPECT_EQ(CV_32SC1, dst.type());
+    EXPECT_EQ(6, dst.at<int>(0, 0));
+    EXPECT_EQ(8, dst.at<int>(1, 0));
+    EXPECT_EQ(10, dst.at<int>(2, 0));
+    EXPECT_EQ(12, dst.at<int>(3, 0));
+
+    Mat mask4 = (Mat_<uchar>(4, 1) << 1, 0, 1, 0);
+    dst.release();
+    cv::add(s1, s2, dst, mask4);
+    EXPECT_EQ(Size(1, 4), dst.size());
+    EXPECT_DOUBLE_EQ(6.0, dst.at<double>(0, 0));
+    EXPECT_DOUBLE_EQ(0.0, dst.at<double>(1, 0));
+    EXPECT_DOUBLE_EQ(10.0, dst.at<double>(2, 0));
+    EXPECT_DOUBLE_EQ(0.0, dst.at<double>(3, 0));
 }
 
 }} // namespace
