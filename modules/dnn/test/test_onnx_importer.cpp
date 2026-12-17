@@ -8,8 +8,9 @@
 
 #include "test_precomp.hpp"
 #include "npy_blob.hpp"
-#include "../src/mapped_file.hpp"
 #include <opencv2/dnn/shape_utils.hpp>
+#include "../src/dnn_common.hpp"
+#include "../src/mapped_file.hpp"
 #include <numeric>
 namespace opencv_test { namespace {
 
@@ -4282,6 +4283,88 @@ TEST_P(Test_ONNX_layers, RMSNormalization_Fusion_CUDA)
     ASSERT_EQ(1u, mainGraph->prog().size());
     EXPECT_EQ("RMSNormalization", mainGraph->prog()[0]->type);
     EXPECT_EQ(DNN_BACKEND_CUDA, mainGraph->opBackend(0));
+
+    // Also verify fuseRMSNorm() runs when CUDA is already selected before graph fusion
+    // (both with target already set to CUDA/CUDA_FP16 and with default CPU target at import time).
+    auto rebuildExpanded = [](Net& net) {
+        Ptr<Graph> g = net.getMainGraph();
+        ASSERT_TRUE(g);
+        ASSERT_EQ(1u, g->inputs().size());
+        ASSERT_EQ(1u, g->outputs().size());
+        const Arg xArg = g->inputs()[0];
+        const std::string outName = net.argName(g->outputs()[0]);
+        const Arg twoArg = net.getArg("two");
+        const Arg epsArg = net.getArg("eps");
+        const Arg oneArg = net.getArg("one");
+        const Arg scaleArg = net.getArg("scale");
+        ASSERT_TRUE(net.isConstArg(twoArg) && net.isConstArg(epsArg) &&
+                    net.isConstArg(oneArg) && net.isConstArg(scaleArg));
+
+        g->setProg({});
+        auto addOp = [&](const std::string& name, const std::string& type,
+                         LayerParams& lp, const std::vector<Arg>& ins,
+                         const std::string& out) -> Arg {
+            lp.name = name;
+            lp.type = type;
+            Ptr<LayerInfo> op = LayerFactory::createLayerInstance(type, lp);
+            CV_Assert(op);
+            op->inputs = ins;
+            op->netimpl = net.getImpl();
+            return g->append(op, out);
+        };
+
+        LayerParams powP; powP.set("operation", "pow");
+        Arg pw = addOp("rms/Pow", "NaryEltwise", powP, {xArg, twoArg}, "pw");
+
+        LayerParams redP; redP.set("reduce", "MEAN"); redP.set("keepdims", true);
+        int ax = -1; redP.set("axes", DictValue::arrayInt(&ax, 1));
+        Arg rm = addOp("rms/ReduceMean", "Reduce2", redP, {pw}, "rm");
+
+        LayerParams addP; addP.set("operation", "add");
+        Arg ad = addOp("rms/Add", "NaryEltwise", addP, {rm, epsArg}, "ad");
+
+        LayerParams sqrtP;
+        Arg sq = addOp("rms/Sqrt", "Sqrt", sqrtP, {ad}, "sq");
+
+        LayerParams divP; divP.set("operation", "div");
+        Arg dv = addOp("rms/Div", "NaryEltwise", divP, {oneArg, sq}, "dv");
+
+        LayerParams mul1P; mul1P.set("operation", "mul");
+        Arg ml = addOp("rms/Mul", "NaryEltwise", mul1P, {xArg, dv}, "ml");
+
+        LayerParams mul2P; mul2P.set("operation", "mul");
+        Arg y = addOp("rms/Mul_1", "NaryEltwise", mul2P, {ml, scaleArg}, outName);
+        g->setOutputs({y});
+        ASSERT_EQ(7u, g->prog().size());
+    };
+
+    for (bool setTargetBeforeFusion : {true, false})
+    {
+        Net pre = readNetFromONNX(modelPath, ENGINE_OPENCV);
+        rebuildExpanded(pre);
+        pre.setPreferableBackend(backend);
+        if (setTargetBeforeFusion)
+            pre.setPreferableTarget(target);
+        cv::dnn::fuseRMSNorm(pre);
+        if (!setTargetBeforeFusion)
+            pre.setPreferableTarget(target);
+
+        Ptr<Graph> g = pre.getMainGraph();
+        ASSERT_TRUE(g);
+        ASSERT_EQ(1u, g->prog().size());
+        EXPECT_EQ("RMSNormalization", g->prog()[0]->type);
+
+        for (int iter = 1; iter <= 3; ++iter)
+        {
+            pre.setInput(iter < 3 ? inp1 : inp2);
+            Mat out = pre.forward().clone();
+            ASSERT_TRUE(cv::checkRange(out));
+            normAssert(iter < 3 ? ref1 : ref2, out,
+                       cv::format("preselected target=%d forward #%d", (int)setTargetBeforeFusion, iter).c_str(),
+                       l1, lInf);
+        }
+        EXPECT_EQ(DNN_BACKEND_CUDA, g->opBackend(0));
+    }
 }
 #endif
 

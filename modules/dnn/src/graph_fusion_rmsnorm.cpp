@@ -194,5 +194,11 @@ void Net::Impl::fuseRMSNorm()
     pass.fuse();
 }
 
+void fuseRMSNorm(Net& net)
+{
+    if (net.getImpl())
+        net.getImpl()->fuseRMSNorm();
+}
+
 CV__DNN_INLINE_NS_END
 }}
