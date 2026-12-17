@@ -382,23 +382,30 @@ public abstract class CameraGLRendererBase implements GLSurfaceView.Renderer, Su
     }
 
     public void enableView() {
-        mView.queueCameraEvent(() -> {
-            mEnabled = true;
-            updateState();
-        });
+        setViewEnabled(true);
     }
 
     public void disableView() {
-        mView.queueCameraEvent(() -> {
-            mEnabled = false;
-            updateState();
+        setViewEnabled(false);
+    }
+
+    private void setViewEnabled(final boolean enabled) {
+        mView.queueCameraEvent(new Runnable() {
+            @Override
+            public void run() {
+                mEnabled = enabled;
+                updateState();
+            }
         });
     }
 
     protected void updateState() {
         Log.d(LOGTAG, "updateState");
         Log.d(LOGTAG, "mEnabled="+mEnabled+", mHaveSurface="+mHaveSurface);
-        // queueEvent guarantees the rendering thread, but can run without a current context.
+        // Between queued teardown and GLSurfaceView.onPause() or surfaceDestroyed(), a pending
+        // onSurfaceChanged() can restore mHaveSurface with EGL current. Keep preview stopped
+        // until the matching resume or window surface creation.
+        // queueEvent can also run on the rendering thread without a current context.
         boolean willStart = mEnabled && !mPaused && mWindowSurfaceAvailable && mHaveSurface
                 && mView.getVisibility() == View.VISIBLE && hasCurrentContext();
         if (willStart != mIsStarted) {
@@ -455,22 +462,28 @@ public abstract class CameraGLRendererBase implements GLSurfaceView.Renderer, Su
         if(listener != null) listener.onCameraViewStarted(mCameraWidth, mCameraHeight);
     }
 
-    public void setCameraIndex(int cameraIndex) {
-        mView.queueCameraEvent(() -> {
-            if (mCameraIndex == cameraIndex)
-                return;
-            mCameraIndex = cameraIndex;
-            restartPreview();
+    public void setCameraIndex(final int cameraIndex) {
+        mView.queueCameraEvent(new Runnable() {
+            @Override
+            public void run() {
+                if (mCameraIndex == cameraIndex)
+                    return;
+                mCameraIndex = cameraIndex;
+                restartPreview();
+            }
         });
     }
 
-    public void setMaxCameraPreviewSize(int maxWidth, int maxHeight) {
-        mView.queueCameraEvent(() -> {
-            if (mMaxCameraWidth == maxWidth && mMaxCameraHeight == maxHeight)
-                return;
-            mMaxCameraWidth = maxWidth;
-            mMaxCameraHeight = maxHeight;
-            restartPreview();
+    public void setMaxCameraPreviewSize(final int maxWidth, final int maxHeight) {
+        mView.queueCameraEvent(new Runnable() {
+            @Override
+            public void run() {
+                if (mMaxCameraWidth == maxWidth && mMaxCameraHeight == maxHeight)
+                    return;
+                mMaxCameraWidth = maxWidth;
+                mMaxCameraHeight = maxHeight;
+                restartPreview();
+            }
         });
     }
 
@@ -481,26 +494,44 @@ public abstract class CameraGLRendererBase implements GLSurfaceView.Renderer, Su
     }
 
     public void onResume() {
-        mView.queueCameraEvent(() -> mPaused = false);
+        mView.queueCameraEvent(new Runnable() {
+            @Override
+            public void run() {
+                mPaused = false;
+                // Reattaching while paused can deliver onSurfaceChanged() before resume.
+                updateState();
+            }
+        });
     }
 
     public void onPause() {
-        mView.queueCameraEvent(() -> {
-            mPaused = true;
-            mHaveSurface = false;
-            updateState();
+        mView.queueCameraEvent(new Runnable() {
+            @Override
+            public void run() {
+                mPaused = true;
+                mHaveSurface = false;
+                updateState();
+            }
         });
     }
 
     void onWindowSurfaceCreated() {
-        mView.queueCameraEvent(() -> mWindowSurfaceAvailable = true);
+        mView.queueCameraEvent(new Runnable() {
+            @Override
+            public void run() {
+                mWindowSurfaceAvailable = true;
+            }
+        });
     }
 
     void onWindowSurfaceDestroyed() {
-        mView.queueCameraEvent(() -> {
-            mWindowSurfaceAvailable = false;
-            mHaveSurface = false;
-            updateState();
+        mView.queueCameraEvent(new Runnable() {
+            @Override
+            public void run() {
+                mWindowSurfaceAvailable = false;
+                mHaveSurface = false;
+                updateState();
+            }
         });
     }
 
