@@ -1050,8 +1050,8 @@ void raycastHashTsdfVolumeUnit(
     const double fovY = 2.0 * std::atan(height / (2.0 * intrinsics.fy));
     const float xScale = intrinsics.fx / intrinsics.fy;
 
-    const float cxOffset =  intrinsics.cx - (width - 1) / 2.0f;
-    const float cyOffset =  intrinsics.cy - (height - 1)/ 2.0f;
+    const float cxOffset = intrinsics.cx - (width - 1) / 2.0f;
+    const float cyOffset = intrinsics.cy - (height - 1) / 2.0f;
 
     // Vertices of allocated volume units
     std::vector<cv::Point3f> cubeVertices;
@@ -1154,7 +1154,6 @@ void raycastHashTsdfVolumeUnit(
 
         minSceneDepth = std::min(minSceneDepth, minUnitDepth);
 
-        // Existing vertex and triangle generation
         const float x = unitOrigin.x;
         const float y = unitOrigin.y;
         const float z = unitOrigin.z;
@@ -1305,39 +1304,38 @@ void raycastHashTsdfVolumeUnit(
                 //! Initialize default value
                 Point3f point = nan3, normal = nan3;
 
+                float depth = 0.0f;
+                if (!depthBuffer.empty())
+                {
+                    depth = depthBuffer.at<float>(y, x);
+                    // No volume unit along this ray: nothing to hit
+                    if (std::isfinite(depth) && depth >= backgroundThreshold)
+                    {
+                        ptsRow[x] = toPtype(point);
+                        nrmRow[x] = toPtype(normal);
+                        continue;
+                    }
+                }
+
                 //! Ray origin and direction in the volume coordinate frame
                 Point3f orig = cam2volTrans;
                 Point3f rayDirV = normalize(Vec3f(cam2volRot * reproj(Point3f(float(x), float(y), 1.f))));
 
                 // Estimate the ray entry distance to the first volume unit
                 float tEntry = 0.0f;
-                bool isBackground = false;
-                if (!depthBuffer.empty())
+                if (depth > 0.0f)
                 {
-                    const float depth = depthBuffer.at<float>(y, x);
-                    // No volume unit along this ray: nothing to hit
-                    isBackground = std::isfinite(depth) && depth >= backgroundThreshold;
-
                     const Point3f rayDirCamera = rotation * rayDirV;
-                    if (std::isfinite(depth) && depth > 0.0f && depth < maxDepth && rayDirCamera.z > 0.0f)
+                    if (rayDirCamera.z > 0.0f)
                     {
                         const float entry = depth / rayDirCamera.z;
-
-                        if (std::isfinite(entry) && entry > 0.0f && entry < maxDepth)
-                        {
-                            tEntry = entry;
-                        }
+                        if (std::isfinite(entry))
+                            tEntry = std::min(entry, maxDepth);
                     }
-                }
-                if (isBackground)
-                {
-                    ptsRow[x] = toPtype(point);
-                    nrmRow[x] = toPtype(normal);
-                    continue;
                 }
 
                 // Start one empty-space step before the estimated entry point.
-                const float targetStart  = std::max(
+                const float targetStart = std::max(
                     0.0f,
                     std::floor(tEntry / emptyStep) - 1.0f
                 ) * emptyStep;
@@ -1348,11 +1346,8 @@ void raycastHashTsdfVolumeUnit(
                     targetStart
                 ) - 1;
 
-                const float tStart = *startSample;
-
-                float tmin = tStart;
                 float tmax = maxDepth;
-                float tcurr = tmin;
+                float tcurr = *startSample;
 
                 cv::Vec3i prevVolumeUnitIdx =
                     cv::Vec3i(std::numeric_limits<int>::min(), std::numeric_limits<int>::min(),
