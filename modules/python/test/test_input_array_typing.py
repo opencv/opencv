@@ -136,17 +136,18 @@ class input_array_typing_test(NewOpenCVTests):
         for dtype in [np.float64, np.float32, np.int32, np.uint8]:
             with self.subTest(umat_dtype=dtype):
                 u_1x1 = cv.UMat(np.full((1, 1), 5, dtype=dtype))
-                for res_umat in [
-                    cv.add(u_1x1, 1.0),
-                    cv.add(1.0, u_1x1),
-                    cv.add(u_1x1, 1),
-                    cv.add(u_1x1, (1.0,)),
-                    cv.add(u_1x1, np.array([1.0])),
+                for op_name, res_umat in [
+                    ("float", cv.add(u_1x1, 1.0)),
+                    ("rev_float", cv.add(1.0, u_1x1)),
+                    ("int", cv.add(u_1x1, 1)),
+                    ("tuple", cv.add(u_1x1, (1.0,))),
+                    ("1d_ndarray", cv.add(u_1x1, np.array([1.0]))),
                 ]:
-                    res = res_umat.get()
-                    self.assertEqual(res.shape, (1, 1))
-                    self.assertEqual(res.dtype, dtype)
-                    self.assertEqual(res[0, 0], 6)
+                    with self.subTest(op=op_name):
+                        res = res_umat.get()
+                        self.assertEqual(res.shape, (1, 1))
+                        self.assertEqual(res.dtype, dtype)
+                        self.assertEqual(res[0, 0], 6)
 
                 res_u_sub = cv.subtract(u_1x1, 2.0).get()
                 self.assertEqual(res_u_sub.shape, (1, 1))
@@ -172,15 +173,16 @@ class input_array_typing_test(NewOpenCVTests):
                 self.assertEqual(res_u_abs[0, 0], 4)
 
         u_4x1 = cv.UMat(np.full((4, 1), 2.0, dtype=np.float64))
-        for res_umat in [
-            cv.add(u_4x1, 1.0),
-            cv.add(u_4x1, (1.0, 2.0, 3.0, 4.0)),
-            cv.add((1.0, 2.0, 3.0, 4.0), u_4x1),
+        for op_name, res_umat in [
+            ("scalar", cv.add(u_4x1, 1.0)),
+            ("tuple", cv.add(u_4x1, (1.0, 2.0, 3.0, 4.0))),
+            ("rev_tuple", cv.add((1.0, 2.0, 3.0, 4.0), u_4x1)),
         ]:
-            res = res_umat.get()
-            self.assertEqual(res.shape, (4, 1))
-            self.assertEqual(res.dtype, np.float64)
-            np.testing.assert_array_equal(res, np.full((4, 1), 3.0, dtype=np.float64))
+            with self.subTest(umat_4x1_op=op_name):
+                res = res_umat.get()
+                self.assertEqual(res.shape, (4, 1))
+                self.assertEqual(res.dtype, np.float64)
+                np.testing.assert_array_equal(res, np.full((4, 1), 3.0, dtype=np.float64))
 
         for dtype in [np.uint8, np.int32, np.float32]:
             with self.subTest(umat_4x1_dtype=dtype):
@@ -189,6 +191,18 @@ class input_array_typing_test(NewOpenCVTests):
                 self.assertEqual(res.shape, (4, 1))
                 self.assertEqual(res.dtype, dtype)
                 np.testing.assert_array_equal(res, np.full((4, 1), 3, dtype=dtype))
+
+
+        # Two short scalar operands with dtype or mask operate elementwise
+        res_two_dtype = cv.add((1, 2, 3, 4), (5, 6, 7, 8), dtype=cv.CV_32S)
+        self.assertEqual(res_two_dtype.shape, (4, 1))
+        self.assertEqual(res_two_dtype.dtype, np.int32)
+        np.testing.assert_array_equal(res_two_dtype, np.array([[6], [8], [10], [12]], dtype=np.int32))
+
+        mask4 = np.array([[1], [0], [1], [0]], dtype=np.uint8)
+        res_two_mask = cv.add((1, 2, 3, 4), (5, 6, 7, 8), mask=mask4)
+        self.assertEqual(res_two_mask.shape, (4, 1))
+        np.testing.assert_array_equal(res_two_mask, np.array([[6.0], [0.0], [10.0], [0.0]], dtype=np.float64))
 
 
 if __name__ == '__main__':
