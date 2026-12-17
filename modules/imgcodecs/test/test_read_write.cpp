@@ -619,6 +619,85 @@ TEST(Imgcodecs_Params, imencode_regression_22752)
     EXPECT_ANY_THROW(cv::imencode("test.jpg", img, buf, params));  // parameters size or missing JPEG codec
 }
 
+static Mat makeStridedEncodedBuffer(const vector<uchar>& encoded)
+{
+    Mat storage((int)encoded.size(), 2, CV_8UC1);
+    Mat strided = storage(Rect(0, 0, 1, (int)encoded.size()));
+    for (int i = 0; i < strided.rows; ++i)
+        strided.at<uchar>(i, 0) = encoded[(size_t)i];
+    return strided;
+}
+
+TEST(Imgcodecs, imdecode_non_contiguous_buffer)
+{
+    Mat src(2, 3, CV_8UC1);
+    for (int y = 0; y < src.rows; ++y)
+        for (int x = 0; x < src.cols; ++x)
+            src.at<uchar>(y, x) = (uchar)(y * src.cols + x + 1);
+    vector<uchar> encoded;
+    ASSERT_TRUE(imencode(".bmp", src, encoded));
+
+    Mat contiguous = imdecode(Mat(encoded), IMREAD_UNCHANGED);
+    ASSERT_FALSE(contiguous.empty());
+
+    Mat strided = makeStridedEncodedBuffer(encoded);
+    ASSERT_FALSE(strided.isContinuous());
+    Mat strided_before = strided.clone();
+    ASSERT_EQ(encoded.size(), strided.total());
+    for (int i = 0; i < strided.rows; ++i)
+        ASSERT_EQ(encoded[(size_t)i], strided.at<uchar>(i, 0));
+
+    Mat decoded = imdecode(strided, IMREAD_UNCHANGED);
+    ASSERT_FALSE(decoded.empty());
+    EXPECT_EQ(0, cv::norm(contiguous, decoded, NORM_INF));
+
+    vector<int> metadata_types;
+    vector<Mat> metadata;
+    Mat decoded_with_metadata = imdecodeWithMetadata(strided, metadata_types, metadata, IMREAD_UNCHANGED);
+    ASSERT_FALSE(decoded_with_metadata.empty());
+    EXPECT_EQ(0, cv::norm(contiguous, decoded_with_metadata, NORM_INF));
+    EXPECT_EQ(0, cv::norm(strided_before, strided, NORM_INF));
+
+    Mat invalid_encoded = Mat::ones(1, 8, CV_8UC1);
+    EXPECT_TRUE(imdecode(invalid_encoded, IMREAD_UNCHANGED).empty());
+    EXPECT_THROW(imdecode(Mat::zeros(1, 8, CV_8UC2), IMREAD_UNCHANGED), cv::Exception);
+}
+
+TEST(Imgcodecs, imdecodeanimation_empty_input)
+{
+    Animation animation;
+    bool result = true;
+
+    EXPECT_NO_THROW(result = imdecodeanimation(Mat(), animation));
+    EXPECT_FALSE(result);
+
+    vector<uchar> encoded;
+    result = true;
+    EXPECT_NO_THROW(result = imdecodeanimation(encoded, animation));
+    EXPECT_FALSE(result);
+}
+
+#ifdef HAVE_TIFF
+TEST(Imgcodecs, imdecodemulti_non_contiguous_buffer)
+{
+    vector<Mat> src(2, Mat::ones(2, 3, CV_8UC1));
+    src[1].setTo(Scalar::all(2));
+    vector<uchar> encoded;
+    ASSERT_TRUE(imencodemulti(".tiff", src, encoded));
+
+    vector<Mat> contiguous;
+    ASSERT_TRUE(imdecodemulti(Mat(encoded), IMREAD_UNCHANGED, contiguous));
+    Mat strided = makeStridedEncodedBuffer(encoded);
+    ASSERT_FALSE(strided.isContinuous());
+
+    vector<Mat> decoded;
+    ASSERT_TRUE(imdecodemulti(strided, IMREAD_UNCHANGED, decoded));
+    ASSERT_EQ(contiguous.size(), decoded.size());
+    for (size_t i = 0; i < decoded.size(); ++i)
+        EXPECT_EQ(0, cv::norm(contiguous[i], decoded[i], NORM_INF));
+}
+#endif
+
 TEST(Imgcodecs, decode_over2GB)
 {
     applyTestTag(CV_TEST_TAG_MEMORY_6GB);
