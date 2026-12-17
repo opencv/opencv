@@ -1013,6 +1013,26 @@ TEST_P(Imgproc_ConnectedComponents_Threads, spaghetti_uniform_column)
     }
 }
 
+TEST_P(Imgproc_ConnectedComponents_Threads, spaghetti_solid_foreground)
+{
+    setNumThreads(GetParam());
+    Mat1b mask(17, 31, uchar(255));
+    mask.col(0).setTo(1);
+    Mat labels, stats, centroids;
+    ASSERT_EQ(2, connectedComponentsWithStats(mask, labels, stats, centroids, 8, CV_16U, CCL_SPAGHETTI));
+    EXPECT_EQ(0, countNonZero(labels != 1));
+    EXPECT_EQ(0, stats.at<int>(0, CC_STAT_AREA));
+    EXPECT_EQ(mask.rows * mask.cols, stats.at<int>(1, CC_STAT_AREA));
+    EXPECT_EQ(15., centroids.at<double>(1, 0));
+    EXPECT_EQ(8., centroids.at<double>(1, 1));
+
+    // The last byte alone distinguishes this mask from solid foreground.
+    mask(16, 30) = 0;
+    ASSERT_EQ(2, connectedComponentsWithStats(mask, labels, stats, centroids, 8, CV_16U, CCL_SPAGHETTI));
+    EXPECT_EQ(0, labels.at<ushort>(16, 30));
+    EXPECT_EQ(1, stats.at<int>(0, CC_STAT_AREA));
+}
+
 TEST_P(Imgproc_ConnectedComponents_Threads, spaghetti_block_stats)
 {
     setNumThreads(GetParam());

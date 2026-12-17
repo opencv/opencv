@@ -47,6 +47,7 @@
 //M*/
 //
 #include "precomp.hpp"
+#include <cstring>
 #include <type_traits>
 #include <vector>
 
@@ -429,7 +430,7 @@ namespace cv{
                     img_labels_row[c + 1] = tr ? iLabel : 0;
                     img_labels_row_fol[c] = bl ? iLabel : 0;
                     img_labels_row_fol[c + 1] = br ? iLabel : 0;
-                    sop(r, c, iLabel, tl + tr + bl + br, tr + br, bl + br);
+                    sop(r, c, iLabel, (tl + tr) + (bl + br), tr + br, bl + br);
                 }
                 else {
                     img_labels_row[c] = 0;
@@ -844,6 +845,16 @@ namespace cv{
 
             const int h = img.rows;
             const int w = img.cols;
+
+            // No provisional labels are needed when the mask has no zero byte.
+            if (img.isContinuous() && imgLabels.isContinuous() && !std::memchr(img.data, 0, img.total()))
+            {
+                std::fill_n(imgLabels.ptr<LabelT>(), img.total(), LabelT(1));
+                sop.init(2);
+                sop.setRemainingStats(img, Range(0, h), 1);
+                sop.finish();
+                return 2;
+            }
 
             const int e_rows = h & -2;
             const bool o_rows = h % 2 == 1;
