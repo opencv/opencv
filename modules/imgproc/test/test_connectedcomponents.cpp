@@ -1026,11 +1026,19 @@ TEST_P(Imgproc_ConnectedComponents_Threads, spaghetti_solid_foreground)
     EXPECT_EQ(15., centroids.at<double>(1, 0));
     EXPECT_EQ(8., centroids.at<double>(1, 1));
 
-    // The last byte alone distinguishes this mask from solid foreground.
-    mask(16, 30) = 0;
-    ASSERT_EQ(2, connectedComponentsWithStats(mask, labels, stats, centroids, 8, CV_16U, CCL_SPAGHETTI));
-    EXPECT_EQ(0, labels.at<ushort>(16, 30));
-    EXPECT_EQ(1, stats.at<int>(0, CC_STAT_AREA));
+    // A single zero can stop the solid foreground check midway or at the last byte.
+    for (Point gap : {Point(15, 8), Point(30, 16)})
+    {
+        mask(gap) = 0;
+        labels.setTo(0);
+        ASSERT_EQ(2, connectedComponentsWithStats(mask, labels, stats, centroids, 8, CV_16U, CCL_SPAGHETTI));
+        EXPECT_EQ(0, labels.at<ushort>(gap));
+        EXPECT_EQ(1, countNonZero(labels != 1));
+        EXPECT_EQ(1, stats.at<int>(0, CC_STAT_AREA));
+        EXPECT_EQ(double(gap.x), centroids.at<double>(0, 0));
+        EXPECT_EQ(double(gap.y), centroids.at<double>(0, 1));
+        mask(gap) = 255;
+    }
 }
 
 TEST_P(Imgproc_ConnectedComponents_Threads, spaghetti_block_stats)
