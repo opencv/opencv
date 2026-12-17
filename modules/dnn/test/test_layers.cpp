@@ -604,6 +604,70 @@ TEST_P(Test_Caffe_layers, Dropout)
     testLayerUsingCaffeModels("layer_dropout");
 }
 
+// Dropout and Identity are BlankLayer, which copies input i to output i. A node with
+// more outputs than inputs, such as an ONNX Dropout with its mask output, has no input
+// for the extra output.
+TEST(Layer_Test_Blank, RejectsOutputWithoutInput)
+{
+    Net net;
+    LayerParams lp;
+    lp.type = "Dropout";
+    lp.name = "dropout";
+    int dropoutId = net.addLayerToPrev(lp.name, lp.type, lp);
+
+    LayerParams yParams;
+    yParams.type = "Identity";
+    yParams.name = "y";
+    int yId = net.addLayer(yParams.name, yParams.type, yParams);
+    net.connect(dropoutId, 0, yId, 0);
+
+    LayerParams maskParams;
+    maskParams.type = "Identity";
+    maskParams.name = "mask";
+    int maskId = net.addLayer(maskParams.name, maskParams.type, maskParams);
+    net.connect(dropoutId, 1, maskId, 0);
+
+    int sz[] = {3, 4, 5};
+    Mat input(3, sz, CV_32F, Scalar(1));
+    net.setInput(input);
+    net.setPreferableBackend(DNN_BACKEND_OPENCV);
+    net.setPreferableTarget(DNN_TARGET_CPU);
+
+    std::vector<Mat> outputs;
+    EXPECT_THROW(net.forward(outputs, std::vector<String>{"y", "mask"}), cv::Exception);
+}
+
+TEST(Layer_Test_Blank, CopiesEachInput)
+{
+    Net net;
+    net.setInputsNames({"a", "b"});
+    LayerParams lp;
+    lp.type = "Identity";
+    lp.name = "identity";
+    int id = net.addLayer(lp.name, lp.type, lp);
+    net.connect(0, 0, id, 0);
+    net.connect(0, 1, id, 1);
+
+    LayerParams secondParams;
+    secondParams.type = "Identity";
+    secondParams.name = "second";
+    int secondId = net.addLayer(secondParams.name, secondParams.type, secondParams);
+    net.connect(id, 1, secondId, 0);
+
+    int sz[] = {3, 4, 5};
+    Mat a(3, sz, CV_32F, Scalar(1)), b(3, sz, CV_32F, Scalar(2));
+    net.setInput(a, "a");
+    net.setInput(b, "b");
+    net.setPreferableBackend(DNN_BACKEND_OPENCV);
+    net.setPreferableTarget(DNN_TARGET_CPU);
+
+    std::vector<Mat> outputs;
+    net.forward(outputs, std::vector<String>{"identity", "second"});
+    ASSERT_EQ(outputs.size(), (size_t)2);
+    normAssert(outputs[0], a, "output 0", 0, 0);
+    normAssert(outputs[1], b, "output 1", 0, 0);
+}
+
 TEST_P(Test_Caffe_layers, Concat)
 {
     if (cvtest::skipUnstableTests && (backend == DNN_BACKEND_VKCOM))
