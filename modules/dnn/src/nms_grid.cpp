@@ -15,8 +15,10 @@ namespace {
 static float integerRectOverlap(const Rect& a, const Rect& b)
 {
     const int width = std::min(a.x + a.width, b.x + b.width) - std::max(a.x, b.x);
+    if (width <= 0)
+        return 0.f;
     const int height = std::min(a.y + a.height, b.y + b.height) - std::max(a.y, b.y);
-    if (width <= 0 || height <= 0)
+    if (height <= 0)
         return 0.f;
     const int sum = a.area() + b.area();
     const double intersection = width * height;
@@ -93,19 +95,25 @@ public:
 
     // Return a position in kept, or -1 if no retained box suppresses r.
     int suppressor(const Rect& r, const std::vector<Rect>& boxes, const std::vector<int>& kept,
-                   float threshold) const
+                   float threshold, int nineCellHits, bool& nineCells) const
     {
         unsigned x0 = cell(r.x, xshift), x1 = cell(r.x + r.width - 1, xshift);
         unsigned y0 = cell(r.y, yshift), y1 = cell(r.y + r.height - 1, yshift);
-        if (uint64_t(x1 - x0 + 1) * (y1 - y0 + 1) <= 8)
+        const uint64_t cells = uint64_t(x1 - x0 + 1) * (y1 - y0 + 1);
+        nineCells = cells == 9;
+        // A 3x3 query often avoids scanning every retained box. After four
+        // consecutive nine-cell hits, scan in score order until one such
+        // query survives. Smaller queries need not reset that history.
+        if (cells <= 8 || (nineCells && nineCellHits < 4))
         {
+            const int depthLimit = std::max(8, static_cast<int>(kept.size()) / 16);
             for (unsigned y = y0; y <= y1; ++y)
                 for (unsigned x = x0; x <= x1; ++x)
                 {
                     const unsigned h = bucket(x, y);
                     // Long chains visit low scores first. Scan in score order only
                     // when a single bucket holds a substantial share of the boxes.
-                    if (depth[h] >= 8 && depth[h] >= static_cast<int>(kept.size()) / 16)
+                    if (depth[h] >= depthLimit)
                         return scan(r, boxes, kept, threshold);
                     for (int j = heads[h]; j >= 0; j = next[j])
                         if (integerRectOverlap(r, boxes[kept[j]]) > threshold)
@@ -164,10 +172,15 @@ void suppressIntegerBoxes(const std::vector<Rect>& boxes, const std::vector<floa
         return;
     RetainedCenters grid;
     grid.build(boxes, indices);
+    int nineCellHits = 0;
     while (i < ranked.size())
     {
         const int index = ranked[i++].second;
-        const int match = grid.suppressor(boxes[index], boxes, indices, threshold);
+        bool nineCells;
+        const int match = grid.suppressor(boxes[index], boxes, indices, threshold,
+                                          nineCellHits, nineCells);
+        if (nineCells)
+            nineCellHits = match < 0 ? 0 : nineCellHits + 1;
         if (match < 0)
         {
             indices.push_back(index);

@@ -156,6 +156,29 @@ TEST(NMS, IntegerClusteredBoxes)
     EXPECT_EQ(std::vector<int>{300}, indices);
 }
 
+TEST(NMS, IntegerOverlappingSuppressors)
+{
+    std::vector<Rect> boxes;
+    for (int i = 0; i < 16; ++i)
+        boxes.emplace_back(96 + i * 48, 15, 30, 30);
+    boxes[0] = Rect(21, 15, 30, 30);
+    boxes[4] = Rect(9, 15, 30, 30);
+
+    // These proposals span 3x3 cells. Both boxes suppress the repeated
+    // proposal, then only the fifth and only the first suppress the next two.
+    boxes.resize(60, Rect(15, 15, 30, 30));
+    boxes.emplace_back(3, 15, 30, 30);
+    boxes.emplace_back(27, 15, 30, 30);
+    boxes.emplace_back(31, 15, 30, 30);  // IoU exactly 0.5 with box 0.
+    boxes.emplace_back(35, 15, 30, 30);  // Suppressed only by box 62.
+
+    std::vector<int> indices;
+    const std::vector<float> scores(boxes.size(), 1.f);
+    cv::dnn::NMSBoxes(boxes, scores, 0.f, 0.5f, indices);
+    const std::vector<int> expected = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 62};
+    EXPECT_EQ(expected, indices);
+}
+
 TEST(BatchedNMS, Accuracy)
 {
     //reference results obtained using tf.image.non_max_suppression with iou_threshold=0.5

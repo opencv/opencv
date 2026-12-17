@@ -142,4 +142,49 @@ PERF_TEST_P(NMSBoxes_Integer, filtered, testing::Values(0, 1))
     SANITY_CHECK_NOTHING();
 }
 
+PERF_TEST_P(NMSBoxes_Integer, disjointSizes, testing::Values(12, 31, 62))
+{
+    const int side = GetParam();
+    // An odd stride varies the position of each box relative to the grid.
+    const int step = (side + 4) | 1;
+    std::vector<Rect> boxes;
+    std::vector<float> scores;
+    for (int i = 0; i < 512; ++i)
+    {
+        boxes.emplace_back((i % 32) * step, (i / 32) * step, side, side);
+        scores.push_back(1.f - i / 1024.f);
+    }
+    std::vector<int> indices;
+    TEST_CYCLE()
+    {
+        NMSBoxes(boxes, scores, 0.f, 0.5f, indices);
+    }
+    ASSERT_EQ(boxes.size(), indices.size());
+    SANITY_CHECK_NOTHING();
+}
+
+PERF_TEST(NMSBoxes_Integer, overlappingSuppressors)
+{
+    // Alternate between two locations, each with two possible suppressors.
+    std::vector<Rect> boxes;
+    for (int i = 0; i < 16; ++i)
+        boxes.emplace_back(15 + 48 * (i % 4), 111 + 48 * (i / 4), 31, 31);
+    for (int i = 0; i < 2; ++i)
+    {
+        boxes[i] = Rect(21 + 192 * i, 15, 31, 31);
+        boxes[i + 4] = Rect(9 + 192 * i, 15, 31, 31);
+    }
+    for (int i = 0; i < 496; ++i)
+        boxes.emplace_back(15 + 192 * (i % 2), 15, 31, 31);
+
+    const std::vector<float> scores(boxes.size(), 1.f);
+    std::vector<int> indices;
+    TEST_CYCLE()
+    {
+        NMSBoxes(boxes, scores, 0.f, 0.5f, indices);
+    }
+    ASSERT_EQ(16u, indices.size());
+    SANITY_CHECK_NOTHING();
+}
+
 } // namespace opencv_test
