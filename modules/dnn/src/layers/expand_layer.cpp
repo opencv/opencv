@@ -45,6 +45,8 @@ public:
 
         MatShape input_shape = inputs[0]; // 1d tensor is represented as 2d mat, e.g. [3] -> [3, 1]
         if (const_input_1d) {
+            CV_CheckFalse(inputs[0].empty(), "DNN/Expand: constant 1D input must have a shape");
+            CV_CheckGT(inputs[0][0], 0, "DNN/Expand: constant 1D input must not be empty");
             input_shape = {inputs[0][0]};
         }
 
@@ -85,6 +87,8 @@ public:
         const auto &input = inputs[0];
         auto input_shape = shape(input);
         if (const_input_1d) {
+            CV_CheckFalse(input_shape.empty(), "DNN/Expand: constant 1D input must have a shape");
+            CV_CheckGT(input_shape[0], 0, "DNN/Expand: constant 1D input must not be empty");
             input_shape = {input_shape[0]};
         }
 
@@ -119,11 +123,23 @@ public:
         inputs_arr.getMatVector(inputs);
         outputs_arr.getMatVector(outputs);
 
-        int target_shape_total = std::accumulate(target_shape.begin(), target_shape.end(), 1, std::multiplies<int>());
+        // Every copy below is bounded by the element count of the output Mat, so compute it without overflow.
+        size_t target_shape_total = 1;
+        for (size_t i = 0; i < target_shape.size(); i++) {
+            CV_CheckGE(target_shape[i], 0, "DNN/Expand: shape dimension must not be negative");
+            const size_t dim = static_cast<size_t>(target_shape[i]);
+            if (dim != 0) {
+                CV_CheckLE(target_shape_total, std::numeric_limits<size_t>::max() / dim, "DNN/Expand: output size overflow");
+            }
+            target_shape_total *= dim;
+        }
+        CV_CheckEQ(outputs[0].total(), target_shape_total, "DNN/Expand: output size does not match the expanded shape");
+        CV_CheckEQ(inputs[0].elemSize(), outputs[0].elemSize(), "DNN/Expand: input and output element size must match");
+
         if (target_shape_total == inputs[0].total()) {
             const char *data = inputs[0].ptr<const char>();
             char *output = outputs[0].ptr<char>();
-            int step = target_shape_total * outputs[0].elemSize();
+            size_t step = target_shape_total * outputs[0].elemSize();
             std::memcpy(output, data, step);
             return;
         }
@@ -131,10 +147,21 @@ public:
         if (const_input_1d) {
             const char *data = inputs[0].ptr<const char>();
             char *output = outputs[0].ptr<char>();
-            int step = target_shape.back() * outputs[0].elemSize();
-            int total = std::accumulate(target_shape.begin(), target_shape.end() - 1, 1, std::multiplies<int>());
-            for (int i = 0; i < total; i++) {
-                std::memcpy(output + i * step, data, step);
+            const size_t elem_size = outputs[0].elemSize();
+            const size_t input_total = inputs[0].total();
+            if (input_total == 1) {
+                // a single element is repeated over the whole output
+                for (size_t i = 0; i < target_shape_total; i++) {
+                    std::memcpy(output + i * elem_size, data, elem_size);
+                }
+            } else {
+                const size_t last = static_cast<size_t>(target_shape.back());
+                CV_CheckEQ(input_total, last, "DNN/Expand: constant 1D input does not match the last dimension");
+                const size_t step = last * elem_size;
+                const size_t total = target_shape_total / last;
+                for (size_t i = 0; i < total; i++) {
+                    std::memcpy(output + i * step, data, step);
+                }
             }
         } else {
             cv::broadcast(inputs[0], target_shape, outputs[0]);
