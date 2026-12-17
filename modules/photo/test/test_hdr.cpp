@@ -255,6 +255,29 @@ TEST(Photo_Tonemap, mantiuk_uniform_zero_and_small)
     }
 }
 
+TEST(Photo_Tonemap, uniform_out_of_range)
+{
+    std::vector<Ptr<Tonemap>> tonemaps = {
+        createTonemap(2.2f),
+        createTonemapDrago(2.2f),
+        createTonemapReinhard(2.2f),
+        createTonemapMantiuk(2.2f),
+    };
+
+    for (const Scalar& val : {Scalar::all(50.0f), Scalar::all(-1.0f)})
+    {
+        Mat uniform(8, 8, CV_32FC3, val);
+        for (size_t i = 0; i < tonemaps.size(); ++i)
+        {
+            Mat dst;
+            ASSERT_NO_THROW(tonemaps[i]->process(uniform, dst)) << "idx=" << i << " val=" << val[0];
+            EXPECT_EQ(dst.size(), uniform.size());
+            EXPECT_EQ(dst.type(), CV_32FC3);
+            EXPECT_TRUE(cv::checkRange(dst, true, NULL, 0.0, 1.0 + 1e-5)) << "idx=" << i << " val=" << val[0];
+        }
+    }
+}
+
 TEST(Photo_AlignMTB, regression)
 {
     const int TESTS_COUNT = 100;

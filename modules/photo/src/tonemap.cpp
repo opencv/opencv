@@ -78,7 +78,8 @@ public:
             subtract(src, Scalar::all(min), dst);
             dst.convertTo(dst, CV_32F, 1.0 / (max - min));
         } else {
-            src.copyTo(dst);
+            cv::max(src, Scalar::all(0.0), dst);
+            cv::min(dst, Scalar::all(1.0), dst);
         }
 
         pow(dst, 1.0f / gamma, dst);
