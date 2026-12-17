@@ -347,15 +347,13 @@ public:
         ceil_mode = params.get<bool>("ceil_mode", false);
         p = params.get<int>("p", 2);
         CV_Check(p, p >= 1, "DNN/LpPool: p must be a positive integer (>= 1)");
-        global_pooling = params.get<bool>("global_pooling", false);
+        is_global_pooling = params.get<bool>("global_pooling", false);
     }
-
-    bool global_pooling;
 
     // GlobalLpPool: the kernel covers all spatial dimensions of the input
     std::vector<int> getKernelShape(const MatShape& inpshape) const
     {
-        if (!global_pooling)
+        if (!is_global_pooling)
             return kernel_shape;
         int nspatialdims = inpshape.dims - 2 - int(inpshape.layout == DATA_LAYOUT_BLOCK);
         std::vector<int> kshape(nspatialdims);
@@ -374,6 +372,9 @@ public:
 
         prindent(strm, indent);
         strm << "p: " << p << ",\n";
+
+        prindent(strm, indent);
+        strm << "global_pooling: " << (is_global_pooling ? "true" : "false") << ",\n";
 
         prindent(strm, indent);
         strm << "dilation: [";
@@ -401,8 +402,10 @@ public:
     {
         CV_Assert(inputs.size() == 1);
         CV_Assert(outputs.size() == 1);
+        if (is_global_pooling)
+            return (int64_t)inputs[0].total();
         int ksize = 1;
-        for (auto sz: getKernelShape(inputs[0])) ksize *= sz;
+        for (auto sz: kernel_shape) ksize *= sz;
         return (int64_t)(inputs[0].total() * ksize);
     }
 
