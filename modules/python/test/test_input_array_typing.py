@@ -26,58 +26,59 @@ class input_array_typing_test(NewOpenCVTests):
         # Regression test for Issue #31045:
         # A 1x1 or 0D array combined with a scalar operand must return (1, 1), not (4, 1).
         for dtype in [np.float64, np.float32, np.int32, np.uint8]:
-            a = np.full((1, 1), 5, dtype=dtype)
+            with self.subTest(dtype=dtype):
+                a = np.full((1, 1), 5, dtype=dtype)
 
-            # cv.add
-            res_add = cv.add(a, 1.0)
-            self.assertEqual(res_add.shape, (1, 1))
-            self.assertEqual(res_add[0, 0], 6)
+                # cv.add
+                res_add = cv.add(a, 1.0)
+                self.assertEqual(res_add.shape, (1, 1))
+                self.assertEqual(res_add[0, 0], 6)
 
-            # cv.subtract
-            res_sub = cv.subtract(a, 2.0)
-            self.assertEqual(res_sub.shape, (1, 1))
-            self.assertEqual(res_sub[0, 0], 3)
+                # cv.subtract
+                res_sub = cv.subtract(a, 2.0)
+                self.assertEqual(res_sub.shape, (1, 1))
+                self.assertEqual(res_sub[0, 0], 3)
 
-            # cv.multiply
-            res_mul = cv.multiply(a, 2.0)
-            self.assertEqual(res_mul.shape, (1, 1))
-            self.assertEqual(res_mul[0, 0], 10)
+                # cv.multiply
+                res_mul = cv.multiply(a, 2.0)
+                self.assertEqual(res_mul.shape, (1, 1))
+                self.assertEqual(res_mul[0, 0], 10)
 
-            # cv.divide
-            res_div = cv.divide(a, 2.0)
-            self.assertEqual(res_div.shape, (1, 1))
+                # cv.divide
+                res_div = cv.divide(a, 2.0)
+                self.assertEqual(res_div.shape, (1, 1))
 
-            # cv.absdiff
-            res_abs = cv.absdiff(a, 1.0)
-            self.assertEqual(res_abs.shape, (1, 1))
-            self.assertEqual(res_abs[0, 0], 4)
+                # cv.absdiff
+                res_abs = cv.absdiff(a, 1.0)
+                self.assertEqual(res_abs.shape, (1, 1))
+                self.assertEqual(res_abs[0, 0], 4)
 
-            # Python int operand
-            res_int = cv.add(a, 1)
-            self.assertEqual(res_int.shape, (1, 1))
-            self.assertEqual(res_int[0, 0], 6)
+                # Python int operand
+                res_int = cv.add(a, 1)
+                self.assertEqual(res_int.shape, (1, 1))
+                self.assertEqual(res_int[0, 0], 6)
 
-            # Tuple and 1D scalar-like ndarray operands
-            res_tuple = cv.add(a, (1.0,))
-            self.assertEqual(res_tuple.shape, (1, 1))
-            self.assertEqual(res_tuple[0, 0], 6)
+                # Tuple and 1D scalar-like ndarray operands
+                res_tuple = cv.add(a, (1.0,))
+                self.assertEqual(res_tuple.shape, (1, 1))
+                self.assertEqual(res_tuple[0, 0], 6)
 
-            res_1d_scalar = cv.add(a, np.array([1.0]))
-            self.assertEqual(res_1d_scalar.shape, (1, 1))
-            self.assertEqual(res_1d_scalar[0, 0], 6)
+                res_1d_scalar = cv.add(a, np.array([1.0]))
+                self.assertEqual(res_1d_scalar.shape, (1, 1))
+                self.assertEqual(res_1d_scalar[0, 0], 6)
 
-            # Scalar on left (scalar op array)
-            res_rev_add = cv.add(1.0, a)
-            self.assertEqual(res_rev_add.shape, (1, 1))
-            self.assertEqual(res_rev_add[0, 0], 6)
+                # Scalar on left (scalar op array)
+                res_rev_add = cv.add(1.0, a)
+                self.assertEqual(res_rev_add.shape, (1, 1))
+                self.assertEqual(res_rev_add[0, 0], 6)
 
-            res_rev_sub = cv.subtract(10.0, a)
-            self.assertEqual(res_rev_sub.shape, (1, 1))
-            self.assertEqual(res_rev_sub[0, 0], 5)
+                res_rev_sub = cv.subtract(10.0, a)
+                self.assertEqual(res_rev_sub.shape, (1, 1))
+                self.assertEqual(res_rev_sub[0, 0], 5)
 
-            res_rev_div = cv.divide(10.0, a)
-            self.assertEqual(res_rev_div.shape, (1, 1))
-            self.assertEqual(res_rev_div[0, 0], 2)
+                res_rev_div = cv.divide(10.0, a)
+                self.assertEqual(res_rev_div.shape, (1, 1))
+                self.assertEqual(res_rev_div[0, 0], 2)
 
         # 0D array (degenerate scalar array)
         a_0d = np.array(5.0, dtype=np.float64)
@@ -110,11 +111,12 @@ class input_array_typing_test(NewOpenCVTests):
 
         # Genuine 2D (4, 1) uint8/int32/float32 arrays with scalar number preserve shape and dtype
         for dtype in [np.uint8, np.int32, np.float32]:
-            a_4x1_typed = np.full((4, 1), 2, dtype=dtype)
-            res_4x1_typed = cv.add(a_4x1_typed, 1.0)
-            self.assertEqual(res_4x1_typed.shape, (4, 1))
-            self.assertEqual(res_4x1_typed.dtype, dtype)
-            np.testing.assert_array_equal(res_4x1_typed, np.full((4, 1), 3, dtype=dtype))
+            with self.subTest(dtype=dtype):
+                a_4x1_typed = np.full((4, 1), 2, dtype=dtype)
+                res_4x1_typed = cv.add(a_4x1_typed, 1.0)
+                self.assertEqual(res_4x1_typed.shape, (4, 1))
+                self.assertEqual(res_4x1_typed.dtype, dtype)
+                np.testing.assert_array_equal(res_4x1_typed, np.full((4, 1), 3, dtype=dtype))
 
         # Genuine 2D (4, 1) array combined with (1, 1) array must broadcast to (4, 1)
         b_1x1_2 = np.full((1, 1), 2.0, dtype=np.float64)
@@ -128,6 +130,65 @@ class input_array_typing_test(NewOpenCVTests):
         res_arr = cv.add(np.full((1, 1), 2.0, dtype=np.float64), b_1x1)
         self.assertEqual(res_arr.shape, (1, 1))
         self.assertEqual(res_arr[0, 0], 5.0)
+
+
+        # UMat inputs with scalar operands (both operand orders)
+        for dtype in [np.float64, np.float32, np.int32, np.uint8]:
+            with self.subTest(umat_dtype=dtype):
+                u_1x1 = cv.UMat(np.full((1, 1), 5, dtype=dtype))
+                for res_umat in [
+                    cv.add(u_1x1, 1.0),
+                    cv.add(1.0, u_1x1),
+                    cv.add(u_1x1, 1),
+                    cv.add(u_1x1, (1.0,)),
+                    cv.add(u_1x1, np.array([1.0])),
+                ]:
+                    res = res_umat.get()
+                    self.assertEqual(res.shape, (1, 1))
+                    self.assertEqual(res.dtype, dtype)
+                    self.assertEqual(res[0, 0], 6)
+
+                res_u_sub = cv.subtract(u_1x1, 2.0).get()
+                self.assertEqual(res_u_sub.shape, (1, 1))
+                self.assertEqual(res_u_sub[0, 0], 3)
+
+                res_u_rev_sub = cv.subtract(10.0, u_1x1).get()
+                self.assertEqual(res_u_rev_sub.shape, (1, 1))
+                self.assertEqual(res_u_rev_sub[0, 0], 5)
+
+                res_u_mul = cv.multiply(u_1x1, 2.0).get()
+                self.assertEqual(res_u_mul.shape, (1, 1))
+                self.assertEqual(res_u_mul[0, 0], 10)
+
+                res_u_div = cv.divide(u_1x1, 2.0).get()
+                self.assertEqual(res_u_div.shape, (1, 1))
+
+                res_u_rev_div = cv.divide(10.0, u_1x1).get()
+                self.assertEqual(res_u_rev_div.shape, (1, 1))
+                self.assertEqual(res_u_rev_div[0, 0], 2)
+
+                res_u_abs = cv.absdiff(u_1x1, 1.0).get()
+                self.assertEqual(res_u_abs.shape, (1, 1))
+                self.assertEqual(res_u_abs[0, 0], 4)
+
+        u_4x1 = cv.UMat(np.full((4, 1), 2.0, dtype=np.float64))
+        for res_umat in [
+            cv.add(u_4x1, 1.0),
+            cv.add(u_4x1, (1.0, 2.0, 3.0, 4.0)),
+            cv.add((1.0, 2.0, 3.0, 4.0), u_4x1),
+        ]:
+            res = res_umat.get()
+            self.assertEqual(res.shape, (4, 1))
+            self.assertEqual(res.dtype, np.float64)
+            np.testing.assert_array_equal(res, np.full((4, 1), 3.0, dtype=np.float64))
+
+        for dtype in [np.uint8, np.int32, np.float32]:
+            with self.subTest(umat_4x1_dtype=dtype):
+                u_4x1_typed = cv.UMat(np.full((4, 1), 2, dtype=dtype))
+                res = cv.add(u_4x1_typed, 1.0).get()
+                self.assertEqual(res.shape, (4, 1))
+                self.assertEqual(res.dtype, dtype)
+                np.testing.assert_array_equal(res, np.full((4, 1), 3, dtype=dtype))
 
 
 if __name__ == '__main__':
