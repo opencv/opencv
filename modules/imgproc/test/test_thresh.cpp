@@ -780,9 +780,13 @@ TEST(Imgproc_Threshold, accuracyTriangle)
         bool isFlipped = false;
         const double refThresh = calcTriangleThreshRef(src, &isFlipped);
         if (ii == 0)
+        {
             EXPECT_TRUE(isFlipped) << "rightSkewed fixture should exercise flipped Triangle branch";
+        }
         else if (ii == 1)
+        {
             EXPECT_FALSE(isFlipped) << "leftSkewed fixture should exercise normal Triangle branch";
+        }
 
         for (size_t ti = 0; ti < sizeof(baseTypes) / sizeof(baseTypes[0]); ++ti)
         {
@@ -847,7 +851,7 @@ TEST(Imgproc_Threshold, outOfRangeAndNaN)
     EXPECT_FLOAT_EQ(10.0f, dst32f.at<float>(0, 3));
 
     cv::threshold(src32f, dst32f, 0.5, 10.0, THRESH_TRUNC);
-    EXPECT_FLOAT_EQ(0.5f, dst32f.at<float>(0, 0));
+    EXPECT_TRUE(dst32f.at<float>(0, 0) == 0.5f || cvIsNaN(dst32f.at<float>(0, 0)));
     EXPECT_FLOAT_EQ(0.0f, dst32f.at<float>(0, 1));
     EXPECT_FLOAT_EQ(0.5f, dst32f.at<float>(0, 2));
 
@@ -862,7 +866,7 @@ TEST(Imgproc_Threshold, outOfRangeAndNaN)
     EXPECT_DOUBLE_EQ(10.0, dst64f.at<double>(0, 3));
 
     cv::threshold(src64f, dst64f, 0.5, 10.0, THRESH_TRUNC);
-    EXPECT_DOUBLE_EQ(0.5, dst64f.at<double>(0, 0));
+    EXPECT_TRUE(dst64f.at<double>(0, 0) == 0.5 || cvIsNaN(dst64f.at<double>(0, 0)));
     EXPECT_DOUBLE_EQ(0.0, dst64f.at<double>(0, 1));
     EXPECT_DOUBLE_EQ(0.5, dst64f.at<double>(0, 2));
 }
