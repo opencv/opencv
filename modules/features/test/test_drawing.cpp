@@ -93,6 +93,10 @@ TEST(Features2D_drawMatchesKnn, invalid_input)
     std::vector<std::vector<char> > shortMask = { { 1 } };
     EXPECT_THROW(drawMatches(img, keypoints, img, keypoints, matches, outImg,
                              Scalar::all(-1), Scalar::all(-1), shortMask), cv::Exception);
+
+    std::vector<std::vector<char> > longMask = { { 1, 1, 1 } };
+    EXPECT_NO_THROW(drawMatches(img, keypoints, img, keypoints, matches, outImg,
+                                Scalar::all(-1), Scalar::all(-1), longMask));
 }
 
 }} // namespace
