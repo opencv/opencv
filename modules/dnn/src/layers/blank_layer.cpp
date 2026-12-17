@@ -79,6 +79,8 @@ public:
                          std::vector<MatShape> &internals) const CV_OVERRIDE
     {
         Layer::getMemoryShapes(inputs, requiredOutputs, outputs, internals);
+        // forward() copies input i to output i, so every output needs an input.
+        CV_CheckLE(outputs.size(), inputs.size(), "DNN/Blank: the number of outputs must not exceed the number of inputs");
         return true;
     }
 
