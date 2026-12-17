@@ -1336,6 +1336,18 @@ TEST(Layer_Reduce, LogSumExpFiniteInputs)
     }
 }
 
+TEST(Layer_Reduce, LogSumExpIntegerInput)
+{
+    Mat input(1, 2, CV_32S);
+    input.at<int>(0, 0) = 22;
+    input.at<int>(0, 1) = 22;
+
+    Mat output = runLegacyReduceLogSumExp(input, {1});
+
+    ASSERT_EQ(CV_32S, output.type());
+    EXPECT_EQ(22, output.at<int>(0, 0));
+}
+
 TEST(Layer_Reduce, LogSumExpMultiAxis)
 {
     const int sizes[] = {2, 2, 2};
