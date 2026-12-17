@@ -375,14 +375,8 @@ void CV_ECC_BigPictureTest::run(int)
     params.criteria = cv::TermCriteria(cv::TermCriteria::COUNT + cv::TermCriteria::EPS, N_ITERS, TERMINATION_EPS);
     params.motionType = MOTION_HOMOGRAPHY;
     if (maskedVersion) {
-        // With the sample mask applied, the pixel set of the correlation is
-        // valid(x; W) = referenceMask(x) && sampleMask(W x): it follows the
-        // warp.  The two masks of this pair cover nearly the same image region
-        // although the frames are ~28 px apart, and on the 46x61 coarsest level
-        // of a 5-level pyramid that warp-dependent set has a correlation peak
-        // far from the recorded warp, so that level is unsuitable for a masked
-        // run of this data.  From four levels the masked run converges, on
-        // the estimate recorded above.
+        // The masked pixel set follows the warp, and on the 46x61 level of a
+        // 5-level pyramid its correlation peak is far from the recorded warp.
         params.nlevels = 4;
         params.itersPerLevel = {10, 300, 300, 1000};
     } else {
@@ -627,6 +621,31 @@ TEST_F(EccSampleMaskFixture, occluder_masked_out_of_sample) {
     // with the band out of the sums the background warp comes back to a few
     // hundredths of a pixel; with the mask ignored the band pulls it away
     EXPECT_LT(cornerError(found, ground, n), 0.1);
+}
+
+// A mask marks a pixel valid by being non-zero, so its values cannot change the estimate.
+TEST_F(EccSampleMaskFixture, mask_values_do_not_change_the_estimate) {
+    const int n = 256;
+    const Mat reference = texture(n);
+    const Mat ground = (Mat_<double>(2, 3) << 1.003, -0.002, 0.8, 0.002, 0.997, -0.5);
+    Mat groundInv, sample;
+    invertAffineTransform(ground, groundInv);
+    warpAffine(reference, sample, groundInv, reference.size(), INTER_LINEAR + WARP_INVERSE_MAP,
+               BORDER_REFLECT_101);
+
+    Mat mask255(n, n, CV_8U, Scalar(255));
+    mask255(Rect(52, 0, 96, n)).setTo(0);
+    Mat mask1;
+    cv::threshold(mask255, mask1, 0, 1, THRESH_BINARY);
+
+    ECCParameters params;
+    params.motionType = MOTION_AFFINE;
+    params.nlevels = 4;
+    params.criteria = TermCriteria(TermCriteria::COUNT + TermCriteria::EPS, 50, 1e-8);
+    Mat found255 = Mat::eye(2, 3, CV_64F), found1 = Mat::eye(2, 3, CV_64F);
+    findTransformECCMultiScale(reference, sample, found255, params, noArray(), mask255);
+    findTransformECCMultiScale(reference, sample, found1, params, noArray(), mask1);
+    EXPECT_LE(cv::norm(found255, found1, NORM_INF), 1e-12);
 }
 
 TEST_F(EccSampleMaskFixture, zero_vertical_gradient_is_not_a_mask) {

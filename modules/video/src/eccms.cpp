@@ -689,6 +689,8 @@ static void buildPyramidECC(InputArray inputImage,
     maskPyramid.resize(nlevels);
     if (!mask.empty()) {
         mask.getMat().convertTo(maskPyramid[0], CV_8UC1);
+        // the 254 threshold below keeps only all-255 neighbourhoods, so level 0 must be 0/255
+        threshold(maskPyramid[0], maskPyramid[0], 0, 0xff, THRESH_BINARY);
     }
     for (int pyrLevel = 0; pyrLevel < nlevels - 1; ++pyrLevel) {
         Size size = Size((imgPyramid[pyrLevel].cols + 1) / 2, (imgPyramid[pyrLevel].rows + 1) / 2);
