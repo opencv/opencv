@@ -4,7 +4,9 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
 
+import javax.microedition.khronos.egl.EGL10;
 import javax.microedition.khronos.egl.EGLConfig;
+import javax.microedition.khronos.egl.EGLContext;
 import javax.microedition.khronos.opengles.GL10;
 
 import org.opencv.android.CameraGLSurfaceView.CameraTextureListener;
@@ -82,6 +84,12 @@ public abstract class CameraGLRendererBase implements GLSurfaceView.Renderer, Su
     protected boolean mEnabled = true;
     protected boolean mIsStarted = false;
 
+    // Lifecycle state and GL object names are owned by the rendering thread.
+    private boolean mWindowSurfaceAvailable;
+    private boolean mPaused;
+    private int mSurfaceWidth, mSurfaceHeight;
+    private EGLContext mEglContext;
+
     protected CameraGLSurfaceView mView;
 
     protected abstract void openCamera(int id);
@@ -101,7 +109,8 @@ public abstract class CameraGLRendererBase implements GLSurfaceView.Renderer, Su
 
     @Override
     public synchronized void onFrameAvailable(SurfaceTexture surfaceTexture) {
-        //Log.i(LOGTAG, "onFrameAvailable");
+        if (!mIsStarted || surfaceTexture != mSTexture)
+            return;
         mUpdateST = true;
         mView.requestRender();
     }
@@ -149,15 +158,34 @@ public abstract class CameraGLRendererBase implements GLSurfaceView.Renderer, Su
     @Override
     public void onSurfaceChanged(GL10 gl, int surfaceWidth, int surfaceHeight) {
         Log.i(LOGTAG, "onSurfaceChanged("+surfaceWidth+"x"+surfaceHeight+")");
-        mHaveSurface = true;
+        boolean sizeChanged = mSurfaceWidth != surfaceWidth || mSurfaceHeight != surfaceHeight;
+        mSurfaceWidth = surfaceWidth;
+        mSurfaceHeight = surfaceHeight;
+        mHaveSurface = surfaceWidth > 0 && surfaceHeight > 0;
+        boolean wasStarted = mIsStarted;
         updateState();
-        setPreviewSize(surfaceWidth, surfaceHeight);
+        if (wasStarted && mIsStarted && sizeChanged)
+            setPreviewSize(surfaceWidth, surfaceHeight);
     }
 
     @Override
     public void onSurfaceCreated(GL10 gl, EGLConfig config) {
         Log.i(LOGTAG, "onSurfaceCreated");
+        // The previous context owns these names, even if the new context reuses their values.
+        mHaveSurface = false;
+        texCamera[0] = texFBO[0] = texDraw[0] = FBO[0] = 0;
+        mEglContext = currentContext();
+        if (mIsStarted)
+            doStop();
         initShaders();
+    }
+
+    private static EGLContext currentContext() {
+        return ((EGL10) EGLContext.getEGL()).eglGetCurrentContext();
+    }
+
+    private boolean hasCurrentContext() {
+        return mEglContext != null && mEglContext.equals(currentContext());
     }
 
     private void initShaders() {
@@ -193,8 +221,9 @@ public abstract class CameraGLRendererBase implements GLSurfaceView.Renderer, Su
         if(mSTexture != null) {
             mSTexture.release();
             mSTexture = null;
-            deleteTex(texCamera);
         }
+        if (hasCurrentContext())
+            deleteTex(texCamera);
     }
 
     private void initTexOES(int[] tex) {
@@ -211,6 +240,7 @@ public abstract class CameraGLRendererBase implements GLSurfaceView.Renderer, Su
     private static void deleteTex(int[] tex) {
         if(tex.length == 1) {
             GLES20.glDeleteTextures(1, tex, 0);
+            tex[0] = 0;
         }
     }
 
@@ -272,6 +302,7 @@ public abstract class CameraGLRendererBase implements GLSurfaceView.Renderer, Su
         Log.d(LOGTAG, "deleteFBO("+mFBOWidth+"x"+mFBOHeight+")");
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
         GLES20.glDeleteFramebuffers(1, FBO, 0);
+        FBO[0] = 0;
 
         deleteTex(texFBO);
         deleteTex(texDraw);
@@ -350,22 +381,33 @@ public abstract class CameraGLRendererBase implements GLSurfaceView.Renderer, Su
         GLES20.glFlush();
     }
 
-    public synchronized void enableView() {
-        Log.d(LOGTAG, "enableView");
-        mEnabled = true;
-        updateState();
+    public void enableView() {
+        setViewEnabled(true);
     }
 
-    public synchronized void disableView() {
-        Log.d(LOGTAG, "disableView");
-        mEnabled = false;
-        updateState();
+    public void disableView() {
+        setViewEnabled(false);
+    }
+
+    private void setViewEnabled(final boolean enabled) {
+        mView.queueCameraEvent(new Runnable() {
+            @Override
+            public void run() {
+                mEnabled = enabled;
+                updateState();
+            }
+        });
     }
 
     protected void updateState() {
         Log.d(LOGTAG, "updateState");
         Log.d(LOGTAG, "mEnabled="+mEnabled+", mHaveSurface="+mHaveSurface);
-        boolean willStart = mEnabled && mHaveSurface && mView.getVisibility() == View.VISIBLE;
+        // Between queued teardown and GLSurfaceView.onPause() or surfaceDestroyed(), a pending
+        // onSurfaceChanged() can restore mHaveSurface with EGL current. Keep preview stopped
+        // until the matching resume or window surface creation.
+        // queueEvent can also run on the rendering thread without a current context.
+        boolean willStart = mEnabled && !mPaused && mWindowSurfaceAvailable && mHaveSurface
+                && mView.getVisibility() == View.VISIBLE && hasCurrentContext();
         if (willStart != mIsStarted) {
             if(willStart) doStart();
             else doStop();
@@ -380,8 +422,7 @@ public abstract class CameraGLRendererBase implements GLSurfaceView.Renderer, Su
         initSurfaceTexture();
         openCamera(mCameraIndex);
         mIsStarted = true;
-        if(mCameraWidth>0 && mCameraHeight>0)
-            setPreviewSize(mCameraWidth, mCameraHeight); // start preview and call listener.onCameraViewStarted()
+        setPreviewSize(mSurfaceWidth, mSurfaceHeight);
     }
 
 
@@ -391,8 +432,14 @@ public abstract class CameraGLRendererBase implements GLSurfaceView.Renderer, Su
             mUpdateST = false;
             mIsStarted = false;
             mHaveFBO = false;
+        }
+        try {
             closeCamera();
+        } finally {
             deleteSurfaceTexture();
+            if (hasCurrentContext())
+                deleteFBO();
+            mCameraWidth = mCameraHeight = -1;
         }
         CameraTextureListener listener = mView.getCameraTextureListener();
         if(listener != null) listener.onCameraViewStopped();
@@ -405,6 +452,8 @@ public abstract class CameraGLRendererBase implements GLSurfaceView.Renderer, Su
             mCameraWidth  = width;
             mCameraHeight = height;
             setCameraPreviewSize(width, height); // can change mCameraWidth & mCameraHeight
+            if (mCameraWidth <= 0 || mCameraHeight <= 0)
+                return;
             initFBO(mCameraWidth, mCameraHeight);
             mHaveFBO = true;
         }
@@ -413,28 +462,77 @@ public abstract class CameraGLRendererBase implements GLSurfaceView.Renderer, Su
         if(listener != null) listener.onCameraViewStarted(mCameraWidth, mCameraHeight);
     }
 
-    public void setCameraIndex(int cameraIndex) {
-        disableView();
-        mCameraIndex = cameraIndex;
-        enableView();
+    public void setCameraIndex(final int cameraIndex) {
+        mView.queueCameraEvent(new Runnable() {
+            @Override
+            public void run() {
+                if (mCameraIndex == cameraIndex)
+                    return;
+                mCameraIndex = cameraIndex;
+                restartPreview();
+            }
+        });
     }
 
-    public void setMaxCameraPreviewSize(int maxWidth, int maxHeight) {
-        disableView();
-        mMaxCameraWidth  = maxWidth;
-        mMaxCameraHeight = maxHeight;
-        enableView();
+    public void setMaxCameraPreviewSize(final int maxWidth, final int maxHeight) {
+        mView.queueCameraEvent(new Runnable() {
+            @Override
+            public void run() {
+                if (mMaxCameraWidth == maxWidth && mMaxCameraHeight == maxHeight)
+                    return;
+                mMaxCameraWidth = maxWidth;
+                mMaxCameraHeight = maxHeight;
+                restartPreview();
+            }
+        });
+    }
+
+    private void restartPreview() {
+        if (mIsStarted)
+            doStop();
+        updateState();
     }
 
     public void onResume() {
-        Log.i(LOGTAG, "onResume");
+        mView.queueCameraEvent(new Runnable() {
+            @Override
+            public void run() {
+                mPaused = false;
+                // Reattaching while paused can deliver onSurfaceChanged() before resume.
+                updateState();
+            }
+        });
     }
 
     public void onPause() {
-        Log.i(LOGTAG, "onPause");
-        mHaveSurface = false;
-        updateState();
-        mCameraWidth = mCameraHeight = -1;
+        mView.queueCameraEvent(new Runnable() {
+            @Override
+            public void run() {
+                mPaused = true;
+                mHaveSurface = false;
+                updateState();
+            }
+        });
+    }
+
+    void onWindowSurfaceCreated() {
+        mView.queueCameraEvent(new Runnable() {
+            @Override
+            public void run() {
+                mWindowSurfaceAvailable = true;
+            }
+        });
+    }
+
+    void onWindowSurfaceDestroyed() {
+        mView.queueCameraEvent(new Runnable() {
+            @Override
+            public void run() {
+                mWindowSurfaceAvailable = false;
+                mHaveSurface = false;
+                updateState();
+            }
+        });
     }
 
 }
