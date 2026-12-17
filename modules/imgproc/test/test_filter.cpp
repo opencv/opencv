@@ -1760,7 +1760,7 @@ TEST_P(Imgproc_BoxFilter_1D_BorderIsolated, accuracy)
     const int border = isolated ? (baseBorder | BORDER_ISOLATED) : baseBorder;
     const double tol = CV_MAT_DEPTH(type) < CV_32F ? 1.0 : 1e-5;
     const Size ksize(5, 5);
-    const Point anchors[] = { Point(-1, -1), Point(2, 2) };
+    const Point anchors[] = { Point(-1, -1), Point(1, 3) };
 
     Mat parent(32, 32, type);
     RNG& rng = theRNG();

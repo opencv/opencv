@@ -326,6 +326,26 @@ Ptr<FilterEngine> createBoxFilter(int srcType, int dstType, Size ksize,
 }
 
 
+static void adjustBoxFilter1DKernel(const Size& wsz, int borderTypeNI, bool normalize,
+                                    Size& ksize, Point& anchor)
+{
+    if (borderTypeNI != BORDER_CONSTANT && normalize)
+    {
+        if (wsz.height == 1 || wsz.width == 1)
+            anchor = normalizeAnchor(anchor, ksize);
+        if (wsz.height == 1)
+        {
+            ksize.height = 1;
+            anchor.y = 0;
+        }
+        if (wsz.width == 1)
+        {
+            ksize.width = 1;
+            anchor.x = 0;
+        }
+    }
+}
+
 void boxFilter(InputArray _src, OutputArray _dst, int ddepth,
                Size ksize, Point anchor,
                bool normalize, int borderType)
@@ -355,21 +375,7 @@ void boxFilter(InputArray _src, OutputArray _dst, int ddepth,
 
     borderType = (borderType&~BORDER_ISOLATED);
 
-    if( borderType != BORDER_CONSTANT && normalize )
-    {
-        if( wsz.height == 1 || wsz.width == 1 )
-            anchor = normalizeAnchor(anchor, ksize);
-        if( wsz.height == 1 )
-        {
-            ksize.height = 1;
-            anchor.y = 0;
-        }
-        if( wsz.width == 1 )
-        {
-            ksize.width = 1;
-            anchor.x = 0;
-        }
-    }
+    adjustBoxFilter1DKernel(wsz, borderType, normalize, ksize, anchor);
 
     CALL_HAL(boxFilter, cv_hal_boxFilter, src.ptr(), src.step, dst.ptr(), dst.step, src.cols, src.rows, sdepth, ddepth, cn,
              ofs.x, ofs.y, wsz.width - src.cols - ofs.x, wsz.height - src.rows - ofs.y, ksize.width, ksize.height,
@@ -435,21 +441,7 @@ void sqrBoxFilter(InputArray _src, OutputArray _dst, int ddepth,
     }
 
     const int borderTypeNI = borderType & ~BORDER_ISOLATED;
-    if( borderTypeNI != BORDER_CONSTANT && normalize )
-    {
-        if( wsz.height == 1 || wsz.width == 1 )
-            anchor = normalizeAnchor(anchor, ksize);
-        if( wsz.height == 1 )
-        {
-            ksize.height = 1;
-            anchor.y = 0;
-        }
-        if( wsz.width == 1 )
-        {
-            ksize.width = 1;
-            anchor.x = 0;
-        }
-    }
+    adjustBoxFilter1DKernel(wsz, borderTypeNI, normalize, ksize, anchor);
 
     CV_OCL_RUN(_dst.isUMat() && _src.dims() <= 2,
                ocl_boxFilter(_src, _dst, ddepth, ksize, anchor, borderType, normalize, true))
