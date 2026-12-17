@@ -1612,13 +1612,34 @@ bool imdecodemulti(InputArray _buf, int flags, CV_OUT std::vector<Mat>& mats, co
     }
 }
 
+// Collects the items of a batch argument. A container of arrays is a batch of its elements; any
+// other array, such as a single Mat or one std::vector<uchar> buffer, is a batch of one item.
+// getMatVector() alone would split a single buffer into one item per element.
+static void getBatchItems(InputArrayOfArrays arr, std::vector<Mat>& items)
+{
+    items.clear();
+    if (arr.empty())
+        return;
+    switch (arr.kind())
+    {
+    case _InputArray::STD_VECTOR_MAT:
+    case _InputArray::STD_VECTOR_UMAT:
+    case _InputArray::STD_ARRAY_MAT:
+    case _InputArray::STD_VECTOR_VECTOR:
+        arr.getMatVector(items);
+        break;
+    default:
+        items.push_back(arr.getMat());
+        break;
+    }
+}
+
 bool imdecodeBatch( InputArrayOfArrays bufs, int flags, std::vector<Mat>& images )
 {
     CV_TRACE_FUNCTION();
 
     std::vector<Mat> buf_vec;
-    if (!bufs.empty())
-        bufs.getMatVector(buf_vec);
+    getBatchItems(bufs, buf_vec);
 
     images.clear();
     if (buf_vec.empty())
@@ -1811,13 +1832,7 @@ bool imencodeBatch( const String& ext, InputArrayOfArrays images,
     CV_CheckLE(params.size(), (size_t)(CV_IO_MAX_IMAGE_PARAMS*2), "");
 
     std::vector<Mat> img_vec;
-    if (!images.empty())
-    {
-        if (images.isMatVector() || images.isUMatVector())
-            images.getMatVector(img_vec);
-        else
-            img_vec.push_back(images.getMat());
-    }
+    getBatchItems(images, img_vec);
 
     buffers.clear();
     if (img_vec.empty())

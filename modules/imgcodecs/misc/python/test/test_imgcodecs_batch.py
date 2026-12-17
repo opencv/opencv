@@ -126,7 +126,7 @@ class imgcodecs_batch_test(NewOpenCVTests):
                 self.assertTrue(np.array_equal(src, dst), "channels=%d #%d" % (channels, i))
 
     def test_empty_batch(self):
-        ok, buffers = cv.imencodeBatch(".png", [], [])
+        ok, buffers = cv.imencodeBatch(".bmp", [], [])
         self.assertTrue(ok)
         self.assertEqual(len(buffers), 0)
 

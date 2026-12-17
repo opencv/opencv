@@ -95,7 +95,7 @@ static void checkDecodeMatchesLoop(const String& ext, int type, int flags, const
     }
 }
 
-#ifdef HAVE_PNG
+#if defined(HAVE_PNG) || defined(HAVE_SPNG)
 TEST(Imgcodecs_Batch, png_encode_matches_sequential_calls)
 {
     checkEncodeMatchesLoop(".png", CV_8UC1, std::vector<int>());
@@ -166,7 +166,7 @@ TEST(Imgcodecs_Batch, output_is_independent_of_thread_count)
 
     EXPECT_EQ(single_threaded, multi_threaded);
 }
-#endif // HAVE_PNG
+#endif // HAVE_PNG || HAVE_SPNG
 
 #ifdef HAVE_JPEG
 TEST(Imgcodecs_Batch, jpeg_encode_matches_sequential_calls)
@@ -286,7 +286,7 @@ TEST(Imgcodecs_Batch, webp_lossless_roundtrip_preserves_alpha)
 TEST(Imgcodecs_Batch, empty_batch_succeeds)
 {
     std::vector<std::vector<uchar> > buffers(3);  // pre-filled to prove the output is cleared
-    EXPECT_TRUE(imencodeBatch(".png", std::vector<Mat>(), buffers, std::vector<int>()));
+    EXPECT_TRUE(imencodeBatch(".bmp", std::vector<Mat>(), buffers, std::vector<int>()));
     EXPECT_TRUE(buffers.empty());
 
     std::vector<Mat> images(3);
@@ -310,7 +310,7 @@ TEST(Imgcodecs_Batch, malformed_params_throw)
                  cv::Exception);
 }
 
-#ifdef HAVE_PNG
+#if defined(HAVE_PNG) || defined(HAVE_SPNG)
 // A failing image must not shorten the result nor take its neighbours down with it.
 TEST(Imgcodecs_Batch, encode_failure_is_isolated_to_its_index)
 {
@@ -374,6 +374,43 @@ TEST(Imgcodecs_Batch, decode_accepts_vector_of_mats)
     for (size_t i = 0; i < images.size(); i++)
         EXPECT_EQ(0, cv::norm(images[i], decoded[i], NORM_INF)) << "#" << i;
 }
-#endif // HAVE_PNG
+#endif // HAVE_PNG || HAVE_SPNG
+
+// A single buffer or image that is not wrapped in a container is a batch of one, rather than being
+// split into one item per element.
+TEST(Imgcodecs_Batch, single_buffer_is_a_batch_of_one)
+{
+    const Mat image(8, 8, CV_8UC3, Scalar(10, 20, 30));
+    std::vector<uchar> buffer;
+    ASSERT_TRUE(imencode(".bmp", image, buffer));
+
+    std::vector<Mat> decoded;
+    ASSERT_TRUE(imdecodeBatch(buffer, IMREAD_COLOR, decoded));
+    ASSERT_EQ(1u, decoded.size());
+    EXPECT_EQ(0, cv::norm(image, decoded[0], NORM_INF));
+
+    std::vector<std::vector<uchar> > buffers;
+    ASSERT_TRUE(imencodeBatch(".bmp", image, buffers, std::vector<int>()));
+    ASSERT_EQ(1u, buffers.size());
+    EXPECT_EQ(buffer, buffers[0]);
+}
+
+// std::array<Mat, N> is accepted as a batch by both functions.
+TEST(Imgcodecs_Batch, std_array_of_mats)
+{
+    const std::array<Mat, 2> images = {
+        Mat(8, 8, CV_8UC3, Scalar(10, 20, 30)), Mat(4, 6, CV_8UC3, Scalar(40, 50, 60)) };
+
+    std::vector<std::vector<uchar> > buffers;
+    ASSERT_TRUE(imencodeBatch(".bmp", images, buffers, std::vector<int>()));
+    ASSERT_EQ(images.size(), buffers.size());
+
+    const std::array<Mat, 2> buffer_mats = { Mat(buffers[0], true), Mat(buffers[1], true) };
+    std::vector<Mat> decoded;
+    ASSERT_TRUE(imdecodeBatch(buffer_mats, IMREAD_COLOR, decoded));
+    ASSERT_EQ(images.size(), decoded.size());
+    for (size_t i = 0; i < images.size(); i++)
+        EXPECT_EQ(0, cv::norm(images[i], decoded[i], NORM_INF)) << "#" << i;
+}
 
 }} // namespace
