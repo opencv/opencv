@@ -324,11 +324,18 @@ TEST(CUDA_Workspace, BackendWrapperUpdateOverflow)
     EXPECT_EQ(wrapper->getShape(), orig_shape);
     EXPECT_EQ(wrapper->getSpan().size(), std::size_t{256});
 
-    // Reusing constructor must also reject overflowing or non-positive shapes before device reallocation.
+    // Reusing constructor must also reject overflowing, non-positive, or over-rank shapes before device reallocation.
     EXPECT_CV_ERROR_CODE(CUDABackendWrapperFP32::create(wrapper, byte_wrap_float), cv::Error::StsNoMem);
     EXPECT_CV_ERROR_CODE(CUDABackendWrapperFP32::create(wrapper, wrap_size_t_to_0), cv::Error::StsNoMem);
     EXPECT_CV_ERROR_CODE(CUDABackendWrapperFP32::create(wrapper, zero_shape), cv::Error::StsBadArg);
     EXPECT_CV_ERROR_CODE(CUDABackendWrapperFP32::create(wrapper, neg_shape), cv::Error::StsBadArg);
+    EXPECT_CV_ERROR_CODE(CUDABackendWrapperFP32::create(wrapper, over_rank_shape), cv::Error::StsAssert);
+
+    // Valid reused wrapper within max rank works and preserves span size.
+    auto reused = CUDABackendWrapperFP32::create(wrapper, MatShape{8, 8}).dynamicCast<CUDABackendWrapperFP32>();
+    ASSERT_TRUE(reused);
+    EXPECT_EQ(reused->getShape(), (MatShape{8, 8}));
+    EXPECT_EQ(reused->getSpan().size(), std::size_t{64});
 
     // Valid in-bounds sub-range update succeeds.
     wrapper->update(MatShape{4, 4}, 240);
