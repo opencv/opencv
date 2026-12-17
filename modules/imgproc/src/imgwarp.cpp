@@ -94,7 +94,9 @@ static WarpBorder prepareWarpBorder(InputArray input, int type, int borderType)
     WarpBorder result;
     if ((borderType & ~BORDER_ISOLATED) != BORDER_CONSTANT)
         return result;
-    if (channels <= 4)
+    // A double holds integers only up to 2^53, so 64-bit integer images keep the border in their own depth.
+    const bool exactInt64 = CV_MAT_DEPTH(type) == CV_64S || CV_MAT_DEPTH(type) == CV_64U;
+    if (channels <= 4 && !exactInt64)
     {
         raw.convertTo(values, CV_64F);
         values = values.reshape(1, 1);

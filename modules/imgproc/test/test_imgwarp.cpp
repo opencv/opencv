@@ -2937,6 +2937,46 @@ INSTANTIATE_TEST_CASE_P(ImgProc, Imgproc_WarpHalfLinear, testing::Combine(
                     BORDER_WRAP, BORDER_TRANSPARENT),
     testing::Values(0, 1, 2)));
 
+typedef testing::TestWithParam<testing::tuple<MatDepth, int, int>> Imgproc_WarpBorderValues_Int64;
+
+TEST_P(Imgproc_WarpBorderValues_Int64, exact_fill)
+{
+    const int depth = get<0>(GetParam()), cn = get<1>(GetParam()), operation = get<2>(GetParam());
+    const int64_t base = (int64_t(1) << 53) + 1; // the nearest double is 2^53
+    Mat values(1, cn, CV_MAKETYPE(depth, 1));
+    for (int channel = 0; channel < cn; ++channel)
+    {
+        if (depth == CV_64S)
+            values.at<int64_t>(channel) = base + 2*channel;
+        else
+            values.at<uint64_t>(channel) = uint64_t(base) + 2*channel;
+    }
+    Mat src(2, 2, CV_MAKETYPE(depth, cn), Scalar::all(0)), dst;
+    Mat affine = Mat_<float>({2, 3}, {1, 0, 137, 0, 1, 137});
+    Mat perspective = Mat::eye(3, 3, CV_32F);
+    affine.copyTo(perspective.rowRange(0, 2));
+    Mat mapx(2, 3, CV_32F, Scalar(-137)), mapy = mapx.clone();
+    if (operation == 0)
+        warpAffineWithBorderValues(src, dst, affine, mapx.size(), values, INTER_NEAREST);
+    else if (operation == 1)
+        warpPerspectiveWithBorderValues(src, dst, perspective, mapx.size(), values, INTER_NEAREST);
+    else
+        remapWithBorderValues(src, dst, mapx, mapy, INTER_NEAREST, values);
+    ASSERT_EQ(src.type(), dst.type());
+    for (int row = 0; row < dst.rows; ++row)
+    for (int column = 0; column < dst.cols; ++column)
+    for (int channel = 0; channel < cn; ++channel)
+    {
+        if (depth == CV_64S)
+            EXPECT_EQ(dst.ptr<int64_t>(row, column)[channel], base + 2*channel);
+        else
+            EXPECT_EQ(dst.ptr<uint64_t>(row, column)[channel], uint64_t(base) + 2*channel);
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(ImgProc, Imgproc_WarpBorderValues_Int64, testing::Combine(
+    testing::Values(CV_64S, CV_64U), testing::Values(1, 3, 4, 5), testing::Values(0, 1, 2)));
+
 
 }} // namespace
 /* End of file. */
