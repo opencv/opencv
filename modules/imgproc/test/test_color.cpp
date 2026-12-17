@@ -3534,4 +3534,29 @@ TEST(ImgProc_applyColorMap, userColor_1x256)
     }
 }
 
+TEST(Imgproc_Color, unsupportedDepthErrorMessage)
+{
+    Mat src64f(4, 4, CV_64FC3, Scalar::all(0));
+    Mat dst;
+    try {
+        cv::cvtColor(src64f, dst, cv::COLOR_BGR2GRAY);
+        FAIL() << "cvtColor should throw for CV_64FC3 input";
+    } catch (const cv::Exception& e) {
+        EXPECT_EQ(e.code, cv::Error::StsError);
+        EXPECT_NE(e.msg.find("CV_64F (float64)"), std::string::npos) << e.msg;
+        EXPECT_NE(e.msg.find("CV_8U (uint8), CV_16U (uint16), CV_32F (float32)"), std::string::npos) << e.msg;
+        EXPECT_NE(e.msg.find("Convert the image to a supported depth/dtype before calling cvtColor."), std::string::npos) << e.msg;
+    }
+
+    Mat src16u(4, 4, CV_16UC3, Scalar::all(0));
+    try {
+        cv::cvtColor(src16u, dst, cv::COLOR_BGR2Lab);
+        FAIL() << "cvtColor should throw for CV_16UC3 input in COLOR_BGR2Lab";
+    } catch (const cv::Exception& e) {
+        EXPECT_EQ(e.code, cv::Error::StsError);
+        EXPECT_NE(e.msg.find("CV_16U (uint16)"), std::string::npos) << e.msg;
+        EXPECT_NE(e.msg.find("CV_8U (uint8), CV_32F (float32)"), std::string::npos) << e.msg;
+    }
+}
+
 }} // namespace

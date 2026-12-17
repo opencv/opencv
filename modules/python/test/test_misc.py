@@ -359,6 +359,17 @@ class Arguments(NewOpenCVTests):
         pixel = np.uint8([[[40, 50, 200]]])
         _ = cv.cvtColor(pixel, cv.COLOR_RGB2BGR)  # should not raise exception
 
+    def test_cvtcolor_unsupported_depth_message(self):
+        image = np.zeros((4, 4, 3), dtype=np.float64)
+        with self.assertRaises(cv.error) as cm:
+            cv.cvtColor(image, cv.COLOR_BGR2GRAY)
+        msg = str(cm.exception)
+        self.assertIn('float64', msg)
+        self.assertIn('uint8', msg)
+        self.assertIn('uint16', msg)
+        self.assertIn('float32', msg)
+        self.assertIn('Convert the image to a supported depth/dtype', msg)
+
     def test_parse_to_bool_convertible(self):
         try_to_convert = partial(self._try_to_convert, cv.utils.dumpBool)
         for convertible_true in (True, 1, 64, np.int8(123), np.int16(11), np.int32(2),
