@@ -1086,7 +1086,7 @@ void cv::reduce(InputArray _src, OutputArray _dst, int dim, int op, int dtype)
     }
 
     // A few interleaved columns (per-channel statistics of a flattened image).
-    if( ReduceSumFunc narrow_func = getReduceRNarrow8uFunc(dim, sdepth, src, temp.depth(), op, ddepth) )
+    if( ReduceSumFunc narrow_func = getReduceRNarrow8uFunc(dim, sdepth, src, op, ddepth) )
         func = (ReduceFunc)narrow_func;
 
     if( !func )

@@ -138,7 +138,7 @@ static const size_t REDUCE_NARROW_BLOCK = 1 << 17; // pixels per task
 template<int cn, typename DT>
 static void reduceNarrowSumTo(const Mat& srcmat, Mat& dstmat)
 {
-    const size_t npix = (size_t)srcmat.total() * srcmat.channels() / cn;
+    const size_t npix = (size_t)srcmat.rows; // one pixel per row: cn == cols * channels
     const int nblocks = (int)((npix + REDUCE_NARROW_BLOCK - 1) / REDUCE_NARROW_BLOCK);
     AutoBuffer<uint64> part((size_t)nblocks * cn);
     const uchar* src = srcmat.data;
@@ -150,7 +150,7 @@ static void reduceNarrowSumTo(const Mat& srcmat, Mat& dstmat)
             const size_t count = std::min(REDUCE_NARROW_BLOCK, npix - first);
             reduceNarrowSum8u<cn>(src + first * cn, count, part.data() + (size_t)b * cn);
         }
-        v_cleanup();
+        vx_cleanup();
     });
     DT* dst = dstmat.ptr<DT>(0);
     for (int c = 0; c < cn; c++)
@@ -166,7 +166,7 @@ static void reduceNarrowSumTo(const Mat& srcmat, Mat& dstmat)
 template<int cn, bool isMax>
 static void reduceNarrowMinMaxTo(const Mat& srcmat, Mat& dstmat)
 {
-    const size_t npix = (size_t)srcmat.total() * srcmat.channels() / cn;
+    const size_t npix = (size_t)srcmat.rows; // one pixel per row: cn == cols * channels
     const int nblocks = (int)((npix + REDUCE_NARROW_BLOCK - 1) / REDUCE_NARROW_BLOCK);
     AutoBuffer<uchar> part((size_t)nblocks * cn);
     const uchar* src = srcmat.data;
@@ -178,7 +178,7 @@ static void reduceNarrowMinMaxTo(const Mat& srcmat, Mat& dstmat)
             const size_t count = std::min(REDUCE_NARROW_BLOCK, npix - first);
             reduceNarrowMinMax8u<cn, isMax>(src + first * cn, count, part.data() + (size_t)b * cn);
         }
-        v_cleanup();
+        vx_cleanup();
     });
     uchar* dst = dstmat.ptr<uchar>(0);
     for (int c = 0; c < cn; c++)

@@ -17,10 +17,10 @@ static ReduceSumFunc getNarrowFunc(int op, int ddepth, int ncols)
         CV_CPU_DISPATCH_MODES_ALL);
 }
 
-ReduceSumFunc getReduceRNarrow8uFunc(int dim, int sdepth, const Mat& src, int tempDepth, int op, int ddepth)
+ReduceSumFunc getReduceRNarrow8uFunc(int dim, int sdepth, const Mat& src, int op, int ddepth)
 {
     const int ncols = src.cols*src.channels();
-    if( dim != 0 || sdepth != CV_8U || !src.isContinuous() || tempDepth != ddepth || ncols < 2 || ncols > 4 )
+    if( dim != 0 || sdepth != CV_8U || !src.isContinuous() || ncols < 2 || ncols > 4 )
         return nullptr;
     return getNarrowFunc(op, ddepth, ncols);
 }

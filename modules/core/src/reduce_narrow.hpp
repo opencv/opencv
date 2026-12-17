@@ -10,7 +10,7 @@ namespace cv {
 typedef void (*ReduceSumFunc)(const Mat& src, Mat& dst);
 
 // Selects the single-pass kernel for a continuous 8-bit matrix that is 2..4 values wide, or null.
-ReduceSumFunc getReduceRNarrow8uFunc(int dim, int sdepth, const Mat& src, int tempDepth, int op, int ddepth);
+ReduceSumFunc getReduceRNarrow8uFunc(int dim, int sdepth, const Mat& src, int op, int ddepth);
 
 } // namespace cv
 
