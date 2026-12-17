@@ -474,10 +474,9 @@ PARAM_TEST_CASE(Remap_Inplace, MatType, Interpolation, BorderType)
 
 OCL_TEST_P(Remap_Inplace, Mat)
 {
-    RNG& rng = theRNG();
     const double tol = (srcType == CV_8UC1) ? 1.0 : 1e-4;
     Mat full(64, 64, srcType);
-    rng.fill(full, RNG::UNIFORM, 0, 256);
+    theRNG().fill(full, RNG::UNIFORM, 0, 256);
 
     Mat mapX(64, 64, CV_32FC1), mapY(64, 64, CV_32FC1);
     for (int y = 0; y < 64; ++y)
@@ -536,6 +535,14 @@ OCL_TEST_P(Remap_Inplace, Mat)
     EXPECT_NE(uOverlapSrc.offset, uOverlapDst.offset);
     OCL_ON(cv::remap(uOverlapSrc, uOverlapDst, umapRoiX, umapRoiY, interpolation, borderType, Scalar::all(17)));
     EXPECT_MAT_NEAR(dstOverlapRef, uOverlapDst, tol);
+
+    Mat dstDiffSizeRef;
+    OCL_OFF(cv::remap(full, dstDiffSizeRef, mapRoiX, mapRoiY, interpolation, borderType, Scalar::all(17)));
+
+    UMat uDiffSizeInplace;
+    full.copyTo(uDiffSizeInplace);
+    OCL_ON(cv::remap(uDiffSizeInplace, uDiffSizeInplace, umapRoiX, umapRoiY, interpolation, borderType, Scalar::all(17)));
+    EXPECT_MAT_NEAR(dstDiffSizeRef, uDiffSizeInplace, tol);
 }
 
 /////////////////////////////////////////////////////////////////////////////////////////////////

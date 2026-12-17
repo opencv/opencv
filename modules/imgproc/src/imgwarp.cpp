@@ -1468,12 +1468,6 @@ static bool ocl_remap(InputArray _src, OutputArray _dst, InputArray _map1, Input
     else
         CV_Assert( map1.type() == CV_32FC2 || (map1.type() == CV_32FC1 && map2.type() == CV_32FC1) );
 
-    _dst.create(map1.size(), type);
-    UMat dst = _dst.getUMat();
-
-    if (src.u == dst.u)
-        src = src.clone();
-
     String kernelName = "remap";
     if (map1.type() == CV_32FC2 && map2.empty())
         kernelName += "_32FC2";
@@ -1516,6 +1510,15 @@ static bool ocl_remap(InputArray _src, OutputArray _dst, InputArray _map1, Input
                            cn, ocl::typeToStr(sctype), depth);
 
     ocl::Kernel k(kernelName.c_str(), ocl::imgproc::remap_oclsrc, buildOptions);
+    if (k.empty())
+        return false;
+
+    UMat origSrc = src;
+    _dst.create(map1.size(), type);
+    UMat dst = _dst.getUMat();
+
+    if (src.u == dst.u)
+        src = src.clone();
 
     Mat scalar(1, 1, sctype, borderValue);
     ocl::KernelArg srcarg = ocl::KernelArg::ReadOnly(src), dstarg = ocl::KernelArg::WriteOnly(dst),
@@ -1528,7 +1531,13 @@ static bool ocl_remap(InputArray _src, OutputArray _dst, InputArray _map1, Input
         k.args(srcarg, dstarg, map1arg, ocl::KernelArg::ReadOnlyNoSize(map2), scalararg);
 
     size_t globalThreads[2] = { (size_t)dst.cols, ((size_t)dst.rows + rowsPerWI - 1) / rowsPerWI };
-    return k.run(2, globalThreads, NULL, false);
+    if (!k.run(2, globalThreads, NULL, false))
+    {
+        if (_src.getUMat().u != origSrc.u)
+            _dst.assign(origSrc);
+        return false;
+    }
+    return true;
 }
 
 #endif
@@ -1565,17 +1574,17 @@ void cv::remap( InputArray _src, OutputArray _dst,
                ocl_remap(_src, _dst, _map1, _map2, interpolation, borderType, borderValue))
 
     Mat src = _src.getMat();
+    if (_src.isUMat() && _dst.isUMat() && _src.getUMat().u == _dst.getUMat().u)
+        src = src.clone();
     Mat map1 = _map1.getMat(), map2 = _map2.getMat();
     _dst.create( map1.size(), src.type() );
     Mat dst = _dst.getMat();
 
     CV_Assert( dst.cols < SHRT_MAX && dst.rows < SHRT_MAX && src.cols < SHRT_MAX && src.rows < SHRT_MAX );
 
-    const size_t srcSpan = (src.rows > 0 && src.cols > 0) ? (size_t)(src.rows - 1) * src.step + src.cols * src.elemSize() : 0;
-    const size_t dstSpan = (dst.rows > 0 && dst.cols > 0) ? (size_t)(dst.rows - 1) * dst.step + dst.cols * dst.elemSize() : 0;
-    std::less<const uchar*> ptrLess;
-    if (dst.data == src.data ||
-        (srcSpan > 0 && dstSpan > 0 && ptrLess(src.data, dst.data + dstSpan) && ptrLess(dst.data, src.data + srcSpan)))
+    const uchar* srcEnd = src.data + (ptrdiff_t)(src.rows - 1) * src.step + (ptrdiff_t)src.cols * src.elemSize();
+    const uchar* dstEnd = dst.data + (ptrdiff_t)(dst.rows - 1) * dst.step + (ptrdiff_t)dst.cols * dst.elemSize();
+    if (src.data < dstEnd && dst.data < srcEnd)
         src = src.clone();
 
     if ((map1.type() == CV_32FC1) && (map2.type() == CV_32FC1))
