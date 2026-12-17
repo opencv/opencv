@@ -3795,6 +3795,63 @@ TEST(Layer_Test_Einsum, UppercaseSubscripts)
     normAssert(outputs[0], expected);
 }
 
+// the diagonal of a 2D operand ("ii->i") is a single slice of N elements
+TEST(Layer_Test_Einsum, Diagonal2D)
+{
+    LayerParams lp;
+    lp.type = "Einsum";
+    lp.name = "diagonal_2d";
+    lp.set("equation", "ii->i");
+    lp.set("outputSize", 1);
+    lp.set("inputSize", 1);
+    const int aShape[] = {4, 4};
+    lp.set("inputShapes0", DictValue::arrayInt(aShape, 2));
+    Ptr<Layer> layer = EinsumLayer::create(lp);
+
+    float aData[] = { 1,  2,  3,  4,
+                      5,  6,  7,  8,
+                      9, 10, 11, 12,
+                     13, 14, 15, 16};
+    Mat a(4, 4, CV_32F, aData);
+    std::vector<Mat> inputs{a}, outputs;
+    runLayer(layer, inputs, outputs);
+
+    ASSERT_EQ(outputs.size(), (size_t)1);
+    ASSERT_EQ(outputs[0].total(), (size_t)4);
+    float expectedData[] = {1, 6, 11, 16};
+    normAssert(outputs[0].reshape(1, 1), Mat(1, 4, CV_32F, expectedData));
+}
+
+// the batched diagonal ("bii->bi") of a 3D operand keeps its first dimension as the batch
+TEST(Layer_Test_Einsum, DiagonalBatched3D)
+{
+    LayerParams lp;
+    lp.type = "Einsum";
+    lp.name = "diagonal_batched_3d";
+    lp.set("equation", "bii->bi");
+    lp.set("outputSize", 1);
+    lp.set("inputSize", 1);
+    const int aShape[] = {2, 3, 3};
+    lp.set("inputShapes0", DictValue::arrayInt(aShape, 3));
+    Ptr<Layer> layer = EinsumLayer::create(lp);
+
+    float aData[] = { 1,  2,  3,
+                      4,  5,  6,
+                      7,  8,  9,
+
+                     10, 11, 12,
+                     13, 14, 15,
+                     16, 17, 18};
+    Mat a(3, aShape, CV_32F, aData);
+    std::vector<Mat> inputs{a}, outputs;
+    runLayer(layer, inputs, outputs);
+
+    ASSERT_EQ(outputs.size(), (size_t)1);
+    ASSERT_EQ(outputs[0].total(), (size_t)6);
+    float expectedData[] = {1, 5, 9, 10, 14, 18};
+    normAssert(outputs[0].reshape(1, 1), Mat(1, 6, CV_32F, expectedData));
+}
+
 TEST(Layer_Test_PadMode, ConvSAME_LOWER_vs_SAME)
 {
     int sz[] = {1, 1, 4, 4};
