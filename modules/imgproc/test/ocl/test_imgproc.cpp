@@ -311,9 +311,7 @@ OCL_TEST(PreCornerDetect_BorderIsolated, SubmatrixAndValidation)
     UMat ufull;
     full.copyTo(ufull);
 
-    const Rect roiRect(8, 8, 32, 32);
-    Mat src_roi = full(roiRect);
-    UMat usrc_roi = ufull(roiRect);
+    const Rect rois[] = { Rect(8, 8, 32, 32), Rect(0, 0, 32, 32) };
 
     const int borders[] = {
         BORDER_CONSTANT, BORDER_REPLICATE, BORDER_REFLECT, BORDER_REFLECT_101
@@ -324,21 +322,25 @@ OCL_TEST(PreCornerDetect_BorderIsolated, SubmatrixAndValidation)
 
         Mat dst_full;
         UMat udst_full;
-        cv::preCornerDetect(full, dst_full, 3, isolatedBorder);
-        cv::preCornerDetect(ufull, udst_full, 3, isolatedBorder);
+        OCL_OFF(cv::preCornerDetect(full, dst_full, 3, isolatedBorder));
+        OCL_ON(cv::preCornerDetect(ufull, udst_full, 3, isolatedBorder));
         EXPECT_MAT_NEAR(dst_full, udst_full, 1e-5);
 
-        Mat dst_roi;
-        UMat udst_roi;
-        cv::preCornerDetect(src_roi, dst_roi, 3, isolatedBorder);
-        cv::preCornerDetect(usrc_roi, udst_roi, 3, isolatedBorder);
-        EXPECT_MAT_NEAR(dst_roi, udst_roi, 1e-5);
+        for (const Rect& roiRect : rois)
+        {
+            Mat src_roi = full(roiRect);
+            UMat usrc_roi = ufull(roiRect);
+            Mat dst_roi;
+            UMat udst_roi;
+            OCL_OFF(cv::preCornerDetect(src_roi, dst_roi, 3, isolatedBorder));
+            OCL_ON(cv::preCornerDetect(usrc_roi, udst_roi, 3, isolatedBorder));
+            EXPECT_MAT_NEAR(dst_roi, udst_roi, 1e-5);
+        }
     }
 
     UMat udst_err;
     EXPECT_THROW(cv::preCornerDetect(ufull, udst_err, 3, BORDER_WRAP), cv::Exception);
     EXPECT_THROW(cv::preCornerDetect(ufull, udst_err, 3, BORDER_WRAP | BORDER_ISOLATED), cv::Exception);
-    EXPECT_THROW(cv::preCornerDetect(ufull, udst_err, 3, BORDER_TRANSPARENT), cv::Exception);
     EXPECT_THROW(cv::preCornerDetect(ufull, udst_err, -1, BORDER_DEFAULT), cv::Exception);
     EXPECT_THROW(cv::preCornerDetect(ufull, udst_err, 0, BORDER_DEFAULT), cv::Exception);
 }

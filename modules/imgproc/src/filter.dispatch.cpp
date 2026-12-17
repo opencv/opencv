@@ -1020,7 +1020,7 @@ bool ocl_sepFilter2D(
             kernelY.cols <= 21 && kernelX.cols <= 21 &&
             imgSize.width > optimizedSepFilterLocalWidth + anchor.x &&
             imgSize.height > optimizedSepFilterLocalHeight + anchor.y &&
-            (!(borderType & BORDER_ISOLATED) || _src.offset() == 0) &&
+            (!(borderType & BORDER_ISOLATED) || !_src.isSubmatrix()) &&
             anchor == Point(kernelX.cols >> 1, kernelY.cols >> 1) &&
             OCL_PERFORMANCE_CHECK(d.isIntel()),  // TODO FIXIT
             ocl_sepFilter2D_SinglePass(
@@ -1094,7 +1094,7 @@ bool ocl_sepFilter2D_BitExact(
             kernelY.cols <= 21 && kernelX.cols <= 21 &&
             imgSize.width > optimizedSepFilterLocalWidth + anchor.x &&
             imgSize.height > optimizedSepFilterLocalHeight + anchor.y &&
-            (!(borderType & BORDER_ISOLATED) || _src.offset() == 0) &&
+            (!(borderType & BORDER_ISOLATED) || !_src.isSubmatrix()) &&
             anchor == Point(kernelX.cols >> 1, kernelY.cols >> 1) &&
             OCL_PERFORMANCE_CHECK(d.isIntel()),  // TODO FIXIT
             ocl_sepFilter2D_SinglePass(
