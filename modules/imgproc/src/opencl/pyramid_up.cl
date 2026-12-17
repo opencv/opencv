@@ -7,6 +7,20 @@ __constant float ky[] = { 0.125, 0.5, 0.75, 0.5, 0.125 };
 
 #define OP(delta, y, x) (convert_float4(arr[(y + delta) * 5 + x]) * ky[y] * kx[x])
 
+inline uchar4 load_pyr_up_row(__global const uchar * row, int x, int cols)
+{
+    // The border calculation replaces the lanes outside the source row.
+    if (x == 0)
+    {
+        if (cols == 2)
+            return (uchar4)(0, vload2(0, row), 0);
+        return (uchar4)(0, vload3(0, row));
+    }
+    if (x + 2 == cols)
+        return (uchar4)(vload3(0, row + x - 1), 0);
+    return vload4(0, row + x - 1);
+}
+
 __kernel void pyrUp_cols2(__global const uchar * src, int src_step, int src_offset, int src_rows, int src_cols,
                           __global uchar * dst, int dst_step, int dst_offset, int dst_rows, int dst_cols)
 {
@@ -16,30 +30,21 @@ __kernel void pyrUp_cols2(__global const uchar * src, int src_step, int src_offs
     if ((block_x * 4) >= dst_cols || y >= dst_rows) return;
 
     uchar8 line[6];
-    uchar4 line_out;
-
-    int offset, src_index;
-    src_index = block_x * 2 + (y / 2 - 1) * src_step - 1 + src_offset;
-
-    uchar4 tmp;
-
     line[0] = line[2] = line[4] = (uchar8)0;
     line[1] = line[3] = line[5] = (uchar8)0;
 
-    offset = max(0, src_index + 1 * src_step);
-    tmp = vload4(0, src + offset);
-    if (offset == 0) tmp = (uchar4)(0, tmp.s012);
-    line[2].even = tmp;
+    const int src_x = block_x * 2;
+    const int src_y = y / 2;
+    const int top_y = min((int)abs(src_y - 1), src_rows - 1);
+    src += src_offset;
 
-    offset = max(0, src_index + ((y == 0) ? 2 : 0) * src_step);
-    tmp = vload4(0, src + offset);
-    if (offset == 0) tmp = (uchar4)(0, tmp.s012);
-    line[0].even = tmp;
+    line[0].even = load_pyr_up_row(src + top_y * src_step, src_x, src_cols);
+    line[2].even = load_pyr_up_row(src + src_y * src_step, src_x, src_cols);
 
     if (y == (dst_rows - 2))
         line[4] = line[2];
     else
-        line[4].even = vload4(0, src + src_index + 2 * src_step);
+        line[4].even = load_pyr_up_row(src + (src_y + 1) * src_step, src_x, src_cols);
 
     bool row_s = (block_x == 0);
     bool row_e = ((block_x + 1) * 4 == dst_cols);
