@@ -565,7 +565,9 @@ TEST(Video_OpticalFlowIO, read_invalid_header)
 
     const float tag = 202021.25f;
     struct Header { int width, height; };
-    const Header headers[] = { { 0, 3 }, { -2, 3 }, { 100000, 100000 }, { 3, 2 } };
+    const Header headers[] = { { 0, 3 }, { -2, 3 }, { 100000, 100000 }, { 3, 2 },
+                               // width * height * 8 overflows 64 bits for these
+                               { INT_MAX, INT_MAX }, { 1 << 30, 1 << 30 } };
     for (const Header& h : headers)
     {
         std::ofstream f(path.c_str(), std::ios_base::binary);
@@ -581,6 +583,12 @@ TEST(Video_OpticalFlowIO, read_invalid_header)
         std::ofstream f(path.c_str(), std::ios_base::binary);
         f.write((const char*)&tag, sizeof(tag));
         f.write("\x02\x00", 2); // header cut short
+    }
+    EXPECT_TRUE(readOpticalFlow(path).empty());
+
+    {
+        std::ofstream f(path.c_str(), std::ios_base::binary);
+        f.write((const char*)&tag, 2); // tag cut short
     }
     EXPECT_TRUE(readOpticalFlow(path).empty());
 
