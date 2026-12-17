@@ -134,8 +134,6 @@ FarnebackPolyExp( const Mat& src, Mat& dst, int n, double sigma )
 
 #if CV_SIMD_64F || CV_SIMD_SCALABLE_64F
     const int simdLanes = VTraits<v_float32>::vlanes();
-    AutoBuffer<float> polyPlane(simdLanes * 5);
-    float* plane = polyPlane.data();
 
     const int doubleLanes = VTraits<v_float64>::vlanes();
 
@@ -279,6 +277,7 @@ FarnebackPolyExp( const Mat& src, Mat& dst, int n, double sigma )
             v_float32 r4 = v_cvt_f32(v_mul(b6_lo, ig55v), v_mul(b6_hi, ig55v));
 
             // Store the five planes, then interleave the output.
+            float plane[5 * VTraits<v_float32>::max_nlanes];
             v_store(plane, r0);
             v_store(plane + simdLanes, r1);
             v_store(plane + simdLanes * 2, r2);
