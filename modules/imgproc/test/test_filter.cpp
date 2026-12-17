@@ -820,17 +820,21 @@ TEST(Imgproc_GaussianBlur, accuracy)
     const GaussParams params[] = {
         { Size(1, 1), 0.0, 0.0 },
         { Size(3, 3), 0.0, 0.0 },
+        { Size(5, 5), 0.0, 0.0 },
+        { Size(7, 7), 0.0, 0.0 },
+        { Size(9, 9), 0.0, 0.0 },
+        { Size(11, 11), 0.0, 0.0 },
         { Size(5, 5), 1.0, 0.0 },
         { Size(3, 5), 0.0, 1.4 },
         { Size(7, 5), 1.2, 0.0 },
         { Size(9, 11), 1.5, 2.5 }
     };
 
-    RNG rng(24957);
+    RNG& rng = theRNG();
     for (int type : types)
     {
         const int depth = CV_MAT_DEPTH(type);
-        const double eps = (depth <= CV_16S) ? 2.0 : (depth == CV_32F ? 1e-4 : 1e-10);
+        const double eps = (depth <= CV_16S) ? 2.0 : (depth == CV_32F ? 1e-5 : 1e-10);
 
         Mat src(23, 29, type);
         if (depth == CV_8U)
