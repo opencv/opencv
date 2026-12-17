@@ -427,4 +427,95 @@ TEST(Core_Rand, parallel_for_stable_results)
     ASSERT_EQ(0, countNonZero(dst1 != dst2));
 }
 
+typedef tuple<int, Size> RandShuffleParam;
+typedef testing::TestWithParam<RandShuffleParam> Core_RandShuffleFactor;
+
+static Mat makeSequence(int depth, Size sz)
+{
+    Mat m(sz, depth);
+    Mat seq(1, (int)m.total(), CV_32S);
+    for (int i = 0; i < seq.cols; i++) seq.at<int>(i) = i;
+    seq.convertTo(m.reshape(1, 1), depth);
+    return m;
+}
+
+static void expectPermutation(const Mat& orig, const Mat& shuffled)
+{
+    Mat a, b;
+    cv::sort(orig.clone().reshape(1, 1), a, SORT_ASCENDING);
+    cv::sort(shuffled.clone().reshape(1, 1), b, SORT_ASCENDING);
+    EXPECT_EQ(0, cv::norm(a, b, NORM_INF));
+}
+
+TEST_P(Core_RandShuffleFactor, iterFactor)
+{
+    const int depth = get<0>(GetParam());
+    const Size sz = get<1>(GetParam());
+    const Mat orig = makeSequence(depth, sz);
+
+    Mat zero = orig.clone(), neg = orig.clone();
+    RNG rng(1);
+    randShuffle(zero, 0., &rng);
+    randShuffle(neg, -3., &rng);
+    EXPECT_EQ(0, cv::norm(zero, orig, NORM_INF));
+    EXPECT_EQ(0, cv::norm(neg, orig, NORM_INF));
+
+    for (double f : {0.5, 1., 2.5, 4.})
+    {
+        Mat a = orig.clone(), b = orig.clone();
+        RNG r1(7), r2(7);
+        randShuffle(a, f, &r1);
+        randShuffle(b, f, &r2);
+        EXPECT_EQ(0, cv::norm(a, b, NORM_INF)) << "factor " << f;
+        expectPermutation(orig, a);
+    }
+
+    // The default factor is the legacy algorithm: one swap per element, element i with a random one.
+    Mat ref = orig.clone(), res = orig.clone();
+    RNG r1(11), r2(11);
+    Mat flat = ref.reshape(1, 1);
+    const int n = (int)ref.total();
+    for (int i = 0; i < n; i++)
+    {
+        int j = (int)((unsigned)r1 % (unsigned)n);
+        Mat ei = flat.col(i).clone(), ej = flat.col(j).clone();
+        ej.copyTo(flat.col(i));
+        ei.copyTo(flat.col(j));
+    }
+    randShuffle(res, 1., &r2);
+    EXPECT_EQ(0, cv::norm(ref, res, NORM_INF));
+
+    // Two passes of factor 1 equal one call with factor 2 (same RNG stream).
+    Mat two = orig.clone(), twice = orig.clone();
+    RNG r3(5), r4(5);
+    randShuffle(two, 2., &r3);
+    randShuffle(twice, 1., &r4);
+    randShuffle(twice, 1., &r4);
+    EXPECT_EQ(0, cv::norm(two, twice, NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_RandShuffleFactor, testing::Combine(
+    testing::Values(CV_8U, CV_16S, CV_32S, CV_32F, CV_64F),
+    testing::Values(Size(1, 1), Size(2, 1), Size(1, 7), Size(33, 1), Size(17, 5))));
+
+TEST(Core_RandShuffle, non_continuous_roi_matches_clone)
+{
+    Mat big = makeSequence(CV_32S, Size(20, 9));
+    Mat roi = big(Rect(3, 2, 11, 5));
+    Mat cont = roi.clone();
+    ASSERT_FALSE(roi.isContinuous());
+    RNG r1(3), r2(3);
+    randShuffle(roi, 2.5, &r1);
+    randShuffle(cont, 2.5, &r2);
+    EXPECT_EQ(0, cv::norm(roi, cont, NORM_INF));
+    expectPermutation(makeSequence(CV_32S, Size(20, 9))(Rect(3, 2, 11, 5)), roi);
+}
+
+TEST(Core_RandShuffle, rejects_non_finite_factor)
+{
+    Mat m = makeSequence(CV_8U, Size(4, 1));
+    EXPECT_THROW(randShuffle(m, std::numeric_limits<double>::quiet_NaN()), cv::Exception);
+    EXPECT_THROW(randShuffle(m, std::numeric_limits<double>::infinity()), cv::Exception);
+}
+
 }} // namespace
