@@ -118,13 +118,9 @@ int ipp_hal_flip(int src_type, const uchar* src_data, size_t src_step, int src_w
     else
         ippMode = ippAxsVertical;
 
-    // Mirroring only moves bits, so a depth that IPP does not know goes through a kernel of the same width.
-    int depth = CV_MAT_DEPTH(src_type);
-    if (ippiGetDataType(depth) == (IppDataType)-1)
-    {
-        const size_t width = CV_ELEM_SIZE1(depth);
-        depth = width == 1 ? CV_8U : width == 2 ? CV_16U : width == 4 ? CV_32S : CV_64F;
-    }
+    // Mirroring only moves bits, so every depth goes through the unsigned or 32-bit integer kernel of its width.
+    const size_t width = CV_ELEM_SIZE1(CV_MAT_DEPTH(src_type));
+    const int depth = width == 1 ? CV_8U : width == 2 ? CV_16U : width == 4 ? CV_32S : CV_64F;
     const int ipp_type = CV_MAKETYPE(depth, CV_MAT_CN(src_type));
 
     try
