@@ -168,7 +168,7 @@ PERF_TEST_P(TestFindTRUContours, findTRUContours,
     Combine(
         Values(sz1080p, sz2160p),   // image size
         Values(128, 512, 2048),     // circle count
-        Values(1, 0)                // nthreads: 1=single-thread baseline, 0=all available
+        Values(1, -1)               // nthreads: 1=single-thread baseline, -1=default (all available)
     )
 )
 {
@@ -193,7 +193,7 @@ PERF_TEST_P(TestFindTRUContoursHierarchy, findTRUContours_hierarchy,
         Values(sz1080p, sz2160p),   // image size
         Values(128, 2048),          // circle count
         TrucoRetrMode::all(),       // retrieval mode
-        Values(1, 0)                // nthreads: 1=single-thread baseline, 0=all available
+        Values(1, -1)               // nthreads: 1=single-thread baseline, -1=default (all available)
     )
 )
 {

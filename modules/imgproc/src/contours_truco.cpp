@@ -138,7 +138,14 @@ private:
 
 // Relaxed atomic access to the data shared by the threads. No ordering is needed: on the board, other
 // threads only test background vs. non-background, which never changes; on the hierarchy references,
-// all the threads store the same value. std::atomic_ref is C++20, hence the fallbacks.
+// all the threads store the same value. std::atomic_ref is C++20, hence the fallbacks. The MSVC
+// intrinsics are the ones std::atomic uses there for relaxed accesses.
+// Without any of them the accesses are plain, and the code that shares data runs in one thread.
+#if defined(__cpp_lib_atomic_ref) || defined(__GNUC__) || defined(__clang__) || defined(_MSC_VER)
+static const bool HAS_RELAXED_ATOMICS = true;
+#else
+static const bool HAS_RELAXED_ATOMICS = false;
+#endif
 template <typename T>
 static inline T loadRelaxed(const T* p)
 {
@@ -151,7 +158,7 @@ static inline T loadRelaxed(const T* p)
     return sizeof(T) == 1 ? (T)__iso_volatile_load8((const volatile char*)p)
                           : (T)__iso_volatile_load32((const volatile int*)p);
 #else
-    return *(const volatile T*)p;
+    return *p;
 #endif
 }
 template <typename T>
@@ -168,7 +175,7 @@ static inline void storeRelaxed(T* p, typename std::common_type<T>::type v)   //
     else
         __iso_volatile_store32((volatile int*)p, (int)v);
 #else
-    *(volatile T*)p = v;
+    *p = v;
 #endif
 }
 
@@ -669,7 +676,7 @@ void findTRUContoursImpl(cv::Mat& padded,
                          int mode, int contApprox)
 {
     const int width = padded.cols - 2, height = padded.rows - 2;
-    const int nstripes = std::max(1, std::min(cv::getNumThreads(), height));
+    const int nstripes = HAS_RELAXED_ATOMICS ? std::max(1, std::min(cv::getNumThreads(), height)) : 1;
     std::vector<cv::Range> ranges;
     for (int t = 0, cur = 1; t < nstripes; ++t)
     {
@@ -779,7 +786,10 @@ void findTRUContoursImpl(cv::Mat& padded,
                 rank[refs[k].first >> 6] = (uint32_t)k;
             const int nchunks = (int)((firstPoint[n] + ReferenceResolver::CHUNK - 1) / ReferenceResolver::CHUNK);
             ReferenceResolver resolver(contours, info, width, bits, rank, refs, firstPoint, ref);
-            cv::parallel_for_(cv::Range(0, nchunks), resolver);
+            if (HAS_RELAXED_ATOMICS)
+                cv::parallel_for_(cv::Range(0, nchunks), resolver);
+            else
+                resolver(cv::Range(0, nchunks));
         }
 
         // 4. parents (RETR_TREE). ref[i] precedes i in raster order but not always in stripe order,
