@@ -51,8 +51,8 @@ public:
         bool complexInput;
     };
 
-    // frameLength is -1 when the frame_length input is missing
-    Params getParams(const MatShape& signal, const MatShape& window, int64_t frameStep, int64_t frameLength) const
+    Params getParams(const MatShape& signal, const MatShape& window, int64_t frameStep,
+                     bool hasFrameLength, int64_t frameLength) const
     {
         CV_CheckEQ(signal.dims, 3, "STFT: signal must be [batch, signal_length, 1] or [batch, signal_length, 2]");
         CV_Check(signal[2], signal[2] == 1 || signal[2] == 2,
@@ -66,14 +66,16 @@ public:
         p.complexInput = signal[2] == 2;
         p.frameStep = (int)frameStep;
 
+        if (hasFrameLength && frameLength <= 0)
+            CV_Error(Error::StsOutOfRange, "STFT: frame_length must be positive");
         if (!window.empty())
         {
             CV_CheckEQ(window.dims, 1, "STFT: window must be 1D");
-            if (frameLength >= 0 && frameLength != window[0])
+            if (hasFrameLength && frameLength != window[0])
                 CV_Error(Error::StsBadSize, "STFT: window length must be equal to frame_length");
             frameLength = window[0];
         }
-        else if (frameLength < 0)
+        else if (!hasFrameLength)
             frameLength = p.signalLength;
         if (frameLength <= 0 || frameLength > p.signalLength)
             CV_Error(Error::StsOutOfRange, "STFT: frame_length must be positive and not larger than the signal length");
@@ -96,12 +98,15 @@ public:
         Net::Impl* netimpl_ = getNetImpl(this);
 
         int64_t frameStep = tensorToScalar<int64_t>(netimpl_->argTensor(this->inputs[1]));
-        int64_t frameLength = hasInput(3) ? tensorToScalar<int64_t>(netimpl_->argTensor(this->inputs[3])) : -1;
+        bool hasFrameLength = hasInput(3);
+        int64_t frameLength = hasFrameLength ? tensorToScalar<int64_t>(netimpl_->argTensor(this->inputs[3])) : 0;
         MatShape window = hasInput(2) ? inputs[2] : MatShape();
 
-        Params p = getParams(inputs[0], window, frameStep, frameLength);
+        Params p = getParams(inputs[0], window, frameStep, hasFrameLength, frameLength);
         outputs.assign(requiredOutputs, MatShape({p.batch, p.nframes, p.nbins, 2}));
         internals.clear();
+        if (p.batch > 0)
+            internals.push_back(framesShape(p));
         return true;
     }
 
@@ -120,11 +125,17 @@ public:
         internals.assign(requiredInternals, inputs[0]);
     }
 
+    // the windowed frames, one row per frame, with both parts of a complex sample side by side
+    static MatShape framesShape(const Params& p)
+    {
+        return MatShape({p.batch * p.nframes, p.frameLength * (p.complexInput ? 2 : 1)});
+    }
+
+    // frames is a [batch*nframes, frameLength*C] buffer of the signal type
     template <typename T>
-    void run(const Mat& signal, const Mat& window, const Params& p, Mat& out) const
+    void run(const Mat& signal, const Mat& window, const Params& p, Mat& framesBuf, Mat& out) const
     {
         const int N = p.frameLength, C = p.complexInput ? 2 : 1;
-        const int depth = std::is_same<T, float>::value ? CV_32F : CV_64F;
         const int nrows = p.batch * p.nframes;
         const T* sig = signal.ptr<T>();
 
@@ -140,9 +151,14 @@ public:
 
         // the frames go into one matrix, one row per frame, and each block of rows is
         // transformed with a single row-wise dft, so the plan is built once per block
-        Mat frames(nrows, N, CV_MAKETYPE(depth, C));
-        Mat dst(nrows, p.nbins, CV_MAKETYPE(depth, 2), out.ptr<T>());
-        const int flags = DFT_ROWS | (p.complexInput ? 0 : DFT_COMPLEX_OUTPUT);
+        Mat frames = framesBuf.reshape(C, nrows);
+        const int depth = frames.depth();
+        // onesided=1 only happens for a real signal. Then the dft writes the packed (CCS) half
+        // spectrum, N values per row, at the start of each output row, and it is unpacked in place
+        const bool packed = p.nbins != N;
+        Mat dst = packed ? Mat(nrows, N, depth, out.ptr<T>(), (size_t)p.nbins * 2 * sizeof(T))
+                         : Mat(nrows, N, CV_MAKETYPE(depth, 2), out.ptr<T>());
+        const int flags = DFT_ROWS | (p.complexInput || packed ? 0 : DFT_COMPLEX_OUTPUT);
         double nstripes = std::max(1, std::min(getNumThreads(), nrows));
         parallel_for_(Range(0, nrows), [&](const Range& r) {
             for (int idx = r.start; idx < r.end; idx++)
@@ -154,21 +170,36 @@ public:
                     fr[i] = src[i] * win[i];
             }
             Mat block = frames.rowRange(r.start, r.end), dstBlock = dst.rowRange(r.start, r.end);
-            if (p.nbins == N)
-                cv::dft(block, dstBlock, flags);
-            else
-            {
-                Mat spectrum;
-                cv::dft(block, spectrum, flags);
-                spectrum.colRange(0, p.nbins).copyTo(dstBlock);
-            }
+            cv::dft(block, dstBlock, flags);
             CV_Assert(dstBlock.data == dst.ptr(r.start));
+            if (packed)
+            {
+                // Re0, Re1, Im1, Re2, Im2, ... [, Re(N/2) when N is even] -> (Re_k, Im_k) pairs,
+                // filled from the last bin back so nothing is overwritten before it is read
+                for (int idx = r.start; idx < r.end; idx++)
+                {
+                    T* d = dst.ptr<T>(idx);
+                    int k = p.nbins - 1;
+                    if (N % 2 == 0)
+                    {
+                        d[2 * k] = d[N - 1];
+                        d[2 * k + 1] = T(0);
+                        k--;
+                    }
+                    for (; k > 0; k--)
+                    {
+                        d[2 * k + 1] = d[2 * k];
+                        d[2 * k] = d[2 * k - 1];
+                    }
+                    d[1] = T(0);
+                }
+            }
         }, nstripes);
     }
 
     void forward(InputArrayOfArrays inputs_arr,
                  OutputArrayOfArrays outputs_arr,
-                 OutputArrayOfArrays) CV_OVERRIDE
+                 OutputArrayOfArrays internals_arr) CV_OVERRIDE
     {
         CV_TRACE_FUNCTION();
         CV_TRACE_ARG_VALUE(name, "name", name.c_str());
@@ -179,9 +210,11 @@ public:
         int64_t frameStep = tensorToScalar<int64_t>(inputs_arr.getMat(1));
         Mat window = ninputs > 2 ? inputs_arr.getMat(2) : Mat();
         Mat frameLengthTensor = ninputs > 3 ? inputs_arr.getMat(3) : Mat();
-        int64_t frameLength = frameLengthTensor.empty() ? -1 : tensorToScalar<int64_t>(frameLengthTensor);
+        bool hasFrameLength = !frameLengthTensor.empty();
+        int64_t frameLength = hasFrameLength ? tensorToScalar<int64_t>(frameLengthTensor) : 0;
 
-        Params p = getParams(signal.shape(), window.empty() ? MatShape() : window.shape(), frameStep, frameLength);
+        Params p = getParams(signal.shape(), window.empty() ? MatShape() : window.shape(), frameStep,
+                             hasFrameLength, frameLength);
         MatShape outShape({p.batch, p.nframes, p.nbins, 2});
         int type = signal.type();
         // getTypes() is not called when the output shape is dynamic, so check the type here too
@@ -208,10 +241,24 @@ public:
 
         if (out.total() > 0)
         {
-            if (type == CV_32F)
-                run<float>(signal, window, p, out);
+            // with constant frame_step and frame_length the buffer comes from getMemoryShapes(); with a
+            // dynamic shape the engine passes its scratch buffers, and keeps the one fitted here if it grew
+            Mat frames;
+            if (internals_arr.kind() == _InputArray::STD_VECTOR_MAT)
+            {
+                std::vector<Mat>& temps = internals_arr.getMatVecRef();
+                if (temps.empty())
+                    temps.resize(1);
+                temps[0].fit(framesShape(p), type);
+                frames = temps[0];
+            }
             else
-                run<double>(signal, window, p, out);
+                frames.create(framesShape(p), type);
+
+            if (type == CV_32F)
+                run<float>(signal, window, p, frames, out);
+            else
+                run<double>(signal, window, p, frames, out);
         }
 
         if (kind == _InputArray::STD_VECTOR_UMAT)
