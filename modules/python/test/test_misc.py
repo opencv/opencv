@@ -257,13 +257,11 @@ class Bindings(NewOpenCVTests):
         errors = []
         handler_calls = [0]
 
-        def count_handler(*args):
-            handler_calls[0] += 1
-            return 0
-
-        def count_handler_2(*args):
-            handler_calls[0] += 1
-            return 0
+        def make_handler():
+            def handler(*args):
+                handler_calls[0] += 1
+                return 0
+            return handler
 
         def trigger_errors():
             start.wait()
@@ -282,8 +280,7 @@ class Bindings(NewOpenCVTests):
                 for _ in range(1000):
                     if stop.is_set():
                         break
-                    cv.redirectError(count_handler)
-                    cv.redirectError(count_handler_2)
+                    cv.redirectError(make_handler())
             except Exception as exc:
                 errors.append(exc)
 
@@ -293,7 +290,7 @@ class Bindings(NewOpenCVTests):
         ]
         swapper = threading.Thread(target=swap_handler)
         try:
-            cv.redirectError(count_handler)
+            cv.redirectError(make_handler())
             for t in error_threads:
                 t.start()
             swapper.start()
