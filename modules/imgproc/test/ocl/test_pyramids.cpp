@@ -152,6 +152,31 @@ OCL_TEST_P(PyrUp_cols2, Mat)
     }
 }
 
+OCL_TEST_P(PyrUp_cols2, BorderLoads)
+{
+    struct OpenCLState
+    {
+        const bool enabled = cv::ocl::useOpenCL();
+        ~OpenCLState() { cv::ocl::setUseOpenCL(enabled); }
+    } openCLState;
+
+    cv::ocl::setUseOpenCL(true);
+    if (!cv::ocl::useOpenCL())
+        throw SkipTestException("OpenCL is not available");
+
+    for (const Size& src_roiSize : {Size(2, 1), Size(2, 3), Size(6, 3)})
+    {
+        SCOPED_TRACE(cv::format("%dx%d", src_roiSize.width, src_roiSize.height));
+        const Size dst_roiSize(2 * src_roiSize.width, 2 * src_roiSize.height);
+        generateTestData(src_roiSize, dst_roiSize);
+
+        OCL_OFF(pyrUp(src_roi, dst_roi, dst_roiSize, borderType));
+        OCL_ON(pyrUp(usrc_roi, udst_roi, dst_roiSize, borderType));
+
+        Near(1.0);
+    }
+}
+
 OCL_INSTANTIATE_TEST_CASE_P(ImgprocPyr, PyrUp, Combine(
                             Values(CV_8U, CV_16U, CV_16S, CV_32F, CV_64F),
                             Values(1, 2, 3, 4),
