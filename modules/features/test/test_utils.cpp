@@ -41,6 +41,7 @@ TEST(Features2D_KeypointUtils, runByPixelsMask_outside_mask)
     // or row would hit pixels that are set in the parent
     Mat buffer(4, 3, CV_8U, Scalar(0));
     Mat mask = buffer.rowRange(0, 3);
+    mask.at<uchar>(0, 0) = 255;
     mask.at<uchar>(1, 0) = 255;
     buffer.at<uchar>(3, 1) = 255;
 
@@ -48,7 +49,9 @@ TEST(Features2D_KeypointUtils, runByPixelsMask_outside_mask)
         cv::KeyPoint(0.f, 1.f, 1.f),   // inside, kept
         cv::KeyPoint(2.6f, 0.f, 1.f),  // rounds to column 3
         cv::KeyPoint(1.f, 2.6f, 1.f),  // rounds to row 3
-        cv::KeyPoint(-1.6f, 1.f, 1.f), // rounds to column -1
+        cv::KeyPoint(-1.f, 1.f, 1.f),  // rounds to column -1, truncation would give column 0
+        cv::KeyPoint(0.f, -1.f, 1.f),  // rounds to row -1, truncation would give row 0
+        cv::KeyPoint(-0.6f, 0.f, 1.f), // rounds to column -1
     };
     cv::KeyPointsFilter::runByPixelsMask(keypoints, mask);
 
