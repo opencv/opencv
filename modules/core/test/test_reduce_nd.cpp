@@ -410,28 +410,29 @@ INSTANTIATE_TEST_CASE_P(/**/, Core_ReduceMinMax_Depths, testing::Combine(
     testing::Values(0, 1)));
 
 
-// A CV_Bool Mat that wraps an external buffer never passes through saturate_cast<bool>, so its
-// bytes can hold any value. The reduction runs on the raw bytes with a CV_8U accumulator, but the
-// output depth is forced to CV_Bool, so the final conversion canonicalises the result to 0/1.
-// Pins that: a raw max of 255 must still read back as 1.
-TEST(Core_ReduceMinMax, bool_result_is_canonical)
-{
-    uchar raw[8] = {0, 2, 255, 1, 7, 0, 128, 3};
-    Mat src(2, 4, CV_MAKETYPE(CV_Bool, 1), raw);
+// A raw CV_Bool buffer can hold any byte, but the reduce output must be canonical 0/1.
+typedef testing::TestWithParam<tuple<int, int> > Core_ReduceMinMax_BoolCanonical;
 
-    for (int op : {(int)REDUCE_MAX, (int)REDUCE_MIN})
-        for (int dim = 0; dim < 2; dim++)
-        {
-            Mat dst;
-            ASSERT_NO_THROW(cv::reduce(src, dst, dim, op, -1));
-            ASSERT_EQ(CV_Bool, dst.depth());
-            for (size_t i = 0; i < dst.total(); i++)
-            {
-                const uchar v = dst.ptr<uchar>()[i];
-                EXPECT_TRUE(v == 0 || v == 1)
-                    << "op=" << op << " dim=" << dim << " element " << i << " = " << (int)v;
-            }
-        }
+TEST_P(Core_ReduceMinMax_BoolCanonical, matches_expected)
+{
+    const int op = get<0>(GetParam()), dim = get<1>(GetParam());
+    uchar raw[8] = {0, 2, 255, 1, 7, 0, 128, 3};
+    Mat src(2, 4, CV_Bool, raw);
+
+    const uchar expMax0[] = {1, 1, 1, 1}, expMin0[] = {0, 0, 1, 1};
+    const uchar expMax1[] = {1, 1}, expMin1[] = {0, 0};
+    const uchar* exp = dim == 0 ? (op == REDUCE_MAX ? expMax0 : expMin0)
+                                : (op == REDUCE_MAX ? expMax1 : expMin1);
+
+    Mat dst;
+    ASSERT_NO_THROW(cv::reduce(src, dst, dim, op, -1));
+    ASSERT_EQ(CV_Bool, dst.depth());
+    ASSERT_EQ(dim == 0 ? 4u : 2u, dst.total());
+    for (size_t i = 0; i < dst.total(); i++)
+        EXPECT_EQ(exp[i], dst.ptr<uchar>()[i]) << "element " << i;
 }
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_ReduceMinMax_BoolCanonical, testing::Combine(
+    testing::Values((int)REDUCE_MAX, (int)REDUCE_MIN), testing::Values(0, 1)));
 
 }} // namespace
