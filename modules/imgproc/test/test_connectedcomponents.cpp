@@ -995,6 +995,24 @@ TEST_P(Imgproc_ConnectedComponents_Threads, spaghetti_background_bounds)
     }
 }
 
+TEST_P(Imgproc_ConnectedComponents_Threads, spaghetti_uniform_column)
+{
+    setNumThreads(GetParam());
+    Mat1b mask(65, 1);
+    Mat stats, centroids;
+    for (int label : {0, 1})
+    {
+        mask.setTo(label * 255);
+        Mat1i padded(mask.rows, 3, -1);
+        Mat1i labels = padded.col(1);
+        ASSERT_EQ(label + 1, connectedComponentsWithStats(mask, labels, stats, centroids, 8, CV_32S, CCL_SPAGHETTI));
+        EXPECT_EQ(mask.rows, stats.at<int>(label, CC_STAT_AREA));
+        EXPECT_EQ(0, countNonZero(padded.col(1) != label));
+        EXPECT_EQ(0, countNonZero(padded.col(0) != -1));
+        EXPECT_EQ(0, countNonZero(padded.col(2) != -1));
+    }
+}
+
 TEST_P(Imgproc_ConnectedComponents_Threads, spaghetti_block_stats)
 {
     setNumThreads(GetParam());

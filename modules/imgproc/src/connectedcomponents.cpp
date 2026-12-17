@@ -360,6 +360,12 @@ namespace cv{
     static void spaghettiSecondScan(const Mat& img, Mat& imgLabels, const Range& rows,
                                     const LabelT* P, StatsOp& sop, int nLabels)
     {
+        if (nLabels == 1)
+        {
+            imgLabels.rowRange(rows).setZero();
+            return;
+        }
+
         // For a single foreground component the input already determines every
         // label. Count the background directly when it is the smaller set.
         const uint64 area = uint64(img.cols) * rows.size();
@@ -372,7 +378,10 @@ namespace cv{
             const int foreground = countNonZero(img.rowRange(rows));
             if (foreground == static_cast<int>(area))
             {
-                imgLabels.rowRange(rows).setTo(1);
+                if (imgLabels.isContinuous())
+                    std::fill_n(imgLabels.ptr<LabelT>(rows.start), foreground, LabelT(1));
+                else
+                    imgLabels.rowRange(rows).setTo(1);
                 sop.setRemainingStats(img, rows, 1);
                 return;
             }
