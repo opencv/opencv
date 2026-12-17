@@ -36,6 +36,8 @@ int ipp_hal_scharr(const uchar* src_data, size_t src_step, uchar* dst_data, size
 #undef cv_hal_scharr
 #define cv_hal_scharr ipp_hal_scharr
 
+#endif
+
 #if IPP_VERSION_X100 >= 202600
 
 int ipp_hal_warpPerspective(int src_type, const uchar *src_data, size_t src_step, int src_width, int src_height, uchar *dst_data, size_t dst_step, int dst_width,
@@ -60,19 +62,21 @@ int ipp_hal_pyrup(const uchar* src_data, size_t src_step, int src_width, int src
 
 #endif // IPP_VERSION_X100 >= 202600
 
+#if defined(HAVE_IPP_IW)
 int ipp_hal_resize(int src_type, const uchar *src_data, size_t src_step, int src_width, int src_height,
                    uchar *dst_data, size_t dst_step, int dst_width, int dst_height,
                    double inv_scale_x, double inv_scale_y, int interpolation);
 #undef cv_hal_resize
 #define cv_hal_resize ipp_hal_resize
 
+#if IPP_VERSION_X100 >= 202600
 int ipp_hal_remap32f(int src_type, const uchar *src_data, size_t src_step, int src_width, int src_height,
     uchar *dst_data, size_t dst_step, int dst_width, int dst_height,
     float* mapx, size_t mapx_step, float* mapy, size_t mapy_step,
     int interpolation, int border_type, const double border_value[4]);
 #undef cv_hal_remap32f
 #define cv_hal_remap32f ipp_hal_remap32f
-
+#endif // IPP_VERSION_X100 >= 202600
 #endif // HAVE_IPP_IW
 
 #if defined(HAVE_IPP_IW) && !DISABLE_IPP_BOX_FILTER
@@ -84,13 +88,6 @@ int ipp_hal_boxFilter(const uchar* src_data, size_t src_step, uchar* dst_data, s
 #undef  cv_hal_boxFilter
 #define cv_hal_boxFilter ipp_hal_boxFilter
 #endif // defined(HAVE_IPP_IW) && !DISABLE_IPP_BOX_FILTER
-
-int ipp_hal_remap32f(int src_type, const uchar *src_data, size_t src_step, int src_width, int src_height,
-    uchar *dst_data, size_t dst_step, int dst_width, int dst_height,
-    float* mapx, size_t mapx_step, float* mapy, size_t mapy_step,
-    int interpolation, int border_type, const double border_value[4]);
-#undef cv_hal_remap32f
-#define cv_hal_remap32f ipp_hal_remap32f
 
 #if defined(HAVE_IPP_IW)
 int ipp_hal_filter2D(const uchar * src_data, size_t src_step, int src_type,

@@ -248,14 +248,11 @@ int ipp_hal_remap32f(int src_type, const uchar *src_data, size_t src_step, int s
         std::atomic_bool ok{true};
         cv::Range cv_range(0, dst_height);
 
-        ::ipp::IwiImage iwSrc, iwMapx, iwMapy; // There are const pointers. So, we need to call an init function
-        iwSrc.Init( IwiSize{src_width, src_height}, ippiGetDataType(src_type), CV_MAT_CN(src_type), IwiBorderSize(), src_data, IwSize(src_step));
-        iwMapx.Init(IwiSize{dst_width, dst_height}, ippiGetDataType(CV_32FC1), 1, IwiBorderSize(), mapx, IwSize(mapx_step));
-        iwMapy.Init(IwiSize{dst_width, dst_height}, ippiGetDataType(CV_32FC1), 1, IwiBorderSize(), mapy, IwSize(mapy_step));
-        ::ipp::IwiImage iwDst(IwiSize{dst_width, dst_height}, ippiGetDataType(src_type), CV_MAT_CN(src_type), IwiBorderSize(), dst_data, IwSize(dst_step));
+        ::ipp::IwiImage iwSrc; // src_data is const pointer. So, we need to call an init function
+        iwSrc.Init(IwiSize{src_width, src_height}, ippiGetDataType(src_type), CV_MAT_CN(src_type), IwiBorderSize(), src_data, IwSize(src_step));
 
-        auto IPPRemapInvokerLambda = [dst_data, border_type, border_value, src_type,
-            &iwSrc, &iwDst, &iwMapx, &iwMapy, ippInterpolation, &ok](const cv::Range& range)
+        auto IPPRemapInvokerLambda = [dst_data, dst_step, dst_width, mapx, mapx_step, mapy, mapy_step,
+            border_type, border_value, src_type, &iwSrc, ippInterpolation, &ok](const cv::Range& range)
         {
             //CV_INSTRUMENT_REGION_IPP();
             if (!ok.load(std::memory_order_relaxed))
@@ -263,19 +260,32 @@ int ipp_hal_remap32f(int src_type, const uchar *src_data, size_t src_step, int s
 
             try
             {
-                IppiSize dstRoiSize = ippiSize(iwDst.m_size.width, range.size());
+                // Tiled iwiRemap offsets the destination only, not the maps, so each band gets its own
+                // destination and map views starting at range.start instead of an IwiTile.
+                const int rows = range.size();
+                IppiSize dstRoiSize = ippiSize(dst_width, rows);
                 IppiRect srcRoiRect = {0, 0, (int)iwSrc.m_size.width, (int)iwSrc.m_size.height};
-                uchar *dst_roi_data = dst_data + range.start * iwDst.m_step;
+                uchar *dst_roi_data = dst_data + range.start * dst_step;
                 int depth = CV_MAT_DEPTH(src_type), cn = CV_MAT_CN(src_type);
 
+                ::ipp::IwiImage iwMapx, iwMapy;
+                iwMapx.Init(IwiSize{dst_width, rows}, ipp32f, 1, IwiBorderSize(),
+                            (const void*)((const uchar*)mapx + range.start * mapx_step), IwSize(mapx_step));
+                iwMapy.Init(IwiSize{dst_width, rows}, ipp32f, 1, IwiBorderSize(),
+                            (const void*)((const uchar*)mapy + range.start * mapy_step), IwSize(mapy_step));
+                ::ipp::IwiImage iwDst(IwiSize{dst_width, rows}, ippiGetDataType(src_type), cn, IwiBorderSize(), dst_roi_data, IwSize(dst_step));
+
                 if (border_type == cv::BORDER_CONSTANT &&
-                    !IPPSet(border_value, dst_roi_data, iwDst.m_step, dstRoiSize, cn, depth))
+                    !IPPSet(border_value, dst_roi_data, (int)dst_step, dstRoiSize, cn, depth))
                 {
                     ok.store(false, std::memory_order_relaxed);
                     return;
                 }
-                ::ipp::IwiTile tile = ::ipp::IwiRoi(0, range.start, iwDst.m_size.width, range.end - range.start);
-                CV_INSTRUMENT_FUN_IPP(::ipp::iwiRemap, iwSrc, iwDst, srcRoiRect, iwMapx, iwMapy, dstRoiSize, ippInterpolation, tile);
+                if (ippStsNoErr != CV_INSTRUMENT_FUN_IPP(::ipp::iwiRemap, iwSrc, iwDst, srcRoiRect, iwMapx, iwMapy, dstRoiSize, ippInterpolation))
+                {
+                    ok.store(false, std::memory_order_relaxed);
+                    return;
+                }
             }
             catch (const ::ipp::IwException &)
             {
