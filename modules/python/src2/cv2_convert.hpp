@@ -101,7 +101,6 @@ struct PyInputArray_
 
     PyInputArray_() : is_scalar(false) {}
     PyInputArray_(const T& a) : arr(a), is_scalar(false) {}
-    PyInputArray_(const cv::Scalar& s) : scalar(s), is_scalar(true) {}
 
     operator cv::_InputArray() const
     {
