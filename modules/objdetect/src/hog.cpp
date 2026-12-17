@@ -1499,8 +1499,9 @@ void HOGDescriptor::compute(InputArray _img, std::vector<float>& descriptors,
     }
 
     // The OpenCL implementation describes all windows of the unpadded image.
+    // The kernels receive only the image buffer, so a ROI would be read from its parent.
     CV_OCL_RUN(_img.dims() <= 2 && _img.type() == CV_8UC1 && _img.isUMat() &&
-        padding == Size() && locations.empty() &&
+        !_img.isSubmatrix() && padding == Size() && locations.empty() &&
         ocl_supportsBlockLayout(blockSize, blockStride, cellSize, winStride),
         ocl_compute(_img, winStride, descriptors, HOGDescriptor::DESCR_FORMAT_COL_BY_COL, blockSize,
         cellSize, nbins, blockStride, winSize, (float)getWinSigma(), gammaCorrection, L2HysThreshold, signedGradient))
@@ -1987,8 +1988,9 @@ void HOGDescriptor::detectMultiScale(InputArray img, std::vector<Rect>& foundLoc
 
     // The OpenCL implementation classifies windows without computing their
     // weights and groups them only by rectangles.
+    // The kernels receive only the image buffer, so a ROI would be read from its parent.
     CV_OCL_RUN(img.dims() <= 2 && img.type() == CV_8UC1 && img.isUMat() && scale0 > 1 &&
-        padding == Size() && !useMeanshiftGrouping &&
+        !img.isSubmatrix() && padding == Size() && !useMeanshiftGrouping &&
         ocl_supportsBlockLayout(blockSize, blockStride, cellSize, winStride),
         ocl_detectMultiScale(img, foundLocations, pyramidScales(img.size(), winSize, nlevels, scale0),
         hitThreshold, winStride, groupThreshold, oclSvmDetector,

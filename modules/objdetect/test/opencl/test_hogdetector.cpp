@@ -292,6 +292,29 @@ OCL_TEST_P(HOGCompute, MatchesCPU)
     EXPECT_LE(cvtest::norm(Mat(expected), Mat(actual), NORM_INF), tolerance);
 }
 
+OCL_TEST_P(HOGCompute, MatchesCPUOnROI)
+{
+    const Geometry& g = GET_PARAM(0);
+    const Placement& placement = GET_PARAM(2);
+    const HOGDescriptor hog = makeDescriptor(g, GET_PARAM(1));
+    const Size winStride = placement.winStride.empty() ? g.blockStride : placement.winStride;
+    const double tolerance = 1e-3;
+    const Point offset(16, 24);
+    Mat parent(imageSize.height + 2 * offset.y, imageSize.width + 2 * offset.x, CV_8UC1);
+    theRNG().fill(parent, RNG::UNIFORM, 0, 256);
+    const Rect roi(offset, imageSize);
+
+    std::vector<float> expected;
+    OCL_OFF(hog.compute(parent(roi), expected, winStride, placement.padding, placement.locations));
+
+    std::vector<float> actual;
+    OCL_ON(hog.compute(parent.getUMat(ACCESS_READ)(roi), actual, winStride, placement.padding,
+                       placement.locations));
+
+    ASSERT_EQ(expected.size(), actual.size());
+    EXPECT_LE(cvtest::norm(Mat(expected), Mat(actual), NORM_INF), tolerance);
+}
+
 // The second parameter enables gamma correction, which takes the square root of
 // the intensities before computing the gradients. The default constructor
 // enables it, while the constructor taking the block layout disables it.
