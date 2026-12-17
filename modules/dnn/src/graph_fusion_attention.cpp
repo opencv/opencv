@@ -161,26 +161,22 @@ struct ModelFusionAttention
             if (want == "NaryEltwise") {
                 NaryEltwiseLayer* elt = dynamic_cast<NaryEltwiseLayer*>(l.get());
                 if (!elt || elt->op != NaryEltwiseLayer::OPERATION::DIV) return false;
+                if (l->inputs.size() != 2) return false;
 
-                bool one_seen = false;
-                Arg runtime_in;
-                bool runtime_seen = false;
-                for (Arg in : l->inputs) {
-                    if (netimpl->isConstArg(in)) {
-                        Mat t = netimpl->argTensor(in);
-                        if (t.total() != 1) return false;
-                        float v = 0.f;
-                        if      (t.type() == CV_32F) v = t.at<float>(0);
-                        else if (t.type() == CV_64F) v = (float)t.at<double>(0);
-                        else return false;
-                        if (std::abs(v - 1.f) > 1e-5f) return false;
-                        one_seen = true;
-                    } else {
-                        runtime_in = in;
-                        runtime_seen = true;
-                    }
-                }
-                if (!one_seen || !runtime_seen) return false;
+                // Div is not commutative: only match (1 / runtime_in), not (runtime_in / 1).
+                Arg const_in = l->inputs[0];
+                Arg runtime_in = l->inputs[1];
+                if (!netimpl->isConstArg(const_in) || netimpl->isConstArg(runtime_in))
+                    return false;
+
+                Mat t = netimpl->argTensor(const_in);
+                if (t.total() != 1) return false;
+                float v = 0.f;
+                if      (t.type() == CV_32F) v = t.at<float>(0);
+                else if (t.type() == CV_64F) v = (float)t.at<double>(0);
+                else return false;
+                if (std::abs(v - 1.f) > 1e-5f) return false;
+
                 chain_ops.insert(idx);
                 cur = runtime_in;
             } else {
