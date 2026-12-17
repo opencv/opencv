@@ -384,9 +384,13 @@ namespace cv{
                     LabelT* dst = imgLabels.ptr<LabelT>(r);
                     for (int c = 0; c < img.cols; ++c)
                     {
-                        dst[c] = src[c] != 0;
-                        if (!src[c])
+                        if (src[c])
+                            dst[c] = 1;
+                        else
+                        {
+                            dst[c] = 0;
                             sop(r, c, 0);
+                        }
                     }
                 }
                 sop.setRemainingStats(img, rows, 1);
