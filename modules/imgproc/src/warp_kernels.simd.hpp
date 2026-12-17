@@ -7397,7 +7397,13 @@ bicubicClampCoords(const float* coords, int length)
     const v_float32 lower = vx_setall_f32(float(-limit));
     const v_float32 upper = vx_setall_f32(float(limit*2));
     const v_float32 values = vx_load(coords);
+#if CV_SSE2
+    // x86 max returns its second operand when the first one is NaN, so NaN already lands on the lower bound.
+    return v_min(v_max(values, lower), upper);
+#else
+    // NEON and WASM propagate NaN through max, so map it to the lower bound explicitly.
     return v_min(v_max(v_select(v_not_nan(values), values, lower), lower), upper);
+#endif
 }
 
 constexpr int BICUBIC_MIXED_OUTLIERS = -2;
