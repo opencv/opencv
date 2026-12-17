@@ -68,7 +68,7 @@ template <typename ET, bool needsign> struct fixedtype { typedef fixedpoint64 ty
 template <> struct fixedtype<uint32_t, false> { typedef ufixedpoint64 type; };
 template <bool needsign> struct fixedtype<int16_t, needsign> { typedef fixedpoint32 type; };
 template <> struct fixedtype<uint16_t, false> { typedef ufixedpoint32 type; };
-template <bool needsign> struct fixedtype<int8_t, needsign> { typedef fixedpoint32 type; };
+template <bool needsign> struct fixedtype<schar, needsign> { typedef fixedpoint32 type; };
 template <> struct fixedtype<uint8_t, false> { typedef ufixedpoint16 type; };
 
 //FT is fixedtype<ET, needsign>::type

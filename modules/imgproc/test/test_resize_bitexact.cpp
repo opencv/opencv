@@ -188,6 +188,23 @@ INSTANTIATE_TEST_CASE_P(DISABLED_Imgproc, Resize_Bitexact,
     testing::Values(CV_8U, CV_16U, CV_32F, CV_64F)
 );
 
+TEST(Resize_Bitexact, Linear8S)
+{
+    // Expected values come from fixedpoint32; resizing schar through fixedpoint64 rounds some of them differently.
+    const Mat src[] = { (Mat_<schar>(1, 2) << -102, -95), (Mat_<schar>(1, 2) << 92, -7) };
+    const Mat dst[] = { (Mat_<schar>(1, 7) << -102, -102, -101, -98, -96, -95, -95),
+                        (Mat_<schar>(1, 9) << 92, 92, 86, 65, 43, 20, -1, -7, -7) };
+    for (int i = 0; i < 2; i++)
+    {
+        Mat calc;
+        resize(src[i], calc, dst[i].size(), 0, 0, INTER_LINEAR_EXACT);
+        EXPECT_EQ(0, cvtest::norm(calc, dst[i], NORM_INF)) << "case " << i;
+
+        resize(src[i].t(), calc, dst[i].t().size(), 0, 0, INTER_LINEAR_EXACT);
+        EXPECT_EQ(0, cvtest::norm(calc, dst[i].t(), NORM_INF)) << "transposed case " << i;
+    }
+}
+
 TEST(Resize_Bitexact, Nearest8U)
 {
     Mat src[6], dst[6];

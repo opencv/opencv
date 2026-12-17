@@ -24,20 +24,20 @@ public:
     typedef int64_t raw_t;
     CV_ALWAYS_INLINE fixedpoint64() { val = 0; }
     CV_ALWAYS_INLINE fixedpoint64(const fixedpoint64& v) { val = v.val; }
-    CV_ALWAYS_INLINE fixedpoint64(const int8_t& _val) { val = ((int64_t)_val) << fixedShift; }
+    CV_ALWAYS_INLINE fixedpoint64(const schar& _val) { val = ((int64_t)_val) << fixedShift; }
     CV_ALWAYS_INLINE fixedpoint64(const uint8_t& _val) { val = ((int64_t)_val) << fixedShift; }
     CV_ALWAYS_INLINE fixedpoint64(const int16_t& _val) { val = ((int64_t)_val) << fixedShift; }
     CV_ALWAYS_INLINE fixedpoint64(const uint16_t& _val) { val = ((int64_t)_val) << fixedShift; }
     CV_ALWAYS_INLINE fixedpoint64(const int32_t& _val) { val = ((int64_t)_val) << fixedShift; }
     CV_ALWAYS_INLINE fixedpoint64(const cv::softdouble& _val) { val = cvRound64(_val * cv::softdouble((int64_t)(1LL << fixedShift))); }
-    CV_ALWAYS_INLINE fixedpoint64& operator = (const int8_t& _val) { val = ((int64_t)_val) << fixedShift; return *this; }
+    CV_ALWAYS_INLINE fixedpoint64& operator = (const schar& _val) { val = ((int64_t)_val) << fixedShift; return *this; }
     CV_ALWAYS_INLINE fixedpoint64& operator = (const uint8_t& _val) { val = ((int64_t)_val) << fixedShift; return *this; }
     CV_ALWAYS_INLINE fixedpoint64& operator = (const int16_t& _val) { val = ((int64_t)_val) << fixedShift; return *this; }
     CV_ALWAYS_INLINE fixedpoint64& operator = (const uint16_t& _val) { val = ((int64_t)_val) << fixedShift; return *this; }
     CV_ALWAYS_INLINE fixedpoint64& operator = (const int32_t& _val) { val = ((int64_t)_val) << fixedShift; return *this; }
     CV_ALWAYS_INLINE fixedpoint64& operator = (const cv::softdouble& _val) { val = cvRound64(_val * cv::softdouble((int64_t)(1LL << fixedShift))); return *this; }
     CV_ALWAYS_INLINE fixedpoint64& operator = (const fixedpoint64& _val) { val = _val.val; return *this; }
-    CV_ALWAYS_INLINE fixedpoint64 operator * (const int8_t& val2) const { return operator *(fixedpoint64(val2)); }
+    CV_ALWAYS_INLINE fixedpoint64 operator * (const schar& val2) const { return operator *(fixedpoint64(val2)); }
     CV_ALWAYS_INLINE fixedpoint64 operator * (const uint8_t& val2) const { return operator *(fixedpoint64(val2)); }
     CV_ALWAYS_INLINE fixedpoint64 operator * (const int16_t& val2) const { return operator *(fixedpoint64(val2)); }
     CV_ALWAYS_INLINE fixedpoint64 operator * (const uint16_t& val2) const { return operator *(fixedpoint64(val2)); }
@@ -85,10 +85,7 @@ public:
     CV_ALWAYS_INLINE operator double() const { return (double)val / (1LL << fixedShift); }
     CV_ALWAYS_INLINE operator float() const { return (float)val / (1LL << fixedShift); }
     CV_ALWAYS_INLINE operator uint8_t() const { return saturate_cast<uint8_t>(); }
-    CV_ALWAYS_INLINE operator int8_t() const { return saturate_cast<int8_t>(); }
-#if defined(__sun)
-    CV_ALWAYS_INLINE operator signed char() const { return saturate_cast<int8_t>(); }
-#endif
+    CV_ALWAYS_INLINE operator schar() const { return saturate_cast<schar>(); }
     CV_ALWAYS_INLINE operator uint16_t() const { return saturate_cast<uint16_t>(); }
     CV_ALWAYS_INLINE operator int16_t() const { return saturate_cast<int16_t>(); }
     CV_ALWAYS_INLINE operator int32_t() const { return saturate_cast<int32_t>(); }
@@ -155,8 +152,7 @@ public:
     CV_ALWAYS_INLINE operator double() const { return (double)val / (1LL << fixedShift); }
     CV_ALWAYS_INLINE operator float() const { return (float)val / (1LL << fixedShift); }
     CV_ALWAYS_INLINE operator uint8_t() const { return saturate_cast<uint8_t>(); }
-    CV_ALWAYS_INLINE operator int8_t() const { return saturate_cast<int8_t>(); }
-    CV_ALWAYS_INLINE operator signed char() const { return saturate_cast<int8_t>(); }
+    CV_ALWAYS_INLINE operator schar() const { return saturate_cast<schar>(); }
     CV_ALWAYS_INLINE operator uint16_t() const { return saturate_cast<uint16_t>(); }
     CV_ALWAYS_INLINE operator int16_t() const { return saturate_cast<int16_t>(); }
     CV_ALWAYS_INLINE operator int32_t() const { return saturate_cast<int32_t>(); }
@@ -183,16 +179,16 @@ public:
     typedef int32_t raw_t;
     CV_ALWAYS_INLINE fixedpoint32() { val = 0; }
     CV_ALWAYS_INLINE fixedpoint32(const fixedpoint32& v) { val = v.val; }
-    CV_ALWAYS_INLINE fixedpoint32(const int8_t& _val) { val = ((int32_t)_val) << fixedShift; }
+    CV_ALWAYS_INLINE fixedpoint32(const schar& _val) { val = ((int32_t)_val) << fixedShift; }
     CV_ALWAYS_INLINE fixedpoint32(const uint8_t& _val) { val = ((int32_t)_val) << fixedShift; }
     CV_ALWAYS_INLINE fixedpoint32(const int16_t& _val) { val = ((int32_t)_val) << fixedShift; }
     CV_ALWAYS_INLINE fixedpoint32(const cv::softdouble& _val) { val = (int32_t)cvRound(_val * cv::softdouble((1 << fixedShift))); }
-    CV_ALWAYS_INLINE fixedpoint32& operator = (const int8_t& _val) { val = ((int32_t)_val) << fixedShift; return *this; }
+    CV_ALWAYS_INLINE fixedpoint32& operator = (const schar& _val) { val = ((int32_t)_val) << fixedShift; return *this; }
     CV_ALWAYS_INLINE fixedpoint32& operator = (const uint8_t& _val) { val = ((int32_t)_val) << fixedShift; return *this; }
     CV_ALWAYS_INLINE fixedpoint32& operator = (const int16_t& _val) { val = ((int32_t)_val) << fixedShift; return *this; }
     CV_ALWAYS_INLINE fixedpoint32& operator = (const cv::softdouble& _val) { val = (int32_t)cvRound(_val * cv::softdouble((1 << fixedShift))); return *this; }
     CV_ALWAYS_INLINE fixedpoint32& operator = (const fixedpoint32& _val) { val = _val.val; return *this; }
-    CV_ALWAYS_INLINE fixedpoint32 operator * (const int8_t& val2) const { return cv::saturate_cast<int32_t>((int64_t)val * val2); }
+    CV_ALWAYS_INLINE fixedpoint32 operator * (const schar& val2) const { return cv::saturate_cast<int32_t>((int64_t)val * val2); }
     CV_ALWAYS_INLINE fixedpoint32 operator * (const uint8_t& val2) const { return cv::saturate_cast<int32_t>((int64_t)val * val2); }
     CV_ALWAYS_INLINE fixedpoint32 operator * (const int16_t& val2) const { return cv::saturate_cast<int32_t>((int64_t)val * val2); }
     CV_ALWAYS_INLINE fixedpoint64 operator * (const fixedpoint32& val2) const { return (int64_t)val * (int64_t)(val2.val); }
@@ -215,8 +211,7 @@ public:
     CV_ALWAYS_INLINE operator double() const { return (double)val / (1 << fixedShift); }
     CV_ALWAYS_INLINE operator float() const { return (float)val / (1 << fixedShift); }
     CV_ALWAYS_INLINE operator uint8_t() const { return saturate_cast<uint8_t>(); }
-    CV_ALWAYS_INLINE operator int8_t() const { return saturate_cast<int8_t>(); }
-    CV_ALWAYS_INLINE operator signed char() const { return saturate_cast<int8_t>(); }
+    CV_ALWAYS_INLINE operator schar() const { return saturate_cast<schar>(); }
     CV_ALWAYS_INLINE operator uint16_t() const { return saturate_cast<uint16_t>(); }
     CV_ALWAYS_INLINE operator int16_t() const { return saturate_cast<int16_t>(); }
     CV_ALWAYS_INLINE operator int32_t() const { return saturate_cast<int32_t>(); }
@@ -267,8 +262,7 @@ public:
     CV_ALWAYS_INLINE operator double() const { return (double)val / (1 << fixedShift); }
     CV_ALWAYS_INLINE operator float() const { return (float)val / (1 << fixedShift); }
     CV_ALWAYS_INLINE operator uint8_t() const { return saturate_cast<uint8_t>(); }
-    CV_ALWAYS_INLINE operator int8_t() const { return saturate_cast<int8_t>(); }
-    CV_ALWAYS_INLINE operator signed char() const { return saturate_cast<int8_t>(); }
+    CV_ALWAYS_INLINE operator schar() const { return saturate_cast<schar>(); }
     CV_ALWAYS_INLINE operator uint16_t() const { return saturate_cast<uint16_t>(); }
     CV_ALWAYS_INLINE operator int16_t() const { return saturate_cast<int16_t>(); }
     CV_ALWAYS_INLINE operator int32_t() const { return saturate_cast<int32_t>(); }
@@ -294,12 +288,12 @@ public:
     typedef int16_t raw_t;
     CV_ALWAYS_INLINE fixedpoint16() { val = 0; }
     CV_ALWAYS_INLINE fixedpoint16(const fixedpoint16& v) { val = v.val; }
-    CV_ALWAYS_INLINE fixedpoint16(const int8_t& _val) { val = ((int16_t)_val) << fixedShift; }
+    CV_ALWAYS_INLINE fixedpoint16(const schar& _val) { val = ((int16_t)_val) << fixedShift; }
     CV_ALWAYS_INLINE fixedpoint16(const cv::softdouble& _val) { val = (int16_t)cvRound(_val * cv::softdouble((1 << fixedShift))); }
-    CV_ALWAYS_INLINE fixedpoint16& operator = (const int8_t& _val) { val = ((int16_t)_val) << fixedShift; return *this; }
+    CV_ALWAYS_INLINE fixedpoint16& operator = (const schar& _val) { val = ((int16_t)_val) << fixedShift; return *this; }
     CV_ALWAYS_INLINE fixedpoint16& operator = (const cv::softdouble& _val) { val = (int16_t)cvRound(_val * cv::softdouble((1 << fixedShift))); return *this; }
     CV_ALWAYS_INLINE fixedpoint16& operator = (const fixedpoint16& _val) { val = _val.val; return *this; }
-    CV_ALWAYS_INLINE fixedpoint16 operator * (const int8_t& val2) const { return cv::saturate_cast<int16_t>((int32_t)val * val2); }
+    CV_ALWAYS_INLINE fixedpoint16 operator * (const schar& val2) const { return cv::saturate_cast<int16_t>((int32_t)val * val2); }
     CV_ALWAYS_INLINE fixedpoint32 operator * (const fixedpoint16& val2) const { return (int32_t)val * (int32_t)(val2.val); }
     CV_ALWAYS_INLINE fixedpoint16 operator + (const fixedpoint16& val2) const
     {
@@ -320,8 +314,7 @@ public:
     CV_ALWAYS_INLINE operator double() const { return (double)val / (1 << fixedShift); }
     CV_ALWAYS_INLINE operator float() const { return (float)val / (1 << fixedShift); }
     CV_ALWAYS_INLINE operator uint8_t() const { return saturate_cast<uint8_t>(); }
-    CV_ALWAYS_INLINE operator int8_t() const { return saturate_cast<int8_t>(); }
-    CV_ALWAYS_INLINE operator signed char() const { return saturate_cast<int8_t>(); }
+    CV_ALWAYS_INLINE operator schar() const { return saturate_cast<schar>(); }
     CV_ALWAYS_INLINE operator uint16_t() const { return saturate_cast<uint16_t>(); }
     CV_ALWAYS_INLINE operator int16_t() const { return saturate_cast<int16_t>(); }
     CV_ALWAYS_INLINE operator int32_t() const { return saturate_cast<int32_t>(); }
@@ -368,8 +361,7 @@ public:
     CV_ALWAYS_INLINE operator double() const { return (double)val / (1 << fixedShift); }
     CV_ALWAYS_INLINE operator float() const { return (float)val / (1 << fixedShift); }
     CV_ALWAYS_INLINE operator uint8_t() const { return saturate_cast<uint8_t>(); }
-    CV_ALWAYS_INLINE operator int8_t() const { return saturate_cast<int8_t>(); }
-    CV_ALWAYS_INLINE operator signed char() const { return saturate_cast<int8_t>(); }
+    CV_ALWAYS_INLINE operator schar() const { return saturate_cast<schar>(); }
     CV_ALWAYS_INLINE operator uint16_t() const { return saturate_cast<uint16_t>(); }
     CV_ALWAYS_INLINE operator int16_t() const { return saturate_cast<int16_t>(); }
     CV_ALWAYS_INLINE operator int32_t() const { return saturate_cast<int32_t>(); }
