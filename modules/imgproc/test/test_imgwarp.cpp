@@ -1282,7 +1282,7 @@ TEST(Imgproc_resize_area, mixed_axis_matches_sequential)
     };
     cv::RNG rng(0x5a17);
 
-    for (size_t i = 0; i < sizeof(sourceSizes) / sizeof(sourceSizes[0]); ++i)
+    for (int i = 0; i < 4; ++i)
     {
         const cv::Size srcSize = sourceSizes[i];
         cv::Mat src(srcSize, CV_32FC3);
