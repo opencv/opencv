@@ -3557,6 +3557,23 @@ TEST(Imgproc_Color, unsupportedDepthErrorMessage)
         EXPECT_NE(e.msg.find("CV_16U (uint16)"), std::string::npos) << e.msg;
         EXPECT_NE(e.msg.find("CV_8U (uint8), CV_32F (float32)"), std::string::npos) << e.msg;
     }
+
+    const std::pair<int, const char*> extraDepths[] = {
+        { CV_32U, "CV_32U (uint32)" },
+        { CV_64U, "CV_64U (uint64)" },
+        { CV_64S, "CV_64S (int64)" },
+        { CV_Bool, "CV_Bool (bool)" },
+    };
+    for (const auto& entry : extraDepths) {
+        Mat src(4, 4, CV_MAKETYPE(entry.first, 3), Scalar::all(0));
+        try {
+            cv::cvtColor(src, dst, cv::COLOR_BGR2GRAY);
+            FAIL() << "cvtColor should throw for " << entry.second;
+        } catch (const cv::Exception& e) {
+            EXPECT_EQ(e.code, cv::Error::StsError);
+            EXPECT_NE(e.msg.find(entry.second), std::string::npos) << e.msg;
+        }
+    }
 }
 
 }} // namespace

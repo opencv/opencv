@@ -92,15 +92,19 @@ static inline std::string depthWithDtype(int depth)
 {
     switch (depth)
     {
-    case CV_8U:  return "CV_8U (uint8)";
-    case CV_8S:  return "CV_8S (int8)";
-    case CV_16U: return "CV_16U (uint16)";
-    case CV_16S: return "CV_16S (int16)";
-    case CV_32S: return "CV_32S (int32)";
-    case CV_32F: return "CV_32F (float32)";
-    case CV_64F: return "CV_64F (float64)";
-    case CV_16F: return "CV_16F (float16)";
-    default:     return cv::depthToString(depth);
+    case CV_8U:   return "CV_8U (uint8)";
+    case CV_8S:   return "CV_8S (int8)";
+    case CV_16U:  return "CV_16U (uint16)";
+    case CV_16S:  return "CV_16S (int16)";
+    case CV_32U:  return "CV_32U (uint32)";
+    case CV_32S:  return "CV_32S (int32)";
+    case CV_64U:  return "CV_64U (uint64)";
+    case CV_64S:  return "CV_64S (int64)";
+    case CV_32F:  return "CV_32F (float32)";
+    case CV_64F:  return "CV_64F (float64)";
+    case CV_16F:  return "CV_16F (float16)";
+    case CV_Bool: return "CV_Bool (bool)";
+    default:      return cv::depthToString(depth);
     }
 }
 

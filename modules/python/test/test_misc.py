@@ -360,15 +360,23 @@ class Arguments(NewOpenCVTests):
         _ = cv.cvtColor(pixel, cv.COLOR_RGB2BGR)  # should not raise exception
 
     def test_cvtcolor_unsupported_depth_message(self):
-        image = np.zeros((4, 4, 3), dtype=np.float64)
-        with self.assertRaises(cv.error) as cm:
-            cv.cvtColor(image, cv.COLOR_BGR2GRAY)
-        msg = str(cm.exception)
-        self.assertIn('float64', msg)
-        self.assertIn('uint8', msg)
-        self.assertIn('uint16', msg)
-        self.assertIn('float32', msg)
-        self.assertIn('Convert the image to a supported depth/dtype', msg)
+        cases = (
+            (np.zeros((4, 4, 3), dtype=np.float64), 'CV_64F (float64)'),
+            (np.zeros((4, 4, 3), dtype=np.uint32), 'CV_32U (uint32)'),
+            (np.zeros((4, 4, 3), dtype=np.uint64), 'CV_64U (uint64)'),
+            (np.full((4, 4, 3), 2**40, dtype=np.int64), 'CV_64S (int64)'),
+            (np.zeros((4, 4, 3), dtype=np.bool_), 'CV_Bool (bool)'),
+        )
+        for image, expected_depth in cases:
+            with self.subTest(dtype=str(image.dtype)):
+                with self.assertRaises(cv.error) as cm:
+                    cv.cvtColor(image, cv.COLOR_BGR2GRAY)
+                msg = str(cm.exception)
+                self.assertIn(expected_depth, msg)
+                self.assertIn('uint8', msg)
+                self.assertIn('uint16', msg)
+                self.assertIn('float32', msg)
+                self.assertIn('Convert the image to a supported depth/dtype', msg)
 
     def test_parse_to_bool_convertible(self):
         try_to_convert = partial(self._try_to_convert, cv.utils.dumpBool)
