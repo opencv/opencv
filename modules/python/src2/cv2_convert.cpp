@@ -242,7 +242,9 @@ bool pyopencv_to(PyObject* o, Mat& m, const ArgInfo& info)
         if (info.outputarg && narrowedInt64)
         {
             failmsg("Output array %s is int64, which is narrowed to int32 by default; call "
-                    "cv2.setUseExactNumpyDtypes(True) or pass an int32 array", info.name);
+                    "cv2.setUseExactNumpyDtypes(True) to write into it. An int32 array is used only "
+                    "when the result is int32; for an int64 result the function returns a separate "
+                    "array and leaves the one you passed unchanged", info.name);
             return false;
         }
 
