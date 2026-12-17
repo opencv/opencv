@@ -1546,15 +1546,15 @@ static VolumeSettings makeHashTsdfSettings(const Matx33f& intr, Size frameSize, 
     return vs;
 }
 
-TEST(Volume, hashTsdfRaycastRasterizedMatchesOriginal)
+static void checkHashTsdfRasterizedRaycast(const Matx44f& volumePose, const Matx44f& pose)
 {
     OpenCLStatusRevert oclStatus;
     oclStatus.off();
 
     const Size frameSize(64, 48);
     const Matx33f intr(64, 0, 32, 0, 64, 24, 0, 0, 1);
-    const Matx44f pose = Matx44f::eye();
     VolumeSettings vs = makeHashTsdfSettings(intr, frameSize, 4.f);
+    vs.setVolumePose(volumePose);
     Volume volume(VolumeType::HashTSDF, vs);
 
     // Integrate a single plane patch with empty space on all sides.
@@ -1598,6 +1598,20 @@ TEST(Volume, hashTsdfRaycastRasterizedMatchesOriginal)
 
     EXPECT_EQ(0, memcmp(refPoints.data, points.data, refPoints.total() * refPoints.elemSize()));
     EXPECT_EQ(0, memcmp(refNormals.data, normals.data, refNormals.total() * refNormals.elemSize()));
+}
+
+TEST(Volume, hashTsdfRaycastRasterizedMatchesOriginal)
+{
+    checkHashTsdfRasterizedRaycast(Matx44f::eye(), Matx44f::eye());
+}
+
+TEST(Volume, hashTsdfRaycastFarFromOrigin)
+{
+    // A large shared translation can make independently computed float transforms disagree.
+    const Vec3f origin(1000.f, -1000.f, 1000.f);
+    const Affine3f volumePose(Vec3f(-2.7f, 0.8f, -1.2f), origin);
+    const Affine3f cameraPose(Vec3f(1.8f, 1.6f, -1.7f), origin);
+    checkHashTsdfRasterizedRaycast(volumePose.matrix, cameraPose.matrix);
 }
 
 static void expectSurfaceDepth(const Mat& points, const Rect& roi, float expectedZ, float tolerance)

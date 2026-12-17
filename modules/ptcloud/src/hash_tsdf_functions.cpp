@@ -1079,10 +1079,13 @@ void raycastHashTsdfVolumeUnit(
     canRasterize = canRasterize && projX <= FLT_MAX && projY <= FLT_MAX;
     const float maxNdc = float(INT_MAX / 2) / std::max(width, height);
 
+    // Match the transform used for ray marching. Keep the original output transform.
+    const Affine3f rasterVol2cam(Affine3d(Matx44d(cam2vol.matrix)).inv());
+
     auto toRasterizerCoordinates = [&](const Point3f& vertex)
     {
         // Convert volume coordinates to camera coordinates
-        Point3f point = vol2cam * vertex;
+        Point3f point = rasterVol2cam * vertex;
 
         // Compensate for the horizontal focal length.
         point.x *= xScale;
@@ -1109,7 +1112,7 @@ void raycastHashTsdfVolumeUnit(
         return point;
     };
 
-    const Matx33f rotation = vol2cam.rotation();
+    const Matx33f rotation = rasterVol2cam.rotation();
 
     // Calculate minDepthOffset
     const float minDepthOffset = volumeUnitSize * (std::min(0.0f, rotation(2, 0)) + std::min(0.0f, rotation(2, 1)) + std::min(0.0f, rotation(2, 2)));
@@ -1127,7 +1130,7 @@ void raycastHashTsdfVolumeUnit(
         const cv::Point3f unitOrigin = volumeUnitIdxToVolume(unit.first, volumeUnitSize);
 
         // Calculate the depth range in camera coordinates
-        const cv::Point3f camOrigin = vol2cam * unitOrigin;
+        const cv::Point3f camOrigin = rasterVol2cam * unitOrigin;
         const float minUnitDepth = camOrigin.z + minDepthOffset;
         const float maxUnitDepth = camOrigin.z + maxDepthOffset;
 
@@ -1315,7 +1318,7 @@ void raycastHashTsdfVolumeUnit(
                     // No volume unit along this ray: nothing to hit
                     isBackground = std::isfinite(depth) && depth >= backgroundThreshold;
 
-                    const Point3f rayDirCamera = vol2camRot * rayDirV;
+                    const Point3f rayDirCamera = rotation * rayDirV;
                     if (std::isfinite(depth) && depth > 0.0f && depth < maxDepth && rayDirCamera.z > 0.0f)
                     {
                         const float entry = depth / rayDirCamera.z;
