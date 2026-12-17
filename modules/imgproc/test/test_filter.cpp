@@ -1754,10 +1754,6 @@ typedef testing::TestWithParam<tuple<Size, bool> > Imgproc_Integral_f32;
 
 TEST_P(Imgproc_Integral_f32, sum_bitexact)
 {
-    // 32F sum-only is routed to IPP on x86, which never reaches the kernel under test.
-    const bool useIPP = cv::ipp::useIPP();
-    cv::ipp::setUseIPP(false);
-
     const Size sz = get<0>(GetParam());
     const bool roi = get<1>(GetParam());
     Mat big(sz.height + 3, sz.width + 5, CV_32FC1);
@@ -1765,23 +1761,34 @@ TEST_P(Imgproc_Integral_f32, sum_bitexact)
     Mat src = roi ? big(Rect(Point(3, 2), sz)) : big(Rect(Point(0, 0), sz)).clone();
 
     Mat ref = Mat::zeros(sz.height + 1, sz.width + 1, CV_32FC1);
+    Mat ref64 = Mat::zeros(sz.height + 1, sz.width + 1, CV_64FC1);
     Mat sqref = Mat::zeros(sz.height + 1, sz.width + 1, CV_64FC1);
     for (int y = 0; y < sz.height; y++)
     {
         float s = 0.f;
-        double sq = 0.;
+        double s64 = 0., sq = 0.;
         for (int x = 0; x < sz.width; x++)
         {
             const float it = src.at<float>(y, x);
             s += it;
+            s64 += it;
             sq += (double)it * it;
             ref.at<float>(y + 1, x + 1) = ref.at<float>(y, x + 1) + s;
+            ref64.at<double>(y + 1, x + 1) = ref64.at<double>(y, x + 1) + s64;
             sqref.at<double>(y + 1, x + 1) = sqref.at<double>(y, x + 1) + sq;
         }
     }
 
-    Mat sum;
+    Mat sum, sum64;
     integral(src, sum, CV_32F);
+    sum.convertTo(sum64, CV_64F);
+    EXPECT_LE(cvtest::norm(sum64, ref64, NORM_INF), 1e-5 * cvtest::norm(ref64, NORM_INF));
+
+    // OpenCV implementation: bit-exact with the scalar order.
+    const bool useIPP = cv::ipp::useIPP();
+    cv::ipp::setUseIPP(false);
+    integral(src, sum, CV_32F);
+    cv::ipp::setUseIPP(useIPP);
     EXPECT_EQ(0, cvtest::norm(sum, ref, NORM_INF));
 
     Mat sum2, sqsum;
@@ -1790,8 +1797,6 @@ TEST_P(Imgproc_Integral_f32, sum_bitexact)
     Mat sqsum64;
     sqsum.convertTo(sqsum64, CV_64F);
     EXPECT_LE(cvtest::norm(sqsum64, sqref, NORM_INF), 1e-5 * cvtest::norm(sqref, NORM_INF) + 1e-3);
-
-    cv::ipp::setUseIPP(useIPP);
 }
 
 INSTANTIATE_TEST_CASE_P(Imgproc, Imgproc_Integral_f32, testing::Combine(
