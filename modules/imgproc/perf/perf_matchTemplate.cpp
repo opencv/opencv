@@ -1,6 +1,7 @@
 // This file is part of OpenCV project.
 // It is subject to the license terms in the LICENSE file found in the top-level directory
 // of this distribution and at http://opencv.org/license.html.
+// Copyright (C) 2026, Intel Corporation, all rights reserved.
 #include "perf_precomp.hpp"
 
 namespace opencv_test {
@@ -46,6 +47,51 @@ PERF_TEST_P(ImgSize_TmplSize_Method, matchTemplateSmall,
 
     SANITY_CHECK(result, eps);
 }
+
+typedef tuple<Size, Size, MatType, MethodType> ImgSize_TmplSize_Type_Method_t;
+typedef perf::TestBaseWithParam<ImgSize_TmplSize_Type_Method_t> ImgSize_TmplSize_Type_Method;
+
+PERF_TEST_P_(ImgSize_TmplSize_Type_Method, matchTemplate_srcType)
+{
+    Size imgSz = get<0>(GetParam());
+    Size tmplSz = get<1>(GetParam());
+    int type = get<2>(GetParam());
+    int method = get<3>(GetParam());
+
+    Mat img(imgSz, type);
+    Mat tmpl(tmplSz, type);
+    Mat result(imgSz - tmplSz + Size(1,1), CV_32F);
+
+    declare
+        .in(img, WARMUP_RNG)
+        .in(tmpl, WARMUP_RNG)
+        .out(result)
+        .time(30);
+
+    TEST_CYCLE() cv::matchTemplate(img, tmpl, result, method);
+
+    SANITY_CHECK_NOTHING();
+}
+
+// 32F source with small templates (8U is covered by matchTemplateSmall).
+INSTANTIATE_TEST_CASE_P(/*nothing*/, ImgSize_TmplSize_Type_Method,
+    testing::Combine(
+        testing::Values(cv::Size(320, 240), cv::Size(640, 480), cv::Size(1024, 768)),
+        testing::Values(cv::Size(12, 12), cv::Size(16, 16)),
+        testing::Values(CV_32FC1),
+        MethodType::all()
+    )
+);
+
+// Cases of opencv-src ippMatchTemplate: sz1080p image, template of 20% of the image size, 8U and 32F source.
+INSTANTIATE_TEST_CASE_P(IppSuite, ImgSize_TmplSize_Type_Method,
+    testing::Combine(
+        testing::Values(sz1080p),
+        testing::Values(cv::Size(384, 216)),
+        testing::Values(CV_8UC1, CV_32FC1),
+        MethodType::all()
+    )
+);
 
 PERF_TEST_P(ImgSize_TmplSize_Method, matchTemplateBig,
             testing::Combine(

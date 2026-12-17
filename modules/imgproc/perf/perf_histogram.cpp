@@ -1,6 +1,7 @@
 // This file is part of OpenCV project.
 // It is subject to the license terms in the LICENSE file found in the top-level directory
 // of this distribution and at http://opencv.org/license.html.
+// Copyright (C) 2026, Intel Corporation, all rights reserved.
 #include "perf_precomp.hpp"
 
 namespace opencv_test {
@@ -40,6 +41,78 @@ PERF_TEST_P(Size_Source, calcHist1d,
 
     SANITY_CHECK(hist);
 }
+
+typedef tuple<Size, MatType, bool, bool, bool> Size_Source_Uniform_Accum_TypeRange_t;
+typedef TestBaseWithParam<Size_Source_Uniform_Accum_TypeRange_t> Size_Source_Uniform_Accum_TypeRange;
+
+PERF_TEST_P_(Size_Source_Uniform_Accum_TypeRange, calcHist1d_mode)
+{
+    Size size = get<0>(GetParam());
+    MatType type = get<1>(GetParam());
+    bool uniform = get<2>(GetParam());
+    bool accumulate = get<3>(GetParam());
+    bool typeRange = get<4>(GetParam());
+
+    Mat source(size.height, size.width, type);
+    Mat hist;
+    int channels [] = {0};
+    const int bins = 256;
+    int histSize [] = {bins};
+    int dims = 1;
+    int numberOfImages = 1;
+
+    // typeRange == false: [rangeLow, rangeHight) for every type, as calcHist1d.
+    // typeRange == true: the full value range of the type, as opencv-src ippCalcHist
+    // (8U [0, 256), 16U [0, 65536), 32F [-1, 1)).
+    float low = rangeLow, high = rangeHight;
+    if (typeRange)
+    {
+        const int depth = CV_MAT_DEPTH(type);
+        low  = depth == CV_32F ? -1.f : 0.f;
+        high = depth == CV_32F ?  1.f : depth == CV_16U ? 65536.f : 256.f;
+    }
+
+    randu(source, low, high);
+
+    // Uniform ranges use the {low, high} form; non-uniform needs explicit bin edges.
+    const float uni[] = {low, high};
+    std::vector<float> edges(bins + 1);
+    for (int i = 0; i <= bins; ++i)
+        edges[i] = low + (high - low) * i / bins;
+    const float* ranges[] = { uniform ? uni : edges.data() };
+
+    declare.in(source);
+
+    // With accumulate=true, calcHist adds into the existing hist, so the result
+    // compounds across timing iterations and is not a stable value to baseline.
+    TEST_CYCLE_MULTIRUN(3)
+    {
+        cv::calcHist(&source, numberOfImages, channels, Mat(), hist, dims, histSize, ranges, uniform, accumulate);
+    }
+
+    SANITY_CHECK_NOTHING();
+}
+
+INSTANTIATE_TEST_CASE_P(/*nothing*/, Size_Source_Uniform_Accum_TypeRange,
+    testing::Combine(
+        testing::Values(sz3MP, sz5MP),
+        testing::Values(CV_8U, CV_16U, CV_32F),
+        testing::Values(false),   // uniform: the uniform case is calcHist1d
+        testing::Values(false),   // accumulate: only adds O(bins) work, no timing difference
+        testing::Values(false)    // typeRange
+    )
+);
+
+// Cases of opencv-src ippCalcHist: sz1080p, full value range of the type.
+INSTANTIATE_TEST_CASE_P(IppSuite, Size_Source_Uniform_Accum_TypeRange,
+    testing::Combine(
+        testing::Values(sz1080p),
+        testing::Values(CV_8U, CV_16U, CV_32F),
+        testing::Bool(),          // uniform
+        testing::Bool(),          // accumulate
+        testing::Values(true)     // typeRange
+    )
+);
 
 PERF_TEST_P(Size_Source, calcHist2d,
             testing::Combine(testing::Values(sz3MP, sz5MP),
