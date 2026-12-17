@@ -1873,5 +1873,30 @@ TEST(Imgproc_BoxFilter, small_roi_parent_border)
     }
 }
 
+// integral(img, img) reallocated the shared Mat for the larger sum before reading the source,
+// so it summed the new uninitialized buffer and wrote one row and column past its end.
+TEST(Imgproc_Integral, regression_src_and_sum_same_mat)
+{
+    for (int sdepth : {CV_32S, CV_64F})
+    {
+        Mat img(5, 7, CV_8UC1);
+        for (int y = 0; y < img.rows; y++)
+            for (int x = 0; x < img.cols; x++)
+                img.at<uchar>(y, x) = (uchar)(y * 10 + x + 1);
+
+        Mat expected;
+        integral(img, expected, sdepth);
+
+        Mat inout = img.clone();
+        integral(inout, inout, sdepth);
+
+        ASSERT_EQ(expected.type(), inout.type()) << "sdepth=" << sdepth;
+        ASSERT_EQ(expected.size(), inout.size()) << "sdepth=" << sdepth;
+        EXPECT_EQ(0, cvtest::norm(expected, inout, NORM_INF)) << "sdepth=" << sdepth;
+        // bottom-right element is the sum of all pixels
+        EXPECT_EQ(sum(img)[0], inout.depth() == CV_32S ? (double)inout.at<int>(5, 7) : inout.at<double>(5, 7));
+    }
+}
+
 
 }} // namespace
