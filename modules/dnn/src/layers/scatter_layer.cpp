@@ -60,7 +60,8 @@ public:
         const size_t normalized_axis = normalize_axis(axis_param, inputs[0]);
         for (size_t i = 0; i < inputs[0].size(); i++)
         {
-            if (i != normalized_axis)
+            // "none" forbids duplicate indices; more updates than elements guarantees them
+            if (i != normalized_axis || reduction == REDUCTION::NONE)
                 CV_CheckGE(inputs[0][i], inputs[1][i],
                            "Scatter: each dim of input data should be greater than "
                            "(or equal to) indices'.");
@@ -112,10 +113,12 @@ public:
         const int axis_size = input_mat.size[axis];
         CV_Assert(axis_size > 0);
         const auto getIndex = [axis_size](T value) {
-            int index = static_cast<int>(value);
-            index = (index + axis_size) % axis_size;
-            CV_Assert(index < axis_size && index >= 0);
-            return index;
+            // ONNX allows -axis_size <= index < axis_size. The bound is checked before
+            // narrowing: an out-of-range floating-point to int conversion is undefined.
+            const double v = static_cast<double>(value);
+            CV_Assert(v >= -axis_size && v < axis_size);
+            const int index = static_cast<int>(v);
+            return index < 0 ? index + axis_size : index;
         };
 
         if (reduction != REDUCTION::NONE)

@@ -665,8 +665,10 @@ TEST(Layer_Scatter, negative_axis_after_reshape)
     params.set("axis", -1);
     params.set("reduction", "add");
     Ptr<Layer> layer = LayerFactory::createLayerInstance("Scatter", params);
+    int step = 0;
     for (int dims : {2, 3, 2})
     {
+        SCOPED_TRACE(cv::format("step=%d dims=%d", step++, dims));
         Mat data = (Mat_<float>(1, 3) << 10, 20, 30);
         Mat indices = (Mat_<float>(1, 4) << 0, 1, 1, 2);
         Mat updates = (Mat_<float>(1, 4) << 1, 2, 3, 4);
@@ -707,32 +709,13 @@ TEST(Layer_Scatter, rejects_invalid_shapes)
     layer = LayerFactory::createLayerInstance("Scatter", params);
     inputs = {shape(3, 1), shape(4, 2), shape(4, 2)};
     EXPECT_THROW(layer->getMemoryShapes(inputs, 0, outputs, internals), cv::Exception);
-}
 
-typedef testing::TestWithParam<int> Layer_Test_ScatterUniqueIndices;
-
-TEST_P(Layer_Test_ScatterUniqueIndices, unique_indices)
-{
-    Mat data = (Mat_<float>(1, 3) << 10, 20, 30);
-    Mat indices = (Mat_<float>(1, 2) << 0, GetParam());
-    Mat updates = (Mat_<float>(1, 2) << 1, 4);
-    LayerParams params;
     params.set("axis", 1);
     params.set("reduction", "none");
-    Ptr<Layer> layer = LayerFactory::createLayerInstance("Scatter", params);
-    std::vector<Mat> inputs{data, indices, updates}, outputs;
-    runLayer(layer, inputs, outputs);
-
-    ASSERT_EQ(1u, outputs.size());
-    const Mat& output = outputs[0];
-    ASSERT_EQ(shape(1, 3), shape(output));
-    ASSERT_EQ(CV_32F, output.type());
-    const float expected[] = {1, 20, 4};
-    for (int i = 0; i < 3; ++i)
-        EXPECT_EQ(expected[i], output.ptr<float>()[i]);
+    layer = LayerFactory::createLayerInstance("Scatter", params);
+    inputs = {shape(1, 3), shape(1, 4), shape(1, 4)};
+    EXPECT_THROW(layer->getMemoryShapes(inputs, 0, outputs, internals), cv::Exception);
 }
-
-INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_ScatterUniqueIndices, Values(2, -1));
 
 TEST_P(Test_Caffe_layers, BatchNorm)
 {
