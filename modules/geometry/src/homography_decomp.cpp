@@ -511,6 +511,9 @@ void filterHomographyDecompByVisibleRefpoints(InputArrayOfArrays _rotations,
     Mat beforeRectifiedPoints = _beforeRectifiedPoints.getMat();
     Mat afterRectifiedPoints = _afterRectifiedPoints.getMat();
     Mat pointsMask = _pointsMask.getMat();
+    CV_CheckEQ(beforeRectifiedPoints.total(), afterRectifiedPoints.total(),
+               "The two sets of reference points must have the same size");
+    CV_CheckEQ(_rotations.total(), _normals.total(), "Each rotation must have a corresponding normal");
     int nsolutions = (int)_rotations.total();
     int npoints = (int)beforeRectifiedPoints.total();
     CV_Assert(pointsMask.empty() || pointsMask.checkVector(1, CV_8U) == npoints);
