@@ -1466,6 +1466,7 @@ TEST(Volume, issue_29763)
     ASSERT_EQ(points.total(), 0u) << "NaN projections must not touch any voxel";
 }
 
+using RaycastState = cv::detail::HashTsdfRaycastTestState;
 
 // HashTSDF raycasting rasterizes the volume units into a depth buffer split across threads and
 // merges the partial buffers. The result must not depend on how the work is split.
@@ -1498,7 +1499,10 @@ TEST(Volume, hashTsdfRaycastThreadIndependence)
 
     Mat refPoints, refNormals;
     setNumThreads(1);
+    auto& state = cv::detail::getHashTsdfRaycastTestState();
+    state.path = RaycastState::NotExecuted;
     volume.raycast(poses[0].matrix, refPoints, refNormals);
+    ASSERT_EQ(RaycastState::Rasterized, state.path);
 
     Mat goods;
     finiteMask(refPoints, goods);
@@ -1516,7 +1520,9 @@ TEST(Volume, hashTsdfRaycastThreadIndependence)
 
         Mat points, normals;
         setNumThreads(threads);
+        state.path = RaycastState::NotExecuted;
         volume.raycast(poses[0].matrix, points, normals);
+        ASSERT_EQ(RaycastState::Rasterized, state.path);
 
         // sizes and types must match before comparing raw memory
         ASSERT_EQ(refPoints.size(), points.size());
@@ -1658,7 +1664,10 @@ TEST(Volume, hashTsdfRaycastNearFarPlane)
                        -1, 0, 0, 2.003f,
                        0, 0, 0, 1);
     Mat points, normals;
+    auto& state = cv::detail::getHashTsdfRaycastTestState();
+    state.path = RaycastState::NotExecuted;
     volume.raycast(view, 48, 64, intr, points, normals);
+    ASSERT_EQ(RaycastState::Rasterized, state.path);
 
     expectSurfaceDepth(points, Rect(32, 24, 1, 1), 3.9924f, vs.getVoxelSize());
 }
@@ -1688,7 +1697,10 @@ TEST(Volume, hashTsdfRaycastProjectionRange)
 
     const Matx33f raycastIntr(1700, 0, 15.5f, 0, 1700, 11.5f, 0, 0, 1);
     Mat points, normals;
+    auto& state = cv::detail::getHashTsdfRaycastTestState();
+    state.path = RaycastState::NotExecuted;
     volume.raycast(view, 24, 32, raycastIntr, points, normals);
+    ASSERT_EQ(RaycastState::Original, state.path);
 
     expectSurfaceDepth(points, Rect(0, 0, 32, 24), 1.55f, 2 * vs.getVoxelSize());
 }
@@ -1710,7 +1722,10 @@ TEST(Volume, hashTsdfRaycastDistantSurface)
     volume.integrate(depth, Matx44f::eye());
 
     Mat points, normals;
+    auto& state = cv::detail::getHashTsdfRaycastTestState();
+    state.path = RaycastState::NotExecuted;
     volume.raycast(Matx44f::eye(), frameSize.height, frameSize.width, intr, points, normals);
+    ASSERT_EQ(RaycastState::Rasterized, state.path);
 
     // Pixels at the edge of the integrated frustum may stay empty depending on the thread count
     expectSurfaceDepth(points, Rect(2, 2, frameSize.width - 4, frameSize.height - 4), distance, 2 * vs.getVoxelSize());
