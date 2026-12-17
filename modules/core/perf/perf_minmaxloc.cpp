@@ -93,7 +93,7 @@ PERF_TEST_P(Size_MatType_MinMaxType, minMaxIdx_mask, testing::Combine(
     int flags = get<2>(GetParam());
 
     Mat src(sz, matType);
-    Mat mask = Mat::ones(sz, CV_8UC1);
+    Mat mask(sz, CV_8UC1);
     double minVal = 0, maxVal = 0;
     int minIdx[2] = {0}, maxIdx[2] = {0};
 
@@ -103,6 +103,7 @@ PERF_TEST_P(Size_MatType_MinMaxType, minMaxIdx_mask, testing::Combine(
     int    *pMaxIdx = ((flags & MMI_MAX) && (flags & MMI_IDX)) ? maxIdx : NULL;
 
     randu(src, 1, 155);
+    randu(mask, 0, 2);  // random 0/1 mask, about half of the pixels selected
     declare.in(src).in(mask);
 
     TEST_CYCLE() cv::minMaxIdx(src, pMinVal, pMaxVal, pMinIdx, pMaxIdx, mask);
