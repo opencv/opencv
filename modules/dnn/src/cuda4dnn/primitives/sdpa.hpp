@@ -11,7 +11,6 @@
 #include "../csl/cublas.hpp"
 #include "../csl/cudnn.hpp"
 #if defined(HAVE_CUDNNJIT) || (defined(HAVE_CUDNN) && defined(CUDNN_VERSION) && (CUDNN_VERSION >= 90000))
-#define OPENCV_DNN_CUDA_HAVE_CUDNN_GRAPH 1
 #include "../csl/cudnn/graph.hpp"
 #endif
 #include "../csl/tensor.hpp"
@@ -57,12 +56,12 @@ namespace cv { namespace dnn { namespace cuda4dnn {
                const SDPAConfiguration& cfg)
             : stream(std::move(stream_)),
               cublasHandle(std::move(cublas_)),
-#ifdef OPENCV_DNN_CUDA_HAVE_CUDNN_GRAPH
+#if defined(HAVE_CUDNNJIT) || (defined(HAVE_CUDNN) && defined(CUDNN_VERSION) && (CUDNN_VERSION >= 90000))
               cudnnHandle(std::move(cudnn_)),
 #endif
               config(cfg)
         {
-#ifndef OPENCV_DNN_CUDA_HAVE_CUDNN_GRAPH
+#if !(defined(HAVE_CUDNNJIT) || (defined(HAVE_CUDNN) && defined(CUDNN_VERSION) && (CUDNN_VERSION >= 90000)))
             CV_UNUSED(cudnn_);
 #endif
             const std::size_t B = cfg.batch_size;
@@ -72,7 +71,7 @@ namespace cv { namespace dnn { namespace cuda4dnn {
             const std::size_t D = cfg.head_dim_qk;
             const std::size_t D_v = cfg.head_dim_v;
 
-#ifdef OPENCV_DNN_CUDA_HAVE_CUDNN_GRAPH
+#if defined(HAVE_CUDNNJIT) || (defined(HAVE_CUDNN) && defined(CUDNN_VERSION) && (CUDNN_VERSION >= 90000))
             if (std::is_same<T, half>::value && cudnnHandle) {
                 csl::cudnn::SDPAGraphParams sp;
                 sp.B = static_cast<int64_t>(B);
@@ -93,7 +92,7 @@ namespace cv { namespace dnn { namespace cuda4dnn {
 #endif
 
             csl::WorkspaceBuilder builder;
-#ifdef OPENCV_DNN_CUDA_HAVE_CUDNN_GRAPH
+#if defined(HAVE_CUDNNJIT) || (defined(HAVE_CUDNN) && defined(CUDNN_VERSION) && (CUDNN_VERSION >= 90000))
             if (use_cudnn_sdpa) {
                 builder.require<T>(B * H * S_kv * D); // K permuted from K^T [B,H,D,Skv] -> [B,H,Skv,D]
                 if (sdpaGraph.get_workspace_size() > 0)
@@ -142,7 +141,7 @@ namespace cv { namespace dnn { namespace cuda4dnn {
 
             csl::WorkspaceAllocator allocator(workspace);
 
-#ifdef OPENCV_DNN_CUDA_HAVE_CUDNN_GRAPH
+#if defined(HAVE_CUDNNJIT) || (defined(HAVE_CUDNN) && defined(CUDNN_VERSION) && (CUDNN_VERSION >= 90000))
             if (use_cudnn_sdpa) {
                 const std::array<std::size_t, 4> k_shape = { B, H, S_kv, D };
                 auto K_buf = allocator.get_tensor_span<T>(k_shape.begin(), k_shape.end());
@@ -209,7 +208,7 @@ namespace cv { namespace dnn { namespace cuda4dnn {
     private:
         csl::Stream stream;
         csl::cublas::Handle cublasHandle;
-#ifdef OPENCV_DNN_CUDA_HAVE_CUDNN_GRAPH
+#if defined(HAVE_CUDNNJIT) || (defined(HAVE_CUDNN) && defined(CUDNN_VERSION) && (CUDNN_VERSION >= 90000))
         csl::cudnn::Handle cudnnHandle;
         csl::cudnn::SDPAGraph<T> sdpaGraph;
         bool use_cudnn_sdpa = false;
@@ -220,7 +219,5 @@ namespace cv { namespace dnn { namespace cuda4dnn {
     };
 
 }}} /* namespace cv::dnn::cuda4dnn */
-
-#undef OPENCV_DNN_CUDA_HAVE_CUDNN_GRAPH
 
 #endif /* OPENCV_DNN_SRC_CUDA4DNN_PRIMITIVES_SDPA_HPP */

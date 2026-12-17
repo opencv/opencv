@@ -489,7 +489,9 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl { namespace cu
                 major < 8)
                 return false;
 
-            if (p.B <= 0 || p.H <= 0 || p.S_q <= 0 || p.S_kv <= 0 || p.D_qk <= 0 || p.D_v <= 0)
+            // Decline S_q == 1 or S_kv == 1 so length-1 sequences use the Q-tiled path;
+            // several accepted cuDNN 9.x versions have documented wrong results or UB there.
+            if (p.B <= 0 || p.H <= 0 || p.S_q <= 1 || p.S_kv <= 1 || p.D_qk <= 0 || p.D_v <= 0)
                 return false;
             if ((p.D_qk % 8) != 0 || (p.D_v % 8) != 0)
                 return false;
