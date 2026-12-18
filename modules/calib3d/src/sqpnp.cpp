@@ -894,6 +894,13 @@ void PoseSolver::checkSolution(SQPSolution& solution, InputArray objectPoints, d
                 solutions_[num_solutions_++] = solution;
             }
             if (min_error > solution.sq_error) min_error = solution.sq_error;
+
+            // Tied solutions are kept, but solvePnP returns the first one: keep the smallest error first.
+            for (int i = 1; i < num_solutions_; i++)
+            {
+                if (solutions_[i].sq_error < solutions_[0].sq_error)
+                    std::swap(solutions_[0], solutions_[i]);
+            }
         }
     }
 }
