@@ -379,8 +379,9 @@ void cartToPolar( InputArray src1, InputArray src2,
             parallel_for_(Range(0, nstripes), [&](const Range& range) {
                 for( int s = range.start; s < range.end; ++s )
                 {
-                    int64 start = (int64)s * stripe_elems;
-                    int len = (int)std::min(stripe_elems, total_elems - start);
+                    int64 start = (int64)s * total_elems / nstripes;
+                    int64 end = (int64)(s + 1) * total_elems / nstripes;
+                    int len = (int)(end - start);
                     run_ctp(X.data + start * esz1, Y.data + start * esz1,
                             Mag.data + start * esz1, Angle.data + start * esz1, len);
                 }
@@ -514,8 +515,9 @@ void polarToCart( InputArray src1, InputArray src2,
             parallel_for_(Range(0, nstripes), [&](const Range& range) {
                 for( int s = range.start; s < range.end; ++s )
                 {
-                    int64 start = (int64)s * stripe_elems;
-                    int len = (int)std::min(stripe_elems, total_elems - start);
+                    int64 start = (int64)s * total_elems / nstripes;
+                    int64 end = (int64)(s + 1) * total_elems / nstripes;
+                    int len = (int)(end - start);
                     run_ptc(has_mag ? (Mag.data + start * esz1) : nullptr,
                             Angle.data + start * esz1,
                             X.data + start * esz1,

@@ -4463,7 +4463,7 @@ testing::Values(
 TEST(Core_MathFuncs, parallel_polar_and_magnitude)
 {
     const int depths[] = { CV_32F, CV_64F };
-    cv::RNG rng(31752);
+    cv::RNG& rng = theRNG();
 
     for( int depth : depths )
     {
