@@ -132,7 +132,7 @@ search only a part of image. Each keypoint is a special structure which has many
 (x,y) coordinates, size of the meaningful neighbourhood, angle which specifies its orientation,
 response that specifies strength of keypoints etc.
 
-OpenCV also provides **cv.drawKeyPoints()** function which draws the small circles on the locations
+OpenCV also provides **cv.drawKeypoints()** function which draws the small circles on the locations
 of keypoints. If you pass a flag, **cv.DRAW_MATCHES_FLAGS_DRAW_RICH_KEYPOINTS** to it, it will
 draw a circle with size of keypoint and it will even show its orientation. See below example.
 @code{.py}
