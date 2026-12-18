@@ -43,3 +43,34 @@ class watershed_test(NewOpenCVTests):
 
 if __name__ == '__main__':
     NewOpenCVTests.bootstrap()
+
+class watershed_nd_test(NewOpenCVTests):
+    def test_watershed_nd_volume(self):
+        # wrap_channels=False keeps a 3D numpy array a 3D volume instead of an HxW image with channels
+        def vol(a):
+            return cv.Mat(a, wrap_channels=False)
+
+        topo = np.zeros((4, 5, 6), np.uint8)
+        topo[:, :, 3] = 9
+        markers = np.zeros(topo.shape, np.int32)
+        markers[1, 2, 0] = 1
+        markers[1, 2, 5] = 2
+        mask = np.ones(topo.shape, np.uint8)
+        mask[0, :, :] = 0
+        labels = np.asarray(cv.watershedND(vol(topo), vol(markers), mask=vol(mask), connectivity=1))
+        self.assertEqual(labels.shape, topo.shape)
+        self.assertEqual(labels.dtype, np.int32)
+        self.assertTrue((labels[0] == 0).all())
+        self.assertTrue((labels[1:, :, :3] == 1).all())
+        self.assertTrue((labels[1:, :, 4:] == 2).all())
+
+    def test_watershed_nd_offset_matrix(self):
+        topo = np.zeros((3, 4, 5), np.uint8)
+        markers = np.zeros(topo.shape, np.int32)
+        markers[1, 1, 0] = 1
+        faces = np.array([[-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1]], np.int32)
+        by_int = np.asarray(cv.watershedND(cv.Mat(topo, wrap_channels=False), cv.Mat(markers, wrap_channels=False)))
+        by_matrix = np.asarray(cv.watershedND(cv.Mat(topo, wrap_channels=False), cv.Mat(markers, wrap_channels=False),
+                                              mask=None, connectivity=faces))
+        np.testing.assert_array_equal(by_int, by_matrix)
+        self.assertTrue((by_matrix == 1).all())
