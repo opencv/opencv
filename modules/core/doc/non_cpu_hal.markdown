@@ -101,6 +101,34 @@ the GPU's own memory there, without the pinning and mapping of host pages that i
 costs on every allocation, and the CPU reaches it through a host copy as it does a discrete GPU's.
 When that memory is full, the allocator falls back to `allocate()`.
 
+dma-bufs
+--------
+
+On Linux, memory moves between a device and other APIs (a camera, a video decoder or encoder, a
+display, another process) as dma-bufs, without copies:
+
+```cpp
+cv::UMat frame = cv::accel::wrapDmaBuf(gpu, fd, cv::Size(1920, 1080), CV_8UC4, pitch, offset);
+cv::flip(frame, flipped, 1);                    // runs on the GPU, straight from the decoder's memory
+int out = cv::accel::exportDmaBuf(flipped);     // hand it to an encoder, then close(out)
+```
+
+* `cv::accel::wrapDmaBuf(device, fd, size, type, step, offset)` turns the dma-buf into a UMat on
+  `device`. An output of the same size and type is written in place. As for any UMat, an output of
+  another size or type is allocated anew, and the dma-buf is then not written. The caller keeps
+  `fd` and may close it after the call.
+* `cv::accel::exportDmaBuf(umat)` returns a new file descriptor for the memory of a UMat, once the
+  calling thread's work on it has finished. It covers the whole buffer; `umat.offset` and
+  `umat.step` locate the image in it. The receiver closes it. Memory the backend cannot export as
+  it is, such as a small buffer that shares a block with others, is copied once within the device
+  to memory of its own, and stays there for later exports.
+* Either throws when the device's backend cannot import or export dma-bufs.
+
+Ordering with work outside OpenCV is explicit: the producer has finished writing before the wrap,
+and OpenCV does not use a UMat while someone else writes its memory. The implicit fences of
+dma-bufs are not used. An image in several planes, such as NV12, is one wrap per plane over the
+same descriptor, and tiled or compressed layouts are not supported.
+
 Writing a backend
 -----------------
 
@@ -153,6 +181,9 @@ The rules:
   in-place flip that swaps mirrored elements, or declines it.
 * `copy()` queues on the stream after the work before it. Copies between host and device memory
   have finished when it returns; device-to-device copies may still run.
+* dma-bufs are optional. `importDmaBuf()` maps the descriptor without taking it over, says whether
+  the CPU addresses the memory coherently (then `hostAddress()` gives its address), and
+  `deallocate()` releases the import. `exportDmaBuf()` returns a new descriptor.
 * Methods are called from any thread.
 
 A built-in backend registers itself in `registry.cpp`; tests register theirs with
@@ -310,9 +341,9 @@ Not in this version
 -------------------
 
 These are left for later, once the basic model has been tried on real backends and pipelines:
-user-selected streams and execution scopes, dma-buf import and export, memory kinds chosen per
-buffer, pinned-memory budgets, larger allocation caches, automatic placement across devices, and
-backends loaded as plugins.
+user-selected streams and execution scopes, memory kinds chosen per buffer, pinned-memory budgets,
+larger allocation caches, automatic placement across devices, dma-buf imports shared between
+devices, and backends loaded as plugins.
 
 Tests
 -----

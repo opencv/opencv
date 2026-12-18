@@ -11,17 +11,41 @@
 #include "../umatrix.hpp"
 #include "accel_impl.hpp"
 
+#ifndef _WIN32
+#include <unistd.h>     // lseek
+#endif
+
+namespace cv {
+
+// implemented in umatrix.cpp
+void setSize(UMat& m, int _dims, const int* _sz, const size_t* _steps, bool autoSteps);
+void finalizeHdr(UMat& m);
+
+} // namespace cv
+
 namespace cv { namespace accel { namespace detail {
 
 namespace {
 
-//! UMatData::allocatorFlags_: the memory came from Backend::allocateDeviceOnly()
-enum { DEVICE_ONLY = 1 };
+//! UMatData::allocatorFlags_
+enum
+{
+    DEVICE_ONLY = 1,        // the memory came from Backend::allocateDeviceOnly()
+    EXTERNAL = 2,           // others write it too: unmap() drops the host copy
+    OLD_DEVICE_ONLY = 4     // so did userdata, the block exportDmaBuf() moved away from
+};
 
 inline Device::Impl* deviceOf(const UMatData* u)
 {
     return static_cast<Device::Impl*>(u->allocatorContext.get());
 }
+
+//! the deleter of an import's allocatorContext: where its image lies in the dma-buf
+struct ImportedImage
+{
+    size_t offset, step, width, rows;
+    void operator()(void*) const {}
+};
 
 //! Backend::allocateDeviceOnly() when @p deviceOnly, else allocate(); NULL when out of memory
 inline void* allocateOn(Backend& b, int device, size_t size, bool deviceOnly)
@@ -129,6 +153,31 @@ UMatData* BackendAllocator::allocate(Device::Impl* dev, int dims, const int* siz
     return u;
 }
 
+UMatData* BackendAllocator::importDmaBuf(Device::Impl* dev, int fd, size_t size, size_t offset, size_t step,
+                                         size_t width, size_t rows) const
+{
+    bool shared = false;
+    void* handle = dev->backend->importDmaBuf(dev->index, fd, size, shared);
+    if (!handle)
+        return 0;
+
+    UMatData* u = new UMatData(this);
+    u->flags |= UMatData::ACCEL_MEMORY | UMatData::USER_ALLOCATED;    // outputUsable() keeps such outputs in place
+    u->size = size;
+    u->handle = handle;
+    const ImportedImage image = { offset, step, width, rows };
+    u->allocatorContext = std::shared_ptr<void>(dev, image);
+    u->allocatorFlags_ = 0;     // deallocate() releases the import
+    u->data = u->origdata = shared ? (uchar*)dev->backend->hostAddress(dev->index, handle) : 0;
+    if (!u->data)
+    {
+        u->flags |= UMatData::COPY_ON_MAP;
+        u->allocatorFlags_ |= EXTERNAL;
+        u->markHostCopyObsolete(true);  // the bytes are on the device
+    }
+    return u;
+}
+
 UMatData* BackendAllocator::allocate(int, const int*, int, void*, size_t*, AccessFlag, UMatUsageFlags) const
 {
     CV_Error(Error::StsNotImplemented, "accel: device data is created with UMat::createOn()");
@@ -152,6 +201,14 @@ void BackendAllocator::deallocate(UMatData* u) const
         dev->backend->deallocateDeviceOnly(dev->index, u->handle);
     else
         dev->backend->deallocate(dev->index, u->handle);
+    if (u->userdata)
+    {
+        if (u->allocatorFlags_ & OLD_DEVICE_ONLY)
+            dev->backend->deallocateDeviceOnly(dev->index, u->userdata);
+        else
+            dev->backend->deallocate(dev->index, u->userdata);
+        u->userdata = 0;
+    }
     u->handle = 0;
     u->data = u->origdata = 0;
     delete u;
@@ -190,9 +247,18 @@ void BackendAllocator::unmap(UMatData* u) const
     {
         UMatDataAutoLock lock(u);
         Device::Impl* dev = deviceOf(u);
-        dev->backend->copy(dev->index, COPY_HOST_TO_DEVICE, DeviceRef(u->handle), u->size,
-                           DeviceRef(u->data), u->size, u->size, 1, threadStream(dev));
+        // the bytes around an imported image belong to other wraps of the same dma-buf
+        const ImportedImage* im = std::get_deleter<ImportedImage>(u->allocatorContext);
+        const size_t ofs = im ? im->offset : 0, step = im ? im->step : u->size;
+        dev->backend->copy(dev->index, COPY_HOST_TO_DEVICE, DeviceRef(u->handle, ofs), step,
+                           DeviceRef(u->data, ofs), step, im ? im->width : u->size, im ? im->rows : 1,
+                           threadStream(dev));
         u->markDeviceCopyObsolete(false);
+    }
+    if (u->refcount == 0 && (u->allocatorFlags_ & EXTERNAL))
+    {
+        UMatDataAutoLock lock(u);
+        u->markHostCopyObsolete(true);  // others may write it before the next CPU access
     }
     if (u->urefcount == 0 && u->refcount == 0)
         deallocate(u);
@@ -292,4 +358,97 @@ void BackendAllocator::copy(UMatData* srcdata, UMatData* dstdata, int dims, cons
     upload(dstdata, tmp.data(), dims, sz, dstofs, dststep, tmpstep);
 }
 
-}}} // namespace cv::accel::detail
+} // namespace detail
+
+UMat wrapDmaBuf(const Device& device, int fd, Size size, int type, size_t step, size_t offset)
+{
+    CV_Assert(!device.empty() && "accel: wrapDmaBuf needs a device");
+    CV_Assert(fd >= 0 && size.width > 0 && size.height > 0);
+    type = CV_MAT_TYPE(type);
+    const size_t row = (size_t)size.width * CV_ELEM_SIZE(type);
+    if (step == Mat::AUTO_STEP)
+        step = row;
+    CV_Assert(step >= row && step % CV_ELEM_SIZE1(type) == 0 && offset % CV_ELEM_SIZE1(type) == 0);
+    // UMat::ndoffset() counts whole elements, so copies would round any other offset down
+    const size_t esz = CV_ELEM_SIZE(type);
+    CV_Assert((offset % step) % esz == 0 && (step % esz == 0 || offset % step + row <= step));
+    // offset + step * (height - 1) + row, refusing a step or offset that would wrap it
+    const size_t rowsBefore = (size_t)(size.height - 1);
+    CV_Assert((rowsBefore == 0 || step <= (SIZE_MAX - row) / rowsBefore) && "accel: the dma-buf step is too large");
+    const size_t span = step * rowsBefore + row;
+    CV_Assert(offset <= SIZE_MAX - span && "accel: the dma-buf offset is too large");
+    const size_t needed = offset + span;
+    size_t bufferSize = 0;
+#ifndef _WIN32
+    const off_t end = ::lseek(fd, 0, SEEK_END);   // the size of a dma-buf
+    if (end > 0)
+        bufferSize = (size_t)end;
+#endif
+    if (bufferSize == 0)
+        CV_Error(Error::StsBadArg, "accel: cannot tell the size of the dma-buf");
+    if (needed > bufferSize)
+        CV_Error_(Error::StsOutOfRange, ("accel: the image needs %llu bytes, the dma-buf has %llu",
+                                         (unsigned long long)needed, (unsigned long long)bufferSize));
+
+    Device::Impl* dev = device.impl();
+    UMatData* u = dev->allocator->importDmaBuf(dev, fd, bufferSize, offset, step, row, (size_t)size.height);
+    if (!u)
+        CV_Error_(Error::StsNotImplemented, ("accel: %s cannot import dma-bufs", dev->name.c_str()));
+
+    // a UMat header over the import, as Mat::getUMat() builds one
+    const int sizes[] = { size.height, size.width };
+    const size_t steps[] = { step, (size_t)CV_ELEM_SIZE(type) };
+    UMat m;
+    m.flags = type | UMat::MAGIC_VAL;
+    cv::setSize(m, 2, sizes, steps, false);
+    cv::finalizeHdr(m);
+    m.u = u;
+    m.offset = offset;
+    m.addref();
+    return m;
+}
+
+int exportDmaBuf(const UMat& m)
+{
+    const Device device = getDevice(m);
+    if (device.empty())
+        CV_Error(Error::StsBadArg, "accel: exportDmaBuf needs a UMat in device memory");
+    UMatData* u = m.u;
+    if (u->refcount > 0)
+        CV_Error(Error::StsError, "accel: release the Mat views of a UMat before exporting it");
+    if (u->deviceCopyObsolete())
+        u->currAllocator->unmap(u);     // what the CPU wrote goes to the device first
+    UMatDataAutoLock lock(u);
+    Device::Impl* dev = device.impl();
+    Stream& s = detail::threadStream(dev);
+    s.synchronize();
+    s.releaseFinished();
+    void* handle = u->handle;
+    const int fd = dev->backend->exportDmaBuf(dev->index, handle, u->size);
+    if (fd < 0)
+        CV_Error_(Error::StsNotImplemented, ("accel: %s cannot export its memory as a dma-buf", dev->name.c_str()));
+    if (handle != u->handle)
+    {
+        // the backend copied it to memory it can export
+        CV_Assert(!(u->flags & UMatData::USER_ALLOCATED) && "accel: wrapped memory never moves");
+        // other threads' queued work may still use the old block; deallocate() frees it
+        CV_Assert(!u->userdata);
+        u->userdata = u->handle;
+        if (u->allocatorFlags_ & detail::DEVICE_ONLY)
+            u->allocatorFlags_ = (u->allocatorFlags_ & ~detail::DEVICE_ONLY) | detail::OLD_DEVICE_ONLY;
+        u->handle = handle;
+        if (!u->copyOnMap())
+        {
+            u->data = u->origdata = 0;  // pointed into the old memory; the CPU goes through a host copy now
+            u->flags |= UMatData::COPY_ON_MAP;
+        }
+    }
+    if (u->copyOnMap())
+    {
+        u->allocatorFlags_ |= detail::EXTERNAL;
+        u->markHostCopyObsolete(true);  // someone else may write it from now on
+    }
+    return fd;
+}
+
+}} // namespace cv::accel
