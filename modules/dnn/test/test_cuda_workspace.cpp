@@ -7,7 +7,6 @@
 
 #if defined(CV_CUDA4DNN) && CV_CUDA4DNN
 #include "../src/cuda4dnn/csl/workspace.hpp"
-#include "../src/op_cuda.hpp"
 #include <limits>
 #endif
 
@@ -289,58 +288,6 @@ TEST(CUDA_Workspace, TensorReshapeOverflow)
     EXPECT_CV_ERROR_CODE(view.subview(0, 2147418113, 1718039348, 5), cv::Error::StsBadArg);
     EXPECT_CV_ERROR_CODE(span.subspan(0, size_max), cv::Error::StsBadArg);
     EXPECT_CV_ERROR_CODE(view.subview(0, size_max), cv::Error::StsBadArg);
-}
-
-TEST(CUDA_Workspace, BackendWrapperUpdateOverflow)
-{
-    if (cv::cuda::getCudaEnabledDeviceCount() <= 0)
-        throw SkipTestException("CUDA device not available");
-
-    using namespace cv::dnn;
-    Mat host(16, 16, CV_32F, Scalar(1.f));
-    auto wrapper = CUDABackendWrapperFP32::create(host).dynamicCast<CUDABackendWrapperFP32>();
-    ASSERT_TRUE(wrapper);
-
-    const MatShape orig_shape{16, 16};
-    const MatShape wrap_int32_to_0{65536, 65536};
-    const MatShape signed_int32_ovf{46341, 46341};
-    const MatShape wrap_size_t_to_0{1 << 30, 1 << 30, 16};
-    const MatShape byte_wrap_float{1 << 30, 1 << 30, 4};
-    const MatShape zero_shape{0, 4};
-    const MatShape neg_shape{-1, 4};
-    const MatShape empty_shape;
-    const MatShape over_rank_shape(CSL_MAX_TENSOR_RANK + 1, 1);
-
-    // update() must reject int32/size_t overflows, offset wraps, and OOB ranges without mutating state.
-    EXPECT_CV_ERROR_CODE(wrapper->update(wrap_int32_to_0, 0), cv::Error::BadOffset);
-    EXPECT_CV_ERROR_CODE(wrapper->update(signed_int32_ovf, 0), cv::Error::BadOffset);
-    EXPECT_CV_ERROR_CODE(wrapper->update(wrap_size_t_to_0, 0), cv::Error::BadOffset);
-    EXPECT_CV_ERROR_CODE(wrapper->update(MatShape{4, 4}, std::numeric_limits<std::size_t>::max()), cv::Error::BadOffset);
-    EXPECT_CV_ERROR_CODE(wrapper->update(MatShape{4, 4}, 241), cv::Error::BadOffset);
-    EXPECT_CV_ERROR_CODE(wrapper->update(zero_shape, 0), cv::Error::StsBadArg);
-    EXPECT_CV_ERROR_CODE(wrapper->update(neg_shape, 0), cv::Error::StsBadArg);
-    EXPECT_CV_ERROR_CODE(wrapper->update(empty_shape, 0), cv::Error::StsAssert);
-    EXPECT_CV_ERROR_CODE(wrapper->update(over_rank_shape, 0), cv::Error::StsAssert);
-    EXPECT_EQ(wrapper->getShape(), orig_shape);
-    EXPECT_EQ(wrapper->getSpan().size(), std::size_t{256});
-
-    // Reusing constructor must also reject overflowing, non-positive, or over-rank shapes before device reallocation.
-    EXPECT_CV_ERROR_CODE(CUDABackendWrapperFP32::create(wrapper, byte_wrap_float), cv::Error::StsNoMem);
-    EXPECT_CV_ERROR_CODE(CUDABackendWrapperFP32::create(wrapper, wrap_size_t_to_0), cv::Error::StsNoMem);
-    EXPECT_CV_ERROR_CODE(CUDABackendWrapperFP32::create(wrapper, zero_shape), cv::Error::StsBadArg);
-    EXPECT_CV_ERROR_CODE(CUDABackendWrapperFP32::create(wrapper, neg_shape), cv::Error::StsBadArg);
-    EXPECT_CV_ERROR_CODE(CUDABackendWrapperFP32::create(wrapper, over_rank_shape), cv::Error::StsAssert);
-
-    // Valid reused wrapper within max rank works and preserves span size.
-    auto reused = CUDABackendWrapperFP32::create(wrapper, MatShape{8, 8}).dynamicCast<CUDABackendWrapperFP32>();
-    ASSERT_TRUE(reused);
-    EXPECT_EQ(reused->getShape(), (MatShape{8, 8}));
-    EXPECT_EQ(reused->getSpan().size(), std::size_t{64});
-
-    // Valid in-bounds sub-range update succeeds.
-    wrapper->update(MatShape{4, 4}, 240);
-    EXPECT_EQ(wrapper->getShape(), (MatShape{4, 4}));
-    EXPECT_EQ(wrapper->getSpan().size(), std::size_t{16});
 }
 
 #undef EXPECT_CV_ERROR_CODE

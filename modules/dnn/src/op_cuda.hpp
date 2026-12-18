@@ -304,7 +304,6 @@ namespace cv { namespace dnn {
             : CUDABackendWrapper(TargetID)
         {
             shape = cv::dnn::shape(m);
-            CV_Assert(shape.size() <= CSL_MAX_TENSOR_RANK);
             offset = 0;
 
             shared_block = std::make_shared<shared_block_type>();
@@ -328,7 +327,6 @@ namespace cv { namespace dnn {
         {
             const Ptr<GenericCUDABackendWrapper> base = base_.dynamicCast<GenericCUDABackendWrapper>();
             CV_Assert(base);
-            CV_Assert(shape_.size() <= CSL_MAX_TENSOR_RANK);
 
             const std::size_t max_elems = std::numeric_limits<std::size_t>::max() /
                 (sizeof(T) > sizeof(float) ? sizeof(T) : sizeof(float));

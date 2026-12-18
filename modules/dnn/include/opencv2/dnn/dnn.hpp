@@ -168,7 +168,7 @@ CV__DNN_INLINE_NS_BEGIN
     /**
      * @brief Derivatives of this class wraps cv::Mat for different backends and targets.
      */
-    class CV_EXPORTS BackendWrapper
+    class BackendWrapper
     {
     public:
         BackendWrapper(int backendId, int targetId);
