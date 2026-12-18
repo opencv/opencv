@@ -53,6 +53,40 @@ PERF_TEST_P(Size_MatType_ROp, reduceR,
     SANITY_CHECK_NOTHING();
 }
 
+// Per-channel statistics of a flattened image: rows are pixels, the few columns are channels.
+typedef perf::TestBaseWithParam<tuple<int, int> > Cols_Ddepth;
+typedef perf::TestBaseWithParam<tuple<int, ROp> > Cols_ROp;
+
+PERF_TEST_P(Cols_Ddepth, reduceR_narrow_8u_sum,
+            testing::Combine(testing::Values(2, 3, 4, 9),
+                             testing::Values((int)CV_32S, (int)CV_64F)))
+{
+    const int cols = get<0>(GetParam());
+    const int ddepth = get<1>(GetParam());
+
+    Mat src(640 * 480, cols, CV_8UC1), dst(1, cols, ddepth);
+    declare.in(src, WARMUP_RNG).out(dst);
+
+    TEST_CYCLE() reduce(src, dst, 0, REDUCE_SUM, ddepth);
+
+    SANITY_CHECK_NOTHING();
+}
+
+PERF_TEST_P(Cols_ROp, reduceR_narrow_8u_extrema,
+            testing::Combine(testing::Values(2, 3, 4, 9),
+                             testing::Values((ROp)REDUCE_MAX, (ROp)REDUCE_MIN)))
+{
+    const int cols = get<0>(GetParam());
+    const int reduceOp = get<1>(GetParam());
+
+    Mat src(640 * 480, cols, CV_8UC1), dst(1, cols, CV_8U);
+    declare.in(src, WARMUP_RNG).out(dst);
+
+    TEST_CYCLE() reduce(src, dst, 0, reduceOp, CV_8U);
+
+    SANITY_CHECK_NOTHING();
+}
+
 PERF_TEST_P(Size_MatType_ROp, reduceC,
             testing::Combine(
                 testing::Values(TYPICAL_MAT_SIZES),
