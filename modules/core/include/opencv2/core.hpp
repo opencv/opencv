@@ -3176,8 +3176,15 @@ public:
 /** @brief Fast random number generator for filling arrays, with output independent of the CPU.
 
 `RNGFast` is a separate generator from cv::RNG: cv::RNG keeps its sequences for seeded
-reproducibility, `RNGFast` trades them for speed. Filling a 1080p float image with it is several times
-faster than cv::randu and cv::randn on one thread.
+reproducibility, `RNGFast` trades them for speed. Measured filling one 1080p single-channel image on one
+thread, against cv::randu and cv::randn:
+
+- x86-64 with AVX2 or AVX-512: 4x to 8x faster for `CV_32F` uniform and normal and for `CV_16S`, `CV_32S`
+  uniform, and about 20x to 30x faster for `CV_8U` uniform.
+- AArch64 (NEON): about 1.8x to 2.5x faster for `CV_32F`, `CV_16S` and `CV_32S`, and about 8x faster for `CV_8U`.
+- x86-64 with only the SSE3 baseline (no AVX2): `CV_16S`, `CV_32S` uniform are about 2.5x and `CV_8U` about 12x
+  faster, but `CV_32F` uniform is about 1.5x and `CV_32F` normal about 6x slower, because the float math is
+  defined on fused multiply-add, which SSE3 lacks.
 
 The generator is 16 interleaved SFC32 lanes that share one counter. The lane count is fixed, so the stream
 is the same on every CPU (scalar, SSE, AVX2, AVX-512, NEON): word `16*t + l` is the output of lane `l` at
