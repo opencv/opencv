@@ -1346,6 +1346,49 @@ TEST(Layer_Reduce, LogSumExpIntegerInput)
 
     ASSERT_EQ(CV_32S, output.type());
     EXPECT_EQ(22, output.at<int>(0, 0));
+
+    Mat boundaryInput(1, 2, CV_32S);
+    boundaryInput.at<int>(0, 0) = std::numeric_limits<int>::max();
+    boundaryInput.at<int>(0, 1) = std::numeric_limits<int>::max();
+
+    Mat boundaryOutput = runLegacyReduceLogSumExp(boundaryInput, {1});
+
+    ASSERT_EQ(CV_32S, boundaryOutput.type());
+    EXPECT_EQ(std::numeric_limits<int>::max(),
+              boundaryOutput.at<int>(0, 0));
+}
+
+TEST(Layer_Reduce, LogSumExp64BitIntegerSaturation)
+{
+    Mat signedLowerInput(1, 2, CV_64S);
+    signedLowerInput.at<int64_t>(0, 0) = std::numeric_limits<int64_t>::lowest();
+    signedLowerInput.at<int64_t>(0, 1) = std::numeric_limits<int64_t>::lowest();
+
+    Mat signedLowerOutput = runLegacyReduceLogSumExp(signedLowerInput, {1});
+
+    ASSERT_EQ(CV_64S, signedLowerOutput.type());
+    EXPECT_EQ(std::numeric_limits<int64_t>::lowest(),
+              signedLowerOutput.at<int64_t>(0, 0));
+
+    Mat signedInput(1, 2, CV_64S);
+    signedInput.at<int64_t>(0, 0) = std::numeric_limits<int64_t>::max();
+    signedInput.at<int64_t>(0, 1) = std::numeric_limits<int64_t>::max();
+
+    Mat signedOutput = runLegacyReduceLogSumExp(signedInput, {1});
+
+    ASSERT_EQ(CV_64S, signedOutput.type());
+    EXPECT_EQ(std::numeric_limits<int64_t>::max(),
+              signedOutput.at<int64_t>(0, 0));
+
+    Mat unsignedInput(1, 2, CV_64U);
+    unsignedInput.at<uint64_t>(0, 0) = std::numeric_limits<uint64_t>::max();
+    unsignedInput.at<uint64_t>(0, 1) = std::numeric_limits<uint64_t>::max();
+
+    Mat unsignedOutput = runLegacyReduceLogSumExp(unsignedInput, {1});
+
+    ASSERT_EQ(CV_64U, unsignedOutput.type());
+    EXPECT_EQ(std::numeric_limits<uint64_t>::max(),
+              unsignedOutput.at<uint64_t>(0, 0));
 }
 
 TEST(Layer_Reduce, LogSumExpMultiAxis)

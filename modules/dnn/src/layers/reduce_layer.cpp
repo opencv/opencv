@@ -300,9 +300,30 @@ public:
             }
         }
         T get_value() override {
-            if (!std::isfinite(log_sum_exp_max_))
-                return static_cast<T>(log_sum_exp_max_);
-            return static_cast<T>(log_sum_exp_max_ + std::log(log_sum_exp_scaled_sum_));
+            const double result = log_sum_exp_max_ +
+                                  std::log(log_sum_exp_scaled_sum_);
+
+            if (!std::numeric_limits<T>::is_integer)
+                return static_cast<T>(result);
+
+            // Integer input cannot produce a NaN here. Keep NaN from reaching
+            // the floating-point-to-integer conversion below if that invariant
+            // is broken by a future change.
+            CV_Assert(!std::isnan(result));
+
+            // Use the exact, exclusive upper bound 2^digits. Converting the
+            // integer maximum to double is not exact for 64-bit types.
+            const double upper_bound = std::ldexp(1.0, std::numeric_limits<T>::digits);
+            if (result >= upper_bound)
+                return std::numeric_limits<T>::max();
+
+            if (std::numeric_limits<T>::is_signed && result < -upper_bound)
+                return std::numeric_limits<T>::lowest();
+
+            if (!std::numeric_limits<T>::is_signed && result < 0.0)
+                return std::numeric_limits<T>::lowest();
+
+            return static_cast<T>(result);
         }
 
     private:
