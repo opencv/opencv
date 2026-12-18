@@ -65,7 +65,6 @@ using namespace cv;
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
-#include <variant>
 
 #ifdef HAVE_OPENGL
 #include <memory>
@@ -120,105 +119,30 @@ static inline void mingw_strcat_s(char *dest, size_t destsz, const char *src){
 #define strcat_s mingw_strcat_s
 #endif
 
-// assistant class to ease compiling this in both classic ANSI mode and modern UNICODE builds.
-//
-// the moral of the story for this entire source file: ditch the Win32 A (ANSI) API calls' hack, and
-// use what they (MS) hand you as-is (W or A, depending on your compile settings) and transform any
-// strings to the type that's needed: ANSI/UTF8 or UCS2/UTF16.
-//
-// root cause: see also https://stackoverflow.com/questions/33358546/chinese-characters-in-title-bar
-// which was someone else with what turned out to be the same exhibit (this code also has
-// DefWindowProc calls in the window handlers making the whole thing b0rk if you're not extra-special
-// careful in coding this sort of thing.
-// Bottom line: as soon as you're using DefWindowProc in *any* way, stick with what Microsoft
-// system header files give you as the 'default' Win32 API and deal!    TCHAR, TEXT(), etc.
-// + Win32UIString class and our personal T() macro for the non-static strings.
-class Win32UIString {
-    std::variant<std::string, std::wstring> s_;
-
-    std::wstring UTF8ToWide(const std::string& utf8) {
-        if (utf8.length() == 0) {
-            return std::wstring();
-        }
-
-        // compute the length of the buffer we'll need
-        int charcount = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, nullptr, 0);
-
-        if (charcount == 0) {
-            return std::wstring();
-        }
-
-        // convert
-        wchar_t* buf = new wchar_t[charcount];
-        MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, buf, charcount);
-        std::wstring result(buf);
-        delete[] buf;
-        return result;
-    }
-
-    std::string WideToUTF8(const std::wstring& wide) {
-        if (wide.length() == 0) {
-            return std::string();
-        }
-
-        // compute the length of the buffer we'll need
-        int charcount = WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), -1, nullptr, 0, nullptr, nullptr);
-        if (charcount == 0) {
-            return std::string();
-        }
-
-        // convert
-        char* buf = new char[charcount];
-        WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), -1, buf, charcount, nullptr, nullptr);
-
-        std::string result(buf);
-        delete[] buf;
-        return result;
-    }
-
-public:
-    Win32UIString() = delete;
-    Win32UIString(const char* str) : s_(str) {}
-    Win32UIString(const std::string& str) : s_(str) {}
-    Win32UIString(const wchar_t* str) : s_(str) {}
-    Win32UIString(const std::wstring& str) : s_(str) {}
-
-#ifdef  UNICODE                     // r_winnt
-    LPCWSTR operator()() {
-        return LPCWSTR();
-    }
+// OpenCV strings are UTF-8. UNICODE builds convert them at the Win32 call (W API);
+// ANSI builds pass them through unchanged.
+#ifdef UNICODE
+static std::wstring toTString(const std::string& s)
+{
+    const int n = s.empty() ? 0 : MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), NULL, 0);
+    std::wstring w(n, L'\0');
+    if (n > 0)
+        MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), &w[0], n);
+    return w;
+}
+static std::string fromTString(const wchar_t* w)
+{
+    const int len = lstrlenW(w);
+    const int n = len == 0 ? 0 : WideCharToMultiByte(CP_UTF8, 0, w, len, NULL, 0, NULL, NULL);
+    std::string s(n, '\0');
+    if (n > 0)
+        WideCharToMultiByte(CP_UTF8, 0, w, len, &s[0], n, NULL, NULL);
+    return s;
+}
 #else
-    LPCSTR operator()() {
-        return LPCSTR();
-    }
+static std::string toTString(const std::string& s) { return s; }
+static std::string fromTString(const char* s) { return std::string(s); }
 #endif
-    LPCWSTR LPCWSTR() {
-        std::wstring* rv = std::get_if<std::wstring>(&s_);
-        if (rv != nullptr)
-            return rv->c_str();
-        std::wstring r2 = UTF8ToWide(std::get<std::string>(s_));
-        // can't use the *local* instance, so we push it into the class member first:
-        s_ = r2;
-        rv = std::get_if<std::wstring>(&s_);
-        return rv->c_str();
-    }
-    LPCSTR LPCSTR() {
-        std::string* rv = std::get_if<std::string>(&s_);
-        if (rv != nullptr)
-            return rv->c_str();
-        std::string r2 = WideToUTF8(std::get<std::wstring>(s_));
-        // can't use the *local* instance, so we push it into the class member first:
-        s_ = r2;
-        rv = std::get_if<std::string>(&s_);
-        return rv->c_str();
-    }
-    const char *c_str() {
-        return LPCSTR();
-    }
-};
-
-
-#define T(s)                Win32UIString(s)()
 
 
 static void FillBitmapInfo(BITMAPINFO* bmi, int width, int height, int bpp, int origin)
@@ -409,7 +333,7 @@ static HINSTANCE hg_hinstance = 0;
 #define highGUIclassName TEXT("HighGUI class")
 #define mainHighGUIclassName TEXT("Main HighGUI class")
 
-static void icvCleanupHighgui(void)
+static void icvCleanupHighgui()
 {
     cvDestroyAllWindows();
     UnregisterClass(highGUIclassName, hg_hinstance);
@@ -512,7 +436,7 @@ icvLoadWindowPos(const char* name, CvRect& rect)
     rect.x = rect.y = CW_USEDEFAULT;
     rect.width = rect.height = 320;
 
-    if (RegOpenKeyEx(HKEY_CURRENT_USER,T(szKey),0,KEY_QUERY_VALUE,&hkey) == ERROR_SUCCESS)
+    if (RegOpenKeyEx(HKEY_CURRENT_USER,toTString(szKey).c_str(),0,KEY_QUERY_VALUE,&hkey) == ERROR_SUCCESS)
     {
         // Yes we are installed.
         DWORD dwType = 0;
@@ -570,7 +494,7 @@ icvSaveWindowPos(const char* name, CvRect rect)
     strcpy_s(szKey, 1024, icvWindowPosRootKey);
     strcat_s(szKey, 1024, name);
 
-    if (RegOpenKeyEx(HKEY_CURRENT_USER,T(szKey),0,KEY_READ,&hkey) != ERROR_SUCCESS)
+    if (RegOpenKeyEx(HKEY_CURRENT_USER,toTString(szKey).c_str(),0,KEY_READ,&hkey) != ERROR_SUCCESS)
     {
         HKEY hroot;
         DWORD count = 0;
@@ -580,13 +504,13 @@ icvSaveWindowPos(const char* name, CvRect rect)
 
         strcpy_s(rootKey, 1024, icvWindowPosRootKey);
         rootKey[strlen(rootKey)-1] = '\0';
-        if (RegCreateKeyEx(HKEY_CURRENT_USER, T(rootKey), 0, NULL, REG_OPTION_NON_VOLATILE, KEY_READ+KEY_WRITE, 0, &hroot, NULL) != ERROR_SUCCESS)
-            //RegOpenKeyEx(HKEY_CURRENT_USER,T(rootKey),0,KEY_READ,&hroot) != ERROR_SUCCESS)
+        if (RegCreateKeyEx(HKEY_CURRENT_USER, toTString(rootKey).c_str(), 0, NULL, REG_OPTION_NON_VOLATILE, KEY_READ+KEY_WRITE, 0, &hroot, NULL) != ERROR_SUCCESS)
+            //RegOpenKeyEx(HKEY_CURRENT_USER,toTString(rootKey).c_str(),0,KEY_READ,&hroot) != ERROR_SUCCESS)
             return;
 
         for(;;)
         {
-            DWORD csize = sizeof(currentKey);
+            DWORD csize = (DWORD)(sizeof(currentKey) / sizeof(currentKey[0]));
             FILETIME accesstime = { 0, 0 };
             LONG code = RegEnumKeyEx(hroot, count, currentKey, &csize, NULL, NULL, NULL, &accesstime);
             if (code != ERROR_SUCCESS && code != ERROR_MORE_DATA)
@@ -597,21 +521,21 @@ icvSaveWindowPos(const char* name, CvRect rect)
                 oldestTime.dwLowDateTime > accesstime.dwLowDateTime))
             {
                 oldestTime = accesstime;
-                strcpy_s(oldestKey, 1024, Win32UIString(currentKey).c_str());
+                strcpy_s(oldestKey, 1024, fromTString(currentKey).c_str());
             }
         }
 
         if (count >= MAX_RECORD_COUNT)
-            RegDeleteKey(hroot, T(oldestKey));
+            RegDeleteKey(hroot, toTString(oldestKey).c_str());
         RegCloseKey(hroot);
 
-        if (RegCreateKeyEx(HKEY_CURRENT_USER,T(szKey),0,NULL,REG_OPTION_NON_VOLATILE, KEY_WRITE, 0, &hkey, NULL) != ERROR_SUCCESS)
+        if (RegCreateKeyEx(HKEY_CURRENT_USER,toTString(szKey).c_str(),0,NULL,REG_OPTION_NON_VOLATILE, KEY_WRITE, 0, &hkey, NULL) != ERROR_SUCCESS)
             return;
     }
     else
     {
         RegCloseKey(hkey);
-        if (RegOpenKeyEx(HKEY_CURRENT_USER,T(szKey),0,KEY_WRITE,&hkey) != ERROR_SUCCESS)
+        if (RegOpenKeyEx(HKEY_CURRENT_USER,toTString(szKey).c_str(),0,KEY_WRITE,&hkey) != ERROR_SUCCESS)
             return;
     }
 
@@ -919,7 +843,7 @@ void setWindowTitle_W32(const std::string& name, const std::string& title)
     if (!window)
         CV_Error(Error::StsNullPtr, "NULL window");
 
-    if (!SetWindowText(window->frame, T(title)))
+    if (!SetWindowText(window->frame, toTString(title).c_str()))
         CV_Error_(Error::StsError, ("Failed to set \"%s\" window title to \"%s\"", name.c_str(), title.c_str()));
 }
 
@@ -1165,22 +1089,15 @@ static std::shared_ptr<CvWindow> namedWindow_(const std::string& name, int flags
         defStyle |= WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
 #endif
 
-    auto window = std::make_shared<CvWindow>(name);
-
-    mainhWnd = CreateWindowEx(0, mainHighGUIclassName, T(window->name), defStyle | WS_OVERLAPPEDWINDOW,
-                             rect.x, rect.y, rect.width, rect.height, HWND_DESKTOP, nullptr, hg_hinstance, nullptr);
+    mainhWnd = CreateWindow(mainHighGUIclassName, toTString(name).c_str(), defStyle | WS_OVERLAPPED,
+                             rect.x, rect.y, rect.width, rect.height, 0, 0, hg_hinstance, 0);
     if (!mainhWnd)
         CV_Error_(Error::StsError, ("Frame window can not be created: '%s'", name.c_str()));
 
     ShowWindow(mainhWnd, SW_SHOW);
 
-#if 0 // tests showcasing the new 'default Win32 APIs only + WinUIString/T approach *works*
-    SetWindowText(mainhWnd, L"BUGGER");
-    SetWindowTextA(mainhWnd, "TOTAL CRAP");
-#endif
-
     //YV- remove one border by changing the style
-    hWnd = CreateWindowEx(0, highGUIclassName, TEXT("CHILD"), (defStyle & ~WS_SIZEBOX) | WS_CHILD, CW_USEDEFAULT, CW_USEDEFAULT, rect.width, rect.height, mainhWnd, 0, hg_hinstance, 0);
+    hWnd = CreateWindow(highGUIclassName, TEXT(""), (defStyle & ~WS_SIZEBOX) | WS_CHILD, CW_USEDEFAULT, 0, rect.width, rect.height, mainhWnd, 0, hg_hinstance, 0);
     if (!hWnd)
         CV_Error(Error::StsError, "Frame window can not be created");
 
@@ -1197,6 +1114,8 @@ static std::shared_ptr<CvWindow> namedWindow_(const std::string& name, int flags
 #endif
 
     ShowWindow(hWnd, SW_SHOW);
+
+    auto window = std::make_shared<CvWindow>(name);
 
     window->hwnd = hWnd;
     window->frame = mainhWnd;
@@ -1648,6 +1567,7 @@ MainWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
         break;
 
     case WM_DESTROY:
+
         icvRemoveWindow(window_);
         // Do nothing!!!
         //PostQuitMessage(0);
@@ -1892,13 +1812,7 @@ static LRESULT CALLBACK HighGUIProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM 
 
                 // Finally, set bitmap to clipboard
                 ::SetClipboardData(CF_BITMAP, memBM);
-#if defined(_MSC_VER)
-#pragma warning(disable: 4127 4548)
-#endif
-            } while (0);   // while(0,0) instead of while(0) to avoid MSVC compiler warning C4127: "conditional expression is constant"
-                           // but now gives us this instead:
-                           // warning C4548 : expression before comma has no effect; expected expression with side-effect
-
+            } while (0,0); // (0,0) instead of (0) to avoid MSVC compiler warning C4127: "conditional expression is constant"
 
             //////////////////////////////////////////////////////////////////////////
             // if handle is allocated (i.e. != 0) then clean-up.
@@ -2143,7 +2057,7 @@ static void icvUpdateTrackbar(CvTrackbar& trackbar, int pos)
         }
 
         snprintf(pos_text + strlen(pos_text), sizeof(pos_text) - strlen(pos_text), "%s: %d\n", suffix, pos);
-        SetWindowText(trackbar.buddy, T(pos_text));
+        SetWindowText(trackbar.buddy, toTString(pos_text).c_str());
     }
 }
 
@@ -2262,42 +2176,39 @@ static void showSaveDialog(CvWindow& window)
     ofn.lStructSize = sizeof(ofn);
 #endif
     ofn.hwndOwner = window.hwnd;
-	// this Win32UIString instance MUST stay alive just past the GetSaveFileName call below; C++ scope cleanup automatically takes care of that: this instance will be destroyed at the end.
-    auto extlist = Win32UIString(
+    ofn.lpstrFilter =
 #if defined(HAVE_PNG) || defined(HAVE_SPNG)
-                      "Portable Network Graphics files (*.png)\0*.png\0"
+                      TEXT("Portable Network Graphics files (*.png)\0*.png\0")
 #endif
-                      "Windows bitmap (*.bmp;*.dib)\0*.bmp;*.dib\0"
+                      TEXT("Windows bitmap (*.bmp;*.dib)\0*.bmp;*.dib\0")
 #ifdef HAVE_JPEG
-                      "JPEG files (*.jpeg;*.jpg;*.jpe)\0*.jpeg;*.jpg;*.jpe\0"
+                      TEXT("JPEG files (*.jpeg;*.jpg;*.jpe)\0*.jpeg;*.jpg;*.jpe\0")
 #endif
 #ifdef HAVE_JPEGXL
-                      "JPEG XL files (*.jxl)\0*.jxl\0"
+                      TEXT("JPEG XL files (*.jxl)\0*.jxl\0")
 #endif
 #ifdef HAVE_TIFF
-                      "TIFF Files (*.tiff;*.tif)\0*.tiff;*.tif\0"
+                      TEXT("TIFF Files (*.tiff;*.tif)\0*.tiff;*.tif\0")
 #endif
 #if defined(HAVE_JASPER) || defined(HAVE_OPENJPEG)
-                      "JPEG-2000 files (*.jp2)\0*.jp2\0"
+                      TEXT("JPEG-2000 files (*.jp2)\0*.jp2\0")
 #endif
 #ifdef HAVE_WEBP
-                      "WebP files (*.webp)\0*.webp\0"
+                      TEXT("WebP files (*.webp)\0*.webp\0")
 #endif
-                      "Portable image format (*.pbm;*.pgm;*.ppm;*.pnm;*.pam)\0*.pbm;*.pgm;*.ppm;*.pnm;*.pam\0"
+                      TEXT("Portable image format (*.pbm;*.pgm;*.ppm;*.pnm;*.pam)\0*.pbm;*.pgm;*.ppm;*.pnm;*.pam\0")
 #ifdef HAVE_OPENEXR
-                      "OpenEXR Image files (*.exr)\0*.exr\0"
+                      TEXT("OpenEXR Image files (*.exr)\0*.exr\0")
 #endif
 #ifdef HAVE_AVIF
-                      "AVIF files (*.avif)\0*.avif\0"
+                      TEXT("AVIF files (*.avif)\0*.avif\0")
 #endif
 #ifdef HAVE_IMGCODEC_GIF
-                      "Graphics Interchange Format 89a(*.gif)\0*.gif\0"
+                      TEXT("Graphics Interchange Format 89a(*.gif)\0*.gif\0")
 #endif
-                      "Radiance HDR (*.hdr;*.pic)\0*.hdr;*.pic\0"
-                      "Sun raster files (*.sr;*.ras)\0*.sr;*.ras\0"
-                      "All Files (*.*)\0*.*\0"
-        );
-    ofn.lpstrFilter = extlist();
+                      TEXT("Radiance HDR (*.hdr;*.pic)\0*.hdr;*.pic\0")
+                      TEXT("Sun raster files (*.sr;*.ras)\0*.sr;*.ras\0")
+                      TEXT("All Files (*.*)\0*.*\0");
     ofn.lpstrFile = szFileName;
     ofn.nMaxFile = MAX_PATH;
     ofn.Flags = OFN_EXPLORER | OFN_PATHMUSTEXIST | OFN_OVERWRITEPROMPT | OFN_NOREADONLYRETURN | OFN_NOCHANGEDIR;
@@ -2311,7 +2222,14 @@ static void showSaveDialog(CvWindow& window)
     {
         cv::Mat tmp;
         cv::flip(cv::Mat(sz.cy, sz.cx, CV_8UC(channels), data, (sz.cx * channels + 3) & -4), tmp, 0);
-        cv::imwrite(Win32UIString(szFileName).c_str(), tmp);
+#ifdef UNICODE
+        // imwrite() opens the file with the narrow CRT API, which takes the ANSI code page
+        char acpFileName[MAX_PATH * 2] = "";
+        WideCharToMultiByte(CP_ACP, 0, szFileName, -1, acpFileName, (int)sizeof(acpFileName), NULL, NULL);
+        cv::imwrite(acpFileName, tmp);
+#else
+        cv::imwrite(szFileName, tmp);
+#endif
     }
 #else
     CV_UNUSED(window);
@@ -2589,7 +2507,7 @@ std::shared_ptr<CvTrackbar> createTrackbar_(CvWindow& window, const std::string&
     window.toolbar.trackbars.push_back(trackbar);
 
     auto slider_name = cv::format("Trackbar%p", trackbar.get());
-    trackbar->hwnd = CreateWindowEx(0, TRACKBAR_CLASS, T(slider_name),
+    trackbar->hwnd = CreateWindowEx(0, TRACKBAR_CLASS, toTString(slider_name).c_str(),
                         WS_CHILD | WS_VISIBLE | TBS_AUTOTICKS |
                         TBS_FIXEDLENGTH | TBS_HORZ | TBS_BOTTOM,
                         rect.left + HG_BUDDY_WIDTH, rect.top,
@@ -2598,7 +2516,7 @@ std::shared_ptr<CvTrackbar> createTrackbar_(CvWindow& window, const std::string&
                         (HMENU)(size_t)bcount, hg_hinstance, 0);
 
     slider_name = cv::format("Buddy%p", trackbar.get());
-    trackbar->buddy = CreateWindowEx(0, TEXT("STATIC"), T(slider_name),
+    trackbar->buddy = CreateWindowEx(0, TEXT("STATIC"), toTString(slider_name).c_str(),
                         WS_CHILD | SS_RIGHT,
                         rect.left, rect.top,
                         HG_BUDDY_WIDTH, rect.bottom - rect.top,
@@ -2980,7 +2898,7 @@ public:
         auto window_ptr = window_.lock();
         CV_Assert(window_ptr);
         CvWindow& window = *window_ptr;
-        if (!SetWindowText(window.frame, T(title)))
+        if (!SetWindowText(window.frame, toTString(title).c_str()))
             CV_Error_(Error::StsError, ("Failed to set \"%s\" window title to \"%s\"", window.name.c_str(), title.c_str()));
     }
 
