@@ -8,6 +8,7 @@
 #include "math.hpp"
 #include "types.hpp"
 #include "atomics.hpp"
+#include "block_stride_range.hpp"
 #include "grid_stride_range.hpp"
 #include "execution.hpp"
 
@@ -32,53 +33,88 @@ namespace raw {
         }
     }
 
-    constexpr int MEAN_SQR_SUM_BLOCK_SIZE = 256;
+    constexpr int MEAN_SQ_DIFF_BLOCK_SIZE = 256;
 
-    // one block per row: a warp-shuffle and shared-memory reduction, no per-element atomics
-    template <class T>
-    __global__ void reduce_mean_sqr_sum(Span<float> means, Span<float> sum_sqrs, View<T> input, size_type inner_size) {
-        __shared__ float warp_sums[MEAN_SQR_SUM_BLOCK_SIZE / GPU_WARP_SIZE];
-        __shared__ float warp_sqrs[MEAN_SQR_SUM_BLOCK_SIZE / GPU_WARP_SIZE];
+    __device__ __forceinline__ float warp_reduce_sum(float val) {
+        for (int offset = GPU_WARP_SIZE / 2; offset > 0; offset /= 2)
+            val += WARP_SHFL_XOR(val, offset);
+        return val;
+    }
 
-        const index_type outer_idx = blockIdx.x;
-        const index_type row_start = outer_idx * inner_size;
-        float sum = 0.f, sqr = 0.f;
-        for (index_type i = threadIdx.x; i < inner_size; i += blockDim.x) {
-            const auto x = static_cast<float>(input[row_start + i]);
-            sum += x;
-            sqr += x * x;
-        }
+    constexpr int MEAN_SQ_DIFF_NUM_WARPS = MEAN_SQ_DIFF_BLOCK_SIZE / GPU_WARP_SIZE;
+    static_assert(MEAN_SQ_DIFF_NUM_WARPS > 0 && MEAN_SQ_DIFF_NUM_WARPS <= GPU_WARP_SIZE, "the warp partials must fit in one warp");
 
-        for (int offset = GPU_WARP_SIZE / 2; offset > 0; offset /= 2) {
-            sum += WARP_SHFL_XOR(sum, offset);
-            sqr += WARP_SHFL_XOR(sqr, offset);
-        }
-        const int warp = threadIdx.x / GPU_WARP_SIZE, lane = threadIdx.x % GPU_WARP_SIZE;
+    // sums a and b over the block; warp 0 holds the totals afterwards
+    __device__ __forceinline__ void block_reduce_sum2(float& a, float& b, float* partials_a, float* partials_b) {
+        const int warp = threadIdx.x / GPU_WARP_SIZE;
+        const int lane = threadIdx.x % GPU_WARP_SIZE;
+        a = warp_reduce_sum(a);
+        b = warp_reduce_sum(b);
         if (lane == 0) {
-            warp_sums[warp] = sum;
-            warp_sqrs[warp] = sqr;
+            partials_a[warp] = a;
+            partials_b[warp] = b;
         }
         __syncthreads();
-
         if (warp == 0) {
-            const int num_warps = blockDim.x / GPU_WARP_SIZE;
-            sum = lane < num_warps ? warp_sums[lane] : 0.f;
-            sqr = lane < num_warps ? warp_sqrs[lane] : 0.f;
-            for (int offset = GPU_WARP_SIZE / 2; offset > 0; offset /= 2) {
-                sum += WARP_SHFL_XOR(sum, offset);
-                sqr += WARP_SHFL_XOR(sqr, offset);
-            }
-            if (lane == 0) {
-                means[outer_idx] = sum / inner_size;
-                sum_sqrs[outer_idx] = sqr;
-            }
+            a = warp_reduce_sum(lane < MEAN_SQ_DIFF_NUM_WARPS ? partials_a[lane] : 0.f);
+            b = warp_reduce_sum(lane < MEAN_SQ_DIFF_NUM_WARPS ? partials_b[lane] : 0.f);
         }
     }
 
-    __global__ void compute_normalization_scale(Span<float> scale, View<float> means, View<float> sums_sqr, size_type inner_size, float eps) {
+    // One block per row. The first pass sums x and x^2, and M2 = sum(x^2) - sum(x) * mean multiplies their
+    // rounding error by 1 + mean^2 / var. Rows with mean^2 > 64 var, or whose sums overflow, are summed again
+    // from d = x - mean, and sum(d) corrects both mean and M2, as CPU normRefineMeanVar does.
+    template <class T>
+    __global__ __launch_bounds__(MEAN_SQ_DIFF_BLOCK_SIZE)
+    void reduce_mean_sq_diff(Span<float> means, Span<float> sum_sq_diffs, View<T> input, size_type inner_size) {
+        __shared__ float partials[4][MEAN_SQ_DIFF_NUM_WARPS];
+        __shared__ float first_mean;
+        __shared__ bool sum_again;
+
+        const index_type outer_idx = blockIdx.x;
+        const index_type row_start = outer_idx * inner_size;
+
+        float sum = 0.f, sqr_sum = 0.f;
+        for (auto i : block_stride_range<MEAN_SQ_DIFF_BLOCK_SIZE>(inner_size)) {
+            const float x = static_cast<float>(input[row_start + i]);
+            sum += x;
+            sqr_sum += x * x;
+        }
+        block_reduce_sum2(sum, sqr_sum, partials[0], partials[1]);
+        if (threadIdx.x == 0) {
+            const float mean = sum / inner_size;
+            const float m2 = sqr_sum - sum * mean;
+            sum_again = !(isfinite(m2) && mean * mean * inner_size <= 64.f * m2);
+            first_mean = mean;
+            if (!sum_again) {
+                means[outer_idx] = mean;
+                sum_sq_diffs[outer_idx] = m2 < 0.f ? 0.f : m2;
+            }
+        }
+        __syncthreads();
+        if (!sum_again)
+            return;
+
+        const float mean0 = first_mean;
+        float diff_sum = 0.f;
+        sqr_sum = 0.f;
+        for (auto i : block_stride_range<MEAN_SQ_DIFF_BLOCK_SIZE>(inner_size)) {
+            const float diff = static_cast<float>(input[row_start + i]) - mean0;
+            diff_sum += diff;
+            sqr_sum += diff * diff;
+        }
+        block_reduce_sum2(diff_sum, sqr_sum, partials[2], partials[3]);
+        if (threadIdx.x == 0) {
+            const float dmean = diff_sum / inner_size;
+            means[outer_idx] = mean0 + dmean;
+            const float m2 = sqr_sum - diff_sum * dmean;
+            sum_sq_diffs[outer_idx] = m2 < 0.f ? 0.f : m2;
+        }
+    }
+
+    __global__ void compute_normalization_scale(Span<float> scale, View<float> sum_sq_diffs, size_type inner_size, float eps) {
         for (auto idx : grid_stride_range(scale.size())) {
-            auto mean = means[idx];
-            auto var = sums_sqr[idx] / inner_size - mean * mean;
+            auto var = sum_sq_diffs[idx] / inner_size;
             using device::rsqrt;
             scale[idx] = rsqrt(eps + var);
         }
@@ -161,34 +197,32 @@ template void reduce_mean(const Stream&, Span<float>, View<__half>, std::size_t)
 template void reduce_mean(const Stream&, Span<float>, View<float>, std::size_t);
 
 template <class T>
-void reduce_mean_sqr_sum(const Stream& stream, Span<float> means, Span<float> sum_sqrs, View<T> input, std::size_t inner_size)
+void reduce_mean_sq_diff(const Stream& stream, Span<float> means, Span<float> sum_sq_diffs, View<T> input, std::size_t inner_size)
 {
     CV_Assert(input.size() / inner_size == means.size());
-    CV_Assert(input.size() / inner_size == sum_sqrs.size());
+    CV_Assert(input.size() / inner_size == sum_sq_diffs.size());
 
     if (means.size() == 0)
         return;
 
-    auto kernel = raw::reduce_mean_sqr_sum<T>;
-    // one block per row
+    auto kernel = raw::reduce_mean_sq_diff<T>;
     auto policy = execution_policy(dim3(static_cast<unsigned int>(means.size())),
-                                   dim3(raw::MEAN_SQR_SUM_BLOCK_SIZE), 0, stream);
-    launch_kernel(kernel, policy, means, sum_sqrs, input, inner_size);
+                                   dim3(raw::MEAN_SQ_DIFF_BLOCK_SIZE), 0, stream);
+    launch_kernel(kernel, policy, means, sum_sq_diffs, input, inner_size);
 }
 
 #if !defined(__CUDA_ARCH__) || (__CUDA_ARCH__ >= 530)
-template void reduce_mean_sqr_sum(const Stream&, Span<float>, Span<float>, View<__half>, std::size_t);
+template void reduce_mean_sq_diff(const Stream&, Span<float>, Span<float>, View<__half>, std::size_t);
 #endif
-template void reduce_mean_sqr_sum(const Stream&, Span<float>, Span<float>, View<float>, std::size_t);
+template void reduce_mean_sq_diff(const Stream&, Span<float>, Span<float>, View<float>, std::size_t);
 
-void compute_normalization_scale(const Stream& stream, Span<float> scale, View<float> means, View<float> sum_sqrs, std::size_t inner_size, float eps)
+void compute_normalization_scale(const Stream& stream, Span<float> scale, View<float> sum_sq_diffs, std::size_t inner_size, float eps)
 {
-    CV_Assert(scale.size() == means.size());
-    CV_Assert(scale.size() == sum_sqrs.size());
+    CV_Assert(scale.size() == sum_sq_diffs.size());
 
     auto kernel = raw::compute_normalization_scale;
     auto policy = make_policy(kernel, scale.size(), 0, stream);
-    launch_kernel(kernel, policy, scale, means, sum_sqrs, inner_size, eps);
+    launch_kernel(kernel, policy, scale, sum_sq_diffs, inner_size, eps);
 }
 
 template <class T>
