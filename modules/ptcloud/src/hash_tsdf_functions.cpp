@@ -6,7 +6,6 @@
 // Copyright(c) 2012, Anatoly Baksheev. All rights reserved.
 
 #include "precomp.hpp"
-#include "rendering.hpp"
 #include "hash_tsdf_functions.hpp"
 #include "opencl_kernels_ptcloud.hpp"
 #ifdef OPENCV_PTCLOUD_TESTS
@@ -1205,7 +1204,9 @@ void raycastHashTsdfVolumeUnit(
 
     if (canRasterize && !triangleIndices.empty() && maxDepth > zNear)
     {
-        const float normalizedFar = detail::normalizedFarDepth(zNear, zFar);
+        // Scales for converting the rasterized depth from [0, 1] back to [zNear, zFar]
+        const float scaleNear = float(1.0 / zNear);
+        const float scaleFar = float(1.0 / zFar);
         depthBuffer = Mat(height, width, CV_32FC1, Scalar(zFar));
 
         // Some parallel backends may return a non-positive thread count.
@@ -1235,7 +1236,8 @@ void raycastHashTsdfVolumeUnit(
                 const Mat localVertices(1, vertexEnd - vertexBegin, CV_32FC3, cubeVertices.data() + vertexBegin);
                 const Mat localIndices(1, triangleCount, CV_32SC3, triangleIndices.data());
 
-                partialDepthBuffers[i] = Mat(height, width, CV_32FC1, Scalar(normalizedFar));
+                // The far plane is 1 in the RASTERIZE_COMPAT_INVDEPTH depth format.
+                partialDepthBuffers[i] = Mat(height, width, CV_32FC1, Scalar(1.0));
 
                 triangleRasterizeDepth(
                     localVertices,
@@ -1247,7 +1249,18 @@ void raycastHashTsdfVolumeUnit(
                     zFar,
                     rasterSettings
                 );
-                detail::linearizeRasterizedDepth(partialDepthBuffers[i], zNear, zFar);
+                // Convert the rasterized depth back to linear depth,
+                // using the same formula as linearizeDepth() in rendering.cpp.
+                Mat& partialDepth = partialDepthBuffers[i];
+                for (int y = 0; y < height; y++)
+                {
+                    float* depthRow = partialDepth.ptr<float>(y);
+                    for (int x = 0; x < width; x++)
+                    {
+                        const float d = depthRow[x];
+                        depthRow[x] = 1.f / ((1.f - d) * scaleNear + d * scaleFar);
+                    }
+                }
             }
         });
 
