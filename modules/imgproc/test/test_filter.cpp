@@ -3036,6 +3036,10 @@ TEST_P(ImgProc_ParallelSeparableFilter, borders_and_overlap)
     const int type = get<1>(GetParam());
     const int border = get<2>(GetParam());
     const int layout = get<3>(GetParam());
+    // A threaded run takes a different arithmetic path than a sequential one, so float
+    // results agree to a rounding step rather than bit for bit.
+    const int depth = CV_MAT_DEPTH(type);
+    const double tolerance = depth == CV_32F ? 1e-4 : depth == CV_64F ? 1e-12 : 0.0;
     // Uneven row counts exercise partial parallel ranges and non-centred anchors.
     const Rect srcROI(3, 5, size.width, size.height);
     const Rect dstROI = layout == 2 ? Rect(6, 9, size.width, size.height) : srcROI;
@@ -3071,8 +3075,8 @@ TEST_P(ImgProc_ParallelSeparableFilter, borders_and_overlap)
             else
                 sepFilter2D(src, dst, -1, kx, ky, anchor, 0, border);
         }
-        EXPECT_EQ(0, cv::norm(referenceDst, parallelDst, NORM_INF)) << "operation=" << op;
-        EXPECT_EQ(0, cv::norm(referenceParent, parallelParent, NORM_INF)) << "operation=" << op;
+        EXPECT_LE(cv::norm(referenceDst, parallelDst, NORM_INF), tolerance) << "operation=" << op;
+        EXPECT_LE(cv::norm(referenceParent, parallelParent, NORM_INF), tolerance) << "operation=" << op;
     }
 }
 
@@ -3087,6 +3091,29 @@ INSTANTIATE_TEST_CASE_P(All, ImgProc_ParallelSeparableFilter,
         Values(0, 1, 2) // out-of-place, in-place ROI, overlapping ROIs
     )
 );
+
+// A non-isolated ROI reads the parent's real pixels around it, so a destination that only
+// touches the source still aliases what the filter samples.
+TEST(ImgProc_ParallelFilter, destination_below_source_overlaps)
+{
+    const int w = 64, h = 32;
+    Mat parent(h * 3, w, CV_8UC1);
+    cv::theRNG().fill(parent, RNG::UNIFORM, 0, 256);
+    const Mat pristine = parent.clone();
+
+    const Rect srcROI(0, 0, w, h);
+    const Rect dstROI(0, h, w, h);
+    const Mat kernel = Mat::ones(1, 5, CV_32F) / 5.f;
+    const Point anchor(2, 2);
+
+    Mat expected;
+    sepFilter2D(pristine(srcROI), expected, -1, kernel, kernel, anchor, 0, BORDER_REPLICATE);
+
+    Mat actual = parent(dstROI);
+    sepFilter2D(parent(srcROI), actual, -1, kernel, kernel, anchor, 0, BORDER_REPLICATE);
+
+    EXPECT_EQ(0, cv::norm(expected, actual, NORM_INF));
+}
 
 typedef tuple<Size, int, int> ParallelMorphologyIterationsParams;
 typedef TestWithParam<ParallelMorphologyIterationsParams> ImgProc_ParallelMorphologyIterations;

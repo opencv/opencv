@@ -139,4 +139,29 @@ PERF_TEST_P( ImgProc_ParallelFilter_Perf, filter2D_parallel,
     SANITY_CHECK_NOTHING();
 }
 
+// In-place separable filtering, where the parallel path copies the source before splitting
+// it. Both sizes clear the parallel gate up to 64 threads; the first fits the stripe byte
+// budget and the second does not, so the pair covers the stripe and the tiled path.
+typedef TestBaseWithParam< tuple<Size, int> > ImgProc_InplaceSepFilter_Perf;
+
+PERF_TEST_P( ImgProc_InplaceSepFilter_Perf, sepFilter2D_inplace,
+             Combine(
+                 Values( Size(640, 6560), Size(1280, 3280) ),
+                 Values( CV_8UC1, CV_32FC1 )
+             )
+)
+{
+    const Size sz   = get<0>(GetParam());
+    const int  type = get<1>(GetParam());
+
+    Mat src(sz, type);
+    declare.in(src, WARMUP_RNG).out(src);
+
+    Mat kx = (Mat_<float>(1, 3) << 0.25f, 0.5f, 0.25f);
+    Mat ky = (Mat_<float>(3, 1) << 0.25f, 0.5f, 0.25f);
+    TEST_CYCLE() cv::sepFilter2D(src, src, -1, kx, ky, Point(-1, -1), 0, BORDER_DEFAULT);
+
+    SANITY_CHECK_NOTHING();
+}
+
 } // namespace

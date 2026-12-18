@@ -90,6 +90,12 @@ Ptr<BaseFilter> getLinearFilter(
 
 #define VEC_ALIGN CV_MALLOC_ALIGN
 
+static int maxBufRows(const FilterEngine& fe)
+{
+    return std::max(fe.ksize.height + 3,
+                    std::max(fe.anchor.y, fe.ksize.height - fe.anchor.y - 1)*2 + 1);
+}
+
 int FilterEngine__start(FilterEngine& this_, const Size &_wholeSize, const Size &sz, const Point &ofs)
 {
     CV_INSTRUMENT_REGION();
@@ -106,9 +112,7 @@ int FilterEngine__start(FilterEngine& this_, const Size &_wholeSize, const Size 
     int bufElemSize = (int)getElemSize(this_.bufType);
     const uchar* constVal = !this_.constBorderValue.empty() ? &this_.constBorderValue[0] : 0;
 
-    int _maxBufRows = std::max(this_.ksize.height + 3,
-                               std::max(this_.anchor.y,
-                                        this_.ksize.height-this_.anchor.y-1)*2+1);
+    int _maxBufRows = maxBufRows(this_);
 
     if (this_.maxWidth < this_.roi.width || _maxBufRows != (int)this_.rows.size() )
     {
@@ -627,7 +631,7 @@ public:
     virtual void operator()(const Range& range) const CV_OVERRIDE
     {
         // Only stateless filters are shared; each range has its own ring buffer.
-        FilterEngine engine(fe.filter2D, fe.rowFilter, fe.columnFilter,
+        FilterEngine engine(fe.filter2D, fe.rowFilter, fe.columnFilter, fe.rowColumnFilter,
                             fe.srcType, fe.dstType, fe.bufType,
                             fe.rowBorderType, fe.columnBorderType);
         // Preserve the already converted (including morphology's default) value.
@@ -635,9 +639,11 @@ public:
         FilterEngine__start(engine, wholeSize, Size(src.cols, range.size()),
                             Point(ofs.x, ofs.y + range.start));
         int y = engine.startY - ofs.y;
-        FilterEngine__proceed(engine, src.ptr() + y * (ptrdiff_t)src.step,
-                              (int)src.step, engine.endY - engine.startY,
-                              dst.ptr(range.start), (int)dst.step);
+        int filled = FilterEngine__proceed(engine, src.ptr() + y * (ptrdiff_t)src.step,
+                                           (int)src.step, engine.endY - engine.startY,
+                                           dst.ptr(range.start), (int)dst.step);
+        // A stripe shorter than the ring buffer produces no rows at all rather than failing.
+        CV_Assert(filled == range.size());
     }
 
 private:
@@ -786,7 +792,17 @@ void FilterEngine__apply(FilterEngine& this_, const Mat& src, Mat& dst, const Si
 
     // Tiled Fast Path for stateless parallel filters on large images.
     int nthreads = cv::getNumThreads();
-    if (this_.isStateless() && nthreads > 1 &&
+    int bufferRows = maxBufRows(this_);
+    size_t stripeBufferSize = CV_ELEM_SIZE(this_.bufType) *
+                              alignSize(src.cols, VEC_ALIGN) * bufferRows;
+    // Full-width stripes avoid repeating row-filter calls and horizontal border
+    // preparation. A stripe shorter than the ring buffer breaks the engine's row
+    // bookkeeping, so src.rows >= nthreads * bufferRows is a correctness bound, not a
+    // tuning knob; parallel_for_ can make a stripe exactly bufferRows tall. The byte
+    // budget is fixed so eligibility does not move with the thread count.
+    bool useStripes = this_.isSeparable() && src.rows >= nthreads * bufferRows &&
+                      stripeBufferSize <= (size_t)128 * 128;
+    if (this_.isStateless() && nthreads > 1 && !this_.isRowColumnSeparable() &&
         (size_t)src.total() >= std::max((size_t)1024 * 1024, (size_t)nthreads * 64 * 1024) &&
         this_.rowBorderType == this_.columnBorderType)
     {
@@ -828,16 +844,8 @@ void FilterEngine__apply(FilterEngine& this_, const Mat& src, Mat& dst, const Si
 
         // Heuristic: Balance L2 cache locality (128) vs parallel load balancing (64).
         int tileSize = (src.total() < (size_t)nthreads * 128 * 128 * 4) ? 64 : 128;
-        int bufferRows = std::max(this_.ksize.height + 3,
-                                 std::max(this_.anchor.y, this_.ksize.height - this_.anchor.y - 1) * 2 + 1);
-        size_t stripeBufferSize = CV_ELEM_SIZE(this_.bufType) *
-                                  alignSize(src.cols, VEC_ALIGN) * bufferRows;
-        if (this_.isSeparable() && src.rows >= nthreads &&
-            stripeBufferSize <= (size_t)tileSize * tileSize)
+        if (useStripes)
         {
-            // Full-width stripes avoid repeating row-filter calls and horizontal
-            // border preparation. Keep their ring buffers within the working-set
-            // budget of a byte-valued tile; larger buffers retain the tiled path.
             RowRangeFilterInvoker invoker(this_, src_copy, dst);
             parallel_for_(Range(0, dst.rows), invoker, nthreads);
             return;

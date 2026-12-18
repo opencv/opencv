@@ -421,6 +421,10 @@ void crossCorr( const Mat& src, const Mat& templ, Mat& dst,
                Point anchor=Point(0,0), double delta=0,
                int borderType=BORDER_REFLECT_101 );
 
+//! Returns a source disjoint from dst, keeping the parent margins locateROI() reports so border
+//! handling is unchanged. Exact aliasing is left alone: the HAL is told about it separately.
+Mat detachOverlappedSource(const Mat& src, const Mat& dst, Size ksize, Point anchor, bool isolated);
+
 }
 
 #ifdef HAVE_IPP_IW

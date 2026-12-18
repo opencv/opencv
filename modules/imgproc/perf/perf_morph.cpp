@@ -129,7 +129,7 @@ typedef perf::TestBaseWithParam<tuple<Size, MatType, int, bool> > MorphologyOpen
 
 PERF_TEST_P(MorphologyOpen, open,
     testing::Combine(
-        testing::Values(Size(512, 512), Size(1024, 1024), Size(2048, 2048)),
+        testing::Values(sz1080p, sz2160p),
         testing::Values(TYPICAL_MAT_TYPES_MORPH),
         testing::Values(3, 5, 15),
         testing::Bool()
@@ -155,8 +155,12 @@ PERF_TEST_P(MorphologyOpen, open,
 
     const Mat result = inplace ? src : dst;
     Mat eroded, expected;
+    // the reference must not take the parallel path under test
+    const int threads = cv::getNumThreads();
+    cv::setNumThreads(1);
     cv::erode(input, eroded, kernel);
     cv::dilate(eroded, expected, kernel);
+    cv::setNumThreads(threads);
     ASSERT_EQ(0, cvtest::norm(expected, result, NORM_INF));
     SANITY_CHECK_NOTHING();
 }

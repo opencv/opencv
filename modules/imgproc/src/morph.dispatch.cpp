@@ -1023,6 +1023,11 @@ static void morphOp( int op, InputArray _src, OutputArray _dst,
     _dst.create( src.size(), src.type() );
     Mat dst = _dst.getMat();
 
+    // hal::morph takes raw pointers and an accepted HAL call never reaches the
+    // FilterEngine, so an overlapping source has to be detached before dispatch.
+    src = detachOverlappedSource(src, dst, kernel.size(), normalizeAnchor(anchor, kernel.size()),
+                                 (borderType & BORDER_ISOLATED) != 0);
+
     Point s_ofs;
     Size s_wsz(src.cols, src.rows);
     Point d_ofs;
