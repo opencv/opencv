@@ -189,6 +189,8 @@ static std::string printMethod(int method)
         return "SOLVEPNP_IPPE_SQUARE";
     case 6:
         return "SOLVEPNP_SQPNP";
+    case 7:
+        return "SOLVEPNP_LOP4P";
     default:
         return "Unknown value";
     }
@@ -206,6 +208,7 @@ public:
         eps[SOLVEPNP_IPPE] = 1.0e-2;
         eps[SOLVEPNP_IPPE_SQUARE] = 1.0e-2;
         eps[SOLVEPNP_SQPNP] = 1.0e-2;
+        eps[SOLVEPNP_LOP4P] = 1.0e-2;
 
         totalTestsCount = 1000;
 
@@ -463,6 +466,7 @@ public:
         eps[SOLVEPNP_IPPE] = 1.0e-6;
         eps[SOLVEPNP_IPPE_SQUARE] = 1.0e-6;
         eps[SOLVEPNP_SQPNP] = 1.0e-6;
+        eps[SOLVEPNP_LOP4P] = 1.0e-4;
 
         totalTestsCount = 1000;
 
@@ -509,6 +513,7 @@ protected:
                 epsilon_trans[SOLVEPNP_AP3P] = 1e-4;
                 epsilon_trans[SOLVEPNP_IPPE] = 1e-4;
                 epsilon_trans[SOLVEPNP_IPPE_SQUARE] = 1e-4;
+                epsilon_trans[SOLVEPNP_LOP4P] = 1e-4;
 
                 epsilon_rot[SOLVEPNP_ITERATIVE] = 1e-4;
                 epsilon_rot[SOLVEPNP_EPNP] = 5e-3;
@@ -516,6 +521,7 @@ protected:
                 epsilon_rot[SOLVEPNP_AP3P] = 1e-4;
                 epsilon_rot[SOLVEPNP_IPPE] = 1e-4;
                 epsilon_rot[SOLVEPNP_IPPE_SQUARE] = 1e-4;
+                epsilon_rot[SOLVEPNP_LOP4P] = 1e-4;
             }
         }
 
@@ -538,6 +544,7 @@ protected:
         {
             case SOLVEPNP_P3P:
             case SOLVEPNP_AP3P:
+            case SOLVEPNP_LOP4P:
                 opoints = std::vector<Point3f>(points.begin(), points.begin()+4);
                 break;
             default:
@@ -913,7 +920,7 @@ TEST(Calib3d_SolvePnP, input_type)
             points3dF.push_back(Point3f( tagSize_2, -tagSize_2, 0));
             points3dF.push_back(Point3f(-tagSize_2, -tagSize_2, 0));
         }
-        else if (method == SOLVEPNP_P3P || method == SOLVEPNP_AP3P)
+        else if (method == SOLVEPNP_P3P || method == SOLVEPNP_AP3P || method == SOLVEPNP_LOP4P)
         {
             points3d = vector<Point3d>(points3d_.begin(), points3d_.begin()+4);
             points3dF = vector<Point3f>(points3dF_.begin(), points3dF_.begin()+4);
@@ -1444,7 +1451,7 @@ TEST(Calib3d_SolvePnP, generic)
 
                 vector<Point3d> p3d;
                 vector<Point2d> p2d;
-                if (method == SOLVEPNP_P3P || method == SOLVEPNP_AP3P ||
+                if (method == SOLVEPNP_P3P || method == SOLVEPNP_AP3P || method == SOLVEPNP_LOP4P ||
                     method == SOLVEPNP_IPPE || method == SOLVEPNP_IPPE_SQUARE)
                 {
                     p3d = vector<Point3d>(p3d_.begin(), p3d_.begin()+4);
@@ -1512,7 +1519,7 @@ TEST(Calib3d_SolvePnP, generic)
 
                 vector<Point3f> p3f;
                 vector<Point2f> p2f;
-                if (method == SOLVEPNP_P3P || method == SOLVEPNP_AP3P ||
+                if (method == SOLVEPNP_P3P || method == SOLVEPNP_AP3P || method == SOLVEPNP_LOP4P ||
                     method == SOLVEPNP_IPPE || method == SOLVEPNP_IPPE_SQUARE)
                 {
                     p3f = vector<Point3f>(p3f_.begin(), p3f_.begin()+4);

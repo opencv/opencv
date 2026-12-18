@@ -6,7 +6,7 @@
 #define OPENCV_USAC_USAC_HPP
 
 namespace cv { namespace usac {
-enum EstimationMethod { HOMOGRAPHY=0, FUNDAMENTAL=1, FUNDAMENTAL8=2, ESSENTIAL=3, AFFINE=4, P3P=5, P6P=6, PLANE=7, SPHERE=8};
+enum EstimationMethod { HOMOGRAPHY=0, FUNDAMENTAL=1, FUNDAMENTAL8=2, ESSENTIAL=3, AFFINE=4, P3P=5, P6P=6, PLANE=7, SPHERE=8, LOP4P=9};
 enum VerificationMethod { NULL_VERIFIER=0, SPRT_VERIFIER=1, ASPRT=2 };
 enum ErrorMetric {DIST_TO_LINE=0, SAMPSON_ERR=1, SGD_ERR=2, SYMM_REPR_ERR=3, FORW_REPR_ERR=4, RERPOJ=5, POINT_TO_PLANE=6, POINT_TO_SPHERE=7};
 enum MethodSolver { GEM_SOLVER=0, SVD_SOLVER=1 };
@@ -125,6 +125,17 @@ public:
 class P3PSolver : public MinimalSolver {
 public:
     static Ptr<P3PSolver> create(const Mat &points_, const Mat &calib_norm_pts, const Mat &K);
+};
+
+// Lehavi-Osserman four-point solver (see p4p.hpp), with early rejection of inconsistent samples.
+class LOP4PSolver : public MinimalSolver {
+public:
+    // A sample is rejected before its pose is computed when m * s^2 > max_scaled_error, where m is
+    // its consistency measure and s^2 the mean squared distance between its four unit rays.
+    // m * s^2 grows in proportion to the angular image noise, so max_scaled_error is set from the
+    // inlier threshold in pixels divided by the focal length.
+    static Ptr<LOP4PSolver> create(const Mat &points_, const Mat &calib_norm_pts, const Mat &K,
+                                 double max_scaled_error);
 };
 
 //-------------------------- AFFINE -----------------------
@@ -953,6 +964,13 @@ bool solvePnPRansac( InputArray objectPoints, InputArray imagePoints,
          bool useExtrinsicGuess, int iterationsCount,
          float reprojectionError, double confidence,
          OutputArray inliers, int flags);
+
+// solvePnPRansac with flags == SOLVEPNP_LOP4P: USAC with the four-point solver, without local
+// optimization and with the final polish (see setParameters)
+bool solvePnPRansacLOP4P( InputArray objectPoints, InputArray imagePoints,
+         InputArray cameraMatrix, InputArray distCoeffs,
+         OutputArray rvec, OutputArray tvec, int iterationsCount,
+         float reprojectionError, double confidence, OutputArray inliers);
 
 Mat findEssentialMat( InputArray points1, InputArray points2,
                       InputArray cameraMatrix1,
