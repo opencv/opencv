@@ -41,8 +41,7 @@ PERF_TEST_P(Size_MatType_ThreshType, threshold,
     SANITY_CHECK(dst);
 }
 
-// IPP threshold supports TRUNC/TOZERO/TOZERO_INV only (in place via C1IR for 8U/16S, aliased C1R for 32F);
-// BINARY/BINARY_INV fall back to the same OpenCV code as the threshold test above.
+// BINARY/BINARY_INV are not swept: in place they run the same code as the threshold test above.
 PERF_TEST_P(Size_MatType_ThreshType, threshold_inplace,
             testing::Combine(
                 testing::Values(TYPICAL_MAT_SIZES),
@@ -74,9 +73,7 @@ PERF_TEST_P(Size_MatType_ThreshType, threshold_inplace,
     SANITY_CHECK_NOTHING();
 }
 
-// THRESH_TRUNC|THRESH_OTSU as in opencv-src ippThreshold/ippThreshold_Inplace: IPP computes the Otsu
-// threshold and applies it. IPP has no THRESH_BINARY, so threshold_otsu (BINARY|OTSU) uses IPP for the
-// threshold computation only.
+// Otsu threshold applied with THRESH_TRUNC (threshold_otsu below uses THRESH_BINARY).
 typedef perf::TestBaseWithParam<Size> Size_ThreshOtsuTrunc;
 PERF_TEST_P(Size_ThreshOtsuTrunc, threshold_otsu_trunc, testing::Values(TYPICAL_MAT_SIZES))
 {

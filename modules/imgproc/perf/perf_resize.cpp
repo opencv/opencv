@@ -326,48 +326,56 @@ PERF_TEST_P(MatInfo_Size_Scale_NN, ResizeNNExact,
     SANITY_CHECK_NOTHING();
 }
 
-// Cases of opencv-src ippResize_General: sz1080p, destination size passed explicitly.
+// 1080p, destination size passed explicitly.
 CV_ENUM(ResizeInterGeneral, INTER_LINEAR, INTER_CUBIC, INTER_LANCZOS4)
 typedef tuple<MatType, Size, double, ResizeInterGeneral> MatInfo_Size_Scale_Inter_t;
-typedef TestBaseWithParam<MatInfo_Size_Scale_Inter_t> MatInfo_Size_Scale_Inter;
-
-PERF_TEST_P_(MatInfo_Size_Scale_Inter, resizeGeneral)
+class MatInfo_Size_Scale_Inter : public perf::TestBaseWithParam<MatInfo_Size_Scale_Inter_t>
 {
-    int    type  = get<0>(GetParam());
-    Size   from  = get<1>(GetParam());
-    double scale = get<2>(GetParam());
-    int    inter = get<3>(GetParam());
+protected:
+    void runResize()
+    {
+        int    type  = get<0>(GetParam());
+        Size   from  = get<1>(GetParam());
+        double scale = get<2>(GetParam());
+        int    inter = get<3>(GetParam());
 
-    Size to(saturate_cast<int>(from.width * scale), saturate_cast<int>(from.height * scale));
+        Size to(saturate_cast<int>(from.width * scale), saturate_cast<int>(from.height * scale));
 
-    Mat src(from, type), dst(to, type);
-    declare.in(src, WARMUP_RNG).out(dst);
+        Mat src(from, type), dst(to, type);
+        declare.in(src, WARMUP_RNG).out(dst);
 
-    TEST_CYCLE() cv::resize(src, dst, to, 0, 0, inter);
+        TEST_CYCLE() cv::resize(src, dst, to, 0, 0, inter);
 
-    SANITY_CHECK_NOTHING();
-}
+        SANITY_CHECK_NOTHING();
+    }
+};
 
-INSTANTIATE_TEST_CASE_P(/*nothing*/, MatInfo_Size_Scale_Inter,
+PERF_TEST_P(MatInfo_Size_Scale_Inter, resizeCubicLanczos,
     testing::Combine(
         testing::Values(RESIZE_INTER_TYPES),
         testing::Values(sz1080p),
         testing::Values(0.777, 1.333, 2.0, 0.5, 0.25),
-        ResizeInterGeneral::all()
+        testing::Values((int)INTER_CUBIC, (int)INTER_LANCZOS4)
     )
-);
+)
+{
+    runResize();
+}
 
-// 64F: the IPP suite runs it with INTER_LINEAR only (IPP has no 64F cubic/Lanczos resize).
-INSTANTIATE_TEST_CASE_P(Linear64F, MatInfo_Size_Scale_Inter,
+// INTER_LINEAR, including 64F.
+PERF_TEST_P(MatInfo_Size_Scale_Inter, resizeLinear_scale,
     testing::Combine(
-        testing::Values(CV_64FC1, CV_64FC3, CV_64FC4),
+        testing::Values(RESIZE_INTER_TYPES, CV_64FC1, CV_64FC3, CV_64FC4),
         testing::Values(sz1080p),
         testing::Values(0.777, 1.333, 2.0, 0.5, 0.25),
         testing::Values((int)INTER_LINEAR)
     )
-);
+)
+{
+    runResize();
+}
 
-// Cases of opencv-src ippResize_Affine: sz1080p, scale factors passed instead of the destination size.
+// 1080p, scale factors passed instead of the destination size.
 CV_ENUM(ResizeInterAffine, INTER_LINEAR, INTER_CUBIC)
 typedef tuple<MatType, Size, double, ResizeInterAffine> MatInfo_Size_Scale_InterAffine_t;
 typedef TestBaseWithParam<MatInfo_Size_Scale_InterAffine_t> MatInfo_Size_Scale_InterAffine;
@@ -376,7 +384,7 @@ PERF_TEST_P(MatInfo_Size_Scale_InterAffine, resizeAffine,
             testing::Combine(
                 testing::Values(RESIZE_INTER_TYPES),
                 testing::Values(sz1080p),
-                testing::Values(0.777, 1.333, 2.0, 0.5, 0.25),
+                testing::Values(0.777, 1.333),   // exact scales resolve to the same call as resizeCubicLanczos/resizeLinear_scale
                 ResizeInterAffine::all()
                 ))
 {
