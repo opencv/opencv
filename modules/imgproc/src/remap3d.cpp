@@ -5,9 +5,37 @@
 #include "precomp.hpp"
 #include <cmath>
 #include <functional>
+#include <limits>
 
 namespace cv {
 namespace {
+
+// saturate_cast to an integer type rounds to int first, which overflows for
+// values such as 1e12, so clamp to the destination range before converting.
+template<typename T> static T convertBorderValue(double v)
+{
+    if (std::numeric_limits<T>::is_integer)
+        v = std::min(std::max(v, double(std::numeric_limits<T>::lowest())),
+                     double(std::numeric_limits<T>::max()));
+    return saturate_cast<T>(v);
+}
+
+// A weighted sum of extreme finite doubles can overflow even though the
+// interpolated value lies between the samples. Sum halved samples instead and
+// clamp the result to the sample range.
+static double interpolateHalved(const double* const* samples, const double* weights,
+                                int count, int c)
+{
+    double lo = samples[0][c], hi = lo, half = 0;
+    for (int i = 0; i < count; ++i)
+    {
+        const double s = samples[i][c];
+        lo = std::min(lo, s);
+        hi = std::max(hi, s);
+        half += weights[i] * (s * 0.5);
+    }
+    return std::min(std::max(half * 2, lo), hi);
+}
 
 template<typename T> class Remap3DInvoker : public ParallelLoopBody
 {
@@ -17,7 +45,7 @@ public:
         : src_(src), dst_(dst), map_(map), interpolation_(interpolation), borderMode_(borderMode)
     {
         for (int c = 0; c < 4; ++c)
-            border_[c] = saturate_cast<T>(borderValue[c]);
+            border_[c] = convertBorderValue<T>(borderValue[c]);
     }
 
     void operator()(const Range& range) const CV_OVERRIDE
@@ -69,7 +97,9 @@ public:
                         index[axis][i] = borderMode_ == BORDER_REPLICATE
                             ? std::min(base + i, bounds[axis] - 1) : base + i;
                 }
-                double value[4] = {};
+                double value[4] = {}, weights[8];
+                const T* samples[8];
+                int count = 0;
                 for (int dz = 0; dz < 2; ++dz)
                     for (int dy = 0; dy < 2; ++dy)
                         for (int dx = 0; dx < 2; ++dx)
@@ -84,9 +114,16 @@ public:
                             const T* in = valid ? src_.ptr<T>(sz, sy) + size_t(sx) * cn : border_;
                             for (int c = 0; c < cn; ++c)
                                 value[c] += w * in[c];
+                            samples[count] = in;
+                            weights[count++] = w;
                         }
                 for (int c = 0; c < cn; ++c)
+                {
+                    if constexpr (std::is_same<T, double>::value)
+                        if (!std::isfinite(value[c]))
+                            value[c] = interpolateHalved(samples, weights, count, c);
                     out[c] = saturate_cast<T>(value[c]);
+                }
             }
         }
     }

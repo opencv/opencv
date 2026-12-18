@@ -56,7 +56,7 @@ TEST_P(Remap3DTest, reference_and_strides)
     Mat dstStorage(3, storageSize, type, Scalar::all(0));
     Mat src = storage(roi), map = mapStorage(roi), dst = dstStorage(roi);
     uchar* dstData = dst.data;
-    RNG rng(29768);
+    RNG& rng = theRNG();
     const bool isSigned = depth != CV_8U && depth != CV_16U;
     rng.fill(storage, RNG::UNIFORM, isSigned ? -200 : 0, 200);
     for (int z = 0; z < map.size[0]; ++z)
@@ -180,7 +180,7 @@ TEST(Imgproc_Remap3D, dst_shares_storage_with_input)
 {
     const int size[] = {3, 4, 5};
     Mat src(3, size, CV_32F), map(3, size, CV_32FC3);
-    RNG rng(29903);
+    RNG& rng = theRNG();
     rng.fill(src, RNG::UNIFORM, 0, 200);
     for (int z = 0; z < size[0]; ++z)
         for (int y = 0; y < size[1]; ++y)
@@ -265,6 +265,63 @@ TEST(Imgproc_Remap3D, constant_border_conversion)
     EXPECT_EQ(50, result[0]);
     EXPECT_EQ(saturate_cast<uchar>(177.5), result[1]);
     EXPECT_EQ(70, result[2]);
+}
+
+TEST(Imgproc_Remap3D, dst_alias_with_shape_change)
+{
+    const int size[] = {2, 3, 4}, mapSize[] = {3, 2, 5};
+    Mat map(3, mapSize, CV_32FC3);
+    RNG& rng = theRNG();
+    for (int z = 0; z < mapSize[0]; ++z)
+        for (int y = 0; y < mapSize[1]; ++y)
+            for (int x = 0; x < mapSize[2]; ++x)
+                map.at<Vec3f>(z, y, x) = Vec3f(rng.uniform(0.f, 3.f), rng.uniform(0.f, 2.f),
+                                               rng.uniform(0.f, 1.f));
+
+    // dst is src and gets reallocated to the map's shape
+    Mat vol(3, size, CV_32F), expected;
+    rng.fill(vol, RNG::UNIFORM, 0, 200);
+    cv::remap3D(vol.clone(), expected, map, INTER_LINEAR, BORDER_REPLICATE);
+    cv::remap3D(vol, vol, map, INTER_LINEAR, BORDER_REPLICATE);
+    EXPECT_EQ(0, cvtest::norm(expected, vol, NORM_INF));
+
+    // dst is map and gets retyped from CV_32FC3 to CV_32FC1
+    Mat src(3, size, CV_32F), map2 = map.clone();
+    rng.fill(src, RNG::UNIFORM, 0, 200);
+    cv::remap3D(src, expected, map, INTER_LINEAR, BORDER_REPLICATE);
+    cv::remap3D(src, map2, map2, INTER_LINEAR, BORDER_REPLICATE);
+    EXPECT_EQ(0, cvtest::norm(expected, map2, NORM_INF));
+}
+
+TEST(Imgproc_Remap3D, extreme_border_value)
+{
+    const int size[] = {1, 1, 1};
+    Mat src(3, size, CV_8UC2, Scalar(100, 100));
+    Mat map(3, size, CV_32FC3, Scalar(-5, 0, 0)), dst;
+    cv::remap3D(src, dst, map, INTER_LINEAR, BORDER_CONSTANT, Scalar(1e12, -1e12));
+    EXPECT_EQ(255, dst.at<Vec2b>(0, 0, 0)[0]);
+    EXPECT_EQ(0, dst.at<Vec2b>(0, 0, 0)[1]);
+    Mat src16(3, size, CV_16SC1, Scalar(1)), dst16;
+    cv::remap3D(src16, dst16, map, INTER_NEAREST, BORDER_CONSTANT, Scalar(1e12));
+    EXPECT_EQ(SHRT_MAX, dst16.at<short>(0, 0, 0));
+}
+
+TEST(Imgproc_Remap3D, extreme_double_values)
+{
+    const double big = std::numeric_limits<double>::max();
+    const int size[] = {2, 2, 2}, mapSize[] = {1, 1, 1};
+    Mat map(3, mapSize, CV_32FC3, Scalar(0.1f, 0.3f, 0.7f)), dst;
+    Mat src(3, size, CV_64FC1, Scalar(big));
+    cv::remap3D(src, dst, map, INTER_LINEAR);
+    EXPECT_EQ(big, dst.at<double>(0, 0, 0));
+    src.setTo(Scalar(-big));
+    cv::remap3D(src, dst, map, INTER_LINEAR);
+    EXPECT_EQ(-big, dst.at<double>(0, 0, 0));
+    // The constant border takes part in the overflow-safe sum too.
+    Mat src1(3, mapSize, CV_64FC1, Scalar(big));
+    Mat map1(3, mapSize, CV_32FC3, Scalar(0.5f, 0, 0));
+    cv::remap3D(src1, dst, map1, INTER_LINEAR, BORDER_CONSTANT, Scalar(big));
+    EXPECT_EQ(big, dst.at<double>(0, 0, 0));
 }
 
 TEST(Imgproc_Remap3D, integer_coordinate_ignores_zero_weight_neighbors)
