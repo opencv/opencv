@@ -527,6 +527,12 @@ OCL_TEST_P(Remap_Inplace, Mat)
     Mat dstOverlapRef;
     OCL_OFF(cv::remap(full(overlapSrcRect).clone(), dstOverlapRef, mapRoiX, mapRoiY, interpolation, borderType, Scalar::all(17)));
 
+    Mat overlapParent = full.clone();
+    Mat overlapSrc = overlapParent(overlapSrcRect);
+    Mat overlapDst = overlapParent(overlapDstRect);
+    OCL_OFF(cv::remap(overlapSrc, overlapDst, mapRoiX, mapRoiY, interpolation, borderType, Scalar::all(17)));
+    EXPECT_MAT_NEAR(dstOverlapRef, overlapDst, tol);
+
     UMat uOverlapParent;
     full.copyTo(uOverlapParent);
     UMat uOverlapSrc = uOverlapParent(overlapSrcRect);

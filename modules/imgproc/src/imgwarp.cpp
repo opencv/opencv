@@ -1533,7 +1533,7 @@ static bool ocl_remap(InputArray _src, OutputArray _dst, InputArray _map1, Input
     size_t globalThreads[2] = { (size_t)dst.cols, ((size_t)dst.rows + rowsPerWI - 1) / rowsPerWI };
     if (!k.run(2, globalThreads, NULL, false))
     {
-        if (_src.getUMat().u != origSrc.u)
+        if (_src.isUMat() && _src.getObj() == _dst.getObj() && dst.u != origSrc.u)
             _dst.assign(origSrc);
         return false;
     }
