@@ -377,4 +377,83 @@ TEST(Imgproc_WatershedND, one_dimensional_and_umat_output)
     EXPECT_EQ(0, cvtest::norm(u.getMat(ACCESS_READ), expected, NORM_INF));
 }
 
+typedef testing::TestWithParam<int> Imgproc_WatershedND_Output;  // topography depth
+
+TEST_P(Imgproc_WatershedND_Output, strided_roi_destination)
+{
+    RNG& rng = theRNG();
+    const int sz[] = {4, 5, 6}, bigSz[] = {6, 7, 8};
+    Mat topo(3, sz, GetParam()), markers = Mat::zeros(3, sz, CV_32S);
+    rng.fill(topo, RNG::UNIFORM, 0, 6);
+    markers.at<int>(0, 0, 0) = 1;
+    markers.at<int>(3, 4, 5) = 2;
+    Mat expected;
+    watershedND(topo, markers, expected, noArray(), 2);
+
+    Mat big(3, bigSz, CV_32S, Scalar(-7));
+    const Range roi[] = {Range(1, 5), Range(1, 6), Range(1, 7)};
+    Mat dst = big(roi);
+    ASSERT_FALSE(dst.isContinuous());
+    const uchar* data = dst.data;
+    watershedND(topo, markers, dst, noArray(), 2);
+    EXPECT_EQ(data, dst.data) << "a correctly sized destination must be reused";
+    EXPECT_EQ(0, cvtest::norm(dst, expected, NORM_INF));
+    Mat reference(3, bigSz, CV_32S, Scalar(-7));
+    expected.copyTo(reference(roi));
+    EXPECT_EQ(0, cvtest::norm(big, reference, NORM_INF)) << "voxels outside the destination ROI were written";
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Imgproc_WatershedND_Output, testing::Values(CV_8U, CV_32F));
+
+TEST(Imgproc_WatershedND, umat_alias_changes_type)
+{
+    const int sz[] = {3, 4, 5};
+    Mat topo(3, sz, CV_8U), markers = Mat::zeros(3, sz, CV_32S);
+    theRNG().fill(topo, RNG::UNIFORM, 0, 255);
+    markers.at<int>(0, 0, 0) = 1;
+    markers.at<int>(2, 3, 4) = 2;
+    Mat expected;
+    watershedND(topo, markers, expected);
+
+    UMat u;
+    topo.copyTo(u);
+    watershedND(u, markers, u);  // the output reallocates the input's storage as CV_32S
+    ASSERT_EQ(CV_32S, u.type());
+    EXPECT_EQ(0, cvtest::norm(u.getMat(ACCESS_READ), expected, NORM_INF));
+}
+
+static std::string offsetError(const Mat& topo, const Mat& markers, const Mat& offsets)
+{
+    Mat labels;
+    try
+    {
+        watershedND(topo, markers, labels, noArray(), offsets);
+    }
+    catch (const cv::Exception& e)
+    {
+        return e.err;
+    }
+    return std::string();
+}
+
+TEST(Imgproc_WatershedND, rejects_out_of_range_offsets_with_range_message)
+{
+    Mat topo(4, 4, CV_8U, Scalar(0)), markers(4, 4, CV_32S, Scalar(0));
+    Mat offsets(1, 2, CV_32S, Scalar(0));
+    const int bad[] = {std::numeric_limits<int>::min(), -1025, 1025, std::numeric_limits<int>::max()};
+    for (int v : bad)
+    {
+        offsets.at<int>(0, 1) = v;
+        EXPECT_NE(std::string::npos, offsetError(topo, markers, offsets).find("within [-1024, 1024]")) << "offset=" << v;
+    }
+}
+
+TEST(Imgproc_WatershedND, rejects_oversized_padding)
+{
+    // pad 1024 on 4 axes of length 1: 2049^4 elements
+    const int sz[] = {1, 1, 1, 1};
+    Mat topo(4, sz, CV_8U, Scalar(0)), markers(4, sz, CV_32S, Scalar(0)), labels;
+    EXPECT_THROW(watershedND(topo, markers, labels, noArray(), Mat(1, 4, CV_32S, Scalar(1024))), cv::Exception);
+}
+
 }} // namespace

@@ -80,25 +80,33 @@ struct PaddedGeometry
 // unit cube that differs from the centre along at most `connectivity` axes.
 typedef std::vector<std::vector<int> > Steps;
 
+// Appends, in lexicographic order of the step vectors (axis 0 first, -1 before 0 before +1), the steps
+// that differ from the centre along at least one and at most `connectivity` axes. Prefixes that already
+// use up the budget are only continued with zeros, so nothing outside the requested set is visited.
+static void cubeStepsFrom(int axis, int used, int connectivity, std::vector<int>& step, Steps& result)
+{
+    if (axis == (int)step.size())
+    {
+        if (used > 0)
+            result.push_back(step);
+        return;
+    }
+    for (int v = -1; v <= 1; v++)
+    {
+        const int nowUsed = used + (v != 0);
+        if (nowUsed > connectivity)
+            continue;
+        step[axis] = v;
+        cubeStepsFrom(axis + 1, nowUsed, connectivity, step, result);
+    }
+    step[axis] = 0;
+}
+
 static Steps cubeSteps(int dims, int connectivity)
 {
     Steps result;
-    std::vector<int> step(dims, -1);
-    for (;;)
-    {
-        const int nonzero = (int)std::count_if(step.begin(), step.end(), [](int v) { return v != 0; });
-        if (nonzero > 0 && nonzero <= connectivity)
-            result.push_back(step);
-        int d = dims - 1;
-        for (; d >= 0; d--)
-        {
-            if (++step[d] <= 1)
-                break;
-            step[d] = -1;
-        }
-        if (d < 0)
-            break;
-    }
+    std::vector<int> step(dims, 0);
+    cubeStepsFrom(0, 0, connectivity, step, result);
     return result;
 }
 
@@ -116,7 +124,7 @@ static Steps matrixSteps(const Mat& offsets, int dims)
         CV_Check(r, std::any_of(step.begin(), step.end(), [](int v) { return v != 0; }),
                  "watershedND: a connectivity offset must not be all zeros");
         for (int v : step)
-            CV_Check(v, std::abs(v) <= 1024, "watershedND: connectivity offsets must be within [-1024, 1024]");
+            CV_Check(v, v >= -1024 && v <= 1024, "watershedND: connectivity offsets must be within [-1024, 1024]");
         if (std::find(result.begin(), result.end(), step) == result.end())  // keep the first of duplicates
             result.push_back(step);
     }
@@ -386,22 +394,25 @@ static void watershedNDImpl(InputArray _topography, InputArray _markers, OutputA
         CV_CheckEQ(mask.dims, topography.dims, "watershedND: mask and topography must have the same number of dimensions");
         CV_Assert(std::equal(mask.size.p, mask.size.p + mask.dims, topography.size.p));
     }
+    const bool byMatrix = !_connectivity.empty();
     Steps steps;
-    if (_connectivity.empty() && connectivity > 0)
+    int pad = 1;  // the cube neighbours reach one voxel
+    if (byMatrix)
     {
-        CV_CheckLE(connectivity, topography.dims, "watershedND: connectivity must be in [1, dims]");
-        steps = cubeSteps(topography.dims, connectivity);
-    }
-    else if (_connectivity.empty())
-        CV_Error(Error::StsOutOfRange, "watershedND: connectivity must be in [1, dims]");
-    else
         steps = matrixSteps(_connectivity.getMat(), topography.dims);
+        pad = maxOffset(steps);
+    }
+    else
+        CV_CheckLE(connectivity, topography.dims, "watershedND: connectivity must be in [1, dims]");
+
+    const PaddedGeometry g(topography, pad);  // rejects an oversized volume before any neighbour is built
+    if (!byMatrix)
+        steps = cubeSteps(topography.dims, connectivity);
 
     if (!topography.isContinuous()) topography = topography.clone();
     if (!markers.isContinuous()) markers = markers.clone();
     if (!mask.empty() && !mask.isContinuous()) mask = mask.clone();
 
-    const PaddedGeometry g(topography, maxOffset(steps));
     std::vector<int> lab(g.total, WS_BLOCKED);
     {
         const int* m = markers.ptr<int>();
@@ -431,18 +442,25 @@ static void watershedNDImpl(InputArray _topography, InputArray _markers, OutputA
     default:     floodRanked<double, uint64_t>(topography, lab.data(), g, nb); break;
     }
 
-    // an OutputArray of another kind (UMat, ...) receives the result by copy
-    const bool direct = _labels.kind() == _InputArray::MAT;
+    // The input headers may map the same UMat as the output; release them before the output is created.
+    const int dims = topography.dims;
+    const std::vector<int> shape(topography.size.p, topography.size.p + dims);
+    topography.release();
+    markers.release();
+    mask.release();
+
+    // an OutputArray of another kind (UMat, ...) or a strided ROI receives the result by copy
     Mat labels;
-    if (direct)
+    if (_labels.kind() == _InputArray::MAT)
     {
-        _labels.create(topography.dims, topography.size.p, CV_32S);
+        _labels.create(dims, shape.data(), CV_32S);
         labels = _labels.getMat();
     }
-    else
-        labels.create(topography.dims, topography.size.p, CV_32S);
-    CV_Assert(labels.isContinuous());
-    int* out = labels.ptr<int>();
+    const bool direct = !labels.empty() && labels.isContinuous();
+    Mat packed;
+    if (!direct)
+        packed.create(dims, shape.data(), CV_32S);
+    int* out = direct ? labels.ptr<int>() : packed.ptr<int>();
     const int width = g.size[g.dims - 1];
     g.forEachRow([&](int64 dst, int row)
     {
@@ -450,7 +468,7 @@ static void watershedNDImpl(InputArray _topography, InputArray _markers, OutputA
             out[dst + x] = std::max(lab[row + x], 0);
     });
     if (!direct)
-        labels.copyTo(_labels);
+        packed.copyTo(_labels);
 }
 
 } // namespace
