@@ -200,6 +200,54 @@ TEST_F(fisheyeTest, distortUndistortPoints)
     }
 }
 
+TEST_F(fisheyeTest, undistortPointsNear180Fov)
+{
+    const cv::Matx33d camera(675.6, 0., 966.63333333,
+                            0., 676.3, 641.43333333,
+                            0., 0., 1.);
+    const cv::Vec4d distortion(0.056743, -0.0048614, -0.00011769, -0.00029011);
+    const cv::Point2d invalid(-1000000., -1000000.);
+
+    // The 1.5 rad ray is valid even though its distorted radius exceeds pi/2.
+    const std::vector<cv::Point2d> inside = {cv::Point2d(std::tan(1.5), 0.), cv::Point2d()};
+    std::vector<cv::Point2d> distorted, undistorted;
+    cv::fisheye::distortPoints(inside, distorted, camera, distortion);
+    ASSERT_GT((distorted[0].x - camera(0, 2)) / camera(0, 0), CV_PI / 2);
+
+    // 1.76 has a root beyond 90 degrees; 3 has no root at all for this lens.
+    const std::vector<cv::Point2d> outside = {
+        cv::Point2d(camera(0, 2) + 1.76 * camera(0, 0), camera(1, 2)),
+        cv::Point2d(camera(0, 2) + 3. * camera(0, 0), camera(1, 2))};
+    const std::vector<cv::Point2d> boundary(1, cv::Point2d(CV_PI / 2, 0.));
+    const cv::TermCriteria criteria[] = {
+        cv::TermCriteria(cv::TermCriteria::MAX_ITER | cv::TermCriteria::EPS, 10, 1e-8),
+        cv::TermCriteria(cv::TermCriteria::MAX_ITER, 10, 0.),
+        cv::TermCriteria(cv::TermCriteria::EPS, 0, 1e-8)
+    };
+
+    for (const cv::TermCriteria& criterion : criteria)
+    {
+        SCOPED_TRACE(criterion.type);
+        cv::fisheye::undistortPoints(distorted, undistorted, camera, distortion,
+                                    cv::noArray(), cv::noArray(), criterion);
+        ASSERT_EQ(inside.size(), undistorted.size());
+        EXPECT_NEAR(inside[0].x, undistorted[0].x, 1e-6);
+        EXPECT_NEAR(inside[0].y, undistorted[0].y, 1e-6);
+        EXPECT_EQ(inside[1], undistorted[1]);
+
+        cv::fisheye::undistortPoints(outside, undistorted, camera, distortion,
+                                    cv::noArray(), cv::noArray(), criterion);
+        ASSERT_EQ(outside.size(), undistorted.size());
+        EXPECT_EQ(invalid, undistorted[0]);
+        EXPECT_EQ(invalid, undistorted[1]);
+
+        cv::fisheye::undistortPoints(boundary, undistorted, cv::Matx33d::eye(), cv::Vec4d::all(0.),
+                                    cv::noArray(), cv::noArray(), criterion);
+        ASSERT_EQ(1u, undistorted.size());
+        EXPECT_EQ(invalid, undistorted[0]);
+    }
+}
+
 TEST_F(fisheyeTest, distortUndistortPointsNewCameraFixed)
 {
     int width = imageSize.width;
@@ -1724,40 +1772,41 @@ TEST_F(fisheyeTest, stereoCalibrateWithPerViewTransformations)
 
 TEST_F(fisheyeTest, estimateNewCameraMatrixForUndistortRectify)
 {
-    cv::Size size(1920, 1080);
+    cv::Size size(1920, 960);
 
     cv::Mat K_fullhd(3, 3, cv::DataType<double>::type);
-    K_fullhd.at<double>(0, 0) = 600.44477382;
+    K_fullhd.at<double>(0, 0) = 675.6;
     K_fullhd.at<double>(0, 1) = 0.0;
-    K_fullhd.at<double>(0, 2) = 992.06425788;
+    K_fullhd.at<double>(0, 2) = 966.63333333;
 
     K_fullhd.at<double>(1, 0) = 0.0;
-    K_fullhd.at<double>(1, 1) = 578.99298055;
-    K_fullhd.at<double>(1, 2) = 549.26826242;
+    K_fullhd.at<double>(1, 1) = 676.3;
+    K_fullhd.at<double>(1, 2) = 641.43333333;
 
     K_fullhd.at<double>(2, 0) = 0.0;
     K_fullhd.at<double>(2, 1) = 0.0;
     K_fullhd.at<double>(2, 2) = 1.0;
 
+    // Reference obtained by inverting the fisheye distortion polynomial by bisection at the four edge midpoints.
     cv::Mat K_new_truth(3, 3, cv::DataType<double>::type);
 
-    K_new_truth.at<double>(0, 0) = 387.5118215642316;
+    K_new_truth.at<double>(0, 0) = 641.692922067267;
     K_new_truth.at<double>(0, 1) = 0.0;
-    K_new_truth.at<double>(0, 2) = 1033.936556777084;
+    K_new_truth.at<double>(0, 2) = 1009.889177917602;
 
     K_new_truth.at<double>(1, 0) = 0.0;
-    K_new_truth.at<double>(1, 1) = 373.6673784974842;
-    K_new_truth.at<double>(1, 2) = 538.794152656429;
+    K_new_truth.at<double>(1, 1) = 642.357790399782;
+    K_new_truth.at<double>(1, 2) = 823.825273906473;
 
     K_new_truth.at<double>(2, 0) = 0.0;
     K_new_truth.at<double>(2, 1) = 0.0;
     K_new_truth.at<double>(2, 2) = 1.0;
 
     cv::Mat D_fullhd(4, 1, cv::DataType<double>::type);
-    D_fullhd.at<double>(0, 0) = -0.05090103223466704;
-    D_fullhd.at<double>(1, 0) = 0.030944413642173308;
-    D_fullhd.at<double>(2, 0) = -0.021509225493198905;
-    D_fullhd.at<double>(3, 0) = 0.0043378096628297145;
+    D_fullhd.at<double>(0, 0) = 0.056743;
+    D_fullhd.at<double>(1, 0) = -0.0048614;
+    D_fullhd.at<double>(2, 0) = -0.00011769;
+    D_fullhd.at<double>(3, 0) = -0.00029011;
     cv::Mat E = cv::Mat::eye(3, 3, cv::DataType<double>::type);
 
     cv::Mat K_new(3, 3, cv::DataType<double>::type);
@@ -1765,6 +1814,48 @@ TEST_F(fisheyeTest, estimateNewCameraMatrixForUndistortRectify)
     cv::fisheye::estimateNewCameraMatrixForUndistortRectify(K_fullhd, D_fullhd, size, E, K_new, 0.0, size);
 
     EXPECT_MAT_NEAR(K_new, K_new_truth, 1e-6);
+}
+
+TEST_F(fisheyeTest, estimateNewCameraMatrixForUndistortRectifySingleAxis)
+{
+    const cv::Size sizes[] = {cv::Size(440, 200), cv::Size(200, 440)};
+    const cv::Point2d centers[] = {cv::Point2d(300., 100.), cv::Point2d(100., 300.)};
+    const double theta = std::sqrt(0.8 * 0.8 + 1.);
+    const double focal = 100. * theta / std::tan(theta);
+
+    for (int i = 0; i < 2; ++i)
+    {
+        SCOPED_TRACE(sizes[i]);
+        const cv::Point2d& center = centers[i];
+        const cv::Matx33d camera(100., 0., center.x, 0., 100., center.y, 0., 0., 1.);
+        const cv::Matx33d expected(focal, 0., center.x, 0., focal, center.y, 0., 0., 1.);
+        cv::Matx33d actual;
+
+        // The long axis has one valid midpoint. Only the short axis may contribute.
+        cv::fisheye::estimateNewCameraMatrixForUndistortRectify(camera, cv::Vec4d::all(0.),
+                                                              sizes[i], cv::noArray(), actual);
+        EXPECT_MAT_NEAR(cv::Mat(expected), cv::Mat(actual), 1e-9);
+    }
+
+    // Only the left/right pair survives; the 90 degree roll fisheye::stereoRectify
+    // applies to a vertical rig moves it onto the vertical image axis.
+    const cv::Matx33d camera(800., 0., 960., 0., 250., 540., 0., 0., 1.);
+    const cv::Matx33d roll(0., -1., 0., 1., 0., 0., 0., 0., 1.);
+    cv::Matx33d actual;
+    cv::fisheye::estimateNewCameraMatrixForUndistortRectify(camera, cv::Vec4d::all(0.),
+                                                          cv::Size(1920, 1080), roll, actual);
+    const double f = 540. / std::tan(1.2);
+    const cv::Matx33d expected(f, 0., 960., 0., f / 3.2, 540., 0., 0., 1.);
+    EXPECT_MAT_NEAR(cv::Mat(expected), cv::Mat(actual), 1e-9);
+}
+
+TEST_F(fisheyeTest, estimateNewCameraMatrixForUndistortRectifyNoValidAxis)
+{
+    const cv::Matx33d camera(100., 0., 200., 0., 100., 200., 0., 0., 1.);
+    cv::Matx33d actual;
+    EXPECT_THROW(cv::fisheye::estimateNewCameraMatrixForUndistortRectify(
+                     camera, cv::Vec4d::all(0.), cv::Size(400, 400), cv::noArray(), actual),
+                 cv::Exception);
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
