@@ -1629,6 +1629,8 @@ static void rotateImpl(InputArray _src, OutputArray _dst, int rotateMode)
 void rotate(InputArray _src, OutputArray _dst, int rotateMode)
 {
     CV_Assert(_src.dims() <= 2);
+    CV_Check(rotateMode, rotateMode == ROTATE_90_CLOCKWISE || rotateMode == ROTATE_180 ||
+                         rotateMode == ROTATE_90_COUNTERCLOCKWISE, "Unknown rotate code");
     int angle;
 
     if (_dst.isUMat())
