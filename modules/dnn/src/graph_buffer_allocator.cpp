@@ -84,6 +84,8 @@ struct BufferAllocator
     vector<int> freebufs;
     vector<int> buf_usecounts;
     vector<int> bufidxs;
+    vector<int> viewSources;
+    bool allowViews = false;
     int nbufs = 0;
     // Size-aware mode: bytes per argument and capacity per buffer.
     const vector<size_t>* argSizes = nullptr;
@@ -238,6 +240,9 @@ struct BufferAllocator
         netimpl->useCounts(usecounts);
         size_t nargs = usecounts.size();
         bufidxs.assign(nargs, -1);
+        viewSources.assign(nargs, -1);
+        allowViews = netimpl->preferableBackend == DNN_BACKEND_OPENCV &&
+                     netimpl->preferableTarget == DNN_TARGET_CPU;
         nbufs = 0;
         freebufs.clear();
         buf_usecounts.clear();
@@ -248,6 +253,12 @@ struct BufferAllocator
     void apply()
     {
         netimpl->bufidxs = bufidxs;
+        // a former view may now be a TEMP with a buffer, which argTensor() needs to find empty
+        std::vector<Mat>& tensors = netimpl->__tensors__;
+        for (size_t i = 0; i < netimpl->viewSources.size() && i < tensors.size(); i++)
+            if (netimpl->viewSources[i] >= 0)
+                tensors[i].release();
+        netimpl->viewSources = viewSources;
         netimpl->buffers.assign(nbufs, Mat());
     }
 
@@ -310,8 +321,28 @@ struct BufferAllocator
                 layer->alwaysSupportInplace()) {
                 CV_Assert(ninputs >= 1);
                 Arg inp0 = inputs[0];
-                inplace = netimpl->argKind(inp0) == DNN_ARG_TEMP && usecounts[inp0.idx] == 1;
+                // a view has no buffer of its own, so nothing may write into it in place
+                inplace = netimpl->argKind(inp0) == DNN_ARG_TEMP && usecounts[inp0.idx] == 1 &&
+                          bufidxs[inp0.idx] >= 0;
                 reuseArg = inp0;
+            }
+
+            /*
+             A Reshape of a model input or output, whose memory stays put for the whole run, can
+             view that memory instead of copying it into a buffer; so can a Reshape of such a view.
+             Their other users still read them, so this is not the in-place case above.
+             */
+            bool isView = false;
+            if (allowViews && !isSubGraph && ninputs >= 1 && noutputs == 1 &&
+                dynamic_cast<Reshape2Layer*>(layer.get()) &&
+                netimpl->argKind(outputs[0]) == DNN_ARG_TEMP && bufidxs[outputs[0].idx] < 0) {
+                Arg inp0 = inputs[0];
+                ArgKind k = netimpl->argKind(inp0);
+                if (k == DNN_ARG_INPUT || k == DNN_ARG_OUTPUT ||
+                    (k == DNN_ARG_TEMP && viewSources[inp0.idx] >= 0)) {
+                    viewSources[outputs[0].idx] = inp0.idx;
+                    isView = true;
+                }
             }
 
             /*
@@ -322,7 +353,7 @@ struct BufferAllocator
              */
             //if (layer->type == "Softmax")
             //    putchar('.');
-            if (noutputs > 0) {
+            if (noutputs > 0 && !isView) {
                 Arg out0 = outputs[0];
                 if (inplace &&
                     noutputs == 1 &&

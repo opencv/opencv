@@ -459,13 +459,24 @@ ArgKind Net::Impl::argKind(Arg arg) const
 Mat& Net::Impl::argTensor(Arg arg) const
 {
     const ArgData& adata = argData(arg);
-    if (adata.kind == DNN_ARG_TEMP) {
+    if (adata.kind == DNN_ARG_TEMP && !isViewArg(arg)) {
         CV_Assert(__tensors__.at(arg.idx).empty());
         int bufidx = bufidxs.at(arg.idx);
         CV_Assert(bufidx >= 0);
         return const_cast<Mat&>(buffers.at(bufidx));
     }
     return const_cast<Mat&>(__tensors__.at(arg.idx));
+}
+
+void Net::Impl::bindView(Arg view)
+{
+    Mat& t = __tensors__.at(view.idx);
+    const Mat& src = argTensor(Arg(viewSources[view.idx]));
+    // a reshape of a continuous tensor is the same bytes; fit() then only changes the header
+    if (!src.empty() && src.isContinuous() && src.size.layout != DATA_LAYOUT_BLOCK)
+        t = src;
+    else
+        t.release();
 }
 
 Arg Net::Impl::getArg(const std::string& name)
@@ -893,6 +904,8 @@ void Net::Impl::allocateLayerOutputs(
     for (size_t i = 0; i < noutputs; i++) {
         Arg out = layer->outputs[i];
         if (useBufferPool) {
+            if (isViewArg(out))
+                bindView(out);
             Mat& out_t = argTensor(out);
             out_t.fit(outShapes[i], outTypes[i]);
             outputs[i] = out_t;
@@ -1079,15 +1092,7 @@ void Net::Impl::forwardWithSingleOutput(const std::string& outname, OutputArrayO
 #ifdef HAVE_CUDA
             cudaDownloadArg(targetArg, argTensor(targetArg));
 #endif
-            const ArgData& adata = args.at(targetArg.idx);
-            Mat result;
-            if (adata.kind == DNN_ARG_TEMP) {
-                int bufidx = bufidxs.at(targetArg.idx);
-                CV_Assert(bufidx >= 0 && bufidx < (int)buffers.size());
-                result = buffers[bufidx];
-            } else {
-                result = __tensors__.at(targetArg.idx);
-            }
+            Mat result = argTensor(targetArg);
             if (result.shape().layout == DATA_LAYOUT_BLOCK) {
                 Mat converted;
                 transformLayout(result, converted, originalLayout, originalLayout, defaultC0);
@@ -1318,14 +1323,7 @@ void Net::Impl::forwardWithMultipleOutputsPerLayer(std::vector<std::vector<Mat> 
 #ifdef HAVE_CUDA
                 cudaDownloadArg(Arg(idx), argTensor(Arg(idx)));
 #endif
-                const ArgData& adata = args.at(idx);
-                if (adata.kind == DNN_ARG_TEMP) {
-                    int bufidx = bufidxs.at(idx);
-                    CV_Assert(bufidx >= 0 && bufidx < (int)buffers.size());
-                    result = buffers[bufidx];
-                } else {
-                    result = __tensors__.at(idx);
-                }
+                result = argTensor(Arg(idx));
             }
             if (result.shape().layout == DATA_LAYOUT_BLOCK) {
                 Mat converted;
@@ -1900,6 +1898,8 @@ void Net::Impl::forwardGraph(Ptr<Graph>& graph, InputArrayOfArrays inputs_,
             outMats.resize(noutputs);
             for (i = 0; i < noutputs; i++) {
                 Arg out = outputs[i];
+                if (isViewArg(out))
+                    bindView(out);
                 outMats[i] = argTensor(out);
             }
             tempMats = scratchBufs;
@@ -1996,6 +1996,11 @@ void Net::Impl::forwardGraph(Ptr<Graph>& graph, InputArrayOfArrays inputs_,
                     for (int i = 0; i < n_accum; i++)
                         history[i].push_back(outputs[1 + n_state + i].clone());
                 }
+                // with no iteration the state is still the inputs, whose memory must not become
+                // an output buffer that later layers write
+                if (iter == 0)
+                    for (Mat& s : state)
+                        s = s.clone();
 
                 outMats.assign(state.begin(), state.end());
                 outMats.resize(n_state + n_accum);
@@ -2069,8 +2074,9 @@ void Net::Impl::forwardGraph(Ptr<Graph>& graph, InputArrayOfArrays inputs_,
                 }
                 CV_Assert(T >= 0);
 
+                // with no iteration the state is returned as is, so copy the inputs as Loop does
                 std::vector<Mat> state(S);
-                for (int i = 0; i < S; i++) state[i] = inpMats[i];
+                for (int i = 0; i < S; i++) state[i] = T == 0 ? inpMats[i].clone() : inpMats[i];
 
                 std::vector<std::vector<Mat> > history(K);
                 std::vector<Mat> inputs(bodyNIn), outputs;
@@ -2117,7 +2123,9 @@ void Net::Impl::forwardGraph(Ptr<Graph>& graph, InputArrayOfArrays inputs_,
             //checkRange(m, false);
             adata.type = m.type();
             adata.shape = m.shape();
-            if (adata.kind == DNN_ARG_TEMP) {
+            if (isViewArg(out)) {
+                __tensors__.at(out.idx) = m;
+            } else if (adata.kind == DNN_ARG_TEMP) {
                 int bufidx = bufidxs.at(out.idx);
                 Mat& buf = buffers.at(bufidx);
 

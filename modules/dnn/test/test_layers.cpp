@@ -4387,6 +4387,39 @@ TEST(Layer_If, subgraph_name_scoping)
     }
 }
 
+// With no iteration, the Loop or Scan returns its state, a Reshape of the model input. Later
+// layers write into the output's buffer and then read the input again
+static void testZeroTripState(const std::string& kind, const std::vector<int>& trips)
+{
+    const std::string model = "dnn/onnx/models/" + kind + "_zero_trip_reshape_input.onnx";
+    Net net = readNetFromONNX(findDataFile(model), ENGINE_OPENCV);
+    Mat x(2, 3, CV_32F);
+    randu(x, -1.f, 1.f);
+    Mat r = x.reshape(1, 1);
+    for (int t : trips) {
+        net.setInput(x, "X");
+        if (kind == "loop") {
+            Mat m(std::vector<int>(), CV_64S);
+            m.at<int64_t>(0) = t;
+            net.setInput(m, "M");
+        }
+        Mat ref = 4 * (r + t + 10) + 20 + 3 * r;
+        normAssert(ref, net.forward().reshape(1, 1),
+                   cv::format("%s, %d iterations", kind.c_str(), t).c_str());
+    }
+}
+
+// a zero-trip run must not leave the input's memory in a buffer that later runs write
+TEST(Layer_Loop, zero_trip_keeps_input)
+{
+    testZeroTripState("loop", {0, 1, 2, 0});
+}
+
+TEST(Layer_Scan, zero_length_keeps_input)
+{
+    testZeroTripState("scan", {0, 0});
+}
+
 TEST(Layer_Size, onnx_1d)
 {
     const std::string modelname = findDataFile("dnn/onnx/models/test_size_1d_model.onnx", true);
