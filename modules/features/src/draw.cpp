@@ -264,12 +264,17 @@ void drawMatches( InputArray img1, const std::vector<KeyPoint>& keypoints1,
     // draw matches
     for( size_t i = 0; i < matches1to2.size(); i++ )
     {
+        // a longer mask row is harmless, its extra entries are not used
+        if( !matchesMask.empty() && matchesMask[i].size() < matches1to2[i].size() )
+            CV_Error( Error::StsBadSize, "matchesMask[i] must not be shorter than matches1to2[i]" );
         for( size_t j = 0; j < matches1to2[i].size(); j++ )
         {
             int i1 = matches1to2[i][j].queryIdx;
             int i2 = matches1to2[i][j].trainIdx;
             if( matchesMask.empty() || matchesMask[i][j] )
             {
+                CV_Assert(i1 >= 0 && i1 < static_cast<int>(keypoints1.size()));
+                CV_Assert(i2 >= 0 && i2 < static_cast<int>(keypoints2.size()));
                 const KeyPoint &kp1 = keypoints1[i1], &kp2 = keypoints2[i2];
                 _drawMatch( outImg, outImg1, outImg2, kp1, kp2, matchColor, flags, 1 );
             }
