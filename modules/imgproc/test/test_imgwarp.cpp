@@ -2021,13 +2021,17 @@ INSTANTIATE_TEST_CASE_P(/**/, Imgproc_RemapSharedMaps, testing::Combine(
 // The generic kernels split rows into tasks by channel-weighted work: the result must not depend
 // on the number of threads, from images below one task per thread to images above it.
 enum WarpOp { WARP_OP_REMAP, WARP_OP_AFFINE, WARP_OP_PERSPECTIVE };
-typedef testing::TestWithParam<tuple<perf::MatType, int, int, int>> Imgproc_WarpThreadCount;
+typedef testing::TestWithParam<tuple<int, int, int, int>> Imgproc_WarpThreadCount;
 
 TEST_P(Imgproc_WarpThreadCount, same_result_for_any_number_of_threads)
 {
     const int type = get<0>(GetParam()), side = get<1>(GetParam()), op = get<2>(GetParam()), interpolation = get<3>(GetParam());
     const Size size(side, side + 3);
-    const int savedThreads = getNumThreads();
+    struct ThreadsGuard
+    {
+        const int saved = getNumThreads();
+        ~ThreadsGuard() { setNumThreads(saved); }
+    } threadsGuard;
     Mat src(size, type), mapx(size, CV_32FC1), mapy(size, CV_32FC1);
     theRNG().fill(src, RNG::UNIFORM, 0, 256);
     theRNG().fill(mapx, RNG::UNIFORM, -5.f, (float)size.width + 5.f);
@@ -2051,7 +2055,6 @@ TEST_P(Imgproc_WarpThreadCount, same_result_for_any_number_of_threads)
         else
             EXPECT_EQ(0, cvtest::norm(dst, expected, NORM_INF)) << "threads=" << threads;
     }
-    setNumThreads(savedThreads);
 }
 
 INSTANTIATE_TEST_CASE_P(/**/, Imgproc_WarpThreadCount, testing::Combine(

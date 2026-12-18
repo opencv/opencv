@@ -1222,15 +1222,15 @@ typedef void (*RemapFunc)(const Mat& _src, Mat& _dst, const Mat& _xy,
                           const Mat& _fxy, const void* _wtab,
                           int borderType, const Scalar& _borderValue, const Point& _offset);
 
-// Number of tasks for the row-parallel loop of the generic warp kernels. Counting pixels only
-// (one task per 65536) leaves a 256x256 image of any channel count on one thread, although a pixel
-// of a 5-channel image costs several times as much. An image that already has a task per thread
-// keeps that count; a smaller one is split by samples (pixels times channels) into up to two tasks
-// per thread, never below 32768 samples a task.
+// Number of tasks for the row-parallel loop of the warp kernels. Counting pixels only (one task per
+// 65536) leaves a 256x256 image with 5 or more channels on one thread, although a pixel of such an
+// image costs several times as much. An image that already has a task per thread keeps that count;
+// a smaller one with more than 4 channels is split by samples (pixels times channels) into up to two
+// tasks per thread, never below 32768 samples a task. Images with 1 to 4 channels keep the pixel count.
 static double warpStripes(const Mat& dst)
 {
     const double tasks = dst.total()/(double)(1<<16), threads = getNumThreads();
-    if (tasks >= threads)
+    if (tasks >= threads || dst.channels() <= 4)
         return tasks;
     return std::max(tasks, std::min(2.*threads, (double)dst.total() * dst.channels() / (double)(1<<15)));
 }
