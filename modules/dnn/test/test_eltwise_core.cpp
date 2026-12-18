@@ -304,7 +304,7 @@ TEST_P(Layer_Test_Eltwise2Int8, RoundHalfToEven)
     lp.set("input_scales", DictValue::arrayReal(scales, 2));
     lp.set("input_zeropoints", DictValue::arrayInt(zeropoints, 2));
 
-    const int n = 256;
+    const int n = 256 * 64;  // long enough for the 8-wide loop with many threads
     Mat a(1, n, depth), b(1, n, depth, Scalar(0));
     for (int i = 0; i < n; i++)
     {
