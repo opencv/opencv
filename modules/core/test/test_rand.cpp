@@ -610,13 +610,14 @@ TEST(Core_RNGFast, fills_match_scalar_model)
         for (int i = 0; i < n; i++)
             ASSERT_EQ(-1000 + (int)(((uint64)ref[i] * 6000) >> 32), m.at<int>(i)) << i;
     }
-    {   // float uniform: 24 bits scaled with one fused multiply-add
+    {   // float uniform: 24 bits scaled by a multiply and then an add, each rounded to float
         Mat m(1, n, CV_32FC1);
         RNGFast(seed).fill(m, RNG::UNIFORM, -2, 3);
         const float scale = 5.f * (1.f / 16777216.f);
         for (int i = 0; i < n; i++)
         {
-            const float x = std::fmaf((float)(int)(ref[i] >> 8), scale, -2.f);
+            volatile float prod = (float)(int)(ref[i] >> 8) * scale;   // volatile: no fused multiply-add
+            const float x = prod + -2.f;
             ASSERT_EQ(x, m.at<float>(i)) << i;
         }
     }
@@ -639,7 +640,7 @@ TEST(Core_RNGFast, output_is_identical_on_all_cpu_targets)
         std::memcpy(&u, uf.ptr<float>() + i, 4);
         h = (h ^ u) * 1099511628211ULL;
     }
-    EXPECT_EQ((uint64)2128209107289840142ULL, h);
+    EXPECT_EQ((uint64)16841210285596369521ULL, h);
 }
 
 typedef testing::TestWithParam<int> Core_RNGFast_Depth;

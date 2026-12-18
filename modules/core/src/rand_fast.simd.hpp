@@ -18,7 +18,8 @@ FillFastFunc getFillFastFunc();
 #ifndef CV_CPU_OPTIMIZATION_DECLARATIONS_ONLY
 
 // The float code below must round exactly like the scalar reference on every target, so it uses
-// only IEEE add, mul, sqrt, min and conversions and must never be contracted into FMA.
+// only IEEE add, mul, sqrt, min and conversions. Every a * b + c is a separate multiply and add and
+// must never be contracted into a fused multiply-add, which would round differently.
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC optimize ("fp-contract=off")
 #endif
@@ -46,10 +47,6 @@ static const unsigned LOG_BIAS_E = LOG_BIAS + (24u << 23);     // also folds the
 static const float LN2 = 0.693147180559945f;
 static const float HALF_PI_2M32 = 1.5707963267948966f * (1.f / 4294967296.f);   // (pi/2) * 2^-32
 
-// All float formulas use fused multiply-add where they write fma. The result of a fused multiply-add
-// is exactly defined, so scalar, SSE, AVX2, AVX-512 and NEON agree; targets without a hardware
-// instruction compute it lane by lane with std::fmaf.
-
 // ln(x) - 24 ln 2 for a float x in [1, 2^24] (an integer converted to float).
 static inline float logScalar(float x)
 {
@@ -57,17 +54,17 @@ static inline float logScalar(float x)
     const float e = (float)(i >> 23);
     const float t = bitsToFloat(((unsigned)i & 0x007FFFFFu) + LOG_BIAS) - 1.f;
     float p = -1.0224164155583605E-1f;
-    p = std::fmaf(p, t, 1.6141166690071112E-1f);
-    p = std::fmaf(p, t, -1.7166913146024226E-1f);
-    p = std::fmaf(p, t, 1.9910239593369033E-1f);
-    p = std::fmaf(p, t, -2.4980573693407318E-1f);
-    p = std::fmaf(p, t, 3.3334690974340320E-1f);
+    p = p * t + 1.6141166690071112E-1f;
+    p = p * t - 1.7166913146024226E-1f;
+    p = p * t + 1.9910239593369033E-1f;
+    p = p * t - 2.4980573693407318E-1f;
+    p = p * t + 3.3334690974340320E-1f;
     const float z = t * t;
     const float tz = t * z;
     float y = tz * p;
-    y = std::fmaf(z, -0.5f, y);
+    y = z * -0.5f + y;
     y = t + y;
-    return std::fmaf(e, LN2, y);
+    return e * LN2 + y;
 }
 
 // Box-Muller on two words; cosOut/sinOut are the two normals scaled by sigma (negTwoSigma2 = -2 sigma^2).
@@ -82,20 +79,20 @@ static inline void normalPairScalar(unsigned wu, unsigned wv, float negTwoSigma2
     const unsigned v = wv + 0x20000000u;
     const float y = (float)(int)((v << 2) ^ 0x80000000u) * HALF_PI_2M32;
     const float z = y * y;
-    float sp = std::fmaf(-1.9515295891E-4f, z, 8.3321608736E-3f);
-    sp = std::fmaf(sp, z, -1.6666654611E-1f);
+    float sp = -1.9515295891E-4f * z + 8.3321608736E-3f;
+    sp = sp * z - 1.6666654611E-1f;
     const float yz = y * z;
-    const float sv = std::fmaf(yz, sp, y);
-    const float cp = std::fmaf(-1.3652449768105442E-3f, z, 4.1661278600789275E-2f);
+    const float sv = yz * sp + y;
+    const float cp = -1.3652449768105442E-3f * z + 4.1661278600789275E-2f;
     const float zz = z * z;
-    const float h = std::fmaf(z, -0.5f, 1.f);
-    const float cs = std::fmaf(zz, cp, h);
+    const float h = z * -0.5f + 1.f;
+    const float cs = zz * cp + h;
 
     const bool swap = (v & 0x40000000u) != 0;
     const unsigned cb = floatToBits(swap ? sv : cs) ^ ((v ^ (v << 1)) & 0x80000000u);
     const unsigned sb = floatToBits(swap ? cs : sv) ^ (v & 0x80000000u);
-    cosOut = std::fmaf(bitsToFloat(cb), r, mean);
-    sinOut = std::fmaf(bitsToFloat(sb), r, mean);
+    cosOut = bitsToFloat(cb) * r + mean;
+    sinOut = bitsToFloat(sb) * r + mean;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -151,20 +148,6 @@ struct Gen
     }
 };
 
-// Fused multiply-add with a defined result on every target.
-#if CV_FMA3 || (CV_NEON && CV_SIMD128_64F)
-static inline v_float32 fmaV(const v_float32& a, const v_float32& b, const v_float32& c) { return v_fma(a, b, c); }
-#else
-static inline v_float32 fmaV(const v_float32& a, const v_float32& b, const v_float32& c)
-{
-    float A[VL], B[VL], C[VL];
-    v_store(A, a); v_store(B, b); v_store(C, c);
-    for (int i = 0; i < VL; i++)
-        A[i] = std::fmaf(A[i], B[i], C[i]);
-    return vx_load(A);
-}
-#endif
-
 // Correctly rounded square root. The 32-bit NEON v_sqrt is a reciprocal-estimate iteration that is not.
 #if CV_NEON && !CV_SIMD128_64F
 static inline v_float32 sqrtV(const v_float32& a)
@@ -187,16 +170,16 @@ static inline v_float32 logVec(const v_float32& x)
     const v_float32 t = v_sub(v_reinterpret_as_f32(v_add(v_and(i, vx_setall_s32(0x007FFFFF)), vx_setall_s32((int)LOG_BIAS))),
                               vx_setall_f32(1.f));
     v_float32 p = vx_setall_f32(-1.0224164155583605E-1f);
-    p = fmaV(p, t, vx_setall_f32(1.6141166690071112E-1f));
-    p = fmaV(p, t, vx_setall_f32(-1.7166913146024226E-1f));
-    p = fmaV(p, t, vx_setall_f32(1.9910239593369033E-1f));
-    p = fmaV(p, t, vx_setall_f32(-2.4980573693407318E-1f));
-    p = fmaV(p, t, vx_setall_f32(3.3334690974340320E-1f));
+    p = v_add(v_mul(p, t), vx_setall_f32(1.6141166690071112E-1f));
+    p = v_add(v_mul(p, t), vx_setall_f32(-1.7166913146024226E-1f));
+    p = v_add(v_mul(p, t), vx_setall_f32(1.9910239593369033E-1f));
+    p = v_add(v_mul(p, t), vx_setall_f32(-2.4980573693407318E-1f));
+    p = v_add(v_mul(p, t), vx_setall_f32(3.3334690974340320E-1f));
     const v_float32 z = v_mul(t, t);
     v_float32 y = v_mul(v_mul(t, z), p);
-    y = fmaV(z, vx_setall_f32(-0.5f), y);
+    y = v_add(v_mul(z, vx_setall_f32(-0.5f)), y);
     y = v_add(t, y);
-    return fmaV(e, vx_setall_f32(LN2), y);
+    return v_add(v_mul(e, vx_setall_f32(LN2)), y);
 }
 
 #endif // CV_RNGFAST_SIMD
@@ -256,7 +239,7 @@ struct UniformF32
     }
     static inline float conv(unsigned w, float lo, float scale, float hiPrev)
     {
-        const float x = std::fmaf((float)(int)(w >> 8), scale, lo);
+        const float x = (float)(int)(w >> 8) * scale + lo;
         return x < hiPrev ? x : hiPrev;
     }
     void scalar(const unsigned* buf, int w0, size_t cnt, float* dst) const
@@ -276,7 +259,7 @@ struct UniformF32
             for (int g = 0; g < G; g++)
             {
                 v_float32 f = v_cvt_f32(v_reinterpret_as_s32(v_shr<8>(w[g])));
-                v_float32 x = v_min(fmaV(f, vsc, vlo), vhi);
+                v_float32 x = v_min(v_add(v_mul(f, vsc), vlo), vhi);
                 v_store(dst + g * VL, x);
             }
         }
@@ -337,17 +320,17 @@ struct NormalF32
                 v_uint32 v1 = v_shl<1>(v);
                 v_float32 y = v_mul(v_cvt_f32(v_reinterpret_as_s32(v_xor(v_shl<2>(v), signbit))), vC);
                 v_float32 z = v_mul(y, y);
-                v_float32 sp = fmaV(vx_setall_f32(-1.9515295891E-4f), z, vx_setall_f32(8.3321608736E-3f));
-                sp = fmaV(sp, z, vx_setall_f32(-1.6666654611E-1f));
-                v_float32 sv = fmaV(v_mul(y, z), sp, y);
-                v_float32 cp = fmaV(vx_setall_f32(-1.3652449768105442E-3f), z, vx_setall_f32(4.1661278600789275E-2f));
-                v_float32 cs = fmaV(v_mul(z, z), cp, fmaV(z, vhalf, vone));
+                v_float32 sp = v_add(v_mul(vx_setall_f32(-1.9515295891E-4f), z), vx_setall_f32(8.3321608736E-3f));
+                sp = v_add(v_mul(sp, z), vx_setall_f32(-1.6666654611E-1f));
+                v_float32 sv = v_add(v_mul(v_mul(y, z), sp), y);
+                v_float32 cp = v_add(v_mul(vx_setall_f32(-1.3652449768105442E-3f), z), vx_setall_f32(4.1661278600789275E-2f));
+                v_float32 cs = v_add(v_mul(v_mul(z, z), cp), v_add(v_mul(z, vhalf), vone));
 
                 v_float32 swap = v_reinterpret_as_f32(v_shr<31>(v_reinterpret_as_s32(v1)));
                 v_uint32 cb = v_xor(v_reinterpret_as_u32(v_select(swap, sv, cs)), v_and(v_xor(v, v1), signbit));
                 v_uint32 sb = v_xor(v_reinterpret_as_u32(v_select(swap, cs, sv)), v_and(v, signbit));
-                v_store(dst + g * VL, fmaV(v_reinterpret_as_f32(cb), r, vmean));
-                v_store(dst + LANES + g * VL, fmaV(v_reinterpret_as_f32(sb), r, vmean));
+                v_store(dst + g * VL, v_add(v_mul(v_reinterpret_as_f32(cb), r), vmean));
+                v_store(dst + LANES + g * VL, v_add(v_mul(v_reinterpret_as_f32(sb), r), vmean));
             }
         }
         gen.save(st);
