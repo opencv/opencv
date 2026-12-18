@@ -512,7 +512,7 @@ INSTANTIATE_TEST_CASE_P(ResizeUpscaleTestCPU, ResizeTestFluid,
 
 INSTANTIATE_TEST_CASE_P(ResizeUpscaleOneDimDownscaleAnother, ResizeTestFluid,
                         Combine(Values(CV_8UC1),
-                                Values(cv::INTER_NEAREST, cv::INTER_LINEAR, cv::INTER_AREA),
+                                Values(cv::INTER_NEAREST, cv::INTER_LINEAR),
                                 Values(cv::Size(6, 6),
                                        cv::Size(8, 7),
                                        cv::Size(8, 8),

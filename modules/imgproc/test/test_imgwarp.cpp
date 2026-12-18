@@ -1275,6 +1275,49 @@ TEST(Imgproc_resize_area, regression)
     check_resize_area<ushort>(expected, actual, 1.0);
 }
 
+TEST(Imgproc_resize_area, mixed_axis_matches_sequential)
+{
+    const cv::Size sourceSizes[] = {
+        cv::Size(127, 83), cv::Size(193, 109), cv::Size(151, 97), cv::Size(211, 137)
+    };
+    cv::RNG& rng = cv::theRNG();
+
+    for (int i = 0; i < 4; ++i)
+    {
+        const cv::Size srcSize = sourceSizes[i];
+        cv::Mat src(srcSize, CV_32FC3);
+        rng.fill(src, cv::RNG::UNIFORM, -1.0f, 1.0f);
+
+        // Shrink horizontally and enlarge vertically with non-integer ratios.
+        const cv::Size horizontalShrink(
+            (srcSize.width * (i + 2)) / (2 * i + 5),
+            static_cast<int>(srcSize.height * (1.35 + 0.11 * i)));
+        cv::Mat horizontalThenVertical, horizontalIntermediate;
+        cv::resize(src, horizontalIntermediate,
+                   cv::Size(horizontalShrink.width, srcSize.height), 0, 0, cv::INTER_AREA);
+        cv::resize(horizontalIntermediate, horizontalThenVertical,
+                   horizontalShrink, 0, 0, cv::INTER_AREA);
+        cv::Mat horizontalMixed;
+        cv::resize(src, horizontalMixed, horizontalShrink, 0, 0, cv::INTER_AREA);
+        EXPECT_LE(cv::norm(horizontalMixed, horizontalThenVertical, cv::NORM_INF), 2e-5)
+            << "horizontal shrink source=" << srcSize << " destination=" << horizontalShrink;
+
+        // Shrink vertically and enlarge horizontally with non-integer ratios.
+        const cv::Size verticalShrink(
+            static_cast<int>(srcSize.width * (1.42 + 0.09 * i)),
+            (srcSize.height * (i + 2)) / (2 * i + 5));
+        cv::Mat verticalThenHorizontal, verticalIntermediate;
+        cv::resize(src, verticalIntermediate,
+                   cv::Size(srcSize.width, verticalShrink.height), 0, 0, cv::INTER_AREA);
+        cv::resize(verticalIntermediate, verticalThenHorizontal,
+                   verticalShrink, 0, 0, cv::INTER_AREA);
+        cv::Mat verticalMixed;
+        cv::resize(src, verticalMixed, verticalShrink, 0, 0, cv::INTER_AREA);
+        EXPECT_LE(cv::norm(verticalMixed, verticalThenHorizontal, cv::NORM_INF), 2e-5)
+            << "vertical shrink source=" << srcSize << " destination=" << verticalShrink;
+    }
+}
+
 CV_ENUM(MultiChannelResizeInter, cv::INTER_LINEAR, cv::INTER_AREA);
 typedef testing::TestWithParam<testing::tuple<MultiChannelResizeInter, int>> Imgproc_ResizeMultiChannel;
 
@@ -1289,23 +1332,32 @@ TEST_P(Imgproc_ResizeMultiChannel, smoke)
     std::vector<cv::Mat> srcChannels;
     cv::split(src, srcChannels);
 
-    cv::Size dsize = (mode == cv::INTER_LINEAR) ? cv::Size(32, 32) : cv::Size(31, 31);
+    std::vector<cv::Size> sizes;
+    sizes.push_back(mode == cv::INTER_LINEAR ? cv::Size(32, 32) : cv::Size(31, 31));
 
-    cv::Mat dstMulti;
-    ASSERT_NO_THROW(cv::resize(src, dstMulti, dsize, 0, 0, mode));
-    EXPECT_EQ(dstMulti.channels(), cn);
-    EXPECT_EQ(dstMulti.size(), dsize);
+    if (mode == cv::INTER_AREA)
+        sizes.push_back(cv::Size(31, 96));
 
-    std::vector<cv::Mat> dstChannels(cn);
-    for (int i = 0; i < cn; i++)
-        cv::resize(srcChannels[i], dstChannels[i], dsize, 0, 0, mode);
+    for (size_t s = 0; s < sizes.size(); s++)
+    {
+        cv::Size dsize = sizes[s];
 
-    cv::Mat dstMerged;
-    cv::merge(dstChannels, dstMerged);
+        cv::Mat dstMulti;
+        ASSERT_NO_THROW(cv::resize(src, dstMulti, dsize, 0, 0, mode));
+        EXPECT_EQ(dstMulti.channels(), cn);
+        EXPECT_EQ(dstMulti.size(), dsize);
 
-    EXPECT_LE(cv::norm(dstMulti, dstMerged, cv::NORM_INF), 1)
-        << "Multi-channel resize (cn=" << cn << ", mode=" << mode
-        << ") does not match per-channel resize";
+        std::vector<cv::Mat> dstChannels(cn);
+        for (int i = 0; i < cn; i++)
+            cv::resize(srcChannels[i], dstChannels[i], dsize, 0, 0, mode);
+
+        cv::Mat dstMerged;
+        cv::merge(dstChannels, dstMerged);
+
+        EXPECT_LE(cv::norm(dstMulti, dstMerged, cv::NORM_INF), 1)
+            << "Multi-channel resize (cn=" << cn << ", mode=" << mode
+            << ", dsize=" << dsize << ") does not match per-channel resize";
+    }
 }
 
 INSTANTIATE_TEST_CASE_P(/**/,
@@ -1352,6 +1404,62 @@ TEST(Imgproc_resize_area, regression_quarter_round)
     check_resize_area<uchar>(expected, actual, 0.5);
 }
 
+TEST(Imgproc_resize_area, mixed_axis_scaling)
+{
+    Mat src = (Mat_<float>(1, 3) << 0.1f, 0.2f, 0.3f);
+    Mat actual;
+
+    cv::resize(src, actual, Size(1, 2), 0, 0, INTER_AREA);
+
+    for (int y = 0; y < actual.rows; ++y)
+        EXPECT_NEAR(0.2f, actual.at<float>(y, 0), 1e-5f);
+}
+
+TEST(Imgproc_resize_area, mixed_axis_scaling_horizontal_up)
+{
+    Mat src = (Mat_<float>(3, 1) << 0.1f, 0.2f, 0.3f);
+    Mat actual;
+
+    cv::resize(src, actual, Size(2, 1), 0, 0, INTER_AREA);
+
+    for (int x = 0; x < actual.cols; ++x)
+        EXPECT_NEAR(0.2f, actual.at<float>(0, x), 1e-5f);
+}
+
+TEST(Imgproc_resize_area, mixed_axis_scaling_multichannel_integer)
+{
+    Mat src = (Mat_<Vec3b>(1, 3) << Vec3b(0, 30, 60), Vec3b(30, 60, 90), Vec3b(60, 90, 120));
+    Mat actual;
+
+    cv::resize(src, actual, Size(1, 2), 0, 0, INTER_AREA);
+
+    for (int y = 0; y < actual.rows; ++y)
+        EXPECT_EQ(Vec3b(30, 60, 90), actual.at<Vec3b>(y, 0));
+}
+
+TEST(Imgproc_resize_area, mixed_axis_scaling_horizontal_enlargement_non_integer)
+{
+    Mat src = (Mat_<float>(2, 3) << 0.f, 10.f, 20.f, 0.f, 10.f, 20.f);
+    Mat actual;
+
+    cv::resize(src, actual, Size(5, 1), 0, 0, INTER_AREA);
+
+    const float expected[] = { 0.f, 10.f / 3.f, 10.f, 50.f / 3.f, 20.f };
+    for (int x = 0; x < actual.cols; ++x)
+        EXPECT_NEAR(expected[x], actual.at<float>(0, x), 1e-5f);
+}
+
+TEST(Imgproc_resize_area, mixed_axis_scaling_vertical_enlargement_non_integer)
+{
+    Mat src = (Mat_<float>(3, 2) << 0.f, 0.f, 10.f, 10.f, 20.f, 20.f);
+    Mat actual;
+
+    cv::resize(src, actual, Size(1, 5), 0, 0, INTER_AREA);
+
+    const float expected[] = { 0.f, 10.f / 3.f, 10.f, 50.f / 3.f, 20.f };
+    for (int y = 0; y < actual.rows; ++y)
+        EXPECT_NEAR(expected[y], actual.at<float>(y, 0), 1e-5f);
+}
 typedef tuple<int, int, int, int, bool> RemapRelativeParam;
 typedef testing::TestWithParam<RemapRelativeParam> Imgproc_RemapRelative;
 
