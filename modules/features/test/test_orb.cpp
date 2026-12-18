@@ -123,6 +123,19 @@ TEST(Features2D_ORB, crash_5031)
     ASSERT_NO_THROW(orb->compute(image, keypoints, descriptors));
 }
 
+TEST(Features2D_ORB, computeEmptyImageClearsKeypoints)
+{
+    Ptr<ORB> orb = ORB::create();
+    std::vector<KeyPoint> keypoints{KeyPoint(Point2f(3.f, 4.f), 7.f)};
+    Mat descriptors(1, 1, CV_8U, Scalar(123));
+
+    orb->compute(Mat(), keypoints, descriptors);
+
+    EXPECT_TRUE(keypoints.empty());
+    EXPECT_TRUE(descriptors.empty());
+    EXPECT_EQ(descriptors.rows, 0);
+}
+
 
 TEST(Features2D_ORB, regression_16197)
 {
