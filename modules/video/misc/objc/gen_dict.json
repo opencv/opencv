@@ -1,0 +1,12 @@
+{
+    "missing_consts": {
+        "Video" : {
+            "public" : [
+                ["MOTION_TRANSLATION", 0 ],
+                ["MOTION_EUCLIDEAN",   1 ],
+                ["MOTION_AFFINE",      2 ],
+                ["MOTION_HOMOGRAPHY",  3 ]
+            ]
+        }
+    }
+}
