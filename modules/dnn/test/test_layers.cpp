@@ -654,6 +654,206 @@ TEST(Layer_Test_GatherElements, keepsNegativeAxisIncreasingRank)
         EXPECT_EQ(expected3d[i], out3dPtr[i]);
 }
 
+typedef testing::TestWithParam<tuple<int, String> > Layer_Test_Scatter;
+
+TEST_P(Layer_Test_Scatter, updates_exceed_axis_extent)
+{
+    const int axis = get<0>(GetParam());
+    const String reduction = get<1>(GetParam());
+    const bool rowVector = axis == 1 || axis == -1;
+    Mat data = (Mat_<float>(rowVector ? 1 : 3, rowVector ? 3 : 1) << 10, 20, 30);
+    Mat indices = (Mat_<float>(rowVector ? 1 : 4, rowVector ? 4 : 1) << 0, 1, 1, 2);
+    Mat updates = (Mat_<float>(rowVector ? 1 : 4, rowVector ? 4 : 1) << 1, 2, 3, 4);
+    LayerParams params;
+    params.set("axis", axis);
+    params.set("reduction", reduction);
+    Ptr<Layer> layer = LayerFactory::createLayerInstance("Scatter", params);
+    std::vector<Mat> inputs{data, indices, updates}, outputs;
+    runLayer(layer, inputs, outputs);
+
+    ASSERT_EQ(1u, outputs.size());
+    const Mat& output = outputs[0];
+    ASSERT_EQ(rowVector ? shape(1, 3) : shape(3, 1), shape(output));
+    ASSERT_EQ(CV_32F, output.type());
+    const float expectedAdd[] = {11, 25, 34};
+    const float expectedMul[] = {10, 120, 120};
+    const float* expected = reduction == "add" ? expectedAdd : expectedMul;
+    for (int i = 0; i < 3; ++i)
+        EXPECT_EQ(expected[i], output.ptr<float>()[i]);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_Scatter,
+    Combine(Values(1, 0, -1, -2), Values("add", "mul")));
+
+typedef testing::TestWithParam<tuple<int, String> > Layer_Test_ScatterRepeatedIndices;
+
+TEST_P(Layer_Test_ScatterRepeatedIndices, large_reductions)
+{
+    const int axis = get<0>(GetParam());
+    const String reduction = get<1>(GetParam());
+    const bool rowVector = axis == 1 || axis == -1;
+    const int numUpdates = 32768;
+    Mat data = (Mat_<float>(rowVector ? 1 : 3, rowVector ? 3 : 1) << 10, 20, 30);
+    Mat indices(rowVector ? 1 : numUpdates, rowVector ? numUpdates : 1, CV_32F, Scalar(1));
+    Mat updates(indices.size(), CV_32F, Scalar(reduction == "min" ? 32 : 1));
+    for (int i = 0; i < 8; ++i)
+        updates.ptr<float>()[i * (numUpdates / 8)] =
+            reduction == "mul" ? 2 : reduction == "max" ? 32 : 1;
+
+    LayerParams params;
+    params.set("axis", axis);
+    params.set("reduction", reduction);
+    Ptr<Layer> layer = LayerFactory::createLayerInstance("Scatter", params);
+    std::vector<Mat> inputs{data, indices, updates}, outputs;
+    runLayer(layer, inputs, outputs);
+
+    ASSERT_EQ(1u, outputs.size());
+    const Mat& output = outputs[0];
+    ASSERT_EQ(rowVector ? shape(1, 3) : shape(3, 1), shape(output));
+    ASSERT_EQ(CV_32F, output.type());
+    const float expected = reduction == "add" ? 20 + numUpdates :
+                           reduction == "mul" ? 20 * 256 : reduction == "max" ? 32 : 1;
+    EXPECT_EQ(10, output.ptr<float>()[0]);
+    EXPECT_EQ(expected, output.ptr<float>()[1]);
+    EXPECT_EQ(30, output.ptr<float>()[2]);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_ScatterRepeatedIndices,
+    Combine(Values(1, 0, -1, -2), Values("add", "mul", "max", "min")));
+
+TEST(Layer_Scatter, reduces_independent_lines_in_order)
+{
+    Mat data(shape(9, 2, 65), CV_32F, Scalar(0));
+    Mat indices(shape(8, 3, 64), CV_32F);
+    Mat updates(shape(indices), CV_32F);
+    Mat expected = data.clone();
+    for (int n = 0; n < indices.size[0]; ++n)
+    {
+        for (int x = 0; x < indices.size[2]; ++x)
+        {
+            const int index = (n + x) % 2;
+            for (int j = 0; j < indices.size[1]; ++j)
+                indices.ptr<float>(n, j)[x] = static_cast<float>(index);
+
+            // The small update is lost if it is added before the large terms cancel.
+            const float value = static_cast<float>(n * indices.size[2] + x + 1);
+            updates.ptr<float>(n, 0)[x] = 1e20f;
+            updates.ptr<float>(n, 1)[x] = -1e20f;
+            updates.ptr<float>(n, 2)[x] = value;
+            expected.ptr<float>(n, index)[x] = value;
+        }
+    }
+
+    LayerParams params;
+    params.set("axis", 1);
+    params.set("reduction", "add");
+    Ptr<Layer> layer = LayerFactory::createLayerInstance("Scatter", params);
+    std::vector<Mat> inputs{data, indices, updates}, outputs;
+    runLayer(layer, inputs, outputs);
+
+    ASSERT_EQ(1u, outputs.size());
+    ASSERT_EQ(shape(data), shape(outputs[0]));
+    ASSERT_EQ(CV_32F, outputs[0].type());
+    EXPECT_EQ(0, cvtest::norm(expected, outputs[0], NORM_INF));
+}
+
+typedef testing::TestWithParam<tuple<int, Backend> > Layer_Test_ScatterNegativeAxis;
+
+TEST_P(Layer_Test_ScatterNegativeAxis, backend_execution)
+{
+    const int axis = get<0>(GetParam());
+    const Backend backend = get<1>(GetParam());
+    const std::vector<Target> targets = getAvailableTargets(backend);
+    if (std::find(targets.begin(), targets.end(), DNN_TARGET_CPU) == targets.end())
+        throw SkipTestException("Backend has no CPU target");
+
+    const bool rowVector = axis == -1;
+    Mat data = (Mat_<float>(rowVector ? 1 : 3, rowVector ? 3 : 1) << 10, 20, 30);
+    Mat indices = (Mat_<float>(rowVector ? 1 : 2, rowVector ? 2 : 1) << 0, 2);
+    Mat updates = (Mat_<float>(rowVector ? 1 : 2, rowVector ? 2 : 1) << 1, 4);
+    LayerParams params;
+    params.set("axis", axis);
+    params.set("reduction", "none");
+    Net net;
+    const int layerId = net.addLayer("scatter", "Scatter", params);
+    net.setInputsNames({"data", "indices", "updates"});
+    for (int i = 0; i < 3; ++i)
+        net.connect(0, i, layerId, i);
+    net.setInput(data, "data");
+    net.setInput(indices, "indices");
+    net.setInput(updates, "updates");
+    net.setPreferableBackend(backend);
+    net.setPreferableTarget(DNN_TARGET_CPU);
+    const Mat output = net.forward();
+
+    ASSERT_EQ(rowVector ? shape(1, 3) : shape(3, 1), shape(output));
+    ASSERT_EQ(CV_32F, output.type());
+    EXPECT_EQ(1, output.ptr<float>()[0]);
+    EXPECT_EQ(20, output.ptr<float>()[1]);
+    EXPECT_EQ(4, output.ptr<float>()[2]);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_ScatterNegativeAxis,
+    Combine(Values(-1, -2), Values(DNN_BACKEND_OPENCV, DNN_BACKEND_INFERENCE_ENGINE_NGRAPH)));
+
+TEST(Layer_Scatter, negative_axis_after_reshape)
+{
+    LayerParams params;
+    params.set("axis", -1);
+    params.set("reduction", "add");
+    Ptr<Layer> layer = LayerFactory::createLayerInstance("Scatter", params);
+    int step = 0;
+    for (int dims : {2, 3, 2})
+    {
+        SCOPED_TRACE(cv::format("step=%d dims=%d", step++, dims));
+        Mat data = (Mat_<float>(1, 3) << 10, 20, 30);
+        Mat indices = (Mat_<float>(1, 4) << 0, 1, 1, 2);
+        Mat updates = (Mat_<float>(1, 4) << 1, 2, 3, 4);
+        const MatShape dataShape = dims == 2 ? shape(1, 3) : shape(1, 1, 3);
+        const MatShape updateShape = dims == 2 ? shape(1, 4) : shape(1, 1, 4);
+        std::vector<Mat> inputs{data.reshape(1, dataShape), indices.reshape(1, updateShape),
+                                updates.reshape(1, updateShape)}, outputs;
+        runLayer(layer, inputs, outputs);
+
+        ASSERT_EQ(1u, outputs.size());
+        const Mat& output = outputs[0];
+        ASSERT_EQ(dataShape, shape(output));
+        ASSERT_EQ(CV_32F, output.type());
+        EXPECT_EQ(11, output.ptr<float>()[0]);
+        EXPECT_EQ(25, output.ptr<float>()[1]);
+        EXPECT_EQ(34, output.ptr<float>()[2]);
+    }
+}
+
+TEST(Layer_Scatter, rejects_invalid_shapes)
+{
+    LayerParams params;
+    params.set("axis", 1);
+    params.set("reduction", "add");
+    Ptr<Layer> layer = LayerFactory::createLayerInstance("Scatter", params);
+    std::vector<MatShape> outputs, internals;
+    std::vector<MatShape> inputs{shape(1, 3), shape(2, 4), shape(2, 4)};
+    EXPECT_THROW(layer->getMemoryShapes(inputs, 0, outputs, internals), cv::Exception);
+
+    inputs = {shape(1, 3), shape(1, 4), shape(1, 3)};
+    EXPECT_THROW(layer->getMemoryShapes(inputs, 0, outputs, internals), cv::Exception);
+    inputs = {shape(1, 3), shape(1, 1, 2), shape(1, 2)};
+    EXPECT_THROW(layer->getMemoryShapes(inputs, 0, outputs, internals), cv::Exception);
+    inputs = {shape(1, 3), shape(1, 2), shape(1, 1, 2)};
+    EXPECT_THROW(layer->getMemoryShapes(inputs, 0, outputs, internals), cv::Exception);
+
+    params.set("axis", 0);
+    layer = LayerFactory::createLayerInstance("Scatter", params);
+    inputs = {shape(3, 1), shape(4, 2), shape(4, 2)};
+    EXPECT_THROW(layer->getMemoryShapes(inputs, 0, outputs, internals), cv::Exception);
+
+    params.set("axis", 1);
+    params.set("reduction", "none");
+    layer = LayerFactory::createLayerInstance("Scatter", params);
+    inputs = {shape(1, 3), shape(1, 4), shape(1, 4)};
+    EXPECT_THROW(layer->getMemoryShapes(inputs, 0, outputs, internals), cv::Exception);
+}
+
 TEST_P(Test_Caffe_layers, BatchNorm)
 {
     testLayerUsingCaffeModels("layer_batch_norm", true);
