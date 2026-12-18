@@ -11,6 +11,7 @@
 #include "opencv2/core/hal/intrin.hpp"
 #include "opencv2/dnn/all_layers.hpp"
 #include "../../adjacency_graph.hpp"
+#include <type_traits>
 
 namespace cv { namespace dnn {
 CV__DNN_INLINE_NS_BEGIN
@@ -30,8 +31,10 @@ struct PreparedFusion
 
     //! Takes on `e` if this can run it. Refusing leaves the object untouched.
     bool take(const Ptr<AdjacencyGraph>& e);
-    //! Runs the taken math over a layer's output. Called on every inference.
+    //! Runs the taken math over a CV_32F, CV_16F or CV_16BF output. Called on every inference.
     void run(Mat& Y) const;
+    //! The same for an output of T elements; half ones are converted in registers, in place.
+    template<typename T> void run(Mat& Y) const;
 };
 
 namespace fusion { namespace detail {
@@ -129,6 +132,41 @@ inline bool affineOf(const AdjacencyGraph& g, int idx, ChannelCoef& scale, Chann
     return false;
 }
 
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+inline v_float32 loadAsFloat(const float* p) { return vx_load(p); }
+inline v_float32 loadAsFloat(const hfloat* p) { return vx_load_expand(p); }
+inline v_float32 loadAsFloat(const bfloat* p) { return vx_load_expand(p); }
+inline void storeFromFloat(float* p, const v_float32& v) { v_store(p, v); }
+inline void storeFromFloat(hfloat* p, const v_float32& v) { v_pack_store(p, v); }
+inline void storeFromFloat(bfloat* p, const v_float32& v) { v_pack_store(p, v); }
+#endif
+
+template<typename T>
+inline void toFloat(const T* src, float* dst, int len)
+{
+    int j = 0;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+    const int vl = VTraits<v_float32>::vlanes();
+    for (; j <= len - vl; j += vl)
+        v_store(dst + j, loadAsFloat(src + j));
+#endif
+    for (; j < len; j++)
+        dst[j] = (float)src[j];
+}
+
+template<typename T>
+inline void fromFloat(const float* src, T* dst, int len)
+{
+    int j = 0;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+    const int vl = VTraits<v_float32>::vlanes();
+    for (; j <= len - vl; j += vl)
+        storeFromFloat(dst + j, vx_load(src + j));
+#endif
+    for (; j < len; j++)
+        dst[j] = T(src[j]);
+}
+
 }} // namespace fusion::detail
 
 inline bool PreparedFusion::take(const Ptr<AdjacencyGraph>& e)
@@ -174,10 +212,21 @@ inline void PreparedFusion::run(Mat& Y) const
 {
     if (!expr)
         return;
-    CV_CheckTypeEQ(Y.type(), CV_32F, "DNN/fusion: output must be CV_32F");
+    switch (Y.type()) {
+    case CV_32F:  run<float>(Y); break;
+    case CV_16F:  run<hfloat>(Y); break;
+    case CV_16BF: run<bfloat>(Y); break;
+    default:
+        CV_Error(Error::StsUnsupportedFormat, "DNN/fusion: output must be CV_32F, CV_16F or CV_16BF");
+    }
+}
+
+template<typename T>
+inline void PreparedFusion::run(Mat& Y) const
+{
     CV_Assert(Y.isContinuous());
 
-    float* p = Y.ptr<float>();
+    T* p = Y.ptr<T>();
     const size_t n = Y.total();
     if (n == 0)
         return;
@@ -188,9 +237,21 @@ inline void PreparedFusion::run(Mat& Y) const
     const int nthreads = std::max(1, getNumThreads());
 
     if (activationFn) {
+        // the kernel takes float*, so a half range goes through an L1-sized float tile in place
+        static constexpr int TILE = 1024;
         const float* pr = activationParams.empty() ? nullptr : activationParams.data();
         parallel_for_(Range(0, (int)n), [&](const Range& r) {
-            activationFn(p + r.start, p + r.start, (size_t)(r.end - r.start), pr);
+            if constexpr (std::is_same<T, float>::value) {
+                activationFn(p + r.start, p + r.start, (size_t)(r.end - r.start), pr);
+            } else {
+                float buf[TILE];
+                for (int i = r.start; i < r.end; i += TILE) {
+                    const int len = std::min((int)TILE, r.end - i);
+                    fusion::detail::toFloat(p + i, buf, len);
+                    activationFn(buf, buf, (size_t)len, pr);
+                    fusion::detail::fromFloat(buf, p + i, len);
+                }
+            }
         }, nthreads);
         return;
     }
@@ -215,15 +276,16 @@ inline void PreparedFusion::run(Mat& Y) const
     const int rows = (int)(n / (size_t)nch);
     parallel_for_(Range(0, rows), [&](const Range& r) {
         for (int i = r.start; i < r.end; i++) {
-            float* row = p + (size_t)i * nch;
+            T* row = p + (size_t)i * nch;
             int j = 0;
 #if (CV_SIMD || CV_SIMD_SCALABLE)
             const int vl = VTraits<v_float32>::vlanes();
             for (; j <= nch - vl; j += vl)
-                v_store(row + j, v_fma(vx_load(row + j), vx_load(sb + j), vx_load(bb + j)));
+                fusion::detail::storeFromFloat(row + j, v_fma(fusion::detail::loadAsFloat(row + j),
+                                                              vx_load(sb + j), vx_load(bb + j)));
 #endif
             for (; j < nch; j++)
-                row[j] = row[j] * sb[j] + bb[j];
+                row[j] = T((float)row[j] * sb[j] + bb[j]);
         }
     }, nthreads);
 }
