@@ -105,6 +105,10 @@ function(ocv_openvino_deploy_download link_var)
     list(APPEND link "-Wl,--push-state,--no-as-needed"
                      "${OPENVINO_DOWNLOAD_TBB_DIR}/libtbb.so" "${OPENVINO_DOWNLOAD_TBB_DIR}/libhwloc.so"
                      "-Wl,--pop-state")
+  elseif(APPLE AND BUILD_SHARED_LIBS)
+    # libopenvino.dylib looks for @rpath/libtbb.12.dylib in 3rdparty/tbb, but the package keeps it in
+    # 3rdparty/tbb/lib. Depending on TBB directly adds that folder to the rpath of the OpenCV libraries.
+    list(APPEND link "${OPENVINO_DOWNLOAD_TBB_DIR}/libtbb.dylib")
   endif()
   set(${link_var} "${link}" PARENT_SCOPE)
 

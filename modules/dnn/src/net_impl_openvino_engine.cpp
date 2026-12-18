@@ -445,7 +445,6 @@ void Net::Impl::finalizeOpenVINO()
 
     // AUTO unless setPreferableTarget() fixed a device. DNN_TARGET_CPU and DNN_TARGET_OPENCL ask
     // for f32; AUTO, DNN_TARGET_OPENCL_FP16 and DNN_TARGET_NPU keep OpenVINO's default precision.
-    // A precision passed in the engine settings is kept, as emplace() does not replace it.
     const std::string device = eng.device;
     ov::Core& core = engineCore();
     ov::AnyMap properties = compileProperties(core, device);  // a bad setting throws here

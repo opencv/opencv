@@ -198,6 +198,7 @@ private:
 
 // The AUTO settings reach OpenVINO when the model is compiled. With the CPU as the only candidate,
 // AUTO accepts them but has nothing to choose from, so this runs on any machine, IPF or not.
+// AUTO keeps the CPU's default precision (BF16 with AMX, FP16 on ARM), hence the AUTO tolerances.
 TEST(Test_ONNX_OpenVINO_Wrapper, AutoSettings)
 {
     const std::string basename = "convolution";
@@ -218,7 +219,7 @@ TEST(Test_ONNX_OpenVINO_Wrapper, AutoSettings)
         cv::dnn::Net net = readNetFromONNX_OpenVINO(_tf("models/" + basename + ".onnx"));
         net.setInput(input);
         for (int i = 0; i < 3; i++)
-            normAssert(ref, net.forward(), cv::format("AUTO with settings, forward %d", i).c_str(), 1e-5, 1e-4);
+            normAssert(ref, net.forward(), cv::format("AUTO with settings, forward %d", i).c_str(), 4e-3, 2e-2);
     }
     remove(curves.c_str());
 }
@@ -485,8 +486,8 @@ static void runSSDDetectorOpenVINO(const std::string& model, bool checkClasses =
     std::vector<int> refIds, ids;
     std::vector<float> refScores, scores;
     std::vector<cv::Rect2d> refBoxes, boxes;
-    readSSDDetections(refs, refIds, refScores, refBoxes);
-    readSSDDetections(outs, ids, scores, boxes);
+    ASSERT_NO_FATAL_FAILURE(readSSDDetections(refs, refIds, refScores, refBoxes));
+    ASSERT_NO_FATAL_FAILURE(readSSDDetections(outs, ids, scores, boxes));
     if (!checkClasses)
     {
         std::fill(refIds.begin(), refIds.end(), 0);
