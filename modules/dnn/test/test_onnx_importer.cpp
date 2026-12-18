@@ -3857,4 +3857,72 @@ TEST(Test_ONNX_Importer, QuantizationScalarHelper)
 
 INSTANTIATE_TEST_CASE_P(/**/, Test_ONNX_nets, dnnBackendsAndTargets());
 
+// onnx_fixture is only built for 4.x, see above.
+#if CV_VERSION_MAJOR < 5
+TEST(Test_ONNX_Importer, PReluSlopeShape)
+{
+    using namespace onnx_fixture;
+    const int C = 2, H = 3, W = 4;
+    const struct { std::vector<int> inputShape, slopeShape; bool uniform; const char* error; } cases[] = {
+        {{2, C, H, W}, {C, 1, 1}, false, NULL},
+        {{2, C, H, W}, {C, H, W}, false, NULL},
+        {{1, C, H, W}, {3, 1, 1}, false, "slope count must match"},
+        {{1, 3, H, W}, {C, 1, 1}, false, "slope count must match"},
+        {{1, C, H, W}, {C, H, W - 1}, false, "must hold exactly one"},
+        {{2, C, H, W}, {2, C, H, W}, false, "must hold exactly one"},
+        {{1, C, H, W}, {3, 1, 1}, true, NULL},
+        {{1, C, H, W}, {C, H, W - 1}, true, NULL},
+        {{2, C, H, W}, {2, C, H, W}, true, NULL},
+    };
+    std::vector<Target> targets(1, DNN_TARGET_CPU);
+    if (cv::ocl::useOpenCL())
+        targets.push_back(DNN_TARGET_OPENCL);
+    for (const auto& c : cases)
+    {
+        std::vector<float> slope(total(c.slopeShape), 0.25f);
+        if (!c.uniform)
+            for (size_t i = 0; i < slope.size(); ++i)
+                slope[i] = 0.01f * (float)(i + 1);
+        Model m;
+        m.opType = "PRelu"; m.graphName = "prelu";
+        m.nodeInputs = {"x", "slope"};
+        m.initializers.emplace_back("slope", tensor("slope", c.slopeShape, FLOAT, floats(slope)));
+        m.inputName = "x"; m.outputName = "y";
+        m.inputType = m.outputType = FLOAT;
+        m.inputDims = m.outputDims = c.inputShape;
+        const std::string data = serialize(m);
+
+        Mat inp(c.inputShape, CV_32F), ref;
+        for (int i = 0; i < (int)inp.total(); ++i)
+            inp.ptr<float>()[i] = -1.f - 0.25f * (float)(i % 5);
+        if (!c.error)
+        {
+            ref.create(c.inputShape, CV_32F);
+            const int sampleSize = (int)(inp.total() / inp.size[0]);
+            const bool channelwise = (int)slope.size() == inp.size[1];
+            for (int i = 0; i < (int)inp.total(); ++i)
+            {
+                const float s = c.uniform ? slope[0]
+                              : channelwise ? slope[(i / (H * W)) % C] : slope[i % sampleSize];
+                ref.ptr<float>()[i] = s * inp.ptr<float>()[i];
+            }
+        }
+        for (Target target : targets)
+        {
+            SCOPED_TRACE(cv::format("input [%d,%d,%d,%d], %s slope=%d, target=%d",
+                                    c.inputShape[0], c.inputShape[1], c.inputShape[2], c.inputShape[3],
+                                    c.uniform ? "uniform" : "varying", (int)slope.size(), (int)target));
+            Net net = readNetFromONNX(data.data(), data.size());
+            net.setPreferableBackend(DNN_BACKEND_OPENCV);
+            net.setPreferableTarget(target);
+            net.setInput(inp);
+            if (c.error)
+                CV_TEST_EXPECT_EXCEPTION_MESSAGE(net.forward(), c.error);
+            else
+                normAssert(ref, net.forward(), "", 1e-6, 1e-6);
+        }
+    }
+}
+#endif
+
 }} // namespace
