@@ -2606,6 +2606,35 @@ TEST_P(Test_ONNX_layers, Gemm_double)
     testONNXModels("gemm_double");
 }
 
+// Gemm with alpha 0.5 and beta 2 over every bias shape ONNX allows, and a one-row Gemm with transB.
+TEST_P(Test_ONNX_layers, Gemm_bias_shapes)
+{
+    for (const char* name : {"gemm_bias_scalar", "gemm_bias_row", "gemm_bias_row2d", "gemm_bias_col",
+                             "gemm_bias_full", "gemm_bias_transB_m1"})
+    {
+        SCOPED_TRACE(name);
+        testONNXModels(name);
+    }
+}
+
+// MatMul with a constant B and a following Add, on a 3D input.
+TEST_P(Test_ONNX_layers, MatMul_add_bias_3d)
+{
+    testONNXModels("matmul_add_bias_3d");
+}
+
+// Three convs with 16, 24 and 40 output channels, around the bound of the conv GEMM size rule.
+TEST_P(Test_ONNX_layers, Conv_gemm_rule)
+{
+    testONNXModels("conv_gemm_rule");
+}
+
+// Grouped ConvTranspose with stride 2 and padding.
+TEST_P(Test_ONNX_layers, ConvTranspose_groups_stride2)
+{
+    testONNXModels("convtranspose_groups_stride2");
+}
+
 TEST_P(Test_ONNX_layers, Quantized_Convolution)
 {
     if (backend == DNN_BACKEND_INFERENCE_ENGINE_NGRAPH)
