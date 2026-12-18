@@ -701,16 +701,17 @@ bool BackgroundSubtractorKNNImpl::ocl_apply(InputArray _image, OutputArray _fgma
     int nShortUpdate = 0, nMidUpdate = 0, nLongUpdate = 0;
     if (updateModel)
     {
-        int Kshort,Kmid,Klong;
         //approximate exponential learning curve
-        Kshort=(int)(log(0.7)/log(1-learningRate))+1;//Kshort
-        Kmid=(int)(log(0.4)/log(1-learningRate))-Kshort+1;//Kmid
-        Klong=(int)(log(0.1)/log(1-learningRate))-Kshort-Kmid+1;//Klong
+        //log1p stays negative for tiny rates; -DBL_MIN keeps the periods finite for subnormal ones
+        const double logRate = std::min(std::log1p(-learningRate), -DBL_MIN);
+        const double Kshort = std::floor(log(0.7)/logRate) + 1;
+        const double Kmid = std::floor(log(0.4)/logRate) - Kshort + 1;
+        const double Klong = std::floor(log(0.1)/logRate) - Kshort - Kmid + 1;
 
-        //refresh rates
-        nShortUpdate = (Kshort/nN)+1;
-        nMidUpdate = (Kmid/nN)+1;
-        nLongUpdate = (Klong/nN)+1;
+        //refresh rates, saturated for rates so small that the period does not fit in int
+        nShortUpdate = (int)std::min(Kshort/nN + 1, (double)INT_MAX);
+        nMidUpdate = (int)std::min(Kmid/nN + 1, (double)INT_MAX);
+        nLongUpdate = (int)std::min(Klong/nN + 1, (double)INT_MAX);
     }
 
     int idxArg = 0;
@@ -839,16 +840,17 @@ void BackgroundSubtractorKNNImpl::apply(InputArray _image, InputArray _knownFore
     int nShortUpdate = 0, nMidUpdate = 0, nLongUpdate = 0;
     if (updateModel)
     {
-        int Kshort,Kmid,Klong;
         //approximate exponential learning curve
-        Kshort=(int)(log(0.7)/log(1-learningRate))+1;//Kshort
-        Kmid=(int)(log(0.4)/log(1-learningRate))-Kshort+1;//Kmid
-        Klong=(int)(log(0.1)/log(1-learningRate))-Kshort-Kmid+1;//Klong
+        //log1p stays negative for tiny rates; -DBL_MIN keeps the periods finite for subnormal ones
+        const double logRate = std::min(std::log1p(-learningRate), -DBL_MIN);
+        const double Kshort = std::floor(log(0.7)/logRate) + 1;
+        const double Kmid = std::floor(log(0.4)/logRate) - Kshort + 1;
+        const double Klong = std::floor(log(0.1)/logRate) - Kshort - Kmid + 1;
 
-        //refresh rates
-        nShortUpdate = (Kshort/nN)+1;
-        nMidUpdate = (Kmid/nN)+1;
-        nLongUpdate = (Klong/nN)+1;
+        //refresh rates, saturated for rates so small that the period does not fit in int
+        nShortUpdate = (int)std::min(Kshort/nN + 1, (double)INT_MAX);
+        nMidUpdate = (int)std::min(Kmid/nN + 1, (double)INT_MAX);
+        nLongUpdate = (int)std::min(Klong/nN + 1, (double)INT_MAX);
     }
 
     parallel_for_(Range(0, image.rows),

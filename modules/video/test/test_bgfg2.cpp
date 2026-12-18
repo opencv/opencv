@@ -105,38 +105,53 @@ TEST(BackgroundSubtractorKNN, KnownForegroundMaskShadowsFalse)
     }
 }
 
-TEST(BackgroundSubtractorKNN, ZeroLearningRateFreezesModel)
+// T is Mat for the CPU path and UMat for the OpenCL path
+template <typename T>
+static void checkKNNLearningRateFreezesModel(int imageType, double learningRate)
 {
-    const int imageTypes[] = { CV_8UC1, CV_8UC3 };
-    for (int imageType : imageTypes)
+    Ptr<BackgroundSubtractorKNN> knn = createBackgroundSubtractorKNN(50, 400.0, false);
+    T background, foreground, fgmask, model;
+    Mat(Size(16, 16), imageType, Scalar::all(0)).copyTo(background);
+    Mat(Size(16, 16), imageType, Scalar::all(255)).copyTo(foreground);
+
+    for (int i = 0; i < 30; ++i)
+        knn->apply(background, fgmask, 0.2);
+    ASSERT_EQ(0, countNonZero(fgmask));
+
+    for (int i = 0; i < 30; ++i)
     {
-        SCOPED_TRACE(cv::typeToString(imageType));
-
-        Ptr<BackgroundSubtractorKNN> knn =
-                createBackgroundSubtractorKNN(50, 400.0, false);
-        Mat background(Size(16, 16), imageType, Scalar::all(0));
-        Mat foreground(background.size(), background.type(), Scalar::all(255));
-        Mat fgmask;
-
-        for (int i = 0; i < 30; ++i)
-            knn->apply(background, fgmask, 0.2);
-        ASSERT_EQ(0, countNonZero(fgmask));
-
-        for (int i = 0; i < 30; ++i)
-        {
-            knn->apply(foreground, fgmask, 0.0);
-            EXPECT_EQ((int)fgmask.total(), countNonZero(fgmask)) << "iteration " << i;
-        }
-
-        Mat model;
-        knn->getBackgroundImage(model);
-        EXPECT_EQ(0.0, cv::norm(background, model, NORM_INF));
-
-        for (int i = 0; i < 30; ++i)
-            knn->apply(foreground, fgmask, 0.2);
-        EXPECT_EQ(0, countNonZero(fgmask));
+        knn->apply(foreground, fgmask, learningRate);
+        EXPECT_EQ((int)fgmask.total(), countNonZero(fgmask)) << "iteration " << i;
     }
+
+    knn->getBackgroundImage(model);
+    EXPECT_EQ(0, cvtest::norm(background, model, NORM_INF));
+
+    for (int i = 0; i < 30; ++i)
+        knn->apply(foreground, fgmask, 0.2);
+    EXPECT_EQ(0, countNonZero(fgmask));
 }
+
+// Zero, and positive rates so small that 1 - rate rounds to 1 or the update period overflows int
+typedef testing::TestWithParam<tuple<perf::MatType, double> > BackgroundSubtractorKNN_LearningRate;
+
+TEST_P(BackgroundSubtractorKNN_LearningRate, freezes_model)
+{
+    checkKNNLearningRateFreezesModel<Mat>(get<0>(GetParam()), get<1>(GetParam()));
+}
+
+#ifdef HAVE_OPENCL
+TEST_P(BackgroundSubtractorKNN_LearningRate, freezes_model_ocl)
+{
+    if (!cv::ocl::useOpenCL())
+        throw SkipTestException("OpenCL is not available");
+    checkKNNLearningRateFreezesModel<UMat>(get<0>(GetParam()), get<1>(GetParam()));
+}
+#endif
+
+INSTANTIATE_TEST_CASE_P(/**/, BackgroundSubtractorKNN_LearningRate, testing::Combine(
+    testing::Values(CV_8UC1, CV_8UC3),
+    testing::Values(0.0, 1e-10, 1e-17, std::numeric_limits<double>::denorm_min())));
 
 ///////////////////////// clear() //////////////////////////////
 
