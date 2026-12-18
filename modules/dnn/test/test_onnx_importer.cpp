@@ -318,8 +318,18 @@ public:
                 net.setInput(i < 3 ? Q : Q2, "0");
                 net.setInput(i < 3 ? V : V2, "2");
                 Mat out = net.forward("").clone();
+                if (i == 1 && backend == DNN_BACKEND_CUDA) {
+                    Ptr<Graph> mainGraph = net.getMainGraph();
+                    ASSERT_TRUE(mainGraph);
+                    const int numOps = static_cast<int>(mainGraph->prog().size());
+                    ASSERT_GT(numOps, 0);
+                    for (int opIdx = 0; opIdx < numOps; ++opIdx)
+                        EXPECT_EQ(DNN_BACKEND_CUDA, mainGraph->opBackend(opIdx))
+                            << label << tag << " op=" << opIdx;
+                }
                 const Mat& expected = (i < 3) ? ref : ref2;
                 EXPECT_EQ(expected.shape(), out.shape());
+                EXPECT_TRUE(cv::checkRange(out));
                 normAssert(expected, out,
                            format("%s%s, forward #%d", label.c_str(), tag.c_str(), i).c_str(),
                            effL1, effLInf);
@@ -4077,7 +4087,7 @@ TEST_P(Test_ONNX_layers, SDPA_UnitScale) {
 TEST_P(Test_ONNX_layers, SDPA_SingleQuery) {
     const int qShape[] = {2, 4, 1, 64}, ktShape[] = {2, 4, 64, 16}, vShape[] = {2, 4, 16, 64};
     Mat Q(4, qShape, CV_32F), KT(4, ktShape, CV_32F), V(4, vShape, CV_32F);
-    RNG rng(312461);
+    RNG& rng = theRNG();
     rng.fill(Q, RNG::UNIFORM, -1.f, 1.f);
     rng.fill(KT, RNG::UNIFORM, -1.f, 1.f);
     rng.fill(V, RNG::UNIFORM, -1.f, 1.f);
@@ -4087,11 +4097,24 @@ TEST_P(Test_ONNX_layers, SDPA_SingleQuery) {
 TEST_P(Test_ONNX_layers, SDPA_SingleKV) {
     const int qShape[] = {2, 4, 16, 64}, ktShape[] = {2, 4, 64, 1}, vShape[] = {2, 4, 1, 64};
     Mat Q(4, qShape, CV_32F), KT(4, ktShape, CV_32F), V(4, vShape, CV_32F);
-    RNG rng(312462);
+    RNG& rng = theRNG();
     rng.fill(Q, RNG::UNIFORM, -1.f, 1.f);
     rng.fill(KT, RNG::UNIFORM, -1.f, 1.f);
     rng.fill(V, RNG::UNIFORM, -1.f, 1.f);
     testSDPATensors("sdpa_perf", "sdpa_single_kv", Q, KT, V, 1e-4, 5e-4, 8.0f);
+}
+// High logits (> 65504, exceeding FP16 max) on the Q-tiled path (S_q=1 declined by cuDNN):
+// FP16 must keep scores and softmax in FP32 so logits do not overflow to inf/NaN.
+TEST_P(Test_ONNX_layers, SDPA_HighLogitsTiled) {
+    const int qShape[] = {1, 2, 1, 64}, ktShape[] = {1, 2, 64, 16}, vShape[] = {1, 2, 16, 64};
+    Mat Q(4, qShape, CV_32F, Scalar(128.f));
+    Mat KT(4, ktShape, CV_32F, Scalar(128.f));
+    for (int h = 0; h < 2; ++h)
+        for (int j = 0; j < 16; ++j)
+            KT.ptr<float>(0, h, 63)[j] = 128.f - 0.125f * static_cast<float>(j);
+    Mat V(4, vShape, CV_32F);
+    theRNG().fill(V, RNG::UNIFORM, -1.f, 1.f);
+    testSDPATensors("sdpa_perf", "sdpa_high_logits_tiled", Q, KT, V, 1e-4, 5e-4, 8.0f);
 }
 
 TEST_P(Test_ONNX_layers, PyTorchUnflatten){

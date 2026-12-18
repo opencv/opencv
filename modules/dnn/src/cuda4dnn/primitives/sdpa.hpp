@@ -16,6 +16,7 @@
 #include "../csl/tensor.hpp"
 #include "../csl/workspace.hpp"
 
+#include "../kernels/fp_conversion.hpp"
 #include "../kernels/permute.hpp"
 #include "../kernels/softmax.hpp"
 
@@ -46,8 +47,8 @@ namespace cv { namespace dnn { namespace cuda4dnn {
      *  producing Y [B, Sq, H*Dv].
      *
      *  FP16 uses cuDNN 9+ Graph-API FlashAttention (O(S) memory, direct BSHD output);
-     *  FP32 (and FP16 shapes declined by cuDNN) uses Q-tiled cuBLAS + kernels::softmax into a [B,H,Sq,Dv]
-     *  context buffer, then one kernels::permute to Y.
+     *  FP32 (and FP16 shapes declined by cuDNN) uses Q-tiled cuBLAS with FP32 scores and softmax
+     *  into a [B,H,Sq,Dv] context buffer, then one kernels::permute to Y.
      */
     template <class T>
     class SDPAOp final : public CUDABackendNode {
@@ -101,7 +102,9 @@ namespace cv { namespace dnn { namespace cuda4dnn {
 #endif
             if (B > 0 && H > 0 && S_q > 0 && S_kv > 0 && D > 0 && D_v > 0) {
                 const std::size_t max_score_bytes = 64u * 1024u * 1024u;
-                const std::size_t row_bytes = std::max<std::size_t>(1, B * H * S_kv * sizeof(T));
+                const std::size_t score_elem_bytes = std::is_same<T, half>::value
+                    ? (sizeof(float) + sizeof(half)) : sizeof(float);
+                const std::size_t row_bytes = std::max<std::size_t>(1, B * H * S_kv * score_elem_bytes);
                 q_tile = std::min<std::size_t>(S_q, 256);
                 if (q_tile * row_bytes > max_score_bytes) {
                     const std::size_t fitted = max_score_bytes / row_bytes;
@@ -109,7 +112,9 @@ namespace cv { namespace dnn { namespace cuda4dnn {
                 }
                 CV_Assert(S_kv <= static_cast<std::size_t>(std::numeric_limits<int>::max()));
                 CV_Assert(B * H * q_tile <= static_cast<std::size_t>(std::numeric_limits<int>::max()));
-                builder.require<T>(B * H * q_tile * S_kv); // scores_tile
+                builder.require<float>(B * H * q_tile * S_kv); // scores_tile (FP32 avoids FP16 logit overflow)
+                if constexpr (std::is_same<T, half>::value)
+                    builder.require<half>(B * H * q_tile * S_kv); // probs_tile (FP16 weights in [0, 1])
                 builder.require<T>(B * H * S_q * D_v);     // context [B,H,Sq,Dv]
             }
             scratch_mem_in_bytes = builder.required_workspace_size();
@@ -157,40 +162,65 @@ namespace cv { namespace dnn { namespace cuda4dnn {
             }
 #endif
 
-            auto scores_tile = allocator.get_span<T>(B * H * q_tile * S_kv);
+            auto scores_tile = allocator.get_span<float>(B * H * q_tile * S_kv);
+            csl::Span<half> probs_tile;
+            if constexpr (std::is_same<T, half>::value)
+                probs_tile = allocator.get_span<half>(B * H * q_tile * S_kv);
             const std::array<std::size_t, 4> ctx_shape = { B, H, S_q, D_v };
             auto context = allocator.get_tensor_span<T>(ctx_shape.begin(), ctx_shape.end());
 
             for (std::size_t q_start = 0; q_start < S_q; q_start += q_tile) {
                 const std::size_t qlen = std::min(q_tile, S_q - q_start);
 
-                // Q_tile [B*H, qlen, D] @ KT [B*H, D, S_kv] * scale -> scores_tile [B*H, qlen, S_kv]
-                csl::cublas::gemmStridedBatched<T>(
-                    cublasHandle,
-                    false, false,
-                    S_kv, qlen, D,
-                    static_cast<T>(config.scale),
-                    KT.get(), S_kv, D * S_kv,
-                    Q.get() + q_start * D, D, S_q * D,
-                    static_cast<T>(0.0),
-                    scores_tile.data(), S_kv, qlen * S_kv,
-                    B * H);
+                // Q_tile [B*H, qlen, D] @ KT [B*H, D, S_kv] * scale -> FP32 scores_tile [B*H, qlen, S_kv]
+                if constexpr (std::is_same<T, half>::value) {
+                    csl::cublas::gemmStridedBatched(
+                        cublasHandle,
+                        false, false,
+                        S_kv, qlen, D,
+                        config.scale,
+                        KT.get(), S_kv, D * S_kv,
+                        Q.get() + q_start * D, D, S_q * D,
+                        0.0f,
+                        scores_tile.data(), S_kv, qlen * S_kv,
+                        B * H);
+                } else {
+                    csl::cublas::gemmStridedBatched<float>(
+                        cublasHandle,
+                        false, false,
+                        S_kv, qlen, D,
+                        config.scale,
+                        KT.get(), S_kv, D * S_kv,
+                        Q.get() + q_start * D, D, S_q * D,
+                        0.0f,
+                        scores_tile.data(), S_kv, qlen * S_kv,
+                        B * H);
+                }
 
                 const std::size_t tile_scores_elems = B * H * qlen * S_kv;
-                csl::Span<T> scores_span(scores_tile.data(), tile_scores_elems);
-                csl::View<T> scores_view(scores_tile.data(), tile_scores_elems);
-                kernels::softmax<T>(
+                csl::Span<float> scores_span(scores_tile.data(), tile_scores_elems);
+                csl::View<float> scores_view(scores_tile.data(), tile_scores_elems);
+                kernels::softmax<float>(
                     stream, scores_span, scores_view,
                     static_cast<int>(S_kv), static_cast<int>(B * H * qlen), 1, false);
 
-                // scores_tile [B*H, qlen, S_kv] @ V [B*H, S_kv, D_v] -> context[:, :, q_start:q_start+qlen, :]
+                csl::DevicePtr<const T> probs_ptr;
+                if constexpr (std::is_same<T, half>::value) {
+                    csl::Span<half> probs_span(probs_tile.data(), tile_scores_elems);
+                    kernels::fp32_to_fp16(stream, probs_span, scores_view);
+                    probs_ptr = probs_tile.data();
+                } else {
+                    probs_ptr = scores_tile.data();
+                }
+
+                // probs_tile [B*H, qlen, S_kv] @ V [B*H, S_kv, D_v] -> context[:, :, q_start:q_start+qlen, :]
                 csl::cublas::gemmStridedBatched<T>(
                     cublasHandle,
                     false, false,
                     D_v, qlen, S_kv,
                     static_cast<T>(1.0),
                     V.get(), D_v, S_kv * D_v,
-                    scores_tile.data(), S_kv, qlen * S_kv,
+                    probs_ptr, S_kv, qlen * S_kv,
                     static_cast<T>(0.0),
                     context.get() + q_start * D_v, D_v, S_q * D_v,
                     B * H);
