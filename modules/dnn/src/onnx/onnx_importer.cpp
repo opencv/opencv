@@ -2499,6 +2499,9 @@ void ONNXImporter::parseReshape(LayerParams& layerParams, const opencv_onnx::Nod
 
 void ONNXImporter::parsePad(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
 {
+    CV_CheckGE(node_proto.input_size(), 1, "DNN/ONNX: Pad node must have at least 1 input");
+    CV_CheckLE(node_proto.input_size(), 3, "DNN/ONNX: Pad node supports at most 3 inputs");
+
     int depth = layerParams.get<int>("depth", CV_32F);
     layerParams.type = (depth == CV_8S) ? "PaddingInt8" : "Padding";
     replaceLayerParam(layerParams, "mode", "type");
@@ -2506,15 +2509,45 @@ void ONNXImporter::parsePad(LayerParams& layerParams, const opencv_onnx::NodePro
     {
         // Paddings are in order begin0, begin1, .. beginN, end0, end1, ..., endN.
         // We need to shuffle it to begin0, end0, begin1, end1, ...
-        Mat paddings = getBlob(node_proto, 1).reshape(1, 2);
-        paddings = paddings.t();
-        layerParams.set("paddings", DictValue::arrayInt(paddings.ptr<int>(), paddings.total()));
+        Mat paddingsBlob = getBlob(node_proto, 1);
+        CV_CheckFalse(paddingsBlob.empty(), "DNN/ONNX: Pad 'pads' tensor must not be empty");
+        CV_CheckTypeEQ(paddingsBlob.type(), CV_32SC1, "DNN/ONNX: Pad 'pads' tensor must be CV_32SC1");
+        CV_Assert(paddingsBlob.isContinuous() && paddingsBlob.data != nullptr);
+        CV_CheckTrue(paddingsBlob.dims == 1 ||
+                     (paddingsBlob.dims == 2 && (paddingsBlob.rows == 1 || paddingsBlob.cols == 1)),
+                     "DNN/ONNX: Pad 'pads' tensor must be 1D");
+        const size_t padTotal = paddingsBlob.total();
+        CV_CheckEQ(padTotal % 2, (size_t)0, "DNN/ONNX: Pad 'pads' tensor length must be even");
+        CV_CheckLE(padTotal, (size_t)(2 * CV_MAX_DIM),
+                   "DNN/ONNX: Pad 'pads' tensor rank exceeds CV_MAX_DIM");
+
+        const int* padData = paddingsBlob.ptr<int>();
+        const size_t padDims = padTotal / 2;
+        std::vector<int> paddings(padTotal);
+        for (size_t i = 0; i < padDims; ++i)
+        {
+            paddings[2 * i] = padData[i];
+            paddings[2 * i + 1] = padData[padDims + i];
+        }
+        layerParams.set("paddings", DictValue::arrayInt(paddings.data(), static_cast<int>(paddings.size())));
 
         // check for non-null constant_value
         if (node_proto.input_size() == 3 && !node_proto.input(2).empty())
         {
             Mat value = getBlob(node_proto, 2);
-            float padValue = (depth == CV_8S) ? (float)value.ptr<int8_t>()[0] : value.ptr<float>()[0];
+            float padValue;
+            if (depth == CV_8S)
+            {
+                padValue = static_cast<float>(getScalarFromMat<int8_t>(value));
+            }
+            else if (value.type() == CV_32SC1)
+            {
+                padValue = static_cast<float>(getScalarFromMat<int>(value));
+            }
+            else
+            {
+                padValue = getScalarFromMat<float>(value);
+            }
             layerParams.set("value", padValue);
         }
     }

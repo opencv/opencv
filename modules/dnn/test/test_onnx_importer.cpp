@@ -3506,6 +3506,84 @@ TEST_P(Test_ONNX_layers, RandomNormalLike_complex)
     EXPECT_EQ(countNonZero(out != out2), 0);
 }
 
+// OpenCV 5.x imports Pad through ONNXImporter2. Keep these tests on the 4.x ONNXImporter::parsePad path.
+#if CV_VERSION_MAJOR < 5
+TEST(Test_ONNX_Importer, PadValidInputs)
+{
+    const int inpDims[4] = {1, 1, 2, 2};
+    Mat inp(4, inpDims, CV_32F);
+    float* inpData = inp.ptr<float>();
+    for (int i = 0; i < 4; i++)
+        inpData[i] = (float)(i + 1);
+
+    const struct {
+        const char* model;
+        float expectedPadValue;
+    } cases[] = {
+        {"models/pad_valid_float_const.onnx", 7.5f},
+        {"models/pad_valid_int64_const.onnx", -3.0f},
+        {"models/pad_valid_two_inputs.onnx", 0.0f},
+        {"models/pad_valid_omitted_const.onnx", 0.0f},
+        {"models/pad_valid_int8_const.onnx", 12.0f},
+    };
+
+    for (const auto& tc : cases)
+    {
+        SCOPED_TRACE(tc.model);
+        Net net = readNetFromONNX(_tf(tc.model));
+        net.setPreferableBackend(DNN_BACKEND_OPENCV);
+        net.setPreferableTarget(DNN_TARGET_CPU);
+        net.setInput(inp);
+        Mat out = net.forward();
+        ASSERT_EQ(out.dims, 4);
+        ASSERT_EQ(out.size[2], 3);
+        ASSERT_EQ(out.size[3], 3);
+        EXPECT_FLOAT_EQ(out.ptr<float>(0, 0, 0)[0], tc.expectedPadValue);
+        EXPECT_FLOAT_EQ(out.ptr<float>(0, 0, 1)[0], 1.0f);
+        EXPECT_FLOAT_EQ(out.ptr<float>(0, 0, 1)[1], 2.0f);
+        EXPECT_FLOAT_EQ(out.ptr<float>(0, 0, 1)[2], tc.expectedPadValue);
+        EXPECT_FLOAT_EQ(out.ptr<float>(0, 0, 2)[0], 3.0f);
+        EXPECT_FLOAT_EQ(out.ptr<float>(0, 0, 2)[1], 4.0f);
+    }
+}
+
+TEST(Test_ONNX_Importer, PadInvalidInputs)
+{
+    const struct {
+        const char* model;
+        const char* reason;
+    } cases[] = {
+        {"models/pad_invalid_zero_inputs.onnx", "Pad node must have at least 1 input"},
+        {"models/pad_invalid_four_inputs.onnx", "Pad node supports at most 3 inputs"},
+        {"models/pad_invalid_pads_empty.onnx", "Pad 'pads' tensor must not be empty"},
+        {"models/pad_invalid_pads_type_int8.onnx", "Pad 'pads' tensor must be CV_32SC1"},
+        {"models/pad_invalid_pads_2d.onnx", "Pad 'pads' tensor must be 1D"},
+        {"models/pad_invalid_pads_odd_len.onnx", "Pad 'pads' tensor length must be even"},
+        {"models/pad_invalid_pads_oversized.onnx", "Pad 'pads' tensor rank exceeds CV_MAX_DIM"},
+        {"models/pad_invalid_const_empty.onnx", "m.total() == 1"},
+        {"models/pad_invalid_const_multi_elem.onnx", "m.total() == 1"},
+        {"models/pad_invalid_const_int8_on_float.onnx", "scalar Mat type mismatch"},
+        {"models/pad_invalid_const_int32_multi_elem.onnx", "m.total() == 1"},
+        {"models/pad_invalid_int8_const_empty.onnx", "m.total() == 1"},
+        {"models/pad_invalid_int8_const_float_type.onnx", "scalar Mat type mismatch"},
+    };
+
+    for (const auto& tc : cases)
+    {
+        SCOPED_TRACE(tc.model);
+        try
+        {
+            (void)readNetFromONNX(_tf(tc.model));
+            ADD_FAILURE() << "ONNX model with an invalid Pad node was accepted";
+        }
+        catch (const cv::Exception& e)
+        {
+            EXPECT_NE(std::string(e.what()).find(tc.reason), std::string::npos) << e.what();
+        }
+    }
+}
+#endif
+
 // OpenCV 5.x imports these nodes through ONNXImporter2, which has a separate
 // Concat implementation. Keep these focused tests on the 4.x folded path.
 #if CV_VERSION_MAJOR < 5
