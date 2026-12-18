@@ -428,9 +428,11 @@ void integral(InputArray _src, OutputArray _sum, OutputArray _sqsum, OutputArray
     CV_OCL_RUN(_sum.isUMat() && !_tilted.needed(),
         (_sqsum.needed() ? ocl_integral(_src, _sum, _sqsum, sdepth, sqdepth) : ocl_integral(_src, _sum, sdepth)));
 
-    Size ssize = _src.size(), isize(ssize.width + 1, ssize.height + 1);
+    // Get the source before creating the outputs: an output may be the same Mat as the source
+    Mat src = _src.getMat();
+    Size ssize = src.size(), isize(ssize.width + 1, ssize.height + 1);
     _sum.create( isize, CV_MAKETYPE(sdepth, cn) );
-    Mat src = _src.getMat(), sum =_sum.getMat(), sqsum, tilted;
+    Mat sum = _sum.getMat(), sqsum, tilted;
 
     if( _sqsum.needed() )
     {
