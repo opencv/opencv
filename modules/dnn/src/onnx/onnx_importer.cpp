@@ -125,6 +125,11 @@ protected:
 
     std::map<std::string, MatShape> outShapes;  // List of internal blobs shapes.
     bool hasDynamicShapes;  // Whether the model has inputs with dynamic shapes
+    // Tensors whose shape in outShapes depends on a dynamic or unset graph input dimension, which is
+    // imported as 0 (or 1 for the batch). For a graph input the flags mark its dynamic axes; for a
+    // tensor computed from such a shape the vector is empty and no axis is treated as exact.
+    std::map<std::string, std::vector<bool> > dynamicDims;
+    bool isStaticDim(const std::string& name, int axis) const;
     typedef std::map<std::string, MatShape>::iterator IterShape_t;
 
     std::map<std::string, LayerInfo> layer_id;
@@ -861,6 +866,19 @@ void ONNXImporter::populateNet()
             }
         }
         bool isInitialized = ((constBlobs.find(name) != constBlobs.end()));
+        if (!isInitialized)
+        {
+            // Record dynamic or unset dimensions before the batch size is replaced below.
+            std::vector<bool> dynamicAxes(dim_size, false);
+            bool hasDynamicAxis = false;
+            for (int j = 0; j < dim_size; ++j)
+            {
+                dynamicAxes[j] = (inpShape[j] <= 0);
+                hasDynamicAxis = hasDynamicAxis || dynamicAxes[j];
+            }
+            if (hasDynamicAxis)
+                dynamicDims[name] = dynamicAxes;
+        }
         CV_LOG_IF_DEBUG(NULL, !isInitialized, "DNN/ONNX: input[" << i << " as '" << name << "'] shape=" << toString(inpShape));
         CV_LOG_IF_VERBOSE(NULL, 0, isInitialized, "DNN/ONNX: pre-initialized input[" << i << " as '" << name << "'] shape=" << toString(inpShape));
         if (dim_size > 0 && !hasDynamicShapes)  // FIXIT result is not reliable for models with multiple inputs
@@ -992,6 +1010,20 @@ void ONNXImporter::handleNode(const opencv_onnx::NodeProto& node_proto)
         CV_LOG_WARNING(NULL, "DNN/ONNX: missing dispatch map for domain='" << layer_type_domain << "'");
     }
 
+    // Shapes and constants computed from a dynamic shape are not exact either.
+    for (int i = 0; i < node_proto.input_size(); ++i)
+    {
+        if (dynamicDims.find(node_proto.input(i)) != dynamicDims.end())
+        {
+            for (int j = 0; j < node_proto.output_size(); ++j)
+            {
+                if (!node_proto.output(j).empty())
+                    dynamicDims[node_proto.output(j)] = std::vector<bool>();
+            }
+            break;
+        }
+    }
+
     LayerParams layerParams;
     try
     {
@@ -1064,6 +1096,15 @@ void ONNXImporter::handleNode(const opencv_onnx::NodeProto& node_proto)
         else
             CV_Error(Error::StsError, cv::format("Node [%s@%s]:(%s) parse error: %s", layer_type.c_str(), layer_type_domain.c_str(), name.c_str(), e.what()));
     }
+}
+
+bool ONNXImporter::isStaticDim(const std::string& name, int axis) const
+{
+    std::map<std::string, std::vector<bool> >::const_iterator it = dynamicDims.find(name);
+    if (it == dynamicDims.end())
+        return true;
+    const std::vector<bool>& dynamicAxes = it->second;
+    return axis >= 0 && axis < (int)dynamicAxes.size() && !dynamicAxes[axis];
 }
 
 void ONNXImporter::parseArg(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
@@ -1347,51 +1388,93 @@ void ONNXImporter::parseSlice(LayerParams& layerParams, const opencv_onnx::NodeP
     addLayer(layerParams, node_proto);
 }
 
+// axisSize is the input dimension at the split axis, or <= 0 if it is not statically known.
+static void setSplitLayerParams(LayerParams& layerParams, const std::vector<int64_t>& splitLengths, int axisSize)
+{
+    CV_CheckGE(splitLengths.size(), (size_t)1, "DNN/ONNX: Split lengths must not be empty");
+    CV_CheckLE(splitLengths.size(), (size_t)std::numeric_limits<int>::max(),
+               "DNN/ONNX: Split lengths count exceeds int32 range");
+
+    const int numSplits = static_cast<int>(splitLengths.size());
+    std::vector<int> slicePoints;
+    if (numSplits > 1)
+        slicePoints.resize(numSplits - 1);
+
+    int cumulative = 0;
+    for (int i = 0; i < numSplits; ++i)
+    {
+        const int64_t splitVal = splitLengths[i];
+        if (splitVal < 0)
+            CV_Error(Error::StsOutOfRange, "DNN/ONNX: Split lengths must be non-negative");
+        if (splitVal > static_cast<int64_t>(std::numeric_limits<int>::max() - cumulative))
+            CV_Error(Error::StsOutOfRange, "DNN/ONNX: Split cumulative size overflows int32");
+        cumulative += static_cast<int>(splitVal);
+        if (i + 1 < numSplits)
+            slicePoints[i] = cumulative;
+    }
+    if (axisSize > 0 && cumulative != axisSize)
+        CV_Error(Error::StsOutOfRange, cv::format("DNN/ONNX: Split lengths sum to %d, but the input dimension at axis is %d",
+                                                  cumulative, axisSize));
+
+    if (numSplits == 1)
+    {
+        layerParams.set("num_split", 1);
+    }
+    else
+    {
+        layerParams.set("slice_point", DictValue::arrayInt(slicePoints.data(), static_cast<int>(slicePoints.size())));
+    }
+}
+
 void ONNXImporter::parseSplit(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
 {
+    CV_CheckGE(node_proto.input_size(), 1, "DNN/ONNX: Split node must have at least 1 input");
+    CV_CheckLE(node_proto.input_size(), 2, "DNN/ONNX: Split node must have at most 2 inputs");
+
+    if (layerParams.has("axis"))
+    {
+        const DictValue& axisVal = layerParams.get("axis");
+        CV_CheckTrue(axisVal.isInt() && axisVal.size() == 1,
+                     "DNN/ONNX: Split 'axis' attribute must be a scalar integer");
+    }
     int axis = layerParams.get<int>("axis", 0);
-    MatShape inpShape = outShapes[node_proto.input(0)];
+    IterShape_t shapeIt = outShapes.find(node_proto.input(0));
+    CV_CheckTrue(shapeIt != outShapes.end(), "DNN/ONNX: Split input shape is unknown");
+    const MatShape& inpShape = shapeIt->second;
     axis = normalize_axis(axis, inpShape.size());
+    // The split lengths are only compared with the axis size when that dimension is static.
+    const int axisSize = isStaticDim(node_proto.input(0), axis) ? inpShape[axis] : 0;
 
     if (layerParams.has("split"))
     {
-        DictValue splits = layerParams.get("split");
-        const int numSplits = splits.size();
+        const DictValue& splits = layerParams.get("split");
+        CV_CheckTrue(splits.isInt(), "DNN/ONNX: Split 'split' attribute must contain integers");
 
-        if (numSplits == 1)
-        {
-            layerParams.set("num_split", 1);
-        }
-        else
-        {
-            CV_Assert(numSplits >= 1);
-
-            std::vector<int> slicePoints(numSplits - 1, splits.get<int>(0));
-            for (int i = 1; i < splits.size() - 1; ++i)
-            {
-                slicePoints[i] = slicePoints[i - 1] + splits.get<int>(i);
-            }
-            layerParams.set("slice_point", DictValue::arrayInt(&slicePoints[0], slicePoints.size()));
-        }
+        std::vector<int64_t> splitLengths(splits.size());
+        for (int i = 0; i < splits.size(); ++i)
+            splitLengths[i] = splits.get<int64>(i);
+        setSplitLayerParams(layerParams, splitLengths, axisSize);
     }
     else if (node_proto.input_size() == 2) // opset >= 13, the split will be stored at the second input, instead of the attribute.
     {
         CV_Assert(constBlobs.find(node_proto.input(1)) != constBlobs.end());
         Mat splitsBlob = getBlob(node_proto, 1);
-        int splitSize = splitsBlob.total();
-        if (splitSize == 1)
-        {
-            layerParams.set("num_split", 1);
-        }
-        else
-        {
-            std::vector<int> slicePoints(splitSize - 1, splitsBlob.at<int>(0));
-            for (int i = 1; i < splitSize - 1; ++i)
-            {
-                slicePoints[i] = slicePoints[i - 1] + splitsBlob.at<int>(i);
-            }
-            layerParams.set("slice_point", DictValue::arrayInt(&slicePoints[0], slicePoints.size()));
-        }
+        const size_t splitTotal = splitsBlob.total();
+        CV_CheckGE(splitTotal, (size_t)1, "DNN/ONNX: Split sizes tensor must not be empty");
+        CV_CheckLE(splitTotal, (size_t)std::numeric_limits<int>::max(),
+                   "DNN/ONNX: Split sizes tensor is too large");
+        CV_CheckTypeEQ(splitsBlob.type(), CV_32SC1, "DNN/ONNX: Split sizes tensor must be CV_32SC1");
+        CV_Assert(splitsBlob.isContinuous());
+        CV_CheckTrue(splitsBlob.dims == 1 ||
+                     (splitsBlob.dims == 2 && (splitsBlob.rows == 1 || splitsBlob.cols == 1)),
+                     "DNN/ONNX: Split sizes tensor must be 1D");
+
+        const int splitSize = static_cast<int>(splitTotal);
+        const int* splitData = splitsBlob.ptr<int>();
+        std::vector<int64_t> splitLengths(splitSize);
+        for (int i = 0; i < splitSize; ++i)
+            splitLengths[i] = splitData[i];
+        setSplitLayerParams(layerParams, splitLengths, axisSize);
     }
     else
     {
