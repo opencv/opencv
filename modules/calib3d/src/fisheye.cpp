@@ -865,7 +865,7 @@ void cv::fisheye::undistortPoints( InputArray distorted, OutputArray undistorted
 /// cv::fisheye::initUndistortRectifyMap
 
 void cv::fisheye::initUndistortRectifyMap( InputArray K, InputArray D, InputArray R, InputArray P,
-    const cv::Size& size, int m1type, OutputArray map1, OutputArray map2, const cv::Size& inputImageSize )
+    const cv::Size& size, int m1type, OutputArray map1, OutputArray map2 )
 {
     CV_INSTRUMENT_REGION();
 
@@ -912,9 +912,8 @@ void cv::fisheye::initUndistortRectifyMap( InputArray K, InputArray D, InputArra
         P.getMat().colRange(0, 3).convertTo(PP, CV_64F);
 
     cv::Matx33d iR = (PP * RR).inv(cv::DECOMP_SVD);
-    const bool useInputSize = inputImageSize.width > 0 && inputImageSize.height > 0;
-    const double inputWidth = static_cast<double>(inputImageSize.width);
-    const double inputHeight = static_cast<double>(inputImageSize.height);
+    // Rays past the angle where theta_d stops growing would fold back into the image.
+    const double angleLimit = monotonicAngleLimit(k);
     constexpr double inf = std::numeric_limits<double>::infinity();
 
     for( int i = 0; i < size.height; ++i)
@@ -930,43 +929,33 @@ void cv::fisheye::initUndistortRectifyMap( InputArray K, InputArray D, InputArra
 
         for( int j = 0; j < size.width; ++j)
         {
+            // atan2 keeps rays at and beyond 90 degrees (_w <= 0), i.e. lenses wider than 180 degrees;
+            // atan is the same angle for _w > 0 and faster
+            double r = sqrt(_x*_x + _y*_y);
+            double theta = _w > 0 ? atan(r/_w) : atan2(r, _w);
             double u, v;
-            if (!useInputSize && _w <= 0)
+            if (!(theta <= angleLimit) || (r == 0 && _w <= 0))
             {
                 u = (_x > 0) ? -inf : inf;
                 v = (_y > 0) ? -inf : inf;
             }
             else
             {
-                double r = sqrt(_x*_x + _y*_y);
-                double theta = atan2(r, _w);
-
                 double theta2 = theta*theta, theta4 = theta2*theta2, theta6 = theta4*theta2, theta8 = theta4*theta4;
                 double theta_d = theta * (1 + k[0]*theta2 + k[1]*theta4 + k[2]*theta6 + k[3]*theta8);
 
                 double scale = (r == 0) ? 1.0 : theta_d / r;
                 u = f[0] * _x * scale + c[0];
                 v = f[1] * _y * scale + c[1];
-
-                if (useInputSize)
-                {
-                    if (u < 0 || v < 0)
-                    {
-                        u = v = -inf;
-                    }
-                    else if (u >= inputWidth || v >= inputHeight)
-                    {
-                        u = v = inf;
-                    }
-                }
             }
 
             if( m1type == CV_16SC2 )
             {
                 int iu = cv::saturate_cast<int>(u*static_cast<double>(cv::INTER_TAB_SIZE));
                 int iv = cv::saturate_cast<int>(v*static_cast<double>(cv::INTER_TAB_SIZE));
-                m1[j*2+0] = (short)(iu >> cv::INTER_BITS);
-                m1[j*2+1] = (short)(iv >> cv::INTER_BITS);
+                // saturate, so invalid (infinite) entries stay outside the image instead of wrapping to (0, 0)
+                m1[j*2+0] = cv::saturate_cast<short>(iu >> cv::INTER_BITS);
+                m1[j*2+1] = cv::saturate_cast<short>(iv >> cv::INTER_BITS);
                 m2[j] = (ushort)((iv & (cv::INTER_TAB_SIZE-1))*cv::INTER_TAB_SIZE + (iu & (cv::INTER_TAB_SIZE-1)));
             }
             else if( m1type == CV_32FC1 )
