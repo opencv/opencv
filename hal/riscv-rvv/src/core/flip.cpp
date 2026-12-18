@@ -6,17 +6,7 @@
 // Copyright (C) 2025, SpaceMIT Inc., all rights reserved.
 
 #include "rvv_hal.hpp"
-
-#if defined (__clang__) && __clang_major__ < 18
-#define OPENCV_HAL_IMPL_RVV_VCREATE_x3(suffix, width, v0, v1, v2) \
-    __riscv_vset_v_##suffix##m##width##_##suffix##m##width##x3(v, 0, v0); \
-    v = __riscv_vset(v, 1, v1); \
-    v = __riscv_vset(v, 2, v2);
-#define __riscv_vcreate_v_u8m2x3(v0, v1, v2)  OPENCV_HAL_IMPL_RVV_VCREATE_x3(u8, 2, v0, v1, v2)
-#define __riscv_vcreate_v_u16m2x3(v0, v1, v2) OPENCV_HAL_IMPL_RVV_VCREATE_x3(u16, 2, v0, v1, v2)
-#define __riscv_vcreate_v_u32m2x3(v0, v1, v2) OPENCV_HAL_IMPL_RVV_VCREATE_x3(u32, 2, v0, v1, v2)
-#define __riscv_vcreate_v_u64m2x3(v0, v1, v2) OPENCV_HAL_IMPL_RVV_VCREATE_x3(u64, 2, v0, v1, v2)
-#endif
+#include "rvv_vcreate.hpp"
 
 namespace cv { namespace rvv_hal { namespace core {
 
