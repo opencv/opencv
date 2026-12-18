@@ -25,7 +25,7 @@
 namespace cv { namespace dnn {
 CV__DNN_INLINE_NS_BEGIN
 
-void simplifySubgraphs(opencv_onnx::GraphProto& net, const std::string& basePath = "");
+void simplifySubgraphs(opencv_onnx::GraphProto& net, const std::string& modelPath = "");
 
 template<typename T1, typename T2>
 void convertInt64ToInt32(const T1& src, T2& dst, int size)
@@ -36,6 +36,20 @@ void convertInt64ToInt32(const T1& src, T2& dst, int size)
     }
 }
 
+// Canonical paths already resolved for one model: the directories a "location" may resolve
+// into, and every location that passed the containment check. A model has a single file, so the
+// weights file most of its tensors share is canonicalized once, and the mmap path falling back
+// to the copy path does not canonicalize it a second time.
+struct ResolvedExternalPaths
+{
+    enum BaseState { BASE_UNRESOLVED = 0, BASE_OK, BASE_FAILED };
+
+    BaseState baseState = BASE_UNRESOLVED;
+    std::string base;       // the directory the model file was named in
+    std::string modelBase;  // the directory it resolves into, when that is another one
+    std::map<std::string, std::string> locations;
+};
+
 // Per-model state for mapping external initializers.
 struct ExternalDataCache
 {
@@ -45,16 +59,20 @@ struct ExternalDataCache
     bool mappingEnabled = true;
 
     std::map<std::string, Ptr<MappedSource> > files;
+    ResolvedExternalPaths paths;
 };
 
 /** @brief converts tensor to Mat, preserving the tensor data type
  *  @param uint8ToInt8 if true, handles uint8 tensor as quantized weight. So output Mat = int8(int32(uint8_tensor) - 128)).
  *  if false, just returns uint8 Mat.
+ *  @param model_path the file the tensor was read from, whose directory an external
+ *  initializer's "location" resolves against. An in-memory model has no such file, and no
+ *  directory to be relative to, so external data is rejected for it.
  *  @param cache when given, an external tensor whose payload needs no reordering is returned as a
  *  Mat over the mapped file instead of a copy; the mapping must outlive every Mat built from it.
 */
 Mat getMatFromTensor(const opencv_onnx::TensorProto& tensor_proto, bool uint8ToInt8=true,
-                     const std::string base_path = "", ExternalDataCache* cache = nullptr);
+                     const std::string model_path = "", ExternalDataCache* cache = nullptr);
 
 // Maps an ONNX declared data_type to its OpenCV type (e.g. FLOAT16 becomes CV_16F),
 // or returns -1 when the data_type has no OpenCV equivalent.
