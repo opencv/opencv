@@ -58,7 +58,7 @@ namespace sqpnp {
 const double PoseSolver::RANK_TOLERANCE = 1e-7;
 const double PoseSolver::SQP_SQUARED_TOLERANCE = 1e-10;
 const double PoseSolver::SQP_DET_THRESHOLD = 1.001;
-const double PoseSolver::ORTHOGONALITY_SQUARED_ERROR_THRESHOLD = 1e-8;
+const double PoseSolver::ORTHOGONALITY_SQUARED_ERROR_THRESHOLD = DBL_EPSILON;
 const double PoseSolver::EQUAL_VECTORS_SQUARED_DIFF = 1e-10;
 const double PoseSolver::EQUAL_SQUARED_ERRORS_DIFF = 1e-6;
 const double PoseSolver::POINT_VARIANCE_THRESHOLD = 1e-5;
@@ -894,6 +894,13 @@ void PoseSolver::checkSolution(SQPSolution& solution, InputArray objectPoints, d
                 solutions_[num_solutions_++] = solution;
             }
             if (min_error > solution.sq_error) min_error = solution.sq_error;
+
+            // Tied solutions are kept, but solvePnP returns the first one: keep the smallest error first.
+            for (int i = 1; i < num_solutions_; i++)
+            {
+                if (solutions_[i].sq_error < solutions_[0].sq_error)
+                    std::swap(solutions_[0], solutions_[i]);
+            }
         }
     }
 }
