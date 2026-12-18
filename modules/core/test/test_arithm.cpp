@@ -6031,4 +6031,315 @@ TEST(Core_BoolReductionsRaw, non_canonical_bytes_count_as_one)
             }
 }
 
+static cv::Mat makeAddScalarRef8U(const cv::Mat& src, const cv::Scalar& s, bool uniform = false)
+{
+    if (src.empty())
+        return cv::Mat();
+    cv::Mat ref(src.dims, src.size.p, src.type());
+    cv::Mat srcCont = src.isContinuous() ? src : src.clone();
+    const int cn = src.channels();
+    const size_t total = srcCont.total();
+    const uchar* sp = srcCont.ptr<uchar>();
+    uchar* dp = ref.ptr<uchar>();
+    for (size_t i = 0; i < total; ++i)
+        for (int c = 0; c < cn; ++c)
+            dp[i * cn + c] = cv::saturate_cast<uchar>(
+                static_cast<float>(sp[i * cn + c]) + static_cast<float>(s[uniform ? 0 : c]));
+    return ref;
+}
+
+TEST(Core_Add, FractionalScalar8U)
+{
+    cv::Mat src256(1, 256, CV_8U);
+    for (int i = 0; i < 256; ++i)
+        src256.at<uchar>(0, i) = static_cast<uchar>(i);
+
+    std::vector<double> scalars = {
+        0.0, -0.0, 1.0, 37.0, 255.0, -1.0, -37.0, 256.0, -256.0,
+        0.5, 1.5, 2.5, -0.5, -1.5, -2.5, 1.3, -1.3,
+        std::nextafter(0.5, 0.0), std::nextafter(0.5, 1.0),
+        std::nextafter(1.5, 0.0), std::nextafter(1.5, 2.0),
+        255.4, 255.5, 1e6, -1e6, 1e-38,
+        std::numeric_limits<double>::quiet_NaN(),
+        std::numeric_limits<double>::infinity(),
+        -std::numeric_limits<double>::infinity()
+    };
+
+    for (double s : scalars)
+    {
+        SCOPED_TRACE(cv::format("scalar=%.17g", s));
+        cv::Mat dstR, dstL;
+        cv::add(src256, cv::Scalar(s), dstR);
+        cv::add(cv::Scalar(s), src256, dstL);
+        EXPECT_EQ(0, cv::countNonZero(dstR != dstL));
+
+        if (std::isfinite(s) && std::abs(s) <= 1e6)
+        {
+            cv::Mat indRef(1, 256, CV_8U);
+            for (int i = 0; i < 256; ++i)
+                indRef.at<uchar>(0, i) = cv::saturate_cast<uchar>(static_cast<float>(i) + static_cast<float>(s));
+            EXPECT_EQ(0, cv::countNonZero(dstR != indRef));
+        }
+        cv::Mat ref(1, 256, CV_8U, cv::Scalar(0));
+        cv::Mat allMask(1, 256, CV_8U, cv::Scalar(255));
+        cv::add(src256, cv::Scalar(s), ref, allMask);
+        EXPECT_EQ(0, cv::countNonZero(dstR != ref));
+    }
+
+    // 480x1920 original workload + ties-to-even + saturation spot checks (independent reference)
+    cv::Mat img(480, 1920, CV_8U);
+    cv::randu(img, 0, 256);
+    cv::Mat imgOut, imgRef(480, 1920, CV_8U);
+    cv::add(img, cv::Scalar(1.5), imgOut);
+    for (int r = 0; r < img.rows; ++r)
+        for (int c = 0; c < img.cols; ++c)
+            imgRef.at<uchar>(r, c) = cv::saturate_cast<uchar>(static_cast<float>(img.at<uchar>(r, c)) + 1.5f);
+    EXPECT_EQ(0, cv::countNonZero(imgOut != imgRef));
+    auto dstValue = [](const cv::Mat& s, double v) {
+        cv::Mat d;
+        cv::add(s, cv::Scalar(v), d);
+        return static_cast<int>(d.at<uchar>(0, 0));
+    };
+    EXPECT_EQ(2, dstValue(cv::Mat(1, 1, CV_8U, cv::Scalar(0)), 1.5));
+    EXPECT_EQ(2, dstValue(cv::Mat(1, 1, CV_8U, cv::Scalar(1)), 1.5));
+    EXPECT_EQ(4, dstValue(cv::Mat(1, 1, CV_8U, cv::Scalar(2)), 1.5));
+    EXPECT_EQ(255, dstValue(cv::Mat(1, 1, CV_8U, cv::Scalar(255)), 1.5));
+    EXPECT_EQ(0, dstValue(cv::Mat(1, 1, CV_8U, cv::Scalar(1)), -1.5));
+
+    // Channels (1, 3, 4), non-uniform scalar fallback, ROI, in-place, tails, mask, non-CV_8U dst
+    for (int cn : {1, 3, 4})
+    {
+        SCOPED_TRACE(cv::format("cn=%d", cn));
+        cv::Mat m(31, 47, CV_8UC(cn));
+        cv::randu(m, 0, 256);
+        cv::Mat outU;
+        cv::add(m, cv::Scalar::all(1.5), outU);
+        cv::Mat refU = makeAddScalarRef8U(m, cv::Scalar::all(1.5));
+        EXPECT_EQ(0, cv::countNonZero(outU.reshape(1) != refU.reshape(1)));
+
+        if (cn >= 3)
+        {
+            cv::Scalar nonUni(1.5, -2.5, 3.25, -0.5);
+            cv::Mat outNU;
+            cv::add(m, nonUni, outNU);
+            cv::Mat refNU = makeAddScalarRef8U(m, nonUni);
+            EXPECT_EQ(0, cv::countNonZero(outNU.reshape(1) != refNU.reshape(1)));
+        }
+
+        // Non-contiguous ROI + in-place
+        cv::Mat roi = m(cv::Rect(5, 3, 29, 17));
+        cv::Mat roiOut;
+        cv::add(roi, cv::Scalar::all(-1.5), roiOut);
+        cv::Mat roiRef = makeAddScalarRef8U(roi, cv::Scalar::all(-1.5));
+        EXPECT_EQ(0, cv::countNonZero(roiOut.reshape(1) != roiRef.reshape(1)));
+
+        cv::Mat inp = m.clone();
+        cv::add(inp, cv::Scalar::all(1.5), inp);
+        EXPECT_EQ(0, cv::countNonZero(inp.reshape(1) != refU.reshape(1)));
+    }
+
+    for (int len : {1, 7, 15, 16, 17, 31, 32, 33, 63, 64, 65, 257})
+    {
+        SCOPED_TRACE(cv::format("len=%d", len));
+        cv::Mat v(1, len, CV_8U);
+        for (int i = 0; i < len; ++i) v.at<uchar>(0, i) = static_cast<uchar>((i * 7) & 255);
+        cv::Mat ov;
+        cv::add(v, cv::Scalar(1.5), ov);
+        cv::Mat rv = makeAddScalarRef8U(v, cv::Scalar(1.5));
+        EXPECT_EQ(0, cv::countNonZero(ov != rv));
+    }
+
+    // Masked preservation + non-CV_8U dst fallback + 3D fallback + integer path preservation
+    cv::Mat partialMask = cv::Mat::zeros(1, 256, CV_8U);
+    partialMask.colRange(0, 128).setTo(255);
+    cv::Mat maskedDst(1, 256, CV_8U, cv::Scalar(77));
+    cv::add(src256, cv::Scalar(1.5), maskedDst, partialMask);
+    EXPECT_EQ(77, maskedDst.at<uchar>(0, 200));
+
+    cv::Mat f32Dst;
+    cv::add(src256, cv::Scalar(1.5), f32Dst, cv::noArray(), CV_32F);
+    EXPECT_EQ(CV_32F, f32Dst.depth());
+    EXPECT_FLOAT_EQ(1.5f, f32Dst.at<float>(0, 0));
+
+    int sz3[3] = {2, 5, 7};
+    cv::Mat m3d(3, sz3, CV_8U), out3d;
+    cv::randu(m3d, 0, 256);
+    cv::add(m3d, cv::Scalar(1.5), out3d);
+    cv::Mat ref3d = makeAddScalarRef8U(m3d, cv::Scalar(1.5));
+    EXPECT_EQ(0, cv::countNonZero(out3d != ref3d));
+
+    cv::Mat intDst;
+    cv::add(src256, cv::Scalar(37), intDst);
+    EXPECT_EQ(37, intDst.at<uchar>(0, 0));
+    EXPECT_EQ(255, intDst.at<uchar>(0, 255));
+}
+
+TEST(Core_Subtract, FractionalScalar8U)
+{
+    cv::Mat src256(1, 256, CV_8U);
+    for (int i = 0; i < 256; ++i)
+        src256.at<uchar>(0, i) = static_cast<uchar>(i);
+
+    cv::Mat allMask(1, 256, CV_8U, cv::Scalar(255));
+    for (double s : {0.0, -0.0, 1.5, -1.5, 2.5, 37.0, 256.0, -256.0, 1e6, -1e6,
+                     std::numeric_limits<double>::quiet_NaN(),
+                     std::numeric_limits<double>::infinity()})
+    {
+        SCOPED_TRACE(cv::format("scalar=%.17g", s));
+        cv::Mat dstR, refR(1, 256, CV_8U, cv::Scalar(0));
+        cv::subtract(src256, cv::Scalar(s), dstR);
+        cv::Mat dstL, refL(1, 256, CV_8U, cv::Scalar(0));
+        cv::subtract(cv::Scalar(s), src256, dstL);
+        if (std::isfinite(s))
+        {
+            for (int i = 0; i < 256; ++i)
+            {
+                const float x = static_cast<float>(src256.at<uchar>(0, i));
+                refR.at<uchar>(0, i) = cv::saturate_cast<uchar>(x - static_cast<float>(s));
+                refL.at<uchar>(0, i) = cv::saturate_cast<uchar>(static_cast<float>(s) - x);
+            }
+        }
+        else
+        {
+            cv::subtract(src256, cv::Scalar(s), refR, allMask);
+            cv::subtract(cv::Scalar(s), src256, refL, allMask);
+        }
+        EXPECT_EQ(0, cv::countNonZero(dstR != refR));
+        EXPECT_EQ(0, cv::countNonZero(dstL != refL));
+    }
+}
+
+
+TEST(Core_Add, FractionalScalar8UEdgeCases)
+{
+    // Disjoint 4D slices of a shared blob must produce exact output without aliasing bugs
+    {
+        int sz4[4] = {2, 64, 32, 32};
+        cv::Mat blob(4, sz4, CV_8U);
+        cv::randu(blob, 0, 256);
+        cv::Range rSrc[4] = {cv::Range::all(), cv::Range(0, 32), cv::Range::all(), cv::Range::all()};
+        cv::Range rDst[4] = {cv::Range::all(), cv::Range(32, 64), cv::Range::all(), cv::Range::all()};
+        cv::Mat srcSlice = blob(rSrc);
+        cv::Mat dstSlice = blob(rDst);
+        cv::Mat refSlice = makeAddScalarRef8U(srcSlice, cv::Scalar(1.5));
+        cv::add(srcSlice, cv::Scalar(1.5), dstSlice);
+        EXPECT_EQ(0.0, cv::norm(dstSlice, refSlice, cv::NORM_INF));
+    }
+
+    // Overlapping submatrix ROIs must not race or corrupt output
+    {
+        const int prevThreads = cv::getNumThreads();
+        cv::setNumThreads(1);
+        cv::Mat buf(501, 256, CV_8U);
+        cv::randu(buf, 0, 256);
+        cv::Mat expected = makeAddScalarRef8U(buf.rowRange(1, 501), cv::Scalar(1.5));
+
+        cv::Mat srcRoi = buf.rowRange(1, 501);
+        cv::Mat dstRoi = buf.rowRange(0, 500);
+        cv::add(srcRoi, cv::Scalar(1.5), dstRoi);
+        cv::setNumThreads(prevThreads);
+        EXPECT_EQ(0, cv::countNonZero(dstRoi != expected));
+    }
+    {
+        cv::Mat buf(100, 101, CV_8U);
+        cv::randu(buf, 0, 256);
+        cv::Mat expected = makeAddScalarRef8U(buf(cv::Rect(0, 0, 100, 100)), cv::Scalar(1.5));
+
+        cv::Mat srcRoi = buf(cv::Rect(0, 0, 100, 100));
+        cv::Mat dstRoi = buf(cv::Rect(1, 0, 100, 100));
+        cv::add(srcRoi, cv::Scalar(1.5), dstRoi);
+        EXPECT_EQ(0, cv::countNonZero(dstRoi != expected));
+    }
+    {
+        // Contiguous 4x64 forward row-shift (fast continuous path must not clobber unread rows)
+        cv::Mat p(5, 64, CV_8U);
+        for (int r = 0; r < 5; ++r)
+            for (int c = 0; c < 64; ++c)
+                p.at<uchar>(r, c) = static_cast<uchar>((r * 64 + c) & 255);
+        cv::Mat expected = makeAddScalarRef8U(p.rowRange(0, 4), cv::Scalar(1.5));
+        cv::Mat dstRoi = p.rowRange(1, 5);
+        cv::add(p.rowRange(0, 4), cv::Scalar(1.5), dstRoi);
+        EXPECT_EQ(0, cv::countNonZero(dstRoi != expected));
+    }
+    {
+        // Disjoint sibling column ROIs of one parent
+        cv::Mat parent(64, 128, CV_8U);
+        cv::randu(parent, 0, 256);
+        cv::Mat expected = makeAddScalarRef8U(parent.colRange(0, 64), cv::Scalar(1.5));
+        cv::Mat dstCol = parent.colRange(64, 128);
+        cv::add(parent.colRange(0, 64), cv::Scalar(1.5), dstCol);
+        EXPECT_EQ(0, cv::countNonZero(dstCol != expected));
+    }
+    {
+        std::vector<uchar> raw(100 * 101);
+        for (size_t i = 0; i < raw.size(); ++i)
+            raw[i] = static_cast<uchar>((i * 13 + 7) & 255);
+        cv::Mat srcExt(100, 100, CV_8U, raw.data(), 101);
+        cv::Mat expected = makeAddScalarRef8U(srcExt, cv::Scalar(1.5));
+
+        cv::Mat dstExt(100, 100, CV_8U, raw.data() + 1, 101);
+        cv::add(srcExt, cv::Scalar(1.5), dstExt);
+        EXPECT_EQ(0, cv::countNonZero(dstExt != expected));
+    }
+
+    // Large finite scalars beyond |v0| > 1e6 and negative integer scalars
+    cv::Mat src256(1, 256, CV_8U);
+    for (int i = 0; i < 256; ++i)
+        src256.at<uchar>(0, i) = static_cast<uchar>(i);
+    cv::Mat allMask(1, 256, CV_8U, cv::Scalar(255));
+    const double fltMax = static_cast<double>(std::numeric_limits<float>::max());
+    for (double s : {-5.0, 2147483648.0, -2147483648.0, 1e10, -1e10, fltMax, -fltMax})
+    {
+        SCOPED_TRACE(cv::format("scalar=%.17g", s));
+        cv::Mat dstA, refA(1, 256, CV_8U, cv::Scalar(0));
+        cv::add(src256, cv::Scalar(s), dstA);
+        cv::add(src256, cv::Scalar(s), refA, allMask);
+        EXPECT_EQ(0, cv::countNonZero(dstA != refA));
+
+        cv::Mat dstS, refS(1, 256, CV_8U, cv::Scalar(0));
+        cv::subtract(src256, cv::Scalar(s), dstS);
+        cv::subtract(src256, cv::Scalar(s), refS, allMask);
+        EXPECT_EQ(0, cv::countNonZero(dstS != refS));
+    }
+
+    // cn > 4 with 1x1 scalar Mat
+    {
+        cv::Mat m5(31, 47, CV_8UC(5));
+        cv::randu(m5, 0, 256);
+        cv::Mat s1x1(1, 1, CV_64FC1, cv::Scalar(1.5));
+        cv::Mat dst5;
+        cv::add(m5, s1x1, dst5);
+        cv::Mat ref5 = makeAddScalarRef8U(m5, cv::Scalar(1.5), true);
+        EXPECT_EQ(0, cv::countNonZero(dst5.reshape(1) != ref5.reshape(1)));
+    }
+
+    // Degenerate shapes & non-contiguous 3D ROI
+    for (cv::Size sz : {cv::Size(0, 0), cv::Size(0, 10), cv::Size(10, 0), cv::Size(1, 100000), cv::Size(100000, 1)})
+    {
+        SCOPED_TRACE(cv::format("size=%dx%d", sz.width, sz.height));
+        cv::Mat m(sz, CV_8U);
+        if (!m.empty())
+            cv::randu(m, 0, 256);
+        cv::Mat dst;
+        cv::add(m, cv::Scalar(1.5), dst);
+        cv::Mat ref = makeAddScalarRef8U(m, cv::Scalar(1.5));
+        EXPECT_EQ(dst.size(), ref.size());
+        if (!dst.empty())
+        {
+            EXPECT_EQ(0, cv::countNonZero(dst != ref));
+        }
+    }
+    {
+        int sz3[3] = {4, 6, 8};
+        cv::Mat m3d(3, sz3, CV_8U);
+        cv::randu(m3d, 0, 256);
+        std::vector<cv::Range> ranges = {cv::Range(1, 3), cv::Range(1, 5), cv::Range(2, 7)};
+        cv::Mat roi3d = m3d(ranges);
+        cv::Mat dst3d;
+        cv::add(roi3d, cv::Scalar(1.5), dst3d);
+        cv::Mat ref3d = makeAddScalarRef8U(roi3d, cv::Scalar(1.5));
+        EXPECT_EQ(0, cv::countNonZero(dst3d != ref3d));
+    }
+}
+
 }} // namespace

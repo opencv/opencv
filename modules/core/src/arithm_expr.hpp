@@ -265,6 +265,7 @@ struct CV_EXPORTS TExpr
     int noutputs = 0;
     int ntemps = 0;
     int nbuffers = 0;                        // distinct physical temp buffers after liveness
+    bool checkPartialOverlap = false;        // true when OP_CONVERT_SCALE rewrite was emitted
     int nconsts = 0;                         // # materialized CONST slots (set by compile()) - sizes
                                              // the const store; nconsts==0 enables exec()'s fast path
     int capElems = 0;                        // # elements one ~16KB L1 scratch fragment holds (set by
