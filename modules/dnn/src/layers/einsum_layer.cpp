@@ -107,8 +107,9 @@ Mat DiagonalDataAssignment(Mat input) {
     CV_Assert(input.size[rank - 1] == input.size[rank - 2]);
     MatShape original_dims = shape(input);
 
-    if (rank > 3){
-        //reshape to 3D mat
+    if (rank != 3){
+        // reshape to a 3D mat [slices, N, N]; a 2D input is a single slice,
+        // so the loop below must not take its first dimension as the slice count
         int collapsed_size = 1;
         for (int i = 0; i < rank - 2; ++i) {
             collapsed_size *= input.size[i];
@@ -658,7 +659,9 @@ void LayerEinsumImpl::preProcessInputs(InputArrayOfArrays& inputs_arr)
                 permutation.emplace_back(d);
         }
 
-        if (IsTransposeRequired(
+        // a single remaining axis (e.g. the diagonal of a 2D input) never needs
+        // a transpose; its Mat is stored with 2 dims, so skip the rank check
+        if (permutation.size() > 1 && IsTransposeRequired(
             !preprocessed.empty() ? preprocessed.size.dims() : inputs[inputIter].size.dims(),
             permutation))
         {
