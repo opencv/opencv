@@ -446,7 +446,6 @@ private:
         if (trees_>0) {
             searchLevelExact(result, vec, tree_roots_[0], 0.0, epsError);
         }
-        CV_Assert(result.full());
     }
 
     /**
@@ -483,7 +482,6 @@ private:
                         epsError, heap, checked, false);
         }
 
-        CV_Assert(result.full());
     }
 
 
@@ -576,7 +574,8 @@ private:
         /* Call recursively to search next level down. */
         searchLevelExact(result_set, vec, bestChild, mindist, epsError);
 
-        if (new_distsq*epsError<=result_set.worstDist()) {
+        // Written as !(a > b) so a NaN split value (NaN in the data) still visits the branch.
+        if (!(new_distsq*epsError > result_set.worstDist())) {
             searchLevelExact(result_set, vec, otherChild, new_distsq, epsError);
         }
     }

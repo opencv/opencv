@@ -106,7 +106,9 @@ public:
         dists = dists_;
         count = 0;
         worst_distance_ = (std::numeric_limits<DistanceType>::max)();
-        dists[capacity-1] = worst_distance_;
+        // Slots without a finite neighbour (e.g. NaN query) stay -1.
+        std::fill(indices, indices + capacity, -1);
+        std::fill(dists, dists + capacity, worst_distance_);
     }
 
     size_t size() const
@@ -122,7 +124,7 @@ public:
 
     void addPoint(DistanceType dist, int index) CV_OVERRIDE
     {
-        if (dist >= worst_distance_) return;
+        if (!(dist < worst_distance_)) return; // also skips NaN
         int i;
         for (i=count; i>0; --i) {
 #ifdef FLANN_FIRST_MATCH
@@ -174,7 +176,9 @@ public:
         dists = dists_;
         count = 0;
         worst_distance_ = (std::numeric_limits<DistanceType>::max)();
-        dists[capacity-1] = worst_distance_;
+        // Slots without a finite neighbour (e.g. NaN query) stay -1.
+        std::fill(indices, indices + capacity, -1);
+        std::fill(dists, dists + capacity, worst_distance_);
     }
 
     size_t size() const
@@ -192,7 +196,7 @@ public:
     {
         CV_DbgAssert(indices);
         CV_DbgAssert(dists);
-        if (dist >= worst_distance_) return;
+        if (!(dist < worst_distance_)) return; // also skips NaN
         int i;
         for (i = count; i > 0; --i) {
 #ifdef FLANN_FIRST_MATCH
@@ -409,7 +413,7 @@ public:
     inline void addPoint(DistanceType dist, int index) CV_OVERRIDE
     {
         // Don't do anything if we are worse than the worst
-        if (dist >= worst_distance_) return;
+        if (!(dist < worst_distance_)) return; // also skips NaN
         dist_indices_.insert(DistIndex(dist, index));
 
         if (is_full_) {
