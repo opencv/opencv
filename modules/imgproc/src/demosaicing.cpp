@@ -1075,38 +1075,59 @@ static void Bayer2RGB_( const Mat& srcmat, Mat& dstmat, int code )
 
 /////////////////// Demosaicing using Variable Number of Gradients ///////////////////////
 
-static void Bayer2RGB_VNG_8u( const Mat& _srcmat, Mat& dstmat, int code )
+class Bayer2RGB_VNG_8u_Invoker : public cv::ParallelLoopBody
 {
-    // for too small images use the simple interpolation algorithm
-    if( MIN(_srcmat.size().width, _srcmat.size().height) < 8 )
+public:
+    Bayer2RGB_VNG_8u_Invoker(const Mat& _src, Mat& _dst, int _blueIdx, bool _greenCell0) :
+        srcmat(_src), dstmat(_dst), baseBlueIdx(_blueIdx), baseGreenCell0(_greenCell0)
+    {}
+
+    void operator()(const Range& range) const CV_OVERRIDE
     {
-        Bayer2RGB_<uchar, SIMDBayerInterpolator_8u>( _srcmat, dstmat, code );
-        return;
-    }
+        const int src_w = srcmat.cols;
+        Size wholeSize;
+        Point ofs;
+        srcmat.locateROI(wholeSize, ofs);
+        const int left0 = borderInterpolate(ofs.x - 2, wholeSize.width, BORDER_REFLECT_101);
+        const int left1 = borderInterpolate(ofs.x - 1, wholeSize.width, BORDER_REFLECT_101);
+        const int right0 = borderInterpolate(ofs.x + src_w, wholeSize.width, BORDER_REFLECT_101);
+        const int right1 = borderInterpolate(ofs.x + src_w + 1, wholeSize.width, BORDER_REFLECT_101);
 
-    // VNG uses a 5x5 filter to calculate the gradient around the target pixel.
-    // To make it simple for edge pixels, 2 pixel paddings are added using reflection.
-    cv::Mat srcmat;
-    copyMakeBorder(_srcmat, srcmat, 2, 2, 2, 2, BORDER_REFLECT_101);
+        const int N = src_w + 4;
+        const int bstep = N;
+        const int brows = 3, bcn = 7;
+        const int N2 = N*2, N3 = N*3, N4 = N*4, N5 = N*5, N6 = N*6;
+        const int bufstep = N*bcn;
+        const int STRIP_ROWS = 64;
 
-    const uchar* bayer = srcmat.ptr();
-    int bstep = (int)srcmat.step;
-    uchar* dst = dstmat.ptr();
-    int dststep = (int)dstmat.step;
-    Size size = srcmat.size();
+        cv::AutoBuffer<ushort> _buf(bufstep*brows);
+        ushort* buf = _buf.data();
+        const int max_strip_h = std::min(STRIP_ROWS, range.end - range.start);
+        cv::AutoBuffer<uchar> _strip((max_strip_h + 4) * bstep);
+        uchar* bayer = _strip.data();
 
-    int blueIdx = code == COLOR_BayerBG2BGR_VNG || code == COLOR_BayerGB2BGR_VNG ? 0 : 2;
-    bool greenCell0 = code != COLOR_BayerBG2BGR_VNG && code != COLOR_BayerRG2BGR_VNG;
+        for( int y0 = range.start; y0 < range.end; y0 += STRIP_ROWS )
+        {
+            const int strip_h = std::min(STRIP_ROWS, range.end - y0);
+            for( int ry = 0; ry < strip_h + 4; ry++ )
+            {
+                const int wy = borderInterpolate(ofs.y + y0 + ry - 2, wholeSize.height, BORDER_REFLECT_101);
+                const uchar* wrow = srcmat.data + (ptrdiff_t)(wy - ofs.y) * (ptrdiff_t)srcmat.step - ofs.x;
+                uchar* p = bayer + ry * bstep;
+                p[0] = wrow[left0];
+                p[1] = wrow[left1];
+                memcpy(p + 2, wrow + ofs.x, src_w);
+                p[src_w + 2] = wrow[right0];
+                p[src_w + 3] = wrow[right1];
+            }
 
-    const int brows = 3, bcn = 7;
-    int N = size.width, N2 = N*2, N3 = N*3, N4 = N*4, N5 = N*5, N6 = N*6, N7 = N*7;
-    int i, bufstep = N7*bcn;
-    cv::AutoBuffer<ushort> _buf(bufstep*brows);
-    ushort* buf = _buf.data();
+            int blueIdx = (y0 & 1) ? (baseBlueIdx ^ 2) : baseBlueIdx;
+            bool greenCell0 = (y0 & 1) ? !baseGreenCell0 : baseGreenCell0;
+            int i;
 
-    for( int y = 2; y < size.height - 2; y++ )
-    {
-        uchar* dstrow = dst + dststep*(y - 2); // srcmat has 2 pixel paddings, but dstmat has no padding.
+            for( int y = 2; y < strip_h + 2; y++ )
+            {
+                uchar* dstrow = dstmat.ptr(y0 + y - 2);
         const uchar* srow;
 
         for( int dy = (y == 2 ? -1 : 1); dy <= 1; dy++ )
@@ -1590,7 +1611,34 @@ static void Bayer2RGB_VNG_8u( const Mat& _srcmat, Mat& dstmat, int code )
 
         greenCell0 = !greenCell0;
         blueIdx ^= 2;
+            }
+        }
     }
+
+private:
+    const Mat& srcmat;
+    Mat& dstmat;
+    int baseBlueIdx;
+    bool baseGreenCell0;
+};
+
+static void Bayer2RGB_VNG_8u( const Mat& _srcmat, Mat& dstmat, int code )
+{
+    // for too small images use the simple interpolation algorithm
+    if( MIN(_srcmat.size().width, _srcmat.size().height) < 8 )
+    {
+        Bayer2RGB_<uchar, SIMDBayerInterpolator_8u>( _srcmat, dstmat, code );
+        return;
+    }
+
+    int blueIdx = code == COLOR_BayerBG2BGR_VNG || code == COLOR_BayerGB2BGR_VNG ? 0 : 2;
+    bool greenCell0 = code != COLOR_BayerBG2BGR_VNG && code != COLOR_BayerRG2BGR_VNG;
+
+    Bayer2RGB_VNG_8u_Invoker invoker(_srcmat, dstmat, blueIdx, greenCell0);
+    if( _srcmat.total() >= 65536 )
+        parallel_for_(Range(0, _srcmat.rows), invoker, std::min((double)getNumThreads() * 4, _srcmat.total() / (double)(1 << 16)));
+    else
+        invoker(Range(0, _srcmat.rows));
 }
 
 //////////////////////////////// Edge-Aware Demosaicing //////////////////////////////////
