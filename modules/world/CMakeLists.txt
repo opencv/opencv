@@ -19,7 +19,12 @@ function(include_one_module m)
 endfunction()
 
 if(NOT OPENCV_INITIAL_PASS)
-  set(ENABLE_PRECOMPILED_HEADERS OFF CACHE INTERNAL "" FORCE)
+  # Keep the user's PCH preference across reconfiguration. Module-specific
+  # precomp.hpp files cannot be shared by world; leave their PCH disabled,
+  # including for targets created after world in the parent directory.
+  set(saved_enable_pch "${ENABLE_PRECOMPILED_HEADERS}")
+  set(ENABLE_PRECOMPILED_HEADERS OFF)
+  set(ENABLE_PRECOMPILED_HEADERS OFF PARENT_SCOPE)
   project(opencv_world)
 
   # MSVS 2014 (vc14): LINK : fatal error LNK1210: exceeded internal ILK size limit; link with /INCREMENTAL:NO
@@ -86,6 +91,32 @@ ocv_module_include_directories()
 #message(STATUS "${OPENCV_MODULE_${the_module}_HEADERS}")
 #message(STATUS "${OPENCV_MODULE_${the_module}_SOURCES}")
 ocv_create_module(${link_deps})
+
+if(saved_enable_pch
+    AND CMAKE_CXX_COMPILER_ID STREQUAL "MSVC"
+    AND NOT CMAKE_VERSION VERSION_LESS "3.16"
+    AND NOT OPENCV_SKIP_CMAKE_BUILTIN_PCH)
+  # Exclude sources with individual compiler settings (and dispatched sources
+  # that carry per-file definitions/flags on Ninja/Makefiles; Visual Studio
+  # already isolates dispatched sources in separate OBJECT targets).
+  get_target_property(world_sources ${the_module} SOURCES)
+  foreach(src ${world_sources})
+    if(src MATCHES "^\\$<")
+      continue()
+    endif()
+    get_source_file_property(src_flags "${src}" COMPILE_FLAGS)
+    get_source_file_property(src_options "${src}" COMPILE_OPTIONS)
+    get_source_file_property(src_definitions "${src}" COMPILE_DEFINITIONS)
+    if(src_flags OR src_options OR src_definitions)
+      set_source_files_properties("${src}" PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+    endif()
+  endforeach()
+  # Use the same native CMake PCH mechanism as OpenCVPCHSupport.cmake, but
+  # only for C++: world may also contain C, CUDA and other language sources.
+  target_precompile_headers(${the_module} PRIVATE
+    "$<$<COMPILE_LANGUAGE:CXX>:${CMAKE_CURRENT_SOURCE_DIR}/src/stl_pch.hpp>"
+    "$<$<COMPILE_LANGUAGE:CXX>:${OpenCV_SOURCE_DIR}/modules/core/include/opencv2/core.hpp>")
+endif()
 
 if(";${OPENCV_MODULES_BUILD};" MATCHES ";opencv_viz;" AND OPENCV_MODULE_opencv_viz_IS_PART_OF_WORLD AND NOT (VTK_VERSION VERSION_LESS "8.90.0"))
   vtk_module_autoinit(TARGETS opencv_world MODULES ${VTK_LIBRARIES})
