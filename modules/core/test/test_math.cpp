@@ -4498,6 +4498,8 @@ TEST(Core_MathFuncs, parallel_polar_and_magnitude)
 
             cv::Mat x_ip = x.clone(), y_ip = y.clone();
             cv::cartToPolar(x_ip, y_ip, x_ip, y_ip, false);
+            cv::Mat phase_ip = x.clone();
+            cv::phase(phase_ip, y, phase_ip, true);
 
             int prev_threads = cv::getNumThreads();
             cv::setNumThreads(1);
@@ -4507,6 +4509,10 @@ TEST(Core_MathFuncs, parallel_polar_and_magnitude)
             cv::cartToPolar(x, y, c2p_m_st, c2p_a_st, false);
             cv::polarToCart(c2p_m_st, c2p_a_st, p2c_x_st, p2c_y_st, false);
             cv::polarToCart(cv::Mat(), c2p_a_st, p2c_nomag_x_st, p2c_nomag_y_st, false);
+            cv::Mat x_ip_st = x.clone(), y_ip_st = y.clone();
+            cv::cartToPolar(x_ip_st, y_ip_st, x_ip_st, y_ip_st, false);
+            cv::Mat phase_ip_st = x.clone();
+            cv::phase(phase_ip_st, y, phase_ip_st, true);
             cv::setNumThreads(prev_threads);
 
             EXPECT_EQ(cv::norm(mag_mt, mag_st, cv::NORM_INF), 0.0);
@@ -4517,8 +4523,9 @@ TEST(Core_MathFuncs, parallel_polar_and_magnitude)
             EXPECT_EQ(cv::norm(p2c_y_mt, p2c_y_st, cv::NORM_INF), 0.0);
             EXPECT_EQ(cv::norm(p2c_nomag_x_mt, p2c_nomag_x_st, cv::NORM_INF), 0.0);
             EXPECT_EQ(cv::norm(p2c_nomag_y_mt, p2c_nomag_y_st, cv::NORM_INF), 0.0);
-            EXPECT_EQ(cv::norm(x_ip, c2p_m_st, cv::NORM_INF), 0.0);
-            EXPECT_EQ(cv::norm(y_ip, c2p_a_st, cv::NORM_INF), 0.0);
+            EXPECT_EQ(cv::norm(x_ip, x_ip_st, cv::NORM_INF), 0.0);
+            EXPECT_EQ(cv::norm(y_ip, y_ip_st, cv::NORM_INF), 0.0);
+            EXPECT_EQ(cv::norm(phase_ip, phase_ip_st, cv::NORM_INF), 0.0);
         }
     }
 }

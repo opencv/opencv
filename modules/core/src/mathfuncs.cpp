@@ -177,14 +177,17 @@ void magnitude( InputArray src1, InputArray src2, OutputArray dst )
         size_t esz1 = X.elemSize1();
         if( X.isContinuous() && Y.isContinuous() && Mag.isContinuous() )
         {
-            const int nstripes = (int)((total_elems + STRIPE_ELEMS - 1) / STRIPE_ELEMS);
+            constexpr int64 ALIGN_ELEMS = BLOCK_SIZE;
+            const int64 nblocks = (total_elems + ALIGN_ELEMS - 1) / ALIGN_ELEMS;
+            const int nstripes = (int)std::min<int64>(nblocks, (total_elems + STRIPE_ELEMS - 1) / STRIPE_ELEMS);
             parallel_for_(Range(0, nstripes), [&](const Range& range) {
                 for( int s = range.start; s < range.end; ++s )
                 {
-                    int64 start = (int64)s * total_elems / nstripes;
-                    int64 end = (int64)(s + 1) * total_elems / nstripes;
+                    int64 start = ((int64)s * nblocks / nstripes) * ALIGN_ELEMS;
+                    int64 end = std::min(((int64)(s + 1) * nblocks / nstripes) * ALIGN_ELEMS, total_elems);
                     int len = (int)(end - start);
-                    run_mag(X.data + start * esz1, Y.data + start * esz1, Mag.data + start * esz1, len);
+                    if( len > 0 )
+                        run_mag(X.data + start * esz1, Y.data + start * esz1, Mag.data + start * esz1, len);
                 }
             });
             return;
@@ -241,14 +244,17 @@ void phase( InputArray src1, InputArray src2, OutputArray dst, bool angleInDegre
     {
         if( X.isContinuous() && Y.isContinuous() && Angle.isContinuous() )
         {
-            const int nstripes = (int)((total_elems + STRIPE_ELEMS - 1) / STRIPE_ELEMS);
+            constexpr int64 ALIGN_ELEMS = BLOCK_SIZE;
+            const int64 nblocks = (total_elems + ALIGN_ELEMS - 1) / ALIGN_ELEMS;
+            const int nstripes = (int)std::min<int64>(nblocks, (total_elems + STRIPE_ELEMS - 1) / STRIPE_ELEMS);
             parallel_for_(Range(0, nstripes), [&](const Range& range) {
                 for( int s = range.start; s < range.end; ++s )
                 {
-                    int64 start = (int64)s * total_elems / nstripes;
-                    int64 end = (int64)(s + 1) * total_elems / nstripes;
+                    int64 start = ((int64)s * nblocks / nstripes) * ALIGN_ELEMS;
+                    int64 end = std::min(((int64)(s + 1) * nblocks / nstripes) * ALIGN_ELEMS, total_elems);
                     int len = (int)(end - start);
-                    run_phase(X.data + start * esz1, Y.data + start * esz1, Angle.data + start * esz1, len);
+                    if( len > 0 )
+                        run_phase(X.data + start * esz1, Y.data + start * esz1, Angle.data + start * esz1, len);
                 }
             });
             return;
@@ -375,15 +381,17 @@ void cartToPolar( InputArray src1, InputArray src2,
     {
         if( X.isContinuous() && Y.isContinuous() && Mag.isContinuous() && Angle.isContinuous() )
         {
-            const int nstripes = (int)((total_elems + stripe_elems - 1) / stripe_elems);
+            const int64 nblocks = (total_elems + block_elems - 1) / block_elems;
+            const int nstripes = (int)std::min<int64>(nblocks, (total_elems + stripe_elems - 1) / stripe_elems);
             parallel_for_(Range(0, nstripes), [&](const Range& range) {
                 for( int s = range.start; s < range.end; ++s )
                 {
-                    int64 start = (int64)s * total_elems / nstripes;
-                    int64 end = (int64)(s + 1) * total_elems / nstripes;
+                    int64 start = ((int64)s * nblocks / nstripes) * block_elems;
+                    int64 end = std::min(((int64)(s + 1) * nblocks / nstripes) * block_elems, total_elems);
                     int len = (int)(end - start);
-                    run_ctp(X.data + start * esz1, Y.data + start * esz1,
-                            Mag.data + start * esz1, Angle.data + start * esz1, len);
+                    if( len > 0 )
+                        run_ctp(X.data + start * esz1, Y.data + start * esz1,
+                                Mag.data + start * esz1, Angle.data + start * esz1, len);
                 }
             });
             return;
@@ -511,17 +519,19 @@ void polarToCart( InputArray src1, InputArray src2,
         const bool has_mag = !Mag.empty();
         if( (!has_mag || Mag.isContinuous()) && Angle.isContinuous() && X.isContinuous() && Y.isContinuous() )
         {
-            const int nstripes = (int)((total_elems + stripe_elems - 1) / stripe_elems);
+            const int64 nblocks = (total_elems + block_elems - 1) / block_elems;
+            const int nstripes = (int)std::min<int64>(nblocks, (total_elems + stripe_elems - 1) / stripe_elems);
             parallel_for_(Range(0, nstripes), [&](const Range& range) {
                 for( int s = range.start; s < range.end; ++s )
                 {
-                    int64 start = (int64)s * total_elems / nstripes;
-                    int64 end = (int64)(s + 1) * total_elems / nstripes;
+                    int64 start = ((int64)s * nblocks / nstripes) * block_elems;
+                    int64 end = std::min(((int64)(s + 1) * nblocks / nstripes) * block_elems, total_elems);
                     int len = (int)(end - start);
-                    run_ptc(has_mag ? (Mag.data + start * esz1) : nullptr,
-                            Angle.data + start * esz1,
-                            X.data + start * esz1,
-                            Y.data + start * esz1, len);
+                    if( len > 0 )
+                        run_ptc(has_mag ? (Mag.data + start * esz1) : nullptr,
+                                Angle.data + start * esz1,
+                                X.data + start * esz1,
+                                Y.data + start * esz1, len);
                 }
             });
             return;
