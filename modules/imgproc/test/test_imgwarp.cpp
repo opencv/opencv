@@ -1280,7 +1280,7 @@ TEST(Imgproc_resize_area, mixed_axis_matches_sequential)
     const cv::Size sourceSizes[] = {
         cv::Size(127, 83), cv::Size(193, 109), cv::Size(151, 97), cv::Size(211, 137)
     };
-    cv::RNG rng(0x5a17);
+    cv::RNG& rng = cv::theRNG();
 
     for (int i = 0; i < 4; ++i)
     {
