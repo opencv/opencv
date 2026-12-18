@@ -96,10 +96,12 @@ Mat RobertsonWeights(int length)
 
 void mapLuminance(Mat src, Mat dst, Mat lum, Mat new_lum, float saturation)
 {
+    Mat safe_lum;
+    max(lum, Scalar::all(FLT_EPSILON), safe_lum);
     std::vector<Mat> channels(3);
     split(src, channels);
     for(int i = 0; i < 3; i++) {
-        channels[i] = channels[i].mul(1.0f / lum);
+        channels[i] = channels[i].mul(1.0f / safe_lum);
         pow(channels[i], saturation, channels[i]);
         channels[i] = channels[i].mul(new_lum);
     }
