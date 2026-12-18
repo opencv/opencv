@@ -3178,16 +3178,17 @@ public:
 reproducibility, `RNGFast` trades them for speed. Measured filling one 1080p single-channel image on one
 thread, against cv::randu and cv::randn:
 
-- x86-64 with AVX2 or AVX-512: 4x to 8x faster for `CV_32F` uniform and normal and for `CV_16S`, `CV_32S`
-  uniform, and about 20x to 30x faster for `CV_8U` uniform.
-- AArch64 (NEON): about 1.8x to 2.5x faster for `CV_32F`, `CV_16S` and `CV_32S`, and about 8x faster for `CV_8U`.
-- x86-64 with only the SSE3 baseline (no AVX2): `CV_16S`, `CV_32S` uniform are about 2.5x and `CV_8U` about 12x
-  faster, but `CV_32F` uniform is about 1.5x and `CV_32F` normal about 6x slower, because the float math is
-  defined on fused multiply-add, which SSE3 lacks.
+- x86-64 with AVX2 or AVX-512: 6x to 9x faster for `CV_32F` uniform, 3.5x to 5x for `CV_32F` normal, 4x to 8x
+  for `CV_16S` and `CV_32S` uniform, and 20x to 30x for `CV_8U` uniform.
+- x86-64 with only the SSE3 baseline: about 3x faster for `CV_32F` uniform, 1.8x for `CV_32F` normal, 2.4x for
+  `CV_16S` and `CV_32S` uniform, and 11x for `CV_8U` uniform.
+- AArch64 (NEON): about 2.6x faster for `CV_32F` uniform, 1.6x for `CV_32F` normal, 2x for `CV_16S` and
+  `CV_32S` uniform, and 8x for `CV_8U` uniform.
 
 The generator is 16 interleaved SFC32 lanes that share one counter. The lane count is fixed, so the stream
 is the same on every CPU (scalar, SSE, AVX2, AVX-512, NEON): word `16*t + l` is the output of lane `l` at
-step `t`. Seeding expands the 64-bit seed with SplitMix64 and discards 16 steps of every lane. Every fill
+step `t`. The float formulas use separate multiplies and adds, never fused multiply-add, so they round
+identically everywhere. Seeding expands the 64-bit seed with SplitMix64 and discards 16 steps of every lane. Every fill
 takes words from the stream in order and converts them without rejection:
 
 - `CV_32F` uniform: 24 random bits scaled into [a, b); the result is never b.
