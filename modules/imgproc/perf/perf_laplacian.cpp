@@ -38,8 +38,7 @@ PERF_TEST_P(Perf_Laplacian, Laplacian,
     SANITY_CHECK(dst);
 }
 
-// 32F source: OpenCV requires ddepth >= sdepth, so the destination is always 32F
-// (the IPP suite skipped all other destination depths for this source).
+// 32F source: OpenCV requires ddepth >= sdepth, so the destination is always 32F.
 typedef tuple<Size, int, BorderMode, bool> LaplacianParams32f;
 typedef perf::TestBaseWithParam<LaplacianParams32f> Perf_Laplacian32f;
 
