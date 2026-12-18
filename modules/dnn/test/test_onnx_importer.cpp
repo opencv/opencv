@@ -3841,6 +3841,70 @@ TEST(Test_ONNX_Importer, QuantizationScaleTypes)
     expectONNXScaleImportRejected(qMatrix(true, INT8, bytes({2, 3})), scaleType);
 }
 
+static std::string clipScalarModel(const std::string& minT, const std::string& maxT)
+{
+    using namespace onnx_fixture;
+    Model m;
+    m.opType = "Clip"; m.graphName = "clip";
+    m.nodeInputs = {"x"};
+    if (!minT.empty()) { m.nodeInputs.push_back("clip_min"); m.initializers.emplace_back("clip_min", minT); }
+    else if (!maxT.empty()) m.nodeInputs.push_back("");
+    if (!maxT.empty()) { m.nodeInputs.push_back("clip_max"); m.initializers.emplace_back("clip_max", maxT); }
+    m.inputName = "x"; m.outputName = "y";
+    m.inputType = m.outputType = FLOAT;
+    m.inputDims = m.outputDims = {1, 4};
+    return serialize(m);
+}
+
+TEST(Test_ONNX_Importer, ClipScalarBoundsValid)
+{
+    using namespace onnx_fixture;
+    const std::string doubleHalf("\x00\x00\x00\x00\x00\x00\xE0\x3F", 8);
+    const struct { const char* name; std::string minT, maxT; std::vector<float> expected; } cases[] = {
+        {"both", scalarFloat("clip_min", -0.5f), scalarFloat("clip_max", 0.5f), {-0.5f, -0.25f, 0.25f, 0.5f}},
+        {"min_only", scalarFloat("clip_min", -0.5f), "", {-0.5f, -0.25f, 0.25f, 1.f}},
+        {"max_only", "", scalarFloat("clip_max", 0.5f), {-1.f, -0.25f, 0.25f, 0.5f}},
+        {"omitted_both", "", "", {-1.f, -0.25f, 0.25f, 1.f}},
+        {"min_1x1", tensor("clip_min", {1, 1}, FLOAT, floats({-0.5f})), "", {-0.5f, -0.25f, 0.25f, 1.f}},
+        {"max_double", "", tensor("clip_max", {}, 11 /*DOUBLE*/, doubleHalf), {-1.f, -0.25f, 0.25f, 0.5f}},
+    };
+    const Mat input = (Mat_<float>(1, 4) << -1.f, -0.25f, 0.25f, 1.f);
+    for (const auto& c : cases)
+    {
+        SCOPED_TRACE(c.name);
+        const std::string data = clipScalarModel(c.minT, c.maxT);
+        Net net = readNetFromONNX(data.data(), data.size());
+        net.setPreferableBackend(DNN_BACKEND_OPENCV);
+        net.setInput(input);
+        const Mat out = net.forward(), expected = Mat(c.expected).reshape(1, 1);
+        ASSERT_EQ(shape(expected), shape(out));
+        normAssert(expected, out, c.name, 0.0, 0.0);
+    }
+}
+
+TEST(Test_ONNX_Importer, ClipScalarBoundsInvalid)
+{
+    using namespace onnx_fixture;
+    const struct { const char* name; int type; std::vector<int> dims; std::string raw; const char* err; } cases[] = {
+        {"int8", INT8, {}, bytes({0}), "scalar Mat type mismatch"},
+        {"uint8", 2 /*UINT8*/, {}, bytes({0}), "scalar Mat type mismatch"},
+        {"int32", 6 /*INT32*/, {}, bytes({0, 0, 0, 0}), "scalar Mat type mismatch"},
+        {"int64", 7 /*INT64*/, {}, bytes({0, 0, 0, 0, 0, 0, 0, 0}), "scalar Mat type mismatch"},
+        {"multi_elem", FLOAT, {2}, floats({0.f, 1.f}), "m.total() == 1"},
+        {"empty_payload", FLOAT, {}, "", "m.total() == 1"},
+    };
+    for (const auto& c : cases)
+    {
+        for (int isMax = 0; isMax < 2; isMax++)
+        {
+            SCOPED_TRACE(cv::format("%s_%s_type_%d", isMax ? "max" : "min", c.name, c.type));
+            const std::string t = tensor(isMax ? "clip_max" : "clip_min", c.dims, c.type, c.raw);
+            const std::string data = clipScalarModel(isMax ? "" : t, isMax ? t : "");
+            CV_TEST_EXPECT_EXCEPTION_MESSAGE(readNetFromONNX(data.data(), data.size()), c.err);
+        }
+    }
+}
+
 TEST(Test_ONNX_Importer, QuantizationScalarHelper)
 {
     using namespace onnx_fixture;
