@@ -161,6 +161,44 @@ void magnitude( InputArray src1, InputArray src2, OutputArray dst )
     dst.create(X.size, X.type());
     Mat Mag = dst.getMat();
 
+    const int64 total_elems = (int64)X.total() * cn;
+    constexpr int64 PARALLEL_THRESHOLD = 65536;
+    constexpr int64 STRIPE_ELEMS = 65536;
+
+    auto run_mag = [depth](const uchar* px, const uchar* py, uchar* pmag, int len) {
+        if( depth == CV_32F )
+            hal::magnitude32f( (const float*)px, (const float*)py, (float*)pmag, len );
+        else
+            hal::magnitude64f( (const double*)px, (const double*)py, (double*)pmag, len );
+    };
+
+    if( total_elems >= PARALLEL_THRESHOLD && getNumThreads() > 1 )
+    {
+        size_t esz1 = X.elemSize1();
+        if( X.isContinuous() && Y.isContinuous() && Mag.isContinuous() )
+        {
+            const int nstripes = (int)((total_elems + STRIPE_ELEMS - 1) / STRIPE_ELEMS);
+            parallel_for_(Range(0, nstripes), [&](const Range& range) {
+                for( int s = range.start; s < range.end; ++s )
+                {
+                    int64 start = (int64)s * STRIPE_ELEMS;
+                    int len = (int)std::min(STRIPE_ELEMS, total_elems - start);
+                    run_mag(X.data + start * esz1, Y.data + start * esz1, Mag.data + start * esz1, len);
+                }
+            });
+            return;
+        }
+        if( X.dims == 2 && Y.dims == 2 && Mag.dims == 2 )
+        {
+            int row_len = X.cols * cn;
+            parallel_for_(Range(0, X.rows), [&](const Range& range) {
+                for( int r = range.start; r < range.end; ++r )
+                    run_mag(X.ptr(r), Y.ptr(r), Mag.ptr(r), row_len);
+            }, (double)total_elems / STRIPE_ELEMS);
+            return;
+        }
+    }
+
     const Mat* arrays[] = {&X, &Y, &Mag, 0};
     uchar* ptrs[3] = {};
     NAryMatIterator it(arrays, ptrs);
@@ -168,18 +206,7 @@ void magnitude( InputArray src1, InputArray src2, OutputArray dst )
 
     for( size_t i = 0; i < it.nplanes; i++, ++it )
     {
-        if( depth == CV_32F )
-        {
-            const float *x = (const float*)ptrs[0], *y = (const float*)ptrs[1];
-            float *mag = (float*)ptrs[2];
-            hal::magnitude32f( x, y, mag, len );
-        }
-        else
-        {
-            const double *x = (const double*)ptrs[0], *y = (const double*)ptrs[1];
-            double *mag = (double*)ptrs[2];
-            hal::magnitude64f( x, y, mag, len );
-        }
+        run_mag(ptrs[0], ptrs[1], ptrs[2], len);
     }
 }
 
@@ -197,28 +224,54 @@ void phase( InputArray src1, InputArray src2, OutputArray dst, bool angleInDegre
     dst.create( X.size, type );
     Mat Angle = dst.getMat();
 
+    const int64 total_elems = (int64)X.total() * cn;
+    constexpr int64 PARALLEL_THRESHOLD = 65536;
+    constexpr int64 STRIPE_ELEMS = 65536;
+
+    auto run_phase = [depth, angleInDegrees](const uchar* px, const uchar* py, uchar* pangle, int len) {
+        if( depth == CV_32F )
+            hal::fastAtan32f( (const float*)py, (const float*)px, (float*)pangle, len, angleInDegrees );
+        else
+            hal::fastAtan64f( (const double*)py, (const double*)px, (double*)pangle, len, angleInDegrees );
+    };
+
+    size_t esz1 = X.elemSize1();
+    if( total_elems >= PARALLEL_THRESHOLD && getNumThreads() > 1 )
+    {
+        if( X.isContinuous() && Y.isContinuous() && Angle.isContinuous() )
+        {
+            const int nstripes = (int)((total_elems + STRIPE_ELEMS - 1) / STRIPE_ELEMS);
+            parallel_for_(Range(0, nstripes), [&](const Range& range) {
+                for( int s = range.start; s < range.end; ++s )
+                {
+                    int64 start = (int64)s * STRIPE_ELEMS;
+                    int len = (int)std::min(STRIPE_ELEMS, total_elems - start);
+                    run_phase(X.data + start * esz1, Y.data + start * esz1, Angle.data + start * esz1, len);
+                }
+            });
+            return;
+        }
+        if( X.dims == 2 && Y.dims == 2 && Angle.dims == 2 )
+        {
+            int row_len = X.cols * cn;
+            parallel_for_(Range(0, X.rows), [&](const Range& range) {
+                for( int r = range.start; r < range.end; ++r )
+                    run_phase(X.ptr(r), Y.ptr(r), Angle.ptr(r), row_len);
+            }, (double)total_elems / STRIPE_ELEMS);
+            return;
+        }
+    }
+
     const Mat* arrays[] = {&X, &Y, &Angle, 0};
     uchar* ptrs[3] = {};
     NAryMatIterator it(arrays, ptrs);
     int j, total = (int)(it.size*cn), blockSize = total;
-    size_t esz1 = X.elemSize1();
     for( size_t i = 0; i < it.nplanes; i++, ++it )
     {
         for( j = 0; j < total; j += blockSize )
         {
             int len = std::min(total - j, blockSize);
-            if( depth == CV_32F )
-            {
-                const float *x = (const float*)ptrs[0], *y = (const float*)ptrs[1];
-                float *angle = (float*)ptrs[2];
-                hal::fastAtan32f( y, x, angle, len, angleInDegrees );
-            }
-            else
-            {
-                const double *x = (const double*)ptrs[0], *y = (const double*)ptrs[1];
-                double *angle = (double*)ptrs[2];
-                hal::fastAtan64f(y, x, angle, len, angleInDegrees);
-            }
+            run_phase(ptrs[0], ptrs[1], ptrs[2], len);
             ptrs[0] += len*esz1;
             ptrs[1] += len*esz1;
             ptrs[2] += len*esz1;
@@ -295,34 +348,62 @@ void cartToPolar( InputArray src1, InputArray src2,
     dst2.create( X.size, type );
     Mat Mag = dst1.getMat(), Angle = dst2.getMat();
 
+    size_t esz1 = X.elemSize1();
+    const int block_elems = ((BLOCK_SIZE + cn - 1) / cn) * cn;
+    auto run_ctp = [depth, angleInDegrees, esz1, block_elems](const uchar* px, const uchar* py, uchar* pmag, uchar* pangle, int total_len) {
+        for( int j = 0; j < total_len; j += block_elems )
+        {
+            int len = std::min(total_len - j, block_elems);
+            if( depth == CV_32F )
+                hal::cartToPolar32f( (const float*)px, (const float*)py, (float*)pmag, (float*)pangle, len, angleInDegrees );
+            else
+                hal::cartToPolar64f( (const double*)px, (const double*)py, (double*)pmag, (double*)pangle, len, angleInDegrees );
+            px += len * esz1;
+            py += len * esz1;
+            pmag += len * esz1;
+            pangle += len * esz1;
+        }
+    };
+
+    const int64 total_elems = (int64)X.total() * cn;
+    constexpr int64 PARALLEL_THRESHOLD = 65536;
+    const int64 stripe_elems = std::max<int64>(block_elems, (65536 / block_elems) * block_elems);
+
+    if( total_elems >= PARALLEL_THRESHOLD && getNumThreads() > 1 )
+    {
+        if( X.isContinuous() && Y.isContinuous() && Mag.isContinuous() && Angle.isContinuous() )
+        {
+            const int nstripes = (int)((total_elems + stripe_elems - 1) / stripe_elems);
+            parallel_for_(Range(0, nstripes), [&](const Range& range) {
+                for( int s = range.start; s < range.end; ++s )
+                {
+                    int64 start = (int64)s * stripe_elems;
+                    int len = (int)std::min(stripe_elems, total_elems - start);
+                    run_ctp(X.data + start * esz1, Y.data + start * esz1,
+                            Mag.data + start * esz1, Angle.data + start * esz1, len);
+                }
+            });
+            return;
+        }
+        if( X.dims == 2 && Y.dims == 2 && Mag.dims == 2 && Angle.dims == 2 )
+        {
+            int row_len = X.cols * cn;
+            parallel_for_(Range(0, X.rows), [&](const Range& range) {
+                for( int r = range.start; r < range.end; ++r )
+                    run_ctp(X.ptr(r), Y.ptr(r), Mag.ptr(r), Angle.ptr(r), row_len);
+            }, (double)total_elems / stripe_elems);
+            return;
+        }
+    }
+
     const Mat* arrays[] = {&X, &Y, &Mag, &Angle, 0};
     uchar* ptrs[4] = {};
     NAryMatIterator it(arrays, ptrs);
-    int j, total = (int)(it.size*cn), blockSize = std::min(total, ((BLOCK_SIZE+cn-1)/cn)*cn);
-    size_t esz1 = X.elemSize1();
+    int total = (int)(it.size*cn);
 
     for( size_t i = 0; i < it.nplanes; i++, ++it )
     {
-        for( j = 0; j < total; j += blockSize )
-        {
-            int len = std::min(total - j, blockSize);
-            if( depth == CV_32F )
-            {
-                const float *x = (const float*)ptrs[0], *y = (const float*)ptrs[1];
-                float *mag = (float*)ptrs[2], *angle = (float*)ptrs[3];
-                hal::cartToPolar32f( x, y, mag, angle, len, angleInDegrees );
-            }
-            else
-            {
-                const double *x = (const double*)ptrs[0], *y = (const double*)ptrs[1];
-                double *mag = (double*)ptrs[2], *angle = (double*)ptrs[3];
-                hal::cartToPolar64f(x, y, mag, angle, len, angleInDegrees);
-            }
-            ptrs[0] += len*esz1;
-            ptrs[1] += len*esz1;
-            ptrs[2] += len*esz1;
-            ptrs[3] += len*esz1;
-        }
+        run_ctp(ptrs[0], ptrs[1], ptrs[2], ptrs[3], total);
     }
 }
 
@@ -400,36 +481,66 @@ void polarToCart( InputArray src1, InputArray src2,
     dst2.create( Angle.size, type );
     Mat X = dst1.getMat(), Y = dst2.getMat();
 
+    size_t esz1 = Angle.elemSize1();
+    const int block_elems = ((BLOCK_SIZE + cn - 1) / cn) * cn;
+    auto run_ptc = [depth, angleInDegrees, esz1, block_elems](const uchar* pmag, const uchar* pangle, uchar* px, uchar* py, int total_len) {
+        for( int j = 0; j < total_len; j += block_elems )
+        {
+            int len = std::min(total_len - j, block_elems);
+            if( depth == CV_32F )
+                hal::polarToCart32f( (const float*)pmag, (const float*)pangle, (float*)px, (float*)py, len, angleInDegrees );
+            else
+                hal::polarToCart64f( (const double*)pmag, (const double*)pangle, (double*)px, (double*)py, len, angleInDegrees );
+            if( pmag )
+                pmag += len * esz1;
+            pangle += len * esz1;
+            px += len * esz1;
+            py += len * esz1;
+        }
+    };
+
+    const int64 total_elems = (int64)Angle.total() * cn;
+    constexpr int64 PARALLEL_THRESHOLD = 65536;
+    const int64 stripe_elems = std::max<int64>(block_elems, (65536 / block_elems) * block_elems);
+
+    if( total_elems >= PARALLEL_THRESHOLD && getNumThreads() > 1 )
+    {
+        const bool has_mag = !Mag.empty();
+        if( (!has_mag || Mag.isContinuous()) && Angle.isContinuous() && X.isContinuous() && Y.isContinuous() )
+        {
+            const int nstripes = (int)((total_elems + stripe_elems - 1) / stripe_elems);
+            parallel_for_(Range(0, nstripes), [&](const Range& range) {
+                for( int s = range.start; s < range.end; ++s )
+                {
+                    int64 start = (int64)s * stripe_elems;
+                    int len = (int)std::min(stripe_elems, total_elems - start);
+                    run_ptc(has_mag ? (Mag.data + start * esz1) : nullptr,
+                            Angle.data + start * esz1,
+                            X.data + start * esz1,
+                            Y.data + start * esz1, len);
+                }
+            });
+            return;
+        }
+        if( (!has_mag || Mag.dims == 2) && Angle.dims == 2 && X.dims == 2 && Y.dims == 2 )
+        {
+            int row_len = Angle.cols * cn;
+            parallel_for_(Range(0, Angle.rows), [&](const Range& range) {
+                for( int r = range.start; r < range.end; ++r )
+                    run_ptc(has_mag ? Mag.ptr(r) : nullptr, Angle.ptr(r), X.ptr(r), Y.ptr(r), row_len);
+            }, (double)total_elems / stripe_elems);
+            return;
+        }
+    }
+
     const Mat* arrays[] = {&Mag, &Angle, &X, &Y, 0};
     uchar* ptrs[4] = {};
     NAryMatIterator it(arrays, ptrs);
-    int j, total = (int)(it.size*cn), blockSize = std::min(total, ((BLOCK_SIZE+cn-1)/cn)*cn);
-    size_t esz1 = Angle.elemSize1();
+    int total = (int)(it.size*cn);
 
     for( size_t i = 0; i < it.nplanes; i++, ++it )
     {
-        for( j = 0; j < total; j += blockSize )
-        {
-            int len = std::min(total - j, blockSize);
-            if ( depth == CV_32F )
-            {
-                const float *mag = (const float*)ptrs[0], *angle = (const float*)ptrs[1];
-                float *x = (float*)ptrs[2], *y = (float*)ptrs[3];
-                hal::polarToCart32f( mag, angle, x, y, len, angleInDegrees );
-            }
-            else
-            {
-                const double *mag = (const double*)ptrs[0], *angle = (const double*)ptrs[1];
-                double *x = (double*)ptrs[2], *y = (double*)ptrs[3];
-                hal::polarToCart64f( mag, angle, x, y, len, angleInDegrees );
-            }
-
-            if( ptrs[0] )
-                ptrs[0] += len*esz1;
-            ptrs[1] += len*esz1;
-            ptrs[2] += len*esz1;
-            ptrs[3] += len*esz1;
-        }
+        run_ptc(ptrs[0], ptrs[1], ptrs[2], ptrs[3], total);
     }
 }
 
