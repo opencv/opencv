@@ -148,7 +148,12 @@ public:
     MaskPredicate( const Mat& _mask ) : mask(_mask) {}
     bool operator() (const KeyPoint& key_pt) const
     {
-        return mask.at<uchar>( (int)(key_pt.pt.y + 0.5f), (int)(key_pt.pt.x + 0.5f) ) == 0;
+        // cvFloor rounds -0.6 to -1, where a cast to int would truncate it to column 0
+        const int x = cvFloor(key_pt.pt.x + 0.5f), y = cvFloor(key_pt.pt.y + 0.5f);
+        // keypoints that fall outside the mask are removed
+        if( (unsigned)x >= (unsigned)mask.cols || (unsigned)y >= (unsigned)mask.rows )
+            return true;
+        return mask.at<uchar>(y, x) == 0;
     }
     MaskPredicate& operator=(const MaskPredicate&) = delete;
     // To avoid -Wdeprecated-copy warning, copy constructor is needed.
