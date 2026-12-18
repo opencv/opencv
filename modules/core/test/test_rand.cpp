@@ -502,4 +502,376 @@ TEST(Core_RandShuffle, rejects_non_finite_factor)
     EXPECT_THROW(randShuffle(m, std::numeric_limits<double>::infinity()), cv::Exception);
 }
 
+// ---- RNGFast ------------------------------------------------------------------------------
+
+// Independent scalar model of the documented stream: 16 SFC32 lanes sharing one counter.
+class RNGFastRef
+{
+public:
+    explicit RNGFastRef(uint64 seed)
+    {
+        uint64 sm = seed;
+        for (int i = 0; i < 48; i += 2)
+        {
+            sm += 0x9E3779B97F4A7C15ULL;
+            uint64 z = sm;
+            z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+            z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+            z ^= z >> 31;
+            s_[i / 16][i % 16] = (unsigned)z;
+            s_[(i + 1) / 16][(i + 1) % 16] = (unsigned)(z >> 32);
+        }
+        cnt_ = 1;
+        for (int i = 0; i < 16; i++)
+            step();
+    }
+    std::vector<unsigned> words(size_t n)
+    {
+        std::vector<unsigned> out;
+        while (out.size() < n)
+            step(&out);
+        out.resize(n);
+        return out;
+    }
+private:
+    void step(std::vector<unsigned>* out = 0)
+    {
+        for (int l = 0; l < 16; l++)
+        {
+            unsigned& a = s_[0][l]; unsigned& b = s_[1][l]; unsigned& c = s_[2][l];
+            const unsigned t = a + b + cnt_;
+            a = b ^ (b >> 9);
+            b = c + (c << 3);
+            c = ((c << 21) | (c >> 11)) + t;
+            if (out)
+                out->push_back(t);
+        }
+        cnt_++;
+    }
+    unsigned s_[3][16];
+    unsigned cnt_;
+};
+
+static double moment(const Mat& m, int k, double mean = 0)
+{
+    double s = 0;
+    for (int i = 0; i < (int)m.total(); i++)
+        s += std::pow((double)m.at<float>(i) - mean, k);
+    return s / m.total();
+}
+
+TEST(Core_RNGFast, stream_matches_scalar_model)
+{
+    for (uint64 seed : { (uint64)0, (uint64)1, (uint64)0xFFFFFFFFULL, (uint64)0x123456789ABCDEF0ULL })
+    {
+        RNGFast rng(seed);
+        const std::vector<unsigned> ref = RNGFastRef(seed).words(300);
+        for (size_t i = 0; i < ref.size(); i++)
+            ASSERT_EQ(ref[i], rng.next()) << "seed " << seed << " word " << i;
+    }
+}
+
+TEST(Core_RNGFast, default_seed_equals_explicit)
+{
+    RNGFast a, b(0xFFFFFFFFULL);
+    for (int i = 0; i < 50; i++)
+        ASSERT_EQ(a.next(), b.next());
+}
+
+TEST(Core_RNGFast, fills_match_scalar_model)
+{
+    const uint64 seed = 7;
+    const int n = 1000;   // not a multiple of 16: exercises the tail
+    const std::vector<unsigned> ref = RNGFastRef(seed).words(n);
+    {   // CV_8U with range 256 returns the stream bytes
+        Mat m(1, n, CV_8UC1);
+        RNGFast(seed).fill(m, RNG::UNIFORM, 0, 256);
+        for (int i = 0; i < n; i++)
+            ASSERT_EQ((uchar)(ref[i / 4] >> (8 * (i % 4))), m.at<uchar>(i)) << i;
+    }
+    {   // CV_8S with range 256 reinterprets the same bytes
+        Mat m(1, n, CV_8SC1);
+        RNGFast(seed).fill(m, RNG::UNIFORM, -128, 128);
+        for (int i = 0; i < n; i++)
+            ASSERT_EQ((schar)(ref[i / 4] >> (8 * (i % 4))), m.at<schar>(i)) << i;
+    }
+    {   // other 8-bit ranges: 16-bit multiply-high of the stream halves
+        Mat m(1, n, CV_8UC1);
+        RNGFast(seed).fill(m, RNG::UNIFORM, 10, 60);
+        for (int i = 0; i < n; i++)
+        {
+            const unsigned x = (ref[i / 2] >> (16 * (i % 2))) & 0xFFFF;
+            ASSERT_EQ(10 + (int)((x * 50u) >> 16), (int)m.at<uchar>(i)) << i;
+        }
+    }
+    {   // 32-bit signed range: 32-bit multiply-high
+        Mat m(1, n, CV_32SC1);
+        RNGFast(seed).fill(m, RNG::UNIFORM, -1000, 5000);
+        for (int i = 0; i < n; i++)
+            ASSERT_EQ(-1000 + (int)(((uint64)ref[i] * 6000) >> 32), m.at<int>(i)) << i;
+    }
+    {   // float uniform: 24 bits scaled with one fused multiply-add
+        Mat m(1, n, CV_32FC1);
+        RNGFast(seed).fill(m, RNG::UNIFORM, -2, 3);
+        const float scale = 5.f * (1.f / 16777216.f);
+        for (int i = 0; i < n; i++)
+        {
+            const float x = std::fmaf((float)(int)(ref[i] >> 8), scale, -2.f);
+            ASSERT_EQ(x, m.at<float>(i)) << i;
+        }
+    }
+}
+
+// The golden hash pins the float output on every CPU target. To compare the dispatch targets run the
+// test with OPENCV_CPU_DISABLE set to the features to turn off (for example AVX512-SKX,AVX2).
+TEST(Core_RNGFast, output_is_identical_on_all_cpu_targets)
+{
+    Mat nf(1, 4099, CV_32FC1), uf(1, 4099, CV_32FC1);
+    RNGFast rng(2024);
+    rng.fill(nf, RNG::NORMAL, 1.5, 2.5);
+    rng.fill(uf, RNG::UNIFORM, -3, 7);
+    uint64 h = 1469598103934665603ULL;
+    for (int i = 0; i < (int)nf.total(); i++)
+    {
+        unsigned u;
+        std::memcpy(&u, nf.ptr<float>() + i, 4);
+        h = (h ^ u) * 1099511628211ULL;
+        std::memcpy(&u, uf.ptr<float>() + i, 4);
+        h = (h ^ u) * 1099511628211ULL;
+    }
+    EXPECT_EQ((uint64)2128209107289840142ULL, h);
+}
+
+typedef testing::TestWithParam<int> Core_RNGFast_Depth;
+
+TEST_P(Core_RNGFast_Depth, uniform_range_and_mean)
+{
+    const int depth = GetParam();
+    struct Range { double a, b; };
+    static const Range f32[] = { {0, 1}, {-1, 1}, {1e-3, 2e-3}, {1000, 1001}, {-1e9, 1e9}, {0, 255} };
+    static const Range u8[] = { {0, 256}, {0, 255}, {0, 2}, {5, 6}, {100, 228}, {17, 200}, {250, 256} };
+    static const Range s8[] = { {-128, 128}, {-128, 127}, {-5, 5}, {0, 1}, {-100, 100} };
+    static const Range u16[] = { {0, 65536}, {10, 20}, {60000, 65536} };
+    static const Range s16[] = { {-32768, 32768}, {-7, 9}, {1000, 30000} };
+    static const Range s32[] = { {-2147483648.0, 2147483648.0}, {0, 3}, {-1000000, 1000001} };
+    const Range* ranges = s32;
+    size_t numRanges = sizeof(s32) / sizeof(s32[0]);
+    switch (depth)
+    {
+    case CV_32F: ranges = f32; numRanges = sizeof(f32) / sizeof(f32[0]); break;
+    case CV_8U: ranges = u8; numRanges = sizeof(u8) / sizeof(u8[0]); break;
+    case CV_8S: ranges = s8; numRanges = sizeof(s8) / sizeof(s8[0]); break;
+    case CV_16U: ranges = u16; numRanges = sizeof(u16) / sizeof(u16[0]); break;
+    case CV_16S: ranges = s16; numRanges = sizeof(s16) / sizeof(s16[0]); break;
+    default: break;
+    }
+
+    for (size_t ri = 0; ri < numRanges; ri++)
+    {
+        const Range& r = ranges[ri];
+        Mat m(317, 211, CV_MAKETYPE(depth, 3));
+        RNGFast rng(depth * 100 + (uint64)r.b);
+        rng.fill(m, RNG::UNIFORM, r.a, r.b);
+        Mat f;
+        m.reshape(1).convertTo(f, CV_64F);
+        double mn, mx;
+        minMaxLoc(f, &mn, &mx);
+        EXPECT_GE(mn, r.a) << "depth " << depth << " range [" << r.a << ", " << r.b << ")";
+        EXPECT_LT(mx, r.b) << "depth " << depth << " range [" << r.a << ", " << r.b << ")";
+        Scalar mean, sd;
+        meanStdDev(f, mean, sd);
+        const double expMean = 0.5 * (r.a + r.b - (depth == CV_32F ? 0 : 1)), width = r.b - r.a;
+        const double expSd = depth == CV_32F ? width / std::sqrt(12.) : std::sqrt((width * width - 1) / 12.);
+        const double n = (double)f.total();
+        EXPECT_NEAR(expMean, mean[0], 6 * expSd / std::sqrt(n) + 1e-9 * width)
+            << "depth " << depth << " range [" << r.a << ", " << r.b << ")";
+        EXPECT_NEAR(expSd, sd[0], 0.01 * expSd + 1e-6) << "depth " << depth << " range [" << r.a << ", " << r.b << ")";
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_RNGFast_Depth,
+    testing::Values((int)CV_8U, (int)CV_8S, (int)CV_16U, (int)CV_16S, (int)CV_32S, (int)CV_32F));
+
+TEST(Core_RNGFast, float_uniform_never_reaches_upper_bound)
+{
+    // Ranges whose scaled value rounds to the bound in float without the clamp.
+    const double ranges[][2] = { {0, 1}, {1, 1.0000002}, {16777216, 16777220}, {-1, 0}, {-1e-30, 1e-30}, {3, 3.000001} };
+    for (const auto& r : ranges)
+    {
+        Mat m(1, 1 << 20, CV_32FC1);
+        RNGFast rng(5);
+        rng.fill(m, RNG::UNIFORM, r[0], r[1]);
+        double mn, mx;
+        minMaxLoc(m, &mn, &mx);
+        EXPECT_GE(mn, (float)r[0]);
+        EXPECT_LT(mx, (float)r[1]);
+    }
+}
+
+TEST(Core_RNGFast, uniform_float_is_flat)
+{
+    Mat m(1, 4 << 20, CV_32FC1);
+    RNGFast(3).fill(m, RNG::UNIFORM, 0, 1);
+    const int bins = 64;
+    std::vector<double> hist(bins, 0.);
+    for (int i = 0; i < (int)m.total(); i++)
+        hist[std::min(bins - 1, (int)(m.at<float>(i) * bins))]++;
+    double chi2 = 0;
+    const double e = (double)m.total() / bins;
+    for (double h : hist)
+        chi2 += (h - e) * (h - e) / e;
+    EXPECT_LT(chi2, 63 + 6 * std::sqrt(2. * 63)) << "chi-square of 64 equal bins";
+}
+
+TEST(Core_RNGFast, normal_moments_and_tails)
+{
+    const double mean = -3, sigma = 2.5;
+    Mat m(2048, 2048, CV_32FC1);
+    RNGFast(11).fill(m, RNG::NORMAL, mean, sigma);
+    const double n = (double)m.total();
+    const double mu = moment(m, 1), var = moment(m, 2, mu), sd = std::sqrt(var);
+    const double skew = moment(m, 3, mu) / (var * sd), kurt = moment(m, 4, mu) / (var * var);
+    EXPECT_NEAR(mean, mu, 6 * sigma / std::sqrt(n));
+    EXPECT_NEAR(sigma, sd, 6 * sigma / std::sqrt(2 * n));
+    EXPECT_NEAR(0., skew, 6 * std::sqrt(6. / n));
+    EXPECT_NEAR(3., kurt, 6 * std::sqrt(24. / n));
+    // Compare the histogram with the normal CDF.
+    const int bins = 40;
+    std::vector<double> hist(bins, 0.);
+    const double lo = -4, hi = 4;
+    for (int i = 0; i < (int)m.total(); i++)
+    {
+        const double z = (m.at<float>(i) - mean) / sigma;
+        if (z >= lo && z < hi)
+            hist[(int)((z - lo) / (hi - lo) * bins)]++;
+    }
+    double chi2 = 0;
+    for (int b = 0; b < bins; b++)
+    {
+        const double p = 0.5 * (std::erf((lo + (b + 1) * (hi - lo) / bins) / std::sqrt(2.)) -
+                                std::erf((lo + b * (hi - lo) / bins) / std::sqrt(2.)));
+        const double e = n * p;
+        chi2 += (hist[b] - e) * (hist[b] - e) / e;
+    }
+    EXPECT_LT(chi2, 39 + 6 * std::sqrt(2. * 39));
+}
+
+TEST(Core_RNGFast, normal_zero_sigma_gives_mean)
+{
+    Mat m(33, 77, CV_32FC1);
+    RNGFast(1).fill(m, RNG::NORMAL, 4.25, 0);
+    EXPECT_EQ(0, cvtest::norm(m, Mat(m.size(), CV_32FC1, Scalar(4.25)), NORM_INF));
+}
+
+TEST(Core_RNGFast, seed_reset_reproduces_and_consecutive_fills_differ)
+{
+    RNGFast rng(42);
+    Mat a(100, 100, CV_32FC3), b(100, 100, CV_32FC3), c(100, 100, CV_32FC3);
+    rng.fill(a, RNG::NORMAL, 0, 1);
+    rng.fill(b, RNG::NORMAL, 0, 1);
+    EXPECT_GT(cvtest::norm(a, b, NORM_INF), 0.1);
+    rng.seed(42);
+    rng.fill(c, RNG::NORMAL, 0, 1);
+    EXPECT_EQ(0, cvtest::norm(a, c, NORM_INF));
+}
+
+typedef testing::TestWithParam<tuple<int, int>> Core_RNGFast_Split;
+
+TEST_P(Core_RNGFast_Split, split_calls_equal_one_call)
+{
+    const int depth = get<0>(GetParam());
+    const int dist = get<1>(GetParam());
+    if (dist == RNG::NORMAL && depth != CV_32F)
+        return;
+    const double a = dist == RNG::NORMAL ? 1 : 0, b = dist == RNG::NORMAL ? 3 : (depth == CV_32F ? 5 : 100);
+    const int total = 4096 + 28;
+    // Split points are multiples of the word granularity (4 elements covers every depth).
+    const int cuts[] = { 0, 4, 20, 36, 1000, 2048, 2052, 4000, total };
+    Mat whole(1, total, depth);
+    RNGFast(9).fill(whole, dist, a, b);
+    Mat parts(1, total, depth);
+    RNGFast rng(9);
+    for (size_t i = 0; i + 1 < sizeof(cuts) / sizeof(cuts[0]); i++)
+    {
+        Mat piece = parts.colRange(cuts[i], cuts[i + 1]);
+        if (!piece.empty())
+            rng.fill(piece, dist, a, b);
+    }
+    EXPECT_EQ(0, cvtest::norm(whole, parts, NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_RNGFast_Split,
+    testing::Combine(testing::Values((int)CV_8U, (int)CV_8S, (int)CV_16U, (int)CV_16S, (int)CV_32S, (int)CV_32F),
+                     testing::Values((int)RNG::UNIFORM, (int)RNG::NORMAL)));
+
+TEST(Core_RNGFast, roi_and_strides_do_not_change_the_values)
+{
+    Mat big(40, 50, CV_32FC3, Scalar::all(-1));
+    Mat roi = big(Rect(3, 4, 17, 13));
+    RNGFast(77).fill(roi, RNG::UNIFORM, 0, 1);
+    Mat expect(13, 17, CV_32FC3);
+    RNGFast(77).fill(expect, RNG::UNIFORM, 0, 1);
+    EXPECT_EQ(0, cvtest::norm(expect, roi, NORM_INF));
+    Mat outside = big.clone();
+    outside(Rect(3, 4, 17, 13)).setTo(Scalar::all(-1));
+    EXPECT_EQ(0, cvtest::norm(outside, Mat(big.size(), big.type(), Scalar::all(-1)), NORM_INF)) << "pixels outside the ROI changed";
+}
+
+TEST(Core_RNGFast, nd_array_matches_flat_fill)
+{
+    const int sizes[] = { 5, 7, 9 };
+    Mat nd(3, sizes, CV_32FC2);
+    RNGFast(31).fill(nd, RNG::NORMAL, 0, 1);
+    Mat flat(1, (int)nd.total() * 2, CV_32FC1);
+    RNGFast(31).fill(flat, RNG::NORMAL, 0, 1);
+    EXPECT_EQ(0, cvtest::norm(flat, Mat(nd).reshape(1, 1), NORM_INF));
+}
+
+TEST(Core_RNGFast, invalid_arguments_throw)
+{
+    RNGFast rng(1);
+    Mat f(4, 4, CV_32FC1), d(4, 4, CV_64FC1), u(4, 4, CV_8UC1), i32(4, 4, CV_32SC1);
+    EXPECT_THROW(rng.fill(f, RNG::UNIFORM, 1, 1), cv::Exception);
+    EXPECT_THROW(rng.fill(f, RNG::UNIFORM, 2, 1), cv::Exception);
+    EXPECT_THROW(rng.fill(f, RNG::UNIFORM, 0, std::numeric_limits<double>::infinity()), cv::Exception);
+    EXPECT_THROW(rng.fill(f, RNG::UNIFORM, -3e38, 3e38), cv::Exception);
+    EXPECT_THROW(rng.fill(f, RNG::NORMAL, 0, -1), cv::Exception);
+    EXPECT_THROW(rng.fill(f, RNG::NORMAL, 1e300, 1), cv::Exception);
+    EXPECT_THROW(rng.fill(u, RNG::NORMAL, 0, 1), cv::Exception);
+    EXPECT_THROW(rng.fill(d, RNG::UNIFORM, 0, 1), cv::Exception);
+    EXPECT_THROW(rng.fill(u, RNG::UNIFORM, 0.2, 0.4), cv::Exception);
+    EXPECT_THROW(rng.fill(i32, RNG::UNIFORM, 5, 3), cv::Exception);
+    EXPECT_THROW(rng.fill(f, 7, 0, 1), cv::Exception);
+}
+
+TEST(Core_RNGFast, empty_array_keeps_state)
+{
+    RNGFast a(5), b(5);
+    Mat empty;
+    a.fill(empty, RNG::UNIFORM, 0, 1);
+    EXPECT_EQ(b.next(), a.next());
+}
+
+TEST(Core_RNGFast, uint8_range_is_flat_and_bytes_are_uniform)
+{
+    Mat m(1, 1 << 22, CV_8UC1);
+    RNGFast(8).fill(m, RNG::UNIFORM, 0, 256);
+    std::vector<double> h(256, 0.);
+    for (int i = 0; i < (int)m.total(); i++)
+        h[m.at<uchar>(i)]++;
+    double chi2 = 0;
+    const double e = (double)m.total() / 256;
+    for (double x : h)
+        chi2 += (x - e) * (x - e) / e;
+    EXPECT_LT(chi2, 255 + 6 * std::sqrt(2. * 255));
+    // Every bit of the stream is unbiased.
+    for (int bit = 0; bit < 8; bit++)
+    {
+        double ones = 0;
+        for (int i = 0; i < (int)m.total(); i++)
+            ones += (m.at<uchar>(i) >> bit) & 1;
+        EXPECT_NEAR(0.5, ones / m.total(), 6 * 0.5 / std::sqrt((double)m.total())) << "bit " << bit;
+    }
+}
+
 }} // namespace
