@@ -1388,4 +1388,404 @@ TEST(Fusion, SplitAndConcatInBlockLayoutWithZeroBatch)
     EXPECT_EQ(2, fusedCount(net, "TransformLayout"));
 }
 
+static Mat formulaInt8Weights(const std::vector<int>& shape, float scale, int salt)
+{
+    return formulaWeights(shape, salt) * (256.f * scale);
+}
+
+static Mat qdqScalarRef(const Mat& x, float sc, int zp, bool isU8)
+{
+    Mat y = x.clone();
+    float* p = y.ptr<float>();
+    for (size_t i = 0; i < y.total(); i++)
+    {
+        int q = zp + cvRound(p[i] / sc);
+        q = isU8 ? std::max(0, std::min(255, q)) : std::max(-128, std::min(127, q));
+        p[i] = (float)(q - zp) * sc;
+    }
+    return y;
+}
+
+TEST(Fusion, QDQSymmetricAndAsymmetricConvReLU)
+{
+    // Case A: 2-input symmetric INT8 QDQ Conv -> ReLU -> QL (no zero-point inputs).
+    {
+        Net net = loadModel("qdq_sym_conv_relu_s8");
+        EXPECT_EQ(1, fusedCount(net, "Conv2Int8"));
+        EXPECT_EQ(0, fusedCount(net, "Conv2"));
+        EXPECT_EQ(0, fusedCount(net, "ReLU"));
+        EXPECT_EQ(0, fusedCount(net, "QuantizeLinear"));
+        EXPECT_EQ(1, fusedCount(net, "DequantizeLinear"));
+
+        Mat x = randomInput({1, 4, 6, 6});
+        net.setInput(x);
+        Mat out = net.forward();
+
+        Mat x_q = qdqScalarRef(x, 0.04f, 0, false);
+        Mat w = formulaInt8Weights({8, 4, 3, 3}, 0.015f, 1);
+        Mat b(std::vector<int>{8}, CV_32F);
+        for (int i = 0; i < 8; i++)
+            b.ptr<float>()[i] = 0.1f * (i - 3);
+        Mat ref = qdqScalarRef(relu(refConv(x_q, w, b, Vec2i(1, 1), Vec4i(1, 1, 1, 1))), 0.08f, 0, false);
+        normAssert(ref, out, "2-input sym Conv+ReLU", 0.09, 0.09);
+
+        net.setInput(Mat(std::vector<int>{0, 4, 6, 6}, CV_32F));
+        Mat out_empty = net.forward();
+        EXPECT_EQ(MatShape({0, 8, 6, 6}), out_empty.shape());
+    }
+
+    // Case B: 3-input asymmetric UINT8 QDQ Conv -> ReLU -> QL (non-zero zp=120, y_zp=15).
+    {
+        Net net = loadModel("qdq_conv_relu_u8");
+        EXPECT_EQ(1, fusedCount(net, "Conv2Int8"));
+        EXPECT_EQ(0, fusedCount(net, "Conv2"));
+        EXPECT_EQ(0, fusedCount(net, "ReLU"));
+        EXPECT_EQ(0, fusedCount(net, "QuantizeLinear"));
+        EXPECT_EQ(1, fusedCount(net, "DequantizeLinear"));
+
+        Mat x(std::vector<int>{1, 4, 6, 6}, CV_32F);
+        theRNG().fill(x, RNG::UNIFORM, -2.0, 2.0);
+        net.setInput(x);
+        Mat out = net.forward();
+
+        Mat x_q = qdqScalarRef(x, 0.03f, 120, true);
+        Mat w = formulaInt8Weights({8, 4, 3, 3}, 0.02f, 7);
+        Mat b(std::vector<int>{8}, CV_32F);
+        for (int i = 0; i < 8; i++)
+            b.ptr<float>()[i] = -0.4f + 0.15f * i;
+        Mat ref = qdqScalarRef(relu(refConv(x_q, w, b, Vec2i(1, 1), Vec4i(1, 1, 1, 1))), 0.05f, 15, true);
+        normAssert(ref, out, "3-input asym UINT8 Conv+ReLU", 0.06, 0.06);
+        double minVal = 0.0;
+        cv::minMaxIdx(out, &minVal);
+        EXPECT_GE(minVal, -1e-5);
+    }
+
+    // Verify existing QDQ Conv fixture fuses cleanly too.
+    {
+        Net net = loadModel("quantized_conv_int8_weights_qdq");
+        EXPECT_EQ(1, fusedCount(net, "Conv2Int8"));
+        EXPECT_EQ(0, fusedCount(net, "QuantizeLinear"));
+    }
+
+    // Case D: DQ(int32 bias, b_sc != in_sc * w_sc, zp=0) -> Conv + ReLU -> QL.
+    {
+        Net net = loadModel("qdq_conv_dq_bias_s8");
+        EXPECT_EQ(1, fusedCount(net, "Conv2Int8"));
+        EXPECT_EQ(0, fusedCount(net, "Conv2"));
+        EXPECT_EQ(0, fusedCount(net, "ReLU"));
+        EXPECT_EQ(0, fusedCount(net, "QuantizeLinear"));
+        EXPECT_EQ(1, fusedCount(net, "DequantizeLinear"));
+
+        Mat x = randomInput({1, 4, 5, 5});
+        net.setInput(x);
+        Mat out = net.forward();
+
+        Mat x_q = qdqScalarRef(x, 0.04f, 0, false);
+        Mat w = formulaInt8Weights({8, 4, 3, 3}, 0.015f, 31);
+        Mat b(std::vector<int>{8}, CV_32F);
+        for (int i = 0; i < 8; i++)
+            b.ptr<float>()[i] = (float)(100 * (i - 3)) * 0.001f;
+        Mat ref = qdqScalarRef(relu(refConv(x_q, w, b, Vec2i(1, 1), Vec4i(1, 1, 1, 1))), 0.08f, 0, false);
+        normAssert(ref, out, "DQ(int32 bias) Conv+ReLU", 0.09, 0.09);
+    }
+
+    // Case E: retain input QuantizeLinear when its quantized result x_q is also a graph output.
+    {
+        Net net = loadModel("qdq_sym_conv_relu_s8_export_q");
+        EXPECT_EQ(1, fusedCount(net, "Conv2Int8"));
+        EXPECT_EQ(1, fusedCount(net, "QuantizeLinear"));
+        EXPECT_EQ(1, fusedCount(net, "DequantizeLinear"));
+
+        Mat x = randomInput({1, 4, 6, 6});
+        net.setInput(x);
+        std::vector<Mat> outs;
+        net.forward(outs, std::vector<String>{"y", "x_q"});
+        ASSERT_EQ(2u, outs.size());
+        EXPECT_EQ(CV_8S, outs[1].type());
+
+        Mat x_q_f32;
+        outs[1].convertTo(x_q_f32, CV_32F, 0.04);
+        Mat x_q_ref = qdqScalarRef(x, 0.04f, 0, false);
+        normAssert(x_q_ref, x_q_f32, "exported input QuantizeLinear", 1e-4, 1e-4);
+
+        Mat w = formulaInt8Weights({8, 4, 3, 3}, 0.015f, 1);
+        Mat b(std::vector<int>{8}, CV_32F);
+        for (int i = 0; i < 8; i++)
+            b.ptr<float>()[i] = 0.1f * (i - 3);
+        Mat ref = qdqScalarRef(relu(refConv(x_q_ref, w, b, Vec2i(1, 1), Vec4i(1, 1, 1, 1))), 0.08f, 0, false);
+        normAssert(ref, outs[0], "export-q Conv+ReLU", 0.09, 0.09);
+    }
+}
+
+TEST(Fusion, QDQLeakyReLUAndConvLeakyReLUGuard)
+{
+    // Standalone 2-input symmetric LeakyReLU preserves negative_slope in ActivationLayerInt8 LUT.
+    {
+        Net net = loadModel("qdq_leaky_relu_s8");
+        EXPECT_EQ(1, fusedCount(net, "QuantizeLinear"));
+        EXPECT_EQ(0, fusedCount(net, "ReLU"));
+        EXPECT_EQ(1, fusedCount(net, "LeakyReLUInt8"));
+        EXPECT_EQ(1, fusedCount(net, "DequantizeLinear"));
+
+        Mat x(std::vector<int>{1, 4, 3, 3}, CV_32F);
+        theRNG().fill(x, RNG::UNIFORM, -5.0, 5.0);
+        x.ptr<float>()[0] = -4.0f;
+        net.setInput(x);
+        Mat out = net.forward();
+        EXPECT_NEAR(-1.0f, out.ptr<float>()[0], 1e-4);
+
+        Mat x_q = qdqScalarRef(x, 0.05f, 0, false);
+        Mat lr = x_q.clone();
+        float* p = lr.ptr<float>();
+        for (size_t i = 0; i < lr.total(); i++)
+            if (p[i] < 0.f) p[i] *= 0.25f;
+        normAssert(qdqScalarRef(lr, 0.05f, 0, false), out, "symmetric LeakyReLU", 0.06, 0.06);
+    }
+
+    // Conv -> LeakyReLU must NOT collapse LeakyReLU into Conv2Int8's ReLU-only LUT.
+    {
+        Net net = loadModel("qdq_conv_leaky_relu_s8");
+        EXPECT_EQ(0, fusedCount(net, "Conv2Int8"));
+        EXPECT_EQ(0, fusedCount(net, "LeakyReLUInt8"));
+        EXPECT_EQ(1, fusedCount(net, "Conv2"));
+
+        Mat x(std::vector<int>{1, 4, 5, 5}, CV_32F);
+        theRNG().fill(x, RNG::UNIFORM, -3.0, 3.0);
+        net.setInput(x);
+        Mat out = net.forward();
+
+        Mat x_q = qdqScalarRef(x, 0.05f, 0, false);
+        Mat w = formulaInt8Weights({8, 4, 3, 3}, 0.02f, 13);
+        Mat conv = refConv(x_q, w, Mat(), Vec2i(1, 1), Vec4i(1, 1, 1, 1));
+        float* cp = conv.ptr<float>();
+        for (size_t i = 0; i < conv.total(); i++)
+            if (cp[i] < 0.f) cp[i] *= 0.2f;
+        normAssert(qdqScalarRef(conv, 0.05f, 0, false), out, "Conv+LeakyReLU fallback", 0.06, 0.06);
+    }
+
+    // INT4 (output_dtype=22) QuantizeLinear/DequantizeLinear must NEVER fuse as 8-bit ReLUInt8.
+    {
+        Net net = loadModel("qdq_int4_guard");
+        EXPECT_EQ(0, fusedCount(net, "ReLUInt8"));
+        EXPECT_EQ(1, fusedCount(net, "ReLU"));
+
+        Mat x(std::vector<int>{1, 4, 2, 2}, CV_32F);
+        theRNG().fill(x, RNG::UNIFORM, -4.0, 4.0);
+        net.setInput(x);
+        Mat out = net.forward();
+
+        Mat ref(std::vector<int>{1, 4, 2, 2}, CV_32F);
+        const float* xp = x.ptr<float>();
+        float* rp = ref.ptr<float>();
+        for (size_t i = 0; i < x.total(); i++)
+        {
+            int q = std::max(-8, std::min(7, cvRound(xp[i] / 0.5f)));
+            float r = std::max(0.f, (float)q * 0.5f);
+            int yq = std::max(-8, std::min(7, cvRound(r / 0.5f)));
+            rp[i] = (float)yq * 0.5f;
+        }
+        normAssert(ref, out, "INT4 guard fallback", 1e-4, 1e-4);
+    }
+}
+
+TEST(Fusion, QDQGemmAndMatMulBiasAndSymmetricU8)
+{
+    // 2-input symmetric UINT8 Gemm with alpha=0.5, beta=2.0, transB=1, and scalar [1] bias=1.25.
+    {
+        Net net = loadModel("qdq_gemm_scalar_bias");
+        EXPECT_EQ(1, fusedCount(net, "MatMulInt8"));
+        EXPECT_EQ(0, fusedCount(net, "Gemm"));
+        EXPECT_EQ(1, fusedCount(net, "QuantizeLinear"));
+        EXPECT_EQ(1, fusedCount(net, "DequantizeLinear"));
+
+        Mat x(3, 4, CV_32F);
+        theRNG().fill(x, RNG::UNIFORM, 0.0, 2.5);
+        net.setInput(x);
+        Mat out = net.forward();
+
+        Mat x_q = qdqScalarRef(x, 0.02f, 0, true);
+        Mat w = formulaInt8Weights({6, 4}, 1.f, 19);
+        for (int i = 0; i < 6; i++)
+            w.row(i) *= (0.01f + 0.002f * i);
+        Mat ref = 0.5f * (x_q * w.t()) + 2.5f;
+        normAssert(qdqScalarRef(ref, 0.04f, 0, false), out, "2-input Gemm scalar bias", 0.05, 0.05);
+    }
+
+    // [3, 1] per-row column bias with M=N=3 must NOT fuse and drop bias.
+    {
+        Net net = loadModel("qdq_gemm_column_bias");
+        EXPECT_EQ(0, fusedCount(net, "MatMulInt8"));
+        EXPECT_EQ(1, fusedCount(net, "Gemm"));
+
+        Mat x(3, 3, CV_32F);
+        theRNG().fill(x, RNG::UNIFORM, -2.0, 2.0);
+        net.setInput(x);
+        Mat out = net.forward();
+
+        Mat x_q = qdqScalarRef(x, 0.05f, 0, false);
+        const signed char w_raw[9] = {1, -2, 3, -1, 4, -2, 2, 1, -3};
+        Mat w(3, 3, CV_32F);
+        for (int i = 0; i < 9; i++)
+            w.ptr<float>()[i] = (float)w_raw[i] * 0.02f;
+        Mat ref = x_q * w;
+        const float col_b[3] = {1.0f, -2.0f, 3.5f};
+        for (int r = 0; r < 3; r++)
+            ref.row(r) += col_b[r];
+        normAssert(qdqScalarRef(ref, 0.05f, 0, false), out, "Gemm column bias fallback", 0.06, 0.06);
+    }
+
+    // 2-input symmetric UINT8 -> MatMul(per-channel) + Add(scalar) -> INT8 QL.
+    {
+        Net net = loadModel("qdq_sym_matmul_u8_to_s8");
+        EXPECT_EQ(1, fusedCount(net, "MatMulInt8"));
+        EXPECT_EQ(0, fusedCount(net, "NaryEltwise"));
+        EXPECT_EQ(0, fusedCount(net, "MatMul"));
+        EXPECT_EQ(1, fusedCount(net, "QuantizeLinear"));
+        EXPECT_EQ(1, fusedCount(net, "DequantizeLinear"));
+
+        Mat x(2, 4, CV_32F);
+        theRNG().fill(x, RNG::UNIFORM, 0.0, 2.0);
+        net.setInput(x);
+        Mat out = net.forward();
+
+        Mat x_q = qdqScalarRef(x, 0.02f, 0, true);
+        Mat w = formulaInt8Weights({4, 5}, 1.f, 23);
+        for (int r = 0; r < 4; r++)
+            for (int c = 0; c < 5; c++)
+                w.at<float>(r, c) *= (0.01f + 0.002f * c);
+        Mat ref = (x_q * w) - 0.75f;
+        normAssert(qdqScalarRef(ref, 0.04f, 0, false), out, "2-input MatMul+Add", 0.05, 0.05);
+    }
+}
+
+TEST(Fusion, QDQSubAndMixedConcatDoNotMiscompile)
+{
+    // Sub must NOT be miscompiled into Eltwise2Int8 "add".
+    {
+        Net net = loadModel("qdq_sub_not_add");
+        EXPECT_EQ(0, fusedCount(net, "Eltwise2Int8"));
+        EXPECT_EQ(1, fusedCount(net, "NaryEltwise"));
+
+        Mat a(1, 4, CV_32F), b(1, 4, CV_32F);
+        theRNG().fill(a, RNG::UNIFORM, -2.0, 2.0);
+        theRNG().fill(b, RNG::UNIFORM, -2.0, 2.0);
+        net.setInput(a, "a");
+        net.setInput(b, "b");
+        Mat out = net.forward();
+
+        Mat ref = qdqScalarRef(qdqScalarRef(a, 0.05f, 0, false) - qdqScalarRef(b, 0.05f, 0, false),
+                               0.05f, 0, false);
+        normAssert(ref, out, "Sub stays unfused", 0.06, 0.06);
+    }
+
+    // Concat with float constant branch must remain unfused (never rewrite only inputs[0]).
+    {
+        Net net = loadModel("quantized_concat_const_blob");
+        EXPECT_EQ(1, fusedCount(net, "Concat"));
+        net.setInput(blobFromNPY(findDataFile("dnn/onnx/data/input_quantized_concat_const_blob.npy")));
+        Mat out = net.forward();
+        normAssert(blobFromNPY(findDataFile("dnn/onnx/data/output_quantized_concat_const_blob.npy")), out);
+    }
+
+    // Shared Conv output branched to graph output and ReLU->QL must keep Conv2 and ReLU unfused.
+    {
+        Net net = loadModel("qdq_conv_shared_relu_branch");
+        EXPECT_EQ(0, fusedCount(net, "Conv2Int8"));
+        EXPECT_EQ(1, fusedCount(net, "Conv2"));
+        EXPECT_EQ(1, fusedCount(net, "ReLU"));
+
+        Mat x = randomInput({1, 4, 5, 5});
+        net.setInput(x);
+        std::vector<Mat> outs;
+        net.forward(outs, std::vector<String>{"y", "c_out"});
+        ASSERT_EQ(2u, outs.size());
+
+        Mat x_q = qdqScalarRef(x, 0.04f, 0, false);
+        Mat w = formulaInt8Weights({8, 4, 3, 3}, 0.015f, 37);
+        Mat b(std::vector<int>{8}, CV_32F);
+        for (int i = 0; i < 8; i++)
+            b.ptr<float>()[i] = 0.1f * (i - 3);
+        Mat conv_ref = refConv(x_q, w, b, Vec2i(1, 1), Vec4i(1, 1, 1, 1));
+        normAssert(conv_ref, outs[1], "shared Conv output", 1e-4, 1e-4);
+        normAssert(qdqScalarRef(relu(conv_ref), 0.08f, 0, false), outs[0], "shared Conv ReLU output", 0.09, 0.09);
+    }
+
+    // 2-input symmetric UINT8 DQ + DQ -> Add -> QL (no zero_point or output_dtype attributes).
+    {
+        Net net = loadModel("qdq_sym_add_u8");
+        EXPECT_EQ(1, fusedCount(net, "Eltwise2Int8"));
+        EXPECT_EQ(0, fusedCount(net, "NaryEltwise"));
+        EXPECT_EQ(2, fusedCount(net, "QuantizeLinear"));
+        EXPECT_EQ(1, fusedCount(net, "DequantizeLinear"));
+
+        Mat a(std::vector<int>{1, 4, 3, 3}, CV_32F), b(std::vector<int>{1, 4, 3, 3}, CV_32F);
+        theRNG().fill(a, RNG::UNIFORM, 0.0, 5.0);
+        theRNG().fill(b, RNG::UNIFORM, 0.0, 5.0);
+        net.setInput(a, "a");
+        net.setInput(b, "b");
+        Mat out = net.forward();
+
+        Mat ref = qdqScalarRef(qdqScalarRef(a, 0.05f, 0, true) + qdqScalarRef(b, 0.05f, 0, true),
+                               0.05f, 0, true);
+        normAssert(ref, out, "2-input sym UINT8 Add", 0.06, 0.06);
+    }
+}
+
+TEST(Fusion, QDQEltwiseActivationLUTFusion)
+{
+    struct Case {
+        const char* model;
+        bool threeInputs;
+        bool isU8;
+        int inZp;
+        float midScale;
+        int midZp;
+        int outZp;
+        float leakySlope;
+        bool expectLutFused;
+    };
+    const Case cases[] = {
+        {"qdq_add3_relu_s8", true, false, -10, 0.08f, -10, -10, 0.f, true},
+        {"qdq_add3_relu_u8", true, true, 120, 0.08f, 110, 110, 0.f, true},
+        {"qdq_sym_add_relu_s8", false, false, 0, 0.08f, 0, 0, 0.f, true},
+        {"qdq_add3_leaky_relu_s8", true, false, -10, 0.08f, -10, -10, 0.2f, true},
+        {"qdq_add3_relu_requant_u8", true, true, 120, 0.08f, 110, 5, 0.f, false},
+    };
+    for (const Case& c : cases)
+    {
+        Net net = loadModel(c.model);
+        EXPECT_EQ(1, fusedCount(net, "Eltwise2Int8")) << c.model;
+        EXPECT_EQ(c.expectLutFused ? 0 : 1, fusedCount(net, "ReLUInt8")) << c.model;
+        EXPECT_EQ(0, fusedCount(net, "LeakyReLUInt8")) << c.model;
+        EXPECT_EQ(0, fusedCount(net, "NaryEltwise")) << c.model;
+        EXPECT_EQ(0, fusedCount(net, "ReLU")) << c.model;
+
+        Mat a(std::vector<int>{1, 4, 3, 3}, CV_32F), b(std::vector<int>{1, 4, 3, 3}, CV_32F);
+        theRNG().fill(a, RNG::UNIFORM, -2.5, 2.0);
+        theRNG().fill(b, RNG::UNIFORM, -2.5, 2.0);
+        a.ptr<float>()[0] = -2.0f;
+        b.ptr<float>()[0] = -1.0f;
+        net.setInput(a, "a");
+        net.setInput(b, "b");
+
+        Mat sum_q = qdqScalarRef(a, 0.05f, c.inZp, c.isU8) + qdqScalarRef(b, 0.05f, c.inZp, c.isU8);
+        if (c.threeInputs)
+        {
+            Mat cv(std::vector<int>{1, 4, 3, 3}, CV_32F);
+            theRNG().fill(cv, RNG::UNIFORM, -2.5, 2.0);
+            cv.ptr<float>()[0] = -1.0f;
+            net.setInput(cv, "c");
+            sum_q += qdqScalarRef(cv, 0.05f, c.inZp, c.isU8);
+        }
+        Mat out = net.forward();
+
+        Mat mid = qdqScalarRef(sum_q, c.midScale, c.midZp, c.isU8);
+        float* mp = mid.ptr<float>();
+        for (size_t i = 0; i < mid.total(); i++)
+            if (mp[i] < 0.f) mp[i] *= c.leakySlope;
+        Mat ref = qdqScalarRef(mid, c.midScale, c.outZp, c.isU8);
+        normAssert(ref, out, c.model, 0.09, 0.09);
+    }
+}
+
 }} // namespace opencv_test
