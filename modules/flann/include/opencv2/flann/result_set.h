@@ -122,7 +122,7 @@ public:
 
     void addPoint(DistanceType dist, int index) CV_OVERRIDE
     {
-        if (dist >= worst_distance_) return;
+        if (!(dist < worst_distance_)) return; // also skips NaN
         int i;
         for (i=count; i>0; --i) {
 #ifdef FLANN_FIRST_MATCH
@@ -192,7 +192,7 @@ public:
     {
         CV_DbgAssert(indices);
         CV_DbgAssert(dists);
-        if (dist >= worst_distance_) return;
+        if (!(dist < worst_distance_)) return; // also skips NaN
         int i;
         for (i = count; i > 0; --i) {
 #ifdef FLANN_FIRST_MATCH
@@ -409,7 +409,7 @@ public:
     inline void addPoint(DistanceType dist, int index) CV_OVERRIDE
     {
         // Don't do anything if we are worse than the worst
-        if (dist >= worst_distance_) return;
+        if (!(dist < worst_distance_)) return; // also skips NaN
         dist_indices_.insert(DistIndex(dist, index));
 
         if (is_full_) {

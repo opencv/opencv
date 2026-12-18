@@ -598,6 +598,40 @@ TEST( Features2d_FlannBasedMatcher, read_write )
 }
 #endif
 
+// https://github.com/opencv/opencv/issues/23681
+TEST(Features2d_FlannBasedMatcher, nonfinite_descriptors)
+{
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    const Mat train = (Mat_<float>(2, 3) << 1, 2, 3, 4, 5, 6);
+    const Mat trainNaN = (Mat_<float>(2, 3) << nan, nan, nan, 4, 5, 6);
+    const Mat query = (Mat_<float>(3, 3) << 1, 2, 3, nan, nan, nan, inf, inf, inf);
+
+    // default (approximate) search and exact search
+    const Ptr<flann::SearchParams> searchParams[] = {
+        makePtr<flann::SearchParams>(), makePtr<flann::SearchParams>(cvflann::FLANN_CHECKS_UNLIMITED) };
+    for (const Ptr<flann::SearchParams>& sp : searchParams)
+    {
+        FlannBasedMatcher matcher(makePtr<flann::KDTreeIndexParams>(1), sp);
+        vector<vector<DMatch> > matches;
+
+        // Like BFMatcher: no match for NaN / Inf queries
+        ASSERT_NO_THROW(matcher.knnMatch(query, train, matches, 2));
+        ASSERT_EQ(3u, matches.size());
+        ASSERT_EQ(2u, matches[0].size());
+        EXPECT_EQ(0, matches[0][0].trainIdx);
+        EXPECT_EQ(1, matches[0][1].trainIdx);
+        EXPECT_EQ(0u, matches[1].size());
+        EXPECT_EQ(0u, matches[2].size());
+
+        // A NaN row in the train set is never matched
+        ASSERT_NO_THROW(matcher.knnMatch(query.row(0), trainNaN, matches, 2));
+        ASSERT_EQ(1u, matches.size());
+        ASSERT_EQ(1u, matches[0].size());
+        EXPECT_EQ(1, matches[0][0].trainIdx);
+    }
+}
+
 TEST(Features2d_DMatch, issue_11855)
 {
     Mat sources = (Mat_<uchar>(2, 3) << 1, 1, 0,
