@@ -98,6 +98,8 @@ static bool ocl_boxFilter3x3_8UC1( InputArray _src, OutputArray _dst, int ddepth
     if (!(_dst.offset() == 0 && _dst.step() % 4 == 0))
         return false;
     UMat dst = _dst.getUMat();
+    if (src.u == dst.u)
+        src = src.clone();
 
     int idxArg = kernel.set(0, ocl::KernelArg::PtrReadOnly(src));
     idxArg = kernel.set(idxArg, (int)src.step);
@@ -139,6 +141,8 @@ static bool ocl_boxFilter( InputArray _src, OutputArray _dst, int ddepth,
         wtype = CV_MAKE_TYPE(wdepth, cn), dtype = CV_MAKE_TYPE(ddepth, cn);
 
     const char * const borderMap[] = { "BORDER_CONSTANT", "BORDER_REPLICATE", "BORDER_REFLECT", 0, "BORDER_REFLECT_101" };
+    if (borderType < 0 || borderType >= (int)(sizeof(borderMap) / sizeof(borderMap[0])) || !borderMap[borderType])
+        return false;
     size_t globalsize[2] = { (size_t)size.width, (size_t)size.height };
     size_t localsize_general[2] = { 0, 1 }, * localsize = NULL;
 
@@ -270,6 +274,12 @@ static bool ocl_boxFilter( InputArray _src, OutputArray _dst, int ddepth,
 
     _dst.create(size, CV_MAKETYPE(ddepth, cn));
     UMat dst = _dst.getUMat();
+    if (src.u == dst.u)
+    {
+        if (src.isSubmatrix() && !isolated)
+            return false;
+        src = src.clone();
+    }
 
     int idxArg = kernel.set(0, ocl::KernelArg::PtrReadOnly(src));
     idxArg = kernel.set(idxArg, (int)src.step);
