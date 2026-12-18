@@ -21,6 +21,8 @@ Backend::~Backend() {}
 
 bool CoreOps::flip(const UMat&, UMat&, int, Stream&) { return false; }
 bool CoreOps::transpose(const UMat&, UMat&, Stream&) { return false; }
+bool CoreOps::normalize(const UMat&, UMat&, double, double, int, const UMat&, bool, Stream&) { return false; }
+bool ImgprocOps::warpPerspective(const UMat&, UMat&, InputArray, int, int, const Scalar&, Stream&) { return false; }
 
 void* Backend::hostAddress(int, void*) { return 0; }
 void* Backend::allocateDeviceOnly(int device, size_t size) { return allocate(device, size); }
