@@ -965,10 +965,7 @@ public:
     {
         if (Subgraph::match(net, nodeId, matchedNodesIds))
         {
-            float pow_exp;
-            Mat pow_mat;
-            if (!tryExtractConstant(net, matchedNodesIds[pow], 1, pow_mat) || !extractScalar(pow_mat, pow_exp) ||
-                std::fabs(pow_exp - 2) > 1e-5)
+            if (!isScalarConstant(net, matchedNodesIds[pow], 1, 2.f))
                 return false;
 
             std::vector<int64_t> axes = extractAxis(net, matchedNodesIds[mean]);
@@ -1344,6 +1341,39 @@ public:
     }
 
 protected:
+    // The fused layer does not take the graph's epsilon, so only a negligible one can be dropped.
+    static bool isNegligible(float eps) { return std::fabs(eps) <= 1e-5f; }
+
+    // `other_id` is the non-constant operand of the Add or Max node.
+    static bool hasNegligibleEps(const Ptr<ImportGraphWrapper>& net, int node_id, int other_id)
+    {
+        float eps;
+        return extractScalarOperand(net, node_id, other_id, eps) && isNegligible(eps);
+    }
+
+    // Clip has min/max attributes before opset 11 and optional inputs since then.
+    static bool isNegligibleClip(const Ptr<ImportGraphWrapper>& net, int node_id)
+    {
+        float minVal = -FLT_MAX, maxVal = FLT_MAX;
+        const opencv_onnx::NodeProto* node = net->getNode(node_id).dynamicCast<ONNXNodeWrapper>()->node;
+        for (int i = 0; i < node->attribute_size(); i++)
+        {
+            const opencv_onnx::AttributeProto& attr = node->attribute(i);
+            if (attr.name() == "min")
+                minVal = attr.f();
+            else if (attr.name() == "max")
+                maxVal = attr.f();
+        }
+        for (int i = 1; i < node->input_size(); i++)
+        {
+            Mat m;
+            if (!node->input(i).empty() &&
+                (!tryExtractConstant(net, node_id, i, m) || !extractScalar(m, i == 1 ? minVal : maxVal)))
+                return false;
+        }
+        return (minVal <= 0.f || isNegligible(minVal)) && maxVal >= FLT_MAX;
+    }
+
     int axis, normNodeOrder;
 };
 
@@ -1366,12 +1396,22 @@ public:
     {
         int input = addNodeToMatch("");
         int norm = addNodeToMatch("ReduceL2", input);
-        int clip = addNodeToMatch("Clip", norm);
+        clip = addNodeToMatch("Clip", norm);
         int shape = addNodeToMatch("Shape", input);
         int expand = addNodeToMatch("Expand", clip, shape);
         addNodeToMatch("Div", input, expand);
         setFusedNode("Normalize", input);
     }
+
+    virtual bool match(const Ptr<ImportGraphWrapper>& net, int nodeId,
+                       std::vector<int>& matchedNodesIds) CV_OVERRIDE
+    {
+        return NormalizeSubgraphBase::match(net, nodeId, matchedNodesIds) &&
+               isNegligibleClip(net, matchedNodesIds[clip]);
+    }
+
+private:
+    int clip;
 };
 
 class NormalizeSubgraph2_2 : public NormalizeSubgraphBase
@@ -1384,7 +1424,7 @@ public:
 
         int min = addNodeToMatch("");
         int max = addNodeToMatch("");
-        int clip = addNodeToMatch("Clip", norm, min, max);
+        clip = addNodeToMatch("Clip", norm, min, max);
 
         int shape = addNodeToMatch("");
         int expand = addNodeToMatch("Expand", clip, shape);
@@ -1393,6 +1433,16 @@ public:
 
         setFusedNode("Normalize", input);
     }
+
+    virtual bool match(const Ptr<ImportGraphWrapper>& net, int nodeId,
+                       std::vector<int>& matchedNodesIds) CV_OVERRIDE
+    {
+        return NormalizeSubgraphBase::match(net, nodeId, matchedNodesIds) &&
+               isNegligibleClip(net, matchedNodesIds[clip]);
+    }
+
+private:
+    int clip;
 };
 
 class NormalizeSubgraph3 : public NormalizeSubgraphBase
@@ -1404,9 +1454,9 @@ public:
         int power = addNodeToMatch("Constant");
         squared = addNodeToMatch("Pow", input, power);
         int sum = addNodeToMatch("ReduceSum", squared);
-        int sqrtNode = addNodeToMatch("Sqrt", sum);
+        sqrtNode = addNodeToMatch("Sqrt", sum);
         int eps = addNodeToMatch("Constant");
-        int add = addNodeToMatch("Add", sqrtNode, eps);
+        add = addNodeToMatch("Add", sqrtNode, eps);
 
         addNodeToMatch("Div", input, add);
         setFusedNode("Normalize", input);
@@ -1416,11 +1466,12 @@ public:
                        std::vector<int>& matchedNodesIds) CV_OVERRIDE
     {
         return NormalizeSubgraphBase::match(net, nodeId, matchedNodesIds) &&
-               isScalarConstant(net, matchedNodesIds[squared], 1, 2.f);
+               isScalarConstant(net, matchedNodesIds[squared], 1, 2.f) &&
+               hasNegligibleEps(net, matchedNodesIds[add], matchedNodesIds[sqrtNode]);
     }
 
 private:
-    int squared;
+    int squared, sqrtNode, add;
 };
 
 class NormalizeSubgraph4 : public NormalizeSubgraphBase
@@ -1430,14 +1481,24 @@ public:
     {
         int input = addNodeToMatch("");
         int mul = addNodeToMatch("Mul", input, input);
-        int sum = addNodeToMatch("ReduceSum", mul);
+        sum = addNodeToMatch("ReduceSum", mul);
         int eps = addNodeToMatch("");
-        int max = addNodeToMatch("Max", sum, eps);
+        max = addNodeToMatch("Max", sum, eps);
         int sqrt = addNodeToMatch("Sqrt", max);
         int reciprocal = addNodeToMatch("Reciprocal", sqrt);
         addNodeToMatch("Mul", input, reciprocal);
         setFusedNode("Normalize", input);
     }
+
+    virtual bool match(const Ptr<ImportGraphWrapper>& net, int nodeId,
+                       std::vector<int>& matchedNodesIds) CV_OVERRIDE
+    {
+        return NormalizeSubgraphBase::match(net, nodeId, matchedNodesIds) &&
+               hasNegligibleEps(net, matchedNodesIds[max], matchedNodesIds[sum]);
+    }
+
+private:
+    int sum, max;
 };
 
 class NormalizeSubgraph5 : public NormalizeSubgraphBase
@@ -1448,7 +1509,7 @@ public:
         int input = addNodeToMatch("");
         int mul = addNodeToMatch("Mul", input, input);
         int sum = addNodeToMatch("ReduceSum", mul);
-        int clip = addNodeToMatch("Clip", sum);
+        clip = addNodeToMatch("Clip", sum);
         int sqrt = addNodeToMatch("Sqrt", clip);
         int one = addNodeToMatch("Constant");
         div = addNodeToMatch("Div", one, sqrt);
@@ -1460,11 +1521,12 @@ public:
                        std::vector<int>& matchedNodesIds) CV_OVERRIDE
     {
         return NormalizeSubgraphBase::match(net, nodeId, matchedNodesIds) &&
-               isScalarConstant(net, matchedNodesIds[div], 0, 1.f);
+               isScalarConstant(net, matchedNodesIds[div], 0, 1.f) &&
+               isNegligibleClip(net, matchedNodesIds[clip]);
     }
 
 private:
-    int div;
+    int clip, div;
 };
 
 /*  Constant folding shape for Expand.

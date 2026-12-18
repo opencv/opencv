@@ -3883,6 +3883,11 @@ TEST_P(Test_ONNX_layers, FusionWrongConstants)
 {
     testONNXModels("normalize_pow3_no_fusion");
     testONNXModels("normalize_numerator2_no_fusion");
+    testONNXModels("normalize_add_eps1_no_fusion");
+    testONNXModels("normalize_max_eps4_no_fusion");
+    testONNXModels("normalize_clip_min4_no_fusion");
+    testONNXModels("normalize_clip_max2_no_fusion");
+    testONNXModels("normalize_l2_clip_min2_no_fusion");
     testONNXModels("mish_add2_no_fusion");
     testONNXModels("batch_norm_numerator2_no_fusion");
     testONNXModels("mish_rank4_constant_no_fusion");
