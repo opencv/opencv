@@ -260,6 +260,12 @@ void fastGemmThinTB(size_t batch, const size_t *A_offsets, const size_t *B_offse
                     int M, int N, int K, float alpha, const float *A, int lda,
                     const float *B, int ldb, float beta, float *C, int ldc, bool multi_thread);
 
+// M = 1: C[0:N] += B * a for a row-major N x K matrix B, packed once by fastGemv16PackB
+// into 16-row panels laid out [k][16].
+size_t fastGemv16PackBSize(int N, int K);
+void fastGemv16PackB(int N, int K, const float* B, size_t ldb, float* packed_B);
+void fastGemv16(int N, int K, const float* a, const float* packed_B, float* C);
+
 void pagedAttnQKGemm(
     const Mat& Q, const std::vector<Mat> &K, Mat& A,
     int T_q, int Nq, int N_k, int T_s, int D, size_t T_k,

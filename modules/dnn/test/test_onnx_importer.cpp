@@ -2068,6 +2068,19 @@ TEST_P(Test_ONNX_layers, LSTM_layout_batch)
     testONNXModels("lstm_layout_1", npy, 0.005, 0.005, false, false, 3);
 }
 
+// Batch-1 LSTM: hidden 20 with initial states and bidirectional hidden 36. The split step
+// is tested in test_layers.cpp (Layer_LSTM2_Test_Accuracy_).
+TEST_P(Test_ONNX_layers, LSTM_batch1)
+{
+    if (backend == DNN_BACKEND_CUDA)
+        applyTestTag(CV_TEST_TAG_DNN_SKIP_CUDA);
+    for (const char* name : {"lstm_batch1_hidden20", "lstm_batch1_bidirectional_hidden36"})
+    {
+        SCOPED_TRACE(name);
+        testONNXModels(name, npy, 0, 0, false, false);
+    }
+}
+
 TEST_P(Test_ONNX_layers, Einsum_1D)
 {
     testONNXModels("einsum_1d", npy, 0, 0, false, false, 2);
