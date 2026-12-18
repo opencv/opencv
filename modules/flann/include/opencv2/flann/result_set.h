@@ -106,7 +106,9 @@ public:
         dists = dists_;
         count = 0;
         worst_distance_ = (std::numeric_limits<DistanceType>::max)();
-        dists[capacity-1] = worst_distance_;
+        // Slots without a finite neighbour (e.g. NaN query) stay -1.
+        std::fill(indices, indices + capacity, -1);
+        std::fill(dists, dists + capacity, worst_distance_);
     }
 
     size_t size() const
@@ -174,7 +176,9 @@ public:
         dists = dists_;
         count = 0;
         worst_distance_ = (std::numeric_limits<DistanceType>::max)();
-        dists[capacity-1] = worst_distance_;
+        // Slots without a finite neighbour (e.g. NaN query) stay -1.
+        std::fill(indices, indices + capacity, -1);
+        std::fill(dists, dists + capacity, worst_distance_);
     }
 
     size_t size() const
