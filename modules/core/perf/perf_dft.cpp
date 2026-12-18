@@ -66,6 +66,27 @@ PERF_TEST_P(Size_MatType_Flag, dct, testing::Combine(
     SANITY_CHECK(dst, 1e-5, ERROR_RELATIVE);
 }
 
+// tall, narrow inputs: the column pass has few, long columns (fewer than one batch of columns)
+PERF_TEST_P(Size_MatType_Flag, dct_tall, testing::Combine(
+                                    testing::Values(cv::Size(4, 65536), cv::Size(8, 65536),
+                                                    cv::Size(16, 16384), cv::Size(32, 8192)),
+                                    testing::Values(CV_32FC1, CV_64FC1),
+                                    testing::Values(0, DCT_INVERSE)))
+{
+    Size sz = get<0>(GetParam());
+    int type = get<1>(GetParam());
+    int flags = get<2>(GetParam());
+
+    Mat src(sz, type);
+    Mat dst(sz, type);
+
+    declare.in(src, WARMUP_RNG).out(dst).time(30);
+
+    TEST_CYCLE() dct(src, dst, flags);
+
+    SANITY_CHECK_NOTHING();
+}
+
 ///////////////////////////////////////////// 1D transforms /////////////////////////////////////////////
 
 CV_ENUM(DFT1D_FlagsType, 0, DFT_INVERSE, DFT_SCALE, DFT_COMPLEX_OUTPUT)
