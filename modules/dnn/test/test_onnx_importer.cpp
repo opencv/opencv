@@ -4116,6 +4116,144 @@ TEST_P(Test_ONNX_layers, SimplifiedLayerNormalization) {
     testONNXModels("simplified_layer_normalization");
 }
 
+static void rebuildExpandedRMSNorm(Net& net)
+{
+    Ptr<Graph> g = net.getMainGraph();
+    ASSERT_TRUE(g);
+    ASSERT_EQ(1u, g->inputs().size());
+    ASSERT_EQ(1u, g->outputs().size());
+    const Arg xArg = g->inputs()[0];
+    const std::string outName = net.argName(g->outputs()[0]);
+    const Arg twoArg = net.getArg("two");
+    const Arg epsArg = net.getArg("eps");
+    const Arg oneArg = net.getArg("one");
+    const Arg scaleArg = net.getArg("scale");
+    ASSERT_TRUE(net.isConstArg(twoArg) && net.isConstArg(epsArg) &&
+                net.isConstArg(oneArg) && net.isConstArg(scaleArg));
+
+    g->setProg({});
+    auto addOp = [&](const std::string& name, const std::string& type,
+                     LayerParams& lp, const std::vector<Arg>& ins,
+                     const std::string& out) -> Arg {
+        lp.name = name;
+        lp.type = type;
+        Ptr<LayerInfo> op = LayerFactory::createLayerInstance(type, lp);
+        CV_Assert(op);
+        op->inputs = ins;
+        op->netimpl = net.getImpl();
+        return g->append(op, out);
+    };
+
+    LayerParams powP; powP.set("operation", "pow");
+    Arg pw = addOp("rms/Pow", "NaryEltwise", powP, {xArg, twoArg}, "pw");
+
+    LayerParams redP; redP.set("reduce", "MEAN"); redP.set("keepdims", true);
+    int ax = -1; redP.set("axes", DictValue::arrayInt(&ax, 1));
+    Arg rm = addOp("rms/ReduceMean", "Reduce2", redP, {pw}, "rm");
+
+    LayerParams addP; addP.set("operation", "add");
+    Arg ad = addOp("rms/Add", "NaryEltwise", addP, {rm, epsArg}, "ad");
+
+    LayerParams sqrtP;
+    Arg sq = addOp("rms/Sqrt", "Sqrt", sqrtP, {ad}, "sq");
+
+    LayerParams divP; divP.set("operation", "div");
+    Arg dv = addOp("rms/Div", "NaryEltwise", divP, {oneArg, sq}, "dv");
+
+    LayerParams mul1P; mul1P.set("operation", "mul");
+    Arg ml = addOp("rms/Mul", "NaryEltwise", mul1P, {xArg, dv}, "ml");
+
+    LayerParams mul2P; mul2P.set("operation", "mul");
+    Arg y = addOp("rms/Mul_1", "NaryEltwise", mul2P, {ml, scaleArg}, outName);
+    g->setOutputs({y});
+    ASSERT_EQ(7u, g->prog().size());
+}
+
+typedef testing::TestWithParam<tuple<int, tuple<Backend, Target> > > Test_ONNX_RMSNormalization_Fusion_NonFP32;
+TEST_P(Test_ONNX_RMSNormalization_Fusion_NonFP32, Fallback)
+{
+    const int inputType = get<0>(GetParam());
+    const Backend backend = get<0>(get<1>(GetParam()));
+    const Target target = get<1>(get<1>(GetParam()));
+    const bool isCpu = (backend == DNN_BACKEND_OPENCV && target == DNN_TARGET_CPU);
+    if (!isCpu && backend != DNN_BACKEND_CUDA)
+        throw SkipTestException("CPU/CUDA-only RMSNormalization non-FP32 fusion test");
+
+    const std::string modelPath = findDataFile("dnn/onnx/models/rms_norm_expanded.onnx");
+    const MatShape shape{1, 2, 4};
+    Mat inp32(shape, CV_32F);
+    theRNG().fill(inp32, RNG::UNIFORM, -2.f, 2.f);
+
+    Mat inp;
+    inp32.convertTo(inp, inputType);
+
+    // Reference computed on CPU from the widened/typed input against the unmodified FP32 model
+    // (or FP64 manual RMSNorm when scale is CV_64F).
+    Net refNet = readNetFromONNX(modelPath, ENGINE_OPENCV);
+    refNet.setPreferableBackend(DNN_BACKEND_OPENCV);
+    refNet.setPreferableTarget(DNN_TARGET_CPU);
+    Mat ref;
+    if (inputType == CV_16F)
+    {
+        Mat inpWidened;
+        inp.convertTo(inpWidened, CV_32F);
+        refNet.setInput(inpWidened);
+        ref = refNet.forward().clone();
+    }
+    else
+    {
+        Mat scale64;
+        refNet.argTensor(refNet.getArg("scale")).convertTo(scale64, CV_64F);
+        const double eps = static_cast<double>(refNet.argTensor(refNet.getArg("eps")).at<float>(0));
+        ref.create(shape, CV_64F);
+        const double* xPtr = inp.ptr<double>();
+        const double* sPtr = scale64.ptr<double>();
+        double* yPtr = ref.ptr<double>();
+        for (int r = 0; r < 2; ++r)
+        {
+            double meanSq = 0.0;
+            for (int c = 0; c < 4; ++c)
+                meanSq += xPtr[r * 4 + c] * xPtr[r * 4 + c];
+            const double invRms = 1.0 / std::sqrt(meanSq / 4.0 + eps);
+            for (int c = 0; c < 4; ++c)
+                yPtr[r * 4 + c] = xPtr[r * 4 + c] * invRms * sPtr[c];
+        }
+        // rms_norm_expanded.onnx declares a CV_32F graph output, so forwardGraph narrows to CV_32F.
+        ref.convertTo(ref, CV_32F);
+    }
+
+    Net net = readNetFromONNX(modelPath, ENGINE_OPENCV);
+    ASSERT_NO_FATAL_FAILURE(rebuildExpandedRMSNorm(net));
+    Ptr<Graph> g = net.getMainGraph();
+    ASSERT_TRUE(g);
+    const Arg xArg = g->inputs()[0];
+    const Arg scaleArg = net.getArg("scale");
+    const_cast<ArgData&>(net.argData(xArg)).type = inputType;
+    if (inputType == CV_64F)
+    {
+        Mat scale64;
+        net.argTensor(scaleArg).convertTo(scale64, CV_64F);
+        net.argTensor(scaleArg) = scale64;
+        const_cast<ArgData&>(net.argData(scaleArg)).type = CV_64F;
+    }
+
+    net.setPreferableBackend(backend);
+    net.setPreferableTarget(target);
+    cv::dnn::fuseRMSNorm(net);
+
+    ASSERT_EQ(1u, g->prog().size());
+    EXPECT_EQ("RMSNormalization", g->prog()[0]->type);
+
+    net.setInput(inp);
+    Mat out = net.forward().clone();
+    ASSERT_TRUE(cv::checkRange(out));
+    EXPECT_EQ(DNN_BACKEND_OPENCV, g->opBackend(0));
+    normAssert(ref, out, "", 1e-5, 1e-5);
+}
+INSTANTIATE_TEST_CASE_P(/**/, Test_ONNX_RMSNormalization_Fusion_NonFP32, testing::Combine(
+    testing::Values(CV_16F, CV_64F),
+    dnnBackendsAndTargets()));
+
 #ifdef HAVE_CUDA
 struct RmsNormCudaCase
 {
@@ -4286,62 +4424,10 @@ TEST_P(Test_ONNX_layers, RMSNormalization_Fusion_CUDA)
 
     // Also verify fuseRMSNorm() runs when CUDA is already selected before graph fusion
     // (both with target already set to CUDA/CUDA_FP16 and with default CPU target at import time).
-    auto rebuildExpanded = [](Net& net) {
-        Ptr<Graph> g = net.getMainGraph();
-        ASSERT_TRUE(g);
-        ASSERT_EQ(1u, g->inputs().size());
-        ASSERT_EQ(1u, g->outputs().size());
-        const Arg xArg = g->inputs()[0];
-        const std::string outName = net.argName(g->outputs()[0]);
-        const Arg twoArg = net.getArg("two");
-        const Arg epsArg = net.getArg("eps");
-        const Arg oneArg = net.getArg("one");
-        const Arg scaleArg = net.getArg("scale");
-        ASSERT_TRUE(net.isConstArg(twoArg) && net.isConstArg(epsArg) &&
-                    net.isConstArg(oneArg) && net.isConstArg(scaleArg));
-
-        g->setProg({});
-        auto addOp = [&](const std::string& name, const std::string& type,
-                         LayerParams& lp, const std::vector<Arg>& ins,
-                         const std::string& out) -> Arg {
-            lp.name = name;
-            lp.type = type;
-            Ptr<LayerInfo> op = LayerFactory::createLayerInstance(type, lp);
-            CV_Assert(op);
-            op->inputs = ins;
-            op->netimpl = net.getImpl();
-            return g->append(op, out);
-        };
-
-        LayerParams powP; powP.set("operation", "pow");
-        Arg pw = addOp("rms/Pow", "NaryEltwise", powP, {xArg, twoArg}, "pw");
-
-        LayerParams redP; redP.set("reduce", "MEAN"); redP.set("keepdims", true);
-        int ax = -1; redP.set("axes", DictValue::arrayInt(&ax, 1));
-        Arg rm = addOp("rms/ReduceMean", "Reduce2", redP, {pw}, "rm");
-
-        LayerParams addP; addP.set("operation", "add");
-        Arg ad = addOp("rms/Add", "NaryEltwise", addP, {rm, epsArg}, "ad");
-
-        LayerParams sqrtP;
-        Arg sq = addOp("rms/Sqrt", "Sqrt", sqrtP, {ad}, "sq");
-
-        LayerParams divP; divP.set("operation", "div");
-        Arg dv = addOp("rms/Div", "NaryEltwise", divP, {oneArg, sq}, "dv");
-
-        LayerParams mul1P; mul1P.set("operation", "mul");
-        Arg ml = addOp("rms/Mul", "NaryEltwise", mul1P, {xArg, dv}, "ml");
-
-        LayerParams mul2P; mul2P.set("operation", "mul");
-        Arg y = addOp("rms/Mul_1", "NaryEltwise", mul2P, {ml, scaleArg}, outName);
-        g->setOutputs({y});
-        ASSERT_EQ(7u, g->prog().size());
-    };
-
     for (bool setTargetBeforeFusion : {true, false})
     {
         Net pre = readNetFromONNX(modelPath, ENGINE_OPENCV);
-        rebuildExpanded(pre);
+        ASSERT_NO_FATAL_FAILURE(rebuildExpandedRMSNorm(pre));
         pre.setPreferableBackend(backend);
         if (setTargetBeforeFusion)
             pre.setPreferableTarget(target);

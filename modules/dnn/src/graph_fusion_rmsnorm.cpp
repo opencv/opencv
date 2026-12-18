@@ -99,8 +99,6 @@ struct ModelFusionRMSNorm
             if (pow_layer->inputs.size() != 2 || pow_layer->outputs.size() != 1) continue;
 
             Arg X = pow_layer->inputs[0];
-            const int xtype = netimpl->argData(X).type;
-            if (xtype >= 0 && xtype != CV_32F) continue;
             float exponent = 0.f;
             if (!constScalar(pow_layer->inputs[1], exponent) || exponent != 2.f) continue;
 
@@ -141,10 +139,9 @@ struct ModelFusionRMSNorm
             if (!nary(prog[scale_idx], NaryEltwiseLayer::OPERATION::PROD)) continue;
             Arg scale = otherInput(prog[scale_idx], prog[mul_idx]->outputs[0]);
             if (scale.empty() || !netimpl->isConstArg(scale)) continue;
-            // RMSNormalization needs a rank-1 FP32 scale; Mul would have broadcast anything.
-            const Mat& scaleMat = netimpl->argTensor(scale);
-            const MatShape sshape = scaleMat.shape();
-            if (scaleMat.type() != CV_32F || sshape.dims != 1 || sshape[0] < 2) continue;
+            // RMSNormalization needs a rank-1 scale; Mul would have broadcast anything.
+            const MatShape sshape = netimpl->argTensor(scale).shape();
+            if (sshape.dims != 1 || sshape[0] < 2) continue;
 
             LayerParams lp;
             lp.name = prog[scale_idx]->name;   // keep the name for profiling continuity
