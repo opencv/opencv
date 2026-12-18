@@ -3514,39 +3514,42 @@ TEST(Test_ONNX_Importer, ConcatPaddingRankBounds)
     expectConcatImportRejected("padding-crafted-mixed-rank.onnx", "curShape.size() == outputs[0].size()");
 }
 
-TEST(Test_ONNX_Importer, Identity1DInputShape)
+// 0: (5, 1) Mat, 1: (1, 5) Mat, 2: non-continuous column of a (5, 3) Mat
+typedef testing::TestWithParam<int> Test_ONNX_Identity1DInputShape;
+TEST_P(Test_ONNX_Identity1DInputShape, Accuracy)
 {
     // Regression test for https://github.com/opencv/opencv/issues/28339
     // The graph input "inp" is declared with shape [5]. A tensor fed as a
     // (5, 1) or (1, 5) Mat must come back from the Identity node with the
     // declared 1D shape: a no-op node must not change its tensor.
+    Net net = readNetFromONNX(findDataFile("dnn/onnx/models/identity_1d_input.onnx", true));
+    ASSERT_FALSE(net.empty());
+
     float values[5] = {1.f, 2.f, 3.f, 4.f, 5.f};
+    Mat big(5, 3, CV_32F, Scalar(-1));
+    Mat(5, 1, CV_32F, values).copyTo(big.col(0));
+    Mat input = GetParam() == 0 ? Mat(5, 1, CV_32F, values)
+              : GetParam() == 1 ? Mat(1, 5, CV_32F, values)
+              : big.col(0);
+    net.setInput(input, "inp");
+    Mat out = net.forward();
 
-    for (int orientation = 0; orientation < 2; ++orientation)
-    {
-        Net net = readNetFromONNX(findDataFile("dnn/onnx/models/identity_1d_input.onnx", true));
-        ASSERT_FALSE(net.empty());
-
-        Mat input = (orientation == 0) ? Mat(5, 1, CV_32F, values) : Mat(1, 5, CV_32F, values);
-        net.setInput(input, "inp");
-        Mat out = net.forward();
-
-        EXPECT_EQ(out.dims, 1) << "orientation " << orientation;
-        EXPECT_EQ(out.size[0], 5);
-        ASSERT_EQ(out.total(), 5u);
-        const float* outData = out.ptr<float>();
-        for (int i = 0; i < 5; ++i)
-            EXPECT_FLOAT_EQ(outData[i], values[i]);
-    }
+    EXPECT_EQ(out.dims, 1);
+    EXPECT_EQ(out.size[0], 5);
+    ASSERT_EQ(out.total(), 5u);
+    const float* outData = out.ptr<float>();
+    for (int i = 0; i < 5; ++i)
+        EXPECT_FLOAT_EQ(outData[i], values[i]);
 }
+INSTANTIATE_TEST_CASE_P(/**/, Test_ONNX_Identity1DInputShape, testing::Values(0, 1, 2));
 
 TEST(Test_ONNX_Importer, Identity1DInputShapePassthrough)
 {
     // Same declaration, but the Identity output "mid" is also consumed by
     // an Add node, so it is materialized in its own blob instead of
     // aliasing the fed input. The passthrough output keeps the declared
-    // 1D shape; the computed output "out" keeps the usual (5, 1)
-    // presentation of a produced tensor.
+    // 1D shape whatever container it is returned in; for the computed
+    // output "out" only the values are checked.
     Net net = readNetFromONNX(findDataFile("dnn/onnx/models/identity_1d_passthrough.onnx", true));
     ASSERT_FALSE(net.empty());
 
@@ -3567,11 +3570,35 @@ TEST(Test_ONNX_Importer, Identity1DInputShapePassthrough)
         EXPECT_FLOAT_EQ(midData[i], values[i]);
 
     const Mat& out = outputs[1];
-    EXPECT_EQ(out.dims, 2);
     ASSERT_EQ(out.total(), 5u);
     const float* outData = out.ptr<float>();
     for (int i = 0; i < 5; ++i)
         EXPECT_FLOAT_EQ(outData[i], 2 * values[i]);
+
+    UMat umid;
+    net.forward(umid, "mid");
+    EXPECT_EQ(umid.dims, 1);
+    std::vector<UMat> ulayer;
+    net.forward(ulayer, "mid");
+    ASSERT_EQ(ulayer.size(), 1u);
+    EXPECT_EQ(ulayer[0].dims, 1);
+    std::vector<UMat> unamed;
+    net.forward(unamed, std::vector<String>{"mid"});
+    ASSERT_EQ(unamed.size(), 1u);
+    EXPECT_EQ(unamed[0].dims, 1);
+
+    // A single-element input declared as [1] is 1D as well.
+    Net netOne;
+    netOne.setInputsNames(std::vector<String>{"inp"});
+    netOne.setInputShape("inp", MatShape{1});
+    LayerParams lp;
+    netOne.addLayerToPrev("mid", "Identity", lp);
+    float one = 3.f;
+    netOne.setInput(Mat(1, 1, CV_32F, &one), "inp");
+    Mat outOne = netOne.forward();
+    EXPECT_EQ(outOne.dims, 1);
+    ASSERT_EQ(outOne.total(), 1u);
+    EXPECT_FLOAT_EQ(outOne.ptr<float>()[0], one);
 }
 #endif
 

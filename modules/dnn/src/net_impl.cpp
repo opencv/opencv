@@ -969,6 +969,10 @@ void Net::Impl::forward(OutputArrayOfArrays outputBlobs, const String& outputNam
         Mat blob = getBlob(layerName);
         correctOutputShape(pin, blob);
         blob.copyTo(outputBlobs);
+        // copyTo() creates the UMat from the blob's size, which turns a 1D
+        // shape back into (N, 1); restore the corrected rank.
+        if (blob.dims == 1)
+            outputBlobs.getUMatRef().dims = 1;
     }
     else if (outputBlobs.isMat())
     {
@@ -1029,6 +1033,13 @@ void Net::Impl::forward(OutputArrayOfArrays outputBlobs, const String& outputNam
             for (int i = 0; i < outputvec.size(); ++i)
                 ld.outputBlobs[i].copyTo(outputvec[i]);
         }
+        for (int i = 0; i < (int)outputvec.size(); i++)
+        {
+            Mat hdr = ld.outputBlobs[i];  // header only, to find the corrected rank
+            correctOutputShape(LayerPin(pin.lid, i), hdr);
+            if (hdr.dims == 1)
+                outputvec[i].dims = 1;
+        }
     }
 }
 
@@ -1067,6 +1078,16 @@ void Net::Impl::forward(OutputArrayOfArrays outputBlobs,
         // correction is applied to the assigned Mats, not to matvec.
         for (int i = 0; i < (int)pins.size(); i++)
             correctOutputShape(pins[i], outputBlobs.getMatRef(i));
+    }
+    else if (outputBlobs.isUMatVector())
+    {
+        for (int i = 0; i < (int)pins.size(); i++)
+        {
+            Mat hdr = matvec[i];  // header only, to find the corrected rank
+            correctOutputShape(pins[i], hdr);
+            if (hdr.dims == 1)
+                outputBlobs.getUMatRef(i).dims = 1;
+        }
     }
 }
 
@@ -1434,7 +1455,7 @@ void Net::Impl::correctOutputShape(const LayerPin& pin, Mat& blob) const
         src.oid < 0 || src.oid >= (int)netInputLayer->shapes.size())
         return;
     const MatShape& declaredShape = netInputLayer->shapes[src.oid];
-    if (declaredShape.size() == 1 && declaredShape[0] > 1 && declaredShape[0] == blob.size[0])
+    if (declaredShape.size() == 1 && declaredShape[0] == blob.size[0])
         blob.dims = 1;
 }
 
@@ -1455,7 +1476,6 @@ void Net::Impl::setInput(InputArray blob, const String& name, double scalefactor
     // the same elements under a different shape: a tensor declared as [5]
     // in a model arrives as a (5, 1) Mat, and that shape would otherwise
     // propagate through the whole net (an Identity layer returns (5, 1)).
-    int declaredDims = 0;
     if (!netInputLayer->shapes.empty() && pin.oid < (int)netInputLayer->shapes.size())
     {
         const MatShape& declaredShape = netInputLayer->shapes[pin.oid];
@@ -1486,11 +1506,12 @@ void Net::Impl::setInput(InputArray blob, const String& name, double scalefactor
                     blobCore.push_back(dim);
             }
         }
-        if (isStaticShape && declaredTotal == blob_.total() && declaredCore == blobCore)
+        // Only a continuous blob can be re-presented by reshape(); a strided
+        // view (e.g. a column of a wider Mat) keeps the copy path below.
+        if (isStaticShape && blob_.isContinuous() && declaredTotal == blob_.total() && declaredCore == blobCore)
         {
             blob_ = blob_.reshape(1, declaredShape);
-            blobShape = declaredShape;
-            declaredDims = static_cast<int>(declaredShape.size());
+            blobShape = shape(blob_);
         }
     }
 
@@ -1530,8 +1551,6 @@ void Net::Impl::setInput(InputArray blob, const String& name, double scalefactor
     bool oldShape = prevShape == blobShape;
 
     blob_.copyTo(netInputLayer->inputsData[pin.oid]);
-    if (declaredDims == 1)
-        netInputLayer->inputsData[pin.oid].dims = 1;  // copyTo normalizes a 1D shape back to (N, 1); restore the declared rank on the stored blob
     if (!oldShape)
         ld.outputBlobs[pin.oid] = netInputLayer->inputsData[pin.oid];
 
