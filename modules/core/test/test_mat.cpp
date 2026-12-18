@@ -56,10 +56,39 @@ TEST_P(Core_Transpose_C3, accuracy)
 
 INSTANTIATE_TEST_CASE_P(/**/, Core_Transpose_C3,
     testing::Combine(
-        testing::Values(CV_8UC3, CV_8UC(6), CV_16SC3, CV_16FC3, CV_8UC(12), CV_32FC3),
+        testing::Values(CV_8UC3, CV_8UC(6), CV_16SC3, CV_16FC3, CV_8UC(12), CV_32FC3,
+                        CV_8UC(5), CV_16UC(5), CV_32FC(5), CV_64FC(5), CV_64FC(8)),
         testing::Values(Size(2, 3), Size(137, 5), Size(133, 4), Size(19, 11))
     )
 );
+
+// rotate() failed with an assertion for element sizes without a dedicated transpose
+// kernel, e.g. 5 channels (https://github.com/opencv/opencv/issues/18827)
+typedef testing::TestWithParam<int> Core_Rotate_AnyElementSize;
+
+TEST_P(Core_Rotate_AnyElementSize, regression_18827)
+{
+    const int mode = GetParam();
+    Mat src(100, 200, CV_8UC(5));
+    Mat flat = src.reshape(1);
+    randu(flat, 0, 256);
+    std::vector<Mat> channels;
+    cv::split(src, channels);
+
+    Mat dst;
+    ASSERT_NO_THROW(cv::rotate(src, dst, mode));
+
+    std::vector<Mat> expected(channels.size());
+    for (size_t c = 0; c < channels.size(); ++c)
+        cv::rotate(channels[c], expected[c], mode);
+    Mat expectedMerged;
+    cv::merge(expected, expectedMerged);
+    ASSERT_EQ(expectedMerged.size(), dst.size());
+    EXPECT_EQ(0, cvtest::norm(expectedMerged.reshape(1), dst.reshape(1), NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_Rotate_AnyElementSize,
+    testing::Values(ROTATE_90_CLOCKWISE, ROTATE_180, ROTATE_90_COUNTERCLOCKWISE));
 
 class Core_ReduceTest : public cvtest::BaseTest
 {
