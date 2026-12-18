@@ -249,9 +249,12 @@ TEST(Video_OpticalFlowPyrLK, submat)
     ASSERT_NO_THROW(cv::calcOpticalFlowPyrLK(img1, img2, prev, next, status, error));
 }
 
-TEST(Video_OpticalFlowPyrLK, buildOpticalFlowPyramid)
+typedef testing::TestWithParam<int> Video_OpticalFlowPyrLK_Channels;
+
+TEST_P(Video_OpticalFlowPyrLK_Channels, buildOpticalFlowPyramid)
 {
-    cv::Mat img(240, 320, CV_8UC1);
+    const int cn = GetParam();
+    cv::Mat img(240, 320, CV_8UC(cn));
     cv::RNG& rng = cv::theRNG();
     rng.fill(img, cv::RNG::UNIFORM, 0, 256);
     cv::GaussianBlur(img, img, cv::Size(5, 5), 2);
@@ -269,17 +272,25 @@ TEST(Video_OpticalFlowPyrLK, buildOpticalFlowPyramid)
             cv::pyrDown(expected, expected);
 
         const cv::Mat& image = pyramid[level * 2];
-        EXPECT_EQ(CV_8UC1, image.type());
+        EXPECT_EQ(CV_8UC(cn), image.type());
         EXPECT_EQ(expected.size(), image.size());
         EXPECT_EQ(0, cvtest::norm(image, expected, cv::NORM_INF));
 
-        cv::Mat dx, dy, deriv[2];
+        cv::Mat dx, dy, dxy;
         cv::Scharr(expected, dx, CV_16S, 1, 0);
         cv::Scharr(expected, dy, CV_16S, 0, 1);
-        EXPECT_EQ(CV_16SC2, pyramid[level * 2 + 1].type());
-        cv::split(pyramid[level * 2 + 1], deriv);
-        EXPECT_EQ(0, cvtest::norm(deriv[0], dx, cv::NORM_INF));
-        EXPECT_EQ(0, cvtest::norm(deriv[1], dy, cv::NORM_INF));
+        // gradients are interleaved per channel: dx0, dy0, dx1, dy1, ...
+        std::vector<cv::Mat> dxs, dys, derivs;
+        cv::split(dx, dxs);
+        cv::split(dy, dys);
+        for (int c = 0; c < cn; c++)
+        {
+            derivs.push_back(dxs[c]);
+            derivs.push_back(dys[c]);
+        }
+        cv::merge(derivs, dxy);
+        EXPECT_EQ(CV_16SC(2 * cn), pyramid[level * 2 + 1].type());
+        EXPECT_EQ(0, cvtest::norm(pyramid[level * 2 + 1], dxy, cv::NORM_INF));
 
         cv::Size wholeSize;
         cv::Point offset;
@@ -292,9 +303,8 @@ TEST(Video_OpticalFlowPyrLK, buildOpticalFlowPyramid)
         paddedImage.adjustROI(winSize.height, winSize.height, winSize.width, winSize.width);
         paddedDeriv.adjustROI(winSize.height, winSize.height, winSize.width, winSize.width);
 
-        cv::Mat expectedImage, dxy, expectedDeriv;
+        cv::Mat expectedImage, expectedDeriv;
         cv::copyMakeBorder(expected, expectedImage, winSize.height, winSize.height, winSize.width, winSize.width, cv::BORDER_REFLECT_101);
-        cv::merge(std::vector<cv::Mat>{dx, dy}, dxy);
         cv::copyMakeBorder(dxy, expectedDeriv, winSize.height, winSize.height, winSize.width, winSize.width, cv::BORDER_CONSTANT);
         EXPECT_EQ(0, cvtest::norm(paddedImage, expectedImage, cv::NORM_INF));
         EXPECT_EQ(0, cvtest::norm(paddedDeriv, expectedDeriv, cv::NORM_INF));
@@ -323,6 +333,8 @@ TEST(Video_OpticalFlowPyrLK, buildOpticalFlowPyramid)
         EXPECT_EQ(0, cvtest::norm(reused[i], copied[i], cv::NORM_INF)) << "entry " << i;
 }
 
+INSTANTIATE_TEST_CASE_P(/**/, Video_OpticalFlowPyrLK_Channels, testing::Values(1, 3));
+
 TEST(Video_OpticalFlowPyrLK, prebuilt_pyramid)
 {
     cv::Mat prevImg(240, 320, CV_8UC1);
@@ -349,6 +361,7 @@ TEST(Video_OpticalFlowPyrLK, prebuilt_pyramid)
     cv::buildOpticalFlowPyramid(nextImg, nextPyr, winSize, 3);
     cv::calcOpticalFlowPyrLK(prevPyr, nextPyr, prevPts, nextPtsPyr, statusPyr, errPyr, winSize, 3);
 
+    EXPECT_EQ((int)prevPts.size(), cv::countNonZero(status));
     EXPECT_EQ(status, statusPyr);
     EXPECT_EQ(err, errPyr);
     EXPECT_EQ(nextPts, nextPtsPyr);
