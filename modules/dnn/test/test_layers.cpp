@@ -4217,6 +4217,126 @@ TEST(Layer_Test_NormalizeBBox_Axis, keepsNegativeStartAndEndAxisAcrossRanks)
     normAssert(outputs[0], Mat(std::vector<int>{2, 2, 2}, CV_32F, expected), "", 1e-5, 1e-5);
 }
 
+static Ptr<Layer> makeNormalizeBBoxLayer(int startAxis = 1, int endAxis = 1, const std::vector<Mat>& blobs = {})
+{
+    LayerParams lp;
+    lp.set("p", 2.0f); lp.set("eps", 0.0f); lp.set("start_axis", startAxis); lp.set("end_axis", endAxis); lp.blobs = blobs;
+    return NormalizeBBoxLayer::create(lp);
+}
+static std::vector<int> normBBoxTargets() { return cv::ocl::useOpenCL() ? std::vector<int>{DNN_TARGET_CPU, DNN_TARGET_OPENCL} : std::vector<int>{DNN_TARGET_CPU}; }
+
+TEST(Layer_NormalizeBBox, ValidControls)
+{
+    // Benign fused ONNX control (opencv_extra#1521), valid CPU/OpenCL scale & axis controls, and getMemoryShapes.
+    Net net = readNetFromONNX(findDataFile("dnn/normalize_bbox/valid_fused_normalize.onnx"));
+    net.setPreferableBackend(DNN_BACKEND_OPENCV); net.setPreferableTarget(DNN_TARGET_CPU);
+    float d0[] = {3.f, 0.f, 4.f, 0.f}, e0[] = {0.6f, 0.f, 0.8f, 0.f}, d1[] = {3.f, 6.f, 4.f, 8.f}, sChan[] = {2.f, 3.f};
+    net.setInput(Mat(MatShape{1, 2, 2}, CV_32F, d0).clone(), "x");
+    normAssert(Mat(MatShape{1, 2, 2}, CV_32F, e0), net.forward("y"), "", 1e-5, 1e-5);
+    struct { const char* name; int sa, ea; std::vector<Mat> blobs; float exp[4]; } controls[] = {
+        {"scalar_scale", 1, 1, {Mat(1, 1, CV_32F, Scalar(2.f))}, {1.2f, 1.2f, 1.6f, 1.6f}},
+        {"channel_scale", 1, 1, {Mat(2, 1, CV_32F, sChan).clone()}, {1.2f, 1.2f, 2.4f, 2.4f}},
+        {"across_spatial", 1, 2, {}, {0.268328f, 0.536656f, 0.357771f, 0.715542f}},
+    };
+    for (auto& c : controls) for (int target : normBBoxTargets()) {
+        SCOPED_TRACE(cv::format("%s target=%d", c.name, target));
+        Ptr<Layer> l = makeNormalizeBBoxLayer(c.sa, c.ea, c.blobs); l->preferableTarget = target;
+        std::vector<Mat> in{Mat(MatShape{1, 2, 2}, CV_32F, d1).clone()}, out; runLayer(l, in, out);
+        normAssert(Mat(MatShape{1, 2, 2}, CV_32F, c.exp), out[0], "", 1e-5, 1e-5);
+    }
+    std::vector<MatShape> outShapes, internals;
+    EXPECT_TRUE(makeNormalizeBBoxLayer()->getMemoryShapes({MatShape{2, 3, 4}}, 0, outShapes, internals));
+    EXPECT_EQ(outShapes, std::vector<MatShape>({shape(2, 3, 4)})); EXPECT_EQ(internals, std::vector<MatShape>({shape(1, 3, 4)}));
+}
+
+TEST(Layer_NormalizeBBox, RejectsInvalidONNXShapesAndScales)
+{
+    for (const auto& c : {std::make_pair("scalar_fused_normalize.onnx", "input shape must not be empty"),
+                          std::make_pair("scalar_direct_normalize.onnx", "input shape must not be empty"),
+                          std::make_pair("int8_scale_direct_normalize.onnx", "scale blob must be CV_32F")}) {
+        SCOPED_TRACE(c.first);
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(readNetFromONNX(findDataFile(std::string("dnn/normalize_bbox/") + c.first)), c.second);
+    }
+    Ptr<Layer> layer = makeNormalizeBBoxLayer(); std::vector<MatShape> outShapes, internals;
+    for (std::vector<MatShape> pre : {std::vector<MatShape>(1), {MatShape{9, 9}}}) {
+        EXPECT_TRUE(layer->getMemoryShapes({MatShape{2, 3, 4}}, 0, outShapes, pre)); EXPECT_EQ(pre, std::vector<MatShape>({shape(1, 3, 4)}));
+    }
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(layer->getMemoryShapes({MatShape{}}, 0, outShapes, internals), "input shape must not be empty");
+    for (const std::vector<MatShape>& badIn : {std::vector<MatShape>{}, {MatShape{1, 2}, MatShape{1, 2}}})
+        EXPECT_THROW(layer->getMemoryShapes(badIn, 0, outShapes, internals), cv::Exception);
+
+    std::vector<int8_t> s8(1, 1); std::vector<uint8_t> u8(1, 1); std::vector<uint16_t> f16(1, 0x3c00);
+    Mat ok(MatShape{1, 2, 2}, CV_32F, Scalar(1.f)), roi = Mat(4, 4, CV_32F, Scalar(1.f))(Rect(0, 0, 2, 2));
+    auto checkBadScale = [&](const std::vector<Mat>& blobs, const char* err) {
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(makeNormalizeBBoxLayer(1, 1, blobs), err);
+        for (int target : normBBoxTargets()) {
+            layer->preferableTarget = target; layer->blobs = blobs;
+            std::vector<Mat> in{ok}, out{ok.clone()}, buf{ok.clone()};
+            CV_TEST_EXPECT_EXCEPTION_MESSAGE(layer->forward(in, out, buf), err);
+        }
+    };
+    const struct { const char* name; std::vector<Mat> blobs; const char* err; } badScales[] = {
+        {"two_blobs", {Mat(1, 1, CV_32F, Scalar(1.f)), Mat(1, 1, CV_32F, Scalar(1.f))}, "expected at most one scale blob"},
+        {"empty", {Mat()}, "scale blob must not be empty"}, {"zero_rows", {Mat(0, 2, CV_32F)}, "scale blob must not be empty"},
+        {"noncontig", {roi}, "scale blob must be continuous"},
+    };
+    for (const auto& c : badScales) { SCOPED_TRACE(c.name); checkBadScale(c.blobs, c.err); }
+    for (const Mat& bad : {Mat(1, 1, CV_8S, s8.data()), Mat(1, 1, CV_8U, u8.data()), Mat(1, 1, CV_16F, f16.data()),
+                           Mat(1, 1, CV_32S, Scalar(1)), Mat(1, 1, CV_64F, Scalar(1.0)), Mat(1, 1, CV_32FC3, Scalar::all(1.f))}) {
+        SCOPED_TRACE(cv::typeToString(bad.type())); checkBadScale({bad}, "scale blob must be CV_32F");
+    }
+    layer->preferableTarget = DNN_TARGET_CPU; layer->blobs = {Mat(3, 1, CV_32F, Scalar(1.f))}; std::vector<Mat> in{ok}, out{ok.clone()}, buf{ok.clone()};
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(layer->forward(in, out, buf), "scale.total() == static_cast<size_t>(numPlanes)");
+}
+
+TEST(Layer_NormalizeBBox, RejectsInvalidForwardAndSizeBounds)
+{
+    const char* contErr = "inputs[0].isContinuous() && outputs[0].isContinuous()";
+    Mat ok(MatShape{1, 2, 2}, CV_32F, Scalar(1.f)), ok2(2, 2, CV_32F, Scalar(1.f));
+    Mat roi = Mat(4, 4, CV_32F, Scalar(1.f))(Rect(0, 0, 2, 2)), emptyF32(MatShape{0, 2, 2}, CV_32F);
+    ASSERT_TRUE(emptyF32.empty() && emptyF32.type() == CV_32F && !roi.isContinuous());
+    const struct { const char* name; int sa, ea; Mat in, out; bool emptyInt; const char* err; } cases[] = {
+        {"empty_internals", 1, 1, ok, ok.clone(), true, "!internals.empty()"},
+        {"non_f32_in", 1, 1, Mat(MatShape{1, 2, 2}, CV_8U, Scalar(1)), ok.clone(), false, "input must be CV_32F"},
+        {"non_f32_out", 1, 1, ok, Mat(MatShape{1, 2, 2}, CV_8U, Scalar(0)), false, "output must be CV_32F"},
+        {"total_mismatch", 1, 1, ok, Mat(MatShape{1, 2, 3}, CV_32F), false, "inputs[0].total() == outputs[0].total()"},
+        {"empty_f32_in", 1, 1, emptyF32, emptyF32, false, "NormalizeBBox: input tensor must not be empty"},
+        {"noncontig_in", 1, 1, roi, ok2.clone(), false, contErr}, {"noncontig_out", 1, 1, ok2, roi, false, contErr},
+        {"inverted_axes", 2, -2, ok, ok.clone(), false, "normStartAxis <= normEndAxis"},
+    };
+    for (const auto& c : cases) for (int target : normBBoxTargets()) {
+        SCOPED_TRACE(cv::format("%s target=%d", c.name, target));
+        Ptr<Layer> l = makeNormalizeBBoxLayer(c.sa, c.ea); l->preferableTarget = target;
+        std::vector<Mat> in{c.in}, out{c.out}, buf; if (!c.emptyInt) buf.push_back(ok.clone());
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(l->forward(in, out, buf), c.err);
+    }
+    struct NoMapAllocator : MatAllocator {
+        mutable int count = 0;
+        UMatData* allocate(int, const int*, int, void*, size_t*, AccessFlag, UMatUsageFlags) const CV_OVERRIDE { ++count; CV_Error(Error::StsError, "unexpected UMat mapping"); }
+        bool allocate(UMatData*, AccessFlag, UMatUsageFlags) const CV_OVERRIDE { return false; }
+        void deallocate(UMatData*) const CV_OVERRIDE {}
+    };
+    std::vector<float> s4(4, 1.f), o4(4, 0.f); std::vector<Mat> buf1{Mat(MatShape{1, 1, 1}, CV_32F)};
+    if (sizeof(size_t) >= 8) {
+        std::vector<Mat> inM{Mat(std::vector<int>{2147483647, 1}, CV_32F, s4.data())}, outM{Mat(std::vector<int>{2147483647, 1}, CV_32F, o4.data())};
+        ASSERT_TRUE(inM[0].isContinuous());
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(makeNormalizeBBoxLayer(1, 1, {Mat(3, 1, CV_32F, Scalar(1.f))})->forward(inM, outM, buf1), "scale.total() == static_cast<size_t>(numPlanes)");
+    }
+    const struct { const char* name; std::vector<int> dims, axes; bool contig, need64; int total; const char* err; } bounds[] = {
+        {"zero_dim", {0, 2, 2}, {1}, true, false, 0, "NormalizeBBox: input tensor must not be empty"},
+        {"above_int_max", {65536, 32768, 1}, {2}, false, true, -1, contErr},
+        {"uint64_wrapped", {2147418113, 1718039348, 5}, {0, 1, 2}, true, true, 4, "NormalizeBBox: input has more than INT_MAX elements"},
+    };
+    for (const auto& c : bounds) if (!c.need64 || sizeof(size_t) >= 8) for (int ax : c.axes) for (int target : normBBoxTargets()) {
+        SCOPED_TRACE(cv::format("%s axis=%d target=%d", c.name, ax, target));
+        NoMapAllocator noMap; Mat inp(c.dims, CV_32F, s4.data()), outp(c.dims, CV_32F, o4.data());
+        ASSERT_EQ(inp.isContinuous(), c.contig); ASSERT_TRUE(c.total < 0 || inp.total() == static_cast<size_t>(c.total));
+        if (target == DNN_TARGET_OPENCL) inp.allocator = &noMap;
+        Ptr<Layer> l = makeNormalizeBBoxLayer(ax, ax); l->preferableTarget = target; std::vector<Mat> vi{inp}, vo{outp};
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(l->forward(vi, vo, buf1), c.err); EXPECT_EQ(noMap.count, 0);
+    }
+}
+
 TEST(Layer_Test_LayerNorm_Axis, keepsNegativeAxisAcrossRanks)
 {
     LayerParams lp;
