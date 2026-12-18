@@ -75,22 +75,23 @@ PERF_TEST_P( TestRemap, Remap,
 }
 
 // Multi-channel images take the generic kernels, whose row-parallel loop must still use every thread.
-typedef TestBaseWithParam< tuple<int, MatType, int> > TestRemapManyChannels;
+typedef TestBaseWithParam< tuple<Size, MatType, int> > TestRemapManyChannels;
 
 PERF_TEST_P( TestRemapManyChannels, RemapManyChannels,
              Combine(
-                Values( 256, 512, 1024 ),
+                Values( Size(256, 256), Size(512, 512), szVGA, Size(1024, 1024), sz1080p ),
                 Values( CV_8UC(5), CV_32FC(5) ),
                 Values( (int)INTER_NEAREST, (int)INTER_LINEAR )
              )
 )
 {
-    const int side = get<0>(GetParam()), type = get<1>(GetParam()), inter_type = get<2>(GetParam());
+    const Size size = get<0>(GetParam());
+    const int type = get<1>(GetParam()), inter_type = get<2>(GetParam());
 
-    Mat src(side, side, type), dst(side, side, type), mapx(side, side, CV_32FC1), mapy(side, side, CV_32FC1);
+    Mat src(size, type), dst(size, type), mapx(size, CV_32FC1), mapy(size, CV_32FC1);
     declare.in(src, WARMUP_RNG).out(dst);
-    for (int y = 0; y < side; y++)
-        for (int x = 0; x < side; x++)
+    for (int y = 0; y < size.height; y++)
+        for (int x = 0; x < size.width; x++)
         {
             mapx.at<float>(y, x) = x + 6.f * std::sin(y * 0.07f);
             mapy.at<float>(y, x) = y + 6.f * std::sin(x * 0.05f);
