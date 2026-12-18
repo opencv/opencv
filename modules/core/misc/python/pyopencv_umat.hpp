@@ -7,6 +7,34 @@ typedef std::vector<Range> vector_Range;
 CV_PY_TO_CLASS(UMat)
 CV_PY_FROM_CLASS(UMat)
 
+template<>
+bool pyopencv_to(PyObject* o, PyInputArray_<cv::UMat>& dst, const ArgInfo& info)
+{
+    dst.is_scalar = false;
+    if (!o || o == Py_None)
+        return true;
+
+    cv::Ptr<cv::UMat>* uptr = nullptr;
+    if (pyopencv_UMat_getp(o, uptr))
+    {
+        if (uptr && *uptr)
+            dst.arr = **uptr;
+        return true;
+    }
+
+    PyInputArray_<cv::Mat> tmp;
+    if (!pyopencv_to(o, tmp, info))
+        return false;
+    if (tmp.is_scalar)
+    {
+        dst.scalar = tmp.scalar;
+        dst.is_scalar = true;
+        return true;
+    }
+    tmp.arr.copyTo(dst.arr);
+    return true;
+}
+
 static bool cv_mappable_to(const Ptr<Mat>& src, Ptr<UMat>& dst)
 {
     //dst.reset(new UMat(src->getUMat(ACCESS_RW)));

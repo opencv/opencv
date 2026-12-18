@@ -91,6 +91,26 @@ template<> PyObject* pyopencv_from(const bool& value);
 template<> bool pyopencv_to(PyObject* o, cv::Mat& m, const ArgInfo& info);
 template<> PyObject* pyopencv_from(const cv::Mat& m);
 
+// --- Arithm InputArray wrapper preserving scalar MATX kind for bindings scalars
+template<typename T>
+struct PyInputArray_
+{
+    T arr;
+    cv::Scalar scalar;
+    bool is_scalar;
+
+    PyInputArray_() : is_scalar(false) {}
+    PyInputArray_(const T& a) : arr(a), is_scalar(false) {}
+
+    operator cv::_InputArray() const
+    {
+        return is_scalar ? cv::_InputArray(scalar) : cv::_InputArray(arr);
+    }
+};
+
+template<> bool pyopencv_to(PyObject* o, PyInputArray_<cv::Mat>& dst, const ArgInfo& info);
+template<> bool pyopencv_to(PyObject* o, PyInputArray_<cv::UMat>& dst, const ArgInfo& info);
+
 // --- Ptr
 template<typename T>
 struct PyOpenCV_Converter< cv::Ptr<T> >
