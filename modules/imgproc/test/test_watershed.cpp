@@ -42,6 +42,9 @@
 
 #include "test_precomp.hpp"
 
+#include <set>
+#include <tuple>
+
 namespace opencv_test { namespace {
 
 // Seeds are eroded copies of the stored reference regions, so watershed has to re-grow the
@@ -105,6 +108,273 @@ TEST(Imgproc_Watershed, regression)
     Mat again = markers.clone();
     watershed(image, again);
     EXPECT_EQ(0, countNonZero(again != result)) << "watershed is not deterministic";
+}
+
+
+// ---- watershedND ----
+
+// Independent reference: ordered set keyed by (value, age), neighbours found from coordinates.
+static std::vector<std::vector<int> > cubeNeighbours(int dims, int connectivity)
+{
+    std::vector<std::vector<int> > result;
+    std::vector<int> step(dims, -1);
+    for (;;)
+    {
+        const int nz = (int)std::count_if(step.begin(), step.end(), [](int v) { return v != 0; });
+        if (nz > 0 && nz <= connectivity)
+            result.push_back(step);
+        int d = dims - 1;
+        for (; d >= 0; d--) { if (++step[d] <= 1) break; step[d] = -1; }
+        if (d < 0) break;
+    }
+    return result;
+}
+
+static Mat refWatershedND(const Mat& topo, const Mat& markers, const Mat& mask, const std::vector<std::vector<int> >& steps)
+{
+    const int dims = topo.dims;
+    std::vector<int> sz(topo.size.p, topo.size.p + dims);
+    Mat out(dims, sz.data(), CV_32S, Scalar(0));
+    const size_t total = topo.total();
+    Mat t = topo.reshape(1, 1), m = markers.reshape(1, 1), out1 = out.reshape(1, 1);
+    Mat mk = mask.empty() ? Mat() : mask.reshape(1, 1);
+    Mat tf; t.convertTo(tf, CV_64F);
+    auto coords = [&](size_t i) { std::vector<int> c(dims); for (int d = dims - 1; d >= 0; d--) { c[d] = (int)(i % sz[d]); i /= sz[d]; } return c; };
+    auto linear = [&](const std::vector<int>& c) { size_t i = 0; for (int d = 0; d < dims; d++) i = i * sz[d] + c[d]; return i; };
+    std::set<std::tuple<double, size_t, size_t> > queue;
+    size_t age = 0;
+    for (size_t i = 0; i < total; i++)
+        if (m.at<int>((int)i) > 0 && (mk.empty() || mk.at<uchar>((int)i)))
+        {
+            out1.at<int>((int)i) = m.at<int>((int)i);
+            queue.insert(std::make_tuple(tf.at<double>((int)i), age++, i));
+        }
+    while (!queue.empty())
+    {
+        const double curValue = std::get<0>(*queue.begin());
+        const size_t cur = std::get<2>(*queue.begin());
+        queue.erase(queue.begin());
+        const std::vector<int> c = coords(cur);
+        for (const std::vector<int>& step : steps)
+        {
+            std::vector<int> n(c);
+            bool inside = true;
+            for (int d = 0; d < dims && inside; d++)
+            {
+                n[d] += step[d];
+                inside = n[d] >= 0 && n[d] < sz[d];
+            }
+            if (inside)
+            {
+                const size_t j = linear(n);
+                if (out1.at<int>((int)j) == 0 && (mk.empty() || mk.at<uchar>((int)j)))
+                {
+                    out1.at<int>((int)j) = out1.at<int>((int)cur);
+                    queue.insert(std::make_tuple(std::max(tf.at<double>((int)j), curValue), age++, j));
+                }
+            }
+        }
+    }
+    return out;
+}
+
+TEST(Imgproc_WatershedND, hand_made_1d_ridge)
+{
+    // Row of 7: two basins separated by a ridge at index 3; the tie on the ridge goes to
+    // the label that reaches it first (FIFO, seed 1 was queued first).
+    const uchar v[] = {0, 1, 5, 9, 5, 1, 0};
+    Mat topo(1, 7, CV_8U, (void*)v);
+    Mat markers = Mat::zeros(1, 7, CV_32S);
+    markers.at<int>(0) = 1;
+    markers.at<int>(6) = 2;
+    Mat labels;
+    watershedND(topo, markers, labels);
+    const int expected[] = {1, 1, 1, 1, 2, 2, 2};
+    EXPECT_EQ(0, cvtest::norm(labels, Mat(1, 7, CV_32S, (void*)expected), NORM_INF));
+}
+
+TEST(Imgproc_WatershedND, mask_is_respected_3d)
+{
+    int sz[] = {3, 3, 5};
+    Mat topo = Mat::zeros(3, sz, CV_8U), markers = Mat::zeros(3, sz, CV_32S), mask(3, sz, CV_8U, Scalar(255));
+    // A wall of masked-out voxels at x == 2 splits the volume completely.
+    for (int z = 0; z < 3; z++) for (int y = 0; y < 3; y++) mask.at<uchar>(z, y, 2) = 0;
+    markers.at<int>(1, 1, 0) = 7;
+    Mat labels;
+    watershedND(topo, markers, labels, mask, 3);
+    for (int z = 0; z < 3; z++) for (int y = 0; y < 3; y++)
+    {
+        EXPECT_EQ(7, labels.at<int>(z, y, 0));
+        EXPECT_EQ(7, labels.at<int>(z, y, 1));
+        EXPECT_EQ(0, labels.at<int>(z, y, 2));
+        EXPECT_EQ(0, labels.at<int>(z, y, 3)) << "flooded across the mask";
+        EXPECT_EQ(0, labels.at<int>(z, y, 4));
+    }
+}
+
+TEST(Imgproc_WatershedND, connectivity_3d_reach)
+{
+    // A seed at the origin and one more masked voxel that differs from it along k axes can only
+    // be reached when connectivity >= k. Without the intermediate voxels no other path exists.
+    int sz[] = {3, 3, 3};
+    const Point3i targets[3] = {Point3i(0, 0, 1), Point3i(0, 1, 1), Point3i(1, 1, 1)};
+    for (int k = 1; k <= 3; k++)
+        for (int c = 1; c <= 3; c++)
+        {
+            Mat topo = Mat::zeros(3, sz, CV_8U), markers = Mat::zeros(3, sz, CV_32S), mask = Mat::zeros(3, sz, CV_8U), labels;
+            markers.at<int>(0, 0, 0) = 1;
+            mask.at<uchar>(0, 0, 0) = 1;
+            mask.at<uchar>(targets[k - 1].x, targets[k - 1].y, targets[k - 1].z) = 1;
+            watershedND(topo, markers, labels, mask, c);
+            EXPECT_EQ(c >= k ? 2 : 1, countNonZero(labels)) << "k=" << k << " connectivity=" << c;
+        }
+}
+
+TEST(Imgproc_WatershedND, rejects_bad_input)
+{
+    Mat topo(4, 4, CV_8U, Scalar(0)), markers(4, 4, CV_32S, Scalar(0)), labels;
+    EXPECT_THROW(watershedND(Mat(4, 4, CV_8UC3), markers, labels), cv::Exception);
+    EXPECT_THROW(watershedND(topo, Mat(4, 4, CV_8U), labels), cv::Exception);
+    EXPECT_THROW(watershedND(topo, Mat(4, 5, CV_32S), labels), cv::Exception);
+    EXPECT_THROW(watershedND(topo, markers, labels, Mat(4, 5, CV_8U)), cv::Exception);
+    EXPECT_THROW(watershedND(topo, markers, labels, noArray(), 0), cv::Exception);
+    EXPECT_THROW(watershedND(topo, markers, labels, noArray(), 3), cv::Exception);
+    Mat neg = markers.clone(); neg.at<int>(1, 1) = -1;
+    EXPECT_THROW(watershedND(topo, neg, labels), cv::Exception);
+    Mat topoF(4, 4, CV_32F, Scalar(0)); topoF.at<float>(2, 2) = std::numeric_limits<float>::quiet_NaN();
+    EXPECT_THROW(watershedND(topoF, markers, labels), cv::Exception);
+}
+
+typedef testing::TestWithParam<tuple<int, int, int> > Imgproc_WatershedND_Random;  // depth, dims, connectivity
+
+TEST_P(Imgproc_WatershedND_Random, matches_reference)
+{
+    const int depth = get<0>(GetParam()), dims = get<1>(GetParam()), conn = get<2>(GetParam());
+    if (conn > dims) throw SkipTestException("connectivity exceeds dims");
+    RNG& rng = theRNG();
+    std::vector<int> sz(dims);
+    for (int d = 0; d < dims; d++) sz[d] = rng.uniform(2, dims == 4 ? 6 : 9);
+    Mat topo(dims, sz.data(), depth), markers(dims, sz.data(), CV_32S, Scalar(0)), mask(dims, sz.data(), CV_8U);
+    // few distinct values on purpose: plateaus exercise the FIFO tie-breaking
+    rng.fill(topo, RNG::UNIFORM, 0, 6);
+    rng.fill(mask, RNG::UNIFORM, 0, 5);
+    mask = mask > 0;
+    Mat flatMarkers = markers.reshape(1, 1);
+    const int nSeeds = rng.uniform(1, 5);
+    for (int i = 0; i < nSeeds; i++)
+        flatMarkers.at<int>(rng.uniform(0, (int)markers.total())) = i + 1;
+    for (int useMask = 0; useMask < 2; useMask++)
+    {
+        Mat labels;
+        watershedND(topo, markers, labels, useMask ? mask : noArray(), conn);
+        Mat expected = refWatershedND(topo, markers, useMask ? mask : Mat(), cubeNeighbours(dims, conn));
+        ASSERT_EQ(CV_32S, labels.type());
+        EXPECT_EQ(0, cvtest::norm(labels, expected, NORM_INF)) << "useMask=" << useMask;
+        Mat again;
+        watershedND(topo, markers, again, useMask ? mask : noArray(), conn);
+        EXPECT_EQ(0, cvtest::norm(labels, again, NORM_INF)) << "not deterministic";
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Imgproc_WatershedND_Random, testing::Combine(
+    testing::Values(CV_8U, CV_8S, CV_16U, CV_16S, CV_32S, CV_32F, CV_64F),
+    testing::Values(2, 3, 4),
+    testing::Values(1, 2, 3)));
+
+TEST(Imgproc_WatershedND, non_continuous_roi_and_inplace)
+{
+    RNG& rng = theRNG();
+    Mat bigT(10, 12, CV_8U), bigM = Mat::zeros(10, 12, CV_32S);
+    rng.fill(bigT, RNG::UNIFORM, 0, 255);
+    Mat topo = bigT(Rect(2, 1, 7, 6)), markers = bigM(Rect(2, 1, 7, 6));
+    markers.at<int>(0, 0) = 1; markers.at<int>(5, 6) = 2;
+    Mat l1, l2;
+    watershedND(topo, markers, l1);
+    watershedND(topo.clone(), markers.clone(), l2);
+    EXPECT_EQ(0, cvtest::norm(l1, l2, NORM_INF));
+    Mat m = markers.clone();
+    watershedND(topo, m, m);
+    EXPECT_EQ(0, cvtest::norm(l1, m, NORM_INF));
+}
+
+
+static Mat offsetMatrix(const std::vector<std::vector<int> >& steps)
+{
+    Mat m((int)steps.size(), (int)steps[0].size(), CV_32S);
+    for (int r = 0; r < m.rows; r++)
+        for (int c = 0; c < m.cols; c++)
+            m.at<int>(r, c) = steps[r][c];
+    return m;
+}
+
+typedef testing::TestWithParam<tuple<int, int> > Imgproc_WatershedND_Offsets;  // depth, dims
+
+TEST_P(Imgproc_WatershedND_Offsets, matrix_matches_reference_and_int_connectivity)
+{
+    const int depth = get<0>(GetParam()), dims = get<1>(GetParam());
+    RNG& rng = theRNG();
+    std::vector<int> sz(dims);
+    for (int d = 0; d < dims; d++) sz[d] = rng.uniform(3, dims == 4 ? 6 : 10);
+    Mat topo(dims, sz.data(), depth), markers(dims, sz.data(), CV_32S, Scalar(0)), mask(dims, sz.data(), CV_8U);
+    rng.fill(topo, RNG::UNIFORM, 0, 6);
+    rng.fill(mask, RNG::UNIFORM, 0, 5);
+    mask = mask > 0;
+    Mat flatMarkers = markers.reshape(1, 1);
+    for (int i = 0; i < 3; i++)
+        flatMarkers.at<int>(rng.uniform(0, (int)markers.total())) = i + 1;
+
+    // the cube neighbours given as a matrix are the int connectivity
+    for (int conn = 1; conn <= dims; conn++)
+    {
+        Mat byInt, byMatrix;
+        watershedND(topo, markers, byInt, mask, conn);
+        watershedND(topo, markers, byMatrix, mask, offsetMatrix(cubeNeighbours(dims, conn)));
+        EXPECT_EQ(0, cvtest::norm(byInt, byMatrix, NORM_INF)) << "connectivity=" << conn;
+    }
+
+    // far, one-way and repeated offsets against the reference
+    std::vector<std::vector<int> > steps(3, std::vector<int>(dims, 0));
+    steps[0][0] = 2;
+    steps[1][dims - 1] = -1;
+    steps[2][0] = -1; steps[2][dims - 1] = 3;
+    steps.push_back(steps[1]);
+    Mat labels;
+    watershedND(topo, markers, labels, mask, offsetMatrix(steps));
+    steps.pop_back();
+    EXPECT_EQ(0, cvtest::norm(labels, refWatershedND(topo, markers, mask, steps), NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Imgproc_WatershedND_Offsets, testing::Combine(
+    testing::Values(CV_8U, CV_16S, CV_32F),
+    testing::Values(2, 3, 4)));
+
+TEST(Imgproc_WatershedND, rejects_bad_offsets)
+{
+    Mat topo(4, 4, CV_8U, Scalar(0)), markers(4, 4, CV_32S, Scalar(0)), labels;
+    EXPECT_THROW(watershedND(topo, markers, labels, noArray(), Mat(1, 2, CV_8U, Scalar(1))), cv::Exception);
+    EXPECT_THROW(watershedND(topo, markers, labels, noArray(), Mat(1, 3, CV_32S, Scalar(1))), cv::Exception);
+    EXPECT_THROW(watershedND(topo, markers, labels, noArray(), Mat(0, 2, CV_32S)), cv::Exception);
+    EXPECT_THROW(watershedND(topo, markers, labels, noArray(), Mat(1, 2, CV_32S, Scalar(0))), cv::Exception);
+    EXPECT_THROW(watershedND(topo, markers, labels, noArray(), Mat(1, 2, CV_32S, Scalar(100000))), cv::Exception);
+}
+
+TEST(Imgproc_WatershedND, one_dimensional_and_umat_output)
+{
+    const int n = 9;
+    Mat topo(1, &n, CV_16U), markers = Mat::zeros(1, &n, CV_32S);
+    for (int i = 0; i < n; i++) topo.at<ushort>(i) = (ushort)(i < 5 ? i : 8 - i + 1);
+    markers.at<int>(0) = 1;
+    markers.at<int>(8) = 2;
+    Mat expected;
+    watershedND(topo, markers, expected);
+    ASSERT_EQ(1, expected.dims);
+    ASSERT_EQ(n, expected.size[0]);
+    EXPECT_EQ(1, expected.at<int>(1));
+    EXPECT_EQ(2, expected.at<int>(7));
+
+    UMat u;
+    watershedND(topo, markers, u);
+    EXPECT_EQ(0, cvtest::norm(u.getMat(ACCESS_READ), expected, NORM_INF));
 }
 
 }} // namespace

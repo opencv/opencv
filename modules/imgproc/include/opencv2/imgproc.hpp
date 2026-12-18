@@ -3438,6 +3438,53 @@ size as image .
  */
 CV_EXPORTS_W void watershed( InputArray image, InputOutputArray markers );
 
+/** @brief Marker-controlled watershed of an n-dimensional scalar topography with an exact mask.
+
+Unlike #watershed, which works on 8-bit 3-channel images, this function floods a single-channel
+topography of any dimensionality (for example a ZYX volume) from positive integer markers and
+never labels a voxel outside the mask. Seeds grow in order of increasing topography value, and a voxel lower than the level being flooded
+is flooded at that level (a priority flood, like `skimage.segmentation.watershed`); a tie is
+resolved first-in first-out, and the neighbours of a voxel are visited in the order of their
+offsets (axis 0 first, -1 before +1) or in the order of the rows of an explicit offset matrix, so the
+result is deterministic. There are no separating
+boundary voxels: every reachable voxel of the mask receives the label of the seed that reached it
+first.
+
+@param topography Single-channel array of depth CV_8U, CV_8S, CV_16U, CV_16S, CV_32S, CV_32F or CV_64F
+with any number of dimensions. Low values are flooded first. CV_32F/CV_64F values inside the mask
+must not be NaN. At most INT_MAX elements after padding every axis by two.
+@param markers CV_32SC1 array of the same shape. Values greater than 0 are seeds, 0 means unlabelled,
+negative values are rejected. Seeds outside the mask are ignored.
+@param labels Output CV_32SC1 array of the same shape: the label of every voxel, or 0 for voxels
+outside the mask and for mask voxels that no seed can reach through the chosen connectivity.
+@param mask Optional single-channel CV_8U, CV_8S or CV_Bool array of the same shape; non-zero voxels
+are the domain. Empty means the whole array.
+@param connectivity Number of axes along which a neighbour may differ from the voxel, in [1, dims].
+In 3D: 1 gives 6 neighbours (faces), 2 gives 18 (faces and edges), 3 gives 26 (faces, edges and
+corners). In 2D: 1 gives 4 neighbours and 2 gives 8.
+
+8-bit and 16-bit topographies are flooded with one queue per value. The other depths are first
+replaced by their rank with a radix sort, so no depth uses a comparison heap.
+
+@sa watershed
+ */
+CV_EXPORTS_W void watershedND( InputArray topography, InputArray markers, OutputArray labels,
+                               InputArray mask = noArray(), int connectivity = 1 );
+
+/** @overload
+@param topography see above.
+@param markers see above.
+@param labels Output CV_32SC1 array of the same shape; any OutputArray kind (for example UMat) is accepted.
+@param mask see above.
+@param connectivity CV_32SC1 matrix with one row per neighbour and one column per dimension of
+topography: each row is the offset of a neighbour, for example `{-1, 0, 0}` for the voxel before
+the current one along axis 0. Offsets may reach farther than one voxel and need not be symmetric
+(a one-way offset floods in one direction only); an all-zero row is rejected and a repeated row is
+ignored. Neighbours are visited in row order.
+ */
+CV_EXPORTS_W void watershedND( InputArray topography, InputArray markers, OutputArray labels,
+                               InputArray mask, InputArray connectivity );
+
 //! @} imgproc_segmentation
 
 //! @addtogroup imgproc_filter
