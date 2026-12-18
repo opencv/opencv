@@ -119,7 +119,7 @@ protected:
     bool testByPassRoute(vector<Point2f> hull, int start, int finish);
 
     Mat barcode, bin_barcode, resized_barcode, resized_bin_barcode, straight_barcode;
-    vector<Point2f> localization_points, transformation_points;
+    vector<Point2f> localization_points, transformation_points, checked_finder_centers;
     double eps_vertical, eps_horizontal, coeff_expansion;
     bool check_diagonals = false, rejected_finder_candidates = false;
     enum resize_direction { ZOOMING, SHRINKING, UNCHANGED } purpose;
@@ -273,12 +273,13 @@ vector<Point2f> QRDetect::separateVerticalLines(const vector<Vec3d> &list_lines)
 
             if (ratio < max_ratio)
             {
-                // In the second search, also check the geometry of the accepted split.
-                // A failed check ends the search, so that a larger epsilon cannot pick
-                // another set of candidates from noise.
-                if (check_diagonals && !checkFinderGeometry(centers, labels, widths))
+                // stop on a failed check so a larger epsilon cannot pick noise instead
+                if (check_diagonals)
                 {
-                    return vector<Point2f>();
+                    if (!checkFinderGeometry(centers, labels, widths))
+                        return vector<Point2f>();
+                    // localization() uses these centers, k-means could pick another split
+                    checked_finder_centers = centers;
                 }
                 return point2f_result;
             }
@@ -365,10 +366,7 @@ vector<Point2f> QRDetect::extractVerticalLines(const vector<Vec3d> &list_lines, 
 
             if (weight < eps && check_diagonals)
             {
-                // Data modules can form the 1:1:3:1:1 pattern horizontally and vertically
-                // by chance, so also require it along both diagonals. Any line through
-                // the center of a finder pattern crosses its rings in that ratio, so this
-                // does not depend on the rotation of the code.
+                // data modules can match 1:1:3:1:1 by chance; a real finder matches on any line through its center
                 const Point center(x, y + cvRound((test_lines[0] - test_lines[3]) * 0.5));
                 if (!testDiagonalLines(center, eps))
                     continue;
@@ -401,9 +399,7 @@ bool QRDetect::checkFinderGeometry(const vector<Point2f> &centers, const Mat &la
                                    const vector<double> &widths)
 {
     CV_TRACE_FUNCTION();
-    // Stricter than the first search: the three finder patterns of a code have about
-    // the same size, and their centers form a right isosceles triangle. Patterns that
-    // appear by chance in noise usually do not.
+    // real finder patterns have similar widths and their centers form a right isosceles triangle
     const double max_width_ratio = 1.3, max_leg_ratio = 1.3;
     const double min_hypotenuse_ratio = 1.2, max_hypotenuse_ratio = 1.65;
     CV_Assert(centers.size() == 3 && (size_t)labels.rows == widths.size());
@@ -596,15 +592,18 @@ bool QRDetect::localization()
         list_lines_y = separateVerticalLines(list_lines_x);
         if (!list_lines_y.empty())
         {
-            kmeans(list_lines_y, 3, labels,
-                TermCriteria( TermCriteria::EPS + TermCriteria::COUNT, 10, 0.1),
-                3, KMEANS_PP_CENTERS, localization_points);
+            if (check_diagonals)
+                localization_points = checked_finder_centers;
+            else
+                kmeans(list_lines_y, 3, labels,
+                    TermCriteria( TermCriteria::EPS + TermCriteria::COUNT, 10, 0.1),
+                    3, KMEANS_PP_CENTERS, localization_points);
 
             fixationPoints(localization_points);
         }
     }
 
-    if (labels.empty())
+    if (list_lines_y.empty())
     {
         localization_points.clear();
     }
@@ -643,9 +642,12 @@ bool QRDetect::localization()
         list_lines_y = separateVerticalLines(list_lines_x);
         if( list_lines_y.empty() ) { return false; }
 
-        kmeans(list_lines_y, 3, labels,
-               TermCriteria( TermCriteria::EPS + TermCriteria::COUNT, 10, 0.1),
-               3, KMEANS_PP_CENTERS, localization_points);
+        if (check_diagonals)
+            localization_points = checked_finder_centers;
+        else
+            kmeans(list_lines_y, 3, labels,
+                   TermCriteria( TermCriteria::EPS + TermCriteria::COUNT, 10, 0.1),
+                   3, KMEANS_PP_CENTERS, localization_points);
 
         fixationPoints(localization_points);
         if (localization_points.size() != 3) { return false; }
@@ -1150,14 +1152,11 @@ bool ImplContour::detect(InputArray in, OutputArray points) const
 
     QRDetect qrdet;
     qrdet.init(inarr, epsX, epsY);
-    // localization() and computeTransformationPoints() do not change the binarized
-    // images in place, so this copy can be used for a second attempt.
+    // binarized images are not modified in place, so the copy can be reused
     QRDetect qrdet_diagonals = qrdet;
     if (!qrdet.localization() || !qrdet.computeTransformationPoints())
     {
-        // Data modules can look like a fourth finder pattern, so that no split of
-        // the candidates into three finder patterns is accepted (#23810). Only then,
-        // try again with the finder pattern ratio also checked along the diagonals.
+        // retry with diagonal check if a 4th finder-like candidate blocked the split
         if (!qrdet.hasRejectedFinderCandidates()) { return false; }
         qrdet = qrdet_diagonals;
         qrdet.setCheckDiagonals(true);
