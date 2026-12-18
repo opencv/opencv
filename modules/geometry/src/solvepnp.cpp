@@ -206,6 +206,12 @@ bool solvePnPRansac(InputArray _opoints, InputArray _ipoints,
     int npoints = std::max(opoints.checkVector(3, CV_32F), opoints.checkVector(3, CV_64F));
     CV_Assert( npoints >= 4 && npoints == std::max(ipoints.checkVector(2, CV_32F), ipoints.checkVector(2, CV_64F)) );
 
+    // The four-point method is built for scoring many samples quickly, so it runs inside USAC,
+    // which calls the minimal solver on sample indices without per-sample matrix overhead.
+    if (flags == SOLVEPNP_LOP4P && npoints > 4)
+        return usac::solvePnPRansacLOP4P(opoints, ipoints, _cameraMatrix, _distCoeffs, _rvec, _tvec,
+                                       iterationsCount, reprojectionError, confidence, _inliers);
+
     CV_Assert(opoints.isContinuous());
     CV_Assert(opoints.depth() == CV_32F || opoints.depth() == CV_64F);
     CV_Assert((opoints.rows == 1 && opoints.channels() == 3) || opoints.cols*opoints.channels() == 3);
@@ -223,7 +229,7 @@ bool solvePnPRansac(InputArray _opoints, InputArray _ipoints,
     int model_points = 5;
     int ransac_kernel_method = SOLVEPNP_EPNP;
 
-    if( flags == SOLVEPNP_P3P || flags == SOLVEPNP_AP3P)
+    if( flags == SOLVEPNP_P3P || flags == SOLVEPNP_AP3P || flags == SOLVEPNP_LOP4P)
     {
         model_points = 4;
         ransac_kernel_method = flags;
@@ -989,9 +995,19 @@ int solvePnPGeneric( InputArray _opoints, InputArray _ipoints,
         sqpnp::PoseSolver solver;
         solver.solve(opoints, undistortedPoints, vec_rvecs, vec_tvecs);
     }
+    else if (flags == SOLVEPNP_LOP4P)
+    {
+        CV_CheckEQ(npoints, 4, "SOLVEPNP_LOP4P needs exactly 4 points");
+        Mat rvec, tvec;
+        if (std::isfinite(solveLOP4P(opoints, ipoints, cameraMatrix, distCoeffs, rvec, tvec)))
+        {
+            vec_rvecs.push_back(rvec);
+            vec_tvecs.push_back(tvec);
+        }
+    }
     else
         CV_Error(cv::Error::StsBadArg, "The flags argument must be one of SOLVEPNP_ITERATIVE, SOLVEPNP_P3P, "
-            "SOLVEPNP_EPNP, SOLVEPNP_AP3P, SOLVEPNP_IPPE, SOLVEPNP_IPPE_SQUARE or SOLVEPNP_SQPNP");
+            "SOLVEPNP_EPNP, SOLVEPNP_AP3P, SOLVEPNP_IPPE, SOLVEPNP_IPPE_SQUARE, SOLVEPNP_SQPNP or SOLVEPNP_LOP4P");
 
     CV_Assert(vec_rvecs.size() == vec_tvecs.size());
 

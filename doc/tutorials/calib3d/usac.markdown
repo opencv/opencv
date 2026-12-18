@@ -173,6 +173,16 @@ components:
         using Direct Linear Transformation algorithm (PnP with 6 points)
         framework outputs not only rotation and translation vector but
         also calibration matrix.
+        With `solvePnPRansac(..., SOLVEPNP_LOP4P)` the minimal solver is the
+        four-point method of @cite lehavi2026p4p (see @ref cv::solveLOP4P).
+        It returns one model per sample, and it first computes a measure
+        of how consistent the four correspondences are, so a sample with
+        a mismatched point is rejected before its model is computed
+        (when the measure is more than 3 times the inlier threshold).
+        This makes each iteration cheaper than with P3P, although a
+        sample needs one point more. With this solver the framework
+        runs without local optimization and polishes the final model
+        on its inliers; @ref calib3d_solvePnP gives the reasons.
 
 Also, the framework can be run in parallel. The parallelization is done
 in the way that multiple RANSACs are created and they share two atomic
