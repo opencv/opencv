@@ -999,6 +999,9 @@ public:
 
     QRCodeEncoder::ECIEncodings getEncoding(int codeIdx);
 
+    bool decodeInvertedCandidate(const Mat& inverted, const vector<Point2f>& points, QRDecode* decoder,
+                                 bool curved, bool& decoder_ready) const;
+
     virtual bool detectWithPolarity(InputArray in, vector<Point2f>& points, QRDecode* decoder,
                                     bool curved, bool& decoder_ready) const;
 };
@@ -2955,6 +2958,30 @@ QRDecode::QRDecode(bool _useAlignmentMarkers):
     mode(QRCodeEncoder::EncodeMode::MODE_AUTO)
     {}
 
+bool ImplContour::decodeInvertedCandidate(const Mat& inverted, const vector<Point2f>& points,
+                                          QRDecode* decoder, bool curved, bool& decoder_ready) const
+{
+    decoder_ready = false;
+    QRDecode candidate(useAlignmentMarkers);
+    candidate.init(inverted, points);
+    bool ok = curved ? candidate.curvedDecodingProcess() : candidate.straightDecodingProcess();
+    if (!curved && !ok && !decoder)
+    {
+        candidate = QRDecode(useAlignmentMarkers);
+        candidate.init(inverted, points);
+        ok = candidate.curvedDecodingProcess();
+    }
+    if (!ok)
+        return false;
+
+    if (decoder)
+    {
+        *decoder = std::move(candidate);
+        decoder_ready = true;
+    }
+    return true;
+}
+
 bool ImplContour::detectWithPolarity(InputArray in, vector<Point2f>& points, QRDecode* decoder,
                                      bool curved, bool& decoder_ready) const
 {
@@ -2984,24 +3011,7 @@ bool ImplContour::detectWithPolarity(InputArray in, vector<Point2f>& points, QRD
     if (!localize(inverted))
         return false;
 
-    QRDecode candidate(useAlignmentMarkers);
-    candidate.init(inverted, points);
-    bool ok = curved ? candidate.curvedDecodingProcess() : candidate.straightDecodingProcess();
-    if (!curved && !ok && !decoder)
-    {
-        candidate = QRDecode(useAlignmentMarkers);
-        candidate.init(inverted, points);
-        ok = candidate.curvedDecodingProcess();
-    }
-    if (!ok)
-        return false;
-
-    if (decoder)
-    {
-        *decoder = std::move(candidate);
-        decoder_ready = true;
-    }
-    return true;
+    return decodeInvertedCandidate(inverted, points, decoder, curved, decoder_ready);
 }
 
 std::string ImplContour::decode(InputArray in, InputArray points, OutputArray straight_qrcode) const {
@@ -4802,7 +4812,7 @@ struct PimplQRAruco : public ImplContour {
                 const size_t offset = i * 4;
                 Point2f center = (candidates[offset] + candidates[offset + 1] +
                                   candidates[offset + 2] + candidates[offset + 3]) / 4.f;
-                distances[i] = normL2Sqr<float>(center - imageCenter);
+                distances[i] = std::sqrt(normL2Sqr<float>(center - imageCenter));
             }
             std::sort(order.begin(), order.end(), [&](size_t lhs, size_t rhs) {
                 if (distances[lhs] != distances[rhs])
@@ -4815,18 +4825,9 @@ struct PimplQRAruco : public ImplContour {
         vector<Point2f> candidates;
         if (detectCandidates(gray, candidates))
         {
-            Point2f imageCenter(((float)gray.cols)/2.f, ((float)gray.rows)/2.f);
-            size_t nearestCandidate = 0;
-            float minDistance = std::numeric_limits<float>::max();
-            for (size_t i = 0; i < candidates.size(); i += 4) {
-                Point2f center = (candidates[i] + candidates[i + 1] + candidates[i + 2] + candidates[i + 3]) / 4.f;
-                float distance = std::sqrt(normL2Sqr<float>(center - imageCenter));
-                if (distance < minDistance) {
-                    nearestCandidate = i / 4;
-                    minDistance = distance;
-                }
-            }
-            selectCandidate(candidates, nearestCandidate);
+            if (candidates.empty())
+                return false;
+            selectCandidate(candidates, nearestCandidateOrder(candidates)[0]);
             return true;
         }
         if (!detectInverted)
@@ -4837,27 +4838,14 @@ struct PimplQRAruco : public ImplContour {
         if (!detectCandidates(inverted, candidates))
             return false;
 
+        if (candidates.empty())
+            return false;
+
         for (size_t candidate_id : nearestCandidateOrder(candidates))
         {
             selectCandidate(candidates, candidate_id);
-            QRDecode candidate(useAlignmentMarkers);
-            candidate.init(inverted, result);
-            bool ok = curved ? candidate.curvedDecodingProcess() : candidate.straightDecodingProcess();
-            if (!curved && !ok && !decoder)
-            {
-                candidate = QRDecode(useAlignmentMarkers);
-                candidate.init(inverted, result);
-                ok = candidate.curvedDecodingProcess();
-            }
-            if (!ok)
-                continue;
-
-            if (decoder)
-            {
-                *decoder = std::move(candidate);
-                decoder_ready = true;
-            }
-            return true;
+            if (decodeInvertedCandidate(inverted, result, decoder, curved, decoder_ready))
+                return true;
         }
         return false;
     }
