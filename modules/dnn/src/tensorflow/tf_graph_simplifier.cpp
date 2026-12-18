@@ -29,6 +29,18 @@ bool isAlignedMat(const Mat& m)
 }
 
 
+static String stripPort(const String& name)
+{
+    return name.substr(0, name.rfind(':'));
+}
+
+// Returns the name of the node that produces an input, e.g. "^name:1" -> "name".
+static String stripPortAndControl(const String& name)
+{
+    const String nodeName = stripPort(name);
+    return nodeName.substr(nodeName.find('^') + 1);
+}
+
 class TFNodeWrapper : public ImportNodeWrapper
 {
 public:
@@ -36,6 +48,13 @@ public:
 
     virtual int getNumInputs() const CV_OVERRIDE
     {
+        // TensorFlow lists control dependencies after all data inputs.
+        for (int i = 0; i < node->input_size(); ++i)
+        {
+            const String& input = node->input(i);
+            if (!input.empty() && input[0] == '^')
+                return i;
+        }
         return node->input_size();
     }
 
@@ -43,8 +62,7 @@ public:
     {
         // If operation produces several tensors, they are specified by index
         // after ':' character. In example, "input:0".
-        std::string name = node->input(idx);
-        return name.substr(0, name.rfind(':'));
+        return stripPort(node->input(idx));
     }
 
     virtual std::string getType() const CV_OVERRIDE
@@ -291,9 +309,9 @@ public:
         int input = addNodeToMatch("");
         int relu = addNodeToMatch("Relu", input);
         maxValueId = addNodeToMatch("Const");
-        int clipValue = addNodeToMatch("Const");
+        clipValueId = addNodeToMatch("Const");
         int minimum = addNodeToMatch("Minimum", relu, maxValueId);
-        addNodeToMatch("Maximum", minimum, clipValue);
+        addNodeToMatch("Maximum", minimum, clipValueId);
 
         setFusedNode("Relu6", input);
     }
@@ -303,13 +321,23 @@ public:
     {
         if (!Subgraph::match(net, nodeId, matchedNodesIds))
             return false;
-        tensorflow::NodeDef* node = net->getNode(matchedNodesIds[maxValueId]).dynamicCast<TFNodeWrapper>()->node;
-        Mat maxValue = getTensorContent(node->attr().at("value").tensor());
-        return maxValue.type() == CV_32FC1 && maxValue.total() == 1 && maxValue.at<float>(0) == 6;
+        // Relu6 clamps to [0, 6], so fuse only Maximum(Minimum(Relu(x), 6), 0).
+        return isFloatScalarConst(net, matchedNodesIds[maxValueId], 6.0f) &&
+               isFloatScalarConst(net, matchedNodesIds[clipValueId], 0.0f);
     }
 
 private:
+    static bool isFloatScalarConst(const Ptr<ImportGraphWrapper>& net, int nodeId, float expected)
+    {
+        tensorflow::NodeDef* node = net->getNode(nodeId).dynamicCast<TFNodeWrapper>()->node;
+        if (node->attr().find("value") == node->attr().end())
+            return false;
+        Mat value = getTensorContent(node->attr().at("value").tensor());
+        return value.type() == CV_32FC1 && value.total() == 1 && value.at<float>(0) == expected;
+    }
+
     int maxValueId;
+    int clipValueId;
 };
 
 // Keras' reshape stores output shape in separate Const nodes by one value.
@@ -356,13 +384,18 @@ public:
         shape[0] = -1;
         for (int i = 0; i < numOutDims; ++i)
         {
-            shape[1 + i] = inputNodes[1 + i]->attr().at("value").tensor().int_val(0);
+            CV_Assert(inputNodes[1 + i]->attr().find("value") != inputNodes[1 + i]->attr().end());
+            Mat dimMat = getTensorContent(inputNodes[1 + i]->attr().at("value").tensor());
+            CV_CheckEQ(dimMat.total(), (size_t)1, "");
+            CV_CheckTypeEQ(dimMat.type(), CV_32SC1, "");
+            shape[1 + i] = dimMat.at<int>(0);
         }
         tensorflow::TensorProto* shapeTensor = inputNodes[1]->mutable_attr()->at("value").mutable_tensor();
         fusedNode->mutable_input()->DeleteSubrange(2, numOutDims - 1);
         fusedNode->set_input(0, inpName);
 
         shapeTensor->clear_int_val();
+        shapeTensor->clear_tensor_content();
         for (int i = 0; i < shape.size(); ++i)
         {
             shapeTensor->add_int_val(shape[i]);
@@ -581,8 +614,16 @@ public:
 
         for (int i = 1; i < 3; ++i)
         {
+            CV_Assert(inputNodes[i]->attr().find("value") != inputNodes[i]->attr().end());
             tensorflow::TensorProto* factor = inputNodes[i]->mutable_attr()->at("value").mutable_tensor();
-            factor->set_double_val(0, 1.0 / factor->double_val(0));
+            // The scalar factor may be stored in double_val or in tensor_content.
+            Mat factorMat = getTensorContent(*factor);
+            CV_CheckEQ(factorMat.total(), (size_t)1, "");
+            CV_CheckTypeEQ(factorMat.type(), CV_64FC1, "");
+            const double value = factorMat.at<double>(0);
+            factor->clear_double_val();
+            factor->clear_tensor_content();
+            factor->add_double_val(1.0 / value);
         }
     }
 };
@@ -834,16 +875,15 @@ void RemoveIdentityOps(tensorflow::GraphDef& net)
         tensorflow::NodeDef* layer = net.mutable_node(li);
         for (int input_id = 0; input_id < layer->input_size(); input_id++) {
             String input_op_name = layer->input(input_id);
-            input_op_name = input_op_name.substr(input_op_name.find('^') + 1,
-                                                 input_op_name.rfind(':'));
-            IdentityOpsMap::iterator it = identity_ops.find(input_op_name);
+            const bool isControlInput = !input_op_name.empty() && input_op_name[0] == '^';
+            IdentityOpsMap::iterator it = identity_ops.find(stripPortAndControl(input_op_name));
 
             if (it != identity_ops.end()) {
                 std::set<String> loopCheckSet;
                 // In case of Identity after Identity
                 while (true)
                 {
-                    IdentityOpsMap::iterator nextIt = identity_ops.find(it->second);
+                    IdentityOpsMap::iterator nextIt = identity_ops.find(stripPort(it->second));
                     if (nextIt != identity_ops.end())
                     {
                         // Loop check
@@ -855,7 +895,14 @@ void RemoveIdentityOps(tensorflow::GraphDef& net)
                     else
                         break;
                 }
-                layer->set_input(input_id, it->second);
+                String replacement = it->second;
+                if (isControlInput)
+                {
+                    replacement = stripPort(replacement);
+                    if (replacement.empty() || replacement[0] != '^')
+                        replacement = "^" + replacement;
+                }
+                layer->set_input(input_id, replacement);
             }
         }
     }
@@ -880,7 +927,10 @@ Mat getTensorContentRef_(const tensorflow::TensorProto& tensor)
         case tensorflow::DT_FLOAT:
         {
             if (!content.empty())
+            {
+                CV_Assert(content.size() % sizeof(float) == 0);
                 m = Mat(1, content.size() / sizeof(float), CV_32FC1, (void*)content.c_str());
+            }
             else
             {
                 const RepeatedField<float>& field = tensor.float_val();
@@ -892,7 +942,10 @@ Mat getTensorContentRef_(const tensorflow::TensorProto& tensor)
         case tensorflow::DT_DOUBLE:
         {
             if (!content.empty())
+            {
+                CV_Assert(content.size() % sizeof(double) == 0);
                 m = Mat(1, content.size() / sizeof(double), CV_64FC1, (void*)content.c_str());
+            }
             else
             {
                 const RepeatedField<double>& field = tensor.double_val();
@@ -904,7 +957,10 @@ Mat getTensorContentRef_(const tensorflow::TensorProto& tensor)
         case tensorflow::DT_INT32:
         {
             if (!content.empty())
+            {
+                CV_Assert(content.size() % sizeof(int32_t) == 0);
                 m = Mat(1, content.size() / sizeof(int32_t), CV_32SC1, (void*)content.c_str());
+            }
             else
             {
                 const RepeatedField<int32_t>& field = tensor.int_val();
@@ -918,6 +974,7 @@ Mat getTensorContentRef_(const tensorflow::TensorProto& tensor)
             if (!content.empty())
             {
                 static const int kHalfSize = 2;
+                CV_Assert(content.size() % kHalfSize == 0);
                 Mat halfs(1, content.size() / kHalfSize, CV_16FC1, (void*)content.c_str());
                 halfs.convertTo(m, CV_32F);
             }
@@ -1008,41 +1065,40 @@ void sortByExecutionOrder(tensorflow::GraphDef& net)
     }
 
     CV_CheckEQ(nodesMap.size(), (size_t)net.node_size(), "Node names must be unique");
-    // Indices of nodes which use specific node as input.
-    std::vector<std::vector<int> > edges(nodesMap.size());
+    // Consumers of each node, and whether they use it as a control input.
+    std::vector<std::vector<std::pair<int, bool> > > edges(nodesMap.size());
+    // Data and control inputs that each node still waits for.
     std::vector<int> numRefsToAdd(nodesMap.size(), 0);
+    std::vector<int> numControlRefsToAdd(nodesMap.size(), 0);
     std::vector<int> nodesToAdd;
     for (int i = 0; i < net.node_size(); ++i)
     {
         const tensorflow::NodeDef& node = net.node(i);
-        int numInputsInGraph = 0;
+        int numDataInputs = 0;
+        int numControlInputs = 0;
         for (int j = 0; j < node.input_size(); ++j)
         {
-            std::string inpName = node.input(j);
-            inpName = inpName.substr(0, inpName.rfind(':'));
-            inpName = inpName.substr(inpName.find('^') + 1);
-
-            nodesMapIt = nodesMap.find(inpName);
+            const std::string& inpName = node.input(j);
+            nodesMapIt = nodesMap.find(stripPortAndControl(inpName));
+            // Inputs that are not in the graph never release this node.
             if (nodesMapIt != nodesMap.end())
             {
-                edges.at(nodesMapIt->second).push_back(i);
-                numInputsInGraph += 1;
+                const bool isControl = !inpName.empty() && inpName[0] == '^';
+                edges.at(nodesMapIt->second).push_back(std::make_pair(i, isControl));
+                if (isControl)
+                    numControlInputs += 1;
+                else
+                    numDataInputs += 1;
             }
         }
-        if (numInputsInGraph == 0)
+        // Merge and NoOp wait for one data input, if there is any. Every node waits
+        // for all of its control inputs.
+        if (node.op() == "Merge" || node.op() == "RefMerge" || node.op() == "NoOp")
+            numDataInputs = std::min(numDataInputs, 1);
+        numRefsToAdd.at(i) = numDataInputs;
+        numControlRefsToAdd.at(i) = numControlInputs;
+        if (numDataInputs == 0 && numControlInputs == 0)
             nodesToAdd.push_back(i);
-        else
-        {
-            if (node.op() == "Merge" || node.op() == "RefMerge" || node.op() == "NoOp")
-            {
-                int numControlEdges = 0;
-                for (int j = 0; j < numInputsInGraph; ++j)
-                    numControlEdges += node.input(j).at(0) == '^';
-                numRefsToAdd.at(i) = numControlEdges + 1;
-            }
-            else
-                numRefsToAdd.at(i) = numInputsInGraph;
-        }
     }
 
     std::vector<int> permIds;
@@ -1053,17 +1109,17 @@ void sortByExecutionOrder(tensorflow::GraphDef& net)
         nodesToAdd.pop_back();
 
         permIds.push_back(nodeToAdd);
-        for (int i = 0; i < edges.at(nodeToAdd).size(); ++i)
+        for (size_t i = 0; i < edges.at(nodeToAdd).size(); ++i)
         {
-            int consumerId = edges.at(nodeToAdd).at(i);
-            if (numRefsToAdd.at(consumerId) > 0)
-            {
-                if (numRefsToAdd.at(consumerId) == 1)
-                    nodesToAdd.push_back(consumerId);
-                else
-                    CV_Assert(numRefsToAdd.at(consumerId) >= 0);
-                numRefsToAdd.at(consumerId) -= 1;
-            }
+            const int consumerId = edges.at(nodeToAdd)[i].first;
+            int& numRefs = edges.at(nodeToAdd)[i].second ? numControlRefsToAdd.at(consumerId)
+                                                         : numRefsToAdd.at(consumerId);
+            // A Merge or NoOp ignores data inputs after the first one.
+            if (numRefs == 0)
+                continue;
+            numRefs -= 1;
+            if (numRefsToAdd.at(consumerId) == 0 && numControlRefsToAdd.at(consumerId) == 0)
+                nodesToAdd.push_back(consumerId);
         }
     }
     CV_Assert(permIds.size() == net.node_size());
@@ -1090,9 +1146,7 @@ void removePhaseSwitches(tensorflow::GraphDef& net)
                 tensorflow::NodeDef* consumer = net.mutable_node(j);
                 for (int k = 0; k < consumer->input_size(); ++k)
                 {
-                    std::string inpName = consumer->input(k);
-                    inpName = inpName.substr(0, inpName.rfind(':'));
-                    if (inpName == node.name())
+                    if (stripPort(consumer->input(k)) == node.name())
                     {
                         consumer->set_input(k, node.input(0));
                     }
@@ -1110,9 +1164,7 @@ void removePhaseSwitches(tensorflow::GraphDef& net)
         const tensorflow::NodeDef& node = net.node(i);
         for (int j = 0; j < node.input_size(); ++j)
         {
-            std::string inpName = node.input(j);
-            inpName = inpName.substr(1 + (int)inpName.find('^'), inpName.rfind(':'));
-            nodesMapIt = nodesMap.find(inpName);
+            nodesMapIt = nodesMap.find(stripPortAndControl(node.input(j)));
             CV_Assert(nodesMapIt != nodesMap.end());
             numConsumers[nodesMapIt->second] += 1;
         }
@@ -1125,9 +1177,7 @@ void removePhaseSwitches(tensorflow::GraphDef& net)
         mergeOpSubgraphNodes.pop();
         for (int i = 0; i < node.input_size(); ++i)
         {
-            std::string inpName = node.input(i);
-            inpName = inpName.substr(1 + (int)inpName.find('^'), inpName.rfind(':'));
-            nodesMapIt = nodesMap.find(inpName);
+            nodesMapIt = nodesMap.find(stripPortAndControl(node.input(i)));
             CV_Assert(nodesMapIt != nodesMap.end());
             int inpNodeId = nodesMapIt->second;
 
