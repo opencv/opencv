@@ -4,6 +4,8 @@
 
 #include "rvv_hal.hpp"
 #include "rvv_vcreate.hpp"
+#include <algorithm>
+#include <cstring>
 #include <limits>
 
 namespace cv { namespace rvv_hal { namespace core {
@@ -160,38 +162,267 @@ CV_HAL_RVV_ROTATE_C3(rotate90_64uC3, uint64_t, u64, 64)
 
 #undef CV_HAL_RVV_ROTATE_C3
 
+// Use LMUL 2 to rotate four rows at a time into the temporary tile.
+#define CV_HAL_RVV_ROTATE_4_ROWS(func, T, suffix, bits, rotateTail) \
+static void func(const uchar* src, size_t src_step, int width, int height, \
+                              uchar* dst, size_t dst_step, int angle) \
+{ \
+    const bool clockwise = angle == 90; \
+    const int first_src_row = clockwise ? 3 : 0; \
+    const size_t dst_row_offset = clockwise ? 0 : (width - 1) * dst_step; \
+    const ptrdiff_t src_stride = static_cast<ptrdiff_t>(src_step / sizeof(T)) * (clockwise ? -1 : 1); \
+    const ptrdiff_t dst_stride = static_cast<ptrdiff_t>(dst_step) * (clockwise ? 1 : -1); \
+    int y = 0; \
+    for (; y <= height - 4; y += 4) \
+    { \
+        const auto* in = reinterpret_cast<const T*>(src + (y + first_src_row) * src_step); \
+        const int column = clockwise ? height - y - 4 : y; \
+        uchar* out = dst + dst_row_offset + column * sizeof(T); \
+        for (int x = 0; x < width; ) \
+        { \
+            const size_t vl = __riscv_vsetvl_e##bits##m2(width - x); \
+            const auto v0 = __riscv_vle##bits##_v_##suffix##m2(in + x, vl); \
+            const auto v1 = __riscv_vle##bits##_v_##suffix##m2(in + src_stride + x, vl); \
+            const auto v2 = __riscv_vle##bits##_v_##suffix##m2(in + 2 * src_stride + x, vl); \
+            const auto v3 = __riscv_vle##bits##_v_##suffix##m2(in + 3 * src_stride + x, vl); \
+            vuint##bits##m2x4_t v; \
+            v = __riscv_vcreate_v_##suffix##m2x4(v0, v1, v2, v3); \
+            auto* out_x = reinterpret_cast<T*>(out + x * dst_stride); \
+            __riscv_vssseg4e##bits(out_x, dst_stride, v, vl); \
+            x += static_cast<int>(vl); \
+        } \
+    } \
+    if (y < height) \
+    { \
+        const size_t column = clockwise ? 0 : y; \
+        rotateTail(src + y * src_step, src_step, width, height - y, \
+                     dst + column * sizeof(T), dst_step, angle); \
+    } \
+}
+
+CV_HAL_RVV_ROTATE_4_ROWS(rotate90_8u_tile, uint8_t, u8, 8, rotate90_8u)
+CV_HAL_RVV_ROTATE_4_ROWS(rotate90_16u_tile, uint16_t, u16, 16, rotate90_16u)
+CV_HAL_RVV_ROTATE_4_ROWS(rotate90_32u_tile, uint32_t, u32, 32, rotate90_32u)
+
+#undef CV_HAL_RVV_ROTATE_4_ROWS
+
+// Move each 16-byte pixel as two 64-bit words, including four 32-bit channels.
+static void rotate90_64uC2(const uchar* src_data, size_t src_step, int src_width, int src_height,
+                           uchar* dst_data, size_t dst_step, int angle)
+{
+    const bool clockwise = angle == 90;
+    const int first_src_row = clockwise ? 1 : 0;
+    const int row_step = clockwise ? -1 : 1;
+    const size_t dst_row_offset = clockwise ? 0 : (src_width - 1) * dst_step;
+    const ptrdiff_t dst_stride = static_cast<ptrdiff_t>(dst_step) * (clockwise ? 1 : -1);
+    uchar* dst_start = dst_data + dst_row_offset;
+
+    const int first_column = clockwise ? src_height - 2 : 0;
+    int base = 0;
+    for (; base <= src_height - 2; base += 2)
+    {
+        const int y = base + first_src_row;
+        const int column = first_column + base * row_step;
+        const uint64_t* row0 = reinterpret_cast<const uint64_t*>(src_data + y * src_step);
+        const uint64_t* row1 = reinterpret_cast<const uint64_t*>(src_data + (y + row_step) * src_step);
+        uchar* out = dst_start + 2 * sizeof(uint64_t) * column;
+        for (int x = 0; x < src_width; )
+        {
+            const size_t vl = __riscv_vsetvl_e64m1(src_width - x);
+            auto a = __riscv_vlseg2e64_v_u64m1x2(row0 + 2 * static_cast<size_t>(x), vl);
+            auto b = __riscv_vlseg2e64_v_u64m1x2(row1 + 2 * static_cast<size_t>(x), vl);
+            auto a0 = __riscv_vget_v_u64m1x2_u64m1(a, 0);
+            auto a1 = __riscv_vget_v_u64m1x2_u64m1(a, 1);
+            auto b0 = __riscv_vget_v_u64m1x2_u64m1(b, 0);
+            auto b1 = __riscv_vget_v_u64m1x2_u64m1(b, 1);
+            vuint64m1x4_t v;
+            v = __riscv_vcreate_v_u64m1x4(a0, a1, b0, b1);
+            auto* dst = reinterpret_cast<uint64_t*>(out + x * dst_stride);
+            __riscv_vssseg4e64(dst, dst_stride, v, vl);
+            x += static_cast<int>(vl);
+        }
+    }
+    if (base < src_height)
+    {
+        const int y = base;
+        const int column = clockwise ? 0 : base;
+        const uint64_t* src = reinterpret_cast<const uint64_t*>(src_data + y * src_step);
+        uchar* out = dst_start + 2 * sizeof(uint64_t) * column;
+        for (int x = 0; x < src_width; )
+        {
+            const size_t vl = __riscv_vsetvl_e64m2(src_width - x);
+            auto v = __riscv_vlseg2e64_v_u64m2x2(src + 2 * static_cast<size_t>(x), vl);
+            auto* dst = reinterpret_cast<uint64_t*>(out + x * dst_stride);
+            __riscv_vssseg2e64(dst, dst_stride, v, vl);
+            x += static_cast<int>(vl);
+        }
+    }
+}
+
+using RotateFunc = void (*)(const uchar*, size_t, int, int, uchar*, size_t, int);
+
+template<size_t ElementSize, int TileWidth, int TileHeight, int Padding, RotateFunc Kernel, bool CompactTail = false>
+static void rotate90Tiled(const uchar* src, size_t src_step, int width, int height,
+                          uchar* dst, size_t dst_step, int angle)
+{
+    const size_t alignment = 64;
+    const size_t max_scratch_step = (TileHeight + Padding) * ElementSize;
+    cv::AutoBuffer<uchar> storage(TileWidth * max_scratch_step + alignment - 1);
+    uchar* scratch = cv::alignPtr(storage.data(), alignment);
+
+    // Keep strided stores inside a small buffer, then copy contiguous runs
+    // of pixels into the corresponding rows of the final image.
+    for (int y = 0; y < height; )
+    {
+        const int block_height = std::min(TileHeight, height - y);
+        const size_t row_bytes = block_height * ElementSize;
+        const size_t scratch_step = CompactTail ? row_bytes + Padding * ElementSize : max_scratch_step;
+        for (int x = 0; x < width; )
+        {
+            const int block_width = std::min(TileWidth, width - x);
+            Kernel(src + y * src_step + x * ElementSize, src_step,
+                   block_width, block_height, scratch, scratch_step, angle);
+            const int dst_row = angle == 90 ? x : width - x - block_width;
+            const int dst_col = angle == 90 ? height - y - block_height : y;
+            uchar* out = dst + dst_row * dst_step + dst_col * ElementSize;
+            for (int row = 0; row < block_width; ++row)
+                std::memcpy(out + row * dst_step, scratch + row * scratch_step, row_bytes);
+            x += block_width;
+        }
+        y += block_height;
+    }
+}
+
+static bool rotate90Packed(size_t element_size, const uchar* src, size_t src_step,
+                           int width, int height, uchar* dst, size_t dst_step, int angle)
+{
+    if (element_size == 8 || (element_size != 16 && (width < 256 || height < 256)) ||
+        dst_step > static_cast<size_t>(std::numeric_limits<ptrdiff_t>::max()))
+        return false;
+    const size_t alignment = std::min(element_size, sizeof(uint64_t));
+    if (src_step % alignment != 0 || dst_step % alignment != 0 ||
+        reinterpret_cast<uintptr_t>(src) % alignment != 0 ||
+        reinterpret_cast<uintptr_t>(dst) % alignment != 0)
+        return false;
+
+    if (element_size == 16)
+    {
+        if (width >= 128 && height >= 64)
+            rotate90Tiled<16, 64, 32, 1, rotate90_64uC2>(src, src_step, width, height, dst, dst_step, angle);
+        else if (height <= 128)
+            rotate90_64uC2(src, src_step, width, height, dst, dst_step, angle);
+        else
+            return false; // Tall, narrow images regressed with both direct and tiled stores on K1.
+        return true;
+    }
+
+    // Scratch setup and writeback only pay off for sufficiently large inputs.
+    const uint64_t area = static_cast<uint64_t>(width) * height;
+    switch (element_size)
+    {
+    case 1:
+        if (width < height || height < 768 || area < 1920 * 1080)
+            return false;
+        rotate90Tiled<1, 256, 256, 1, rotate90_8u_tile>(src, src_step, width, height, dst, dst_step, angle);
+        break;
+    case 2:
+        if (area < 1024 * 1024)
+            return false;
+        rotate90Tiled<2, 128, 128, 1, rotate90_16u_tile>(src, src_step, width, height, dst, dst_step, angle);
+        break;
+    case 4:
+        if (area < 640 * 480)
+            return false;
+        rotate90Tiled<4, 128, 64, 0, rotate90_32u_tile>(src, src_step, width, height, dst, dst_step, angle);
+        break;
+    default:
+        return false;
+    }
+    return true;
+}
+
+template<size_t ElementSize, int TileWidth, int TileHeight, uint64_t MinArea, RotateFunc Kernel>
+static void rotate90C3(const uchar* src, size_t src_step, int width, int height,
+                       uchar* dst, size_t dst_step, int angle)
+{
+    if (width >= 256 && height >= 256 && static_cast<uint64_t>(width) * height >= MinArea)
+        rotate90Tiled<ElementSize, TileWidth, TileHeight, 1, Kernel, true>(
+            src, src_step, width, height, dst, dst_step, angle);
+    else
+        Kernel(src, src_step, width, height, dst, dst_step, angle);
+}
+
 } // namespace
 
 int rotate90(int src_type, const uchar* src_data, size_t src_step, int src_width, int src_height,
              uchar* dst_data, size_t dst_step, int angle)
 {
-    if (src_data == dst_data || (angle != 90 && angle != 270))
+    if (src_data == dst_data || src_width <= 0 || src_height <= 0 || (angle != 90 && angle != 270))
         return CV_HAL_ERROR_NOT_IMPLEMENTED;
 
     const size_t element_size = CV_ELEM_SIZE(src_type);
     if (CV_MAT_CN(src_type) == 3)
     {
         const size_t channel_size = CV_ELEM_SIZE1(src_type);
-        if (src_width <= 0 || src_height <= 0 ||
-            src_step % channel_size != 0 || dst_step % channel_size != 0 ||
+        if (src_step % channel_size != 0 || dst_step % channel_size != 0 ||
             reinterpret_cast<uintptr_t>(src_data) % channel_size != 0 ||
             reinterpret_cast<uintptr_t>(dst_data) % channel_size != 0 ||
             dst_step > static_cast<size_t>(std::numeric_limits<ptrdiff_t>::max()))
             return CV_HAL_ERROR_NOT_IMPLEMENTED;
         switch (channel_size)
         {
-        case 1: rotate90_8uC3(src_data, src_step, src_width, src_height, dst_data, dst_step, angle); break;
-        case 2: rotate90_16uC3(src_data, src_step, src_width, src_height, dst_data, dst_step, angle); break;
-        case 4: rotate90_32uC3(src_data, src_step, src_width, src_height, dst_data, dst_step, angle); break;
-        case 8: rotate90_64uC3(src_data, src_step, src_width, src_height, dst_data, dst_step, angle); break;
+        case 1:
+            rotate90C3<3, 96, 96, 640 * 480, rotate90_8uC3>(
+                src_data, src_step, src_width, src_height, dst_data, dst_step, angle);
+            break;
+        case 2:
+            rotate90C3<6, 96, 48, 640 * 512, rotate90_16uC3>(
+                src_data, src_step, src_width, src_height, dst_data, dst_step, angle);
+            break;
+        case 4:
+            rotate90C3<12, 48, 48, 640 * 480, rotate90_32uC3>(
+                src_data, src_step, src_width, src_height, dst_data, dst_step, angle);
+            break;
+        case 8:
+            rotate90C3<24, 48, 24, 640 * 480, rotate90_64uC3>(
+                src_data, src_step, src_width, src_height, dst_data, dst_step, angle);
+            break;
         default: return CV_HAL_ERROR_NOT_IMPLEMENTED;
         }
         return CV_HAL_ERROR_OK;
     }
+    if ((CV_MAT_CN(src_type) <= 2 || src_type == CV_32FC4 || src_type == CV_8UC4) &&
+        rotate90Packed(element_size, src_data, src_step, src_width, src_height, dst_data, dst_step, angle))
+        return CV_HAL_ERROR_OK;
+
+    // Use byte segments when a four-channel pixel cannot be accessed as a 32-bit word.
+    if (src_type == CV_8UC4 && (reinterpret_cast<uintptr_t>(src_data) % 4 != 0 ||
+                               reinterpret_cast<uintptr_t>(dst_data) % 4 != 0 ||
+                               src_step % 4 != 0 || dst_step % 4 != 0))
+    {
+        if (dst_step > static_cast<size_t>(std::numeric_limits<ptrdiff_t>::max()))
+            return CV_HAL_ERROR_NOT_IMPLEMENTED;
+        const bool clockwise = angle == 90;
+        const ptrdiff_t stride = static_cast<ptrdiff_t>(dst_step) * (clockwise ? 1 : -1);
+        uchar* start = dst_data + (clockwise ? 0 : (src_width - 1) * dst_step);
+        for (int y = 0; y < src_height; ++y)
+        {
+            const uchar* src = src_data + y * src_step;
+            uchar* out = start + 4 * static_cast<size_t>(clockwise ? src_height - 1 - y : y);
+            for (int x = 0; x < src_width; )
+            {
+                const size_t vl = __riscv_vsetvl_e8m2(src_width - x);
+                const auto pixels = __riscv_vlseg4e8_v_u8m2x4(src + 4 * static_cast<size_t>(x), vl);
+                __riscv_vssseg4e8(out + x * stride, stride, pixels, vl);
+                x += static_cast<int>(vl);
+            }
+        }
+        return CV_HAL_ERROR_OK;
+    }
+
     if (src_step % element_size != 0 || dst_step % element_size != 0)
         return CV_HAL_ERROR_NOT_IMPLEMENTED;
 
-    using RotateFunc = void (*)(const uchar*, size_t, int, int, uchar*, size_t, int);
     static RotateFunc rotate90Funcs[] = {
         nullptr, rotate90_8u, rotate90_16u, nullptr, rotate90_32u,
         nullptr, nullptr, nullptr, rotate90_64u
