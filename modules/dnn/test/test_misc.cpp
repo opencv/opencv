@@ -937,6 +937,99 @@ TEST(Net, setPreferableTarget_CPU_no_warning_new_engine)
     EXPECT_EQ(1, unsupportedTargetWarnings.load());
 }
 
+TEST(DNN, engineBackendTargetNames)
+{
+    EXPECT_EQ("ENGINE_AUTO", getEngineName(ENGINE_AUTO));
+    EXPECT_EQ("ENGINE_OPENCV", getEngineName(ENGINE_OPENCV));
+    EXPECT_EQ("ENGINE_ORT", getEngineName(ENGINE_ORT));
+    EXPECT_EQ("default", getBackendName(DNN_BACKEND_DEFAULT));
+    EXPECT_EQ("openvino", getBackendName(DNN_BACKEND_INFERENCE_ENGINE));
+    EXPECT_EQ("opencv", getBackendName(DNN_BACKEND_OPENCV));
+    EXPECT_EQ("vkcom", getBackendName(DNN_BACKEND_VKCOM));
+    EXPECT_EQ("cuda", getBackendName(DNN_BACKEND_CUDA));
+    EXPECT_EQ("webnn", getBackendName(DNN_BACKEND_WEBNN));
+    EXPECT_EQ("timvx", getBackendName(DNN_BACKEND_TIMVX));
+    EXPECT_EQ("cann", getBackendName(DNN_BACKEND_CANN));
+    EXPECT_EQ("cpu", getTargetName(DNN_TARGET_CPU));
+    EXPECT_EQ("opencl", getTargetName(DNN_TARGET_OPENCL));
+    EXPECT_EQ("opencl_fp16", getTargetName(DNN_TARGET_OPENCL_FP16));
+    EXPECT_EQ("vpu", getTargetName(DNN_TARGET_MYRIAD));
+    EXPECT_EQ("vulkan", getTargetName(DNN_TARGET_VULKAN));
+    EXPECT_EQ("fpga", getTargetName(DNN_TARGET_FPGA));
+    EXPECT_EQ("cuda", getTargetName(DNN_TARGET_CUDA));
+    EXPECT_EQ("cuda_fp16", getTargetName(DNN_TARGET_CUDA_FP16));
+    EXPECT_EQ("hddl", getTargetName(DNN_TARGET_HDDL));
+    EXPECT_EQ("npu", getTargetName(DNN_TARGET_NPU));
+    EXPECT_EQ("cpu_fp16", getTargetName(DNN_TARGET_CPU_FP16));
+    EXPECT_EQ("unknown", getEngineName(-1));
+    EXPECT_EQ("unknown", getBackendName(-1));
+    EXPECT_EQ("unknown", getTargetName(-1));
+}
+
+TEST(Net, getEngine)
+{
+    if (static_cast<EngineType>(cv::utils::getConfigurationParameterSizeT(
+            "OPENCV_FORCE_DNN_ENGINE", ENGINE_AUTO)) != ENGINE_AUTO)
+        throw SkipTestException("OPENCV_FORCE_DNN_ENGINE overrides the requested engine");
+
+    const std::string model = findDataFile("dnn/onnx/models/top_k.onnx");
+    EXPECT_EQ(ENGINE_OPENCV, Net().getEngine());
+    EXPECT_EQ(ENGINE_OPENCV, readNetFromONNX(model, ENGINE_AUTO).getEngine());
+    EXPECT_EQ(ENGINE_OPENCV, readNetFromONNX(model, ENGINE_OPENCV).getEngine());
+    Net ortNet = readNetFromONNX(model, ENGINE_ORT);
+#ifdef HAVE_ONNXRUNTIME
+    EXPECT_EQ(ENGINE_ORT, ortNet.getEngine());
+#else
+    // ENGINE_ORT falls back to the OpenCV engine without ONNX Runtime
+    EXPECT_EQ(ENGINE_OPENCV, ortNet.getEngine());
+#endif
+    ortNet.setPreferableBackend(DNN_BACKEND_OPENCV);
+    ortNet.setPreferableTarget(DNN_TARGET_CPU);
+    ortNet.setInput(readTensorFromONNX(findDataFile("dnn/onnx/data/input_top_k.pb")));
+    ortNet.forward("values");
+    EXPECT_EQ(DNN_TARGET_CPU, ortNet.getExecutionTarget());
+#ifdef HAVE_ONNXRUNTIME
+    EXPECT_EQ("CPUExecutionProvider", ortNet.getExecutionBackendName());
+#else
+    EXPECT_EQ("opencv", ortNet.getExecutionBackendName());
+#endif
+}
+
+TEST(Net, executionBackendAfterGraphFallback)
+{
+    if (static_cast<EngineType>(cv::utils::getConfigurationParameterSizeT(
+            "OPENCV_FORCE_DNN_ENGINE", ENGINE_AUTO)) == ENGINE_ORT)
+        throw SkipTestException("Test requires OpenCV new graph engine");
+
+    Net net = readNetFromONNX(findDataFile("dnn/onnx/models/top_k.onnx"), ENGINE_OPENCV);
+    ASSERT_FALSE(net.getMainGraph().empty());
+    EXPECT_EQ("unknown", net.getExecutionBackendName());
+    EXPECT_EQ(-1, net.getExecutionTarget());
+
+    net.setPreferableBackend(DNN_BACKEND_VKCOM);
+    net.setPreferableTarget(DNN_TARGET_VULKAN);
+    net.setInput(readTensorFromONNX(findDataFile("dnn/onnx/data/input_top_k.pb")));
+    ASSERT_FALSE(net.forward("values").empty());
+    EXPECT_EQ("opencv", net.getExecutionBackendName());
+    EXPECT_EQ(DNN_TARGET_CPU, net.getExecutionTarget());
+}
+
+TEST(Net, executionBackendAfterLegacyFallback)
+{
+    if (!getAvailableTargets(DNN_BACKEND_VKCOM).empty())
+        throw SkipTestException("Test requires an unavailable Vulkan backend");
+
+    Net net;
+    LayerParams params;
+    net.addLayerToPrev("relu", "ReLU", params);
+    net.setPreferableBackend(DNN_BACKEND_VKCOM);
+    net.setPreferableTarget(DNN_TARGET_VULKAN);
+    net.setInput(Mat::ones(1, 4, CV_32F));
+    ASSERT_FALSE(net.forward().empty());
+    EXPECT_EQ("opencv", net.getExecutionBackendName());
+    EXPECT_EQ(DNN_TARGET_CPU, net.getExecutionTarget());
+}
+
 #ifdef HAVE_INF_ENGINE
 static const std::chrono::milliseconds async_timeout(10000);
 
