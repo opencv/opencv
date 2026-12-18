@@ -2566,23 +2566,58 @@ void ONNXImporter::parseCast(LayerParams& layerParams, const opencv_onnx::NodePr
 
 void ONNXImporter::parseConstantFill(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
 {
+    CV_CheckEQ(node_proto.input_size(), 1,
+               "DNN/ONNX: ConstantFill/ConstantOfShape requires 1 input");
+    CV_CheckEQ(node_proto.output_size(), 1,
+               "DNN/ONNX: ConstantFill/ConstantOfShape requires 1 output");
+
     int depth = CV_32F;
-    float fill_value;
+    float fill_value = 0.0f;
     if (!layerParams.blobs.empty())
     {
         CV_Assert(!layerParams.has("value"));
-        depth = layerParams.blobs[0].depth();
+        CV_CheckEQ(layerParams.blobs.size(), (size_t)1,
+                   "DNN/ONNX: ConstantFill/ConstantOfShape expects a single value tensor");
+        const Mat& valueBlob = layerParams.blobs[0];
+        CV_CheckFalse(valueBlob.empty(),
+                      "DNN/ONNX: ConstantFill/ConstantOfShape value tensor must not be empty");
+        CV_CheckEQ(valueBlob.total(), (size_t)1,
+                   "DNN/ONNX: ConstantFill/ConstantOfShape value tensor must have 1 element");
+        CV_CheckEQ(valueBlob.channels(), 1,
+                   "DNN/ONNX: ConstantFill/ConstantOfShape value tensor must be single-channel");
+        depth = valueBlob.depth();
         Mat floats;
-        layerParams.blobs[0].convertTo(floats, CV_32F);
-        fill_value = floats.at<float>(0, 0);
+        valueBlob.convertTo(floats, CV_32F);
+        CV_Assert(floats.isContinuous() && floats.total() == 1 && floats.type() == CV_32FC1);
+        fill_value = floats.ptr<float>()[0];
     }
-    else
-        fill_value = layerParams.get("value", 0);
+    else if (layerParams.has("value"))
+    {
+        const DictValue& val = layerParams.get("value");
+        CV_CheckTrue((val.isInt() || val.isReal()) && val.size() == 1,
+                     "DNN/ONNX: ConstantFill/ConstantOfShape 'value' attribute must be a scalar number");
+        fill_value = val.get<float>();
+    }
 
-    MatShape inpShape = getBlob(node_proto, 0);
-    for (int i = 0; i < inpShape.size(); i++)
-        CV_CheckGT(inpShape[i], 0, "");
-    Mat tensor(inpShape.size(), &inpShape[0], depth, Scalar(fill_value));
+    Mat shapeBlob = getBlob(node_proto, 0);
+    MatShape inpShape = shapeBlob;
+    CV_CheckFalse(inpShape.empty(),
+                  "DNN/ONNX: ConstantFill/ConstantOfShape shape tensor must not be empty");
+
+    const size_t maxBytes = static_cast<size_t>(std::numeric_limits<ptrdiff_t>::max());
+    size_t totalBytes = CV_ELEM_SIZE(depth);
+    CV_Assert(totalBytes > 0);
+    for (size_t i = 0; i < inpShape.size(); ++i)
+    {
+        CV_CheckGT(inpShape[i], 0,
+                   "DNN/ONNX: ConstantFill/ConstantOfShape shape dimensions must be positive");
+        if (static_cast<size_t>(inpShape[i]) > maxBytes / totalBytes)
+            CV_Error(Error::StsOutOfRange,
+                     "DNN/ONNX: ConstantFill/ConstantOfShape output tensor size overflows addressable memory");
+        totalBytes *= static_cast<size_t>(inpShape[i]);
+    }
+
+    Mat tensor(static_cast<int>(inpShape.size()), inpShape.data(), depth, Scalar(fill_value));
     addConstant(node_proto.output(0), tensor);
 }
 
