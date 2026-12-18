@@ -314,6 +314,8 @@ protected:
     // URL: https://github.com/onnx/onnx/blob/main/docs/Operators-ml.md
     void parseArrayFeatureExtractor(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
     void parseBinarizer            (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
+    void parseLinearClassifier     (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
+    void parseLinearRegressor      (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
 
     // Domain: com.microsoft
     // URL: https://github.com/microsoft/onnxruntime/blob/master/docs/ContribOperators.md
@@ -2465,6 +2467,25 @@ void ONNXImporter2::parseBinarizer(LayerParams& layerParams, const opencv_onnx::
     addLayer(layerParams, node_proto);
 }
 
+void ONNXImporter2::parseLinearClassifier(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
+{
+    // getLayerParams() saturates integer arrays to int32; class labels are int64 outputs, so keep them as they are
+    for (int i = 0; i < node_proto.attribute_size(); i++)
+    {
+        const opencv_onnx::AttributeProto& attr = node_proto.attribute(i);
+        if (attr.name() == "classlabels_ints")
+            layerParams.set("classlabels_ints", DictValue::arrayInt(attr.ints().data(), attr.ints_size()));
+    }
+    layerParams.type = "LinearClassifier";
+    addLayer(layerParams, node_proto);
+}
+
+void ONNXImporter2::parseLinearRegressor(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
+{
+    layerParams.type = "LinearRegressor";
+    addLayer(layerParams, node_proto);
+}
+
 void ONNXImporter2::parseOneHot(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
 {
     layerParams.type = "OneHot";
@@ -3983,6 +4004,8 @@ void ONNXImporter2::buildDispatchMap_ONNX_ML()
     DispatchMap dispatch;
     dispatch["ArrayFeatureExtractor"] = &ONNXImporter2::parseArrayFeatureExtractor;
     dispatch["Binarizer"] = &ONNXImporter2::parseBinarizer;
+    dispatch["LinearClassifier"] = &ONNXImporter2::parseLinearClassifier;
+    dispatch["LinearRegressor"] = &ONNXImporter2::parseLinearRegressor;
     domain_dispatch_map[str_domain_ai_onnx_ml] = dispatch;
 }
 

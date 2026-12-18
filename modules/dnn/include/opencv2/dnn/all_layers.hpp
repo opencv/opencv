@@ -765,6 +765,18 @@ CV__DNN_INLINE_NS_BEGIN
         static Ptr<ArrayFeatureExtractorLayer> create(const LayerParams& params);
     };
 
+    class CV_EXPORTS LinearClassifierLayer : public Layer
+    {
+    public:
+        static Ptr<LinearClassifierLayer> create(const LayerParams& params);
+    };
+
+    class CV_EXPORTS LinearRegressorLayer : public Layer
+    {
+    public:
+        static Ptr<LinearRegressorLayer> create(const LayerParams& params);
+    };
+
     class CV_EXPORTS GridSampleLayer : public Layer
     {
     public:
