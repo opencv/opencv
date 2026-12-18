@@ -738,6 +738,32 @@ TEST(Imgproc_Blur, inplace_roi)
     }
 }
 
+TEST(Imgproc_GaussianBlur, identity_copies_all_depths)
+{
+    for (const int depth : {CV_16F, CV_16BF, CV_Bool, CV_64U, CV_64S, CV_32U})
+    {
+        SCOPED_TRACE(depth);
+        Mat src(4, 5, depth);
+        Mat bytes(src.rows, static_cast<int>(src.cols * src.elemSize()), CV_8U, src.data, src.step);
+        randu(bytes, 0, depth == CV_Bool ? 2 : 256);
+        Mat dst;
+        GaussianBlur(src, dst, Size(1, 1), 0);
+        ASSERT_EQ(src.size(), dst.size());
+        ASSERT_EQ(src.type(), dst.type());
+        const Mat dstBytes(dst.rows, bytes.cols, CV_8U, dst.data, dst.step);
+        EXPECT_EQ(0, cvtest::norm(bytes, dstBytes, NORM_INF));
+
+        UMat usrc, udst;
+        src.copyTo(usrc);
+        GaussianBlur(usrc, udst, Size(1, 1), 0);
+        ASSERT_EQ(src.size(), udst.size());
+        ASSERT_EQ(src.type(), udst.type());
+        const Mat host = udst.getMat(ACCESS_READ);
+        const Mat hostBytes(host.rows, bytes.cols, CV_8U, host.data, host.step);
+        EXPECT_EQ(0, cvtest::norm(bytes, hostBytes, NORM_INF));
+    }
+}
+
 TEST(Imgproc_GaussianBlur, borderTypes)
 {
     Size kernelSize(3, 3);
