@@ -228,7 +228,6 @@ public:
 
         int channels = images[0].channels();
         int CV_32FCC = CV_MAKETYPE(CV_32F, channels);
-        CV_Assert(channels >= 1 && channels <= 3);
 
         dst.create(LDR_SIZE, 1, CV_32FCC);
         Mat response = dst.getMat();
@@ -246,10 +245,11 @@ public:
                 }
             }
         }
-        Mat seen = card > 0;
+        Mat seen = card.reshape(1) > 0;
+        Mat unseen = ~seen;
         divide(1.0, card, card);
-        card.setTo(Scalar::all(0), ~seen);
-        response.setTo(Scalar::all(0), ~seen);
+        card.reshape(1).setTo(0, unseen);
+        response.reshape(1).setTo(0, unseen);
 
         Ptr<MergeRobertson> merge = createMergeRobertson();
         for(int iter = 0; iter < max_iter; iter++) {
@@ -298,7 +298,7 @@ public:
                     new_ptr[i * channels + c] /= middle;
                 }
             }
-            float diff = static_cast<float>(sum(sum(abs(new_response - response)))[0] / channels);
+            float diff = static_cast<float>(norm(new_response, response, NORM_L1) / channels);
             new_response.copyTo(response);
             if(diff < threshold) {
                 break;

@@ -695,4 +695,63 @@ TEST(Photo_CalibrateDebevec, bug_24966)
     double max_diff = cvtest::norm(response.rowRange(15, 240), response_ext.rowRange(15, 240), NORM_INF);
     EXPECT_LT(max_diff, 0.5);
 }
+
+TEST(Photo_MergeRobertson, bug_23526)
+{
+    const int channelsList[] = {1, 2, 3, 4, 5};
+    std::vector<float> times = {0.25f, 1.0f};
+    Ptr<MergeRobertson> merge = createMergeRobertson();
+
+    for (int channels : channelsList)
+    {
+        Mat img1(8, 8, CV_MAKE_TYPE(CV_8U, channels));
+        Mat img2(8, 8, CV_MAKE_TYPE(CV_8U, channels));
+        img1.reshape(1).setTo(64);
+        img2.reshape(1).setTo(192);
+        std::vector<Mat> images = {img1, img2};
+
+        Mat hdr;
+        ASSERT_NO_THROW(merge->process(images, hdr, times));
+        EXPECT_EQ(images[0].size(), hdr.size());
+        EXPECT_EQ(CV_MAKE_TYPE(CV_32F, channels), hdr.type());
+        EXPECT_TRUE(checkRange(hdr));
+    }
+}
+
+TEST(Photo_CalibrateRobertson, multi_channel)
+{
+    const int channelsList[] = {1, 2, 3, 4, 5};
+    const vector<float> times = {0.25f, 1.0f, 4.0f};
+    Ptr<CalibrateRobertson> calibrate = createCalibrateRobertson(5, 0.01f);
+
+    for (int channels : channelsList)
+    {
+        vector<Mat> images;
+        for (size_t e = 0; e < times.size(); ++e)
+        {
+            Mat img(16, 16, CV_MAKE_TYPE(CV_8U, channels));
+            uchar* ptr = img.ptr<uchar>();
+            for (int idx = 0; idx < 256; ++idx)
+            {
+                for (int c = 0; c < channels; ++c)
+                {
+                    ptr[idx * channels + c] = static_cast<uchar>((idx + e * 32 + c * 17) % 256);
+                }
+            }
+            images.push_back(img);
+        }
+
+        Mat response;
+        ASSERT_NO_THROW(calibrate->process(images, response, times));
+        EXPECT_EQ(Size(1, 256), response.size());
+        EXPECT_EQ(CV_MAKE_TYPE(CV_32F, channels), response.type());
+        EXPECT_TRUE(cv::checkRange(response));
+
+        const float* mid_ptr = response.ptr<float>(128);
+        for (int c = 0; c < channels; ++c)
+        {
+            EXPECT_NEAR(1.0f, mid_ptr[c], 1e-5f) << "channels=" << channels << " c=" << c;
+        }
+    }
+}
 }} // namespace
