@@ -783,24 +783,26 @@ int fit_quad(const DetectorParameters &_params, const Mat im, zarray_t *cluster,
             double x = p->x * .5;
             double y = p->y * .5;
             double W = 0;
-            int nW = 0;
 
             // p->x (p->y) is odd when the point lies between two pixels: average
             // the gradient weight over the pixels on both sides of the boundary
             // so the weight does not favour one side.
-            for (int iy = p->y >> 1; iy <= (p->y + 1) >> 1; iy++) {
-                for (int ix = p->x >> 1; ix <= (p->x + 1) >> 1; ix++) {
-                    if (ix > 0 && ix+1 < im.cols && iy > 0 && iy+1 < im.rows) {
-                        int grad_x = im.data[iy * im.cols + ix + 1] -
-                                im.data[iy * im.cols + ix - 1];
+            const int iy0 = std::max(1, (int)(p->y >> 1));
+            const int iy1 = std::min(im.rows - 2, (int)((p->y + 1) >> 1));
+            const int ix0 = std::max(1, (int)(p->x >> 1));
+            const int ix1 = std::min(im.cols - 2, (int)((p->x + 1) >> 1));
+            const int nW = (iy1 >= iy0 && ix1 >= ix0) ? (iy1 - iy0 + 1) * (ix1 - ix0 + 1) : 0;
 
-                        int grad_y = im.data[(iy+1) * im.cols + ix] -
-                                im.data[(iy-1) * im.cols + ix];
+            for (int iy = iy0; iy <= iy1; iy++) {
+                const uchar* row_prev = im.ptr<uchar>(iy - 1);
+                const uchar* row_curr = im.ptr<uchar>(iy);
+                const uchar* row_next = im.ptr<uchar>(iy + 1);
+                for (int ix = ix0; ix <= ix1; ix++) {
+                    int grad_x = row_curr[ix + 1] - row_curr[ix - 1];
+                    int grad_y = row_next[ix] - row_prev[ix];
 
-                        // XXX Tunable. How to shape the gradient magnitude?
-                        W += std::sqrt(grad_x*grad_x + grad_y*grad_y) + 1;
-                        nW++;
-                    }
+                    // XXX Tunable. How to shape the gradient magnitude?
+                    W += std::sqrt(grad_x*grad_x + grad_y*grad_y) + 1;
                 }
             }
             W = nW > 0 ? W / nW : 1;
