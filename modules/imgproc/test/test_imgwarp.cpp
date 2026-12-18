@@ -1614,6 +1614,78 @@ INSTANTIATE_TEST_CASE_P(/**/, Imgproc_WarpPerspective_Nearest, testing::Combine(
     testing::Values(1, 2, 3, 4, 5, 9),
     testing::Values(BORDER_CONSTANT, BORDER_REPLICATE, BORDER_REFLECT_101, BORDER_WRAP, BORDER_TRANSPARENT)));
 
+typedef testing::TestWithParam<tuple<int, int> > Imgproc_CubicTransparent;
+
+TEST_P(Imgproc_CubicTransparent, uses_each_destination_pixel)
+{
+    const int depth = get<0>(GetParam());
+    const int cn = get<1>(GetParam());
+    const int width = 35;
+    const uchar background[] = {53, 70, 101, 84};
+    const Mat src(8, 8, CV_MAKETYPE(depth, cn), Scalar::all(113));
+    // Every third pixel samples entirely outside the image, so full and partial
+    // footprints share SIMD batches.
+    Mat mapx(1, width, CV_32F), mapy(1, width, CV_32F, Scalar(5.25));
+    for (int x = 0; x < width; ++x)
+        mapx.at<float>(x) = x % 3 == 0 ? -10.f : -0.75f;
+    Mat bg(1, width, CV_8UC(cn));
+    for (int x = 0; x < width; ++x)
+        for (int c = 0; c < cn; ++c)
+            bg.ptr<uchar>()[x*cn + c] = background[(x + c) % 4];
+
+    std::vector<uchar> pixels(width*src.elemSize());
+    Mat dst(1, width, src.type(), pixels.data());
+    bg.convertTo(dst, depth);
+
+    // At x = -0.75 the in-bounds taps have a combined weight of 29/128.
+    Mat expected, unchanged;
+    bg.convertTo(expected, depth, 99./128, 113*29./128);
+    bg.convertTo(unchanged, depth);
+    for (int x = 0; x < width; x += 3)
+        unchanged.col(x).copyTo(expected.col(x));
+
+    remap(src, dst, mapx, mapy, INTER_CUBIC, BORDER_TRANSPARENT);
+    EXPECT_EQ(0, cvtest::norm(expected, dst, NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(ImgProc, Imgproc_CubicTransparent, testing::Combine(
+    testing::Values(CV_8U, CV_16U, CV_32F), testing::Values(1, 3, 4)));
+
+typedef testing::TestWithParam<int> Imgproc_CubicTransparentOutside;
+
+TEST_P(Imgproc_CubicTransparentOutside, keeps_fully_outside_pixels)
+{
+    const int cn = GetParam();
+    const int width = 35;
+    const float inf = std::numeric_limits<float>::infinity();
+    const Mat src(8, 8, CV_32FC(cn), Scalar::all(113));
+    Mat mapx(1, width, CV_32F), mapy(1, width, CV_32F, Scalar(5.25));
+    Mat dst(1, width, src.type());
+    for (int x = 0; x < width; ++x)
+    {
+        const bool outside = x % 3 == 0;
+        mapx.at<float>(x) = outside ? -10.f : -0.75f;
+        float* pixel = dst.ptr<float>() + x*cn;
+        std::fill(pixel, pixel + cn, outside ? inf : 50.f);
+    }
+
+    remap(src, dst, mapx, mapy, INTER_CUBIC, BORDER_TRANSPARENT);
+
+    // At x = -0.75 the in-bounds taps have a combined weight of 29/128.
+    const float partial = 50.f*99/128 + 113.f*29/128;
+    for (int x = 0; x < width; ++x)
+        for (int c = 0; c < cn; ++c)
+        {
+            const float value = dst.ptr<float>()[x*cn + c];
+            if (x % 3 == 0)
+                EXPECT_EQ(inf, value) << "x=" << x << " c=" << c;
+            else
+                EXPECT_NEAR(partial, value, 1e-3) << "x=" << x << " c=" << c;
+        }
+}
+
+INSTANTIATE_TEST_CASE_P(ImgProc, Imgproc_CubicTransparentOutside, testing::Values(1, 3, 4));
+
 // https://github.com/opencv/opencv/issues/29589
 TEST(Imgproc_Warp, reject_nd_input)
 {
@@ -1928,25 +2000,21 @@ TEST_P(Imgproc_Remap_Cubic8U, accuracy)
 
     // Most rows meet the SIMD inlier condition (ix0 < width - 3, iy0 < height - 5) for every pixel,
     // so whole batches take the optimized path. Some rows stay inside the source but go below that
-    // limit, which sends their batches to the generic path. In the other modes, some rows also cross
-    // the border or lie entirely outside; with BORDER_TRANSPARENT the result there depends on the
-    // SIMD batch a pixel falls into, so that mode skips them.
+    // limit, which sends their batches to the generic path, and some rows cross the border or lie
+    // entirely outside.
     const bool transparent = borderType == BORDER_TRANSPARENT;
     Mat mapx(dstSize, CV_32F), mapy(dstSize, CV_32F);
     rng.fill(mapx, RNG::UNIFORM, 1.f, srcSize.width - 2.01f);
     rng.fill(mapy, RNG::UNIFORM, 1.f, srcSize.height - 4.01f);
     for (int y = 2; y < dstSize.height; y += 6)
         rng.fill(mapy.row(y), RNG::UNIFORM, srcSize.height - 4.f, srcSize.height - 2.01f);
-    if (!transparent)
+    for (int y = 1; y < dstSize.height; y += 5)
     {
-        for (int y = 1; y < dstSize.height; y += 5)
-        {
-            rng.fill(mapx.row(y), RNG::UNIFORM, -3.f, srcSize.width + 2.f);
-            rng.fill(mapy.row(y), RNG::UNIFORM, -3.f, srcSize.height + 2.f);
-        }
-        for (int y = 3; y < dstSize.height; y += 7)
-            mapy.row(y).setTo(Scalar(-100));
+        rng.fill(mapx.row(y), RNG::UNIFORM, -3.f, srcSize.width + 2.f);
+        rng.fill(mapy.row(y), RNG::UNIFORM, -3.f, srcSize.height + 2.f);
     }
+    for (int y = 3; y < dstSize.height; y += 7)
+        mapy.row(y).setTo(Scalar(-100));
 
     Mat dst0(dstSize, CV_8UC(cn));
     rng.fill(dst0, RNG::UNIFORM, 0, 256);
@@ -1979,6 +2047,8 @@ TEST_P(Imgproc_Remap_Cubic8U, accuracy)
                             v = src.ptr<uchar>(yy)[xx*cn + c];
                         else if (borderType == BORDER_REPLICATE)
                             v = src.ptr<uchar>(std::clamp(yy, 0, srcSize.height - 1))[std::clamp(xx, 0, srcSize.width - 1)*cn + c];
+                        else if (transparent)
+                            v = dst0.ptr<uchar>(y)[x*cn + c];
                         else
                             v = borderValue[c];
                         sum += wy[i]*wx[j]*v;
