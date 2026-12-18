@@ -44,6 +44,7 @@
 #include "test_precomp.hpp"
 #include "npy_blob.hpp"
 #include <opencv2/dnn/shape_utils.hpp>
+#include <clocale>
 
 namespace opencv_test { namespace {
 
@@ -1143,5 +1144,306 @@ TEST_P(Test_Darknet_layers, sam)
 }
 
 INSTANTIATE_TEST_CASE_P(/**/, Test_Darknet_layers, dnnBackendsAndTargets());
+
+// Darknet weights file: a version 0.2 header with a 64-bit 'seen' counter, then `values`.
+static std::vector<char> darknetWeights(const std::vector<float>& values)
+{
+    std::vector<char> weights(20 + values.size() * sizeof(float), 0);
+    const int32_t minor = 2;
+    std::memcpy(&weights[4], &minor, sizeof(minor));
+    if (!values.empty())
+        std::memcpy(&weights[20], values.data(), values.size() * sizeof(float));
+    return weights;
+}
+
+static Net readDarknet(const std::string& layers, int width, int height, int channels = 1,
+                       const std::vector<char>& weights = std::vector<char>())
+{
+    const std::string cfg = format("[net]\nwidth=%d\nheight=%d\nchannels=%d\n", width, height, channels) + layers;
+    Net net = readNetFromDarknet(cfg.data(), cfg.size(), weights.data(), weights.size());
+    net.setPreferableBackend(DNN_BACKEND_OPENCV);
+    net.setPreferableTarget(DNN_TARGET_CPU);
+    return net;
+}
+
+static Mat forwardDarknet(Net net, int width, int height, const String& outName = String())
+{
+    const int shape[] = {1, 1, height, width};
+    net.setInput(Mat(4, shape, CV_32F, Scalar(1.0f)));
+    return net.forward(outName);
+}
+
+static void expectDarknetError(int code, const std::string& message, const std::string& layers, int width,
+                               int height, int channels, const std::vector<char>& weights = std::vector<char>())
+{
+    try
+    {
+        readDarknet(layers, width, height, channels, weights);
+        ADD_FAILURE() << "Accepted: " << layers;
+    }
+    catch (const cv::Exception& e)
+    {
+        EXPECT_EQ(code, e.code) << layers << "\n" << e.err;
+        EXPECT_NE(std::string::npos, e.err.find(message)) << layers << "\n" << e.err;
+    }
+}
+
+#define DARKNET_POOL "[maxpool]\nsize=1\nstride=1\n"
+#define DARKNET_CONV(filters, size) "[convolutional]\nfilters=" #filters "\nsize=" #size "\n"
+
+TEST(Test_Darknet, rejects_malformed_cfg_and_weights)
+{
+    const int P = Error::StsParseError;
+    const int A = Error::StsAssert;
+    const struct
+    {
+        int code;
+        int width;
+        int height;
+        int channels;
+        const char* layers;
+    } cases[] = {
+        {P, 4, 4, 1, ""},
+        {P, 4, 4, 1, "[dropout]\n"},
+        {A, 4, 4, 4, DARKNET_CONV(4, 1) "groups=-2\n"},
+        {A, 4, 4, 1, DARKNET_CONV(1, 5)},
+        {A, 4, 4, 1, "[maxpool]\nsize=0\nstride=1\n"},
+        {A, 8, 1, 1, "[maxpool]\nsize=2\nstride=1\npadding=0\n"},
+        {A, 1, 8, 1, "[maxpool]\nsize=2\nstride=1\npadding=0\n"},
+        {A, 4, INT_MAX, 1, DARKNET_POOL "padding=1\n"},
+        {A, INT_MAX, 4, 1, DARKNET_POOL "padding=1\n"},
+        {P, 46341, 46341, 1, DARKNET_POOL "[connected]\noutput=1\n"},
+        {A, 4, 4, 1, "[reorg]\nstride=0\n"},
+        {A, 46341, 46341, 1, "[reorg]\nstride=46341\n"},
+        {A, 4, 4, 536870912, "[reorg]\nstride=2\n"},
+        {A, 4, 1, 1, "[reorg]\nstride=2\n"},
+        {A, 1, 4, 1, "[reorg]\nstride=2\n"},
+        {A, 4, 4, 1, "[upsample]\nstride=0\n"},
+        {A, 4, 1073741824, 1, "[upsample]\nstride=2\n"},
+        {A, 1073741824, 4, 1, "[upsample]\nstride=2\n"},
+        {A, 1, 1, 1, DARKNET_CONV(6, 1) "[region]\nanchors=1,2\nnum=1073741824\nclasses=1\n"},
+        {A, 1, 1, 1, DARKNET_CONV(6, 1) "[yolo]\nmask=0\nanchors=1,2\nnum=1073741824\nclasses=1\n"},
+        {P, 1, 1, 1, DARKNET_POOL DARKNET_POOL "[route]\nlayers=2\n"},
+        {P, 1, 1, 1, DARKNET_POOL DARKNET_POOL "[route]\nlayers=-3\n"},
+        {A, 1, 1, 1073741824, DARKNET_POOL "[route]\nlayers=0,0\n"},
+        {P, 2, 2, 4, DARKNET_POOL "[route]\nlayers=0\ngroups=0\n"},
+        {P, 2, 2, 3, DARKNET_POOL "[route]\nlayers=0\ngroups=2\n"},
+        {P, 2, 2, 4, DARKNET_POOL "[route]\nlayers=0\ngroups=2\ngroup_id=2\n"},
+        {P, 2, 2, 4, DARKNET_POOL "[route]\nlayers=0\ngroups=2\ngroup_id=-1\n"},
+        {P, 2, 2, 1, DARKNET_CONV(1, 1) DARKNET_CONV(3, 1) "[route]\nlayers=0,1\ngroups=2\n"},
+        {P, 1, 1, 1073741824, DARKNET_POOL "[route]\nlayers=0,0,0,0\ngroups=2\n"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i)
+        expectDarknetError(cases[i].code, "", cases[i].layers, cases[i].width, cases[i].height, cases[i].channels);
+    EXPECT_FALSE(readDarknet(DARKNET_POOL "[connected]\noutput=1\n", 46340, 46340).empty());  // 46340^2 fits int
+
+    const char* badLayers[] = {"x-1", "-1,,0", "2147483648", "-2147483649", "99999999999999999999"};
+    for (size_t i = 0; i < sizeof(badLayers) / sizeof(badLayers[0]); ++i)
+        expectDarknetError(P, "Invalid numeric value", DARKNET_POOL "[route]\nlayers=" +
+                           std::string(badLayers[i]) + "\n", 1, 1, 1);
+    const char* badAnchors[] = {"x,1", "1,nan", "1,inf", "1e400,1", "1e-400,1", "1e39,1", "1e-50,1"};
+    for (size_t i = 0; i < sizeof(badAnchors) / sizeof(badAnchors[0]); ++i)
+        expectDarknetError(P, "Invalid numeric value", DARKNET_CONV(6, 1) "[region]\nnum=1\nclasses=1\nanchors=" +
+                           std::string(badAnchors[i]) + "\n", 1, 1, 1);
+    const char* fromLayers[] = {"shortcut", "scale_channels", "sam"};
+    const char* badFrom[] = {"-3", "2", "", "0,1"};
+    for (size_t i = 0; i < 3 * 4; ++i)
+        expectDarknetError(P, "'from' layer index", DARKNET_POOL DARKNET_POOL "[" + std::string(fromLayers[i / 4]) +
+                           "]\nfrom=" + badFrom[i % 4] + "\n", 1, 1, 1);
+
+    // Weights that end inside the version header, inside the 64-bit 'seen' (also when major * 10
+    // overflows int), and before the convolution weights.
+    const struct
+    {
+        int bytes;
+        int32_t major;
+        const char* layers;
+    } truncated[] = {
+        {10, 0, DARKNET_POOL},
+        {16, 0, DARKNET_POOL},
+        {16, 214748365, DARKNET_POOL},
+        {20, 0, DARKNET_CONV(1, 1)}
+    };
+    for (size_t i = 0; i < 4; ++i)
+    {
+        std::vector<char> weights = darknetWeights(std::vector<float>());
+        std::memcpy(&weights[0], &truncated[i].major, sizeof(int32_t));
+        weights.resize(truncated[i].bytes);
+        expectDarknetError(P, "Failed to parse", truncated[i].layers, 4, 4, 1, weights);
+    }
+    EXPECT_THROW(readNetFromDarknet(std::vector<uchar>(), std::vector<uchar>()), cv::Exception);
+}
+
+TEST(Test_Darknet, forward_valid_layer_shapes)
+{
+    // Inputs and weights are all ones. A 3x3 convolution is only valid on the 4x4 output of layer 0.
+    const struct
+    {
+        int width;
+        int height;
+        const char* layers;
+        int weights;
+        int channels;
+        float value;
+    } cases[] = {
+        {4, 4, DARKNET_CONV(1, 1) "[dropout]\n[cost]\n", 2, 1, 2.f},
+        {4, 4, "[reorg]\nstride=2\n", -1, 4, 1.f},
+        {4, 1, "[connected]\noutput=3\n", 15, 3, 5.f},
+        {4, 4, DARKNET_CONV(1, 1) "[maxpool]\nsize=2\nstride=2\n[connected]\noutput=1\n", 7, 1, 9.f},
+        {4, 4, DARKNET_CONV(1, 1) "[maxpool]\nsize=2\nstride=2\n[route]\nlayers=-2\n" DARKNET_CONV(1, 3), 12, 1, 19.f},
+        {4, 4, DARKNET_CONV(1, 1) "[avgpool]\n[scale_channels]\nfrom=-2\n" DARKNET_CONV(1, 3), 12, 1, 37.f},
+        {1, 1, DARKNET_POOL DARKNET_POOL "[route]\nlayers=1\n", -1, 1, 1.f},
+        {1, 1, DARKNET_POOL DARKNET_POOL "[route]\nlayers=-2\n", -1, 1, 1.f},
+        {1, 1, DARKNET_POOL DARKNET_POOL "[route]\nlayers= 0 , -1x ,\t\n", -1, 2, 1.f},
+        {2, 2, DARKNET_CONV(4, 1) "[route]\nlayers=0\ngroups=2\ngroup_id=1\n" DARKNET_CONV(1, 1), 11, 1, 5.f},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i)
+    {
+        SCOPED_TRACE(cases[i].layers);
+        const std::vector<char> weights = cases[i].weights < 0 ? std::vector<char>()
+                                        : darknetWeights(std::vector<float>(cases[i].weights, 1.0f));
+        Net net = readDarknet(cases[i].layers, cases[i].width, cases[i].height, 1, weights);
+        const Mat out = forwardDarknet(net, cases[i].width, cases[i].height);
+        EXPECT_EQ(cases[i].channels, out.size[1]);
+        EXPECT_NEAR(cases[i].value, out.ptr<float>()[0], 1e-5);
+        EXPECT_NEAR(cases[i].value, out.ptr<float>()[out.total() - 1], 1e-5);
+    }
+
+    // 'from' picks layer 0 (value 1) or layer 1 (logistic(1)); shortcut adds, the others multiply.
+    const float logistic = 1.0f / (1.0f + std::exp(-1.0f));
+    const char* fromLayers[] = {"shortcut", "scale_channels", "sam"};
+    const struct
+    {
+        const char* from;
+        float value;
+    } froms[] = {
+        {"-2", 1.0f},
+        {"1", logistic},
+        {"0x", 1.0f}
+    };
+    for (size_t i = 0; i < 3 * 3; ++i)
+    {
+        const std::string layer = fromLayers[i / 3];
+        const Mat out = forwardDarknet(readDarknet(DARKNET_POOL DARKNET_POOL "activation=logistic\n[" + layer +
+                                                   "]\nfrom=" + froms[i % 3].from + "\n", 1, 1), 1, 1);
+        const float value = froms[i % 3].value;
+        EXPECT_NEAR(layer == "shortcut" ? logistic + value : logistic * value, out.ptr<float>()[0], 1e-5) << layer;
+    }
+}
+
+// [connected] flattens all 2*H*W outputs of the 2-filter conv_0, while [route] back to conv_0
+// still sees 2 channels of HxW, so conv_3 gives 2 * 2 + 1 = 5.
+TEST(Test_Darknet, connected_keeps_route_channels_and_flattens_spatial_input)
+{
+    const int sizes[][2] = {
+        {1, 4},
+        {4, 1},
+        {2, 2},
+        {1, 1}
+    };
+    for (size_t i = 0; i < 4; ++i)
+    {
+        const int height = sizes[i][0];
+        const int width = sizes[i][1];
+        const int flat = 2 * height * width;
+        Net net = readDarknet(DARKNET_CONV(2, 1) "[connected]\noutput=3\n[route]\nlayers=0\n" DARKNET_CONV(1, 1),
+                              width, height, 1, darknetWeights(std::vector<float>(10 + 3 * flat, 1.0f)));
+        const Mat fc = forwardDarknet(net, width, height, "fullyConnected_1");
+        const Mat conv = forwardDarknet(net, width, height, "conv_3");
+        EXPECT_EQ(3, fc.size[1]);
+        EXPECT_NEAR(2.0f * flat + 1.0f, fc.ptr<float>()[2], 1e-5);
+        ASSERT_EQ(4, conv.dims);
+        EXPECT_EQ(height, conv.size[2]);
+        EXPECT_EQ(width, conv.size[3]);
+        EXPECT_NEAR(5.0f, conv.ptr<float>()[height * width - 1], 1e-5);
+    }
+}
+
+// conv_0 gives channels [1, 2] and conv_1 [10, 20, 30, 40]. With groups=2, group_id=1 the route
+// takes [2] and [30, 40] in `layers` order, conv_5 weighs them by [1, 2, 3] plus bias 1, and the
+// trailing route checks that the layer numbering after the per-input slices is unchanged.
+TEST(Test_Darknet, route_grouped_multi_input_slices_each_source)
+{
+    const float values[] = {0, 0, 1, 2,  0, 0, 0, 0, 10, 0, 20, 0, 30, 0, 40, 0,  1, 1, 2, 3};
+    const struct
+    {
+        const char* layers;
+        float c0;
+        float c1;
+        float c2;
+    } cases[] = {
+        {"0,1", 2, 30, 40},
+        {"1,0", 30, 40, 2}
+    };
+    for (size_t i = 0; i < 2; ++i)
+    {
+        Net net = readDarknet(DARKNET_CONV(2, 1) DARKNET_CONV(4, 1) "[route]\nlayers=" + std::string(cases[i].layers) +
+                              "\ngroups=2\ngroup_id=1\n" DARKNET_CONV(1, 1) "[route]\nlayers=3\n", 2, 2, 1,
+                              darknetWeights(std::vector<float>(values, values + 20)));
+        const Mat route = forwardDarknet(net, 2, 2, "concat_4");
+        ASSERT_EQ(3, route.size[1]);
+        EXPECT_NEAR(cases[i].c0, route.ptr<float>(0, 0)[0], 1e-5);
+        EXPECT_NEAR(cases[i].c1, route.ptr<float>(0, 1)[0], 1e-5);
+        EXPECT_NEAR(cases[i].c2, route.ptr<float>(0, 2)[3], 1e-5);
+        const float conv = 1 + cases[i].c0 + 2 * cases[i].c1 + 3 * cases[i].c2;
+        EXPECT_NEAR(conv, forwardDarknet(net, 2, 2, "conv_5").ptr<float>()[3], 1e-5);
+        EXPECT_NEAR(conv, forwardDarknet(net, 2, 2, "identity_6").ptr<float>()[0], 1e-5);
+    }
+}
+
+TEST(Test_Darknet, anchors_and_mask_accept_numeric_prefix)
+{
+    const struct
+    {
+        const char* layer;
+        int num;
+        const char* anchors;
+        const char* mask;
+        float first;
+        float second;
+    } cases[] = {
+        {"region", 1, " 1.5 , 2e0 \t", "", 1.5f, 2.f},
+        {"yolo", 1, " 1.5 , 2e0 \t", " 0 \t", 1.5f, 2.f},
+        {"region", 1, "1e1px,.5units", "", 10.f, .5f},
+        {"yolo", 1, "1e1px,.5units", "0", 10.f, .5f},
+        {"region", 1, "1e+,0tail", "", 1.f, 0.f},
+        {"yolo", 2, "2,3,5,7", "1x", 5.f, 7.f},
+        {"region", 1, "1.25.75,.5units", "", 1.25f, .5f},
+    };
+    // A comma-decimal LC_NUMERIC stops strtod at '.', which the importer parses again with ','.
+    const char* currentLocale = std::setlocale(LC_NUMERIC, NULL);
+    ASSERT_TRUE(currentLocale != NULL);
+    struct NumericLocaleGuard
+    {
+        std::string savedLocale;
+        ~NumericLocaleGuard()
+        {
+            EXPECT_TRUE(std::setlocale(LC_NUMERIC, savedLocale.c_str()) != NULL);
+        }
+    } guard = {currentLocale};
+    const char* locales[] = {"C", "de_DE.UTF-8", "fr_FR.UTF-8", "German_Germany.1252"};
+    for (size_t l = 0; l < sizeof(locales) / sizeof(locales[0]); ++l)
+    {
+        if (!std::setlocale(LC_NUMERIC, locales[l]))
+            continue;
+        for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i)
+        {
+            SCOPED_TRACE(format("%s %s", locales[l], cases[i].anchors));
+            const String layer = format("[%s]\nclasses=1\nnum=%d\nsoftmax=1\nanchors=%s\nmask=%s\n",
+                                        cases[i].layer, cases[i].num, cases[i].anchors, cases[i].mask);
+            Net net = readDarknet(DARKNET_CONV(6, 1) + layer, 1, 1, 1,
+                                  darknetWeights(std::vector<float>(12)));
+            const Mat& anchors = net.getLayer(cases[i].layer[0] == 'y' ? "yolo_1" : "detection_out")->blobs[0];
+            ASSERT_EQ((size_t)2, anchors.total());
+            EXPECT_FLOAT_EQ(cases[i].first, anchors.ptr<float>()[0]);
+            EXPECT_FLOAT_EQ(cases[i].second, anchors.ptr<float>()[1]);
+        }
+        expectDarknetError(Error::StsParseError, "Invalid numeric value",
+                           DARKNET_CONV(6, 1) "[region]\nnum=1\nclasses=1\nsoftmax=1\nanchors=0.5e-999,1\n", 1, 1, 1);
+    }
+}
+
+#undef DARKNET_CONV
+#undef DARKNET_POOL
 
 }} // namespace
