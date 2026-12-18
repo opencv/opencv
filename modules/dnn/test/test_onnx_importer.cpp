@@ -1503,6 +1503,15 @@ TEST_P(Test_ONNX_layers, Constant)
     testONNXModels("constant");
 }
 
+// Constant value_int and value_ints are int64: values outside the int32 range must be kept as they are
+TEST_P(Test_ONNX_layers, Constant_int64)
+{
+    if (backend == DNN_BACKEND_INFERENCE_ENGINE_NGRAPH)
+        applyTestTag(CV_TEST_TAG_DNN_SKIP_IE_NGRAPH); // OpenVINO uses int32 precision for int64 operations
+    testONNXModels("constant_value_int_large");
+    testONNXModels("constant_value_ints_large");
+}
+
 TEST_P(Test_ONNX_layers, Padding)
 {
 #if defined(INF_ENGINE_RELEASE) && INF_ENGINE_VER_MAJOR_LT(2019010000)
