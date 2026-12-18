@@ -194,25 +194,65 @@ TEST(Imgcodecs_SunRaster, ras_format_rgb_24bpp_and_32bpp)
 
 TEST(Imgcodecs_SunRaster, ras_byte_encoded_8bpp)
 {
-    const int W = 4, H = 2;
-    // 8-bpp RAS_BYTE_ENCODED (2)
-    // Row 0: RLE run of 4 pixels of value 42 (0x80, 3, 42)
-    // Row 1: RLE run of 4 pixels of value 99 (0x80, 3, 99)
-    const std::vector<uint8_t> rleData = {
-        0x80, 3, 42,
-        0x80, 3, 99
-    };
-    auto buf = makeSunRasHeader(W, H, 8, static_cast<uint32_t>(rleData.size()),
-                                /*RAS_BYTE_ENCODED*/ 2, /*RMT_NONE*/ 0, 0);
-    buf.insert(buf.end(), rleData.begin(), rleData.end());
+    // 1. Even width (4x2) with literal rows (including escaped 0x80 -> 0x80, 0x00)
+    {
+        const int W = 4, H = 2;
+        const std::vector<uint8_t> rleData = {
+            10, 20, 0x80, 0x00, 30,
+            40, 50, 60, 70
+        };
+        auto buf = makeSunRasHeader(W, H, 8, static_cast<uint32_t>(rleData.size()),
+                                    /*RAS_BYTE_ENCODED*/ 2, /*RMT_NONE*/ 0, 0);
+        buf.insert(buf.end(), rleData.begin(), rleData.end());
 
-    cv::Mat result = cv::imdecode(buf, cv::IMREAD_GRAYSCALE);
-    ASSERT_FALSE(result.empty());
-    EXPECT_EQ(result.size(), cv::Size(W, H));
-    EXPECT_EQ(result.at<uint8_t>(0, 0), 42);
-    EXPECT_EQ(result.at<uint8_t>(0, 3), 42);
-    EXPECT_EQ(result.at<uint8_t>(1, 0), 99);
-    EXPECT_EQ(result.at<uint8_t>(1, 3), 99);
+        cv::Mat result = cv::imdecode(buf, cv::IMREAD_GRAYSCALE);
+        ASSERT_FALSE(result.empty());
+        EXPECT_EQ(result.size(), cv::Size(W, H));
+        EXPECT_EQ(result.at<uint8_t>(0, 0), 10);
+        EXPECT_EQ(result.at<uint8_t>(0, 2), 0x80);
+        EXPECT_EQ(result.at<uint8_t>(0, 3), 30);
+        EXPECT_EQ(result.at<uint8_t>(1, 0), 40);
+        EXPECT_EQ(result.at<uint8_t>(1, 3), 70);
+    }
+
+    // 2. Odd width (3x2) run-encoded with 16-bit scanline padding byte
+    {
+        const int W = 3, H = 2;
+        const std::vector<uint8_t> rleData = {
+            0x80, 2, 9, 0x00,
+            0x80, 2, 9, 0x00
+        };
+        auto buf = makeSunRasHeader(W, H, 8, static_cast<uint32_t>(rleData.size()),
+                                    /*RAS_BYTE_ENCODED*/ 2, /*RMT_NONE*/ 0, 0);
+        buf.insert(buf.end(), rleData.begin(), rleData.end());
+
+        cv::Mat result = cv::imdecode(buf, cv::IMREAD_GRAYSCALE);
+        ASSERT_FALSE(result.empty());
+        EXPECT_EQ(result.size(), cv::Size(W, H));
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x)
+                EXPECT_EQ(result.at<uint8_t>(y, x), 9) << "y=" << y << " x=" << x;
+    }
+
+    // 3. Even width (4x2) run-encoded
+    {
+        const int W = 4, H = 2;
+        const std::vector<uint8_t> rleData = {
+            0x80, 3, 42,
+            0x80, 3, 99
+        };
+        auto buf = makeSunRasHeader(W, H, 8, static_cast<uint32_t>(rleData.size()),
+                                    /*RAS_BYTE_ENCODED*/ 2, /*RMT_NONE*/ 0, 0);
+        buf.insert(buf.end(), rleData.begin(), rleData.end());
+
+        cv::Mat result = cv::imdecode(buf, cv::IMREAD_GRAYSCALE);
+        ASSERT_FALSE(result.empty());
+        EXPECT_EQ(result.size(), cv::Size(W, H));
+        EXPECT_EQ(result.at<uint8_t>(0, 0), 42);
+        EXPECT_EQ(result.at<uint8_t>(0, 3), 42);
+        EXPECT_EQ(result.at<uint8_t>(1, 0), 99);
+        EXPECT_EQ(result.at<uint8_t>(1, 3), 99);
+    }
 }
 
 }} // namespace opencv_test
