@@ -30,11 +30,17 @@ vecsplit_( const T* src, T** dst, int len, int cn )
     int r2 = cn > 2 ? (int)((size_t)(void*)dst[2] % (VECSZ*sizeof(T))) : r0;
     int r3 = cn > 3 ? (int)((size_t)(void*)dst[3] % (VECSZ*sizeof(T))) : r0;
 
-    hal::StoreMode mode = hal::STORE_ALIGNED_NOCACHE;
+    // Non-temporal stores pay off on long rows and on rows that own their cache lines. Elsewhere the cached stores
+    // at the row ends, or those of the neighbouring row, hit the same lines, which is up to 16 times slower.
+    const size_t addr = (size_t)(void*)dst0 | (size_t)(void*)dst1 |
+                        (cn > 2 ? (size_t)(void*)dst[2] : 0) | (cn > 3 ? (size_t)(void*)dst[3] : 0);
+    const bool stream = (size_t)len*cn*sizeof(T) >= (1 << 15) || (addr | (len*sizeof(T))) % 64 == 0;
+
+    hal::StoreMode mode = stream ? hal::STORE_ALIGNED_NOCACHE : hal::STORE_UNALIGNED;
     if( (r0|r1|r2|r3) != 0 )
     {
         mode = hal::STORE_UNALIGNED;
-        if( r0 == r1 && r0 == r2 && r0 == r3 && r0 % sizeof(T) == 0 && len > VECSZ*2 )
+        if( stream && r0 == r1 && r0 == r2 && r0 == r3 && r0 % sizeof(T) == 0 && len > VECSZ*2 )
             i0 = VECSZ - (r0 / sizeof(T));
     }
 

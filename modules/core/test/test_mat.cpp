@@ -3825,4 +3825,49 @@ TEST(Core_Mat, ScalarChannelsCheck)
     EXPECT_THROW(m8u = Scalar::all(1), cv::Exception);
 }
 
+typedef testing::TestWithParam<tuple<int, int, int, int> > Core_SplitMerge_Rows;
+
+// Rows of every length class of the vectorized split and merge, starting at every kind of address.
+TEST_P(Core_SplitMerge_Rows, roi)
+{
+    const int depth = get<0>(GetParam()), cn = get<1>(GetParam());
+    const int width = get<2>(GetParam()), offset = get<3>(GetParam());
+    const int type = CV_MAKETYPE(depth, cn), rows = 3;
+    const Rect roi(offset, 1, width, rows);
+
+    Mat parent(rows + 2, width + 65, type);
+    theRNG().fill(parent, RNG::UNIFORM, 0, 100);
+    const Mat src = parent(roi);
+
+    std::vector<Mat> parents(cn), planes(cn);
+    for (int c = 0; c < cn; c++)
+    {
+        parents[c] = Mat(rows + 2, width + 65, depth, Scalar::all(101));
+        planes[c] = parents[c](roi);
+    }
+    cv::split(src, planes);
+
+    for (int c = 0; c < cn; c++)
+    {
+        Mat expected(parents[c].size(), depth, Scalar::all(101)), plane;
+        cv::extractChannel(src, plane, c);
+        plane.copyTo(expected(roi));
+        EXPECT_EQ(0, cvtest::norm(expected, parents[c], NORM_INF)) << "plane " << c;
+    }
+
+    Mat merged(parent.size(), type, Scalar::all(101));
+    Mat merged_roi = merged(roi);
+    cv::merge(planes, merged_roi);
+
+    Mat expected(parent.size(), type, Scalar::all(101));
+    src.copyTo(expected(roi));
+    EXPECT_EQ(0, cvtest::norm(expected, merged, NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_SplitMerge_Rows, testing::Combine(
+    testing::Values(CV_8U, CV_16U, CV_32F, CV_64F),
+    testing::Values(2, 3, 4),
+    testing::Values(1, 31, 64, 200, 224, 720, 4096, 8192, 16411),
+    testing::Values(0, 1, 16, 33)));
+
 }} // namespace
