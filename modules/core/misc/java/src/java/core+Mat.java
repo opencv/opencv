@@ -97,12 +97,12 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::Mat(m, rowRange, colRange)
     public Mat(Mat m, Range rowRange, Range colRange) {
-        super(n_Mat(m.nativeObj, rowRange.start, rowRange.end, colRange.start, colRange.end));
+        super(createSubmat(m, rowRange, colRange));
     }
 
     // javadoc: Mat::Mat(m, rowRange)
     public Mat(Mat m, Range rowRange) {
-        super(n_Mat(m.nativeObj, rowRange.start, rowRange.end));
+        super(createSubmat(m, rowRange));
     }
 
     //
@@ -111,7 +111,7 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::Mat(m, ranges)
     public Mat(Mat m, Range[] ranges) {
-        super(n_Mat(m.nativeObj, ranges));
+        super(createSubmat(m, ranges));
     }
 
     //
@@ -120,7 +120,7 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::Mat(m, roi)
     public Mat(Mat m, Rect roi) {
-        super(n_Mat(m.nativeObj, roi.y, roi.y + roi.height, roi.x, roi.x + roi.width));
+        super(createSubmat(m, roi));
     }
 
     //
@@ -129,7 +129,11 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::adjustROI(dtop, dbottom, dleft, dright)
     public Mat adjustROI(int dtop, int dbottom, int dleft, int dright) {
-        return new Mat(n_adjustROI(nativeObj, dtop, dbottom, dleft, dright));
+        try {
+            return new Mat(n_adjustROI(nativeObj, dtop, dbottom, dleft, dright));
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     //
@@ -138,12 +142,22 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::assignTo(m, type)
     public void assignTo(Mat m, int type) {
-        n_assignTo(nativeObj, m.nativeObj, type);
+        try {
+            n_assignTo(nativeObj, m.nativeObj, type);
+        } finally {
+            CleanableMat.reachabilityFence(this);
+            CleanableMat.reachabilityFence(m);
+        }
     }
 
     // javadoc: Mat::assignTo(m)
     public void assignTo(Mat m) {
-        n_assignTo(nativeObj, m.nativeObj);
+        try {
+            n_assignTo(nativeObj, m.nativeObj);
+        } finally {
+            CleanableMat.reachabilityFence(this);
+            CleanableMat.reachabilityFence(m);
+        }
     }
 
     //
@@ -152,7 +166,11 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::channels()
     public int channels() {
-        return n_channels(nativeObj);
+        try {
+            return n_channels(nativeObj);
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     //
@@ -162,17 +180,29 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::checkVector(elemChannels, depth, requireContinuous)
     public int checkVector(int elemChannels, int depth, boolean requireContinuous) {
-        return n_checkVector(nativeObj, elemChannels, depth, requireContinuous);
+        try {
+            return n_checkVector(nativeObj, elemChannels, depth, requireContinuous);
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     // javadoc: Mat::checkVector(elemChannels, depth)
     public int checkVector(int elemChannels, int depth) {
-        return n_checkVector(nativeObj, elemChannels, depth);
+        try {
+            return n_checkVector(nativeObj, elemChannels, depth);
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     // javadoc: Mat::checkVector(elemChannels)
     public int checkVector(int elemChannels) {
-        return n_checkVector(nativeObj, elemChannels);
+        try {
+            return n_checkVector(nativeObj, elemChannels);
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     //
@@ -181,7 +211,11 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::clone()
     public Mat clone() {
-        return new Mat(n_clone(nativeObj));
+        try {
+            return new Mat(n_clone(nativeObj));
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     //
@@ -190,7 +224,11 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::col(x)
     public Mat col(int x) {
-        return new Mat(n_col(nativeObj, x));
+        try {
+            return new Mat(n_col(nativeObj, x));
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     //
@@ -199,7 +237,11 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::colRange(startcol, endcol)
     public Mat colRange(int startcol, int endcol) {
-        return new Mat(n_colRange(nativeObj, startcol, endcol));
+        try {
+            return new Mat(n_colRange(nativeObj, startcol, endcol));
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     //
@@ -208,7 +250,11 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::colRange(r)
     public Mat colRange(Range r) {
-        return new Mat(n_colRange(nativeObj, r.start, r.end));
+        try {
+            return new Mat(n_colRange(nativeObj, r.start, r.end));
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     //
@@ -217,7 +263,11 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::dims()
     public int dims() {
-        return n_dims(nativeObj);
+        try {
+            return n_dims(nativeObj);
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     //
@@ -226,7 +276,11 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::cols()
     public int cols() {
-        return n_cols(nativeObj);
+        try {
+            return n_cols(nativeObj);
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     //
@@ -236,17 +290,32 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::convertTo(m, rtype, alpha, beta)
     public void convertTo(Mat m, int rtype, double alpha, double beta) {
-        n_convertTo(nativeObj, m.nativeObj, rtype, alpha, beta);
+        try {
+            n_convertTo(nativeObj, m.nativeObj, rtype, alpha, beta);
+        } finally {
+            CleanableMat.reachabilityFence(this);
+            CleanableMat.reachabilityFence(m);
+        }
     }
 
     // javadoc: Mat::convertTo(m, rtype, alpha)
     public void convertTo(Mat m, int rtype, double alpha) {
-        n_convertTo(nativeObj, m.nativeObj, rtype, alpha);
+        try {
+            n_convertTo(nativeObj, m.nativeObj, rtype, alpha);
+        } finally {
+            CleanableMat.reachabilityFence(this);
+            CleanableMat.reachabilityFence(m);
+        }
     }
 
     // javadoc: Mat::convertTo(m, rtype)
     public void convertTo(Mat m, int rtype) {
-        n_convertTo(nativeObj, m.nativeObj, rtype);
+        try {
+            n_convertTo(nativeObj, m.nativeObj, rtype);
+        } finally {
+            CleanableMat.reachabilityFence(this);
+            CleanableMat.reachabilityFence(m);
+        }
     }
 
     //
@@ -255,7 +324,12 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::copyTo(m)
     public void copyTo(Mat m) {
-        n_copyTo(nativeObj, m.nativeObj);
+        try {
+            n_copyTo(nativeObj, m.nativeObj);
+        } finally {
+            CleanableMat.reachabilityFence(this);
+            CleanableMat.reachabilityFence(m);
+        }
     }
 
     //
@@ -264,7 +338,13 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::copyTo(m, mask)
     public void copyTo(Mat m, Mat mask) {
-        n_copyTo(nativeObj, m.nativeObj, mask.nativeObj);
+        try {
+            n_copyTo(nativeObj, m.nativeObj, mask.nativeObj);
+        } finally {
+            CleanableMat.reachabilityFence(this);
+            CleanableMat.reachabilityFence(m);
+            CleanableMat.reachabilityFence(mask);
+        }
     }
 
     //
@@ -273,7 +353,11 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::create(rows, cols, type)
     public void create(int rows, int cols, int type) {
-        n_create(nativeObj, rows, cols, type);
+        try {
+            n_create(nativeObj, rows, cols, type);
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     //
@@ -282,7 +366,11 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::create(size, type)
     public void create(Size size, int type) {
-        n_create(nativeObj, size.width, size.height, type);
+        try {
+            n_create(nativeObj, size.width, size.height, type);
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     //
@@ -291,7 +379,11 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::create(sizes, type)
     public void create(int[] sizes, int type) {
-        n_create(nativeObj, sizes.length, sizes, type);
+        try {
+            n_create(nativeObj, sizes.length, sizes, type);
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     //
@@ -300,7 +392,12 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::copySize(m)
     public void copySize(Mat m) {
-        n_copySize(nativeObj, m.nativeObj);
+        try {
+            n_copySize(nativeObj, m.nativeObj);
+        } finally {
+            CleanableMat.reachabilityFence(this);
+            CleanableMat.reachabilityFence(m);
+        }
     }
 
     //
@@ -309,7 +406,12 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::cross(m)
     public Mat cross(Mat m) {
-        return new Mat(n_cross(nativeObj, m.nativeObj));
+        try {
+            return new Mat(n_cross(nativeObj, m.nativeObj));
+        } finally {
+            CleanableMat.reachabilityFence(this);
+            CleanableMat.reachabilityFence(m);
+        }
     }
 
     //
@@ -318,7 +420,11 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::dataAddr()
     public long dataAddr() {
-        return n_dataAddr(nativeObj);
+        try {
+            return n_dataAddr(nativeObj);
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     //
@@ -327,7 +433,11 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::depth()
     public int depth() {
-        return n_depth(nativeObj);
+        try {
+            return n_depth(nativeObj);
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     //
@@ -336,12 +446,20 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::diag(d)
     public Mat diag(int d) {
-        return new Mat(n_diag(nativeObj, d));
+        try {
+            return new Mat(n_diag(nativeObj, d));
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     // javadoc: Mat::diag()
     public Mat diag() {
-        return new Mat(n_diag(nativeObj, 0));
+        try {
+            return new Mat(n_diag(nativeObj, 0));
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     //
@@ -350,7 +468,11 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::diag(d)
     public static Mat diag(Mat d) {
-        return new Mat(n_diag(d.nativeObj));
+        try {
+            return new Mat(n_diag(d.nativeObj));
+        } finally {
+            CleanableMat.reachabilityFence(d);
+        }
     }
 
     //
@@ -359,7 +481,12 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::dot(m)
     public double dot(Mat m) {
-        return n_dot(nativeObj, m.nativeObj);
+        try {
+            return n_dot(nativeObj, m.nativeObj);
+        } finally {
+            CleanableMat.reachabilityFence(this);
+            CleanableMat.reachabilityFence(m);
+        }
     }
 
     //
@@ -368,7 +495,11 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::elemSize()
     public long elemSize() {
-        return n_elemSize(nativeObj);
+        try {
+            return n_elemSize(nativeObj);
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     //
@@ -377,7 +508,11 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::elemSize1()
     public long elemSize1() {
-        return n_elemSize1(nativeObj);
+        try {
+            return n_elemSize1(nativeObj);
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     //
@@ -386,7 +521,11 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::empty()
     public boolean empty() {
-        return n_empty(nativeObj);
+        try {
+            return n_empty(nativeObj);
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     //
@@ -413,12 +552,20 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::inv(method)
     public Mat inv(int method) {
-        return new Mat(n_inv(nativeObj, method));
+        try {
+            return new Mat(n_inv(nativeObj, method));
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     // javadoc: Mat::inv()
     public Mat inv() {
-        return new Mat(n_inv(nativeObj));
+        try {
+            return new Mat(n_inv(nativeObj));
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     //
@@ -427,7 +574,11 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::isContinuous()
     public boolean isContinuous() {
-        return n_isContinuous(nativeObj);
+        try {
+            return n_isContinuous(nativeObj);
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     //
@@ -436,7 +587,11 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::isSubmatrix()
     public boolean isSubmatrix() {
-        return n_isSubmatrix(nativeObj);
+        try {
+            return n_isSubmatrix(nativeObj);
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     //
@@ -447,7 +602,11 @@ public class Mat extends CleanableMat {
     public void locateROI(Size wholeSize, Point ofs) {
         double[] wholeSize_out = new double[2];
         double[] ofs_out = new double[2];
-        locateROI_0(nativeObj, wholeSize_out, ofs_out);
+        try {
+            locateROI_0(nativeObj, wholeSize_out, ofs_out);
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
         if (wholeSize != null) {
             wholeSize.width = wholeSize_out[0];
             wholeSize.height = wholeSize_out[1];
@@ -469,7 +628,12 @@ public class Mat extends CleanableMat {
      * @return reference to a new Mat object
      */
     public Mat mul(Mat m, double scale) {
-        return new Mat(n_mul(nativeObj, m.nativeObj, scale));
+        try {
+            return new Mat(n_mul(nativeObj, m.nativeObj, scale));
+        } finally {
+            CleanableMat.reachabilityFence(this);
+            CleanableMat.reachabilityFence(m);
+        }
     }
 
     /**
@@ -478,7 +642,12 @@ public class Mat extends CleanableMat {
     * @return reference to a new Mat object
     */
     public Mat mul(Mat m) {
-        return new Mat(n_mul(nativeObj, m.nativeObj));
+        try {
+            return new Mat(n_mul(nativeObj, m.nativeObj));
+        } finally {
+            CleanableMat.reachabilityFence(this);
+            CleanableMat.reachabilityFence(m);
+        }
     }
 
     /**
@@ -488,7 +657,12 @@ public class Mat extends CleanableMat {
     * @return reference to a new Mat object
     */
     public Mat matMul(Mat m) {
-        return new Mat(n_matMul(nativeObj, m.nativeObj));
+        try {
+            return new Mat(n_matMul(nativeObj, m.nativeObj));
+        } finally {
+            CleanableMat.reachabilityFence(this);
+            CleanableMat.reachabilityFence(m);
+        }
     }
 
     //
@@ -524,7 +698,12 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::push_back(m)
     public void push_back(Mat m) {
-        n_push_back(nativeObj, m.nativeObj);
+        try {
+            n_push_back(nativeObj, m.nativeObj);
+        } finally {
+            CleanableMat.reachabilityFence(this);
+            CleanableMat.reachabilityFence(m);
+        }
     }
 
     //
@@ -546,12 +725,20 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::reshape(cn, rows)
     public Mat reshape(int cn, int rows) {
-        return new Mat(n_reshape(nativeObj, cn, rows));
+        try {
+            return new Mat(n_reshape(nativeObj, cn, rows));
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     // javadoc: Mat::reshape(cn)
     public Mat reshape(int cn) {
-        return new Mat(n_reshape(nativeObj, cn));
+        try {
+            return new Mat(n_reshape(nativeObj, cn));
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     //
@@ -560,7 +747,11 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::reshape(cn, newshape)
     public Mat reshape(int cn, int[] newshape) {
-        return new Mat(n_reshape_1(nativeObj, cn, newshape.length, newshape));
+        try {
+            return new Mat(n_reshape_1(nativeObj, cn, newshape.length, newshape));
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     //
@@ -569,7 +760,11 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::row(y)
     public Mat row(int y) {
-        return new Mat(n_row(nativeObj, y));
+        try {
+            return new Mat(n_row(nativeObj, y));
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     //
@@ -578,7 +773,11 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::rowRange(startrow, endrow)
     public Mat rowRange(int startrow, int endrow) {
-        return new Mat(n_rowRange(nativeObj, startrow, endrow));
+        try {
+            return new Mat(n_rowRange(nativeObj, startrow, endrow));
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     //
@@ -587,7 +786,11 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::rowRange(r)
     public Mat rowRange(Range r) {
-        return new Mat(n_rowRange(nativeObj, r.start, r.end));
+        try {
+            return new Mat(n_rowRange(nativeObj, r.start, r.end));
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     //
@@ -596,7 +799,11 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::rows()
     public int rows() {
-        return n_rows(nativeObj);
+        try {
+            return n_rows(nativeObj);
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     //
@@ -605,7 +812,11 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::operator =(s)
     public Mat setTo(Scalar s) {
-        return new Mat(n_setTo(nativeObj, s.val[0], s.val[1], s.val[2], s.val[3]));
+        try {
+            return new Mat(n_setTo(nativeObj, s.val[0], s.val[1], s.val[2], s.val[3]));
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     //
@@ -614,7 +825,12 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::setTo(value, mask)
     public Mat setTo(Scalar value, Mat mask) {
-        return new Mat(n_setTo(nativeObj, value.val[0], value.val[1], value.val[2], value.val[3], mask.nativeObj));
+        try {
+            return new Mat(n_setTo(nativeObj, value.val[0], value.val[1], value.val[2], value.val[3], mask.nativeObj));
+        } finally {
+            CleanableMat.reachabilityFence(this);
+            CleanableMat.reachabilityFence(mask);
+        }
     }
 
     //
@@ -623,12 +839,23 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::setTo(value, mask)
     public Mat setTo(Mat value, Mat mask) {
-        return new Mat(n_setTo(nativeObj, value.nativeObj, mask.nativeObj));
+        try {
+            return new Mat(n_setTo(nativeObj, value.nativeObj, mask.nativeObj));
+        } finally {
+            CleanableMat.reachabilityFence(this);
+            CleanableMat.reachabilityFence(value);
+            CleanableMat.reachabilityFence(mask);
+        }
     }
 
     // javadoc: Mat::setTo(value)
     public Mat setTo(Mat value) {
-        return new Mat(n_setTo(nativeObj, value.nativeObj));
+        try {
+            return new Mat(n_setTo(nativeObj, value.nativeObj));
+        } finally {
+            CleanableMat.reachabilityFence(this);
+            CleanableMat.reachabilityFence(value);
+        }
     }
 
     //
@@ -637,7 +864,11 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::size()
     public Size size() {
-        return new Size(n_size(nativeObj));
+        try {
+            return new Size(n_size(nativeObj));
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     //
@@ -646,7 +877,11 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::size(int i)
     public int size(int i) {
-        return n_size_i(nativeObj, i);
+        try {
+            return n_size_i(nativeObj, i);
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     //
@@ -655,12 +890,20 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::step1(i)
     public long step1(int i) {
-        return n_step1(nativeObj, i);
+        try {
+            return n_step1(nativeObj, i);
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     // javadoc: Mat::step1()
     public long step1() {
-        return n_step1(nativeObj);
+        try {
+            return n_step1(nativeObj);
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     //
@@ -670,7 +913,11 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::operator()(rowStart, rowEnd, colStart, colEnd)
     public Mat submat(int rowStart, int rowEnd, int colStart, int colEnd) {
-        return new Mat(n_submat_rr(nativeObj, rowStart, rowEnd, colStart, colEnd));
+        try {
+            return new Mat(n_submat_rr(nativeObj, rowStart, rowEnd, colStart, colEnd));
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     //
@@ -679,7 +926,11 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::operator()(rowRange, colRange)
     public Mat submat(Range rowRange, Range colRange) {
-        return new Mat(n_submat_rr(nativeObj, rowRange.start, rowRange.end, colRange.start, colRange.end));
+        try {
+            return new Mat(n_submat_rr(nativeObj, rowRange.start, rowRange.end, colRange.start, colRange.end));
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     //
@@ -688,7 +939,11 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::operator()(ranges[])
     public Mat submat(Range[] ranges) {
-        return new Mat(n_submat_ranges(nativeObj, ranges));
+        try {
+            return new Mat(n_submat_ranges(nativeObj, ranges));
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     //
@@ -697,7 +952,11 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::operator()(roi)
     public Mat submat(Rect roi) {
-        return new Mat(n_submat(nativeObj, roi.x, roi.y, roi.width, roi.height));
+        try {
+            return new Mat(n_submat(nativeObj, roi.x, roi.y, roi.width, roi.height));
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     //
@@ -706,7 +965,11 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::t()
     public Mat t() {
-        return new Mat(n_t(nativeObj));
+        try {
+            return new Mat(n_t(nativeObj));
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     //
@@ -715,7 +978,11 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::total()
     public long total() {
-        return n_total(nativeObj);
+        try {
+            return n_total(nativeObj);
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     //
@@ -724,7 +991,11 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::type()
     public int type() {
-        return n_type(nativeObj);
+        try {
+            return n_type(nativeObj);
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     //
@@ -770,7 +1041,11 @@ public class Mat extends CleanableMat {
 
     // javadoc:Mat::dump()
     public String dump() {
-        return nDump(nativeObj);
+        try {
+            return nDump(nativeObj);
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     // javadoc:Mat::put(row,col,data)
@@ -782,7 +1057,11 @@ public class Mat extends CleanableMat {
                             (data == null ? 0 : data.length) +
                             ") should be multiple of the Mat channels count (" +
                             CvType.channels(t) + ")");
-        return nPutD(nativeObj, row, col, data.length, data);
+        try {
+            return nPutD(nativeObj, row, col, data.length, data);
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     // javadoc:Mat::put(idx,data)
@@ -796,7 +1075,11 @@ public class Mat extends CleanableMat {
                             CvType.channels(t) + ")");
         if (idx.length != dims())
             throw new IllegalArgumentException("Incorrect number of indices");
-        return nPutDIdx(nativeObj, idx, data.length, data);
+        try {
+            return nPutDIdx(nativeObj, idx, data.length, data);
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     // javadoc:Mat::put(row,col,data)
@@ -809,7 +1092,11 @@ public class Mat extends CleanableMat {
                             ") should be multiple of the Mat channels count (" +
                             CvType.channels(t) + ")");
         if (CvType.depth(t) == CvType.CV_32F) {
-            return nPutF(nativeObj, row, col, data.length, data);
+            try {
+                return nPutF(nativeObj, row, col, data.length, data);
+            } finally {
+                CleanableMat.reachabilityFence(this);
+            }
         }
         throw new UnsupportedOperationException("Mat data type is not compatible: " + t);
     }
@@ -826,7 +1113,11 @@ public class Mat extends CleanableMat {
         if (idx.length != dims())
             throw new IllegalArgumentException("Incorrect number of indices");
         if (CvType.depth(t) == CvType.CV_32F) {
-            return nPutFIdx(nativeObj, idx, data.length, data);
+            try {
+                return nPutFIdx(nativeObj, idx, data.length, data);
+            } finally {
+                CleanableMat.reachabilityFence(this);
+            }
         }
         throw new UnsupportedOperationException("Mat data type is not compatible: " + t);
     }
@@ -841,7 +1132,11 @@ public class Mat extends CleanableMat {
                             ") should be multiple of the Mat channels count (" +
                             CvType.channels(t) + ")");
         if (CvType.depth(t) == CvType.CV_32S) {
-            return nPutI(nativeObj, row, col, data.length, data);
+            try {
+                return nPutI(nativeObj, row, col, data.length, data);
+            } finally {
+                CleanableMat.reachabilityFence(this);
+            }
         }
         throw new UnsupportedOperationException("Mat data type is not compatible: " + t);
     }
@@ -858,7 +1153,11 @@ public class Mat extends CleanableMat {
         if (idx.length != dims())
             throw new IllegalArgumentException("Incorrect number of indices");
         if (CvType.depth(t) == CvType.CV_32S) {
-            return nPutIIdx(nativeObj, idx, data.length, data);
+            try {
+                return nPutIIdx(nativeObj, idx, data.length, data);
+            } finally {
+                CleanableMat.reachabilityFence(this);
+            }
         }
         throw new UnsupportedOperationException("Mat data type is not compatible: " + t);
     }
@@ -873,7 +1172,11 @@ public class Mat extends CleanableMat {
                             ") should be multiple of the Mat channels count (" +
                             CvType.channels(t) + ")");
         if (CvType.depth(t) == CvType.CV_16U || CvType.depth(t) == CvType.CV_16S) {
-            return nPutS(nativeObj, row, col, data.length, data);
+            try {
+                return nPutS(nativeObj, row, col, data.length, data);
+            } finally {
+                CleanableMat.reachabilityFence(this);
+            }
         }
         throw new UnsupportedOperationException("Mat data type is not compatible: " + t);
     }
@@ -890,7 +1193,11 @@ public class Mat extends CleanableMat {
         if (idx.length != dims())
             throw new IllegalArgumentException("Incorrect number of indices");
         if (CvType.depth(t) == CvType.CV_16U || CvType.depth(t) == CvType.CV_16S) {
-            return nPutSIdx(nativeObj, idx, data.length, data);
+            try {
+                return nPutSIdx(nativeObj, idx, data.length, data);
+            } finally {
+                CleanableMat.reachabilityFence(this);
+            }
         }
         throw new UnsupportedOperationException("Mat data type is not compatible: " + t);
     }
@@ -905,7 +1212,11 @@ public class Mat extends CleanableMat {
                             ") should be multiple of the Mat channels count (" +
                             CvType.channels(t) + ")");
         if (CvType.depth(t) == CvType.CV_8U || CvType.depth(t) == CvType.CV_8S) {
-            return nPutB(nativeObj, row, col, data.length, data);
+            try {
+                return nPutB(nativeObj, row, col, data.length, data);
+            } finally {
+                CleanableMat.reachabilityFence(this);
+            }
         }
         throw new UnsupportedOperationException("Mat data type is not compatible: " + t);
     }
@@ -922,7 +1233,11 @@ public class Mat extends CleanableMat {
         if (idx.length != dims())
             throw new IllegalArgumentException("Incorrect number of indices");
         if (CvType.depth(t) == CvType.CV_8U || CvType.depth(t) == CvType.CV_8S) {
-            return nPutBIdx(nativeObj, idx, data.length, data);
+            try {
+                return nPutBIdx(nativeObj, idx, data.length, data);
+            } finally {
+                CleanableMat.reachabilityFence(this);
+            }
         }
         throw new UnsupportedOperationException("Mat data type is not compatible: " + t);
     }
@@ -937,7 +1252,11 @@ public class Mat extends CleanableMat {
                             ") should be multiple of the Mat channels count (" +
                             CvType.channels(t) + ")");
         if (CvType.depth(t) == CvType.CV_8U || CvType.depth(t) == CvType.CV_8S) {
-            return nPutBwOffset(nativeObj, row, col, length, offset, data);
+            try {
+                return nPutBwOffset(nativeObj, row, col, length, offset, data);
+            } finally {
+                CleanableMat.reachabilityFence(this);
+            }
         }
         throw new UnsupportedOperationException("Mat data type is not compatible: " + t);
     }
@@ -954,7 +1273,11 @@ public class Mat extends CleanableMat {
         if (idx.length != dims())
             throw new IllegalArgumentException("Incorrect number of indices");
         if (CvType.depth(t) == CvType.CV_8U || CvType.depth(t) == CvType.CV_8S) {
-            return nPutBwIdxOffset(nativeObj, idx, length, offset, data);
+            try {
+                return nPutBwIdxOffset(nativeObj, idx, length, offset, data);
+            } finally {
+                CleanableMat.reachabilityFence(this);
+            }
         }
         throw new UnsupportedOperationException("Mat data type is not compatible: " + t);
     }
@@ -969,7 +1292,11 @@ public class Mat extends CleanableMat {
                             ") should be multiple of the Mat channels count (" +
                             CvType.channels(t) + ")");
         if (CvType.depth(t) == CvType.CV_8U || CvType.depth(t) == CvType.CV_8S) {
-            return nGetB(nativeObj, row, col, data.length, data);
+            try {
+                return nGetB(nativeObj, row, col, data.length, data);
+            } finally {
+                CleanableMat.reachabilityFence(this);
+            }
         }
         throw new UnsupportedOperationException("Mat data type is not compatible: " + t);
     }
@@ -986,7 +1313,11 @@ public class Mat extends CleanableMat {
         if (idx.length != dims())
             throw new IllegalArgumentException("Incorrect number of indices");
         if (CvType.depth(t) == CvType.CV_8U || CvType.depth(t) == CvType.CV_8S) {
-            return nGetBIdx(nativeObj, idx, data.length, data);
+            try {
+                return nGetBIdx(nativeObj, idx, data.length, data);
+            } finally {
+                CleanableMat.reachabilityFence(this);
+            }
         }
         throw new UnsupportedOperationException("Mat data type is not compatible: " + t);
     }
@@ -1001,7 +1332,11 @@ public class Mat extends CleanableMat {
                             ") should be multiple of the Mat channels count (" +
                             CvType.channels(t) + ")");
         if (CvType.depth(t) == CvType.CV_16U || CvType.depth(t) == CvType.CV_16S) {
-            return nGetS(nativeObj, row, col, data.length, data);
+            try {
+                return nGetS(nativeObj, row, col, data.length, data);
+            } finally {
+                CleanableMat.reachabilityFence(this);
+            }
         }
         throw new UnsupportedOperationException("Mat data type is not compatible: " + t);
     }
@@ -1018,7 +1353,11 @@ public class Mat extends CleanableMat {
         if (idx.length != dims())
             throw new IllegalArgumentException("Incorrect number of indices");
         if (CvType.depth(t) == CvType.CV_16U || CvType.depth(t) == CvType.CV_16S) {
-            return nGetSIdx(nativeObj, idx, data.length, data);
+            try {
+                return nGetSIdx(nativeObj, idx, data.length, data);
+            } finally {
+                CleanableMat.reachabilityFence(this);
+            }
         }
         throw new UnsupportedOperationException("Mat data type is not compatible: " + t);
     }
@@ -1033,7 +1372,11 @@ public class Mat extends CleanableMat {
                             ") should be multiple of the Mat channels count (" +
                             CvType.channels(t) + ")");
         if (CvType.depth(t) == CvType.CV_32S) {
-            return nGetI(nativeObj, row, col, data.length, data);
+            try {
+                return nGetI(nativeObj, row, col, data.length, data);
+            } finally {
+                CleanableMat.reachabilityFence(this);
+            }
         }
         throw new UnsupportedOperationException("Mat data type is not compatible: " + t);
     }
@@ -1050,7 +1393,11 @@ public class Mat extends CleanableMat {
         if (idx.length != dims())
             throw new IllegalArgumentException("Incorrect number of indices");
         if (CvType.depth(t) == CvType.CV_32S) {
-            return nGetIIdx(nativeObj, idx, data.length, data);
+            try {
+                return nGetIIdx(nativeObj, idx, data.length, data);
+            } finally {
+                CleanableMat.reachabilityFence(this);
+            }
         }
         throw new UnsupportedOperationException("Mat data type is not compatible: " + t);
     }
@@ -1065,7 +1412,11 @@ public class Mat extends CleanableMat {
                             ") should be multiple of the Mat channels count (" +
                             CvType.channels(t) + ")");
         if (CvType.depth(t) == CvType.CV_32F) {
-            return nGetF(nativeObj, row, col, data.length, data);
+            try {
+                return nGetF(nativeObj, row, col, data.length, data);
+            } finally {
+                CleanableMat.reachabilityFence(this);
+            }
         }
         throw new UnsupportedOperationException("Mat data type is not compatible: " + t);
     }
@@ -1082,7 +1433,11 @@ public class Mat extends CleanableMat {
         if (idx.length != dims())
             throw new IllegalArgumentException("Incorrect number of indices");
         if (CvType.depth(t) == CvType.CV_32F) {
-            return nGetFIdx(nativeObj, idx, data.length, data);
+            try {
+                return nGetFIdx(nativeObj, idx, data.length, data);
+            } finally {
+                CleanableMat.reachabilityFence(this);
+            }
         }
         throw new UnsupportedOperationException("Mat data type is not compatible: " + t);
     }
@@ -1097,7 +1452,11 @@ public class Mat extends CleanableMat {
                             ") should be multiple of the Mat channels count (" +
                             CvType.channels(t) + ")");
         if (CvType.depth(t) == CvType.CV_64F) {
-            return nGetD(nativeObj, row, col, data.length, data);
+            try {
+                return nGetD(nativeObj, row, col, data.length, data);
+            } finally {
+                CleanableMat.reachabilityFence(this);
+            }
         }
         throw new UnsupportedOperationException("Mat data type is not compatible: " + t);
     }
@@ -1114,21 +1473,33 @@ public class Mat extends CleanableMat {
         if (idx.length != dims())
             throw new IllegalArgumentException("Incorrect number of indices");
         if (CvType.depth(t) == CvType.CV_64F) {
-            return nGetDIdx(nativeObj, idx, data.length, data);
+            try {
+                return nGetDIdx(nativeObj, idx, data.length, data);
+            } finally {
+                CleanableMat.reachabilityFence(this);
+            }
         }
         throw new UnsupportedOperationException("Mat data type is not compatible: " + t);
     }
 
     // javadoc:Mat::get(row,col)
     public double[] get(int row, int col) {
-        return nGet(nativeObj, row, col);
+        try {
+            return nGet(nativeObj, row, col);
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     // javadoc:Mat::get(idx)
     public double[] get(int[] idx) {
         if (idx.length != dims())
             throw new IllegalArgumentException("Incorrect number of indices");
-        return nGetIdx(nativeObj, idx);
+        try {
+            return nGetIdx(nativeObj, idx);
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     // javadoc:Mat::height()
@@ -1596,6 +1967,38 @@ public class Mat extends CleanableMat {
     // javadoc:Mat::getNativeObjAddr()
     public long getNativeObjAddr() {
         return nativeObj;
+    }
+
+    private static long createSubmat(Mat m, Range rowRange, Range colRange) {
+        try {
+            return n_Mat(m.nativeObj, rowRange.start, rowRange.end, colRange.start, colRange.end);
+        } finally {
+            CleanableMat.reachabilityFence(m);
+        }
+    }
+
+    private static long createSubmat(Mat m, Range rowRange) {
+        try {
+            return n_Mat(m.nativeObj, rowRange.start, rowRange.end);
+        } finally {
+            CleanableMat.reachabilityFence(m);
+        }
+    }
+
+    private static long createSubmat(Mat m, Range[] ranges) {
+        try {
+            return n_Mat(m.nativeObj, ranges);
+        } finally {
+            CleanableMat.reachabilityFence(m);
+        }
+    }
+
+    private static long createSubmat(Mat m, Rect roi) {
+        try {
+            return n_Mat(m.nativeObj, roi.y, roi.y + roi.height, roi.x, roi.x + roi.width);
+        } finally {
+            CleanableMat.reachabilityFence(m);
+        }
     }
 
     // C++: Mat::Mat()

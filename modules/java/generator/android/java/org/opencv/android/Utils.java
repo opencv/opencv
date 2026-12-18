@@ -3,6 +3,7 @@ package org.opencv.android;
 import android.content.Context;
 import android.graphics.Bitmap;
 
+import org.opencv.core.CleanableMat;
 import org.opencv.core.CvException;
 import org.opencv.core.CvType;
 import org.opencv.core.Mat;
@@ -89,7 +90,11 @@ public class Utils {
             throw new IllegalArgumentException("bmp == null");
         if (mat == null)
             throw new IllegalArgumentException("mat == null");
-        nBitmapToMat2(bmp, mat.nativeObj, unPremultiplyAlpha);
+        try {
+            nBitmapToMat2(bmp, mat.nativeObj, unPremultiplyAlpha);
+        } finally {
+            CleanableMat.reachabilityFence(mat);
+        }
     }
 
     /**
@@ -119,7 +124,11 @@ public class Utils {
             throw new IllegalArgumentException("mat == null");
         if (bmp == null)
             throw new IllegalArgumentException("bmp == null");
-        nMatToBitmap2(mat.nativeObj, bmp, premultiplyAlpha);
+        try {
+            nMatToBitmap2(mat.nativeObj, bmp, premultiplyAlpha);
+        } finally {
+            CleanableMat.reachabilityFence(mat);
+        }
     }
 
     /**
