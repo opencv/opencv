@@ -1653,61 +1653,9 @@ INSTANTIATE_TEST_CASE_P(Imgproc, Imgproc_BoxFilterInplaceROI, testing::Combine(
     testing::Values(BORDER_CONSTANT, BORDER_REPLICATE, BORDER_REFLECT_101)));
 
 
-TEST(Imgproc_BoxFilter, small_roi_parent_border)
-{
-    const int borders[] = { BORDER_CONSTANT, BORDER_REPLICATE, BORDER_REFLECT, BORDER_REFLECT_101 };
-    const Rect rois[] = { Rect(7, 4, 1, 4), Rect(0, 6, 2, 2), Rect(6, 7, 2, 1),
-                          Rect(3, 0, 2, 4), Rect(3, 3, 2, 4) };
-    const Size ksizes[] = { Size(5, 3), Size(3, 5), Size(3, 3), Size(5, 5), Size(2, 4) };
-    for (int type : { CV_32FC1, CV_32FC3, CV_64FC1 })
-    for (int border : borders)
-    for (const Rect& r : rois)
-    for (const Size& k : ksizes)
-    for (int ay = 0; ay < k.height; ay++)
-    for (int ax = 0; ax < k.width; ax++)
-    for (int inplace = 0; inplace < 2; inplace++)
-    {
-        SCOPED_TRACE(testing::Message() << "type=" << typeToString(type) << " border=" << border
-                     << " roi=" << r << " ksize=" << k << " anchor=" << Point(ax, ay)
-                     << " inplace=" << inplace);
-        Mat img(8, 8, type);
-        randu(img, 0, 100);
-        const int cn = img.channels();
-        Mat img64;
-        img.convertTo(img64, CV_64F);
-        Mat expected(r.size(), CV_MAKETYPE(CV_64F, cn));
-        for (int y = 0; y < r.height; y++)
-        for (int x = 0; x < r.width; x++)
-        for (int c = 0; c < cn; c++)
-        {
-            double s = 0;
-            for (int i = 0; i < k.height; i++)
-            for (int j = 0; j < k.width; j++)
-            {
-                int py = borderInterpolate(r.y + y - ay + i, img.rows, border);
-                int px = borderInterpolate(r.x + x - ax + j, img.cols, border);
-                if (py >= 0 && px >= 0)
-                    s += img64.ptr<double>(py)[px*cn + c];
-            }
-            expected.ptr<double>(y)[x*cn + c] = s;
-        }
-
-        Mat dst;
-        if (inplace)
-        {
-            dst = img(r);
-            boxFilter(dst, dst, -1, k, Point(ax, ay), false, border);
-        }
-        else
-            boxFilter(img(r), dst, -1, k, Point(ax, ay), false, border);
-        Mat dst64;
-        dst.convertTo(dst64, CV_64F);
-        EXPECT_LE(cvtest::norm(expected, dst64, NORM_INF), 1e-3);
-    }
-}
-
-static Mat calcBoxFilter1DRef(const Mat& parent, const Rect& roi, Size ksize,
-                              Point anchor, int baseBorder, bool isolated, bool sqr = false)
+static Mat calcBoxFilterRef(const Mat& parent, const Rect& roi, Size ksize,
+                              Point anchor, int baseBorder, bool isolated,
+                              bool sqr = false, bool normalize = true)
 {
     const int cn = parent.channels();
     if (anchor.x < 0)
@@ -1722,7 +1670,7 @@ static Mat calcBoxFilter1DRef(const Mat& parent, const Rect& roi, Size ksize,
     Mat src64;
     src.convertTo(src64, CV_64F);
     Mat expected(roi.size(), CV_MAKETYPE(CV_64F, cn));
-    const double scale = 1.0 / (ksize.width * ksize.height);
+    const double scale = normalize ? (1.0 / (ksize.width * ksize.height)) : 1.0;
 
     for (int y = 0; y < roi.height; ++y)
     for (int x = 0; x < roi.width; ++x)
@@ -1748,6 +1696,41 @@ static Mat calcBoxFilter1DRef(const Mat& parent, const Rect& roi, Size ksize,
         expected.ptr<double>(y)[x * cn + c] = sum * scale;
     }
     return expected;
+}
+
+TEST(Imgproc_BoxFilter, small_roi_parent_border)
+{
+    const int borders[] = { BORDER_CONSTANT, BORDER_REPLICATE, BORDER_REFLECT, BORDER_REFLECT_101 };
+    const Rect rois[] = { Rect(7, 4, 1, 4), Rect(0, 6, 2, 2), Rect(6, 7, 2, 1),
+                          Rect(3, 0, 2, 4), Rect(3, 3, 2, 4) };
+    const Size ksizes[] = { Size(5, 3), Size(3, 5), Size(3, 3), Size(5, 5), Size(2, 4) };
+    for (int type : { CV_32FC1, CV_32FC3, CV_64FC1 })
+    for (int border : borders)
+    for (const Rect& r : rois)
+    for (const Size& k : ksizes)
+    for (int ay = 0; ay < k.height; ay++)
+    for (int ax = 0; ax < k.width; ax++)
+    for (int inplace = 0; inplace < 2; inplace++)
+    {
+        SCOPED_TRACE(testing::Message() << "type=" << typeToString(type) << " border=" << border
+                     << " roi=" << r << " ksize=" << k << " anchor=" << Point(ax, ay)
+                     << " inplace=" << inplace);
+        Mat img(8, 8, type);
+        randu(img, 0, 100);
+        Mat expected = calcBoxFilterRef(img, r, k, Point(ax, ay), border, false, false, false);
+
+        Mat dst;
+        if (inplace)
+        {
+            dst = img(r);
+            boxFilter(dst, dst, -1, k, Point(ax, ay), false, border);
+        }
+        else
+            boxFilter(img(r), dst, -1, k, Point(ax, ay), false, border);
+        Mat dst64;
+        dst.convertTo(dst64, CV_64F);
+        EXPECT_LE(cvtest::norm(expected, dst64, NORM_INF), 1e-3);
+    }
 }
 
 typedef testing::TestWithParam<tuple<int, int, bool> > Imgproc_BoxFilter_1D_BorderIsolated;
@@ -1780,13 +1763,13 @@ TEST_P(Imgproc_BoxFilter_1D_BorderIsolated, accuracy)
 
         Mat dst64;
         dst.convertTo(dst64, CV_64F);
-        Mat expected = calcBoxFilter1DRef(parent, roi, ksize, anchor, baseBorder, isolated);
+        Mat expected = calcBoxFilterRef(parent, roi, ksize, anchor, baseBorder, isolated);
         EXPECT_LE(cvtest::norm(expected, dst64, NORM_INF), tol);
 
         Mat sqrDst, sqrDst64;
         ASSERT_NO_THROW(sqrBoxFilter(parent(roi), sqrDst, CV_64F, ksize, anchor, true, border));
         sqrDst.convertTo(sqrDst64, CV_64F);
-        Mat expectedSqr = calcBoxFilter1DRef(parent, roi, ksize, anchor, baseBorder, isolated, true);
+        Mat expectedSqr = calcBoxFilterRef(parent, roi, ksize, anchor, baseBorder, isolated, true);
         EXPECT_LE(cvtest::norm(expectedSqr, sqrDst64, NORM_INF), 1e-3);
     }
 
@@ -1802,13 +1785,13 @@ TEST_P(Imgproc_BoxFilter_1D_BorderIsolated, accuracy)
         Mat dst, dst64;
         ASSERT_NO_THROW(boxFilter(src, dst, -1, ksize, anchor, true, border));
         dst.convertTo(dst64, CV_64F);
-        Mat expected = calcBoxFilter1DRef(src, fullRect, ksize, anchor, baseBorder, isolated);
+        Mat expected = calcBoxFilterRef(src, fullRect, ksize, anchor, baseBorder, isolated);
         EXPECT_LE(cvtest::norm(expected, dst64, NORM_INF), tol);
 
         Mat sqrDst, sqrDst64;
         ASSERT_NO_THROW(sqrBoxFilter(src, sqrDst, CV_64F, ksize, anchor, true, border));
         sqrDst.convertTo(sqrDst64, CV_64F);
-        Mat expectedSqr = calcBoxFilter1DRef(src, fullRect, ksize, anchor, baseBorder, isolated, true);
+        Mat expectedSqr = calcBoxFilterRef(src, fullRect, ksize, anchor, baseBorder, isolated, true);
         EXPECT_LE(cvtest::norm(expectedSqr, sqrDst64, NORM_INF), 1e-3);
     }
 }
