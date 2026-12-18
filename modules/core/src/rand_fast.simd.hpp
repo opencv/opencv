@@ -67,14 +67,16 @@ static inline float logScalar(float x)
     return e * LN2 + y;
 }
 
-// Box-Muller on two words; cosOut/sinOut are the two normals scaled by sigma (negTwoSigma2 = -2 sigma^2).
+// Box-Muller on two words; cosOut/sinOut are the two normals scaled by sigma and shifted by mean.
+// sigma multiplies the radius after the square root, so a stddev anywhere in the float range cannot
+// overflow or underflow an intermediate.
 // The angle is the whole word wv read as a fraction of a turn, rounded to the nearest quadrant q;
 // the remainder is a signed offset in [-pi/4, pi/4) for the sin/cos polynomials.
-static inline void normalPairScalar(unsigned wu, unsigned wv, float negTwoSigma2, float mean,
+static inline void normalPairScalar(unsigned wu, unsigned wv, float sigma, float mean,
                                     float& cosOut, float& sinOut)
 {
     const float k1 = (float)((int)(wu >> 8) + 1);
-    const float r = std::sqrt(logScalar(k1) * negTwoSigma2);
+    const float r = std::sqrt(logScalar(k1) * -2.f) * sigma;
 
     const unsigned v = wv + 0x20000000u;
     const float y = (float)(int)((v << 2) ^ 0x80000000u) * HALF_PI_2M32;
@@ -227,10 +229,17 @@ struct UniformF32
     typedef float T;
     enum { E = 1, UNIT = LANES };
     float lo, scale, hiPrev;
+    // Smallest float >= x. Rounding both bounds up keeps every output in [a, b): lo >= a, and the
+    // largest output, the float just below hi, is below b.
+    static float ceilToFloat(double x)
+    {
+        const float f = (float)x;
+        return (double)f < x ? std::nextafter(f, std::numeric_limits<float>::infinity()) : f;
+    }
     UniformF32(double a, double b)
     {
-        lo = (float)a;
-        const float hi = (float)b;
+        lo = ceilToFloat(a);
+        const float hi = ceilToFloat(b);
         CV_CheckLT(lo, hi, "RNGFast uniform: the range must be non-empty in float precision");
         const float range = hi - lo;
         CV_Check(range, range <= FLT_MAX, "RNGFast uniform: b - a overflows float");
@@ -275,14 +284,13 @@ struct NormalF32
 {
     typedef float T;
     enum { E = 1, UNIT = 2 * LANES };
-    float negTwoSigma2, mean;
-    NormalF32(double m, double sigma)
+    float sigma, mean;
+    NormalF32(double m, double s)
     {
-        CV_Check(sigma, sigma >= 0 && sigma <= FLT_MAX, "RNGFast normal: stddev must be finite and non-negative");
+        CV_Check(s, s >= 0 && s <= FLT_MAX, "RNGFast normal: stddev must be finite and non-negative");
         CV_Check(m, std::fabs(m) <= FLT_MAX, "RNGFast normal: the mean must be finite and fit in float");
         mean = (float)m;
-        const float s = (float)sigma;
-        negTwoSigma2 = -2.f * (s * s);
+        sigma = (float)s;
     }
     void scalar(const unsigned* buf, int w0, size_t cnt, float* dst) const
     {
@@ -294,7 +302,7 @@ struct NormalF32
             const unsigned* blk = buf + (p & ~(size_t)(2 * LANES - 1));
             const size_t lane = p & (LANES - 1);
             float c, s;
-            normalPairScalar(blk[lane], blk[LANES + lane], negTwoSigma2, mean, c, s);
+            normalPairScalar(blk[lane], blk[LANES + lane], sigma, mean, c, s);
             dst[j] = (p & LANES) ? s : c;
         }
     }
@@ -302,7 +310,7 @@ struct NormalF32
     {
 #if CV_RNGFAST_SIMD
         Gen gen(st);
-        const v_float32 vneg = vx_setall_f32(negTwoSigma2), vmean = vx_setall_f32(mean);
+        const v_float32 vneg = vx_setall_f32(-2.f), vsigma = vx_setall_f32(sigma), vmean = vx_setall_f32(mean);
         const v_float32 vC = vx_setall_f32(HALF_PI_2M32), vhalf = vx_setall_f32(-0.5f), vone = vx_setall_f32(1.f);
         const v_int32 i1 = vx_setall_s32(1), qbias = vx_setall_s32(0x20000000);
         const v_uint32 signbit = vx_setall_u32(0x80000000u);
@@ -314,7 +322,7 @@ struct NormalF32
             for (int g = 0; g < G; g++)
             {
                 v_float32 k1 = v_cvt_f32(v_add(v_reinterpret_as_s32(v_shr<8>(wu[g])), i1));
-                v_float32 r = sqrtV(v_mul(logVec(k1), vneg));
+                v_float32 r = v_mul(sqrtV(v_mul(logVec(k1), vneg)), vsigma);
 
                 v_uint32 v = v_add(wv[g], v_reinterpret_as_u32(qbias));
                 v_uint32 v1 = v_shl<1>(v);
@@ -486,8 +494,8 @@ static void fillFast(unsigned* st, void* dst, size_t n, int depth, int dist, dou
     default:
         CV_Error_(Error::StsUnsupportedFormat, ("RNGFast::fill supports CV_8U, 8S, 16U, 16S, 32S and 32F, got depth %d", depth));
     }
-    const int64 ilo = cvRound(std::min(std::max(a, dmin), dmax));
-    const int64 ihi = cvRound(std::min(std::max(b, dmin), dmax + 1));
+    const int64 ilo = (int64)std::nearbyint(std::min(std::max(a, dmin), dmax));
+    const int64 ihi = (int64)std::nearbyint(std::min(std::max(b, dmin), dmax + 1));
     CV_CheckGT((double)ihi, (double)ilo, "RNGFast uniform: the integer range [a, b) is empty after rounding and saturation");
     const uint64 range = (uint64)(ihi - ilo);
     switch (depth)
