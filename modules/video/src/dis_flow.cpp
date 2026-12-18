@@ -41,8 +41,23 @@
 //M*/
 
 #include "precomp.hpp"
+// The patch-search kernels in dis_flow.simd.hpp only take the vector path when vlanes() <= 8.
+// AVX512_SKX's native 16-lane v_float32 would otherwise fall back to scalar,
+// so keep the baseline copy included below at 8 lanes there.
+#if CV_AVX512_SKX
+#define CV__SIMD_FORCE_WIDTH 256
+#endif
 #include "opencv2/core/hal/intrin.hpp"
+#if CV_AVX512_SKX
+#if CV_SIMD_WIDTH != 32
+#error "Invalid build configuration"
+#endif
+#undef CV__SIMD_FORCE_WIDTH
+#endif
 #include "opencl_kernels_video.hpp"
+#include "dis_flow.hpp"
+#include "dis_flow.simd.hpp"
+#include "dis_flow.simd_declarations.hpp"
 
 using namespace std;
 #define EPS 0.001F
@@ -554,280 +569,12 @@ DISOpticalFlowImpl::PatchInverseSearch_ParBody::PatchInverseSearch_ParBody(DISOp
     stripe_sz = (int)ceil(hs / (double)nstripes);
 }
 
-/////////////////////////////////////////////* Patch processing functions */////////////////////////////////////////////
-
-/* Some auxiliary macros */
-#define HAL_INIT_BILINEAR_8x8_PATCH_EXTRACTION                                                                         \
-    v_float32x4 w00v = v_setall_f32(w00);                                                                              \
-    v_float32x4 w01v = v_setall_f32(w01);                                                                              \
-    v_float32x4 w10v = v_setall_f32(w10);                                                                              \
-    v_float32x4 w11v = v_setall_f32(w11);                                                                              \
-                                                                                                                       \
-    v_uint16x8 I0_row_8, I1_row_8, I1_row_shifted_8, I1_row_next_8, I1_row_next_shifted_8, tmp;                        \
-    v_uint32x4 I0_row_4_left, I1_row_4_left, I1_row_shifted_4_left, I1_row_next_4_left, I1_row_next_shifted_4_left;    \
-    v_uint32x4 I0_row_4_right, I1_row_4_right, I1_row_shifted_4_right, I1_row_next_4_right,                            \
-      I1_row_next_shifted_4_right;                                                                                     \
-    v_float32x4 I_diff_left, I_diff_right;                                                                             \
-                                                                                                                       \
-    /* Preload and expand the first row of I1: */                                                                      \
-    I1_row_8 = v_load_expand(I1_ptr);                                                                                  \
-    I1_row_shifted_8 = v_load_expand(I1_ptr + 1);                                                                      \
-    v_expand(I1_row_8, I1_row_4_left, I1_row_4_right);                                                                 \
-    v_expand(I1_row_shifted_8, I1_row_shifted_4_left, I1_row_shifted_4_right);                                         \
-    I1_ptr += I1_stride;
-
-#define HAL_PROCESS_BILINEAR_8x8_PATCH_EXTRACTION                                                                      \
-    /* Load the next row of I1: */                                                                                     \
-    I1_row_next_8 = v_load_expand(I1_ptr);                                                                             \
-    I1_row_next_shifted_8 = v_load_expand(I1_ptr + 1);                                                                 \
-    /* Separate the left and right halves: */                                                                          \
-    v_expand(I1_row_next_8, I1_row_next_4_left, I1_row_next_4_right);                                                  \
-    v_expand(I1_row_next_shifted_8, I1_row_next_shifted_4_left, I1_row_next_shifted_4_right);                          \
-                                                                                                                       \
-    /* Load current row of I0: */                                                                                      \
-    I0_row_8 = v_load_expand(I0_ptr);                                                                                  \
-    v_expand(I0_row_8, I0_row_4_left, I0_row_4_right);                                                                 \
-                                                                                                                       \
-    /* Compute diffs between I0 and bilinearly interpolated I1: */                                                     \
-    I_diff_left = v_sub(v_add(v_mul(w00v, v_cvt_f32(v_reinterpret_as_s32(I1_row_4_left))),                             \
-                  v_mul(w01v, v_cvt_f32(v_reinterpret_as_s32(I1_row_shifted_4_left))),                                 \
-                  v_mul(w10v, v_cvt_f32(v_reinterpret_as_s32(I1_row_next_4_left))),                                    \
-                  v_mul(w11v, v_cvt_f32(v_reinterpret_as_s32(I1_row_next_shifted_4_left)))),                           \
-                  v_cvt_f32(v_reinterpret_as_s32(I0_row_4_left)));                                                     \
-    I_diff_right = v_sub(v_add(v_mul(w00v, v_cvt_f32(v_reinterpret_as_s32(I1_row_4_right))),                           \
-                   v_mul(w01v, v_cvt_f32(v_reinterpret_as_s32(I1_row_shifted_4_right))),                               \
-                   v_mul(w10v, v_cvt_f32(v_reinterpret_as_s32(I1_row_next_4_right))),                                  \
-                   v_mul(w11v, v_cvt_f32(v_reinterpret_as_s32(I1_row_next_shifted_4_right)))),                         \
-                   v_cvt_f32(v_reinterpret_as_s32(I0_row_4_right)));
-
-#define HAL_BILINEAR_8x8_PATCH_EXTRACTION_NEXT_ROW                                                                     \
-    I0_ptr += I0_stride;                                                                                               \
-    I1_ptr += I1_stride;                                                                                               \
-                                                                                                                       \
-    I1_row_4_left = I1_row_next_4_left;                                                                                \
-    I1_row_4_right = I1_row_next_4_right;                                                                              \
-    I1_row_shifted_4_left = I1_row_next_shifted_4_left;                                                                \
-    I1_row_shifted_4_right = I1_row_next_shifted_4_right;
-
-/* This function essentially performs one iteration of gradient descent when finding the most similar patch in I1 for a
- * given one in I0. It assumes that I0_ptr and I1_ptr already point to the corresponding patches and w00, w01, w10, w11
- * are precomputed bilinear interpolation weights. It returns the SSD (sum of squared differences) between these patches
- * and computes the values (dst_dUx, dst_dUy) that are used in the flow vector update. HAL acceleration is implemented
- * only for the default patch size (8x8). Everything is processed in floats as using fixed-point approximations harms
- * the quality significantly.
- */
-inline float processPatch(float &dst_dUx, float &dst_dUy, uchar *I0_ptr, uchar *I1_ptr, short *I0x_ptr, short *I0y_ptr,
-                          int I0_stride, int I1_stride, float w00, float w01, float w10, float w11, int patch_sz)
+namespace detail {
+static void DISPatchInverseSearch_impl(const DISPatchSearchArgs& a, const Range& range)
 {
-    float SSD = 0.0f;
-#if CV_SIMD128
-    if (patch_sz == 8)
-    {
-        /* Variables to accumulate the sums */
-        v_float32x4 Ux_vec = v_setall_f32(0);
-        v_float32x4 Uy_vec = v_setall_f32(0);
-        v_float32x4 SSD_vec = v_setall_f32(0);
-
-        v_int16x8 I0x_row, I0y_row;
-        v_int32x4 I0x_row_4_left, I0x_row_4_right, I0y_row_4_left, I0y_row_4_right;
-
-        HAL_INIT_BILINEAR_8x8_PATCH_EXTRACTION;
-        for (int row = 0; row < 8; row++)
-        {
-            HAL_PROCESS_BILINEAR_8x8_PATCH_EXTRACTION;
-            I0x_row = v_load(I0x_ptr);
-            v_expand(I0x_row, I0x_row_4_left, I0x_row_4_right);
-            I0y_row = v_load(I0y_ptr);
-            v_expand(I0y_row, I0y_row_4_left, I0y_row_4_right);
-
-            /* Update the sums: */
-            Ux_vec = v_add(Ux_vec, v_add(v_mul(I_diff_left, v_cvt_f32(I0x_row_4_left)), v_mul(I_diff_right, v_cvt_f32(I0x_row_4_right))));
-            Uy_vec = v_add(Uy_vec, v_add(v_mul(I_diff_left, v_cvt_f32(I0y_row_4_left)), v_mul(I_diff_right, v_cvt_f32(I0y_row_4_right))));
-            SSD_vec = v_add(SSD_vec, v_add(v_mul(I_diff_left, I_diff_left), v_mul(I_diff_right, I_diff_right)));
-
-            I0x_ptr += I0_stride;
-            I0y_ptr += I0_stride;
-            HAL_BILINEAR_8x8_PATCH_EXTRACTION_NEXT_ROW;
-        }
-
-        /* Final reduce operations: */
-        dst_dUx = v_reduce_sum(Ux_vec);
-        dst_dUy = v_reduce_sum(Uy_vec);
-        SSD = v_reduce_sum(SSD_vec);
-    }
-    else
-#endif
-    {
-        dst_dUx = 0.0f;
-        dst_dUy = 0.0f;
-        float diff;
-        for (int i = 0; i < patch_sz; i++)
-            for (int j = 0; j < patch_sz; j++)
-            {
-                diff = w00 * I1_ptr[i * I1_stride + j] + w01 * I1_ptr[i * I1_stride + j + 1] +
-                       w10 * I1_ptr[(i + 1) * I1_stride + j] + w11 * I1_ptr[(i + 1) * I1_stride + j + 1] -
-                       I0_ptr[i * I0_stride + j];
-
-                SSD += diff * diff;
-                dst_dUx += diff * I0x_ptr[i * I0_stride + j];
-                dst_dUy += diff * I0y_ptr[i * I0_stride + j];
-            }
-    }
-    return SSD;
+    CV_CPU_DISPATCH(DISPatchInverseSearch, (a, range), CV_CPU_DISPATCH_MODES_ALL);
 }
-
-/* Same as processPatch, but with patch mean normalization, which improves robustness under changing
- * lighting conditions
- */
-inline float processPatchMeanNorm(float &dst_dUx, float &dst_dUy, uchar *I0_ptr, uchar *I1_ptr, short *I0x_ptr,
-                                  short *I0y_ptr, int I0_stride, int I1_stride, float w00, float w01, float w10,
-                                  float w11, int patch_sz, float x_grad_sum, float y_grad_sum)
-{
-    float sum_diff = 0.0, sum_diff_sq = 0.0;
-    float sum_I0x_mul = 0.0, sum_I0y_mul = 0.0;
-    float n = (float)patch_sz * patch_sz;
-
-#if CV_SIMD128
-    if (patch_sz == 8)
-    {
-        /* Variables to accumulate the sums */
-        v_float32x4 sum_I0x_mul_vec = v_setall_f32(0);
-        v_float32x4 sum_I0y_mul_vec = v_setall_f32(0);
-        v_float32x4 sum_diff_vec = v_setall_f32(0);
-        v_float32x4 sum_diff_sq_vec = v_setall_f32(0);
-
-        v_int16x8 I0x_row, I0y_row;
-        v_int32x4 I0x_row_4_left, I0x_row_4_right, I0y_row_4_left, I0y_row_4_right;
-
-        HAL_INIT_BILINEAR_8x8_PATCH_EXTRACTION;
-        for (int row = 0; row < 8; row++)
-        {
-            HAL_PROCESS_BILINEAR_8x8_PATCH_EXTRACTION;
-            I0x_row = v_load(I0x_ptr);
-            v_expand(I0x_row, I0x_row_4_left, I0x_row_4_right);
-            I0y_row = v_load(I0y_ptr);
-            v_expand(I0y_row, I0y_row_4_left, I0y_row_4_right);
-
-            /* Update the sums: */
-            sum_I0x_mul_vec = v_add(sum_I0x_mul_vec, v_add(v_mul(I_diff_left, v_cvt_f32(I0x_row_4_left)), v_mul(I_diff_right, v_cvt_f32(I0x_row_4_right))));
-            sum_I0y_mul_vec = v_add(sum_I0y_mul_vec, v_add(v_mul(I_diff_left, v_cvt_f32(I0y_row_4_left)), v_mul(I_diff_right, v_cvt_f32(I0y_row_4_right))));
-            sum_diff_sq_vec = v_add(sum_diff_sq_vec, v_add(v_mul(I_diff_left, I_diff_left), v_mul(I_diff_right, I_diff_right)));
-            sum_diff_vec = v_add(sum_diff_vec, v_add(I_diff_left, I_diff_right));
-
-            I0x_ptr += I0_stride;
-            I0y_ptr += I0_stride;
-            HAL_BILINEAR_8x8_PATCH_EXTRACTION_NEXT_ROW;
-        }
-
-        /* Final reduce operations: */
-        sum_I0x_mul = v_reduce_sum(sum_I0x_mul_vec);
-        sum_I0y_mul = v_reduce_sum(sum_I0y_mul_vec);
-        sum_diff = v_reduce_sum(sum_diff_vec);
-        sum_diff_sq = v_reduce_sum(sum_diff_sq_vec);
-    }
-    else
-#endif
-    {
-        float diff;
-        for (int i = 0; i < patch_sz; i++)
-            for (int j = 0; j < patch_sz; j++)
-            {
-                diff = w00 * I1_ptr[i * I1_stride + j] + w01 * I1_ptr[i * I1_stride + j + 1] +
-                       w10 * I1_ptr[(i + 1) * I1_stride + j] + w11 * I1_ptr[(i + 1) * I1_stride + j + 1] -
-                       I0_ptr[i * I0_stride + j];
-
-                sum_diff += diff;
-                sum_diff_sq += diff * diff;
-
-                sum_I0x_mul += diff * I0x_ptr[i * I0_stride + j];
-                sum_I0y_mul += diff * I0y_ptr[i * I0_stride + j];
-            }
-    }
-    dst_dUx = sum_I0x_mul - sum_diff * x_grad_sum / n;
-    dst_dUy = sum_I0y_mul - sum_diff * y_grad_sum / n;
-    return sum_diff_sq - sum_diff * sum_diff / n;
-}
-
-/* Similar to processPatch, but compute only the sum of squared differences (SSD) between the patches */
-inline float computeSSD(uchar *I0_ptr, uchar *I1_ptr, int I0_stride, int I1_stride, float w00, float w01, float w10,
-                        float w11, int patch_sz)
-{
-    float SSD = 0.0f;
-#if CV_SIMD128
-    if (patch_sz == 8)
-    {
-        v_float32x4 SSD_vec = v_setall_f32(0);
-        HAL_INIT_BILINEAR_8x8_PATCH_EXTRACTION;
-        for (int row = 0; row < 8; row++)
-        {
-            HAL_PROCESS_BILINEAR_8x8_PATCH_EXTRACTION;
-            SSD_vec = v_add(SSD_vec, v_add(v_mul(I_diff_left, I_diff_left), v_mul(I_diff_right, I_diff_right)));
-            HAL_BILINEAR_8x8_PATCH_EXTRACTION_NEXT_ROW;
-        }
-        SSD = v_reduce_sum(SSD_vec);
-    }
-    else
-#endif
-    {
-        float diff;
-        for (int i = 0; i < patch_sz; i++)
-            for (int j = 0; j < patch_sz; j++)
-            {
-                diff = w00 * I1_ptr[i * I1_stride + j] + w01 * I1_ptr[i * I1_stride + j + 1] +
-                       w10 * I1_ptr[(i + 1) * I1_stride + j] + w11 * I1_ptr[(i + 1) * I1_stride + j + 1] -
-                       I0_ptr[i * I0_stride + j];
-                SSD += diff * diff;
-            }
-    }
-    return SSD;
-}
-
-/* Same as computeSSD, but with patch mean normalization */
-inline float computeSSDMeanNorm(uchar *I0_ptr, uchar *I1_ptr, int I0_stride, int I1_stride, float w00, float w01,
-                                float w10, float w11, int patch_sz)
-{
-    float sum_diff = 0.0f, sum_diff_sq = 0.0f;
-    float n = (float)patch_sz * patch_sz;
-#if CV_SIMD128
-    if (patch_sz == 8)
-    {
-        v_float32x4 sum_diff_vec = v_setall_f32(0);
-        v_float32x4 sum_diff_sq_vec = v_setall_f32(0);
-        HAL_INIT_BILINEAR_8x8_PATCH_EXTRACTION;
-        for (int row = 0; row < 8; row++)
-        {
-            HAL_PROCESS_BILINEAR_8x8_PATCH_EXTRACTION;
-            sum_diff_sq_vec = v_add(sum_diff_sq_vec, v_add(v_mul(I_diff_left, I_diff_left), v_mul(I_diff_right, I_diff_right)));
-            sum_diff_vec = v_add(sum_diff_vec, v_add(I_diff_left, I_diff_right));
-            HAL_BILINEAR_8x8_PATCH_EXTRACTION_NEXT_ROW;
-        }
-        sum_diff = v_reduce_sum(sum_diff_vec);
-        sum_diff_sq = v_reduce_sum(sum_diff_sq_vec);
-    }
-    else
-    {
-#endif
-        float diff;
-        for (int i = 0; i < patch_sz; i++)
-            for (int j = 0; j < patch_sz; j++)
-            {
-                diff = w00 * I1_ptr[i * I1_stride + j] + w01 * I1_ptr[i * I1_stride + j + 1] +
-                       w10 * I1_ptr[(i + 1) * I1_stride + j] + w11 * I1_ptr[(i + 1) * I1_stride + j + 1] -
-                       I0_ptr[i * I0_stride + j];
-
-                sum_diff += diff;
-                sum_diff_sq += diff * diff;
-            }
-#if CV_SIMD128
-    }
-#endif
-    return sum_diff_sq - sum_diff * sum_diff / n;
-}
-
-#undef HAL_INIT_BILINEAR_8x8_PATCH_EXTRACTION
-#undef HAL_PROCESS_BILINEAR_8x8_PATCH_EXTRACTION
-#undef HAL_BILINEAR_8x8_PATCH_EXTRACTION_NEXT_ROW
-///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+} // namespace detail
 
 void DISOpticalFlowImpl::PatchInverseSearch_ParBody::operator()(const Range &range) const
 {
@@ -840,215 +587,27 @@ void DISOpticalFlowImpl::PatchInverseSearch_ParBody::operator()(const Range &ran
             (*this)(Range(n, n + 1));
         return;
     }
-    int psz = dis->patch_size;
-    int psz2 = psz / 2;
-    int w_ext = dis->w + 2 * dis->border_size; //!< width of I1_ext
-    int bsz = dis->border_size;
 
-    /* Input dense flow */
-    float *Ux_ptr = Ux->ptr<float>();
-    float *Uy_ptr = Uy->ptr<float>();
-
-    /* Output sparse flow */
-    float *Sx_ptr = Sx->ptr<float>();
-    float *Sy_ptr = Sy->ptr<float>();
-
-    uchar *I0_ptr = I0->ptr<uchar>();
-    uchar *I1_ptr = I1->ptr<uchar>();
-    short *I0x_ptr = I0x->ptr<short>();
-    short *I0y_ptr = I0y->ptr<short>();
-
-    /* Precomputed structure tensor */
-    float *xx_ptr = dis->I0xx_buf.ptr<float>();
-    float *yy_ptr = dis->I0yy_buf.ptr<float>();
-    float *xy_ptr = dis->I0xy_buf.ptr<float>();
-    /* And extra buffers for mean-normalization: */
-    float *x_ptr = dis->I0x_buf.ptr<float>();
-    float *y_ptr = dis->I0y_buf.ptr<float>();
-
-    bool use_temporal_candidates = false;
-    float *initial_Ux_ptr = NULL, *initial_Uy_ptr = NULL;
+    detail::DISPatchSearchArgs a;
+    a.w = dis->w; a.h = dis->h; a.ws = dis->ws; a.hs = hs;
+    a.patch_size = dis->patch_size; a.patch_stride = dis->patch_stride; a.border_size = dis->border_size;
+    a.grad_descent_iter = dis->grad_descent_iter; a.num_iter = num_iter; a.stripe_sz = stripe_sz;
+    a.use_mean_normalization = dis->use_mean_normalization;
+    a.use_spatial_propagation = dis->use_spatial_propagation;
+    a.Ux = Ux->ptr<float>(); a.Uy = Uy->ptr<float>();
+    a.Sx = Sx->ptr<float>(); a.Sy = Sy->ptr<float>();
+    a.I0 = I0->ptr<uchar>(); a.I1 = I1->ptr<uchar>();
+    a.I0x = I0x->ptr<short>(); a.I0y = I0y->ptr<short>();
+    a.xx = dis->I0xx_buf.ptr<float>(); a.yy = dis->I0yy_buf.ptr<float>(); a.xy = dis->I0xy_buf.ptr<float>();
+    a.x = dis->I0x_buf.ptr<float>(); a.y = dis->I0y_buf.ptr<float>();
+    a.initial_Ux = a.initial_Uy = NULL;
     if (!dis->initial_Ux.empty())
     {
-        initial_Ux_ptr = dis->initial_Ux[pyr_level].ptr<float>();
-        initial_Uy_ptr = dis->initial_Uy[pyr_level].ptr<float>();
-        use_temporal_candidates = true;
+        a.initial_Ux = dis->initial_Ux[pyr_level].ptr<float>();
+        a.initial_Uy = dis->initial_Uy[pyr_level].ptr<float>();
     }
 
-    int i, j, dir;
-    int start_is, end_is, start_js, end_js;
-    int start_i, start_j;
-    // Clamp so the psz+1 (bilinear) read stays inside the padded I1_ext buffer even when
-    // psz > bsz; unchanged for psz <= bsz (the common case). See #20185.
-    float i_lower_limit = std::max(bsz - psz + 1.0f, 0.0f);
-    float i_upper_limit = std::min(bsz + dis->h - 1.0f, dis->h + 2.0f * bsz - 1.0f - psz);
-    float j_lower_limit = std::max(bsz - psz + 1.0f, 0.0f);
-    float j_upper_limit = std::min(bsz + dis->w - 1.0f, dis->w + 2.0f * bsz - 1.0f - psz);
-    float dUx, dUy, i_I1, j_I1, w00, w01, w10, w11, dx, dy;
-
-#define INIT_BILINEAR_WEIGHTS(Ux, Uy) \
-    i_I1 = min(max(i + Uy + bsz, i_lower_limit), i_upper_limit); \
-    j_I1 = min(max(j + Ux + bsz, j_lower_limit), j_upper_limit); \
-    { \
-        float di = i_I1 - floor(i_I1); \
-        float dj = j_I1 - floor(j_I1); \
-        w11 = di       * dj; \
-        w10 = di       * (1 - dj); \
-        w01 = (1 - di) * dj; \
-        w00 = (1 - di) * (1 - dj); \
-    }
-
-#define COMPUTE_SSD(dst, Ux, Uy)                                                                                       \
-    INIT_BILINEAR_WEIGHTS(Ux, Uy);                                                                                     \
-    if (dis->use_mean_normalization)                                                                                   \
-        dst = computeSSDMeanNorm(I0_ptr + i * dis->w + j, I1_ptr + (int)i_I1 * w_ext + (int)j_I1, dis->w, w_ext, w00,  \
-                                 w01, w10, w11, psz);                                                                  \
-    else                                                                                                               \
-        dst = computeSSD(I0_ptr + i * dis->w + j, I1_ptr + (int)i_I1 * w_ext + (int)j_I1, dis->w, w_ext, w00, w01,     \
-                         w10, w11, psz);
-
-    int num_inner_iter = (int)floor(dis->grad_descent_iter / (float)num_iter);
-    for (int iter = 0; iter < num_iter; iter++)
-    {
-        if (iter % 2 == 0)
-        {
-            dir = 1;
-            start_is = min(range.start * stripe_sz, hs);
-            end_is = min(range.end * stripe_sz, hs);
-            start_js = 0;
-            end_js = dis->ws;
-            start_i = start_is * dis->patch_stride;
-            start_j = 0;
-        }
-        else
-        {
-            dir = -1;
-            start_is = min(range.end * stripe_sz, hs) - 1;
-            end_is = min(range.start * stripe_sz, hs) - 1;
-            start_js = dis->ws - 1;
-            end_js = -1;
-            start_i = start_is * dis->patch_stride;
-            start_j = (dis->ws - 1) * dis->patch_stride;
-        }
-
-        i = start_i;
-        for (int is = start_is; dir * is < dir * end_is; is += dir)
-        {
-            j = start_j;
-            for (int js = start_js; dir * js < dir * end_js; js += dir)
-            {
-                if (iter == 0)
-                {
-                    /* Using result form the previous pyramid level as the very first approximation: */
-                    Sx_ptr[is * dis->ws + js] = Ux_ptr[(i + psz2) * dis->w + j + psz2];
-                    Sy_ptr[is * dis->ws + js] = Uy_ptr[(i + psz2) * dis->w + j + psz2];
-                }
-
-                float min_SSD = INF, cur_SSD;
-                if (use_temporal_candidates || dis->use_spatial_propagation)
-                {
-                    COMPUTE_SSD(min_SSD, Sx_ptr[is * dis->ws + js], Sy_ptr[is * dis->ws + js]);
-                }
-
-                if (use_temporal_candidates)
-                {
-                    /* Try temporal candidates (vectors from the initial flow field that was passed to the function) */
-                    COMPUTE_SSD(cur_SSD, initial_Ux_ptr[(i + psz2) * dis->w + j + psz2],
-                                initial_Uy_ptr[(i + psz2) * dis->w + j + psz2]);
-                    if (cur_SSD < min_SSD)
-                    {
-                        min_SSD = cur_SSD;
-                        Sx_ptr[is * dis->ws + js] = initial_Ux_ptr[(i + psz2) * dis->w + j + psz2];
-                        Sy_ptr[is * dis->ws + js] = initial_Uy_ptr[(i + psz2) * dis->w + j + psz2];
-                    }
-                }
-
-                if (dis->use_spatial_propagation)
-                {
-                    /* Try spatial candidates: */
-                    if (dir * js > dir * start_js)
-                    {
-                        COMPUTE_SSD(cur_SSD, Sx_ptr[is * dis->ws + js - dir], Sy_ptr[is * dis->ws + js - dir]);
-                        if (cur_SSD < min_SSD)
-                        {
-                            min_SSD = cur_SSD;
-                            Sx_ptr[is * dis->ws + js] = Sx_ptr[is * dis->ws + js - dir];
-                            Sy_ptr[is * dis->ws + js] = Sy_ptr[is * dis->ws + js - dir];
-                        }
-                    }
-                    /* Flow vectors won't actually propagate across different stripes, which is the reason for keeping
-                     * the number of stripes constant. It works well enough in practice and doesn't introduce any
-                     * visible seams.
-                     */
-                    if (dir * is > dir * start_is)
-                    {
-                        COMPUTE_SSD(cur_SSD, Sx_ptr[(is - dir) * dis->ws + js], Sy_ptr[(is - dir) * dis->ws + js]);
-                        if (cur_SSD < min_SSD)
-                        {
-                            min_SSD = cur_SSD;
-                            Sx_ptr[is * dis->ws + js] = Sx_ptr[(is - dir) * dis->ws + js];
-                            Sy_ptr[is * dis->ws + js] = Sy_ptr[(is - dir) * dis->ws + js];
-                        }
-                    }
-                }
-
-                /* Use the best candidate as a starting point for the gradient descent: */
-                float cur_Ux = Sx_ptr[is * dis->ws + js];
-                float cur_Uy = Sy_ptr[is * dis->ws + js];
-
-                /* Computing the inverse of the structure tensor: */
-                float detH = xx_ptr[is * dis->ws + js] * yy_ptr[is * dis->ws + js] -
-                             xy_ptr[is * dis->ws + js] * xy_ptr[is * dis->ws + js];
-                if (abs(detH) < EPS)
-                    detH = EPS;
-                float invH11 = yy_ptr[is * dis->ws + js] / detH;
-                float invH12 = -xy_ptr[is * dis->ws + js] / detH;
-                float invH22 = xx_ptr[is * dis->ws + js] / detH;
-                float prev_SSD = INF, SSD;
-                float x_grad_sum = x_ptr[is * dis->ws + js];
-                float y_grad_sum = y_ptr[is * dis->ws + js];
-
-                for (int t = 0; t < num_inner_iter; t++)
-                {
-                    INIT_BILINEAR_WEIGHTS(cur_Ux, cur_Uy);
-                    if (dis->use_mean_normalization)
-                        SSD = processPatchMeanNorm(dUx, dUy,
-                                I0_ptr  + i * dis->w + j, I1_ptr + (int)i_I1 * w_ext + (int)j_I1,
-                                I0x_ptr + i * dis->w + j, I0y_ptr + i * dis->w + j,
-                                dis->w, w_ext, w00, w01, w10, w11, psz,
-                                x_grad_sum, y_grad_sum);
-                    else
-                        SSD = processPatch(dUx, dUy,
-                                I0_ptr  + i * dis->w + j, I1_ptr + (int)i_I1 * w_ext + (int)j_I1,
-                                I0x_ptr + i * dis->w + j, I0y_ptr + i * dis->w + j,
-                                dis->w, w_ext, w00, w01, w10, w11, psz);
-
-                    dx = invH11 * dUx + invH12 * dUy;
-                    dy = invH12 * dUx + invH22 * dUy;
-                    cur_Ux -= dx;
-                    cur_Uy -= dy;
-
-                    /* Break when patch distance stops decreasing */
-                    if (SSD >= prev_SSD)
-                        break;
-                    prev_SSD = SSD;
-                }
-
-                /* If gradient descent converged to a flow vector that is very far from the initial approximation
-                 * (more than patch size) then we don't use it. Noticeably improves the robustness.
-                 */
-                if (norm(Vec2f(cur_Ux - Sx_ptr[is * dis->ws + js], cur_Uy - Sy_ptr[is * dis->ws + js])) <= psz)
-                {
-                    Sx_ptr[is * dis->ws + js] = cur_Ux;
-                    Sy_ptr[is * dis->ws + js] = cur_Uy;
-                }
-                j += dir * dis->patch_stride;
-            }
-            i += dir * dis->patch_stride;
-        }
-    }
-#undef INIT_BILINEAR_WEIGHTS
-#undef COMPUTE_SSD
+    detail::DISPatchInverseSearch_impl(a, range);
 }
 
 DISOpticalFlowImpl::Densification_ParBody::Densification_ParBody(DISOpticalFlowImpl &_dis, int _nstripes, int _h,
