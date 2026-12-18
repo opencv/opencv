@@ -1567,7 +1567,8 @@ Mat Mat::diag(int d) const
         len = std::min(rows + d, cols);
         m.data -= step[0]*d;
     }
-    CV_DbgAssert( len > 0 );
+    // len is 0 for the main diagonal of an empty matrix
+    CV_DbgAssert( len >= 0 );
 
     m.size[0] = m.rows = len;
     m.size[1] = m.cols = 1;
