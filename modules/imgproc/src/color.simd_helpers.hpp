@@ -60,6 +60,7 @@ struct Set
     {
         return (i == i0 || i == i1 || i == i2);
     }
+    enum { v0 = i0, v1 = i1, v2 = i2 };
 };
 
 template<int i0, int i1>
@@ -69,6 +70,7 @@ struct Set<i0, i1, -1>
     {
         return (i == i0 || i == i1);
     }
+    enum { v0 = i0, v1 = i1, v2 = -1 };
 };
 
 template<int i0>
@@ -78,6 +80,7 @@ struct Set<i0, -1, -1>
     {
         return (i == i0);
     }
+    enum { v0 = i0, v1 = -1, v2 = -1 };
 };
 
 enum SizePolicy
@@ -85,6 +88,50 @@ enum SizePolicy
     TO_YUV, FROM_YUV, FROM_UYVY, TO_UYVY, NONE
 };
 
+static inline std::string depthWithDtype(int depth)
+{
+    switch (depth)
+    {
+    case CV_8U:   return "CV_8U (uint8)";
+    case CV_8S:   return "CV_8S (int8)";
+    case CV_16U:  return "CV_16U (uint16)";
+    case CV_16S:  return "CV_16S (int16)";
+    case CV_32U:  return "CV_32U (uint32)";
+    case CV_32S:  return "CV_32S (int32)";
+    case CV_64U:  return "CV_64U (uint64)";
+    case CV_64S:  return "CV_64S (int64)";
+    case CV_32F:  return "CV_32F (float32)";
+    case CV_64F:  return "CV_64F (float64)";
+    case CV_16F:  return "CV_16F (float16)";
+    case CV_Bool: return "CV_Bool (bool)";
+    default:      return cv::depthToString(depth);
+    }
+}
+
+template<typename VDepth>
+static inline void checkCvtDepth(int depth)
+{
+    if (VDepth::contains(depth))
+        return;
+
+    std::string supported;
+    const int vals[3] = { VDepth::v0, VDepth::v1, VDepth::v2 };
+    for (int k = 0; k < 3; ++k)
+    {
+        if (vals[k] < 0)
+            continue;
+        if (!supported.empty())
+            supported += ", ";
+        supported += depthWithDtype(vals[k]);
+    }
+    CV_Error_(cv::Error::StsError, (
+        "Unsupported depth of input image: %s. "
+        "Supported depths for this conversion: %s. "
+        "Convert the image to a supported depth/dtype before calling cvtColor.",
+        depthWithDtype(depth).c_str(),
+        supported.c_str()
+    ));
+}
 template< typename VScn, typename VDcn, typename VDepth, SizePolicy sizePolicy = NONE >
 struct CvtHelper
 {
@@ -97,7 +144,7 @@ struct CvtHelper
 
         CV_CheckChannels(scn, VScn::contains(scn), "Invalid number of channels in input image");
         CV_CheckChannels(dcn, VDcn::contains(dcn), "Invalid number of channels in output image");
-        CV_CheckDepth(depth, VDepth::contains(depth), "Unsupported depth of input image");
+        checkCvtDepth<VDepth>(depth);
 
         if (_src.getObj() == _dst.getObj()) // inplace processing (#6653)
             _src.copyTo(src);

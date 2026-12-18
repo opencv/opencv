@@ -251,7 +251,7 @@ struct OclHelper
 
         CV_CheckChannels(scn, VScn::contains(scn), "Invalid number of channels in input image");
         CV_CheckChannels(dcn, VDcn::contains(dcn), "Invalid number of channels in output image");
-        CV_CheckDepth(depth, VDepth::contains(depth), "Unsupported depth of input image");
+        checkCvtDepth<VDepth>(depth);
 
         switch (sizePolicy)
         {
