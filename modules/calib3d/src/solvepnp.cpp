@@ -1123,9 +1123,7 @@ int solvePnPGeneric( InputArray _opoints, InputArray _ipoints,
         {
             Matx33d R;
             Rodrigues(vec_rvecs[i], R);
-            Mat t64;
-            vec_tvecs[i].convertTo(t64, CV_64F);
-            const Vec3d t = t64;
+            const Vec3d t = vec_tvecs[i];
             vec_tvecs[i] = Mat(Vec3d(s * t - R * centre), true);
         }
     }
