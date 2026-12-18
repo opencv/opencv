@@ -1634,11 +1634,20 @@ static void Bayer2RGB_VNG_8u( const Mat& _srcmat, Mat& dstmat, int code )
     int blueIdx = code == COLOR_BayerBG2BGR_VNG || code == COLOR_BayerGB2BGR_VNG ? 0 : 2;
     bool greenCell0 = code != COLOR_BayerBG2BGR_VNG && code != COLOR_BayerRG2BGR_VNG;
 
-    Bayer2RGB_VNG_8u_Invoker invoker(_srcmat, dstmat, blueIdx, greenCell0);
-    if( _srcmat.total() >= 65536 )
-        parallel_for_(Range(0, _srcmat.rows), invoker, std::min((double)getNumThreads() * 4, _srcmat.total() / (double)(1 << 16)));
+    Mat src_snap;
+    const Mat* psrc = &_srcmat;
+    if( _srcmat.datastart < dstmat.dataend && dstmat.datastart < _srcmat.dataend )
+    {
+        copyMakeBorder(_srcmat, src_snap, 2, 2, 2, 2, BORDER_REFLECT_101);
+        src_snap = src_snap(Rect(2, 2, _srcmat.cols, _srcmat.rows));
+        psrc = &src_snap;
+    }
+
+    Bayer2RGB_VNG_8u_Invoker invoker(*psrc, dstmat, blueIdx, greenCell0);
+    if( psrc->total() >= 65536 )
+        parallel_for_(Range(0, psrc->rows), invoker, std::min((double)getNumThreads() * 4, psrc->total() / (double)(1 << 16)));
     else
-        invoker(Range(0, _srcmat.rows));
+        invoker(Range(0, psrc->rows));
 }
 
 //////////////////////////////// Edge-Aware Demosaicing //////////////////////////////////
