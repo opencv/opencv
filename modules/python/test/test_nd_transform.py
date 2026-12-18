@@ -45,6 +45,16 @@ class nd_transform_test(NewOpenCVTests):
                     operation(src, *args, dst=dst)
                     np.testing.assert_array_equal(dst, expected)
 
+    def test_transpose_int64_output_requires_exact_dtypes(self):
+        self.assertFalse(cv.useExactNumpyDtypes())
+        src = np.array([[1, 2, 3], [4, 5, 6]], dtype=np.int64)
+        dst = np.zeros((3, 2), dtype=np.int64)
+        with self.assertRaisesRegex(Exception, r"cannot be written in place.*setUseExactNumpyDtypes"):
+            cv.transpose(src, dst=dst)
+        dst32 = np.zeros((3, 2), dtype=np.int32)
+        cv.transpose(src, dst=dst32)
+        np.testing.assert_array_equal(dst32, src.T)
+
     def test_split(self):
         img = np.arange(24, dtype=np.uint8).reshape(2, 4, 3)
         channels = cv.split(img)
