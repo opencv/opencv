@@ -757,7 +757,8 @@ void cv::fisheye::undistortPoints( InputArray distorted, OutputArray undistorted
     const bool isEps = (criteria.type & TermCriteria::EPS) != 0;
 
     /* Define max count for solver iterations */
-    int maxCount = std::numeric_limits<int>::max();
+    // Bounded even for EPS-only criteria: a point with no root never converges.
+    int maxCount = 100;
     if (criteria.type & TermCriteria::MAX_ITER) {
         maxCount = criteria.maxCount;
     }
@@ -1023,15 +1024,26 @@ void cv::fisheye::estimateNewCameraMatrixForUndistortRectify(InputArray K, Input
     cn *= 1.0 / count;
     cn[1] *= aspect_ratio;
 
+    // A single surviving pair fits only the image axis it spans after R;
+    // with both pairs, every side constrains the focal length as before.
+    bool fit_x = use_x && use_y, fit_y = fit_x;
+    if (!fit_x)
+    {
+        const Vec2d& a = use_x ? pptr[1] : pptr[0];
+        const Vec2d& b = use_x ? pptr[3] : pptr[2];
+        fit_x = std::abs(a[0] - b[0]) >= std::abs(a[1] - b[1]) * aspect_ratio;
+        fit_y = !fit_x;
+    }
+
     double fmin = DBL_MAX, fmax = -DBL_MAX;
-    if (use_x)
+    if (fit_x)
     {
         const double f1 = w * 0.5 / (cn[0] - minx);
         const double f2 = w * 0.5 / (maxx - cn[0]);
         fmin = std::min(f1, f2);
         fmax = std::max(f1, f2);
     }
-    if (use_y)
+    if (fit_y)
     {
         const double f3 = h * 0.5 * aspect_ratio / (cn[1] - miny);
         const double f4 = h * 0.5 * aspect_ratio / (maxy - cn[1]);

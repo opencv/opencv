@@ -214,12 +214,15 @@ TEST_F(fisheyeTest, undistortPointsNear180Fov)
     cv::fisheye::distortPoints(inside, distorted, camera, distortion);
     ASSERT_GT((distorted[0].x - camera(0, 2)) / camera(0, 0), CV_PI / 2);
 
-    const std::vector<cv::Point2d> outside(1, cv::Point2d(camera(0, 2) + 1.76 * camera(0, 0),
-                                                          camera(1, 2)));
+    // 1.76 has a root beyond 90 degrees; 3 has no root at all for this lens.
+    const std::vector<cv::Point2d> outside = {
+        cv::Point2d(camera(0, 2) + 1.76 * camera(0, 0), camera(1, 2)),
+        cv::Point2d(camera(0, 2) + 3. * camera(0, 0), camera(1, 2))};
     const std::vector<cv::Point2d> boundary(1, cv::Point2d(CV_PI / 2, 0.));
     const cv::TermCriteria criteria[] = {
         cv::TermCriteria(cv::TermCriteria::MAX_ITER | cv::TermCriteria::EPS, 10, 1e-8),
-        cv::TermCriteria(cv::TermCriteria::MAX_ITER, 10, 0.)
+        cv::TermCriteria(cv::TermCriteria::MAX_ITER, 10, 0.),
+        cv::TermCriteria(cv::TermCriteria::EPS, 0, 1e-8)
     };
 
     for (const cv::TermCriteria& criterion : criteria)
@@ -234,8 +237,9 @@ TEST_F(fisheyeTest, undistortPointsNear180Fov)
 
         cv::fisheye::undistortPoints(outside, undistorted, camera, distortion,
                                     cv::noArray(), cv::noArray(), criterion);
-        ASSERT_EQ(1u, undistorted.size());
+        ASSERT_EQ(outside.size(), undistorted.size());
         EXPECT_EQ(invalid, undistorted[0]);
+        EXPECT_EQ(invalid, undistorted[1]);
 
         cv::fisheye::undistortPoints(boundary, undistorted, cv::Matx33d::eye(), cv::Vec4d::all(0.),
                                     cv::noArray(), cv::noArray(), criterion);
@@ -1832,6 +1836,17 @@ TEST_F(fisheyeTest, estimateNewCameraMatrixForUndistortRectifySingleAxis)
                                                               sizes[i], cv::noArray(), actual);
         EXPECT_MAT_NEAR(cv::Mat(expected), cv::Mat(actual), 1e-9);
     }
+
+    // Only the left/right pair survives; the 90 degree roll fisheye::stereoRectify
+    // applies to a vertical rig moves it onto the vertical image axis.
+    const cv::Matx33d camera(800., 0., 960., 0., 250., 540., 0., 0., 1.);
+    const cv::Matx33d roll(0., -1., 0., 1., 0., 0., 0., 0., 1.);
+    cv::Matx33d actual;
+    cv::fisheye::estimateNewCameraMatrixForUndistortRectify(camera, cv::Vec4d::all(0.),
+                                                          cv::Size(1920, 1080), roll, actual);
+    const double f = 540. / std::tan(1.2);
+    const cv::Matx33d expected(f, 0., 960., 0., f / 3.2, 540., 0., 0., 1.);
+    EXPECT_MAT_NEAR(cv::Mat(expected), cv::Mat(actual), 1e-9);
 }
 
 TEST_F(fisheyeTest, estimateNewCameraMatrixForUndistortRectifyNoValidAxis)
