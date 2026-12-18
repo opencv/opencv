@@ -2106,33 +2106,33 @@ TEST_P(Imgproc_ColorBayerVNG_Codes, regression27256_roi_and_aliased)
     const cv::ColorConversionCodes codeVNG = get<0>(GetParam());
     cv::RNG& rng = cv::theRNG();
 
-    // 1. Overlapping caller-owned buffer (19x131 CV_8UC1 src and CV_8UC3 dst over one buffer)
+    // 1. Overlapping caller-owned buffer (131 rows x 19 cols CV_8UC1 src and CV_8UC3 dst over one buffer, crossing 64-row strip boundary)
     {
-        cv::Mat shared_buf(19, 131 * 3, CV_8UC1);
+        cv::Mat shared_buf(131, 19 * 3, CV_8UC1);
         rng.fill(shared_buf, cv::RNG::UNIFORM, 0, 256);
-        cv::Mat src_detached = shared_buf(cv::Rect(0, 0, 131, 19)).clone();
+        cv::Mat src_detached = shared_buf(cv::Rect(0, 0, 19, 131)).clone();
         cv::Mat dst_detached;
         cv::cvtColor(src_detached, dst_detached, codeVNG);
 
-        cv::Mat src_aliased(19, 131, CV_8UC1, shared_buf.data, shared_buf.step);
-        cv::Mat dst_aliased(19, 131, CV_8UC3, shared_buf.data, shared_buf.step);
+        cv::Mat src_aliased(131, 19, CV_8UC1, shared_buf.data, shared_buf.step);
+        cv::Mat dst_aliased(131, 19, CV_8UC3, shared_buf.data, shared_buf.step);
         cv::cvtColor(src_aliased, dst_aliased, codeVNG);
         EXPECT_EQ(cv::norm(dst_aliased, dst_detached, cv::NORM_INF), 0.0);
     }
 
-    // 2. Non-contiguous input/output ROIs crossing strip boundary (97 > 64) and threaded threshold
+    // 2. Non-contiguous input/output ROIs crossing strip boundary and exercising >= 2 parallel stripes (385x353 = 135905 >= 98304)
     {
-        cv::Mat big_src(320, 320, CV_8UC1);
+        cv::Mat big_src(420, 420, CV_8UC1);
         rng.fill(big_src, cv::RNG::UNIFORM, 0, 256);
-        cv::Mat src_roi = big_src(cv::Rect(7, 5, 281, 257));
-        cv::Mat big_dst_mt(320, 320, CV_8UC3, cv::Scalar::all(0));
-        cv::Mat dst_roi_mt = big_dst_mt(cv::Rect(3, 9, 281, 257));
+        cv::Mat src_roi = big_src(cv::Rect(7, 5, 385, 353));
+        cv::Mat big_dst_mt(420, 420, CV_8UC3, cv::Scalar::all(0));
+        cv::Mat dst_roi_mt = big_dst_mt(cv::Rect(3, 9, 385, 353));
         cv::cvtColor(src_roi, dst_roi_mt, codeVNG);
 
         int prev_threads = cv::getNumThreads();
         cv::setNumThreads(1);
-        cv::Mat big_dst_st(320, 320, CV_8UC3, cv::Scalar::all(0));
-        cv::Mat dst_roi_st = big_dst_st(cv::Rect(3, 9, 281, 257));
+        cv::Mat big_dst_st(420, 420, CV_8UC3, cv::Scalar::all(0));
+        cv::Mat dst_roi_st = big_dst_st(cv::Rect(3, 9, 385, 353));
         cv::cvtColor(src_roi, dst_roi_st, codeVNG);
         cv::setNumThreads(prev_threads);
 
