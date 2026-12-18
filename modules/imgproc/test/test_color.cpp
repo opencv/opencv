@@ -2104,7 +2104,7 @@ TEST_P(Imgproc_ColorBayerVNG_Codes, regression27225_small)
 TEST_P(Imgproc_ColorBayerVNG_Codes, regression27256_roi_and_aliased)
 {
     const cv::ColorConversionCodes codeVNG = get<0>(GetParam());
-    cv::RNG rng(27256);
+    cv::RNG& rng = cv::theRNG();
 
     // 1. Overlapping caller-owned buffer (19x131 CV_8UC1 src and CV_8UC3 dst over one buffer)
     {
