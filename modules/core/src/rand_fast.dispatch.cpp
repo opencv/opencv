@@ -47,6 +47,16 @@ void RNGFast::fill(InputOutputArray _dst, int distType, double a, double b)
     if (dst.empty())
         return;
     const int depth = dst.depth();
+    if (!dst.isContinuous() && (depth == CV_8U || depth == CV_8S))
+    {
+        // An 8-bit element is a fraction of a stream word and every plane ends on a word boundary,
+        // so planes filled one by one would drop the unused bytes. Fill the whole array as one
+        // contiguous run instead, which makes the values independent of the strides.
+        Mat tmp(dst.dims, dst.size.p, dst.type());
+        fill(tmp, distType, a, b);
+        tmp.copyTo(dst);
+        return;
+    }
     FillFastFunc func = getFillFast();
     const Mat* arrays[] = { &dst, 0 };
     uchar* ptrs[1];

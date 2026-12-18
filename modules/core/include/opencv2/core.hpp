@@ -3191,8 +3191,10 @@ step `t`. The float formulas use separate multiplies and adds, never fused multi
 identically everywhere. Seeding expands the 64-bit seed with SplitMix64 and discards 16 steps of every lane. Every fill
 takes words from the stream in order and converts them without rejection:
 
-- `CV_32F` uniform: 24 random bits scaled into [a, b); the result is never b.
-- `CV_32F` normal: Box-Muller from two words per pair; the largest possible |z| is about 5.77.
+- `CV_32F` uniform: 24 random bits scaled into [a, b); the result is never b. Both bounds are rounded up to
+  floats, so every output lies in [a, b) even when a or b is not a float.
+- `CV_32F` normal: Box-Muller from two words per pair; the largest possible |z| is about 5.77. Any finite
+  non-negative stddev that fits in float is accepted.
 - `CV_8U`, `CV_8S`: for a range of 256 the stream bytes; otherwise a 16-bit multiply-high, exact for
   power-of-two ranges and biased by at most range/65536 for other ranges.
 - `CV_16U`, `CV_16S`, `CV_32S`: one word per element, 32-bit multiply-high.

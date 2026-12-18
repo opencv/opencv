@@ -565,7 +565,7 @@ TEST(Core_RNGFast, output_is_identical_on_all_cpu_targets)
         std::memcpy(&u, uf.ptr<float>() + i, 4);
         h = (h ^ u) * 1099511628211ULL;
     }
-    EXPECT_EQ((uint64)16841210285596369521ULL, h);
+    EXPECT_EQ((uint64)6116333927895215514ULL, h);
 }
 
 typedef testing::TestWithParam<int> Core_RNGFast_Depth;
@@ -629,8 +629,89 @@ TEST(Core_RNGFast, float_uniform_never_reaches_upper_bound)
         rng.fill(m, RNG::UNIFORM, r[0], r[1]);
         double mn, mx;
         minMaxLoc(m, &mn, &mx);
-        EXPECT_GE(mn, (float)r[0]);
-        EXPECT_LT(mx, (float)r[1]);
+        EXPECT_GE(mn, r[0]);
+        EXPECT_LT(mx, r[1]);
+    }
+}
+
+TEST(Core_RNGFast, float_uniform_bounds_not_representable_in_float)
+{
+    // The bounds fall between floats; every output must still lie in [a, b) as doubles. The first range
+    // holds the single float 1 + 2^-23 and the last one the single float 16777218.
+    const double ranges[][2] = { {1.00000001, 1.0000002}, {-1.0000002, -1.00000001}, {0.1, 0.1000001},
+                                 {1e-9, 3e-9}, {16777217., 16777219.} };
+    for (const auto& r : ranges)
+    {
+        Mat m(1, 4099, CV_32FC1);
+        RNGFast(6).fill(m, RNG::UNIFORM, r[0], r[1]);
+        double mn, mx;
+        minMaxLoc(m, &mn, &mx);
+        EXPECT_GE(mn, r[0]) << "[" << r[0] << ", " << r[1] << ")";
+        EXPECT_LT(mx, r[1]) << "[" << r[0] << ", " << r[1] << ")";
+    }
+}
+
+TEST(Core_RNGFast, int32_uniform_at_the_depth_limits)
+{
+    const double imax = 2147483647.0, imin = -2147483648.0;
+    Mat m(1, 100, CV_32SC1);
+    RNGFast(1).fill(m, RNG::UNIFORM, imax, imax + 1);
+    EXPECT_EQ(0, cvtest::norm(m, Mat(m.size(), CV_32SC1, Scalar(INT_MAX)), NORM_INF));
+    RNGFast(1).fill(m, RNG::UNIFORM, imin, imin + 1);
+    EXPECT_EQ(0, cvtest::norm(m, Mat(m.size(), CV_32SC1, Scalar(INT_MIN)), NORM_INF));
+    RNGFast(1).fill(m, RNG::UNIFORM, imax - 1, 1e12);   // the upper bound saturates to INT_MAX + 1
+    double mn, mx;
+    minMaxLoc(m, &mn, &mx);
+    EXPECT_GE(mn, imax - 1);
+    EXPECT_LE(mx, imax);
+}
+
+typedef testing::TestWithParam<tuple<int, double, double> > Core_RNGFast_Roi;
+
+TEST_P(Core_RNGFast_Roi, packed_depths_match_a_contiguous_clone)
+{
+    const int depth = get<0>(GetParam());
+    const double a = get<1>(GetParam()), b = get<2>(GetParam());
+    for (int channels = 1; channels <= 3; channels += 2)
+    {
+        const int type = CV_MAKETYPE(depth, channels);
+        Mat big(20, 30, type, Scalar::all(1));
+        Mat roi = big(Rect(2, 3, 7, 5));
+        RNGFast roiRng(4), cloneRng(4);
+        roiRng.fill(roi, RNG::UNIFORM, a, b);
+        Mat clone(5, 7, type);
+        cloneRng.fill(clone, RNG::UNIFORM, a, b);
+        EXPECT_EQ(0, cvtest::norm(clone, roi, NORM_INF)) << "depth " << depth << " channels " << channels;
+        EXPECT_EQ(cloneRng.next(), roiRng.next()) << "generator state after the fill";
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_RNGFast_Roi, testing::Values(
+    make_tuple((int)CV_8U, 0., 256.), make_tuple((int)CV_8U, 10., 60.),
+    make_tuple((int)CV_8S, -128., 128.), make_tuple((int)CV_8S, -5., 5.),
+    make_tuple((int)CV_16S, -7., 9.), make_tuple((int)CV_32S, 0., 3.)));
+
+TEST(Core_RNGFast, normal_extreme_stddev)
+{
+    for (double sigma : { 1e20, 1e-26, 3e38 })
+    {
+        Mat m(1, 4099, CV_32FC1);
+        RNGFast(2).fill(m, RNG::NORMAL, 0, sigma);
+        int finite = 0, nonzero = 0;
+        double sumSq = 0;
+        for (int i = 0; i < (int)m.total(); i++)
+        {
+            const double v = m.at<float>(i);
+            finite += std::isfinite(v);
+            nonzero += v != 0;
+            sumSq += v * v / (sigma * sigma);
+        }
+        // The largest |z| is about 5.77, so only sigma near FLT_MAX can leave the float range.
+        if (sigma < 1e38)
+            EXPECT_EQ((int)m.total(), finite) << "sigma " << sigma;
+        EXPECT_EQ((int)m.total(), nonzero) << "sigma " << sigma;
+        if (finite == (int)m.total())
+            EXPECT_NEAR(1., sumSq / m.total(), 0.15) << "sigma " << sigma;
     }
 }
 
