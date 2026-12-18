@@ -1367,7 +1367,7 @@ TEST(Layer_Reduce, LogSumExp64BitIntegerSaturation)
     Mat signedLowerOutput = runLegacyReduceLogSumExp(signedLowerInput, {1});
 
     ASSERT_EQ(CV_64S, signedLowerOutput.type());
-    EXPECT_EQ(std::numeric_limits<int64_t>::lowest(),
+    EXPECT_EQ(std::numeric_limits<int64_t>::lowest() + 1,
               signedLowerOutput.at<int64_t>(0, 0));
 
     Mat signedInput(1, 2, CV_64S);
@@ -1389,6 +1389,26 @@ TEST(Layer_Reduce, LogSumExp64BitIntegerSaturation)
     ASSERT_EQ(CV_64U, unsignedOutput.type());
     EXPECT_EQ(std::numeric_limits<uint64_t>::max(),
               unsignedOutput.at<uint64_t>(0, 0));
+    // Values above 2^53 must retain their exact integer representation.
+    const int64_t preciseSignedValue = 9007199254740993LL;
+    Mat preciseSignedInput(1, 2, CV_64S);
+    preciseSignedInput.at<int64_t>(0, 0) = preciseSignedValue;
+    preciseSignedInput.at<int64_t>(0, 1) = preciseSignedValue;
+
+    Mat preciseSignedOutput = runLegacyReduceLogSumExp(preciseSignedInput, {1});
+
+    ASSERT_EQ(CV_64S, preciseSignedOutput.type());
+    EXPECT_EQ(preciseSignedValue, preciseSignedOutput.at<int64_t>(0, 0));
+
+    const uint64_t preciseUnsignedValue = 9007199254740993ULL;
+    Mat preciseUnsignedInput(1, 2, CV_64U);
+    preciseUnsignedInput.at<uint64_t>(0, 0) = preciseUnsignedValue;
+    preciseUnsignedInput.at<uint64_t>(0, 1) = preciseUnsignedValue;
+
+    Mat preciseUnsignedOutput = runLegacyReduceLogSumExp(preciseUnsignedInput, {1});
+
+    ASSERT_EQ(CV_64U, preciseUnsignedOutput.type());
+    EXPECT_EQ(preciseUnsignedValue, preciseUnsignedOutput.at<uint64_t>(0, 0));
 }
 
 TEST(Layer_Reduce, LogSumExpMultiAxis)

@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <type_traits>
 
@@ -268,9 +269,36 @@ public:
     public:
         ReduceLogSumExp(size_t n, const T& init)
             : ReduceBase<T>(n, 0),
+              integer_max_(0),
+              has_integer_max_(false),
               log_sum_exp_max_(-std::numeric_limits<double>::infinity()),
               log_sum_exp_scaled_sum_(0.0) {}
+
         void update(const T& a) override {
+            if (std::numeric_limits<T>::is_integer) {
+                if (!has_integer_max_) {
+                    integer_max_ = a;
+                    has_integer_max_ = true;
+                    log_sum_exp_scaled_sum_ = 1.0;
+                    return;
+                }
+
+                if (a > integer_max_) {
+                    const std::uint64_t distance =
+                        static_cast<std::uint64_t>(a) -
+                        static_cast<std::uint64_t>(integer_max_);
+                    log_sum_exp_scaled_sum_ =
+                        log_sum_exp_scaled_sum_ * std::exp(-static_cast<double>(distance)) + 1.0;
+                    integer_max_ = a;
+                } else {
+                    const std::uint64_t distance =
+                        static_cast<std::uint64_t>(integer_max_) -
+                        static_cast<std::uint64_t>(a);
+                    log_sum_exp_scaled_sum_ += std::exp(-static_cast<double>(distance));
+                }
+                return;
+            }
+
             const double value = static_cast<double>(a);
             if (std::isnan(value) || std::isnan(log_sum_exp_max_)) {
                 log_sum_exp_max_ = std::numeric_limits<double>::quiet_NaN();
@@ -299,38 +327,67 @@ public:
                 log_sum_exp_scaled_sum_ += std::exp(value - log_sum_exp_max_);
             }
         }
+
         T get_value() override {
-            const double result = log_sum_exp_max_ +
-                                  std::log(log_sum_exp_scaled_sum_);
-
-            if (!std::numeric_limits<T>::is_integer)
+            if (!std::numeric_limits<T>::is_integer) {
+                const double result = log_sum_exp_max_ +
+                                      std::log(log_sum_exp_scaled_sum_);
                 return static_cast<T>(result);
+            }
 
-            // Integer input cannot produce a NaN here. Keep NaN from reaching
-            // the floating-point-to-integer conversion below if that invariant
-            // is broken by a future change.
-            CV_Assert(!std::isnan(result));
+            CV_Assert(has_integer_max_);
 
-            // Use the exact, exclusive upper bound 2^digits. Converting the
-            // integer maximum to double is not exact for 64-bit types.
-            const double upper_bound = std::ldexp(1.0, std::numeric_limits<T>::digits);
-            if (result >= upper_bound)
+            const double correction = std::log(log_sum_exp_scaled_sum_);
+            CV_Assert(std::isfinite(correction) && correction >= 0.0);
+            // The correction cannot exceed log(SIZE_MAX), which is below 64.
+            CV_Assert(correction < 64.0);
+
+            bool result_is_negative = false;
+            if (std::numeric_limits<T>::is_signed && integer_max_ < 0) {
+                const std::uint64_t magnitude =
+                    std::uint64_t(0) - static_cast<std::uint64_t>(integer_max_);
+                result_is_negative = magnitude > 64 ||
+                                     correction < static_cast<double>(magnitude);
+            }
+
+            // Match integer conversion semantics: truncate toward zero.
+            const std::uint64_t increment = static_cast<std::uint64_t>(
+                result_is_negative ? std::ceil(correction) : std::floor(correction));
+
+            const std::uint64_t room =
+                static_cast<std::uint64_t>(std::numeric_limits<T>::max()) -
+                static_cast<std::uint64_t>(integer_max_);
+
+            if (increment > room)
                 return std::numeric_limits<T>::max();
 
-            if (std::numeric_limits<T>::is_signed && result < -upper_bound)
-                return std::numeric_limits<T>::lowest();
+            if (!std::numeric_limits<T>::is_signed)
+                return static_cast<T>(
+                    static_cast<std::uint64_t>(integer_max_) + increment);
 
-            if (!std::numeric_limits<T>::is_signed && result < 0.0)
-                return std::numeric_limits<T>::lowest();
+            if (integer_max_ >= 0)
+                return static_cast<T>(
+                    integer_max_ + static_cast<T>(increment));
 
-            return static_cast<T>(result);
+            const std::uint64_t magnitude =
+                std::uint64_t(0) - static_cast<std::uint64_t>(integer_max_);
+
+            if (increment < magnitude)
+                return static_cast<T>(
+                    integer_max_ + static_cast<T>(increment));
+
+            if (increment == magnitude)
+                return static_cast<T>(0);
+
+            return static_cast<T>(increment - magnitude);
         }
 
     private:
+        T integer_max_;
+        bool has_integer_max_;
         double log_sum_exp_max_;
         double log_sum_exp_scaled_sum_;
     };
-
 
     template <typename Op>
     class ReduceAllInvoker : public ParallelLoopBody {
