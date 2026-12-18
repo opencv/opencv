@@ -1295,9 +1295,42 @@ struct HLS2RGB_b
     HLS2RGB_f cvt;
 };
 
+template<typename CvtFloat, int scn_fixed, int dcn_fixed>
+struct Cvt16fBlock
+{
+    typedef hfloat channel_type;
+
+    Cvt16fBlock(int _cn, int _blueIdx, float _hrange)
+        : scn(scn_fixed ? scn_fixed : _cn),
+          dcn(dcn_fixed ? dcn_fixed : _cn),
+          cvt(_cn, _blueIdx, _hrange)
+    {}
+
+    void operator()(const hfloat* src, hfloat* dst, int n) const
+    {
+        CV_INSTRUMENT_REGION();
+
+        const int BLOCK_SIZE = 256;
+        float sbuf[BLOCK_SIZE * 4];
+        float dbuf[BLOCK_SIZE * 4];
+        for (int i = 0; i < n; i += BLOCK_SIZE)
+        {
+            int dn = std::min(n - i, BLOCK_SIZE);
+            cvt16f32f(src, sbuf, dn * scn);
+            cvt(sbuf, dbuf, dn);
+            cvt32f16f(dbuf, dst, dn * dcn);
+            src += dn * scn;
+            dst += dn * dcn;
+        }
+    }
+
+    int scn, dcn;
+    CvtFloat cvt;
+};
+
 } // namespace anon
 
-// 8u, 32f
+// 8u, 16f, 32f
 void cvtBGRtoHSV(const uchar * src_data, size_t src_step,
                  uchar * dst_data, size_t dst_step,
                  int width, int height,
@@ -1305,12 +1338,14 @@ void cvtBGRtoHSV(const uchar * src_data, size_t src_step,
 {
     CV_INSTRUMENT_REGION();
 
-    int hrange = depth == CV_32F ? 360 : isFullRange ? 256 : 180;
+    int hrange = depth != CV_8U ? 360 : isFullRange ? 256 : 180;
     int blueIdx = swapBlue ? 2 : 0;
     if(isHSV)
     {
         if(depth == CV_8U)
             CvtColorLoop(src_data, src_step, dst_data, dst_step, width, height, RGB2HSV_b(scn, blueIdx, hrange));
+        else if (depth == CV_16F)
+            CvtColorLoop(src_data, src_step, dst_data, dst_step, width, height, Cvt16fBlock<RGB2HSV_f, 0, 3>(scn, blueIdx, static_cast<float>(hrange)));
         else
             CvtColorLoop(src_data, src_step, dst_data, dst_step, width, height, RGB2HSV_f(scn, blueIdx, static_cast<float>(hrange)));
     }
@@ -1318,12 +1353,14 @@ void cvtBGRtoHSV(const uchar * src_data, size_t src_step,
     {
         if( depth == CV_8U )
             CvtColorLoop(src_data, src_step, dst_data, dst_step, width, height, RGB2HLS_b(scn, blueIdx, hrange));
+        else if (depth == CV_16F)
+            CvtColorLoop(src_data, src_step, dst_data, dst_step, width, height, Cvt16fBlock<RGB2HLS_f, 0, 3>(scn, blueIdx, static_cast<float>(hrange)));
         else
             CvtColorLoop(src_data, src_step, dst_data, dst_step, width, height, RGB2HLS_f(scn, blueIdx, static_cast<float>(hrange)));
     }
 }
 
-// 8u, 32f
+// 8u, 16f, 32f
 void cvtHSVtoBGR(const uchar * src_data, size_t src_step,
                  uchar * dst_data, size_t dst_step,
                  int width, int height,
@@ -1331,12 +1368,14 @@ void cvtHSVtoBGR(const uchar * src_data, size_t src_step,
 {
     CV_INSTRUMENT_REGION();
 
-    int hrange = depth == CV_32F ? 360 : isFullRange ? 255 : 180;
+    int hrange = depth != CV_8U ? 360 : isFullRange ? 255 : 180;
     int blueIdx = swapBlue ? 2 : 0;
     if(isHSV)
     {
         if( depth == CV_8U )
             CvtColorLoop(src_data, src_step, dst_data, dst_step, width, height, HSV2RGB_b(dcn, blueIdx, hrange));
+        else if (depth == CV_16F)
+            CvtColorLoop(src_data, src_step, dst_data, dst_step, width, height, Cvt16fBlock<HSV2RGB_f, 3, 0>(dcn, blueIdx, static_cast<float>(hrange)));
         else
             CvtColorLoop(src_data, src_step, dst_data, dst_step, width, height, HSV2RGB_f(dcn, blueIdx, static_cast<float>(hrange)));
     }
@@ -1344,6 +1383,8 @@ void cvtHSVtoBGR(const uchar * src_data, size_t src_step,
     {
         if( depth == CV_8U )
             CvtColorLoop(src_data, src_step, dst_data, dst_step, width, height, HLS2RGB_b(dcn, blueIdx, hrange));
+        else if (depth == CV_16F)
+            CvtColorLoop(src_data, src_step, dst_data, dst_step, width, height, Cvt16fBlock<HLS2RGB_f, 3, 0>(dcn, blueIdx, static_cast<float>(hrange)));
         else
             CvtColorLoop(src_data, src_step, dst_data, dst_step, width, height, HLS2RGB_f(dcn, blueIdx, static_cast<float>(hrange)));
     }
