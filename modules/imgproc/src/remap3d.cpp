@@ -160,6 +160,17 @@ void remap3D(InputArray _src, OutputArray _dst, InputArray _map,
     CV_Assert(borderMode == BORDER_CONSTANT || borderMode == BORDER_REPLICATE);
     CV_Assert(map.size[0] <= INT_MAX / map.size[1]);
 
+    // An input may be a header over dst's buffer that does not own a
+    // reference to it. Keep that buffer alive while create() reallocates dst,
+    // so the input stays readable until all source reads complete.
+    Mat dstKeepAlive;
+    if (_dst.isMat())
+    {
+        Mat oldDst = _dst.getMat();
+        if (overlaps(oldDst, src) || overlaps(oldDst, map))
+            dstKeepAlive = oldDst;
+    }
+
     _dst.create(map.size, src.type());
     Mat dst = _dst.getMat();
     // Support dst overlapping an input in memory by reading from a copy.

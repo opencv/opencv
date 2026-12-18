@@ -293,6 +293,36 @@ TEST(Imgproc_Remap3D, dst_alias_with_shape_change)
     EXPECT_EQ(0, cvtest::norm(expected, map2, NORM_INF));
 }
 
+TEST(Imgproc_Remap3D, input_borrows_dst_storage_with_shape_change)
+{
+    // The inputs are non-owning headers over dst's buffer, so only remap3D
+    // can keep that buffer alive while dst is reallocated.
+    const int size[] = {2, 3, 4}, mapSize[] = {4, 3, 2};
+    Mat map(3, mapSize, CV_32FC3);
+    RNG& rng = theRNG();
+    for (int z = 0; z < mapSize[0]; ++z)
+        for (int y = 0; y < mapSize[1]; ++y)
+            for (int x = 0; x < mapSize[2]; ++x)
+                map.at<Vec3f>(z, y, x) = Vec3f(rng.uniform(0.f, 3.f), rng.uniform(0.f, 2.f),
+                                               rng.uniform(0.f, 1.f));
+
+    // src borrows dst, and dst is reallocated to the map's shape
+    Mat dst(3, size, CV_32F), expected;
+    rng.fill(dst, RNG::UNIFORM, 0, 200);
+    Mat src(3, size, CV_32F, dst.data);
+    cv::remap3D(src.clone(), expected, map, INTER_LINEAR, BORDER_REPLICATE);
+    cv::remap3D(src, dst, map, INTER_LINEAR, BORDER_REPLICATE);
+    EXPECT_EQ(0, cvtest::norm(expected, dst, NORM_INF));
+
+    // map borrows dst, and dst is retyped from CV_32FC3 to CV_32FC1
+    Mat vol(3, size, CV_32F), dst2 = map.clone();
+    rng.fill(vol, RNG::UNIFORM, 0, 200);
+    Mat borrowedMap(3, mapSize, CV_32FC3, dst2.data);
+    cv::remap3D(vol, expected, map, INTER_LINEAR, BORDER_REPLICATE);
+    cv::remap3D(vol, dst2, borrowedMap, INTER_LINEAR, BORDER_REPLICATE);
+    EXPECT_EQ(0, cvtest::norm(expected, dst2, NORM_INF));
+}
+
 TEST(Imgproc_Remap3D, extreme_border_value)
 {
     const int size[] = {1, 1, 1};
