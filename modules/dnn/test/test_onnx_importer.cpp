@@ -3549,13 +3549,13 @@ TEST(Test_ONNX_Importer, ConcatPaddingRankBounds)
 }
 #endif
 
-// OpenCV 5.x imports QuantizeLinear through ONNXImporter2. Keep this test on the 4.x path.
+// Keep these importer tests on the 4.x path.
 #if CV_VERSION_MAJOR < 5
 namespace onnx_fixture {
 
 // A minimal protobuf encoder for the ONNX messages these models need. Field numbers follow
 // ONNX's ModelProto, GraphProto, NodeProto, TensorProto, ValueInfoProto and OperatorSetIdProto.
-enum { FLOAT = 1, INT8 = 3 };
+enum { FLOAT = 1, INT8 = 3, INT64 = 7 };
 
 static std::string varint(uint64_t value)
 {
@@ -3606,7 +3606,10 @@ static std::string tensor(const std::string& name, const std::vector<int>& dims,
     std::string out;
     for (size_t i = 0; i < dims.size(); i++)
         out += varintField(1, dims[i]);
-    return out + varintField(2, type) + bytesField(8, name) + bytesField(9, raw);
+    out += varintField(2, type) + bytesField(8, name);
+    if (!raw.empty())
+        out += bytesField(9, raw);
+    return out;
 }
 
 static std::string valueInfo(const std::string& name, int type, const std::vector<int>& dims)
@@ -3628,16 +3631,24 @@ struct Model
     std::vector<int> inputDims, outputDims;
 };
 
-static std::string serialize(const Model& m)
+static std::string node(const std::string& opType, const std::vector<std::string>& inputs,
+                        const std::string& output, const std::string& name, const std::string& domain = std::string())
 {
-    std::string node;
-    for (size_t i = 0; i < m.nodeInputs.size(); i++)
-        node += bytesField(1, m.nodeInputs[i]);
-    node += bytesField(2, m.outputName) + bytesField(3, "node") + bytesField(4, m.opType);
-    if (!m.domain.empty())
-        node += bytesField(7, m.domain);
+    std::string out;
+    for (const auto& input : inputs)
+        out += bytesField(1, input);
+    out += bytesField(2, output) + bytesField(3, name) + bytesField(4, opType);
+    if (!domain.empty())
+        out += bytesField(7, domain);
+    return out;
+}
 
-    std::string graph = bytesField(1, node) + bytesField(2, m.graphName);
+static std::string serialize(const Model& m, std::initializer_list<std::string> nodes)
+{
+    std::string graph;
+    for (const auto& entry : nodes)
+        graph += bytesField(1, entry);
+    graph += bytesField(2, m.graphName);
     for (size_t i = 0; i < m.initializers.size(); i++)
         graph += bytesField(5, m.initializers[i].second);
     graph += bytesField(11, valueInfo(m.inputName, m.inputType, m.inputDims));
@@ -3647,6 +3658,33 @@ static std::string serialize(const Model& m)
     if (!m.domain.empty())
         model += bytesField(8, bytesField(1, m.domain) + varintField(2, 1));
     return model;
+}
+
+static std::string serialize(const Model& m)
+{
+    return serialize(m, {node(m.opType, m.nodeInputs, m.outputName, "node", m.domain)});
+}
+
+static std::string constantExpand(const MatShape& targetShape, const std::vector<float>& values)
+{
+    Model m;
+    m.graphName = "constant_expand";
+    m.inputName = "input";
+    m.outputName = "output";
+    m.inputType = m.outputType = FLOAT;
+    m.inputDims = m.outputDims = targetShape;
+    m.initializers.emplace_back("data", tensor("data", {(int)values.size()}, FLOAT, floats(values)));
+
+    std::string target = tensor("shape", {(int)targetShape.size()}, INT64, "");
+    for (int dim : targetShape)
+        target += varintField(7, dim);  // TensorProto.int64_data
+    m.initializers.emplace_back("shape", target);
+
+    // Add a graph input so the folded constant can be read through forward().
+    return serialize(m, {
+        node("Expand", {"data", "shape"}, "folded", "expand"),
+        node("Add", {"folded", m.inputName}, m.outputName, "add"),
+    });
 }
 
 static Model quantizeLinear(int scaleType, const std::string& scaleRaw, const std::vector<int>& scaleDims,
@@ -3743,6 +3781,26 @@ static void expectONNXScaleImportRejected(const onnx_fixture::Model& model, cons
     {
         EXPECT_NE(std::string(e.what()).find(reason), std::string::npos) << e.what();
     }
+}
+
+TEST(Test_ONNX_Importer, ExpandConstantRank1)
+{
+    const Mat expected(2, 3, CV_32F, Scalar(7.5f));
+    const std::string model = onnx_fixture::constantExpand(shape(expected), {7.5f});
+    Net net = readNetFromONNX(model.data(), model.size());
+    net.setPreferableBackend(DNN_BACKEND_OPENCV);
+    net.setInput(Mat::zeros(expected.size(), expected.type()));
+    const Mat out = net.forward();
+
+    ASSERT_EQ(shape(expected), shape(out));
+    normAssert(expected, out, "", 0.0, 0.0);
+}
+
+TEST(Test_ONNX_Importer, ExpandRejectsEmptyConstantRank1)
+{
+    const std::string model = onnx_fixture::constantExpand({1, 1}, {});
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(readNetFromONNX(model.data(), model.size()),
+                                     "constant 1D input must have a shape");
 }
 
 TEST(Test_ONNX_Importer, QuantizationScaleTypes)

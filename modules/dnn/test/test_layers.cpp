@@ -46,6 +46,8 @@
 #include <opencv2/dnn/all_layers.hpp>
 #include <opencv2/dnn/layer.details.hpp>  // CV_DNN_REGISTER_LAYER_CLASS
 
+#include <limits>
+
 #ifdef HAVE_INF_ENGINE
 #include <thread>
 #endif
@@ -91,6 +93,70 @@ void runLayer(Ptr<Layer> layer, std::vector<Mat> &inpBlobs, std::vector<Mat> &ou
     outBlobs.resize(noutputs);
     for (size_t i = 0; i < noutputs; i++)
         outBlobs[i] = outp[i];
+}
+
+static Ptr<ExpandLayer> makeExpandLayer(const MatShape& targetShape, bool constInput1D)
+{
+    LayerParams params;
+    params.set("shape", DictValue::arrayInt(targetShape.data(), (int)targetShape.size()));
+    params.set("const_input_1d", constInput1D);
+    return ExpandLayer::create(params);
+}
+
+TEST(Layer_Expand, ConstantRank1RowBroadcast)
+{
+    std::vector<Mat> inputs{(Mat_<float>(3, 1) << 1.f, 2.f, 3.f)}, outputs;
+    runLayer(makeExpandLayer({2, 1}, true), inputs, outputs);
+
+    const Mat expected = (Mat_<float>(2, 3) << 1.f, 2.f, 3.f, 1.f, 2.f, 3.f);
+    ASSERT_EQ(outputs.size(), 1u);
+    ASSERT_EQ(shape(expected), shape(outputs[0]));
+    normAssert(expected, outputs[0], "", 0.0, 0.0);
+}
+
+TEST(Layer_Expand, RejectsEmptyConstantRank1Input)
+{
+    const Ptr<ExpandLayer> layer = makeExpandLayer({1}, true);
+    const Mat invalidInputs[] = {Mat(), Mat(0, 1, CV_32F)};
+    const char* errors[] = {"constant 1D input must have a shape", "constant 1D input must not be empty"};
+    std::vector<MatShape> outputShapes, internalShapes;
+    std::vector<Mat> outputs{Mat(1, 1, CV_32F)};
+
+    for (size_t i = 0; i < 2; ++i)
+    {
+        const std::vector<MatShape> inputShapes{shape(invalidInputs[i])};
+        const std::vector<Mat> inputs{invalidInputs[i]};
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(layer->getMemoryShapes(inputShapes, 0, outputShapes, internalShapes), errors[i]);
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(layer->finalize(inputs, outputs), errors[i]);
+    }
+}
+
+TEST(Layer_Expand, RejectsInvalidForwardShapes)
+{
+    const int big = std::numeric_limits<int>::max();
+    const struct
+    {
+        MatShape targetShape, inputShape, outputShape;
+        bool constInput1D;
+        int outputType;
+        const char* error;
+    } cases[] = {
+        {{big, big, big}, {1, 1}, {1, 1}, false, CV_32F, "output size overflow"},
+        {{-1, 1, 2}, {1, 2}, {1, 2}, false, CV_32F, "shape dimension must not be negative"},
+        {{2, 3}, {3, 1}, {1, 3}, true, CV_32F, "output size does not match"},
+        {{2, 3}, {3, 1}, {2, 3}, true, CV_64F, "input and output element size must match"},
+        {{2, 3}, {2, 1}, {2, 3}, true, CV_32F, "constant 1D input does not match"},
+    };
+
+    // Supply the buffers directly to exercise the checks in forward().
+    for (const auto& test : cases)
+    {
+        const Ptr<ExpandLayer> layer = makeExpandLayer(test.targetShape, test.constInput1D);
+        const std::vector<Mat> inputs{Mat(test.inputShape, CV_32F, Scalar(1))};
+        std::vector<Mat> outputs{Mat(test.outputShape, test.outputType)}, internals;
+        layer->finalize(inputs, outputs);
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(layer->forward(inputs, outputs, internals), test.error);
+    }
 }
 
 class Test_Caffe_layers : public DNNTestLayer
