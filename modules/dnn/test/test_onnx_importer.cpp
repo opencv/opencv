@@ -3784,6 +3784,129 @@ static Model qMatrix(bool gemm, int weightScaleType, const std::string& weightSc
 
 }  // namespace onnx_fixture
 
+namespace split_fixture {
+using namespace onnx_fixture;
+
+// AttributeProto (name=1, i=3, ints=8, type=20) as a NodeProto attribute (field 5).
+static std::string attr(const std::string& name, const std::vector<int64_t>& values, bool list = false)
+{
+    std::string out = bytesField(1, name);
+    for (size_t i = 0; i < values.size(); i++)
+        out += varintField(list ? 8 : 3, values[i]);
+    return bytesField(5, out + varintField(20, list ? 7 : 2));
+}
+
+static std::string floatAttr(const std::string& name)
+{
+    return bytesField(5, bytesField(1, name) + varint((2 << 3) | 5) + floats({1.f}) + varintField(20, 1));
+}
+
+// The "split" initializer with little-endian INT64 (or INT32) raw_data.
+static std::string splitTensor(const std::vector<int64_t>& values, bool int32 = false, std::vector<int> dims = {})
+{
+    std::string raw;
+    for (size_t i = 0; i < values.size(); i++)
+        for (int b = 0; b < (int32 ? 4 : 8); b++)
+            raw.push_back((char)(((uint64_t)values[i] >> (8 * b)) & 0xff));
+    if (dims.empty())
+        dims.push_back((int)values.size());
+    return tensor("split", dims, int32 ? 6 : 7, raw);
+}
+
+// x -> [Transpose(perm = 1, 0, 2) -> t] -> Split -> y0..yN -> Concat -> z, both along `axis`.
+// A negative dim is dynamic (dim_param). A model with a split initializer uses opset 13.
+static std::string model(const std::vector<std::string>& inputs, const std::string& attrs, int outputs,
+                         const std::string& init = "", const std::vector<int>& dims = {1, 10},
+                         int axis = 1, bool transpose = false)
+{
+    std::string shape, graph, split, concat;
+    for (size_t i = 0; i < dims.size(); i++)
+        shape += bytesField(1, dims[i] < 0 ? bytesField(2, "N") : varintField(1, dims[i]));
+    const std::string type = bytesField(2, bytesField(1, varintField(1, FLOAT) + bytesField(2, shape)));
+    if (transpose)
+        graph += bytesField(1, bytesField(1, "x") + bytesField(2, "t") + bytesField(3, "transpose") +
+                               bytesField(4, "Transpose") + attr("perm", {1, 0, 2}, true));
+    for (size_t i = 0; i < inputs.size(); i++)
+        split += bytesField(1, inputs[i]);
+    for (int i = 0; i < outputs; i++)
+    {
+        split += bytesField(2, cv::format("y%d", i));
+        concat += bytesField(1, cv::format("y%d", i));
+    }
+    graph += bytesField(1, split + bytesField(3, "split") + bytesField(4, "Split") + attr("axis", {axis}) + attrs);
+    graph += bytesField(1, concat + bytesField(2, "z") + bytesField(3, "concat") + bytesField(4, "Concat") +
+                           attr("axis", {axis}));
+    graph += bytesField(2, "split") + (init.empty() ? "" : bytesField(5, init));
+    graph += bytesField(11, bytesField(1, "x") + type) + bytesField(12, bytesField(1, "z") + type);
+    return varintField(1, 8) + bytesField(7, graph) + bytesField(8, varintField(2, init.empty() ? 11 : 13));
+}
+
+}  // namespace split_fixture
+
+TEST(Test_ONNX_Importer, SplitValidLengths)
+{
+    using namespace split_fixture;
+    const struct { std::string onnx; std::vector<int> shape; } cases[] = {
+        {model({"x"}, attr("split", {2, 3, 5}, true), 3), {1, 10}},
+        {model({"x"}, attr("split", {10}, true), 1), {1, 10}},
+        {model({"x"}, "", 2), {1, 10}},
+        {model({"x", "split"}, "", 2, splitTensor({4, 6}, true)), {1, 10}},
+        {model({"x"}, attr("split", {3, 2}, true), 2, "", {-1, 5, 3}), {4, 5, 3}},
+        // A dynamic axis is only known at run time, also after a Transpose of a dynamic batch.
+        {model({"x"}, attr("split", {4, 6}, true), 2, "", {1, -1}), {1, 10}},
+        {model({"x", "split"}, "", 2, splitTensor({2, 2}), {-1, 5, 3}, 0), {4, 5, 3}},
+        {model({"t"}, attr("split", {1, 3}, true), 2, "", {-1, 1, 3}, 1, true), {4, 1, 3}},
+    };
+    for (const auto& c : cases)
+    {
+        Net net = readNetFromONNX(c.onnx.data(), c.onnx.size());
+        net.setPreferableBackend(DNN_BACKEND_OPENCV);
+        Mat inp(c.shape, CV_32F);
+        for (size_t i = 0; i < inp.total(); i++)
+            inp.ptr<float>()[i] = (float)i;
+        net.setInput(inp);
+        // Concat restores the input; a Transpose that swaps a dim of 1 keeps the element order.
+        const Mat out = net.forward();
+        ASSERT_EQ(inp.total(), out.total());
+        normAssert(inp.reshape(1, 1), out.reshape(1, 1), "", 0.0, 0.0);
+    }
+    const std::string zeroLength = model({"x"}, attr("split", {0, 10}, true), 2);
+    EXPECT_NO_THROW(readNetFromONNX(zeroLength.data(), zeroLength.size()));
+}
+
+TEST(Test_ONNX_Importer, SplitRejectsInvalidLengths)
+{
+    using namespace split_fixture;
+    const int64_t intMax = std::numeric_limits<int>::max(), big = (int64_t)1 << 32;
+    const struct { std::string onnx; const char* msg; } cases[] = {
+        {model({}, "", 2), "must have at least 1 input"},
+        {model({"x", "split", "x"}, "", 2, splitTensor({5, 5})), "must have at most 2 inputs"},
+        {model({"x"}, floatAttr("axis"), 2), "'axis' attribute must be a scalar integer"},
+        {model({"x"}, attr("axis", {1, 1}, true), 2), "'axis' attribute must be a scalar integer"},
+        {model({"missing"}, "", 2), "Split input shape is unknown"},
+        {model({"x"}, floatAttr("split"), 2), "'split' attribute must contain integers"},
+        {model({"x"}, attr("split", {2, -2, 10}, true), 3), "lengths must be non-negative"},
+        {model({"x", "split"}, "", 2, splitTensor({-1, 11}, true)), "lengths must be non-negative"},
+        {model({"x"}, attr("split", {2, intMax}, true), 2), "cumulative size overflows int32"},
+        {model({"x"}, attr("split", {big, 2}, true), 2), "cumulative size overflows int32"},
+        {model({"x", "split"}, "", 2, splitTensor({2, big})), "cumulative size overflows int32"},
+        {model({"x", "split"}, "", 2, tensor("split", {0}, 7, "")), "sizes tensor must not be empty"},
+        {model({"x", "split"}, "", 2, tensor("split", {2}, INT8, bytes({5, 5}))), "must be CV_32SC1"},
+        {model({"x", "split"}, "", 2, tensor("split", {2}, FLOAT, floats({5.f, 5.f}))), "must be CV_32SC1"},
+        {model({"x", "split"}, "", 4, splitTensor({2, 3, 2, 3}, false, {2, 2})), "sizes tensor must be 1D"},
+        // Lengths must sum to a static axis size, also on the static axes of a dynamic input.
+        {model({"x"}, attr("split", {2, 3}, true), 2), "sum to 5, but the input dimension at axis is 10"},
+        {model({"x", "split"}, "", 2, splitTensor({6, 6}), {1, 10}, -1), "sum to 12, but the input dimension at axis is 10"},
+        {model({"x"}, attr("split", {2, 2}, true), 2, "", {-1, 5, 3}), "sum to 4, but the input dimension at axis is 5"},
+        {model({"x"}, attr("split", {1, 2}, true), 2, "", {2, -1}, 0), "sum to 3, but the input dimension at axis is 2"},
+    };
+    for (const auto& c : cases)
+    {
+        SCOPED_TRACE(c.msg);
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(readNetFromONNX(c.onnx.data(), c.onnx.size()), c.msg);
+    }
+}
+
 static void expectONNXAccepted(const onnx_fixture::Model& model)
 {
     const std::string data = onnx_fixture::serialize(model);
