@@ -162,19 +162,20 @@ TEST(Photo_Tonemap, drago_uniform_and_zero)
     ASSERT_NO_THROW(drago->process(uniform, dst));
     EXPECT_EQ(dst.size(), uniform.size());
     EXPECT_EQ(dst.type(), CV_32FC3);
-    EXPECT_TRUE(cv::checkRange(dst));
+    EXPECT_TRUE(cv::checkRange(dst, true, NULL, 0.0, 1.0 + 1e-5));
+    EXPECT_LT(cv::norm(dst - Scalar(dst.at<Vec3f>(0, 0)), NORM_INF), 1e-5);
 
     ASSERT_NO_THROW(drago->process(zero, dst));
     EXPECT_EQ(dst.size(), zero.size());
     EXPECT_EQ(dst.type(), CV_32FC3);
-    EXPECT_TRUE(cv::checkRange(dst));
+    EXPECT_TRUE(cv::checkRange(dst, true, NULL, 0.0, 1.0 + 1e-5));
     EXPECT_NEAR(cv::norm(dst, NORM_INF), 0.0, 1e-6);
 
     // Mixed black and non-black pixels must not produce NaN in mapLuminance.
     Mat mixed = zero.clone();
     mixed.rowRange(0, 8).setTo(Scalar(0.8f, 0.6f, 0.4f));
     ASSERT_NO_THROW(drago->process(mixed, dst));
-    EXPECT_TRUE(cv::checkRange(dst));
+    EXPECT_TRUE(cv::checkRange(dst, true, NULL, 0.0, 1.0 + 1e-5));
     EXPECT_EQ(dst.at<Vec3f>(12, 12), Vec3f(0.0f, 0.0f, 0.0f));
 }
 
@@ -189,18 +190,19 @@ TEST(Photo_Tonemap, reinhard_uniform_zero_and_small)
     ASSERT_NO_THROW(reinhard->process(uniform, dst));
     EXPECT_EQ(dst.size(), uniform.size());
     EXPECT_EQ(dst.type(), CV_32FC3);
-    EXPECT_TRUE(cv::checkRange(dst));
+    EXPECT_TRUE(cv::checkRange(dst, true, NULL, 0.0, 1.0 + 1e-5));
+    EXPECT_LT(cv::norm(dst - Scalar(dst.at<Vec3f>(0, 0)), NORM_INF), 1e-5);
 
     ASSERT_NO_THROW(reinhard->process(zero, dst));
     EXPECT_EQ(dst.size(), zero.size());
     EXPECT_EQ(dst.type(), CV_32FC3);
-    EXPECT_TRUE(cv::checkRange(dst));
+    EXPECT_TRUE(cv::checkRange(dst, true, NULL, 0.0, 1.0 + 1e-5));
     EXPECT_NEAR(cv::norm(dst, NORM_INF), 0.0, 1e-6);
 
     ASSERT_NO_THROW(reinhard->process(single, dst));
     EXPECT_EQ(dst.size(), single.size());
     EXPECT_EQ(dst.type(), CV_32FC3);
-    EXPECT_TRUE(cv::checkRange(dst));
+    EXPECT_TRUE(cv::checkRange(dst, true, NULL, 0.0, 1.0 + 1e-5));
 }
 
 TEST(Photo_Tonemap, mantiuk_uniform_zero_and_small)
@@ -217,23 +219,24 @@ TEST(Photo_Tonemap, mantiuk_uniform_zero_and_small)
     ASSERT_NO_THROW(mantiuk->process(uniform, dst));
     EXPECT_EQ(dst.size(), uniform.size());
     EXPECT_EQ(dst.type(), CV_32FC3);
-    EXPECT_TRUE(cv::checkRange(dst));
+    EXPECT_TRUE(cv::checkRange(dst, true, NULL, 0.0, 1.0 + 1e-5));
+    EXPECT_LT(cv::norm(dst - Scalar(dst.at<Vec3f>(0, 0)), NORM_INF), 1e-5);
 
     ASSERT_NO_THROW(mantiuk->process(zero, dst));
     EXPECT_EQ(dst.size(), zero.size());
     EXPECT_EQ(dst.type(), CV_32FC3);
-    EXPECT_TRUE(cv::checkRange(dst));
+    EXPECT_TRUE(cv::checkRange(dst, true, NULL, 0.0, 1.0 + 1e-5));
     EXPECT_NEAR(cv::norm(dst, NORM_INF), 0.0, 1e-6);
 
     ASSERT_NO_THROW(mantiuk->process(single, dst));
     EXPECT_EQ(dst.size(), single.size());
     EXPECT_EQ(dst.type(), CV_32FC3);
-    EXPECT_TRUE(cv::checkRange(dst));
+    EXPECT_TRUE(cv::checkRange(dst, true, NULL, 0.0, 1.0 + 1e-5));
 
     ASSERT_NO_THROW(mantiuk->process(strip, dst));
     EXPECT_EQ(dst.size(), strip.size());
     EXPECT_EQ(dst.type(), CV_32FC3);
-    EXPECT_TRUE(cv::checkRange(dst));
+    EXPECT_TRUE(cv::checkRange(dst, true, NULL, 0.0, 1.0 + 1e-5));
 
     // Odd sizes (both flat and non-flat).
     for (Size oddSize : {Size(7, 1), Size(5, 3)})
@@ -243,6 +246,7 @@ TEST(Photo_Tonemap, mantiuk_uniform_zero_and_small)
         EXPECT_EQ(dst.size(), oddSize);
         EXPECT_EQ(dst.type(), CV_32FC3);
         EXPECT_TRUE(cv::checkRange(dst, true, NULL, 0.0, 1.0 + 1e-5)) << "flat oddSize=" << oddSize;
+        EXPECT_LT(cv::norm(dst - Scalar(dst.at<Vec3f>(0, 0)), NORM_INF), 1e-5) << "flat oddSize=" << oddSize;
 
         Mat gradOdd(oddSize, CV_32FC3);
         for (int y = 0; y < oddSize.height; ++y)
@@ -274,6 +278,7 @@ TEST(Photo_Tonemap, uniform_out_of_range)
             EXPECT_EQ(dst.size(), uniform.size());
             EXPECT_EQ(dst.type(), CV_32FC3);
             EXPECT_TRUE(cv::checkRange(dst, true, NULL, 0.0, 1.0 + 1e-5)) << "idx=" << i << " val=" << val[0];
+            EXPECT_LT(cv::norm(dst - Scalar(dst.at<Vec3f>(0, 0)), NORM_INF), 1e-5) << "idx=" << i << " val=" << val[0];
         }
     }
 }
