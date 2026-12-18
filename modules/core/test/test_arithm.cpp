@@ -1248,6 +1248,45 @@ INSTANTIATE_TEST_CASE_P(Core_Rotate, RotatePaddedTest, testing::Combine(
                     Size(1, 1), Size(1, 19), Size(17, 1), Size(32, 8)),
     testing::Values(ROTATE_90_CLOCKWISE, ROTATE_90_COUNTERCLOCKWISE)));
 
+INSTANTIATE_TEST_CASE_P(Core_Rotate_Tiled, RotatePaddedTest, testing::Combine(
+    testing::Values(CV_8UC1, CV_16UC1, CV_32FC1, CV_8UC2, CV_16UC2, CV_64FC2),
+    testing::Values(Size(1921, 1081), Size(1081, 1921)),
+    testing::Values(ROTATE_90_CLOCKWISE, ROTATE_90_COUNTERCLOCKWISE)));
+
+INSTANTIATE_TEST_CASE_P(Core_Rotate_Packed, RotatePaddedTest, testing::Combine(
+    testing::Values(CV_64FC2, CV_8UC4, CV_32FC4),
+    testing::Values(Size(17, 1), Size(127, 65), Size(128, 64), Size(64, 640), Size(641, 513)),
+    testing::Values(ROTATE_90_CLOCKWISE, ROTATE_90_COUNTERCLOCKWISE)));
+
+INSTANTIATE_TEST_CASE_P(Core_Rotate_TiledC3, RotatePaddedTest, testing::Combine(
+    testing::Values(CV_8UC3, CV_16UC3, CV_32FC3, CV_64FC3),
+    testing::Values(Size(641, 513), Size(1081, 1921)),
+    testing::Values(ROTATE_90_CLOCKWISE, ROTATE_90_COUNTERCLOCKWISE)));
+
+typedef testing::TestWithParam<std::tuple<Size, int> > RotateUnalignedTest;
+
+TEST_P(RotateUnalignedTest, accuracy)
+{
+    const Size size = std::get<0>(GetParam());
+    const int rotateCode = std::get<1>(GetParam());
+    Mat src(size, CV_8UC4), expected;
+    theRNG().fill(src, RNG::UNIFORM, 0, 256);
+    reference::rotate(src, expected, rotateCode);
+
+    // Offset both pointers by one byte while keeping the row steps divisible by four.
+    vector<uchar> input(src.total() * src.elemSize() + 1);
+    vector<uchar> output(input.size());
+    Mat unalignedSrc(size, CV_8UC4, input.data() + 1);
+    Mat unalignedDst(expected.size(), CV_8UC4, output.data() + 1);
+    src.copyTo(unalignedSrc);
+    cv::rotate(unalignedSrc, unalignedDst, rotateCode);
+    expectRotateBytes(expected, unalignedDst);
+}
+
+INSTANTIATE_TEST_CASE_P(Core_Rotate, RotateUnalignedTest, testing::Combine(
+    testing::Values(Size(17, 1), Size(127, 65), Size(128, 64), Size(64, 640), Size(641, 513)),
+    testing::Values(ROTATE_90_CLOCKWISE, ROTATE_90_COUNTERCLOCKWISE)));
+
 struct TransposeOp : public BaseElemWiseOp
 {
     TransposeOp() : BaseElemWiseOp(1, FIX_ALPHA+FIX_BETA+FIX_GAMMA, 1, 1, Scalar::all(0)) {}
