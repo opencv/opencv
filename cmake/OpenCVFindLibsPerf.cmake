@@ -60,6 +60,13 @@ if(WITH_CUDA)
   else()
     include("${OpenCV_SOURCE_DIR}/cmake/OpenCVDetectCUDA.cmake")
   endif()
+  # Runs whether the toolkit was accepted or rejected, so both cases show which nvcc was picked.
+  include("${OpenCV_SOURCE_DIR}/cmake/OpenCVDetectCUDAUtils.cmake")
+  if(ENABLE_CUDA_FIRST_CLASS_LANGUAGE)
+    ocv_check_multiple_cuda_installations("${CMAKE_CUDA_COMPILER}")
+  else()
+    ocv_check_multiple_cuda_installations("${CUDA_NVCC_EXECUTABLE}")
+  endif()
   if(NOT HAVE_CUDA)
     message(WARNING "OpenCV is not able to find/configure CUDA SDK (required by WITH_CUDA).
 CUDA support will be disabled in OpenCV build.
