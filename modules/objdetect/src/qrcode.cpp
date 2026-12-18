@@ -1204,7 +1204,7 @@ void QRDecode::getPointsInsideQRCode(const vector<Point2f> &angle_list)
         for(int j = 0; j < line_iter.count; j++, ++line_iter)
         {
             Point p = line_iter.pos();
-            contour_mask.at<uint8_t>(p + Point(1, 1)) = 255;
+            contour_mask.at<uint8_t>(p) = 255;
         }
     }
     Point2f center_point = intersectionLines(angle_list[0], angle_list[2],
@@ -1747,7 +1747,7 @@ bool QRDecode::findTempPatternsAddingPoints(vector<std::pair<int, vector<Point> 
                                                                        close_transform_pnt_next);
                 vertices_dist_pair.push_back(std::pair<int, double>((int)k, dist_to_side));
             }
-            if (vertices_dist_pair.size() == 0)
+            if (vertices_dist_pair.size() < 2)
             {
                 return false;
             }
