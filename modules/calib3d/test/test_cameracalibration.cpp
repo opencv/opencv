@@ -2005,6 +2005,37 @@ TEST(Calib3d_CalibrateCamera_CPP, deterministic_across_threads)
     }
 }
 
+TEST(Calib3d_CalibrateCameraRO, useIntrinsicGuess)
+{
+    const Matx33d Kgt(800, 0, 320, 0, 800, 240, 0, 0, 1);
+    const Matx33d Kinit(780, 0, 315, 0, 780, 245, 0, 0, 1);
+    const Vec3d r_gt[] = { Vec3d(0.1, 0.2, 0), Vec3d(-0.2, 0.1, 0.1), Vec3d(0.3, -0.1, 0.05), Vec3d(0, -0.3, -0.1) };
+    const Vec3d t_gt[] = { Vec3d(-0.1, -0.07, 0.5), Vec3d(-0.08, -0.06, 0.6), Vec3d(-0.12, -0.05, 0.55), Vec3d(-0.1, -0.08, 0.45) };
+
+    for (bool nonPlanar : {false, true})
+    {
+        std::vector<Point3f> rig;
+        for (int y = 0; y < 6; y++)
+            for (int x = 0; x < 9; x++)
+                rig.push_back(Point3f(x * 0.025f, y * 0.025f, nonPlanar ? ((x + y) % 2) * 0.01f : 0.0f));
+
+        std::vector<std::vector<Point3f> > obj(4, rig);
+        std::vector<std::vector<Point2f> > img(4);
+        for (int i = 0; i < 4; i++)
+            projectPoints(rig, r_gt[i], t_gt[i], Kgt, noArray(), img[i]);
+
+        Mat K = Mat(Kinit).clone();
+        Mat dist = Mat::zeros(1, 5, CV_64F);
+        std::vector<Mat> rvecs, tvecs;
+        std::vector<Point3f> newObj;
+        double rms = calibrateCameraRO(obj, img, Size(640, 480), 8, K, dist, rvecs, tvecs, newObj,
+                                       CALIB_USE_INTRINSIC_GUESS);
+        EXPECT_LT(rms, 1e-3) << "nonPlanar=" << nonPlanar;
+        EXPECT_LT(cv::norm(K, Mat(Kgt), NORM_INF), 1e-2) << "nonPlanar=" << nonPlanar;
+        EXPECT_LT(cv::norm(Mat(newObj).reshape(1), Mat(rig).reshape(1), NORM_INF), 1e-4) << "nonPlanar=" << nonPlanar;
+    }
+}
+
 TEST(Calib3d_CalibrationMatrixValues_CPP, accuracy) { CV_CalibrationMatrixValuesTest_CPP test; test.safe_run(); }
 TEST(Calib3d_ProjectPoints_CPP, regression) { CV_ProjectPointsTest_CPP test; test.safe_run(); }
 
