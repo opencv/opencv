@@ -403,6 +403,20 @@ void testReshape(const MatShape& inputShape, const MatShape& targetShape,
     EXPECT_EQ(shape, targetShape);
 }
 
+void expectReshapeRejected(const MatShape& inputShape, const MatShape& mask)
+{
+    SCOPED_TRACE(cv::dnn::toString(mask));
+    try
+    {
+        testReshape(inputShape, MatShape(), 0, -1, mask);
+        FAIL() << "Reshape mask with an out-of-range element count was accepted";
+    }
+    catch (const cv::Exception& e)
+    {
+        EXPECT_EQ(e.code, cv::Error::StsOutOfRange) << e.what();
+    }
+}
+
 TEST(Layer_Test_Reshape, Accuracy)
 {
     {
@@ -424,6 +438,46 @@ TEST(Layer_Test_Reshape, Accuracy)
         testReshape(MatShape(inp, inp + 3), MatShape(out, out + 3), 0, -1,
                     MatShape(mask, mask + 3));
     }
+}
+
+// The Reshape output is allocated from cv::dnn::total() of the mask, so a mask whose
+// element count does not fit into int must be rejected rather than wrapped.
+TEST(Layer_Test_Reshape, WrappedMaskTotalRejected)
+{
+    const int srcDims[] = {512};
+    const MatShape src(srcDims, srcDims + 1);
+
+    const int wrap64[] = {48912491, 736597059, 512};   // 2^64 + 512 elements
+    const int intMax[] = {1, INT_MAX, 65280, 1};       // INT_MAX * 65280
+    const int prefix[] = {512, 48912491, 736597059};   // matching prefix, overflowing product
+    const int inferred[] = {-1, 48912491, 736597059};  // inferred dim, overflowing product
+    const int copied[] = {0, 48912491, 736597059};     // copy dim, overflowing product
+    expectReshapeRejected(src, MatShape(wrap64, wrap64 + 3));
+    expectReshapeRejected(src, MatShape(intMax, intMax + 4));
+    expectReshapeRejected(src, MatShape(prefix, prefix + 3));
+    expectReshapeRejected(src, MatShape(inferred, inferred + 3));
+    expectReshapeRejected(src, MatShape(copied, copied + 3));
+
+    // A copy dimension still reshapes cleanly. Accuracy covers the literal and
+    // inferred masks.
+    const int twoD[] = {2, 256};
+    const int copyMask[] = {0, 256};
+    testReshape(MatShape(twoD, twoD + 2), MatShape(twoD, twoD + 2), 0, -1,
+                MatShape(copyMask, copyMask + 2));
+
+    // Two-input getMemoryShapes accepts matching zero-sized shapes whose leading
+    // dimensions leave the int range when multiplied on their own.
+    LayerParams emptyParams;
+    Ptr<Layer> reshapeLayer = LayerFactory::createLayerInstance("Reshape", emptyParams);
+    const int zTrail[] = {100000, 100000, 0};
+    const int zMid[] = {100000, 0, 100000};
+    std::vector<MatShape> twoInputs;
+    twoInputs.push_back(MatShape(zTrail, zTrail + 3));
+    twoInputs.push_back(MatShape(zMid, zMid + 3));
+    std::vector<MatShape> twoOutputs, twoInternals;
+    EXPECT_TRUE(reshapeLayer->getMemoryShapes(twoInputs, 1, twoOutputs, twoInternals));
+    ASSERT_EQ(twoOutputs.size(), (size_t)1);
+    EXPECT_EQ(twoOutputs[0], MatShape(zMid, zMid + 3));
 }
 
 typedef testing::TestWithParam<tuple<Backend, Target> > Layer_Test_LogSoftmax;

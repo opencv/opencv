@@ -3782,6 +3782,26 @@ static Model qMatrix(bool gemm, int weightScaleType, const std::string& weightSc
     return m;
 }
 
+// Reshape whose `shape` input is a rank-1 INT64 initializer holding `target`.
+static Model reshape(const std::vector<int>& inputDims, const std::vector<int>& outputDims,
+                     const std::vector<int64_t>& target)
+{
+    Model m;
+    m.opType = "Reshape";
+    m.graphName = "reshape";
+    m.nodeInputs = {"x", "shape"};
+    m.inputName = "x"; m.outputName = "y";
+    m.inputType = m.outputType = FLOAT;
+    m.inputDims = inputDims;
+    m.outputDims = outputDims;
+
+    std::string shapeInit = tensor("shape", {(int)target.size()}, INT64, "");
+    for (int64_t dim : target)
+        shapeInit += varintField(7, dim);  // TensorProto.int64_data
+    m.initializers.emplace_back("shape", shapeInit);
+    return m;
+}
+
 }  // namespace onnx_fixture
 
 static void expectONNXAccepted(const onnx_fixture::Model& model)
@@ -3790,7 +3810,7 @@ static void expectONNXAccepted(const onnx_fixture::Model& model)
     EXPECT_NO_THROW(readNetFromONNX(data.data(), data.size()));
 }
 
-static void expectONNXScaleImportRejected(const onnx_fixture::Model& model, const char* reason)
+static void expectONNXImportRejected(const onnx_fixture::Model& model, const char* reason)
 {
     SCOPED_TRACE(reason);
     const std::string data = onnx_fixture::serialize(model);
@@ -3832,26 +3852,52 @@ TEST(Test_ONNX_Importer, QuantizationScaleTypes)
     const std::string halfScale = floats(std::vector<float>(1, 0.5f));
 
     expectONNXAccepted(quantizeLinear(FLOAT, halfScale, std::vector<int>(), INT8, bytes({0})));
-    expectONNXScaleImportRejected(quantizeLinear(INT8, bytes({2}), std::vector<int>(), INT8, bytes({0})), scaleType);
-    expectONNXScaleImportRejected(quantizeLinear(INT8, bytes({2, 3}), {2}, INT8, bytes({0, 0})), scaleType);
-    expectONNXScaleImportRejected(qlinearConv(INT8, bytes({2, 3}), scalarFloat("x_scale", 0.5f)), scaleType);
+    expectONNXImportRejected(quantizeLinear(INT8, bytes({2}), std::vector<int>(), INT8, bytes({0})), scaleType);
+    expectONNXImportRejected(quantizeLinear(INT8, bytes({2, 3}), {2}, INT8, bytes({0, 0})), scaleType);
+    expectONNXImportRejected(qlinearConv(INT8, bytes({2, 3}), scalarFloat("x_scale", 0.5f)), scaleType);
     expectONNXAccepted(qMatrix(false, FLOAT, floats({0.25f, 0.5f})));
-    expectONNXScaleImportRejected(qMatrix(false, INT8, bytes({2, 3})), scaleType);
+    expectONNXImportRejected(qMatrix(false, INT8, bytes({2, 3})), scaleType);
     expectONNXAccepted(qMatrix(true, FLOAT, floats({0.25f, 0.5f})));
-    expectONNXScaleImportRejected(qMatrix(true, INT8, bytes({2, 3})), scaleType);
+    expectONNXImportRejected(qMatrix(true, INT8, bytes({2, 3})), scaleType);
 }
 
 TEST(Test_ONNX_Importer, QuantizationScalarHelper)
 {
     using namespace onnx_fixture;
     // A zero point of the wrong element type reaches getScalarFromMat<int8_t> as a CV_32F Mat.
-    expectONNXScaleImportRejected(
+    expectONNXImportRejected(
         quantizeLinear(FLOAT, floats({0.5f}), std::vector<int>(), FLOAT, floats({0.f})),
         "scalar Mat type mismatch");
     // An input scale with two elements reaches getScalarFromMat<float> and fails its cardinality check.
-    expectONNXScaleImportRejected(
+    expectONNXImportRejected(
         qlinearConv(FLOAT, floats({0.25f, 0.5f}), tensor("x_scale", {2}, FLOAT, floats({0.5f, 0.5f}))),
         "m.total() == 1");
+}
+
+// readNetFromONNX() reaches cv::dnn::total() through the Reshape layer's shape
+// computation, so a mask whose product does not fit into int is rejected at import.
+TEST(Test_ONNX_Importer, Reshape_total_overflow)
+{
+    using namespace onnx_fixture;
+
+    // Benign non-zero Reshape loads through readNetFromONNX and runs forward cleanly.
+    {
+        const std::string data = serialize(reshape({1, 3, 2, 4}, {2, 2, 6}, {2, 2, 6}));
+        Net net;
+        ASSERT_NO_THROW(net = readNetFromONNX(data.data(), data.size()));
+        ASSERT_FALSE(net.empty());
+        const int srcDims[] = {1, 3, 2, 4};
+        Mat inp(4, srcDims, CV_32F, Scalar(1.0f));
+        net.setInput(inp);
+        Mat out = net.forward();
+        const int expectedDims[] = {2, 2, 6};
+        EXPECT_EQ(cv::dnn::shape(out), MatShape(expectedDims, expectedDims + 3));
+    }
+
+    // Crafted overflowing Reshape mask (2^64 + 512 elements) is rejected at import time.
+    expectONNXImportRejected(
+        reshape({512}, {48912491, 736597059, 512}, {48912491, 736597059, 512}),
+        "element count does not fit into int");
 }
 #endif
 
