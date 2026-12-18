@@ -257,12 +257,45 @@ calcHist_( std::vector<uchar*>& _ptrs, const std::vector<int>& _deltas,
             double v0_lo = _ranges[0][0];
             double v0_hi = _ranges[0][1];
 
+            bool useSIMD = false;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+            // The vector path maps in float, the scalar path in double. They agree only
+            // where the scale is a power of two in [2^-16, 1], which is exact for uint16.
+            int scaleExponent = 0;
+            useSIMD = d0 == 1 && sizeof(T) == 2 && b == 0 &&
+                      std::frexp(a, &scaleExponent) == 0.5 &&
+                      scaleExponent >= -15 && scaleExponent <= 1;
+#endif
+
+            // Mapping each distinct value once costs a pass over the 65536 possible values,
+            // so it needs at least as many pixels as the stripe split requires.
+            const bool useTable = sizeof(T) == 2 && !mask && !useSIMD &&
+                                  (int64)imsize.width*imsize.height >= (int64)256*1024;
+            if( useTable )
+            {
+                // Only integers in [v0_lo, v0_hi) reach a bin, so only those are mapped.
+                const int tabLo = cvCeil(std::max(0.0, std::min(65536.0, v0_lo)));
+                const int tabHi = cvCeil(std::max(0.0, std::min(65536.0, v0_hi)));
+                std::vector<int> counts(65536, 0);
+                for( ; imsize.height--; p0 += step0 )
+                    for( x = 0; x < imsize.width; x++, p0 += d0 )
+                        counts[(int)*p0]++;
+                for( i = tabLo; i < tabHi; i++ )
+                {
+                    if( counts[i] == 0 )
+                        continue;
+                    int idx = CV_CLAMP_INT(cvFloor((double)i*a + b), 0, sz - 1);
+                    ((int*)H)[idx] += counts[i];
+                }
+                return;
+            }
+
             for( ; imsize.height--; p0 += step0, mask += mstep )
             {
                 if( !mask )
                 {
 #if (CV_SIMD || CV_SIMD_SCALABLE)
-                    if( d0 == 1 && sizeof(T) == 2 )
+                    if( useSIMD )
                     {
                         const ushort* p  = (const ushort*)p0;
                         const int nlanes = VTraits<v_uint16>::vlanes();
@@ -285,8 +318,8 @@ calcHist_( std::vector<uchar*>& _ptrs, const std::vector<int>& _deltas,
                             v_uint32 rlo = v_reinterpret_as_u32(v_and(v_ge(flo, vlo), v_lt(flo, vhi)));
                             v_uint32 rhi = v_reinterpret_as_u32(v_and(v_ge(fhi, vlo), v_lt(fhi, vhi)));
 
-                            v_int32 idx_lo = v_max(vi0, v_min(visz, v_floor(v_fma(flo, va, vb))));
-                            v_int32 idx_hi = v_max(vi0, v_min(visz, v_floor(v_fma(fhi, va, vb))));
+                            v_int32 idx_lo = v_max(vi0, v_min(visz, v_trunc(v_fma(flo, va, vb))));
+                            v_int32 idx_hi = v_max(vi0, v_min(visz, v_trunc(v_fma(fhi, va, vb))));
 
                             int idxbuf[2 * VTraits<v_int32>::max_nlanes];
                             v_store(idxbuf, idx_lo);
