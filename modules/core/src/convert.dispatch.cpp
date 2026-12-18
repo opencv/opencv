@@ -57,6 +57,9 @@ static bool ocl_convertTo(InputArray src_, OutputArray dst_, int ddepth, bool no
 {
     CV_INSTRUMENT_REGION();
 
+    if (cv::oclHasForeignBuffer(src_))
+        return false;
+
     CV_Assert(ddepth >= 0);
 
     int stype = src_.type();
@@ -109,7 +112,10 @@ static bool ocl_convertTo(InputArray src_, OutputArray dst_, int ddepth, bool no
         return false;
 
     UMat src = src_.getUMat();
-    dst_.createSameSize(src_, dtype);
+    if (cv::oclHasForeignBuffer(src))
+        return false;
+    if (!dst_.create(src, src.shape(), dtype))
+        return false;
     UMat dst = dst_.getUMat();
 
     float alphaf = (float)alpha, betaf = (float)beta;

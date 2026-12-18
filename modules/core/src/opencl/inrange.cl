@@ -79,10 +79,11 @@ __kernel void inrange(__global const uchar * src1ptr, int src1_step, int src1_of
             SRC_T src3 = *(__global const SRC_T *)(src3ptr + src3_index);
             __global DST_T * dst = (__global DST_T *)(dstptr + dst_index);
 #if CN == 1
-            dst[0] = src2 > src1 || src3 < src1 ? (DST_T)(0) : (DST_T)(255);
+            dst[0] = select((DST_T)(255), (DST_T)(0), convert_char4(src2 > src1 || src3 < src1));
 #elif CN == 2
-            dst[0] = (DST_T)(src2.xy > src1.xy || src3.xy < src1.xy ||
-                            src2.zw > src1.zw || src3.zw < src1.zw ? (DST_T)(0) : (DST_T)(255);
+            dst[0] = select((DST_T)(255), (DST_T)(0), convert_char2(
+                src2.xz > src1.xz || src3.xz < src1.xz ||
+                src2.yw > src1.yw || src3.yw < src1.yw));
 #elif CN == 4
             dst[0] = (DST_T)(src2.x > src1.x || src3.x < src1.x ||
                 src2.y > src1.y || src3.y < src1.y ||
