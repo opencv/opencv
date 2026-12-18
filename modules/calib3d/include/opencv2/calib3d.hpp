@@ -4239,6 +4239,11 @@ namespace fisheye
     for details.
     @param map1 The first output map.
     @param map2 The second output map.
+
+    Rays at and beyond 90 degrees from the optical axis are mapped too, so lenses with a field of view
+    above 180 degrees are supported. Rays past the angle where \f$\theta_d\f$ stops increasing, and the
+    ray straight behind the camera, get map values outside the source image, so #remap with
+    #BORDER_CONSTANT fills them with the border value.
      */
     CV_EXPORTS_W void initUndistortRectifyMap(InputArray K, InputArray D, InputArray R, InputArray P,
         const cv::Size& size, int m1type, OutputArray map1, OutputArray map2);
