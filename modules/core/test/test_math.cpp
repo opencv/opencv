@@ -4460,5 +4460,68 @@ testing::Values(
                       INT_MIN)
 ));
 
+TEST(Core_MathFuncs, parallel_polar_and_magnitude)
+{
+    const int depths[] = { CV_32F, CV_64F };
+    cv::RNG rng(31752);
+
+    for( int depth : depths )
+    {
+        for( int is_roi = 0; is_roi < 2; ++is_roi )
+        {
+            cv::Mat x_full, y_full, x, y;
+            if( !is_roi )
+            {
+                x_full.create(513, 513, depth);
+                y_full.create(513, 513, depth);
+                rng.fill(x_full, cv::RNG::UNIFORM, -10.0, 10.0);
+                rng.fill(y_full, cv::RNG::UNIFORM, -10.0, 10.0);
+                x = x_full;
+                y = y_full;
+            }
+            else
+            {
+                x_full.create(512, 512, depth);
+                y_full.create(512, 512, depth);
+                rng.fill(x_full, cv::RNG::UNIFORM, -10.0, 10.0);
+                rng.fill(y_full, cv::RNG::UNIFORM, -10.0, 10.0);
+                x = x_full(cv::Rect(7, 5, 401, 353));
+                y = y_full(cv::Rect(11, 9, 401, 353));
+            }
+
+            cv::Mat mag_mt, ang_mt, c2p_m_mt, c2p_a_mt, p2c_x_mt, p2c_y_mt, p2c_nomag_x_mt, p2c_nomag_y_mt;
+            cv::magnitude(x, y, mag_mt);
+            cv::phase(x, y, ang_mt, true);
+            cv::cartToPolar(x, y, c2p_m_mt, c2p_a_mt, false);
+            cv::polarToCart(c2p_m_mt, c2p_a_mt, p2c_x_mt, p2c_y_mt, false);
+            cv::polarToCart(cv::Mat(), c2p_a_mt, p2c_nomag_x_mt, p2c_nomag_y_mt, false);
+
+            cv::Mat x_ip = x.clone(), y_ip = y.clone();
+            cv::cartToPolar(x_ip, y_ip, x_ip, y_ip, false);
+
+            int prev_threads = cv::getNumThreads();
+            cv::setNumThreads(1);
+            cv::Mat mag_st, ang_st, c2p_m_st, c2p_a_st, p2c_x_st, p2c_y_st, p2c_nomag_x_st, p2c_nomag_y_st;
+            cv::magnitude(x, y, mag_st);
+            cv::phase(x, y, ang_st, true);
+            cv::cartToPolar(x, y, c2p_m_st, c2p_a_st, false);
+            cv::polarToCart(c2p_m_st, c2p_a_st, p2c_x_st, p2c_y_st, false);
+            cv::polarToCart(cv::Mat(), c2p_a_st, p2c_nomag_x_st, p2c_nomag_y_st, false);
+            cv::setNumThreads(prev_threads);
+
+            EXPECT_EQ(cv::norm(mag_mt, mag_st, cv::NORM_INF), 0.0);
+            EXPECT_EQ(cv::norm(ang_mt, ang_st, cv::NORM_INF), 0.0);
+            EXPECT_EQ(cv::norm(c2p_m_mt, c2p_m_st, cv::NORM_INF), 0.0);
+            EXPECT_EQ(cv::norm(c2p_a_mt, c2p_a_st, cv::NORM_INF), 0.0);
+            EXPECT_EQ(cv::norm(p2c_x_mt, p2c_x_st, cv::NORM_INF), 0.0);
+            EXPECT_EQ(cv::norm(p2c_y_mt, p2c_y_st, cv::NORM_INF), 0.0);
+            EXPECT_EQ(cv::norm(p2c_nomag_x_mt, p2c_nomag_x_st, cv::NORM_INF), 0.0);
+            EXPECT_EQ(cv::norm(p2c_nomag_y_mt, p2c_nomag_y_st, cv::NORM_INF), 0.0);
+            EXPECT_EQ(cv::norm(x_ip, c2p_m_st, cv::NORM_INF), 0.0);
+            EXPECT_EQ(cv::norm(y_ip, c2p_a_st, cv::NORM_INF), 0.0);
+        }
+    }
+}
+
 }} // namespace
 /* End of file. */

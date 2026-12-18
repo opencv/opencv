@@ -162,7 +162,7 @@ void magnitude( InputArray src1, InputArray src2, OutputArray dst )
     Mat Mag = dst.getMat();
 
     const int64 total_elems = (int64)X.total() * cn;
-    constexpr int64 PARALLEL_THRESHOLD = 65536;
+    constexpr int64 PARALLEL_THRESHOLD = 131072;
     constexpr int64 STRIPE_ELEMS = 65536;
 
     auto run_mag = [depth](const uchar* px, const uchar* py, uchar* pmag, int len) {
@@ -181,8 +181,9 @@ void magnitude( InputArray src1, InputArray src2, OutputArray dst )
             parallel_for_(Range(0, nstripes), [&](const Range& range) {
                 for( int s = range.start; s < range.end; ++s )
                 {
-                    int64 start = (int64)s * STRIPE_ELEMS;
-                    int len = (int)std::min(STRIPE_ELEMS, total_elems - start);
+                    int64 start = (int64)s * total_elems / nstripes;
+                    int64 end = (int64)(s + 1) * total_elems / nstripes;
+                    int len = (int)(end - start);
                     run_mag(X.data + start * esz1, Y.data + start * esz1, Mag.data + start * esz1, len);
                 }
             });
@@ -225,7 +226,7 @@ void phase( InputArray src1, InputArray src2, OutputArray dst, bool angleInDegre
     Mat Angle = dst.getMat();
 
     const int64 total_elems = (int64)X.total() * cn;
-    constexpr int64 PARALLEL_THRESHOLD = 65536;
+    constexpr int64 PARALLEL_THRESHOLD = 131072;
     constexpr int64 STRIPE_ELEMS = 65536;
 
     auto run_phase = [depth, angleInDegrees](const uchar* px, const uchar* py, uchar* pangle, int len) {
@@ -244,8 +245,9 @@ void phase( InputArray src1, InputArray src2, OutputArray dst, bool angleInDegre
             parallel_for_(Range(0, nstripes), [&](const Range& range) {
                 for( int s = range.start; s < range.end; ++s )
                 {
-                    int64 start = (int64)s * STRIPE_ELEMS;
-                    int len = (int)std::min(STRIPE_ELEMS, total_elems - start);
+                    int64 start = (int64)s * total_elems / nstripes;
+                    int64 end = (int64)(s + 1) * total_elems / nstripes;
+                    int len = (int)(end - start);
                     run_phase(X.data + start * esz1, Y.data + start * esz1, Angle.data + start * esz1, len);
                 }
             });
@@ -366,7 +368,7 @@ void cartToPolar( InputArray src1, InputArray src2,
     };
 
     const int64 total_elems = (int64)X.total() * cn;
-    constexpr int64 PARALLEL_THRESHOLD = 65536;
+    constexpr int64 PARALLEL_THRESHOLD = 131072;
     const int64 stripe_elems = std::max<int64>(block_elems, (65536 / block_elems) * block_elems);
 
     if( total_elems >= PARALLEL_THRESHOLD && getNumThreads() > 1 )
@@ -500,7 +502,7 @@ void polarToCart( InputArray src1, InputArray src2,
     };
 
     const int64 total_elems = (int64)Angle.total() * cn;
-    constexpr int64 PARALLEL_THRESHOLD = 65536;
+    constexpr int64 PARALLEL_THRESHOLD = 131072;
     const int64 stripe_elems = std::max<int64>(block_elems, (65536 / block_elems) * block_elems);
 
     if( total_elems >= PARALLEL_THRESHOLD && getNumThreads() > 1 )
