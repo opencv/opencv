@@ -89,6 +89,9 @@ protected:
     Mat src;
     Mat dst;
     Mat reference_dst;
+    // Optional per-destination-pixel mask (CV_8UC1, 0 = do not check).
+    // Empty means every pixel is validated.
+    Mat validation_mask;
 };
 
 CV_ImageWarpBaseTest::CV_ImageWarpBaseTest() :
@@ -142,6 +145,8 @@ Size CV_ImageWarpBaseTest::randSize(RNG& rng) const
 void CV_ImageWarpBaseTest::generate_test_data()
 {
     RNG& rng = ts->get_rng();
+
+    validation_mask.release();
 
     // generating the src matrix structure
     Size ssize = randSize(rng), dsize;
@@ -256,13 +261,15 @@ void CV_ImageWarpBaseTest::validate_results() const
     {
         const float* rD = reference_dst.ptr<float>(dy);
         const float* D = _dst.ptr<float>(dy);
+        const uchar* mask = validation_mask.empty() ? 0 : validation_mask.ptr<uchar>(dy);
 
         for (int dx = 0; dx < dsize.width; ++dx)
-            if (fabs(rD[dx] - D[dx]) > t &&
+            if ((!mask || mask[dx / cn]) &&
+                fabs(rD[dx] - D[dx]) > t &&
 //                fabs(rD[dx] - D[dx]) < 250.0f &&
                 rD[dx] <= 255.0f && D[dx] <= 255.0f && rD[dx] >= 0.0f && D[dx] >= 0.0f)
             {
-                PRINT_TO_LOG("\nNorm of the difference: %lf\n", cvtest::norm(reference_dst, _dst, NORM_INF));
+                PRINT_TO_LOG("\nNorm of the difference: %lf\n", cvtest::norm(reference_dst, _dst, NORM_INF, validation_mask));
                 PRINT_TO_LOG("Error in (dx, dy): (%d, %d)\n", dx / cn + 1, dy + 1);
                 PRINT_TO_LOG("Tuple (rD, D): (%f, %f)\n", rD[dx], D[dx]);
                 PRINT_TO_LOG("Dsize: (%d, %d)\n", dsize.width / cn, dsize.height);
@@ -1617,6 +1624,7 @@ protected:
 
 private:
     void warpPerspective(const Mat&, Mat&);
+    void computeValidationMask(const Mat& invM, Size ssize, Size dsize, int inter);
 
     template<typename T>
     void new_warpPerspective(const Mat&, Mat&, const Mat&, int);
@@ -1723,6 +1731,101 @@ void CV_WarpPerspective_Test::new_warpPerspective(const Mat &_src, Mat &_dst, co
     }
 }
 
+// Excludes destination pixels whose sampled source location is not determined by
+// float32 arithmetic - see https://github.com/opencv/opencv/issues/29816
+//
+// Both cv::warpPerspective (INTER_LINEAR) and new_warpPerspective() back-project with
+//     w = x*M6 + y*M7 + M8,  sx = (x*M0 + y*M1 + M2) / w,  sy = (x*M3 + y*M4 + M5) / w
+// in float32 from the same float32 copy of M, but not in the same order: the SIMD
+// kernels and HALs such as KleidiCV use fused multiply-add, and may divide through a
+// reciprocal. Any such evaluation of a 3-term dot product is within gamma_3 * sum|terms|
+// of the exact value (Higham, "Accuracy and Stability of Numerical Algorithms", 3.1),
+// which gives a rigorous bound on how far each implementation's (sx, sy) can be from
+// the exact one. Near the vanishing line |w| becomes comparable to its rounding error,
+// the bound explodes, and two correct implementations may sample unrelated source pixels.
+//
+// A pixel is skipped only when that worst-case disagreement can, on its own, move the
+// interpolated value by more than the accuracy tolerance. Under BORDER_REPLICATE a
+// coordinate whose whole uncertainty interval lies beyond one edge of the source still
+// selects that edge in every implementation, so it does not count - those samples stay
+// validated no matter how far outside the image they are.
+void CV_WarpPerspective_Test::computeValidationMask(const Mat& invM, Size ssize, Size dsize, int inter)
+{
+    Mat mf;
+    invM.convertTo(mf, CV_32F);
+    double m[9];
+    for (int i = 0; i < 9; i++)
+        m[i] = mf.ptr<float>()[i];
+
+    const double u = FLT_EPSILON * 0.5;           // float32 unit roundoff
+    const double g3 = 3 * u / (1 - 3 * u);        // gamma_3
+
+    // Upper bound of |d value / d coordinate| per unit of source value range:
+    // half of max_t sum_i |w_i'(t)| over the interpolation weights.
+    const double slope = inter == INTER_CUBIC ? 1.5 : inter == INTER_LANCZOS4 ? 1.6 : 1.0;
+    // Distance from the source edge beyond which every tap clamps to that edge.
+    const double support = inter == INTER_CUBIC ? 2.0 : inter == INTER_LANCZOS4 ? 4.0 : 1.0;
+
+    // Range of every value an interpolation tap can read: the source and, for
+    // BORDER_CONSTANT, the (saturated) border value.
+    double vmin = 0, vmax = 0;
+    cv::minMaxIdx(src.reshape(1), &vmin, &vmax);
+    if (borderType == BORDER_CONSTANT)
+    {
+        Mat border(1, 1, CV_64FC4, borderValue), converted;
+        border.convertTo(converted, src.depth());
+        converted.convertTo(border, CV_64F);
+        for (int c = 0; c < src.channels(); ++c)
+        {
+            vmin = std::min(vmin, border.at<Vec4d>()[c]);
+            vmax = std::max(vmax, border.at<Vec4d>()[c]);
+        }
+    }
+    const double value_range = vmax - vmin;
+    const double tolerance = get_success_error_level(interpolation & INTER_MAX, dst.depth());
+
+    // float -> int conversion of out-of-range coordinates is not portable.
+    const double coord_limit = (double)(1 << 30);
+
+    validation_mask.create(dsize, CV_8UC1);
+    for (int y = 0; y < dsize.height; ++y)
+    {
+        uchar* mask = validation_mask.ptr<uchar>(y);
+        for (int x = 0; x < dsize.width; ++x)
+        {
+            const double w = x*m[6] + y*m[7] + m[8];
+            const double w_err = g3 * (fabs(x*m[6]) + fabs(y*m[7]) + fabs(m[8]));
+            mask[x] = 0;
+            if (!(fabs(w) > w_err))
+                continue; // even the sign of w is not determined
+
+            double disagreement = 0;  // worst-case |s_impl1 - s_impl2|, summed over relevant axes
+            bool ok = true;
+            for (int axis = 0; axis < 2 && ok; ++axis)
+            {
+                const double* r = m + axis * 3;
+                const int size = axis == 0 ? ssize.width : ssize.height;
+                const double n = x*r[0] + y*r[1] + r[2];
+                const double n_err = g3 * (fabs(x*r[0]) + fabs(y*r[1]) + fabs(r[2]));
+                const double s = n / w;
+                // perturbed quotient, plus a division or reciprocal-and-multiply (2 roundings)
+                double err = (n_err + fabs(s) * w_err) / (fabs(w) - w_err);
+                err += 2 * u * (fabs(s) + err);
+
+                if (!(fabs(s) + err < coord_limit))
+                    ok = false;
+                else if (borderType == BORDER_REPLICATE &&
+                         (s + err <= -support || s - err >= size - 1 + support))
+                    continue; // clamps to the same edge whatever the rounding
+                else
+                    disagreement += 2 * err;
+            }
+            if (ok && value_range * slope * disagreement <= tolerance)
+                mask[x] = 255;
+        }
+    }
+}
+
 void CV_WarpPerspective_Test::warpPerspective(const Mat& _src, Mat& _dst)
 {
     Size ssize = _src.size(), dsize = _dst.size();
@@ -1748,6 +1851,8 @@ void CV_WarpPerspective_Test::warpPerspective(const Mat& _src, Mat& _dst)
     int inter = interpolation & INTER_MAX;
     if (inter == INTER_AREA)
         inter = INTER_LINEAR;
+
+    computeValidationMask(M, ssize, dsize, inter);
 
     if (inter == INTER_LINEAR) {
         int dst_depth = _dst.depth(), dst_channels = _dst.channels();
