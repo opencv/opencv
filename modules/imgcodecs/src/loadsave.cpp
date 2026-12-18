@@ -333,6 +333,11 @@ static ImageDecoder findDecoder( const Mat& buf )
     return ImageDecoder();
 }
 
+static Mat makeContinuous( const Mat& buf )
+{
+    return buf.isContinuous() ? buf : buf.clone();
+}
+
 static ImageEncoder findEncoder( const String& _ext )
 {
     if( _ext.size() <= 1 )
@@ -939,6 +944,11 @@ bool imreadanimation(const String& filename, CV_OUT Animation& animation, int st
 static bool imdecodeanimation_(InputArray buf, int flags, int start, int count, Animation& animation)
 {
     bool success = false;
+    Mat buf_mat = buf.getMat();
+    if (buf_mat.empty())
+        return false;
+    buf_mat = makeContinuous(buf_mat);
+    Mat buf_row = buf_mat.reshape(1, 1);
     if (start < 0) {
         start = 0;
     }
@@ -948,7 +958,7 @@ static bool imdecodeanimation_(InputArray buf, int flags, int start, int count, 
 
     /// Search for the relevant decoder to handle the imagery
     ImageDecoder decoder;
-    decoder = findDecoder(buf.getMat());
+    decoder = findDecoder(buf_row);
 
     /// if no decoder was found, return false.
     if (!decoder) {
@@ -957,7 +967,7 @@ static bool imdecodeanimation_(InputArray buf, int flags, int start, int count, 
     }
 
     /// set the filename in the driver
-    decoder->setSource(buf.getMat());
+    decoder->setSource(buf_row);
     // read the header to make sure it succeeds
     try
     {
@@ -1311,9 +1321,9 @@ imdecode_( const Mat& buf, int flags, Mat& mat,
            OutputArrayOfArrays metadata )
 {
     CV_Assert(!buf.empty());
-    CV_Assert(buf.isContinuous());
-    CV_Assert(buf.checkVector(1, CV_8U) > 0);
-    Mat buf_row = buf.reshape(1, 1);  // decoders expects single row, avoid issues with vector columns
+    CV_Assert(buf.checkVector(1, CV_8U, false) > 0);
+    Mat buf_continuous = makeContinuous(buf);
+    Mat buf_row = buf_continuous.reshape(1, 1);  // decoders expects single row, avoid issues with vector columns
 
     String filename;
 
@@ -1483,9 +1493,9 @@ static bool
 imdecodemulti_(const Mat& buf, int flags, std::vector<Mat>& mats, int start, int count)
 {
     CV_Assert(!buf.empty());
-    CV_Assert(buf.isContinuous());
-    CV_Assert(buf.checkVector(1, CV_8U) > 0);
-    Mat buf_row = buf.reshape(1, 1);  // decoders expects single row, avoid issues with vector columns
+    CV_Assert(buf.checkVector(1, CV_8U, false) > 0);
+    Mat buf_continuous = makeContinuous(buf);
+    Mat buf_row = buf_continuous.reshape(1, 1);  // decoders expects single row, avoid issues with vector columns
 
     String filename;
 
