@@ -759,6 +759,129 @@ TEST(Imgproc_GaussianBlur, borderTypes)
     EXPECT_EQ(27, dst.at<uchar>(0, 0));
 }
 
+static std::vector<double> calcGaussianKernel1D(int n, double sigma)
+{
+    static const double small_gaussian_tab[][9] =
+    {
+        {1.0},
+        {1.0 / 4, 2.0 / 4, 1.0 / 4},
+        {1.0 / 16, 4.0 / 16, 6.0 / 16, 4.0 / 16, 1.0 / 16},
+        {2.0 / 64, 7.0 / 64, 14.0 / 64, 18.0 / 64, 14.0 / 64, 7.0 / 64, 2.0 / 64},
+        {4.0 / 256, 13.0 / 256, 30.0 / 256, 51.0 / 256, 60.0 / 256, 51.0 / 256, 30.0 / 256, 13.0 / 256, 4.0 / 256}
+    };
+
+    std::vector<double> kernel(n);
+    if (n <= 9 && sigma <= 0)
+    {
+        CV_Assert(n % 2 == 1);
+        for (int i = 0; i < n; ++i)
+            kernel[i] = small_gaussian_tab[n / 2][i];
+        return kernel;
+    }
+
+    const double sigmaX = sigma > 0 ? sigma : (n / 2 - 1) * 0.3 + 0.8;
+    const double scale2X = -0.5 / (sigmaX * sigmaX);
+    double sum = 1.0;
+    kernel[n / 2] = 1.0;
+
+    for (int i = 1; i <= n / 2; ++i)
+    {
+        double val = std::exp(scale2X * i * i);
+        kernel[n / 2 + i] = kernel[n / 2 - i] = val;
+        sum += val * 2.0;
+    }
+
+    const double invSum = 1.0 / sum;
+    for (int i = 0; i <= n / 2; ++i)
+        kernel[n / 2 + i] = kernel[n / 2 - i] = kernel[n / 2 + i] * invSum;
+
+    return kernel;
+}
+
+static Mat calcGaussianKernel2D(Size ksize, double sigmaX, double sigmaY)
+{
+    if (sigmaY <= 0)
+        sigmaY = sigmaX;
+    std::vector<double> kx = calcGaussianKernel1D(ksize.width, sigmaX);
+    std::vector<double> ky = calcGaussianKernel1D(ksize.height, sigmaY);
+
+    Mat kernel(ksize, CV_64F);
+    for (int i = 0; i < ksize.height; ++i)
+        for (int j = 0; j < ksize.width; ++j)
+            kernel.at<double>(i, j) = kx[j] * ky[i];
+    return kernel;
+}
+
+TEST(Imgproc_GaussianBlur, accuracy)
+{
+    const int types[] = { CV_8UC1, CV_8UC3, CV_16UC1, CV_16SC1, CV_32FC1, CV_32FC3, CV_64FC1 };
+    const int borders[] = { BORDER_CONSTANT, BORDER_REPLICATE, BORDER_REFLECT, BORDER_REFLECT_101 };
+    struct GaussParams { Size ksize; double sigmaX; double sigmaY; };
+    const GaussParams params[] = {
+        { Size(1, 1), 0.0, 0.0 },
+        { Size(3, 3), 0.0, 0.0 },
+        { Size(5, 5), 0.0, 0.0 },
+        { Size(7, 7), 0.0, 0.0 },
+        { Size(9, 9), 0.0, 0.0 },
+        { Size(11, 11), 0.0, 0.0 },
+        { Size(5, 5), 1.0, 0.0 },
+        { Size(3, 5), 0.0, 1.4 },
+        { Size(7, 5), 1.2, 0.0 },
+        { Size(9, 11), 1.5, 2.5 }
+    };
+
+    RNG& rng = theRNG();
+    for (int type : types)
+    {
+        const int depth = CV_MAT_DEPTH(type);
+        const double eps = (depth <= CV_16S) ? 2.0 : (depth == CV_32F ? 1e-5 : 1e-10);
+
+        Mat src(23, 29, type);
+        if (depth == CV_8U)
+            rng.fill(src, RNG::UNIFORM, 0, 256);
+        else if (depth == CV_16U)
+            rng.fill(src, RNG::UNIFORM, 0, 65536);
+        else if (depth == CV_16S)
+            rng.fill(src, RNG::UNIFORM, -32768, 32768);
+        else
+            rng.fill(src, RNG::UNIFORM, -10.0, 10.0);
+
+        for (const GaussParams& p : params)
+        {
+            const Mat kernel = calcGaussianKernel2D(p.ksize, p.sigmaX, p.sigmaY);
+            const Point anchor(p.ksize.width / 2, p.ksize.height / 2);
+
+            for (int border : borders)
+            {
+                SCOPED_TRACE(testing::Message()
+                    << "type=" << typeToString(type)
+                    << " ksize=" << p.ksize
+                    << " sigma=(" << p.sigmaX << ", " << p.sigmaY << ")"
+                    << " border=" << border);
+
+                Mat expected;
+                cvtest::filter2D(src, expected, depth, kernel, anchor, 0, border);
+
+                Mat actual;
+                cv::GaussianBlur(src, actual, p.ksize, p.sigmaX, p.sigmaY, border);
+                EXPECT_MAT_NEAR(expected, actual, eps);
+
+                Mat inplace = src.clone();
+                cv::GaussianBlur(inplace, inplace, p.ksize, p.sigmaX, p.sigmaY, border);
+                EXPECT_MAT_NEAR(expected, inplace, eps);
+            }
+        }
+
+        // Verify auto-computed ksize from sigma (Size(0, 0)).
+        Mat autoDst, explicitDst;
+        const int kx = cvRound(1.5 * (depth == CV_8U ? 3 : 4) * 2 + 1) | 1;
+        const int ky = cvRound(2.0 * (depth == CV_8U ? 3 : 4) * 2 + 1) | 1;
+        cv::GaussianBlur(src, autoDst, Size(0, 0), 1.5, 2.0, BORDER_REFLECT_101);
+        cv::GaussianBlur(src, explicitDst, Size(kx, ky), 1.5, 2.0, BORDER_REFLECT_101);
+        EXPECT_MAT_NEAR(explicitDst, autoDst, 0);
+    }
+}
+
 TEST(Imgproc_Morphology, iterated)
 {
     RNG& rng = theRNG();
