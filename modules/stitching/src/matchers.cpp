@@ -340,7 +340,7 @@ void FeaturesMatcher::match(const std::vector<ImageFeatures> &features, std::vec
 {
     const int num_images = static_cast<int>(features.size());
 
-    CV_Assert(mask.empty() || (mask.type() == CV_8U && mask.cols == num_images && mask.rows));
+    CV_Assert(mask.empty() || (mask.type() == CV_8U && mask.cols == num_images && mask.rows == num_images));
     Mat_<uchar> mask_(mask.getMat(ACCESS_READ));
     if (mask_.empty())
         mask_ = Mat::ones(num_images, num_images, CV_8U);
@@ -491,7 +491,7 @@ void BestOf2NearestRangeMatcher::match(const std::vector<ImageFeatures> &feature
 {
     const int num_images = static_cast<int>(features.size());
 
-    CV_Assert(mask.empty() || (mask.type() == CV_8U && mask.cols == num_images && mask.rows));
+    CV_Assert(mask.empty() || (mask.type() == CV_8U && mask.cols == num_images && mask.rows == num_images));
     Mat_<uchar> mask_(mask.getMat(ACCESS_READ));
     if (mask_.empty())
         mask_ = Mat::ones(num_images, num_images, CV_8U);
@@ -502,6 +502,7 @@ void BestOf2NearestRangeMatcher::match(const std::vector<ImageFeatures> &feature
             if (features[i].keypoints.size() > 0 && features[j].keypoints.size() > 0 && mask_(i, j))
                 near_pairs.push_back(std::make_pair(i, j));
 
+    pairwise_matches.clear(); // clear history values
     pairwise_matches.resize(num_images * num_images);
     MatchPairsBody body(*this, features, pairwise_matches, near_pairs);
 
