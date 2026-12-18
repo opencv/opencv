@@ -793,13 +793,24 @@ void cv::reduce(InputArray _src, OutputArray _dst, int dim, int op, int dtype)
 {
     CV_INSTRUMENT_REGION();
 
-    if (_src.dims() > 2 || op > REDUCE_SUM2)
+    // one range check for both paths below, so a negative dim selects the same axis for every op;
+    // an empty input passes for the 2D ops, which return an empty result for it
+    const int sdims = _src.dims();
+    if (sdims > 0 || op > REDUCE_SUM2)
     {
-        CV_CheckGE(dim, -_src.dims(), "reduce: dim is out of range");
-        CV_CheckLT(dim, _src.dims(), "reduce: dim is out of range");
+        CV_CheckGE(dim, -sdims, "reduce: dim is out of range");
+        CV_CheckLT(dim, sdims, "reduce: dim is out of range");
+        if (dim < 0)
+            dim += sdims;
+    }
+    if (sdims > 2 || op > REDUCE_SUM2)
+    {
         cv::reduce(_src, _dst, cv::ReduceParams(op, {dim}, true, dtype < 0 && _dst.fixedType() ? _dst.depth() : dtype));
         return;
     }
+    // a 1D input is stored as a single row, so its only axis is dim 1 for the CPU and OpenCL code below
+    if (sdims == 1)
+        dim = 1;
     int op0 = op;
     int stype = _src.type(), sdepth = CV_MAT_DEPTH(stype), cn = CV_MAT_CN(stype);
     if( dtype < 0 )
@@ -829,19 +840,10 @@ void cv::reduce(InputArray _src, OutputArray _dst, int dim, int op, int dtype)
         sdepth == CV_32U || sdepth == CV_64U || sdepth == CV_64S)
     {
         if (src.dims <= 1)
-        {
-            CV_CheckEQ(dim, 0, "1D input can only be reduced along dim 0");
             src = src.reshape(cn, {1, src.cols});
-            dim = 1;
-        }
         cv::reduce(src, _dst, cv::ReduceParams(op, {dim}, true, ddepth));
         return;
     }
-    if (src.dims <= 1) {
-        CV_Assert(dim == 0);
-        dim = 1;
-    }
-
     _dst.create(dim == 0 ? 1 : src.rows, dim == 0 ? src.cols : 1, dtype);
     Mat dst = _dst.getMat(), temp = dst;
 
