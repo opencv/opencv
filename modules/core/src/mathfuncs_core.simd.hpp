@@ -53,13 +53,13 @@ static inline float atan_f32(float y, float x)
     float a, c, c2;
     if( ax >= ay )
     {
-        c = ay/(ax + (float)DBL_EPSILON);
+        c = ax > 0.f ? ay / ax : 0.f;
         c2 = c*c;
         a = (((atan2_p7*c2 + atan2_p5)*c2 + atan2_p3)*c2 + atan2_p1)*c;
     }
     else
     {
-        c = ax/(ay + (float)DBL_EPSILON);
+        c = ax / ay;
         c2 = c*c;
         a = 90.f - (((atan2_p7*c2 + atan2_p5)*c2 + atan2_p3)*c2 + atan2_p1)*c;
     }
@@ -75,19 +75,21 @@ static inline float atan_f32(float y, float x)
 
 v_float32 v_atan_f32(const v_float32& y, const v_float32& x)
 {
-    v_float32 eps = vx_setall_f32((float)DBL_EPSILON);
     v_float32 z = vx_setzero_f32();
     v_float32 p7 = vx_setall_f32(atan2_p7);
     v_float32 p5 = vx_setall_f32(atan2_p5);
     v_float32 p3 = vx_setall_f32(atan2_p3);
     v_float32 p1 = vx_setall_f32(atan2_p1);
+    v_float32 val1 = vx_setall_f32(1.f);
     v_float32 val90 = vx_setall_f32(90.f);
     v_float32 val180 = vx_setall_f32(180.f);
     v_float32 val360 = vx_setall_f32(360.f);
 
     v_float32 ax = v_abs(x);
     v_float32 ay = v_abs(y);
-    v_float32 c = v_div(v_min(ax, ay), v_add(v_max(ax, ay), eps));
+    v_float32 max_a = v_max(ax, ay);
+    v_float32 denom = v_select(v_eq(max_a, z), val1, max_a);
+    v_float32 c = v_div(v_min(ax, ay), denom);
     v_float32 cc = v_mul(c, c);
     v_float32 a = v_mul(v_fma(v_fma(v_fma(cc, p7, p5), cc, p3), cc, p1), c);
     a = v_select(v_ge(ax, ay), a, v_sub(val90, a));
