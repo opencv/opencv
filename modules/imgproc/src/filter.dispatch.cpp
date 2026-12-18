@@ -1536,6 +1536,53 @@ void filter2D(InputArray _src, OutputArray _dst, int ddepth,
                   delta, borderType, src.isSubmatrix());
 }
 
+Mat detachOverlappedSource(const Mat& src, const Mat& dst, Size ksize, Point anchor, bool isolated)
+{
+    // locateROI() below requires a positive step, which an empty Mat does not have.
+    if (src.empty() || src.data == dst.data)
+        return src;
+
+    Size wsz;
+    Point ofs;
+    src.locateROI(wsz, ofs);
+
+    // The filter samples the ROI grown by the kernel's longer arm on each side: a border
+    // pixel folds back no further than that. An isolated border reads nothing outside the
+    // ROI at all.
+    const int mx = isolated ? 0 : std::max(anchor.x, ksize.width - anchor.x - 1);
+    const int my = isolated ? 0 : std::max(anchor.y, ksize.height - anchor.y - 1);
+    const Rect sampled = Rect(ofs.x - mx, ofs.y - my, src.cols + 2 * mx, src.rows + 2 * my)
+                         & Rect(Point(), wsz);
+
+    bool overlap;
+    if (src.datastart == dst.datastart && src.step == dst.step && src.elemSize() == dst.elemSize())
+    {
+        // Two ROIs of one image both report the parent's dataend, so only their rectangles
+        // say whether the sampled region reaches the destination.
+        Size dwsz;
+        Point dofs;
+        dst.locateROI(dwsz, dofs);
+        overlap = !(sampled & Rect(dofs, dst.size())).empty();
+    }
+    else
+        // Not views of one grid, so the rectangles are not comparable: fall back to the
+        // whole extents, which never misses a shared byte.
+        overlap = src.datastart < dst.dataend && dst.datastart < src.dataend;
+
+    if (!overlap)
+        return src;
+
+    if (isolated || wsz == src.size())
+        return src.clone();
+
+    // The copy stands in for the parent, so every pixel it reports must be real: a HAL
+    // derives its readable margins from the same geometry. Clamping to the parent keeps
+    // the copy's edges on the parent's wherever a border is actually extrapolated.
+    Mat parent(wsz, src.type(), const_cast<uchar*>(src.datastart), src.step);
+    Mat copy = parent(sampled).clone();
+    return copy(Rect(ofs - sampled.tl(), src.size()));
+}
+
 void sepFilter2D(InputArray _src, OutputArray _dst, int ddepth,
                  InputArray _kernelX, InputArray _kernelY, Point anchor,
                  double delta, int borderType)
@@ -1556,6 +1603,12 @@ void sepFilter2D(InputArray _src, OutputArray _dst, int ddepth,
 
     _dst.create( src.size(), CV_MAKETYPE(ddepth, src.channels()) );
     Mat dst = _dst.getMat();
+
+    // hal::sepFilter2D takes raw pointers and an accepted HAL call never reaches the
+    // FilterEngine, so an overlapping source has to be detached before dispatch.
+    const Size ksz(kernelX.cols + kernelX.rows - 1, kernelY.cols + kernelY.rows - 1);
+    src = detachOverlappedSource(src, dst, ksz, normalizeAnchor(anchor, ksz),
+                                 (borderType & BORDER_ISOLATED) != 0);
 
     Point ofs;
     Size wsz(src.cols, src.rows);
