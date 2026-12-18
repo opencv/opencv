@@ -983,7 +983,7 @@ double LineSegmentDetectorImpl::rect_nfa(const rect& rec) const
     {
         if (y < 0 || y >= img_height) continue;
 
-        if(y <= int(ceil(ordered_y[1].y)))
+        if(y < int(ceil(ordered_y[1].y)))
             left_limit = get_limit(ordered_y[0], y, flstep);
         else
             left_limit = get_limit(ordered_y[1], y, slstep);
@@ -993,8 +993,9 @@ double LineSegmentDetectorImpl::rect_nfa(const rect& rec) const
         else
             right_limit = get_limit(ordered_y[3], y, srstep);
 
-        for(int x = (int) ceil(left_limit); x <= (int)(right_limit); ++x) {
-            if (x < 0 || x >= img_width) continue;
+        int x_start = (int) std::max(0.0, std::ceil(left_limit));
+        int x_end = (int) std::min(static_cast<double>(img_width - 1), std::floor(right_limit));
+        for(int x = x_start; x <= x_end; ++x) {
 
             ++total_pts;
             if(isAligned(x, y, rec.theta, rec.prec))
