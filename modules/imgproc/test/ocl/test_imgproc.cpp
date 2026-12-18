@@ -286,21 +286,6 @@ OCL_TEST_P(PreCornerDetect, Mat)
     }
 }
 
-OCL_TEST_P(PreCornerDetect, BorderIsolated)
-{
-    const int isolatedBorder = borderType | BORDER_ISOLATED;
-    for (int j = 0; j < test_loop_times; j++)
-    {
-        random_roi();
-
-        const int apertureSize = blockSize;
-
-        OCL_OFF(cv::preCornerDetect(src_roi, dst_roi, apertureSize, isolatedBorder));
-        OCL_ON(cv::preCornerDetect(usrc_roi, udst_roi, apertureSize, isolatedBorder));
-
-        Near(1e-6, true);
-    }
-}
 
 OCL_TEST(PreCornerDetect_BorderIsolated, SubmatrixAndValidation)
 {
@@ -604,7 +589,11 @@ OCL_INSTANTIATE_TEST_CASE_P(Imgproc, PreCornerDetect, Combine(
                             Values((MatType)CV_8UC1, CV_32FC1),
                             Values(3, 5),
                             Values( (BorderType)BORDER_CONSTANT, (BorderType)BORDER_REPLICATE,
-                                    (BorderType)BORDER_REFLECT, (BorderType)BORDER_REFLECT_101),
+                                    (BorderType)BORDER_REFLECT, (BorderType)BORDER_REFLECT_101,
+                                    (BorderType)(BORDER_CONSTANT | BORDER_ISOLATED),
+                                    (BorderType)(BORDER_REPLICATE | BORDER_ISOLATED),
+                                    (BorderType)(BORDER_REFLECT | BORDER_ISOLATED),
+                                    (BorderType)(BORDER_REFLECT_101 | BORDER_ISOLATED)),
                             Bool()));
 
 OCL_INSTANTIATE_TEST_CASE_P(Imgproc, Integral, Combine(
