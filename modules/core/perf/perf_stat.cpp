@@ -79,7 +79,7 @@ PERF_TEST_P(Size_MatType, mean_mask, testing::Combine( testing::Values( TYPICAL_
 }
 
 PERF_TEST_P(Size_MatType, meanStdDev, testing::Combine( testing::Values( TYPICAL_MAT_SIZES ),
-                testing::Values( TYPICAL_MAT_TYPES_STAT_MASK ) ))
+                testing::Values( TYPICAL_MAT_TYPES_STAT_MASK, CV_16FC1, CV_16FC3 ) ))
 {
     Size sz = get<0>(GetParam());
     int matType = get<1>(GetParam());
@@ -92,12 +92,18 @@ PERF_TEST_P(Size_MatType, meanStdDev, testing::Combine( testing::Values( TYPICAL
 
     TEST_CYCLE() meanStdDev(src, mean, dev);
 
-    SANITY_CHECK(mean, 1e-5, ERROR_RELATIVE);
-    SANITY_CHECK(dev, 1e-5, ERROR_RELATIVE);
+    // No stored regression data for CV_16F; accuracy is covered by Core_MeanStdDev.constant_16F.
+    if (CV_MAT_DEPTH(matType) == CV_16F)
+        SANITY_CHECK_NOTHING();
+    else
+    {
+        SANITY_CHECK(mean, 1e-5, ERROR_RELATIVE);
+        SANITY_CHECK(dev, 1e-5, ERROR_RELATIVE);
+    }
 }
 
 PERF_TEST_P(Size_MatType, meanStdDev_mask, testing::Combine( testing::Values( TYPICAL_MAT_SIZES ),
-                testing::Values( TYPICAL_MAT_TYPES_STAT_MASK ) ))
+                testing::Values( TYPICAL_MAT_TYPES_STAT_MASK, CV_16FC1, CV_16FC3 ) ))
 {
     Size sz = get<0>(GetParam());
     int matType = get<1>(GetParam());
@@ -111,8 +117,13 @@ PERF_TEST_P(Size_MatType, meanStdDev_mask, testing::Combine( testing::Values( TY
 
     TEST_CYCLE() meanStdDev(src, mean, dev, mask);
 
-    SANITY_CHECK(mean, 1e-5);
-    SANITY_CHECK(dev, 1e-5);
+    if (CV_MAT_DEPTH(matType) == CV_16F)
+        SANITY_CHECK_NOTHING();
+    else
+    {
+        SANITY_CHECK(mean, 1e-5);
+        SANITY_CHECK(dev, 1e-5);
+    }
 }
 
 PERF_TEST_P(Size_MatType, countNonZero, testing::Combine( testing::Values( TYPICAL_MAT_SIZES ), testing::Values( CV_8UC1, CV_8SC1, CV_16UC1, CV_16SC1, CV_32SC1, CV_32FC1, CV_64FC1 ) ))
