@@ -1694,6 +1694,13 @@ TEST_P(Test_ONNX_layers, Split)
     testONNXModels("split_neg_axis");
 }
 
+// Split without an axis attribute splits along axis 0, the ONNX default.
+TEST_P(Test_ONNX_layers, Split_default_axis)
+{
+    testONNXModels("split_default_axis");
+    testONNXModels("split_default_axis_sizes");
+}
+
 TEST_P(Test_ONNX_layers, Split_sizes_0d)
 {
     if (backend == DNN_BACKEND_INFERENCE_ENGINE_NN_BUILDER_2019)
