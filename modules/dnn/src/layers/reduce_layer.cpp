@@ -4,6 +4,7 @@
 
 #include "../precomp.hpp"
 #include <opencv2/dnn/shape_utils.hpp>
+#include <limits>
 
 #include "../op_cann.hpp"
 
@@ -79,17 +80,6 @@ public:
         for (auto i = 0; i < axes.size(); ++i) {
             auto norm_axis = normalize_axis(axes[i], shape_input);
             axes[i] = norm_axis;
-        }
-
-        bool do_nothing = true;
-        for (auto axis : axes) {
-            if (shape_input[axis] != 1) {
-                do_nothing = false;
-            }
-        }
-        if (do_nothing) {
-            axes.clear();
-            noop_with_empty_axes = true;
         }
     }
 
@@ -241,17 +231,30 @@ public:
         }
     };
 
-    // FIXME: overflow caution
+    // Streaming log(sum(exp(a))): keep the running maximum and the sum of exp(a - max),
+    // so large inputs do not overflow.
     template <typename T>
     class ReduceLogSumExp : public ReduceBase<T> {
     public:
-        ReduceLogSumExp(size_t n, const T& init) : ReduceBase<T>(n, 0) {}
+        ReduceLogSumExp(size_t n, const T& init)
+            : ReduceBase<T>(n, 0), max_(-std::numeric_limits<double>::infinity()), sum_(0) {}
         void update(const T& a) override {
-            this->accumulator_ += static_cast<T>(std::exp(a));
+            const double v = static_cast<double>(a);
+            if (v > max_) {
+                sum_ = sum_ * std::exp(max_ - v) + 1;
+                max_ = v;
+            } else if (v == max_) {
+                sum_ += 1;
+            } else {
+                sum_ += std::exp(v - max_);
+            }
         }
         T get_value() override {
-            return static_cast<T>(std::log(this->accumulator_));
+            return static_cast<T>(max_ + std::log(sum_));
         }
+    private:
+        double max_;
+        double sum_;
     };
 
 
@@ -407,10 +410,17 @@ public:
             CV_Assert(src.isContinuous());
             CV_Assert(dst.isContinuous());
 
+            // Listing every axis is the same as reducing the whole tensor. ReduceInvoker needs
+            // at least one axis left unreduced.
+            if (!axes.empty() &&
+                std::set<int>(axes.begin(), axes.end()).size() == shape(src).size()) {
+                axes.clear();
+                noop_with_empty_axes = false;
+            }
+
             if (axes.empty()) {
                 if (noop_with_empty_axes) {
-                    // copyTo is not used here for the reason that we want a
-                    // copy for the case when dims at all axes are 1
+                    // empty axes with noop_with_empty_axes: the output is a copy of the input
                     const auto p_src = src.ptr<const dtype>();
                     auto p_dst = dst.ptr<dtype>();
                     std::memcpy(p_dst, p_src, sizeof(dtype) * dst.total());

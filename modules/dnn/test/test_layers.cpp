@@ -2697,6 +2697,134 @@ TEST(Layer_Test_ReduceMean, accuracy_input_0)
     }
 }
 
+typedef testing::TestWithParam<tuple<std::vector<int>, std::string, bool, bool> >
+    Layer_Test_Reduce_all_axes;
+
+TEST_P(Layer_Test_Reduce_all_axes, all_axes_listed_explicitly)
+{
+    // Listing every axis must give the same result as reducing the whole tensor.
+    const std::vector<int> szData = get<0>(GetParam());
+    const std::string op = get<1>(GetParam());
+    const int keepdims = get<2>(GetParam());
+    const int noop = get<3>(GetParam());  // noop_with_empty_axes must not apply: axes are given
+
+    const int rank = (int)szData.size();
+    Mat input(szData, CV_32FC1);
+    for (size_t i = 0; i < input.total(); i++)
+        input.ptr<float>()[i] = (float)i + 1.f;
+    const float expected = op == "MEAN" ? (float)(input.total() + 1) / 2.f : (float)input.total();
+
+    std::vector<int> axes;
+    for (int i = 0; i < rank; i++)
+        axes.push_back(i - rank);  // negative axes, in descending significance
+
+    Net net;
+    LayerParams lp;
+    lp.type = "Reduce";
+    lp.name = "testReduceAllAxes";
+    lp.set("reduce", op);
+    lp.set("keepdims", keepdims);
+    lp.set("noop_with_empty_axes", noop);
+    lp.set("axes", DictValue::arrayInt(axes.data(), (int)axes.size()));
+    net.addLayerToPrev(lp.name, lp.type, lp);
+    net.setInput(input);
+    net.setPreferableBackend(DNN_BACKEND_OPENCV);
+
+    Mat output = net.forward();
+    ASSERT_EQ(1u, output.total());
+    EXPECT_NEAR(expected, output.ptr<float>()[0], 1e-5);
+    if (keepdims)
+    {
+        EXPECT_EQ(MatShape(std::vector<int>(rank, 1)), shape(output));
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_Reduce_all_axes, Combine(
+    Values(std::vector<int>{3, 4}, std::vector<int>{2, 3, 4}),
+    Values("MEAN", "MAX"),
+    testing::Bool(),
+    testing::Bool()
+));
+
+// op, input value, expected result
+typedef testing::TestWithParam<tuple<tuple<std::string, float, float>, bool, bool> >
+    Layer_Test_Reduce_singleton_axes;
+
+TEST_P(Layer_Test_Reduce_singleton_axes, apply_the_operation)
+{
+    // Reducing a dimension of size 1 is not a no-op for SUM_SQUARE, L1, L2 and LOG_SUM:
+    // the operation is still applied to the single element.
+    const std::string op = get<0>(get<0>(GetParam()));
+    const float value = get<1>(get<0>(GetParam()));
+    const float expected = get<2>(get<0>(GetParam()));
+    const bool allAxes = get<1>(GetParam());  // both axes of a [1, 1] tensor, or only the first one
+    const int keepdims = get<2>(GetParam());
+
+    std::vector<int> axes = {0};
+    if (allAxes)
+        axes.push_back(1);
+
+    Mat input(std::vector<int>{1, 1}, CV_32FC1, Scalar(value));
+
+    Net net;
+    LayerParams lp;
+    lp.type = "Reduce";
+    lp.name = "testReduceSingletonAxes";
+    lp.set("reduce", op);
+    lp.set("keepdims", keepdims);
+    lp.set("axes", DictValue::arrayInt(axes.data(), (int)axes.size()));
+    net.addLayerToPrev(lp.name, lp.type, lp);
+    net.setInput(input);
+    net.setPreferableBackend(DNN_BACKEND_OPENCV);
+
+    Mat output = net.forward();
+    ASSERT_EQ(1u, output.total());
+    EXPECT_NEAR(expected, output.ptr<float>()[0], 1e-5);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_Reduce_singleton_axes, Combine(
+    Values(make_tuple(std::string("SUM"), -2.f, -2.f), make_tuple(std::string("MEAN"), -2.f, -2.f),
+           make_tuple(std::string("MAX"), -2.f, -2.f), make_tuple(std::string("MIN"), -2.f, -2.f),
+           make_tuple(std::string("PROD"), -2.f, -2.f), make_tuple(std::string("SUM_SQUARE"), -2.f, 4.f),
+           make_tuple(std::string("L1"), -2.f, 2.f), make_tuple(std::string("L2"), -2.f, 2.f),
+           make_tuple(std::string("LOG_SUM"), 2.f, std::log(2.f)),
+           make_tuple(std::string("LOG_SUM_EXP"), 2.f, 2.f),
+           make_tuple(std::string("LOG_SUM_EXP"), 1000.f, 1000.f)),
+    testing::Bool(),
+    testing::Bool()
+));
+
+TEST(Layer_Test_Reduce, partial_singleton_axes_apply_the_operation)
+{
+    // axes=[0] of a [1, 3] tensor: the singleton axis is reduced, the other one is kept.
+    const float data[3] = { 1.f, -2.f, 3.f };
+    Mat input(std::vector<int>{1, 3}, CV_32FC1, (void*)data);
+    const struct { const char* op; float expected[3]; } cases[] = {
+        { "SUM_SQUARE", { 1.f, 4.f, 9.f } },
+        { "L1",         { 1.f, 2.f, 3.f } },
+        { "L2",         { 1.f, 2.f, 3.f } },
+    };
+    for (const auto& c : cases)
+    {
+        Net net;
+        LayerParams lp;
+        lp.type = "Reduce";
+        lp.name = "testReducePartialSingletonAxes";
+        lp.set("reduce", c.op);
+        lp.set("keepdims", 0);
+        const int axis = 0;
+        lp.set("axes", DictValue::arrayInt(&axis, 1));
+        net.addLayerToPrev(lp.name, lp.type, lp);
+        net.setInput(input);
+        net.setPreferableBackend(DNN_BACKEND_OPENCV);
+
+        Mat output = net.forward();
+        ASSERT_EQ(3u, output.total()) << c.op;
+        for (int i = 0; i < 3; i++)
+            EXPECT_NEAR(c.expected[i], output.ptr<float>()[i], 1e-5) << c.op << " i=" << i;
+    }
+}
+
 
 // Check if relu is not fused to convolution if we requested it's output
 TEST(Layer_Test_Convolution, relu_fusion)
