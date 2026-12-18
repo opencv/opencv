@@ -7327,4 +7327,143 @@ TEST(Layer_Test_ScatterND, IndexBoundsCheck)
     }
 }
 
+TEST(Layer_Test_LinearAttention, RejectMismatchedInputShapes)
+{
+    const int B = 2, T = 4, H = 4, D = 8;
+    LayerParams lp;
+    lp.type = "LinearAttention";
+    lp.name = "linear_attention";
+    lp.set("q_num_heads", H);
+    lp.set("kv_num_heads", H);
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+
+    // inputs: query, key, value, past_state, decay, beta; outputs: output, present_state
+    auto run = [&](const std::vector<Mat>& inputs) {
+        std::vector<MatShape> inShapes, outShapes, intShapes;
+        std::vector<cv::dnn::MatType> inTypes, outTypes, intTypes;
+        for (const Mat& m : inputs)
+        {
+            inShapes.push_back(shape(m));
+            inTypes.push_back(m.type());
+        }
+        layer->getMemoryShapes(inShapes, 2, outShapes, intShapes);
+        layer->getTypes(inTypes, (int)outShapes.size(), (int)intShapes.size(), outTypes, intTypes);
+        std::vector<Mat> inp(inputs), outs, ints;
+        for (size_t i = 0; i < outShapes.size(); i++)
+            outs.push_back(Mat(outShapes[i], outTypes[i]));
+        for (size_t i = 0; i < intShapes.size(); i++)
+            ints.push_back(Mat(intShapes[i], intTypes[i]));
+        layer->finalize(inp, outs);
+        layer->forward(inp, outs, ints);
+        return outs;
+    };
+    auto rnd = [](const std::vector<int>& sz, int type = CV_32F) {
+        Mat m(sz, CV_32F);
+        randu(m, -1, 1);
+        if (type != CV_32F)
+            m.convertTo(m, type);
+        return m;
+    };
+
+    const Mat q = rnd({B, T, H * D}), k = rnd({B, T, H * D}), v = rnd({B, T, H * D});
+    const Mat past = rnd({B, H, D, D}), decay = rnd({B, T, H * D}), beta = rnd({B, T, H});
+
+    // key and value must be 3D and match the query batch and sequence length
+    EXPECT_THROW(run({q, rnd({B * T, H * D}), v}), cv::Exception);
+    EXPECT_THROW(run({q, rnd({B, 1, H * D}), v}), cv::Exception);
+    EXPECT_THROW(run({q, k, rnd({1, T, H * D})}), cv::Exception);
+    EXPECT_THROW(run({q, k, rnd({B, 1, H * D})}), cv::Exception);
+
+    // past_state must be [batch, kv_num_heads, head_size, v_head_size]
+    EXPECT_THROW(run({q, k, v, rnd({1})}), cv::Exception);
+    EXPECT_THROW(run({q, k, v, rnd({1, H, D, D})}), cv::Exception);
+    EXPECT_THROW(run({q, k, v, rnd({B, 1, D, D})}), cv::Exception);
+    EXPECT_THROW(run({q, k, v, rnd({B, H, 1, D})}), cv::Exception);
+    EXPECT_THROW(run({q, k, v, rnd({B, H, D, 1})}), cv::Exception);
+
+    // decay must be [batch, seq, kv_num_heads * head_size] or [batch, seq, kv_num_heads]
+    EXPECT_THROW(run({q, k, v, past, rnd({B, T, 1}), beta}), cv::Exception);
+    EXPECT_THROW(run({q, k, v, past, rnd({1, T, H * D}), beta}), cv::Exception);
+    EXPECT_THROW(run({q, k, v, past, rnd({B, 1, H * D}), beta}), cv::Exception);
+
+    // beta must be [batch, seq, kv_num_heads] or [batch, seq, 1]
+    EXPECT_THROW(run({q, k, v, past, decay, rnd({B, 1, H})}), cv::Exception);
+    EXPECT_THROW(run({q, k, v, past, decay, rnd({1, T, 1})}), cv::Exception);
+    EXPECT_THROW(run({q, k, v, past, decay, rnd({B, T, 2})}), cv::Exception);
+
+    // a rank-0 optional tensor holds one element, so shape inference must see it too
+    const Mat scalarIn(MatShape::scalar(), CV_32F, Scalar(0.5));
+    EXPECT_THROW(run({q, k, v, scalarIn}), cv::Exception);
+    EXPECT_THROW(run({q, k, v, past, scalarIn, beta}), cv::Exception);
+    EXPECT_THROW(run({q, k, v, past, decay, scalarIn}), cv::Exception);
+
+    // head_size comes from an exact division by the head count
+    EXPECT_THROW(run({rnd({B, T, H * D + 1}), k, v}), cv::Exception);
+    EXPECT_THROW(run({q, rnd({B, T, H * D + 1}), v}), cv::Exception);
+    EXPECT_THROW(run({q, k, rnd({B, T, H * D + 1})}), cv::Exception);
+
+    // every input is read as float after the fp16 conversion
+    EXPECT_THROW(run({q, rnd({B, T, H * D}, CV_8U), v, Mat(), decay, beta}), cv::Exception);
+    EXPECT_THROW(run({q, k, v, rnd({B, H, D, D}, CV_8U), decay, beta}), cv::Exception);
+
+    // the update rule decides which optional tensors are required: gated_delta reads both
+    EXPECT_THROW(run({q, k, v, past}), cv::Exception);
+    EXPECT_THROW(run({q, k, v, past, decay}), cv::Exception);
+    {
+        // a rule that reads neither still loads without them
+        LayerParams lp_linear = lp;
+        lp_linear.set("update_rule", "linear");
+        Ptr<Layer> linear = LayerFactory::createLayerInstance(lp.type, lp_linear);
+        ASSERT_TRUE(linear);
+        std::vector<MatShape> outShapes, intShapes;
+        EXPECT_NO_THROW(linear->getMemoryShapes({shape(q), shape(k), shape(v)}, 2, outShapes, intShapes));
+    }
+
+    // the output width q_num_heads*v_head_size is an int product, so a value head size that
+    // wraps it must be rejected instead of allocating a short output. Shapes only: the
+    // tensors it describes are too large to allocate.
+    {
+        LayerParams lp_gqa = lp;
+        lp_gqa.set("kv_num_heads", 1);   // dk = D, dv comes from the value width alone
+        Ptr<Layer> gqa = LayerFactory::createLayerInstance(lp.type, lp_gqa);
+        ASSERT_TRUE(gqa);
+        const MatShape q_s({B, T, H * D}), kv_s({B, T, D}), d_s({B, T, D}), b_s({B, T, 1});
+        std::vector<MatShape> outShapes, intShapes;
+        EXPECT_THROW(gqa->getMemoryShapes({q_s, kv_s, MatShape({B, T, 1 << 29}), MatShape(), d_s, b_s},
+                                          2, outShapes, intShapes), cv::Exception);
+        EXPECT_NO_THROW(gqa->getMemoryShapes({q_s, kv_s, kv_s, MatShape(), d_s, b_s},
+                                             2, outShapes, intShapes));
+    }
+
+    // valid layouts, including per-head decay and broadcast beta
+    EXPECT_NO_THROW(run({q, k, v, past, decay, beta}));
+    EXPECT_NO_THROW(run({q, k, v, Mat(), rnd({B, T, H}), rnd({B, T, 1})}));
+
+    // a zero-length sequence runs no steps, so the output keeps its rank with an empty
+    // middle axis and present_state is the non-zero past_state unchanged
+    const std::vector<int> emptySeq{B, 0, H * D};
+    const Mat q0(emptySeq, CV_32F), k0(emptySeq, CV_32F), v0(emptySeq, CV_32F);
+    const Mat decay0(emptySeq, CV_32F), beta0(std::vector<int>{B, 0, H}, CV_32F);
+    std::vector<Mat> emptySeqOuts;
+    ASSERT_NO_THROW(emptySeqOuts = run({q0, k0, v0, past, decay0, beta0}));
+    ASSERT_EQ(emptySeqOuts.size(), (size_t)2);
+    EXPECT_EQ(shape(emptySeqOuts[0]), MatShape({B, 0, H * D}));
+    EXPECT_EQ(shape(emptySeqOuts[1]), MatShape({B, H, D, D}));
+    normAssert(past, emptySeqOuts[1], "present_state");
+
+    // an fp16 past_state is widened per tensor, so it must give the same result as the
+    // identical state passed in as fp32
+    const Mat past16 = rnd({B, H, D, D}, CV_16F);
+    Mat past16as32;
+    past16.convertTo(past16as32, CV_32F);
+    std::vector<Mat> fp16Outs, fp32Outs;
+    ASSERT_NO_THROW(fp16Outs = run({q, k, v, past16, decay, beta}));
+    ASSERT_NO_THROW(fp32Outs = run({q, k, v, past16as32, decay, beta}));
+    ASSERT_EQ(fp16Outs.size(), (size_t)2);
+    ASSERT_EQ(fp32Outs.size(), (size_t)2);
+    normAssert(fp32Outs[0], fp16Outs[0], "output");
+    normAssert(fp32Outs[1], fp16Outs[1], "present_state");
+}
+
 }} // namespace
