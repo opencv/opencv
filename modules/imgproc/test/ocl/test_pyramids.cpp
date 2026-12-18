@@ -152,6 +152,34 @@ OCL_TEST_P(PyrUp_cols2, Mat)
     }
 }
 
+OCL_TEST(PyrUp_cols2, BorderLoads)
+{
+    cv::ocl::setUseOpenCL(true);
+    if (!cv::ocl::useOpenCL())
+        throw SkipTestException("OpenCL is not available");
+
+    RNG rng(12345);
+    for (const Size& size : {Size(2, 1), Size(2, 3), Size(6, 3)})
+    {
+        for (bool useRoi : {false, true})
+        {
+            SCOPED_TRACE(cv::format("%dx%d, ROI=%d", size.width, size.height, useRoi));
+            const Point offset = useRoi ? Point(2, 1) : Point();
+            const Rect roi(offset, size);
+            Mat src(size.height + 2 * offset.y, size.width + 2 * offset.x, CV_8UC1);
+            rng.fill(src, RNG::UNIFORM, 0, 256);
+
+            Mat expected;
+            pyrUp(src(roi), expected);
+
+            UMat usrc, actual;
+            src.copyTo(usrc);
+            pyrUp(usrc(roi), actual);
+            EXPECT_LE(cv::norm(expected, actual, NORM_INF), 1.0);
+        }
+    }
+}
+
 OCL_INSTANTIATE_TEST_CASE_P(ImgprocPyr, PyrUp, Combine(
                             Values(CV_8U, CV_16U, CV_16S, CV_32F, CV_64F),
                             Values(1, 2, 3, 4),
