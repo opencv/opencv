@@ -9,6 +9,7 @@
 
 #include "precomp.hpp"
 #include "net_impl.hpp"
+#include "op_cuda.hpp"
 
 namespace cv { namespace dnn {
 CV__DNN_INLINE_NS_BEGIN
@@ -177,11 +178,23 @@ struct ModelFusionRMSNorm
 
 void Net::Impl::fuseRMSNorm()
 {
-    // RMSNormalization has no CUDA exec, and one such op sends the whole graph to the CPU.
-    if (preferableBackend != DNN_BACKEND_OPENCV || preferableTarget != DNN_TARGET_CPU)
+    const bool cpu = preferableBackend == DNN_BACKEND_OPENCV && preferableTarget == DNN_TARGET_CPU;
+#ifdef HAVE_CUDA
+    const bool cuda = preferableBackend == DNN_BACKEND_CUDA &&
+        (preferableTarget == DNN_TARGET_CPU || IS_DNN_CUDA_TARGET(preferableTarget));
+#else
+    const bool cuda = false;
+#endif
+    if (!cpu && !cuda)
         return;
     ModelFusionRMSNorm pass(this);
     pass.fuse();
+}
+
+void fuseRMSNorm(Net& net)
+{
+    if (net.getImpl())
+        net.getImpl()->fuseRMSNorm();
 }
 
 CV__DNN_INLINE_NS_END

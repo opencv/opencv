@@ -8,8 +8,9 @@
 
 #include "test_precomp.hpp"
 #include "npy_blob.hpp"
-#include "../src/mapped_file.hpp"
 #include <opencv2/dnn/shape_utils.hpp>
+#include "../src/dnn_common.hpp"
+#include "../src/mapped_file.hpp"
 #include <numeric>
 namespace opencv_test { namespace {
 
@@ -4121,6 +4122,344 @@ TEST_P(Test_ONNX_layers, LayerNormNoFusion) {
 TEST_P(Test_ONNX_layers, SimplifiedLayerNormalization) {
     testONNXModels("simplified_layer_normalization");
 }
+
+static void rebuildExpandedRMSNorm(Net& net)
+{
+    Ptr<Graph> g = net.getMainGraph();
+    ASSERT_TRUE(g);
+    ASSERT_EQ(1u, g->inputs().size());
+    ASSERT_EQ(1u, g->outputs().size());
+    const Arg xArg = g->inputs()[0];
+    const std::string outName = net.argName(g->outputs()[0]);
+    const Arg twoArg = net.getArg("two");
+    const Arg epsArg = net.getArg("eps");
+    const Arg oneArg = net.getArg("one");
+    const Arg scaleArg = net.getArg("scale");
+    ASSERT_TRUE(net.isConstArg(twoArg) && net.isConstArg(epsArg) &&
+                net.isConstArg(oneArg) && net.isConstArg(scaleArg));
+
+    g->setProg({});
+    auto addOp = [&](const std::string& name, const std::string& type,
+                     LayerParams& lp, const std::vector<Arg>& ins,
+                     const std::string& out) -> Arg {
+        lp.name = name;
+        lp.type = type;
+        Ptr<LayerInfo> op = LayerFactory::createLayerInstance(type, lp);
+        CV_Assert(op);
+        op->inputs = ins;
+        op->netimpl = net.getImpl();
+        return g->append(op, out);
+    };
+
+    LayerParams powP; powP.set("operation", "pow");
+    Arg pw = addOp("rms/Pow", "NaryEltwise", powP, {xArg, twoArg}, "pw");
+
+    LayerParams redP; redP.set("reduce", "MEAN"); redP.set("keepdims", true);
+    int ax = -1; redP.set("axes", DictValue::arrayInt(&ax, 1));
+    Arg rm = addOp("rms/ReduceMean", "Reduce2", redP, {pw}, "rm");
+
+    LayerParams addP; addP.set("operation", "add");
+    Arg ad = addOp("rms/Add", "NaryEltwise", addP, {rm, epsArg}, "ad");
+
+    LayerParams sqrtP;
+    Arg sq = addOp("rms/Sqrt", "Sqrt", sqrtP, {ad}, "sq");
+
+    LayerParams divP; divP.set("operation", "div");
+    Arg dv = addOp("rms/Div", "NaryEltwise", divP, {oneArg, sq}, "dv");
+
+    LayerParams mul1P; mul1P.set("operation", "mul");
+    Arg ml = addOp("rms/Mul", "NaryEltwise", mul1P, {xArg, dv}, "ml");
+
+    LayerParams mul2P; mul2P.set("operation", "mul");
+    Arg y = addOp("rms/Mul_1", "NaryEltwise", mul2P, {ml, scaleArg}, outName);
+    g->setOutputs({y});
+    ASSERT_EQ(7u, g->prog().size());
+}
+
+typedef testing::TestWithParam<tuple<int, tuple<Backend, Target> > > Test_ONNX_RMSNormalization_Fusion_NonFP32;
+TEST_P(Test_ONNX_RMSNormalization_Fusion_NonFP32, Fallback)
+{
+    const int inputType = get<0>(GetParam());
+    const Backend backend = get<0>(get<1>(GetParam()));
+    const Target target = get<1>(get<1>(GetParam()));
+    const bool isCpu = (backend == DNN_BACKEND_OPENCV && target == DNN_TARGET_CPU);
+    if (!isCpu && backend != DNN_BACKEND_CUDA)
+        throw SkipTestException("CPU/CUDA-only RMSNormalization non-FP32 fusion test");
+
+    const std::string modelPath = findDataFile("dnn/onnx/models/rms_norm_expanded.onnx");
+    const MatShape shape{1, 2, 4};
+    Mat inp32(shape, CV_32F);
+    theRNG().fill(inp32, RNG::UNIFORM, -2.f, 2.f);
+
+    Mat inp;
+    inp32.convertTo(inp, inputType);
+
+    // Reference computed on CPU from the widened/typed input against the unmodified FP32 model
+    // (or FP64 manual RMSNorm when scale is CV_64F).
+    Net refNet = readNetFromONNX(modelPath, ENGINE_OPENCV);
+    refNet.setPreferableBackend(DNN_BACKEND_OPENCV);
+    refNet.setPreferableTarget(DNN_TARGET_CPU);
+    Mat ref;
+    if (inputType == CV_16F)
+    {
+        Mat inpWidened;
+        inp.convertTo(inpWidened, CV_32F);
+        refNet.setInput(inpWidened);
+        ref = refNet.forward().clone();
+    }
+    else
+    {
+        Mat scale64;
+        refNet.argTensor(refNet.getArg("scale")).convertTo(scale64, CV_64F);
+        const double eps = static_cast<double>(refNet.argTensor(refNet.getArg("eps")).at<float>(0));
+        ref.create(shape, CV_64F);
+        const double* xPtr = inp.ptr<double>();
+        const double* sPtr = scale64.ptr<double>();
+        double* yPtr = ref.ptr<double>();
+        for (int r = 0; r < 2; ++r)
+        {
+            double meanSq = 0.0;
+            for (int c = 0; c < 4; ++c)
+                meanSq += xPtr[r * 4 + c] * xPtr[r * 4 + c];
+            const double invRms = 1.0 / std::sqrt(meanSq / 4.0 + eps);
+            for (int c = 0; c < 4; ++c)
+                yPtr[r * 4 + c] = xPtr[r * 4 + c] * invRms * sPtr[c];
+        }
+        // rms_norm_expanded.onnx declares a CV_32F graph output, so forwardGraph narrows to CV_32F.
+        ref.convertTo(ref, CV_32F);
+    }
+
+    Net net = readNetFromONNX(modelPath, ENGINE_OPENCV);
+    ASSERT_NO_FATAL_FAILURE(rebuildExpandedRMSNorm(net));
+    Ptr<Graph> g = net.getMainGraph();
+    ASSERT_TRUE(g);
+    const Arg xArg = g->inputs()[0];
+    const Arg scaleArg = net.getArg("scale");
+    const_cast<ArgData&>(net.argData(xArg)).type = inputType;
+    if (inputType == CV_64F)
+    {
+        Mat scale64;
+        net.argTensor(scaleArg).convertTo(scale64, CV_64F);
+        net.argTensor(scaleArg) = scale64;
+        const_cast<ArgData&>(net.argData(scaleArg)).type = CV_64F;
+    }
+
+    net.setPreferableBackend(backend);
+    net.setPreferableTarget(target);
+    cv::dnn::fuseRMSNorm(net);
+
+    ASSERT_EQ(1u, g->prog().size());
+    EXPECT_EQ("RMSNormalization", g->prog()[0]->type);
+
+    net.setInput(inp);
+    Mat out = net.forward().clone();
+    ASSERT_TRUE(cv::checkRange(out));
+    EXPECT_EQ(DNN_BACKEND_OPENCV, g->opBackend(0));
+    normAssert(ref, out, "", 1e-5, 1e-5);
+}
+INSTANTIATE_TEST_CASE_P(/**/, Test_ONNX_RMSNormalization_Fusion_NonFP32, testing::Combine(
+    testing::Values(CV_16F, CV_64F),
+    dnnBackendsAndTargets()));
+
+#ifdef HAVE_CUDA
+struct RmsNormCudaCase
+{
+    const char* model;
+    MatShape x, scale;
+};
+
+static const RmsNormCudaCase rmsNormCudaCases[] = {
+    // norm_size=1 (single-warp), adaptive reg-cached vectorized MAX_VECS=1 (768), scalar unaligned (771),
+    // FP32-vec / FP16-scalar split (772), FP32 MAX_VECS=2 / FP16 MAX_VECS=1 (2048),
+    // FP32 MAX_VECS=4 / FP16 MAX_VECS=2 (4096), and 2-pass streaming >4096 aligned (5120) & unaligned (5123)
+    {"rms_norm_3d_last_axis", MatShape{2, 8, 1}, MatShape{1}},
+    {"rms_norm_3d_last_axis", MatShape{2, 8, 768}, MatShape{768}},
+    {"rms_norm_3d_last_axis", MatShape{2, 8, 771}, MatShape{771}},
+    {"rms_norm_3d_last_axis", MatShape{2, 8, 772}, MatShape{772}},
+    {"rms_norm_3d_last_axis", MatShape{2, 8, 2048}, MatShape{2048}},
+    {"rms_norm_3d_last_axis", MatShape{2, 8, 4096}, MatShape{4096}},
+    {"rms_norm_3d_last_axis", MatShape{2, 8, 5120}, MatShape{5120}},
+    {"rms_norm_3d_last_axis", MatShape{2, 8, 5123}, MatShape{5123}},
+    // odd loops (3 rows) with 16-byte-aligned row width
+    {"rms_norm_3d_last_axis", MatShape{3, 1, 768}, MatShape{768}},
+    // grid-stride multi-row execution (loops = 66000 > 65535 gridDim.x cap):
+    // single-warp (16) and multi-warp unaligned (33)
+    {"rms_norm_2d_last_axis", MatShape{66000, 16}, MatShape{16}},
+    {"rms_norm_2d_last_axis", MatShape{66000, 33}, MatShape{33}},
+    // non-last axis (axis=1 on 3D [2, 8, 128]) and com.microsoft::SimplifiedLayerNormalization
+    {"rms_norm_3d_axis1", MatShape{2, 8, 128}, MatShape{8, 128}},
+    {"rms_norm_simplified", MatShape{2, 8, 768}, MatShape{768}},
+};
+
+// The first parameter picks the model and the input shape
+typedef testing::TestWithParam<tuple<int, tuple<Backend, Target> > > Test_ONNX_RMSNormalization_CUDA;
+TEST_P(Test_ONNX_RMSNormalization_CUDA, Accuracy)
+{
+    const Backend backend = get<0>(get<1>(GetParam()));
+    const Target target = get<1>(get<1>(GetParam()));
+    if (backend != DNN_BACKEND_CUDA)
+        throw SkipTestException("CUDA-only RMSNormalization kernel dispatch test");
+
+    const auto& c = rmsNormCudaCases[get<0>(GetParam())];
+    const std::string modelRelPath = cv::format("dnn/onnx/models/%s.onnx", c.model);
+    Mat X(c.x, CV_32F), S(c.scale, CV_32F);
+    theRNG().fill(X, RNG::UNIFORM, -2.f, 2.f);
+    theRNG().fill(S, RNG::UNIFORM, 0.5f, 1.5f);
+
+    const std::string modelPath = findDataFile(modelRelPath, true);
+    Net cpu = readNetFromONNX(modelPath, ENGINE_OPENCV);
+    cpu.setPreferableBackend(DNN_BACKEND_OPENCV);
+    cpu.setPreferableTarget(DNN_TARGET_CPU);
+    cpu.setInput(X, "X");
+    cpu.setInput(S, "S");
+    Mat ref = cpu.forward().clone();
+
+    Net gpu = readNetFromONNX(modelPath, ENGINE_OPENCV);
+    gpu.setPreferableBackend(backend);
+    gpu.setPreferableTarget(target);
+    gpu.enableTF32(false);
+    gpu.setInput(X, "X");
+    gpu.setInput(S, "S");
+    Mat out = gpu.forward().clone();
+
+    Ptr<Graph> mainGraph = gpu.getMainGraph();
+    ASSERT_TRUE(mainGraph);
+    const int numOps = static_cast<int>(mainGraph->prog().size());
+    ASSERT_GT(numOps, 0);
+    for (int i = 0; i < numOps; ++i)
+        EXPECT_EQ(DNN_BACKEND_CUDA, mainGraph->opBackend(i)) << modelRelPath << " op=" << i;
+
+    ASSERT_TRUE(cv::checkRange(out));
+    if (target == DNN_TARGET_CUDA_FP16)
+        normAssert(ref, out, "", 2e-3, 1e-2);
+    else
+        normAssert(ref, out, "", 1e-4, 5e-4);
+}
+INSTANTIATE_TEST_CASE_P(/**/, Test_ONNX_RMSNormalization_CUDA, testing::Combine(
+    testing::Range(0, static_cast<int>(sizeof(rmsNormCudaCases) / sizeof(rmsNormCudaCases[0]))),
+    dnnBackendsAndTargets()));
+
+TEST_P(Test_ONNX_layers, RMSNormalization_PreNormFFN_CUDA)
+{
+    if (backend != DNN_BACKEND_CUDA)
+        throw SkipTestException("CUDA-only RMSNormalization pre-norm FFN dispatch test");
+
+    const std::string modelPath = findDataFile("dnn/onnx/models/rms_norm_prenorm_ffn.onnx", true);
+    const int B = 2, S = 8, C = 64, F = 128;
+    Mat X(MatShape{B, S, C}, CV_32F), Sc(MatShape{C}, CV_32F);
+    Mat W1(MatShape{C, F}, CV_32F), W2(MatShape{F, C}, CV_32F);
+    theRNG().fill(X, RNG::UNIFORM, -1.f, 1.f);
+    theRNG().fill(Sc, RNG::UNIFORM, 0.5f, 1.5f);
+    theRNG().fill(W1, RNG::UNIFORM, -0.15f, 0.15f);
+    theRNG().fill(W2, RNG::UNIFORM, -0.1f, 0.1f);
+
+    Net cpu = readNetFromONNX(modelPath, ENGINE_OPENCV);
+    cpu.setPreferableBackend(DNN_BACKEND_OPENCV);
+    cpu.setPreferableTarget(DNN_TARGET_CPU);
+    cpu.setInput(X, "X");
+    cpu.setInput(Sc, "S");
+    cpu.setInput(W1, "W1");
+    cpu.setInput(W2, "W2");
+    Mat ref = cpu.forward().clone();
+
+    Net gpu = readNetFromONNX(modelPath, ENGINE_OPENCV);
+    gpu.setPreferableBackend(backend);
+    gpu.setPreferableTarget(target);
+    gpu.enableTF32(false);
+    gpu.setInput(X, "X");
+    gpu.setInput(Sc, "S");
+    gpu.setInput(W1, "W1");
+    gpu.setInput(W2, "W2");
+    Mat out = gpu.forward().clone();
+
+    Ptr<Graph> mainGraph = gpu.getMainGraph();
+    ASSERT_TRUE(mainGraph);
+    const int numOps = static_cast<int>(mainGraph->prog().size());
+    ASSERT_GT(numOps, 0);
+    for (int i = 0; i < numOps; ++i)
+        EXPECT_EQ(DNN_BACKEND_CUDA, mainGraph->opBackend(i)) << "op=" << i;
+
+    ASSERT_TRUE(cv::checkRange(out));
+    if (target == DNN_TARGET_CUDA_FP16)
+        normAssert(ref, out, "", 5e-3, 2e-2);
+    else
+        normAssert(ref, out, "", 1e-4, 5e-4);
+}
+
+TEST_P(Test_ONNX_layers, RMSNormalization_Fusion_CUDA)
+{
+    if (backend != DNN_BACKEND_CUDA)
+        throw SkipTestException("CUDA-only RMSNormalization fusion dispatch test");
+
+    const std::string modelPath = findDataFile("dnn/onnx/models/rms_norm_expanded.onnx");
+    const int shape[] = {1, 2, 4};
+    Mat inp1(3, shape, CV_32F), inp2(3, shape, CV_32F);
+    for (int i = 0; i < 8; ++i)
+    {
+        inp1.ptr<float>()[i] = static_cast<float>(i + 1);
+        inp2.ptr<float>()[i] = static_cast<float>(8 - i) * 0.5f - 1.25f;
+    }
+
+    Net cpu = readNetFromONNX(modelPath, ENGINE_OPENCV);
+    cpu.setPreferableBackend(DNN_BACKEND_OPENCV);
+    cpu.setPreferableTarget(DNN_TARGET_CPU);
+    cpu.setInput(inp1);
+    Mat ref1 = cpu.forward().clone();
+    cpu.setInput(inp2);
+    Mat ref2 = cpu.forward().clone();
+    ASSERT_GT(cvtest::norm(ref1, ref2, NORM_INF), 0.1);
+
+    Net gpu = readNetFromONNX(modelPath, ENGINE_OPENCV);
+    gpu.setPreferableBackend(backend);
+    gpu.setPreferableTarget(target);
+    const double l1 = (target == DNN_TARGET_CUDA_FP16) ? 2e-3 : 1e-5;
+    const double lInf = (target == DNN_TARGET_CUDA_FP16) ? 1e-2 : 1e-5;
+    // Forward #1 runs eagerly, #2 records a CUDA Graph, and #3 replays it with updated input data.
+    for (int iter = 1; iter <= 3; ++iter)
+    {
+        gpu.setInput(iter < 3 ? inp1 : inp2);
+        Mat out = gpu.forward().clone();
+        ASSERT_TRUE(cv::checkRange(out));
+        normAssert(iter < 3 ? ref1 : ref2, out, cv::format("forward #%d", iter).c_str(), l1, lInf);
+    }
+
+    Ptr<Graph> mainGraph = gpu.getMainGraph();
+    ASSERT_TRUE(mainGraph);
+    ASSERT_EQ(1u, mainGraph->prog().size());
+    EXPECT_EQ("RMSNormalization", mainGraph->prog()[0]->type);
+    EXPECT_EQ(DNN_BACKEND_CUDA, mainGraph->opBackend(0));
+
+    // Also verify fuseRMSNorm() runs when CUDA is already selected before graph fusion
+    // (both with target already set to CUDA/CUDA_FP16 and with default CPU target at import time).
+    for (bool setTargetBeforeFusion : {true, false})
+    {
+        Net pre = readNetFromONNX(modelPath, ENGINE_OPENCV);
+        ASSERT_NO_FATAL_FAILURE(rebuildExpandedRMSNorm(pre));
+        pre.setPreferableBackend(backend);
+        if (setTargetBeforeFusion)
+            pre.setPreferableTarget(target);
+        cv::dnn::fuseRMSNorm(pre);
+        if (!setTargetBeforeFusion)
+            pre.setPreferableTarget(target);
+
+        Ptr<Graph> g = pre.getMainGraph();
+        ASSERT_TRUE(g);
+        ASSERT_EQ(1u, g->prog().size());
+        EXPECT_EQ("RMSNormalization", g->prog()[0]->type);
+
+        for (int iter = 1; iter <= 3; ++iter)
+        {
+            pre.setInput(iter < 3 ? inp1 : inp2);
+            Mat out = pre.forward().clone();
+            ASSERT_TRUE(cv::checkRange(out));
+            normAssert(iter < 3 ? ref1 : ref2, out,
+                       cv::format("preselected target=%d forward #%d", (int)setTargetBeforeFusion, iter).c_str(),
+                       l1, lInf);
+        }
+        EXPECT_EQ(DNN_BACKEND_CUDA, g->opBackend(0));
+    }
+}
+#endif
 
 TEST_P(Test_ONNX_layers, Resize1D) {
     // Rank-3 (N,C,W) Resize folds a unit H axis ([N,C,W] -> [N,C,1,W]) to reuse the NCHW kernel.
