@@ -51,6 +51,11 @@ private:
     // Wrap TFLite Tensor to OpenCV Mat without data copying
     Mat parseTensor(const Tensor& tensor);
 
+    // Bound the tensor and operator code indices read from the model before any of them
+    // is used to index modelTensors, opCodes or layouts. Runs before graphInputIsNCHW()
+    // in the constructor and again from populateNet().
+    void validateModelIndices();
+
     // TFLite ops run NHWC only, so a channels-first graph input is always transposed to NHWC
     // before use. True when the input's first consumer is that NCHW->NHWC transpose.
     bool graphInputIsNCHW();
@@ -171,6 +176,10 @@ TFLiteImporter::TFLiteImporter(Net& dstNet, const char* modelBuffer, size_t bufS
     CV_Assert(model->buffers());
     CV_CheckEQ((size_t)model->subgraphs()->size(), 1u, "");
 
+    // graphInputIsNCHW() reads an operator code index and an input tensor index too, so
+    // the bounds checks have to run before it, not only inside populateNet() below.
+    validateModelIndices();
+
     preferNCHWInput = graphInputIsNCHW();
 
     modelTensors = model->subgraphs()->Get(0)->tensors();
@@ -190,6 +199,45 @@ TFLiteImporter::TFLiteImporter(Net& dstNet, const char* modelBuffer, size_t bufS
 static BuiltinOperator getBuiltinCode(const opencv_tflite::OperatorCode* opCode)
 {
     return std::max(opCode->builtin_code(), BuiltinOperator(opCode->deprecated_builtin_code()));
+}
+
+void TFLiteImporter::validateModelIndices()
+{
+    CV_Assert(model);
+    const auto subgraphs = model->subgraphs();
+    CV_Assert(subgraphs);
+    const SubGraph* subgraph = subgraphs->Get(0);
+    CV_Assert(subgraph);
+    const auto subgraph_inputs = subgraph->inputs();
+    CV_Assert(subgraph_inputs);
+    const auto subgraph_operators = subgraph->operators();
+    CV_Assert(subgraph_operators);
+    const auto opCodes = model->operator_codes();
+    CV_Assert(opCodes);
+    const auto modelTensors = subgraph->tensors();
+    CV_Assert(modelTensors);
+
+    // Tensor and operator code indices are read from the model as is and used
+    // to index modelTensors, opCodes and layouts, so bound them all up front.
+    const int numTensors = (int)modelTensors->size();
+    for (int idx : *subgraph_inputs)
+        CV_Check(idx, 0 <= idx && idx < numTensors, "DNN/TFLite: subgraph input tensor index is out of range");
+    if (subgraph->outputs())
+    {
+        for (int idx : *subgraph->outputs())
+            CV_Check(idx, 0 <= idx && idx < numTensors, "DNN/TFLite: subgraph output tensor index is out of range");
+    }
+    for (const auto op : *subgraph_operators)
+    {
+        CV_Assert(op && op->inputs() && op->outputs());
+        CV_CheckLT((size_t)op->opcode_index(), (size_t)opCodes->size(), "DNN/TFLite: operator code index is out of range");
+        CV_CheckGT((int)op->outputs()->size(), 0, "DNN/TFLite: operator has no outputs");
+        // -1 marks an omitted optional input
+        for (int idx : *op->inputs())
+            CV_Check(idx, -1 <= idx && idx < numTensors, "DNN/TFLite: operator input tensor index is out of range");
+        for (int idx : *op->outputs())
+            CV_Check(idx, 0 <= idx && idx < numTensors, "DNN/TFLite: operator output tensor index is out of range");
+    }
 }
 
 bool TFLiteImporter::graphInputIsNCHW()
@@ -218,10 +266,23 @@ bool TFLiteImporter::graphInputIsNCHW()
             continue;
 
         // The first op reading the input decides the layout: NCHW if it is an NCHW->NHWC transpose.
-        if (op_inputs->size() < 2 ||
-            getBuiltinCode(model->operator_codes()->Get(op->opcode_index())) != BuiltinOperator_TRANSPOSE)
+        if (op_inputs->size() < 2)
             return false;
-        const Mat perm = parseTensor(*subgraph->tensors()->Get(op_inputs->Get(1)));
+        // Defense in depth: validateModelIndices() already bounded these indices, but keep
+        // the helper safe by itself in case it is ever reached without that check.
+        const auto* opCodes = model->operator_codes();
+        if (!opCodes || (size_t)op->opcode_index() >= (size_t)opCodes->size())
+            return false;
+        if (getBuiltinCode(opCodes->Get(op->opcode_index())) != BuiltinOperator_TRANSPOSE)
+            return false;
+        const auto* tensors = subgraph->tensors();
+        const int permIdx = op_inputs->Get(1);
+        if (!tensors || permIdx < 0 || permIdx >= (int)tensors->size())
+            return false;
+        const Tensor* permTensor = tensors->Get(permIdx);
+        if (!permTensor)
+            return false;
+        const Mat perm = parseTensor(*permTensor);
         if (perm.total() != 4 || perm.type() != CV_32S)
             return false;
         return perm.at<int>(0) == 0 && perm.at<int>(1) == 2 &&
@@ -273,27 +334,9 @@ void TFLiteImporter::populateNet()
     CV_Assert(modelTensors);
     layouts.resize(modelTensors->size(), DNN_LAYOUT_UNKNOWN);
 
-    // Tensor and operator code indices are read from the model as is and used
-    // to index modelTensors, opCodes and layouts, so bound them all up front.
-    const int numTensors = (int)modelTensors->size();
-    for (int idx : *subgraph_inputs)
-        CV_Check(idx, 0 <= idx && idx < numTensors, "DNN/TFLite: subgraph input tensor index is out of range");
-    if (subgraph->outputs())
-    {
-        for (int idx : *subgraph->outputs())
-            CV_Check(idx, 0 <= idx && idx < numTensors, "DNN/TFLite: subgraph output tensor index is out of range");
-    }
-    for (const auto op : *subgraph_operators)
-    {
-        CV_Assert(op && op->inputs() && op->outputs());
-        CV_CheckLT((size_t)op->opcode_index(), (size_t)opCodes->size(), "DNN/TFLite: operator code index is out of range");
-        CV_CheckGT((int)op->outputs()->size(), 0, "DNN/TFLite: operator has no outputs");
-        // -1 marks an omitted optional input
-        for (int idx : *op->inputs())
-            CV_Check(idx, -1 <= idx && idx < numTensors, "DNN/TFLite: operator input tensor index is out of range");
-        for (int idx : *op->outputs())
-            CV_Check(idx, 0 <= idx && idx < numTensors, "DNN/TFLite: operator output tensor index is out of range");
-    }
+    // Same bounds checks the constructor already ran before graphInputIsNCHW();
+    // kept here through the shared helper so the validation has one definition.
+    validateModelIndices();
     size_t subgraph_inputs_size = subgraph_inputs->size();
     std::vector<std::string> inputsNames(subgraph_inputs_size);
     std::vector<MatShape> inputsShapes(subgraph_inputs_size);
