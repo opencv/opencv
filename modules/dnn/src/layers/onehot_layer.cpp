@@ -81,6 +81,8 @@ private:
 public:
     bool dynamicOutputShapes() const CV_OVERRIDE
     {
+        if (this->inputs.size() < 2)
+            return false;  // malformed node; getMemoryShapes() reports the missing inputs
         Net::Impl* netimpl_ = getNetImpl(this);
         return !(netimpl_ && netimpl_->isConstArg(this->inputs[1]));
     }

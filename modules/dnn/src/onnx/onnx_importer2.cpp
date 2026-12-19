@@ -1412,6 +1412,31 @@ void ONNXImporter2::parseCustomLayer(LayerParams& layerParams, const opencv_onnx
     std::string& layer_type = layerParams.type;
     const std::string& layer_type_domain = node_proto.has_domain() ? node_proto.domain() : std::string();
 
+    if (!layer_type_domain.empty() && layer_type_domain != str_domain_ai_onnx)
+    {
+        // Append the ONNX domain name, like the old engine, so a non-default-domain
+        // op only resolves to a layer registered as "<domain>.<op_type>" and cannot
+        // alias a built-in layer type.
+        static bool DNN_CUSTOM_ONNX_TYPE_INCLUDE_DOMAIN_NAME = utils::getConfigurationParameterBool("OPENCV_DNN_CUSTOM_ONNX_TYPE_INCLUDE_DOMAIN_NAME", true);
+        if (DNN_CUSTOM_ONNX_TYPE_INCLUDE_DOMAIN_NAME)
+        {
+            layer_type = layer_type_domain + "." + layer_type;
+        }
+    }
+
+    if (isBuiltinOnlyLayer(layer_type))
+    {
+        // The importer does not handle this op, and the name only matches a built-in
+        // layer type (for example a default-domain unknown op named "Accum" or
+        // "Concat2", or a non-default-domain op that was left unprefixed). Do not
+        // instantiate an internal layer with the wrong arity: report it as unsupported.
+        CV_LOG_INFO(NULL, "DNN/ONNX: unsupported node type '" << layer_type
+                << "' (domain '" << layer_type_domain << "', node '" << name
+                << "') matches only a built-in layer; treating it as an unsupported operation.");
+        rememberMissingOp(layer_type);
+        return;
+    }
+
     if (!LayerFactory::isLayerRegistered(layer_type))
     {
         CV_LOG_INFO(NULL, "DNN/ONNX: unknown node type '" << layer_type

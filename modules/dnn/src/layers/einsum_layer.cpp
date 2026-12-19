@@ -970,6 +970,7 @@ void LayerEinsumImpl::processBroadcastedDims()
 
 void LayerEinsumImpl::processEquation(const std::vector<MatShape>& inputs)
 {
+    CV_Assert(!inputs.empty());
 
     // fill in the einsumInpShapes
     for (const auto& input : inputs) {

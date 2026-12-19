@@ -29,6 +29,8 @@ public:
                                  std::vector<MatShape> &internals) const CV_OVERRIDE
     {
         MatShape outShape;
+        CV_Assert(!inputs.empty());
+        CV_Assert(!inputs[0].empty());
         int batch = inputs[0][0];
         outShape.push_back(batch);
 
