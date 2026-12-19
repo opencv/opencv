@@ -26,12 +26,11 @@ Tutorial was written for Android Studio 2022.2.1.
 - Get the latest pre-built OpenCV for Android release from https://github.com/opencv/opencv/releases
 and unpack it (for example, `opencv-4.X.Y-android-sdk.zip`, minimum version 4.9 is required).
 
-
 - Download the [SSD-MobileNetV1-12 ONNX model](https://huggingface.co/onnxmodelzoo/ssd_mobilenet_v1_12/resolve/main/ssd_mobilenet_v1_12.onnx) from the ONNX Model Zoo and save it as `mobilenet.onnx` in `app/src/main/res/raw`. Create the `raw` directory if it does not exist.
 
 **Model compatibility:** The sample expects the SSD-MobileNetV1-12 ONNX model with the following interface:
 
-- Input: UINT8 RGB tensor in NHWC layout, with shape `[1, height, width, 3]`. The model supports variable image dimensions.
+- Input: UINT8 RGB tensor in NHWC layout, with shape `[1, height, width, 3]`. The sample resizes camera frames to 300x300.
 - Input preprocessing: Raw RGB pixel values without normalization or mean subtraction.
 - Outputs: Four tensors: `num_detections`, `detection_boxes`, `detection_scores`, and `detection_classes`.
 - Dataset: COCO.
@@ -86,8 +85,7 @@ See also [Android documentation on resources](https://developer.android.com/guid
 
 @snippet android/mobilenet-objdetect/src/org/opencv/samples/opencv_mobilenet/MainActivity.java mobilenet_handle_frame
 
-
-The camera frame is converted from RGBA to RGB and passed to the network as a UINT8 tensor in NHWC layout. No normalization or mean subtraction is applied.
+The camera frame is resized to 300x300, converted from RGBA to RGB and passed to the network as a UINT8 tensor in NHWC layout `[1, 300, 300, 3]`. The continuous RGB `Mat` is reshaped in place, so no extra copy is made. No normalization or mean subtraction is applied.
 
 The network returns four output tensors:
 
@@ -96,8 +94,7 @@ The network returns four output tensors:
 - `detection_scores`: Confidence scores for each detection, ranging from 0 to 1.
 - `detection_classes`: COCO class identifiers.
 
-The sample filters detections using a confidence threshold and scales the normalized bounding box coordinates to the camera frame dimensions before drawing the detected objects.
- All coordinates are in range [0, 1] and should be scaled to image size before rendering.
+The sample filters detections using a confidence threshold and scales the normalized bounding box coordinates to the camera frame dimensions before drawing the detected objects. Class identifiers start at 1 and are mapped to the COCO class names listed in `samples/data/dnn/object_detection_classes_coco.txt`.
 
 - Launch an application and make a fun!
 ![](images/11_demo.jpg)
