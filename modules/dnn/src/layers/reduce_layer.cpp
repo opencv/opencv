@@ -4,6 +4,7 @@
 
 #include "../precomp.hpp"
 #include <opencv2/dnn/shape_utils.hpp>
+#include <set>
 
 #include "../op_cann.hpp"
 
@@ -428,6 +429,14 @@ public:
                 ReduceAllInvoker<Op> p(src, dst);
                 p(Range(0, p.total));
                 return;
+            }
+
+            // Listing every axis is the same as reducing the whole tensor. ReduceInvoker needs
+            // at least one axis left unreduced.
+            if (!axes.empty() &&
+                std::set<int>(axes.begin(), axes.end()).size() == shape(src).size()) {
+                axes.clear();
+                noop_with_empty_axes = false;
             }
 
             if (axes.empty()) {

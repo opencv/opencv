@@ -859,8 +859,10 @@ void LayerEinsumImpl::calculateOutputShape()
             subscriptIndicesToOutputIndices[mappedIndex] = outputDimCounter++;
         }
     }
-    if (rhs_eq.empty()) {
-        einsumOutDims = MatShape(0, 0); // handle scalar output case
+    // Empty output subscripts ("ij->") and an ellipsis in the output that covers zero dimensions
+    // ("ij->...") produce no output dimensions; the output is a scalar.
+    if (einsumOutDims.size() == 0) {
+        einsumOutDims = MatShape(0, 0);
     }
 }
 

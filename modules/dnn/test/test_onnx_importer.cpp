@@ -11,6 +11,8 @@
 #include "../src/mapped_file.hpp"
 #include <opencv2/dnn/shape_utils.hpp>
 #include <numeric>
+#include <cstdio>
+#include <cstring>
 namespace opencv_test { namespace {
 
 void yoloPostProcessing(
@@ -2137,6 +2139,116 @@ TEST_P(Test_ONNX_layers, Einsum_transpose)
 
 TEST_P(Test_ONNX_layers, Einsum_const_inputs) {
     testONNXModels("einsum_const_inputs", npy, 0, 0, false, false, 1);
+}
+
+// Regression models for scalar (0-D) Einsum output. A single ai.onnx Einsum node (opset 18,
+// ir_version 9, producer onnx 1.24.0); X is f32 and Y is the graph output. Stored as protobuf
+// hex so the test is self-contained and needs no opencv_extra data files.
+//   IJEmpty      "ij->"    X[2,3]   -> scalar
+//   IJKEmpty     "ijk->"   X[2,3,4] -> scalar
+//   IJEllipsis   "ij->..." X[2,3]   -> scalar
+//   IJEmptyConst "ij->"    X[2,3]   -> scalar, X is an initializer (no graph input, const-folded at import)
+//   IEmpty       "i->"     X[2]     -> scalar, rank-1 input
+//   IJToI        "ij->i"   X[2,3]   -> [2], non-empty output control
+static const char* kEinsumIJEmptyHex =
+    "0809120c67707232322d7665726966793a5a0a270a01581201591a026e30220645696e73756d2a130a08657175617469"
+    "6f6e2204696a2d3ea00103120d675f65315f696a5f656d7074795a130a0158120e0a0c080112080a0208020a02080362"
+    "0b0a015912060a040801120042040a001012";
+static const char* kEinsumIJKEmptyHex =
+    "0809120c67707232322d7665726966793a600a280a01581201591a026e30220645696e73756d2a140a08657175617469"
+    "6f6e2205696a6b2d3ea00103120e675f65335f696a6b5f656d7074795a170a015812120a100801120c0a0208020a0208"
+    "030a020804620b0a015912060a040801120042040a001012";
+static const char* kEinsumIJEllipsisHex =
+    "0809120c67707232322d7665726966793a630a2a0a01581201591a026e30220645696e73756d2a160a08657175617469"
+    "6f6e2207696a2d3e2e2e2ea001031213675f65345f696a5f746f5f656c6c69707369735a130a0158120e0a0c08011208"
+    "0a0208020a020803620b0a015912060a040801120042040a001012";
+static const char* kEinsumIJEmptyConstHex =
+    "0809120c67707232322d7665726966793a700a270a01581201591a026e30220645696e73756d2a130a08657175617469"
+    "6f6e2204696a2d3ea001031213675f65365f636f6e73745f696a5f656d7074792a230802080310014201584a18000080"
+    "3f0000004000004040000080400000a0400000c040620b0a015912060a040801120042040a001012";
+static const char* kEinsumIEmptyHex =
+    "0809120c67707232322d7665726966793a540a260a01581201591a026e30220645696e73756d2a120a08657175617469"
+    "6f6e2203692d3ea00103120c675f65355f695f656d7074795a0f0a0158120a0a08080112040a020802620b0a01591206"
+    "0a040801120042040a001012";
+static const char* kEinsumIJToIHex =
+    "0809120c67707232322d7665726966793a5e0a280a01581201591a026e30220645696e73756d2a140a08657175617469"
+    "6f6e2205696a2d3e69a00103120c675f63315f696a5f746f5f695a130a0158120e0a0c080112080a0208020a02080362"
+    "0f0a0159120a0a08080112040a02080242040a001012";
+
+static std::string writeEmbeddedONNX(const char* hex, const char* suffix)
+{
+    const size_t n = std::strlen(hex) / 2;
+    std::vector<unsigned char> bytes(n);
+    for (size_t i = 0; i < n; i++)
+    {
+        unsigned int v = 0;
+        CV_Assert(std::sscanf(hex + 2 * i, "%2x", &v) == 1);
+        bytes[i] = (unsigned char)v;
+    }
+    const std::string path = cv::tempfile(suffix);
+    FILE* f = std::fopen(path.c_str(), "wb");
+    CV_Assert(f != NULL);
+    const size_t written = std::fwrite(&bytes[0], 1, n, f);
+    std::fclose(f);
+    CV_Assert(written == n);
+    return path;
+}
+
+static Mat arangeInput(const std::vector<int>& dims, float start)
+{
+    Mat m(dims, CV_32FC1);
+    for (size_t i = 0; i < m.total(); i++)
+        m.ptr<float>()[i] = start + (float)i;
+    return m;
+}
+
+// Empty output subscripts are a full reduction to a scalar: "ij->" on 1..6 sums to 21. Before
+// the ReduceInvoker guard this crashed in the legacy Reduce layer that LayerEinsumImpl uses.
+TEST(Test_ONNX_importer, Einsum_empty_output_subscripts_reduce_to_scalar)
+{
+    struct ForwardCase { const char* hex; const char* suffix; std::vector<int> dims; float expected; };
+    const ForwardCase forwardCases[] = {
+        { kEinsumIJEmptyHex,     "einsum_ij_empty.onnx",     std::vector<int>{2, 3},    21.f },
+        { kEinsumIJKEmptyHex,    "einsum_ijk_empty.onnx",    std::vector<int>{2, 3, 4}, 300.f },
+        { kEinsumIJEllipsisHex,  "einsum_ij_ellipsis.onnx",  std::vector<int>{2, 3},    21.f },
+        { kEinsumIEmptyHex,      "einsum_i_empty.onnx",      std::vector<int>{2},       3.f },
+    };
+    for (const ForwardCase& c : forwardCases)
+    {
+        const std::string path = writeEmbeddedONNX(c.hex, c.suffix);
+        Net net = readNetFromONNX(path);
+        std::remove(path.c_str());
+        ASSERT_FALSE(net.empty()) << c.suffix;
+        net.setInput(arangeInput(c.dims, 1.f), "X");
+        net.setPreferableBackend(DNN_BACKEND_OPENCV);
+        Mat output = net.forward();
+        ASSERT_EQ((size_t)1, output.total()) << c.suffix;
+        EXPECT_NEAR(c.expected, output.ptr<float>()[0], 1e-5) << c.suffix;
+    }
+
+    // All-constant input: the Einsum is folded while the model is imported, so readNetFromONNX
+    // itself must return a usable net without crashing.
+    {
+        const std::string path = writeEmbeddedONNX(kEinsumIJEmptyConstHex, "einsum_ij_empty_const.onnx");
+        Net net;
+        EXPECT_NO_THROW(net = readNetFromONNX(path));
+        std::remove(path.c_str());
+        EXPECT_FALSE(net.empty());
+    }
+
+    // Non-empty output control: "ij->i" still sums each row.
+    {
+        const std::string path = writeEmbeddedONNX(kEinsumIJToIHex, "einsum_ij_to_i.onnx");
+        Net net = readNetFromONNX(path);
+        std::remove(path.c_str());
+        ASSERT_FALSE(net.empty());
+        net.setInput(arangeInput(std::vector<int>{2, 3}, 1.f), "X");
+        net.setPreferableBackend(DNN_BACKEND_OPENCV);
+        Mat output = net.forward();
+        ASSERT_EQ((size_t)2, output.total());
+        EXPECT_NEAR(6.f, output.ptr<float>()[0], 1e-5);
+        EXPECT_NEAR(15.f, output.ptr<float>()[1], 1e-5);
+    }
 }
 
 TEST_P(Test_ONNX_layers, ReduceSum_Consts){

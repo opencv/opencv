@@ -3016,6 +3016,83 @@ TEST(Layer_Test_Reduce, NonContiguousAxes)
     }
 }
 
+// Listing every axis is the same as reducing the whole tensor. ReduceInvoker needs at least
+// one axis left unreduced; it used to take unreduced_axes.back() of an empty vector when every
+// axis was named explicitly. The legacy "Reduce" layer is the one LayerEinsumImpl::reduceSum
+// creates internally for empty output subscripts ("ij->"), so guard it directly here.
+TEST(Layer_Test_Reduce, all_axes_listed_explicitly)
+{
+    struct Case { std::vector<int> shape; std::vector<int> axes; };
+    const Case cases[] = {
+        { std::vector<int>{2, 3}, std::vector<int>{0, 1} },
+        { std::vector<int>{2, 3, 4}, std::vector<int>{-3, -2, -1} },
+        { std::vector<int>{1, 1}, std::vector<int>{0, 1} },
+        { std::vector<int>{2, 3}, std::vector<int>{1, 0} },
+        { std::vector<int>{3}, std::vector<int>{0} },  // rank-1 input, handled before the guard
+    };
+    const char* ops[] = { "SUM", "MEAN", "MAX" };
+    for (const Case& c : cases)
+    {
+        Mat input(c.shape, CV_32FC1);
+        for (size_t i = 0; i < input.total(); i++)
+            input.ptr<float>()[i] = (float)i + 1.f;
+        const int rank = (int)c.shape.size();
+        for (int o = 0; o < 3; o++)
+        for (int keepdims = 0; keepdims <= 1; keepdims++)
+        for (int noop = 0; noop <= 1; noop++)
+        {
+            const std::string op = ops[o];
+            const float expected = op == "MEAN" ? (float)(input.total() + 1) / 2.f
+                                 : op == "MAX" ? (float)input.total()
+                                 : (float)(input.total() * (input.total() + 1) / 2);
+
+            Net net;
+            LayerParams lp;
+            lp.type = "Reduce";
+            lp.name = "testReduceAllAxes";
+            lp.set("reduce", op);
+            lp.set("keepdims", keepdims);
+            lp.set("noop_with_empty_axes", noop);
+            lp.set("axes", DictValue::arrayInt(c.axes.data(), (int)c.axes.size()));
+            net.addLayerToPrev(lp.name, lp.type, lp);
+            net.setInput(input);
+            net.setPreferableBackend(DNN_BACKEND_OPENCV);
+
+            Mat output = net.forward();
+            ASSERT_EQ((size_t)1, output.total())
+                << op << " rank " << rank << " keepdims " << keepdims << " noop " << noop;
+            EXPECT_NEAR(expected, output.ptr<float>()[0], 1e-5)
+                << op << " rank " << rank << " keepdims " << keepdims << " noop " << noop;
+            if (keepdims)
+                EXPECT_EQ(MatShape(std::vector<int>(rank, 1)), shape(output));
+        }
+    }
+}
+
+// A partial reduction must still take the ReduceInvoker path and keep its reduced axes.
+TEST(Layer_Test_Reduce, partial_axes_not_diverted_to_reduce_all)
+{
+    Mat input(std::vector<int>{2, 3}, CV_32FC1);
+    for (size_t i = 0; i < input.total(); i++)
+        input.ptr<float>()[i] = (float)i + 1.f;
+    Net net;
+    LayerParams lp;
+    lp.type = "Reduce";
+    lp.name = "testReducePartialAxes";
+    lp.set("reduce", "SUM");
+    lp.set("keepdims", 0);
+    const int axes[1] = { 0 };
+    lp.set("axes", DictValue::arrayInt(axes, 1));
+    net.addLayerToPrev(lp.name, lp.type, lp);
+    net.setInput(input);
+    net.setPreferableBackend(DNN_BACKEND_OPENCV);
+    Mat output = net.forward();
+    ASSERT_EQ((size_t)3, output.total());
+    EXPECT_NEAR(5.f, output.ptr<float>()[0], 1e-5);
+    EXPECT_NEAR(7.f, output.ptr<float>()[1], 1e-5);
+    EXPECT_NEAR(9.f, output.ptr<float>()[2], 1e-5);
+}
+
 // Check if relu is not fused to convolution if we requested it's output
 TEST(Layer_Test_Convolution, relu_fusion)
 {
