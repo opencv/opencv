@@ -1845,57 +1845,110 @@ Mat Mat::reshape(int new_cn, int new_rows) const
     if( new_cn == 0 )
         new_cn = cn;
 
+    CV_Assert(0 < new_cn && new_cn <= CV_CN_MAX);
+    CV_Assert(new_rows >= 0);
+
+    const auto checkedMul = [](uint64 a, uint64 b, const char* message) -> uint64
+    {
+        if (b != 0 && a > std::numeric_limits<uint64>::max() / b)
+            CV_Error(cv::Error::StsOutOfRange, message);
+        return a * b;
+    };
+
+    const auto checkedStep = [](uint64 width, size_t elemSize1) -> size_t
+    {
+        if (width > std::numeric_limits<size_t>::max() / elemSize1)
+            CV_Error(cv::Error::StsOutOfRange, "Reshaped matrix row size is too large");
+        return (size_t)width * elemSize1;
+    };
+
     if( dims > 2 )
     {
         if( new_rows == 0 )
         {
             // special case: just change the number of channnels; retain the same shape,
             // except for the last, innermost dimension
-            CV_Assert(size[dims-1]*cn % new_cn == 0);
+            const uint64 lastDimWidth = checkedMul((uint64)size[dims-1], (uint64)cn,
+                                                   "Reshaped matrix dimension is too large");
+            CV_Assert(lastDimWidth % (uint64)new_cn == 0);
+            const uint64 newLastDim = lastDimWidth / (uint64)new_cn;
+            if (newLastDim > (uint64)INT_MAX)
+                CV_Error(cv::Error::StsOutOfRange, "Reshaped matrix dimension exceeds INT_MAX");
             hdr.flags = (hdr.flags & ~CV_MAT_CN_MASK) | ((new_cn-1) << CV_CN_SHIFT);
             hdr.step[dims-1] = CV_ELEM_SIZE(hdr.flags);
-            hdr.size[dims-1] = hdr.size[dims-1]*cn / new_cn;
+            hdr.size[dims-1] = (int)newLastDim;
             return hdr;
         }
         CV_Assert( new_rows > 0 );
-        int sz[] = { new_rows, (int)(total()*cn/new_rows) };
-        return reshape(new_cn, 2, sz);
+        if (!isContinuous())
+            CV_Error(cv::Error::StsNotImplemented, "Reshaping of n-dimensional non-continuous matrices is not supported yet");
+        uint64 totalElements = 1;
+        for (int i = 0; i < dims; i++)
+            totalElements = checkedMul(totalElements, (uint64)size[i], "Reshaped matrix is too large");
+        totalElements = checkedMul(totalElements, (uint64)cn, "Reshaped matrix is too large");
+        if (totalElements % (uint64)new_rows != 0)
+            CV_Error(cv::Error::StsBadArg, "The total number of matrix elements is not divisible by the new number of rows");
+
+        const uint64 rowElements = totalElements / (uint64)new_rows;
+        if (rowElements % (uint64)new_cn != 0)
+            CV_Error(cv::Error::BadNumChannels, "The row size is not divisible by the new number of channels");
+
+        const uint64 newCols = rowElements / (uint64)new_cn;
+        if (newCols > (uint64)INT_MAX)
+            CV_Error(cv::Error::StsOutOfRange, "Reshaped matrix dimension exceeds INT_MAX");
+        if (totalElements > (uint64)std::numeric_limits<size_t>::max())
+            CV_Error(cv::Error::StsOutOfRange, "Reshaped matrix is too large for this platform");
+        const uint64 totalBytes = checkedMul(totalElements, (uint64)elemSize1(), "Reshaped matrix is too large");
+        if (totalBytes > (uint64)std::numeric_limits<size_t>::max())
+            CV_Error(cv::Error::StsOutOfRange, "Reshaped matrix is too large for this platform");
+
+        int newSize[] = { new_rows, (int)newCols };
+        size_t newSteps[] = { checkedStep(rowElements, elemSize1()) };
+        hdr.flags = (hdr.flags & ~CV_MAT_CN_MASK) | ((new_cn-1) << CV_CN_SHIFT);
+        setSize(hdr, 2, newSize, newSteps, false);
+        return hdr;
     }
 
-    int total_width = cols * cn;
+    CV_Assert(rows >= 0 && cols >= 0);
+    uint64 total_width = checkedMul((uint64)cols, (uint64)cn, "Reshaped matrix row is too large");
+    const uint64 total_size = checkedMul(total_width, (uint64)rows, "Reshaped matrix is too large");
 
-    if( (new_cn > total_width || total_width % new_cn != 0) && new_rows == 0 )
-        new_rows = rows * total_width / new_cn;
-
-    if( new_rows != 0 && new_rows != rows )
+    uint64 outputRows = (uint64)new_rows;
+    if ((outputRows == 0 && (total_width % (uint64)new_cn) != 0))
     {
-        int total_size = total_width * rows;
+        outputRows = total_size / (uint64)new_cn;
+        if (outputRows > (uint64)INT_MAX)
+            CV_Error(cv::Error::StsOutOfRange, "Reshaped matrix dimension exceeds INT_MAX");
+    }
+
+    if( outputRows != 0 && outputRows != (uint64)rows )
+    {
         if( !isContinuous() )
             CV_Error( cv::Error::BadStep,
             "The matrix is not continuous, thus its number of rows can not be changed" );
 
-        total_width = total_size / new_rows;
+        if (total_size % outputRows != 0)
+            CV_Error(cv::Error::StsBadArg, "The total number of matrix elements is not divisible by the new number of rows");
 
-        if( total_width * new_rows != total_size )
-            CV_Error( cv::Error::StsBadArg, "The total number of matrix elements "
-                                    "is not divisible by the new number of rows" );
+        total_width = total_size / outputRows;
 
-        hdr.size[0] = hdr.rows = new_rows;
-        hdr.step[0] = total_width * elemSize1();
+        hdr.size[0] = hdr.rows = (int)outputRows;
+        hdr.step[0] = checkedStep(total_width, elemSize1());
     } else {
         hdr.size[0] = hdr.rows = rows;
         if (dims <= 1)
-            hdr.step[0] = cols * CV_ELEM_SIZE(flags);
+            hdr.step[0] = checkedStep(total_width, elemSize1());
     }
 
-    int new_width = total_width / new_cn;
+    if (total_width % (uint64)new_cn != 0)
+        CV_Error(cv::Error::BadNumChannels, "The total width is not divisible by the new number of channels");
 
-    if( new_width * new_cn != total_width )
-        CV_Error( cv::Error::BadNumChannels,
-        "The total width is not divisible by the new number of channels" );
+    const uint64 new_width = total_width / (uint64)new_cn;
+    if (new_width > (uint64)INT_MAX)
+        CV_Error(cv::Error::StsOutOfRange, "Reshaped matrix dimension exceeds INT_MAX");
 
     hdr.size.dims = hdr.dims = 2;
-    hdr.size[1] = hdr.cols = new_width;
+    hdr.size[1] = hdr.cols = (int)new_width;
     hdr.flags = (hdr.flags & ~CV_MAT_CN_MASK) | ((new_cn-1) << CV_CN_SHIFT);
     hdr.step[1] = CV_ELEM_SIZE(hdr.flags);
     return hdr;
