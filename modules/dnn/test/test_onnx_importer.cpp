@@ -420,6 +420,16 @@ TEST_P(Test_ONNX_layers, Convolution_variable_weight)
     }
 }
 
+// An op whose inputs are all constant is folded at load time. Conv, ConvTranspose,
+// MaxPool and LpPool must not be folded there, because they expect block layout.
+TEST_P(Test_ONNX_layers, Conv_Pool_const_input)
+{
+    testONNXModels("conv_const_input");
+    testONNXModels("conv_transpose_const_input");
+    testONNXModels("maxpool_const_input");
+    testONNXModels("lppool_const_input");
+}
+
 TEST_P(Test_ONNX_layers, Convolution_variable_weight_bias)
 {
 #if defined(INF_ENGINE_RELEASE) && INF_ENGINE_VER_MAJOR_EQ(2022010000)
