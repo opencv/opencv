@@ -2702,8 +2702,12 @@ typedef DNNTestLayer Layer_Test_GlobalPooling_Backend;
 
 TEST_P(Layer_Test_GlobalPooling_Backend, GlobalAvgAndMax)
 {
-    // Covers 1D/2D/3D, warp-per-plane (R <= 256), block-per-plane (R > 256), and large plane counts
+    // Covers 1D/2D/3D, sub-warp (R <= 64, incl. output_count % 4 != 0 & R < 8),
+    // warp (64 < R <= 256), block (R > 256), and large plane counts
     const std::vector<MatShape> shapes = {
+        MatShape{1, 1, 7, 7},
+        MatShape{1, 3, 1, 3},
+        MatShape{1, 5, 8, 8},
         MatShape{2, 8, 1, 1},
         MatShape{2, 16, 7, 7},
         MatShape{1, 16, 14, 14},
@@ -2728,6 +2732,8 @@ TEST_P(Layer_Test_GlobalPooling_Backend, GlobalAvgAndMax)
         Mat planes = inp.reshape(1, nplanes);
         for (bool useMax : {false, true})
         {
+            SCOPED_TRACE(cv::format("dims=%d nplanes=%d cols=%d max=%d",
+                                    (int)sizes.size(), nplanes, planes.cols, (int)useMax));
             Mat ref(nplanes, 1, CV_32F);
             for (int i = 0; i < nplanes; i++)
             {
@@ -2773,6 +2779,7 @@ TEST_P(Layer_Test_GlobalPooling_Backend, PartialGlobalFallback)
     for (int strideW : {2, 24})
     for (bool useMax : {false, true})
     {
+        SCOPED_TRACE(cv::format("strideW=%d max=%d", strideW, (int)useMax));
         LayerParams lp;
         lp.name = "partial_global_pool";
         lp.type = "Pooling";
@@ -2813,6 +2820,7 @@ TEST_P(Layer_Test_GlobalPooling_Backend, PadModeSameFallback)
 
     for (bool useMax : {false, true})
     {
+        SCOPED_TRACE(cv::format("max=%d", (int)useMax));
         LayerParams lp;
         lp.name = "same_pad_global_pool";
         lp.type = "Pooling";
@@ -2847,14 +2855,18 @@ TEST_P(Layer_Test_GlobalPooling_Backend, GlobalMaxNanPropagation)
     if (backend != DNN_BACKEND_CUDA)
         throw SkipTestException("CUDA NaN propagation parity check (matches CUDNN_PROPAGATE_NAN)");
 
-    // Exercise both warp-per-plane (7x7 = 49 <= 256) and block-per-plane (20x20 = 400 > 256)
+    // Exercise sub-warp (7x7 = 49, 1x3 = 3 < 8, plus partial warp C=5),
+    // warp (14x14 = 196), and block (20x20 = 400) paths
     const std::vector<MatShape> shapes = {
-        MatShape{1, 4, 7, 7},
+        MatShape{1, 5, 1, 3},
+        MatShape{1, 5, 7, 7},
+        MatShape{1, 4, 14, 14},
         MatShape{1, 4, 20, 20},
     };
     for (const MatShape& sizes : shapes)
     {
         const int planeElems = sizes[2] * sizes[3];
+        SCOPED_TRACE(cv::format("C=%d planeElems=%d", sizes[1], planeElems));
         Mat inp((int)sizes.size(), sizes.data(), CV_32F, Scalar(1.0f));
         // Channel 0: NaN at first element; Channel 1: NaN at middle; Channel 2: NaN at last; Channel 3: finite
         inp.ptr<float>(0, 0)[0] = std::numeric_limits<float>::quiet_NaN();

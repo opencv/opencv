@@ -114,25 +114,46 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         template <>
         __device__ __forceinline__ bool is_nan_val<__half>(__half v) { return isnan(__half2float(v)); }
 
+        template <int GroupSize>
+        __device__ __forceinline__ unsigned int subwarp_mask() {
+            static_assert(GroupSize >= 1 && GroupSize <= csl::device::GPU_WARP_SIZE &&
+                          (GroupSize & (GroupSize - 1)) == 0,
+                          "GroupSize must be a power of two <= GPU_WARP_SIZE");
+            constexpr unsigned int group_bits = static_cast<unsigned int>((1ull << GroupSize) - 1ull);
+            const unsigned int lane_base =
+                threadIdx.x & static_cast<unsigned int>(csl::device::GPU_WARP_SIZE - GroupSize);
+            return group_bits << lane_base;
+        }
+
+        static inline int contiguous_inner_grid(std::int64_t output_count, int block_size,
+                                                int group_size, int max_blocks) {
+            const int groups_per_block = block_size / group_size;
+            const std::int64_t blocks = (output_count + groups_per_block - 1) / groups_per_block;
+            return static_cast<int>(std::min<std::int64_t>(max_blocks, blocks));
+        }
+
         template <typename T>
-        __device__ __forceinline__ T shfl_down_value(T v, unsigned delta, int width = csl::device::GPU_WARP_SIZE) {
-            return csl::device::WARP_SHFL_DOWN(v, delta, width);
+        __device__ __forceinline__ T shfl_down_value(T v, unsigned delta,
+                                                     int width = csl::device::GPU_WARP_SIZE,
+                                                     unsigned int mask = 0xffffffffu) {
+            return csl::device::WARP_SHFL_DOWN(v, delta, width, mask);
         }
         template <>
-        __device__ __forceinline__ int8_t shfl_down_value<int8_t>(int8_t v, unsigned delta, int width) {
-            return static_cast<int8_t>(csl::device::WARP_SHFL_DOWN(static_cast<int>(v), delta, width));
+        __device__ __forceinline__ int8_t shfl_down_value<int8_t>(int8_t v, unsigned delta, int width, unsigned int mask) {
+            return static_cast<int8_t>(csl::device::WARP_SHFL_DOWN(static_cast<int>(v), delta, width, mask));
         }
         template <>
-        __device__ __forceinline__ uint8_t shfl_down_value<uint8_t>(uint8_t v, unsigned delta, int width) {
-            return static_cast<uint8_t>(csl::device::WARP_SHFL_DOWN(static_cast<int>(v), delta, width));
+        __device__ __forceinline__ uint8_t shfl_down_value<uint8_t>(uint8_t v, unsigned delta, int width, unsigned int mask) {
+            return static_cast<uint8_t>(csl::device::WARP_SHFL_DOWN(static_cast<int>(v), delta, width, mask));
         }
         template <>
-        __device__ __forceinline__ int64_t shfl_down_value<int64_t>(int64_t v, unsigned delta, int width) {
-            return static_cast<int64_t>(csl::device::WARP_SHFL_DOWN(static_cast<long long>(v), delta, width));
+        __device__ __forceinline__ int64_t shfl_down_value<int64_t>(int64_t v, unsigned delta, int width, unsigned int mask) {
+            return static_cast<int64_t>(csl::device::WARP_SHFL_DOWN(static_cast<long long>(v), delta, width, mask));
         }
         template <>
-        __device__ __forceinline__ __half shfl_down_value<__half>(__half v, unsigned delta, int width) {
-            return __ushort_as_half(csl::device::WARP_SHFL_DOWN(__half_as_ushort(v), delta, width));
+        __device__ __forceinline__ __half shfl_down_value<__half>(__half v, unsigned delta, int width, unsigned int mask) {
+            return __ushort_as_half(static_cast<unsigned short>(
+                csl::device::WARP_SHFL_DOWN(static_cast<unsigned int>(__half_as_ushort(v)), delta, width, mask)));
         }
 
         template <typename T>
@@ -295,12 +316,13 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
             const int group_in_block = threadIdx.x / GroupSize;
             const std::int64_t total_groups = static_cast<std::int64_t>(gridDim.x) * kGroupsPerBlock;
 
+            const unsigned int mask = subwarp_mask<GroupSize>();
             for (std::int64_t o = static_cast<std::int64_t>(blockIdx.x) * kGroupsPerBlock + group_in_block;
                  o < output_count; o += total_groups) {
                 const T* row = input + o * reduction_count;
                 TAccum acc = sum_contiguous_row_stride<T, TAccum>(row, reduction_count, lane, GroupSize);
                 for (int delta = GroupSize >> 1; delta > 0; delta >>= 1)
-                    acc += csl::device::WARP_SHFL_DOWN(acc, delta, GroupSize);
+                    acc += csl::device::WARP_SHFL_DOWN(acc, delta, GroupSize, mask);
                 if (lane == 0)
                     output[o] = FinalizeReduceSum<T>(acc, inv_norm, reduction_count, mean, std::is_integral<T>{});
             }
@@ -361,16 +383,12 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
             if (is_contiguous_inner(metadata)) {
                 if (reduction_count <= 64) {
                     constexpr int group_size = 8;
-                    constexpr int groups_per_block = block_size / group_size;
-                    const std::int64_t blocks = (output_count + groups_per_block - 1) / groups_per_block;
-                    const int grid_size = static_cast<int>(std::min<std::int64_t>(max_blocks, blocks));
+                    const int grid_size = contiguous_inner_grid(output_count, block_size, group_size, max_blocks);
                     reduce_sum_inner_group_kernel<T, group_size, block_size><<<grid_size, block_size, 0, stream.get()>>>(
                         input.data().get(), output.data().get(), output_count, reduction_count, mean, inv_norm);
                 } else if (reduction_count <= 256) {
                     constexpr int group_size = csl::device::GPU_WARP_SIZE;
-                    constexpr int groups_per_block = block_size / group_size;
-                    const std::int64_t blocks = (output_count + groups_per_block - 1) / groups_per_block;
-                    const int grid_size = static_cast<int>(std::min<std::int64_t>(max_blocks, blocks));
+                    const int grid_size = contiguous_inner_grid(output_count, block_size, group_size, max_blocks);
                     reduce_sum_inner_group_kernel<T, group_size, block_size><<<grid_size, block_size, 0, stream.get()>>>(
                         input.data().get(), output.data().get(), output_count, reduction_count, mean, inv_norm);
                 } else {
@@ -417,9 +435,10 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
 
         template <typename T, bool IsMax>
         __device__ __forceinline__ MinMaxState<T, IsMax> warp_reduce_minmax(
-            MinMaxState<T, IsMax> st, int width, int lane, std::int64_t valid_count) {
+            MinMaxState<T, IsMax> st, int width, int lane, std::int64_t valid_count,
+            unsigned int mask = 0xffffffffu) {
             for (int delta = width >> 1; delta > 0; delta >>= 1) {
-                const T other_val = shfl_down_value(st.value, delta, width);
+                const T other_val = shfl_down_value(st.value, delta, width, mask);
                 if (lane + delta < valid_count)
                     st.Add(other_val);
             }
@@ -470,11 +489,12 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
             const int group_in_block = threadIdx.x / GroupSize;
             const std::int64_t total_groups = static_cast<std::int64_t>(gridDim.x) * kGroupsPerBlock;
 
+            const unsigned int mask = subwarp_mask<GroupSize>();
             for (std::int64_t o = static_cast<std::int64_t>(blockIdx.x) * kGroupsPerBlock + group_in_block;
                  o < output_count; o += total_groups) {
                 const T* row = input + o * reduction_count;
                 MinMaxState<T, IsMax> st = MinMaxRowLoader<T, IsMax>::load(row, reduction_count, lane, GroupSize);
-                st = warp_reduce_minmax(st, GroupSize, lane, reduction_count);
+                st = warp_reduce_minmax(st, GroupSize, lane, reduction_count, mask);
                 if (lane == 0)
                     output[o] = st.Result();
             }
@@ -562,16 +582,12 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
             if (is_contiguous_inner(metadata)) {
                 if (reduction_count <= 64) {
                     constexpr int group_size = 8;
-                    constexpr int groups_per_block = block_size / group_size;
-                    const std::int64_t blocks = (output_count + groups_per_block - 1) / groups_per_block;
-                    const int grid_size = static_cast<int>(std::min<std::int64_t>(max_blocks, blocks));
+                    const int grid_size = contiguous_inner_grid(output_count, block_size, group_size, max_blocks);
                     reduce_minmax_inner_group_kernel<T, IsMax, group_size, block_size><<<grid_size, block_size, 0, stream.get()>>>(
                         input.data().get(), output.data().get(), output_count, reduction_count);
                 } else if (reduction_count <= 256) {
                     constexpr int group_size = csl::device::GPU_WARP_SIZE;
-                    constexpr int groups_per_block = block_size / group_size;
-                    const std::int64_t blocks = (output_count + groups_per_block - 1) / groups_per_block;
-                    const int grid_size = static_cast<int>(std::min<std::int64_t>(max_blocks, blocks));
+                    const int grid_size = contiguous_inner_grid(output_count, block_size, group_size, max_blocks);
                     reduce_minmax_inner_group_kernel<T, IsMax, group_size, block_size><<<grid_size, block_size, 0, stream.get()>>>(
                         input.data().get(), output.data().get(), output_count, reduction_count);
                 } else {
