@@ -122,11 +122,11 @@ TEST_F(Test_Graph_Simplifier, NormalizeSubgraph) {
     test("normalize_fusion", "Normalize");
     test("normalize_pow3_no_fusion", std::vector<std::string>{"NaryEltwise", "Reduce", "Sqrt"});
     test("normalize_numerator2_no_fusion", std::vector<std::string>{"Clip", "NaryEltwise", "Reduce", "Sqrt"});
-    test("normalize_add_eps1_no_fusion", std::vector<std::string>{"NaryEltwise", "Reduce", "Sqrt"});
-    test("normalize_max_eps4_no_fusion", std::vector<std::string>{"NaryEltwise", "Reciprocal", "Reduce", "Sqrt"});
-    test("normalize_clip_min4_no_fusion", std::vector<std::string>{"Clip", "NaryEltwise", "Reduce", "Sqrt"});
+    test("normalize_add_eps1", "Normalize");
+    test("normalize_max_eps4", "Normalize");
+    test("normalize_clip_min4", "Normalize");
     test("normalize_clip_max2_no_fusion", std::vector<std::string>{"Clip", "NaryEltwise", "Reduce", "Sqrt"});
-    test("normalize_l2_clip_min2_no_fusion", std::vector<std::string>{"Clip", "Expand", "NaryEltwise", "Reduce"});
+    test("normalize_l2_clip_min2", "Normalize");
 }
 
 TEST_F(Test_Graph_Simplifier, BatchNormalizationSubgraph) {

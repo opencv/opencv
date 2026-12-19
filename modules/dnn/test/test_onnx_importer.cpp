@@ -3879,15 +3879,23 @@ TEST_P(Test_ONNX_layers, Gelu)
     testONNXModels("gelu_approximation_rank3_constant");
 }
 
+TEST_P(Test_ONNX_layers, NormalizeFusionEpsilon)
+{
+    testONNXModels("normalize_add_eps1");
+    testONNXModels("normalize_max_eps4");
+    testONNXModels("normalize_clip_min4");
+    testONNXModels("normalize_l2_clip_min2");
+    testONNXModels("normalize_add_tiny_input");
+    testONNXModels("normalize_max_tiny_input");
+    testONNXModels("normalize_clip_tiny_input");
+    testONNXModels("normalize_l2_clip_tiny_input");
+}
+
 TEST_P(Test_ONNX_layers, FusionWrongConstants)
 {
     testONNXModels("normalize_pow3_no_fusion");
     testONNXModels("normalize_numerator2_no_fusion");
-    testONNXModels("normalize_add_eps1_no_fusion");
-    testONNXModels("normalize_max_eps4_no_fusion");
-    testONNXModels("normalize_clip_min4_no_fusion");
     testONNXModels("normalize_clip_max2_no_fusion");
-    testONNXModels("normalize_l2_clip_min2_no_fusion");
     testONNXModels("mish_add2_no_fusion");
     testONNXModels("batch_norm_numerator2_no_fusion");
     testONNXModels("mish_rank4_constant_no_fusion");

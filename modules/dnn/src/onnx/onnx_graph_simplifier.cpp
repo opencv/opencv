@@ -1301,7 +1301,8 @@ protected:
 class NormalizeSubgraphBase : public Subgraph
 {
 public:
-    NormalizeSubgraphBase(int _normNodeOrder = 1) : axis(1), normNodeOrder(_normNodeOrder) {}
+    NormalizeSubgraphBase(int _normNodeOrder = 1, const std::string& _epsMode = "")
+        : axis(1), normNodeOrder(_normNodeOrder), eps(0.f), epsMode(_epsMode) {}
 
     virtual bool match(const Ptr<ImportGraphWrapper>& net, int nodeId,
                        std::vector<int>& matchedNodesIds) CV_OVERRIDE
@@ -1338,23 +1339,26 @@ public:
         opencv_onnx::AttributeProto* end_axis_attr = node->add_attribute();
         end_axis_attr->set_name("end_axis");
         end_axis_attr->set_i(axis);
+
+        if (!epsMode.empty())
+        {
+            opencv_onnx::AttributeProto* eps_attr = node->add_attribute();
+            eps_attr->set_name("eps");
+            eps_attr->set_f(eps);
+
+            opencv_onnx::AttributeProto* eps_mode_attr = node->add_attribute();
+            eps_mode_attr->set_name("eps_mode");
+            eps_mode_attr->set_s(epsMode);
+        }
     }
 
 protected:
-    // The fused layer does not take the graph's epsilon, so only a negligible one can be dropped.
-    static bool isNegligible(float eps) { return std::fabs(eps) <= 1e-5f; }
-
-    // `other_id` is the non-constant operand of the Add or Max node.
-    static bool hasNegligibleEps(const Ptr<ImportGraphWrapper>& net, int node_id, int other_id)
+    // Lower bound of a Clip without a finite upper bound. Clip has min/max attributes before
+    // opset 11 and optional inputs since then.
+    static bool extractClipMin(const Ptr<ImportGraphWrapper>& net, int node_id, float& minVal)
     {
-        float eps;
-        return extractScalarOperand(net, node_id, other_id, eps) && isNegligible(eps);
-    }
-
-    // Clip has min/max attributes before opset 11 and optional inputs since then.
-    static bool isNegligibleClip(const Ptr<ImportGraphWrapper>& net, int node_id)
-    {
-        float minVal = -FLT_MAX, maxVal = FLT_MAX;
+        float maxVal = FLT_MAX;
+        minVal = 0.f;  // the clipped sum or norm is not negative
         const opencv_onnx::NodeProto* node = net->getNode(node_id).dynamicCast<ONNXNodeWrapper>()->node;
         for (int i = 0; i < node->attribute_size(); i++)
         {
@@ -1371,10 +1375,12 @@ protected:
                 (!tryExtractConstant(net, node_id, i, m) || !extractScalar(m, i == 1 ? minVal : maxVal)))
                 return false;
         }
-        return (minVal <= 0.f || isNegligible(minVal)) && maxVal >= FLT_MAX;
+        return maxVal >= FLT_MAX;
     }
 
     int axis, normNodeOrder;
+    float eps;
+    std::string epsMode;  // see NormalizeBBoxLayer, empty to use the layer's default epsilon
 };
 
 class NormalizeSubgraph1 : public NormalizeSubgraphBase
@@ -1392,7 +1398,7 @@ public:
 class NormalizeSubgraph2 : public NormalizeSubgraphBase
 {
 public:
-    NormalizeSubgraph2()
+    NormalizeSubgraph2() : NormalizeSubgraphBase(1, "max_norm")
     {
         int input = addNodeToMatch("");
         int norm = addNodeToMatch("ReduceL2", input);
@@ -1407,7 +1413,7 @@ public:
                        std::vector<int>& matchedNodesIds) CV_OVERRIDE
     {
         return NormalizeSubgraphBase::match(net, nodeId, matchedNodesIds) &&
-               isNegligibleClip(net, matchedNodesIds[clip]);
+               extractClipMin(net, matchedNodesIds[clip], eps);
     }
 
 private:
@@ -1417,7 +1423,7 @@ private:
 class NormalizeSubgraph2_2 : public NormalizeSubgraphBase
 {
 public:
-    NormalizeSubgraph2_2()
+    NormalizeSubgraph2_2() : NormalizeSubgraphBase(1, "max_norm")
     {
         int input = addNodeToMatch("");
         int norm = addNodeToMatch("ReduceL2", input);
@@ -1438,7 +1444,7 @@ public:
                        std::vector<int>& matchedNodesIds) CV_OVERRIDE
     {
         return NormalizeSubgraphBase::match(net, nodeId, matchedNodesIds) &&
-               isNegligibleClip(net, matchedNodesIds[clip]);
+               extractClipMin(net, matchedNodesIds[clip], eps);
     }
 
 private:
@@ -1448,7 +1454,7 @@ private:
 class NormalizeSubgraph3 : public NormalizeSubgraphBase
 {
 public:
-    NormalizeSubgraph3() : NormalizeSubgraphBase(3)
+    NormalizeSubgraph3() : NormalizeSubgraphBase(3, "add_norm")
     {
         int input = addNodeToMatch("");
         int power = addNodeToMatch("Constant");
@@ -1467,7 +1473,7 @@ public:
     {
         return NormalizeSubgraphBase::match(net, nodeId, matchedNodesIds) &&
                isScalarConstant(net, matchedNodesIds[squared], 1, 2.f) &&
-               hasNegligibleEps(net, matchedNodesIds[add], matchedNodesIds[sqrtNode]);
+               extractScalarOperand(net, matchedNodesIds[add], matchedNodesIds[sqrtNode], eps);
     }
 
 private:
@@ -1477,7 +1483,7 @@ private:
 class NormalizeSubgraph4 : public NormalizeSubgraphBase
 {
 public:
-    NormalizeSubgraph4() : NormalizeSubgraphBase(2)
+    NormalizeSubgraph4() : NormalizeSubgraphBase(2, "max_sum")
     {
         int input = addNodeToMatch("");
         int mul = addNodeToMatch("Mul", input, input);
@@ -1494,7 +1500,7 @@ public:
                        std::vector<int>& matchedNodesIds) CV_OVERRIDE
     {
         return NormalizeSubgraphBase::match(net, nodeId, matchedNodesIds) &&
-               hasNegligibleEps(net, matchedNodesIds[max], matchedNodesIds[sum]);
+               extractScalarOperand(net, matchedNodesIds[max], matchedNodesIds[sum], eps);
     }
 
 private:
@@ -1504,7 +1510,7 @@ private:
 class NormalizeSubgraph5 : public NormalizeSubgraphBase
 {
 public:
-    NormalizeSubgraph5() : NormalizeSubgraphBase(2)
+    NormalizeSubgraph5() : NormalizeSubgraphBase(2, "max_sum")
     {
         int input = addNodeToMatch("");
         int mul = addNodeToMatch("Mul", input, input);
@@ -1522,7 +1528,7 @@ public:
     {
         return NormalizeSubgraphBase::match(net, nodeId, matchedNodesIds) &&
                isScalarConstant(net, matchedNodesIds[div], 0, 1.f) &&
-               isNegligibleClip(net, matchedNodesIds[clip]);
+               extractClipMin(net, matchedNodesIds[clip], eps);
     }
 
 private:
