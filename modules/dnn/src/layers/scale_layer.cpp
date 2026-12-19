@@ -50,6 +50,8 @@ public:
                          std::vector<MatShape> &outputs,
                          std::vector<MatShape> &internals) const CV_OVERRIDE
     {
+        // Scale takes one input plus an optional second weights input; never zero.
+        CV_CheckGE(inputs.size(), 1u, "Scale: at least one input is required");
         outputs.assign(1, inputs[0]);
 #ifdef HAVE_WEBNN
         dims = inputs[0].size();
