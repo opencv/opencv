@@ -52,6 +52,8 @@
 #include "opencv2/cudev.hpp"
 #include "opencv2/core/cuda/utility.hpp"
 #include "opencv2/core/cuda/cuda_compat.hpp"
+#include "../umatrix.hpp"
+#include <cstdint>
 
 using namespace cv;
 using namespace cv::cuda;
@@ -217,29 +219,239 @@ void cv::cuda::GpuMat::release()
 }
 
 /////////////////////////////////////////////////////
+/// upload / download D2D helpers for CUDA-backed UMat
+
+namespace
+{
+    static bool isOnCurrentCudaDevice(const void* ptr, int curDev)
+    {
+        cudaPointerAttributes attr;
+        if (cudaPointerGetAttributes(&attr, ptr) != cudaSuccess)
+        {
+            (void)cudaGetLastError();
+            return false;
+        }
+#if CUDART_VERSION >= 10000
+        const bool isDevice = (attr.type == cudaMemoryTypeDevice);
+#else
+        const bool isDevice = (attr.memoryType == cudaMemoryTypeDevice);
+#endif
+        return isDevice && attr.device == curDev;
+    }
+
+    static bool getCurrentCudaDevice(int& curDev)
+    {
+        if (cudaGetDevice(&curDev) != cudaSuccess)
+        {
+            (void)cudaGetLastError();
+            return false;
+        }
+        return true;
+    }
+
+    static bool rangesOverlap(const void* a, size_t aBytes, const void* b, size_t bBytes)
+    {
+        const std::uintptr_t aStart = reinterpret_cast<std::uintptr_t>(a);
+        const std::uintptr_t bStart = reinterpret_cast<std::uintptr_t>(b);
+        if (aStart < bStart)
+            return (bStart - aStart) < aBytes;
+        return (aStart - bStart) < bBytes;
+    }
+
+    struct CudaEventGuard
+    {
+        cudaEvent_t ev;
+        CudaEventGuard() : ev(nullptr) {}
+        ~CudaEventGuard()
+        {
+            if (ev && cudaEventDestroy(ev) != cudaSuccess)
+                (void)cudaGetLastError();
+        }
+    };
+
+    static void orderStreamAfterDefault(cudaStream_t stream)
+    {
+        if (stream == 0)
+            return;
+        CudaEventGuard defaultStreamDone;
+        CV_CUDEV_SAFE_CALL( cudaEventCreateWithFlags(&defaultStreamDone.ev, cudaEventDisableTiming) );
+        CV_CUDEV_SAFE_CALL( cudaEventRecord(defaultStreamDone.ev, 0) );
+        CV_CUDEV_SAFE_CALL( cudaStreamWaitEvent(stream, defaultStreamDone.ev, 0) );
+    }
+
+    // The CUDA UMat allocator copies on the default stream, where a copy from pageable host memory can still
+    // be in flight after cudaMemcpy returns: a stream copy waits for it, and a blocking copy completes before
+    // returning. cudaMemcpy2D does not allow overlapping ranges, so those go through a temporary buffer.
+    static void copyDeviceToDevice2D(uchar* dst, size_t dpitch, const uchar* src, size_t spitch,
+                                     int rows, int cols, int type, cudaStream_t stream, bool async)
+    {
+        if (async && stream != 0)
+            orderStreamAfterDefault(stream);
+
+        const size_t widthBytes = static_cast<size_t>(cols) * CV_ELEM_SIZE(type);
+        const size_t height = static_cast<size_t>(rows);
+        const size_t srcSpan = (height - 1) * spitch + widthBytes;
+        const size_t dstSpan = (height - 1) * dpitch + widthBytes;
+        if (rangesOverlap(dst, dstSpan, src, srcSpan))
+        {
+            GpuMat tmp(rows, cols, type);
+            const size_t tmpPitch = height > 1 ? tmp.step : widthBytes;
+            CV_CUDEV_SAFE_CALL( cudaMemcpy2DAsync(tmp.data, tmpPitch, src, spitch, widthBytes, height, cudaMemcpyDeviceToDevice, stream) );
+            CV_CUDEV_SAFE_CALL( cudaMemcpy2DAsync(dst, dpitch, tmp.data, tmpPitch, widthBytes, height, cudaMemcpyDeviceToDevice, stream) );
+            CV_CUDEV_SAFE_CALL( cudaStreamSynchronize(stream) );
+            return;
+        }
+
+        CV_CUDEV_SAFE_CALL( cudaMemcpy2DAsync(dst, dpitch, src, spitch, widthBytes, height, cudaMemcpyDeviceToDevice, stream) );
+        if (!async)
+            CV_CUDEV_SAFE_CALL( cudaStreamSynchronize(stream) );
+    }
+
+    static bool tryUploadCudaUMatD2D(GpuMat& dst, InputArray arr, cudaStream_t stream, bool async)
+    {
+        if (!arr.isUMat())
+            return false;
+
+        UMat u = arr.getUMat();
+        if (!u.u || u.u->currAllocator != cv::cuda::getCudaAllocator() ||
+            (u.dims != 1 && u.dims != 2) || u.empty())
+            return false;
+
+        const uchar* srcPtr = nullptr;
+        {
+            UMatDataAutoLock autolock(u.u);
+            if (u.u->deviceCopyObsolete() || !u.u->handle)
+                return false;
+            srcPtr = static_cast<const uchar*>(u.u->handle) + u.offset;
+        }
+
+        int curDev = -1;
+        if (!getCurrentCudaDevice(curDev) || !isOnCurrentCudaDevice(srcPtr, curDev))
+            return false;
+
+        dst.create(u.rows, u.cols, u.type());
+        if (!dst.data || !isOnCurrentCudaDevice(dst.data, curDev))
+            return false;
+
+        const size_t widthBytes = static_cast<size_t>(dst.cols) * dst.elemSize();
+        const size_t height = static_cast<size_t>(dst.rows);
+        const size_t spitch = height > 1 ? u.step.p[0] : widthBytes;
+        const size_t dpitch = height > 1 ? dst.step : widthBytes;
+
+        if (dst.data == srcPtr && (height == 1 || dpitch == spitch))
+        {
+            if (async && stream != 0)
+                orderStreamAfterDefault(stream);
+            else if (!async)
+                CV_CUDEV_SAFE_CALL( cudaStreamSynchronize(stream) );
+            return true;
+        }
+
+        copyDeviceToDevice2D(dst.data, dpitch, srcPtr, spitch, dst.rows, dst.cols, dst.type(), stream, async);
+        return true;
+    }
+
+    static bool tryDownloadCudaUMatD2D(const GpuMat& src, OutputArray _dst, cudaStream_t stream, bool async)
+    {
+        if (src.empty() || !_dst.isUMat())
+            return false;
+
+        UMat dst = _dst.getUMat();
+        if (!dst.u || dst.u->currAllocator != cv::cuda::getCudaAllocator() ||
+            dst.dims != 2 || dst.empty() ||
+            dst.rows != src.rows || dst.cols != src.cols || dst.type() != src.type())
+            return false;
+
+        const size_t widthBytes = static_cast<size_t>(src.cols) * src.elemSize();
+        const size_t height = static_cast<size_t>(src.rows);
+
+        uchar* dstPtr = nullptr;
+        {
+            UMatDataAutoLock autolock(dst.u);
+            if (!dst.u->handle ||
+                dst.u->refcount != 0 ||
+                (dst.u->flags & UMatData::USER_ALLOCATED) != 0 ||
+                dst.u->originalUMatData != nullptr)
+                return false;
+
+            const bool coversWholeBuffer =
+                !dst.isSubmatrix() && dst.isContinuous() && dst.offset == 0 &&
+                height > 0 && widthBytes <= dst.u->size / height &&
+                widthBytes * height == dst.u->size;
+            if (dst.u->deviceCopyObsolete() && !coversWholeBuffer)
+                return false;
+
+            dstPtr = static_cast<uchar*>(dst.u->handle) + dst.offset;
+        }
+
+        int curDev = -1;
+        if (!getCurrentCudaDevice(curDev) ||
+            !isOnCurrentCudaDevice(dstPtr, curDev) ||
+            !isOnCurrentCudaDevice(src.data, curDev))
+            return false;
+
+        const size_t spitch = height > 1 ? src.step : widthBytes;
+        const size_t dpitch = height > 1 ? dst.step.p[0] : widthBytes;
+
+        if (dstPtr == src.data && (height == 1 || dpitch == spitch))
+        {
+            if (async && stream != 0)
+                orderStreamAfterDefault(stream);
+            else if (!async)
+                CV_CUDEV_SAFE_CALL( cudaStreamSynchronize(stream) );
+        }
+        else
+        {
+            copyDeviceToDevice2D(dstPtr, dpitch, src.data, spitch, src.rows, src.cols, src.type(), stream, async);
+        }
+
+        {
+            UMatDataAutoLock autolock(dst.u);
+            dst.u->markHostCopyObsolete(true);
+            dst.u->markDeviceCopyObsolete(false);
+        }
+        return true;
+    }
+}
+
+/////////////////////////////////////////////////////
 /// upload
 
 void cv::cuda::GpuMat::upload(InputArray arr)
 {
+    if (tryUploadCudaUMatD2D(*this, arr, static_cast<cudaStream_t>(0), false))
+        return;
+
     Mat mat = arr.getMat();
 
     CV_DbgAssert( !mat.empty() );
 
     create(mat.size(), mat.type());
 
-    CV_CUDEV_SAFE_CALL( cudaMemcpy2D(data, step, mat.data, mat.step, cols * elemSize(), rows, cudaMemcpyHostToDevice) );
+    const size_t widthBytes = static_cast<size_t>(cols) * elemSize();
+    const size_t spitch = rows > 1 ? static_cast<size_t>(mat.step) : widthBytes;
+    const size_t dpitch = rows > 1 ? step : widthBytes;
+    CV_CUDEV_SAFE_CALL( cudaMemcpy2D(data, dpitch, mat.data, spitch, widthBytes, rows, cudaMemcpyHostToDevice) );
 }
 
 void cv::cuda::GpuMat::upload(InputArray arr, Stream& _stream)
 {
+    cudaStream_t stream = StreamAccessor::getStream(_stream);
+    if (tryUploadCudaUMatD2D(*this, arr, stream, true))
+        return;
+
     Mat mat = arr.getMat();
 
     CV_DbgAssert( !mat.empty() );
 
     create(mat.size(), mat.type());
 
-    cudaStream_t stream = StreamAccessor::getStream(_stream);
-    CV_CUDEV_SAFE_CALL( cudaMemcpy2DAsync(data, step, mat.data, mat.step, cols * elemSize(), rows, cudaMemcpyHostToDevice, stream) );
+    const size_t widthBytes = static_cast<size_t>(cols) * elemSize();
+    const size_t spitch = rows > 1 ? static_cast<size_t>(mat.step) : widthBytes;
+    const size_t dpitch = rows > 1 ? step : widthBytes;
+    CV_CUDEV_SAFE_CALL( cudaMemcpy2DAsync(data, dpitch, mat.data, spitch, widthBytes, rows, cudaMemcpyHostToDevice, stream) );
+    if (arr.isUMat())
+        CV_CUDEV_SAFE_CALL( cudaStreamSynchronize(stream) );
 }
 
 /////////////////////////////////////////////////////
@@ -250,11 +462,15 @@ void cv::cuda::GpuMat::download(OutputArray _dst) const
     CV_DbgAssert( !empty() );
 
     _dst.create(size(), type());
-    Mat dst = _dst.getMat();
-    size_t widthBytes = cols * elemSize();
-    size_t dstep = rows > 1 ? (size_t)dst.step : widthBytes;
+    if (tryDownloadCudaUMatD2D(*this, _dst, static_cast<cudaStream_t>(0), false))
+        return;
 
-    CV_CUDEV_SAFE_CALL( cudaMemcpy2D(dst.data, dstep, data, step, widthBytes, rows, cudaMemcpyDeviceToHost));
+    Mat dst = _dst.getMat();
+    const size_t widthBytes = static_cast<size_t>(cols) * elemSize();
+    const size_t dstep = rows > 1 ? static_cast<size_t>(dst.step) : widthBytes;
+    const size_t sstep = rows > 1 ? step : widthBytes;
+
+    CV_CUDEV_SAFE_CALL( cudaMemcpy2D(dst.data, dstep, data, sstep, widthBytes, rows, cudaMemcpyDeviceToHost) );
 }
 
 void cv::cuda::GpuMat::download(OutputArray _dst, Stream& _stream) const
@@ -262,10 +478,18 @@ void cv::cuda::GpuMat::download(OutputArray _dst, Stream& _stream) const
     CV_DbgAssert( !empty() );
 
     _dst.create(size(), type());
-    Mat dst = _dst.getMat();
-
     cudaStream_t stream = StreamAccessor::getStream(_stream);
-    CV_CUDEV_SAFE_CALL( cudaMemcpy2DAsync(dst.data, dst.step, data, step, cols * elemSize(), rows, cudaMemcpyDeviceToHost, stream) );
+    if (tryDownloadCudaUMatD2D(*this, _dst, stream, true))
+        return;
+
+    Mat dst = _dst.getMat();
+    const size_t widthBytes = static_cast<size_t>(cols) * elemSize();
+    const size_t dstep = rows > 1 ? static_cast<size_t>(dst.step) : widthBytes;
+    const size_t sstep = rows > 1 ? step : widthBytes;
+
+    CV_CUDEV_SAFE_CALL( cudaMemcpy2DAsync(dst.data, dstep, data, sstep, widthBytes, rows, cudaMemcpyDeviceToHost, stream) );
+    if (_dst.isUMat())
+        CV_CUDEV_SAFE_CALL( cudaStreamSynchronize(stream) );
 }
 
 /////////////////////////////////////////////////////

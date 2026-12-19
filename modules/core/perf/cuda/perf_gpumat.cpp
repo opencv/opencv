@@ -193,5 +193,105 @@ PERF_TEST_P(Sz_2Depth, CUDA_GpuMat_ConvertTo,
     SANITY_CHECK_NOTHING();
 }
 
+//////////////////////////////////////////////////////////////////////
+// UploadCudaUMat / DownloadCudaUMat
+
+DEF_PARAM_TEST(Sz_Type_Roi_Stream, cv::Size, MatType, bool, bool);
+
+PERF_TEST_P(Sz_Type_Roi_Stream, CUDA_GpuMat_UploadCudaUMat,
+            Combine(Values(cv::Size(64, 64), cv::Size(512, 512), cv::Size(2048, 2048)),
+                    Values(CV_8UC1, CV_32FC1),
+                    Bool(),
+                    Bool()))
+{
+    const cv::Size size = GET_PARAM(0);
+    const int type = GET_PARAM(1);
+    const bool useRoi = GET_PARAM(2);
+    const bool useStream = GET_PARAM(3);
+
+    // opencv_perf_core runs only the "plain" implementation, so PERF_RUN_CUDA() is never true here
+    if (cv::cuda::getCudaEnabledDeviceCount() <= 0)
+        throw ::perf::TestBase::PerfSkipTestException();
+
+    const cv::Size allocSize = useRoi ? cv::Size(size.width + 16, size.height + 16) : size;
+    cv::Mat hostSrc(allocSize, type);
+    cv::randu(hostSrc, 0, 100);
+
+    cv::UMat uFull;
+    uFull.allocator = cv::cuda::getCudaAllocator();
+    hostSrc.copyTo(uFull);
+
+    cv::UMat uSrc = useRoi ? uFull(cv::Rect(8, 8, size.width, size.height)) : uFull;
+    cv::cuda::GpuMat dst(size, type);
+    cv::cuda::Stream stream;
+
+    if (useStream)
+    {
+        TEST_CYCLE()
+        {
+            (void)uFull.handle(cv::ACCESS_WRITE);
+            dst.upload(uSrc, stream);
+            stream.waitForCompletion();
+        }
+    }
+    else
+    {
+        TEST_CYCLE()
+        {
+            (void)uFull.handle(cv::ACCESS_WRITE);
+            dst.upload(uSrc);
+        }
+    }
+
+    SANITY_CHECK_NOTHING();
+}
+
+PERF_TEST_P(Sz_Type_Roi_Stream, CUDA_GpuMat_DownloadCudaUMat,
+            Combine(Values(cv::Size(64, 64), cv::Size(512, 512), cv::Size(2048, 2048)),
+                    Values(CV_8UC1, CV_32FC1),
+                    Bool(),
+                    Bool()))
+{
+    const cv::Size size = GET_PARAM(0);
+    const int type = GET_PARAM(1);
+    const bool useRoi = GET_PARAM(2);
+    const bool useStream = GET_PARAM(3);
+
+    // opencv_perf_core runs only the "plain" implementation, so PERF_RUN_CUDA() is never true here
+    if (cv::cuda::getCudaEnabledDeviceCount() <= 0)
+        throw ::perf::TestBase::PerfSkipTestException();
+
+    cv::Mat hostSrc(size, type);
+    cv::randu(hostSrc, 0, 100);
+
+    cv::cuda::GpuMat dSrc(hostSrc);
+
+    const cv::Size allocSize = useRoi ? cv::Size(size.width + 16, size.height + 16) : size;
+    cv::UMat uFull;
+    uFull.allocator = cv::cuda::getCudaAllocator();
+    uFull.create(allocSize, type);
+
+    cv::UMat uDst = useRoi ? uFull(cv::Rect(8, 8, size.width, size.height)) : uFull;
+    cv::cuda::Stream stream;
+
+    if (useStream)
+    {
+        TEST_CYCLE()
+        {
+            dSrc.download(uDst, stream);
+            stream.waitForCompletion();
+        }
+    }
+    else
+    {
+        TEST_CYCLE()
+        {
+            dSrc.download(uDst);
+        }
+    }
+
+    SANITY_CHECK_NOTHING();
+}
+
 }} // namespace
 #endif
