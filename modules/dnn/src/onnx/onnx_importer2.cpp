@@ -2101,6 +2101,8 @@ void ONNXImporter2::parseGatherElements(LayerParams& layerParams, const opencv_o
 void ONNXImporter2::parseConcat(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
 {
     CV_CheckEQ(node_proto.output_size(), 1, "");
+    int ninputs = node_proto.input_size();
+    CV_CheckGE(ninputs, 1, "DNN/ONNX: Concat requires at least 1 input");
     layerParams.type = "Concat2";
     addLayer(layerParams, node_proto);
 }
@@ -2444,6 +2446,8 @@ void ONNXImporter2::parseIsInf(LayerParams& layerParams, const opencv_onnx::Node
 
 void ONNXImporter2::parseOneHot(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
 {
+    int n_inputs = node_proto.input_size();
+    CV_CheckEQ(n_inputs, 3, "DNN/ONNX: OneHot requires exactly 3 inputs");
     layerParams.type = "OneHot";
     addLayer(layerParams, node_proto);
 }
@@ -2806,6 +2810,8 @@ void ONNXImporter2::parseEinsum(LayerParams& layerParams, const opencv_onnx::Nod
     // Check if of equation is valid
     std::string equation = layerParams.get<std::string>("equation");
     CV_CheckFalse(equation.empty(), "Equation is empty");
+    int input_size = node_proto.input_size();
+    CV_CheckGE(input_size, 1, "DNN/ONNX: Einsum requires at least 1 input");
 
     addLayer(layerParams, node_proto);
 }
