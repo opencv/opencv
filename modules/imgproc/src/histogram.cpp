@@ -1955,18 +1955,205 @@ void cv::calcBackProject( InputArrayOfArrays images, const std::vector<int>& cha
 
 ////////////////// C O M P A R E   H I S T O G R A M S ////////////////////////
 
+static double finalizeCorrel( double cov, double var1, double var2 )
+{
+    // A zero variance means one histogram is constant and the correlation is
+    // undefined, reported as 1 the way it always has been. Cauchy-Schwarz bounds
+    // the quotient by 1; the clamp absorbs the last ulp of rounding.
+    const double denom2 = var1*var2;
+    if( !(denom2 > 0) )
+        return 1.;
+    return std::min(std::max(cov/std::sqrt(denom2), -1.), 1.);
+}
+
+static double finalizeSparseCorrel( double cov, double var1, double var2,
+                                    double m1, double m2, size_t total,
+                                    size_t n1, size_t n2, size_t nboth )
+{
+    const size_t nneither = (total - n1) - (n2 - nboth);
+    var1 += (double)(total - n1) * (m1 * m1);
+    var2 += (double)(total - n2) * (m2 * m2);
+    cov += (double)nneither * (m1 * m2);
+    return finalizeCorrel(cov, var1, var2);
+}
+
 namespace cv {
 
 struct CompareHistAccum
 {
-    double result, s1, s2, s11, s12, s22;
-    CompareHistAccum() : result(0.), s1(0.), s2(0.), s11(0.), s12(0.), s22(0.) {}
+    double result, s1, s2;
+    CompareHistAccum() : result(0.), s1(0.), s2(0.) {}
 };
+
+struct CorrelSumAccum
+{
+    double s1, s2;
+    CorrelSumAccum() : s1(0.), s2(0.) {}
+};
+
+struct CorrelCenteredAccum
+{
+    double cov, var1, var2;
+    CorrelCenteredAccum() : cov(0.), var1(0.), var2(0.) {}
+};
+
+template<typename Accum, typename RangeOp, typename ReduceOp>
+static void runCompareHistStriped( NAryMatIterator& it, int channels,
+                                   RangeOp rangeOp, ReduceOp reduceOp )
+{
+    const int stripe = 1 << 16;
+    for( size_t i = 0; i < it.nplanes; i++, ++it )
+    {
+        const float* h1 = it.planes[0].ptr<float>();
+        const float* h2 = it.planes[1].ptr<float>();
+        const int len = it.planes[0].rows*it.planes[0].cols*channels;
+
+        const int nstripes = len / stripe + (len % stripe != 0);
+        AutoBuffer<Accum, 1> parts(nstripes);
+
+        auto body = [&](const Range& range)
+        {
+            for( int k = range.start; k < range.end; k++ )
+            {
+                int jstart = k * stripe;
+                int jend = jstart + std::min(stripe, len - jstart);
+                parts[k] = rangeOp(h1, h2, jstart, jend);
+            }
+        };
+        if( nstripes > 1 )
+            parallel_for_(Range(0, nstripes), body);
+        else
+            body(Range(0, nstripes));
+
+        for( int k = 0; k < nstripes; k++ )
+            reduceOp(parts[k]);
+    }
+}
+
+static CV_ALWAYS_INLINE CorrelSumAccum compareHistCorrelSumRange( const float* h1, const float* h2,
+                                                                  int start, int end )
+{
+    double s1 = 0, s2 = 0;
+    int j = start;
+#if (CV_SIMD_64F || CV_SIMD_SCALABLE_64F)
+    v_float64 v_s1 = vx_setzero_f64();
+    v_float64 v_s2 = vx_setzero_f64();
+    for( ; j <= end - VTraits<v_float32>::vlanes(); j += VTraits<v_float32>::vlanes() )
+    {
+        v_float32 v_a = vx_load(h1 + j);
+        v_float32 v_b = vx_load(h2 + j);
+        v_s1 = v_add(v_s1, v_cvt_f64(v_a));
+        v_s2 = v_add(v_s2, v_cvt_f64(v_b));
+        v_s1 = v_add(v_s1, v_cvt_f64_high(v_a));
+        v_s2 = v_add(v_s2, v_cvt_f64_high(v_b));
+    }
+    s1 += v_reduce_sum(v_s1);
+    s2 += v_reduce_sum(v_s2);
+#endif
+    for( ; j < end; j++ )
+    {
+        s1 += h1[j];
+        s2 += h2[j];
+    }
+    CorrelSumAccum acc;
+    acc.s1 = s1; acc.s2 = s2;
+    return acc;
+}
+
+static CV_ALWAYS_INLINE CorrelCenteredAccum compareHistCorrelCenteredRange( const float* h1, const float* h2,
+                                                                            int start, int end,
+                                                                            double m1, double m2 )
+{
+    double cov = 0, var1 = 0, var2 = 0;
+    int j = start;
+#if (CV_SIMD_64F || CV_SIMD_SCALABLE_64F)
+    v_float64 v_m1 = vx_setall_f64(m1);
+    v_float64 v_m2 = vx_setall_f64(m2);
+    v_float64 v_cov = vx_setzero_f64();
+    v_float64 v_var1 = vx_setzero_f64();
+    v_float64 v_var2 = vx_setzero_f64();
+    for( ; j <= end - VTraits<v_float32>::vlanes(); j += VTraits<v_float32>::vlanes() )
+    {
+        v_float32 v_a = vx_load(h1 + j);
+        v_float32 v_b = vx_load(h2 + j);
+
+        // 0-1
+        v_float64 v_da = v_sub(v_cvt_f64(v_a), v_m1);
+        v_float64 v_db = v_sub(v_cvt_f64(v_b), v_m2);
+        v_cov = v_muladd(v_da, v_db, v_cov);
+        v_var1 = v_muladd(v_da, v_da, v_var1);
+        v_var2 = v_muladd(v_db, v_db, v_var2);
+
+        // 2-3
+        v_da = v_sub(v_cvt_f64_high(v_a), v_m1);
+        v_db = v_sub(v_cvt_f64_high(v_b), v_m2);
+        v_cov = v_muladd(v_da, v_db, v_cov);
+        v_var1 = v_muladd(v_da, v_da, v_var1);
+        v_var2 = v_muladd(v_db, v_db, v_var2);
+    }
+    cov += v_reduce_sum(v_cov);
+    var1 += v_reduce_sum(v_var1);
+    var2 += v_reduce_sum(v_var2);
+#endif
+    for( ; j < end; j++ )
+    {
+        double da = h1[j] - m1, db = h2[j] - m2;
+        cov += da*db;
+        var1 += da*da;
+        var2 += db*db;
+    }
+    CorrelCenteredAccum acc;
+    acc.cov = cov; acc.var1 = var1; acc.var2 = var2;
+    return acc;
+}
+
+// HISTCMP_CORREL, accumulated in two passes: the bin means first, then the
+// mean-centred sums of squares and cross products. See #29706, #13990.
+static double compareHistCorrel( const Mat& H1, const Mat** arrays, NAryMatIterator& it )
+{
+    const int channels = H1.channels();
+    const double total = (double)H1.total()*channels;
+    if( !(total > 0) )
+        return 1.;
+
+    double s1 = 0, s2 = 0;
+    runCompareHistStriped<CorrelSumAccum>(
+        it, channels,
+        [](const float* h1, const float* h2, int jstart, int jend)
+        {
+            return compareHistCorrelSumRange(h1, h2, jstart, jend);
+        },
+        [&](const CorrelSumAccum& part)
+        {
+            s1 += part.s1;
+            s2 += part.s2;
+        });
+
+    const double m1 = s1/total, m2 = s2/total;
+
+    double cov = 0, var1 = 0, var2 = 0;
+    Mat planes[2];
+    NAryMatIterator it2(arrays, planes);
+    runCompareHistStriped<CorrelCenteredAccum>(
+        it2, channels,
+        [m1, m2](const float* h1, const float* h2, int jstart, int jend)
+        {
+            return compareHistCorrelCenteredRange(h1, h2, jstart, jend, m1, m2);
+        },
+        [&](const CorrelCenteredAccum& part)
+        {
+            cov += part.cov;
+            var1 += part.var1;
+            var2 += part.var2;
+        });
+
+    return finalizeCorrel(cov, var1, var2);
+}
 
 static CV_ALWAYS_INLINE CompareHistAccum compareHistPlaneRange( const float* h1, const float* h2,
                                                                 int start, int end, int method )
 {
-    double result = 0, s1 = 0, s2 = 0, s11 = 0, s12 = 0, s22 = 0;
+    double result = 0, s1 = 0, s2 = 0;
     int j = start;
 
     if( (method == CV_COMP_CHISQR) || (method == CV_COMP_CHISQR_ALT))
@@ -2017,77 +2204,6 @@ static CV_ALWAYS_INLINE CompareHistAccum compareHistPlaneRange( const float* h1,
             double b = (method == CV_COMP_CHISQR) ? h1[j] : h1[j] + h2[j];
             if( fabs(b) > DBL_EPSILON )
                 result += a*a/b;
-        }
-    }
-    else if( method == CV_COMP_CORREL )
-    {
-#if (CV_SIMD_64F || CV_SIMD_SCALABLE_64F)
-        v_float64 v_s1 = vx_setzero_f64();
-        v_float64 v_s2 = vx_setzero_f64();
-        v_float64 v_s11 = vx_setzero_f64();
-        v_float64 v_s12 = vx_setzero_f64();
-        v_float64 v_s22 = vx_setzero_f64();
-        for ( ; j <= end - VTraits<v_float32>::vlanes(); j += VTraits<v_float32>::vlanes())
-        {
-            v_float32 v_a = vx_load(h1 + j);
-            v_float32 v_b = vx_load(h2 + j);
-
-            // 0-1
-            v_float64 v_ad = v_cvt_f64(v_a);
-            v_float64 v_bd = v_cvt_f64(v_b);
-            v_s12 = v_muladd(v_ad, v_bd, v_s12);
-            v_s11 = v_muladd(v_ad, v_ad, v_s11);
-            v_s22 = v_muladd(v_bd, v_bd, v_s22);
-            v_s1 = v_add(v_s1, v_ad);
-            v_s2 = v_add(v_s2, v_bd);
-
-            // 2-3
-            v_ad = v_cvt_f64_high(v_a);
-            v_bd = v_cvt_f64_high(v_b);
-            v_s12 = v_muladd(v_ad, v_bd, v_s12);
-            v_s11 = v_muladd(v_ad, v_ad, v_s11);
-            v_s22 = v_muladd(v_bd, v_bd, v_s22);
-            v_s1 = v_add(v_s1, v_ad);
-            v_s2 = v_add(v_s2, v_bd);
-        }
-        s12 += v_reduce_sum(v_s12);
-        s11 += v_reduce_sum(v_s11);
-        s22 += v_reduce_sum(v_s22);
-        s1 += v_reduce_sum(v_s1);
-        s2 += v_reduce_sum(v_s2);
-#elif CV_SIMD && 0 //Disable vectorization for CV_COMP_CORREL if f64 is unsupported due to low precision
-        v_float32 v_s1 = vx_setzero_f32();
-        v_float32 v_s2 = vx_setzero_f32();
-        v_float32 v_s11 = vx_setzero_f32();
-        v_float32 v_s12 = vx_setzero_f32();
-        v_float32 v_s22 = vx_setzero_f32();
-        for (; j <= end - VTraits<v_float32>::vlanes(); j += VTraits<v_float32>::vlanes())
-        {
-            v_float32 v_a = vx_load(h1 + j);
-            v_float32 v_b = vx_load(h2 + j);
-
-            v_s12 = v_muladd(v_a, v_b, v_s12);
-            v_s11 = v_muladd(v_a, v_a, v_s11);
-            v_s22 = v_muladd(v_b, v_b, v_s22);
-            v_s1 += v_a;
-            v_s2 += v_b;
-        }
-        s12 += v_reduce_sum(v_s12);
-        s11 += v_reduce_sum(v_s11);
-        s22 += v_reduce_sum(v_s22);
-        s1 += v_reduce_sum(v_s1);
-        s2 += v_reduce_sum(v_s2);
-#endif
-        for( ; j < end; j++ )
-        {
-            double a = h1[j];
-            double b = h2[j];
-
-            s12 += a*b;
-            s1 += a;
-            s11 += a*a;
-            s2 += b;
-            s22 += b*b;
         }
     }
     else if( method == CV_COMP_INTERSECT )
@@ -2182,7 +2298,6 @@ static CV_ALWAYS_INLINE CompareHistAccum compareHistPlaneRange( const float* h1,
 
     CompareHistAccum acc;
     acc.result = result; acc.s1 = s1; acc.s2 = s2;
-    acc.s11 = s11; acc.s12 = s12; acc.s22 = s22;
     return acc;
 }
 
@@ -2205,56 +2320,27 @@ double cv::compareHist( InputArray _H1, InputArray _H2, int method )
         method != CV_COMP_CHISQR_ALT && method != CV_COMP_KL_DIV )
         CV_Error( cv::Error::StsBadArg, "Unknown comparison method" );
 
-    double s1 = 0, s2 = 0, s11 = 0, s12 = 0, s22 = 0;
-
     CV_Assert( it.planes[0].isContinuous() && it.planes[1].isContinuous() );
 
-    const int stripe = 1 << 16;
+    if( method == CV_COMP_CORREL )
+        return compareHistCorrel(H1, arrays, it);
 
-    for( size_t i = 0; i < it.nplanes; i++, ++it )
-    {
-        const float* h1 = it.planes[0].ptr<float>();
-        const float* h2 = it.planes[1].ptr<float>();
-        const int len = it.planes[0].rows*it.planes[0].cols*H1.channels();
-
-        const int nstripes = len / stripe + (len % stripe != 0);
-        AutoBuffer<CompareHistAccum, 1> parts(nstripes);
-
-        auto body = [&](const Range& range)
+    double s1 = 0, s2 = 0;
+    runCompareHistStriped<CompareHistAccum>(
+        it, H1.channels(),
+        [method](const float* h1, const float* h2, int jstart, int jend)
         {
-            for (int k = range.start; k < range.end; k++)
-            {
-                int jstart = k * stripe;
-                int jend = jstart + std::min(stripe, len - jstart);
-                parts[k] = compareHistPlaneRange(h1, h2, jstart, jend, method);
-            }
-        };
-        if( nstripes > 1 )
-            parallel_for_(Range(0, nstripes), body);
-        else
-            body(Range(0, nstripes));
-
-        for (int k = 0; k < nstripes; k++)
+            return compareHistPlaneRange(h1, h2, jstart, jend, method);
+        },
+        [&](const CompareHistAccum& part)
         {
-            result += parts[k].result;
-            s1 += parts[k].s1;
-            s2 += parts[k].s2;
-            s11 += parts[k].s11;
-            s12 += parts[k].s12;
-            s22 += parts[k].s22;
-        }
-    }
+            result += part.result;
+            s1 += part.s1;
+            s2 += part.s2;
+        });
 
     if( method == CV_COMP_CHISQR_ALT )
         result *= 2;
-    else if( method == CV_COMP_CORREL )
-    {
-        size_t total = H1.total();
-        double scale = 1./total;
-        double num = s12 - s1*s2*scale;
-        double denom2 = (s11 - s1*s1*scale)*(s22 - s2*s2*scale);
-        result = std::abs(denom2) > DBL_EPSILON ? num/std::sqrt(denom2) : 1.;
-    }
     else if( method == CV_COMP_BHATTACHARYYA )
     {
         s1 *= s2;
@@ -2316,34 +2402,58 @@ double cv::compareHist( const SparseMat& H1, const SparseMat& H2, int method )
     }
     else if( method == CV_COMP_CORREL )
     {
-        double s1 = 0, s2 = 0, s11 = 0, s12 = 0, s22 = 0;
+        size_t total = 1;
+        for( i = 0; i < H1.dims(); i++ )
+            total *= H1.size(i);
+        if( total == 0 )
+            return 1.;
 
+        double s1 = 0, s2 = 0;
         for( i = 0; i < N1; i++, ++it )
         {
             CV_Assert(it.ptr != NULL);
-            double v1 = it.value<float>();
+            s1 += it.value<float>();
+        }
+        it = PH2->begin();
+        for( i = 0; i < N2; i++, ++it )
+        {
+            CV_Assert(it.ptr != NULL);
+            s2 += it.value<float>();
+        }
+
+        const double m1 = s1 / (double)total, m2 = s2 / (double)total;
+        double cov = 0, var1 = 0, var2 = 0;
+        size_t nboth = 0;
+
+        it = PH1->begin();
+        for( i = 0; i < N1; i++, ++it )
+        {
+            const double da = (double)it.value<float>() - m1;
+            var1 += da*da;
             const SparseMat::Node* node = it.node();
-            s12 += v1*PH2->value<float>(node->idx, (size_t*)&node->hashval);
-            s1 += v1;
-            s11 += v1*v1;
+            const float* v2p = PH2->find<float>(node->idx, (size_t*)&node->hashval);
+            if( v2p )
+            {
+                nboth++;
+                cov += da*((double)(*v2p) - m2);
+            }
+            else
+            {
+                cov += da*(-m2);
+            }
         }
 
         it = PH2->begin();
         for( i = 0; i < N2; i++, ++it )
         {
-            CV_Assert(it.ptr != NULL);
-            double v2 = it.value<float>();
-            s2 += v2;
-            s22 += v2*v2;
+            const double db = (double)it.value<float>() - m2;
+            var2 += db*db;
+            const SparseMat::Node* node = it.node();
+            if( !PH1->find<float>(node->idx, (size_t*)&node->hashval) )
+                cov += (-m1)*db;
         }
 
-        size_t total = 1;
-        for( i = 0; i < H1.dims(); i++ )
-            total *= H1.size(i);
-        double scale = 1./total;
-        double num = s12 - s1*s2*scale;
-        double denom2 = (s11 - s1*s1*scale)*(s22 - s2*s2*scale);
-        result = std::abs(denom2) > DBL_EPSILON ? num/std::sqrt(denom2) : 1.;
+        result = finalizeSparseCorrel(cov, var1, var2, m1, m2, total, (size_t)N1, (size_t)N2, nboth);
     }
     else if( method == CV_COMP_INTERSECT )
     {
@@ -2775,37 +2885,56 @@ cvCompareHist( const CvHistogram* hist1,
     }
     else if( method == CV_COMP_CORREL )
     {
-        double s1 = 0, s11 = 0;
-        double s2 = 0, s22 = 0;
-        double s12 = 0;
-        double num, denom2, scale = 1./total;
+        if( total <= 0 )
+            return 1.;
+
+        double s1 = 0, s2 = 0;
+        size_t n1 = 0, n2 = 0;
+        for( node1 = cvInitSparseMatIterator( mat1, &iterator );
+             node1 != 0; node1 = cvGetNextSparseNode( &iterator ))
+        {
+            s1 += *(float*)CV_NODE_VAL(mat1,node1);
+            n1++;
+        }
+        for( node2 = cvInitSparseMatIterator( mat2, &iterator );
+             node2 != 0; node2 = cvGetNextSparseNode( &iterator ))
+        {
+            s2 += *(float*)CV_NODE_VAL(mat2,node2);
+            n2++;
+        }
+
+        const double m1 = s1 / (double)total, m2 = s2 / (double)total;
+        double cov = 0, var1 = 0, var2 = 0;
+        size_t nboth = 0;
 
         for( node1 = cvInitSparseMatIterator( mat1, &iterator );
              node1 != 0; node1 = cvGetNextSparseNode( &iterator ))
         {
-            double v1 = *(float*)CV_NODE_VAL(mat1,node1);
+            const double da = (double)(*(float*)CV_NODE_VAL(mat1,node1)) - m1;
+            var1 += da*da;
             uchar* node2_data = cvPtrND( mat2, CV_NODE_IDX(mat1,node1),
                                         0, 0, &node1->hashval );
             if( node2_data )
             {
-                double v2 = *(float*)node2_data;
-                s12 += v1*v2;
+                nboth++;
+                cov += da*((double)(*(float*)node2_data) - m2);
             }
-            s1 += v1;
-            s11 += v1*v1;
+            else
+            {
+                cov += da*(-m2);
+            }
         }
 
         for( node2 = cvInitSparseMatIterator( mat2, &iterator );
              node2 != 0; node2 = cvGetNextSparseNode( &iterator ))
         {
-            double v2 = *(float*)CV_NODE_VAL(mat2,node2);
-            s2 += v2;
-            s22 += v2*v2;
+            const double db = (double)(*(float*)CV_NODE_VAL(mat2,node2)) - m2;
+            var2 += db*db;
+            if( !cvPtrND( mat1, CV_NODE_IDX(mat2,node2), 0, 0, &node2->hashval ) )
+                cov += (-m1)*db;
         }
 
-        num = s12 - s1*s2*scale;
-        denom2 = (s11 - s1*s1*scale)*(s22 - s2*s2*scale);
-        result = fabs(denom2) > DBL_EPSILON ? num/sqrt(denom2) : 1;
+        result = finalizeSparseCorrel(cov, var1, var2, m1, m2, (size_t)total, n1, n2, nboth);
     }
     else if( method == CV_COMP_INTERSECT )
     {
