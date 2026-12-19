@@ -633,7 +633,8 @@ void TFLiteImporter::parseConvolution(const Operator& op, const std::string& opc
         additionalPreLayer = true;
     }
 
-    auto options = reinterpret_cast<const Conv2DOptions*>(op.builtin_options());
+    auto options = op.builtin_options_as_Conv2DOptions();
+    CV_Assert(options);
     layerParams.set("pad_mode", EnumNamePadding(options->padding()));
     layerParams.set("stride_w", options->stride_w());
     layerParams.set("stride_h", options->stride_h());
@@ -700,7 +701,8 @@ void TFLiteImporter::parseConvolution(const Operator& op, const std::string& opc
 void TFLiteImporter::parseDWConvolution(const Operator& op, const std::string& opcode, LayerParams& layerParams) {
     layerParams.type = "Convolution";
 
-    auto options = reinterpret_cast<const DepthwiseConv2DOptions*>(op.builtin_options());
+    auto options = op.builtin_options_as_DepthwiseConv2DOptions();
+    CV_Assert(options);
     layerParams.set("pad_mode", EnumNamePadding(options->padding()));
     layerParams.set("stride_w", options->stride_w());
     layerParams.set("stride_h", options->stride_h());
@@ -797,23 +799,25 @@ void TFLiteImporter::parseEltwise(const Operator& op, const std::string& opcode,
     ActivationFunctionType activ = ActivationFunctionType_NONE;
     layerParams.type = isOpInt8 ? "Eltwise" : "NaryEltwise";
     if (opcode == "ADD") {
-        auto options = reinterpret_cast<const AddOptions*>(op.builtin_options());
-        activ = options->fused_activation_function();
+        // AddOptions is optional in the TFLite schema; when it is omitted the
+        // default activation is NONE (same default as the schema's AddOptions).
+        if (auto options = op.builtin_options_as_AddOptions())
+            activ = options->fused_activation_function();
         layerParams.set("operation", "sum");
     }
     else if (opcode == "MUL") {
-        auto options = reinterpret_cast<const MulOptions*>(op.builtin_options());
-        activ = options->fused_activation_function();
+        if (auto options = op.builtin_options_as_MulOptions())
+            activ = options->fused_activation_function();
         layerParams.set("operation", "mul");
     }
     else if (opcode == "DIV") {
-        auto options = reinterpret_cast<const DivOptions*>(op.builtin_options());
-        activ = options->fused_activation_function();
+        if (auto options = op.builtin_options_as_DivOptions())
+            activ = options->fused_activation_function();
         layerParams.set("operation", "div");
     }
     else if (opcode == "SUB" && !isOpInt8) {
-        auto options = reinterpret_cast<const SubOptions*>(op.builtin_options());
-        activ = options->fused_activation_function();
+        if (auto options = op.builtin_options_as_SubOptions())
+            activ = options->fused_activation_function();
         layerParams.set("operation", "sub");
     }
     else if (opcode == "NEG") {
@@ -906,7 +910,8 @@ void TFLiteImporter::parseEltwise(const Operator& op, const std::string& opcode,
 void TFLiteImporter::parsePooling(const Operator& op, const std::string& opcode, LayerParams& layerParams) {
     layerParams.type = "Pooling";
 
-    auto options = reinterpret_cast<const Pool2DOptions*>(op.builtin_options());
+    auto options = op.builtin_options_as_Pool2DOptions();
+    CV_Assert(options);
     layerParams.set("pad_mode", EnumNamePadding(options->padding()));
     layerParams.set("stride_w", options->stride_w());
     layerParams.set("stride_h", options->stride_h());
@@ -996,7 +1001,8 @@ void TFLiteImporter::parseReshape(const Operator& op, const std::string& opcode,
 
 void TFLiteImporter::parseConcat(const Operator& op, const std::string& opcode, LayerParams& layerParams) {
     layerParams.type = "Concat";
-    auto options = reinterpret_cast<const ConcatenationOptions*>(op.builtin_options());
+    auto options = op.builtin_options_as_ConcatenationOptions();
+    CV_Assert(options);
     int axis = options->axis();
 
     bool hasNHWCInput = false;
@@ -1035,7 +1041,8 @@ void TFLiteImporter::parseConcat(const Operator& op, const std::string& opcode, 
 }
 
 void TFLiteImporter::parsePack(const Operator& op, const std::string& opcode, LayerParams& layerParams) {
-    auto options = reinterpret_cast<const PackOptions*>(op.builtin_options());
+    auto options = op.builtin_options_as_PackOptions();
+    CV_Assert(options);
     int axis = options->axis();
 
     DataLayout inpLayout = layouts[op.inputs()->Get(0)];
@@ -1080,11 +1087,13 @@ void TFLiteImporter::parseResize(const Operator& op, const std::string& opcode, 
 
     if (opcode == "RESIZE_BILINEAR") {
         auto options = op.builtin_options_as_ResizeBilinearOptions();
+        CV_Assert(options);
         layerParams.set("interpolation", "bilinear");
         layerParams.set("align_corners", options->align_corners());
         layerParams.set("half_pixel_centers", options->half_pixel_centers());
     } else if (opcode == "RESIZE_NEAREST_NEIGHBOR") {
         auto options = op.builtin_options_as_ResizeNearestNeighborOptions();
+        CV_Assert(options);
         layerParams.set("interpolation", "nearest");
         layerParams.set("align_corners", options->align_corners());
         layerParams.set("half_pixel_centers", options->half_pixel_centers());
@@ -1168,6 +1177,7 @@ void TFLiteImporter::parseReduce(const Operator& op, const std::string& opcode, 
         CV_Error(Error::StsNotImplemented, "Unsupported reducing " + opcode);
     }
     auto options = op.builtin_options_as_ReducerOptions();
+    CV_Assert(options);
     layerParams.set("keepdims", options->keep_dims());
 
     Mat axes = allTensors[op.inputs()->Get(1)].clone();
@@ -1789,7 +1799,8 @@ void TFLiteImporter::parseActivation(const Operator& op, const std::string& opco
     else if (opcode == "LEAKY_RELU")
     {
         activParams.type = "ReLU";
-        auto options = reinterpret_cast<const LeakyReluOptions*>(op.builtin_options());
+        auto options = op.builtin_options_as_LeakyReluOptions();
+        CV_Assert(options);
         slope = options->alpha();
         activParams.set("negative_slope", slope);
     }
