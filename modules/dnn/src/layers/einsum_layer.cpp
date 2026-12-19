@@ -970,6 +970,7 @@ void LayerEinsumImpl::processBroadcastedDims()
 
 void LayerEinsumImpl::processEquation(const std::vector<MatShape>& inputs)
 {
+    CV_CheckGE(inputs.size(), 1u, "Einsum: at least one input is required");
 
     // fill in the einsumInpShapes
     for (const auto& input : inputs) {
@@ -986,8 +987,9 @@ void LayerEinsumImpl::processEquation(const std::vector<MatShape>& inputs)
         inputSubscriptIndices.resize(numInputs);
         return;
     }
-    // if we have only one token and two inputs lets skip the check
-    if (lhs_eq_tokens.size() > 1)
+    // if we have only one token and two inputs lets skip the check;
+    // zero inputs are never skipped, the arity check must still run
+    if (lhs_eq_tokens.size() > 1 || num_input_tensors == 0)
         CV_CheckEQ(static_cast<int>(lhs_eq_tokens.size()), num_input_tensors,
             "Number of input tensors does not match the number of subscripts in the input equation");
 
