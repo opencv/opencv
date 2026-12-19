@@ -68,15 +68,15 @@ static inline float logScalar(float x)
 }
 
 // Box-Muller on two words; cosOut/sinOut are the two normals scaled by sigma and shifted by mean.
-// sigma multiplies the radius after the square root, so a stddev anywhere in the float range cannot
-// overflow or underflow an intermediate.
+// The standard normal radius * sin/cos is formed first and sigma applied afterwards, so every output
+// that fits in float is finite even for a stddev near FLT_MAX.
 // The angle is the whole word wv read as a fraction of a turn, rounded to the nearest quadrant q;
 // the remainder is a signed offset in [-pi/4, pi/4) for the sin/cos polynomials.
 static inline void normalPairScalar(unsigned wu, unsigned wv, float sigma, float mean,
                                     float& cosOut, float& sinOut)
 {
     const float k1 = (float)((int)(wu >> 8) + 1);
-    const float r = std::sqrt(logScalar(k1) * -2.f) * sigma;
+    const float r = std::sqrt(logScalar(k1) * -2.f);
 
     const unsigned v = wv + 0x20000000u;
     const float y = (float)(int)((v << 2) ^ 0x80000000u) * HALF_PI_2M32;
@@ -93,8 +93,8 @@ static inline void normalPairScalar(unsigned wu, unsigned wv, float sigma, float
     const bool swap = (v & 0x40000000u) != 0;
     const unsigned cb = floatToBits(swap ? sv : cs) ^ ((v ^ (v << 1)) & 0x80000000u);
     const unsigned sb = floatToBits(swap ? cs : sv) ^ (v & 0x80000000u);
-    cosOut = bitsToFloat(cb) * r + mean;
-    sinOut = bitsToFloat(sb) * r + mean;
+    cosOut = bitsToFloat(cb) * r * sigma + mean;
+    sinOut = bitsToFloat(sb) * r * sigma + mean;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -322,7 +322,7 @@ struct NormalF32
             for (int g = 0; g < G; g++)
             {
                 v_float32 k1 = v_cvt_f32(v_add(v_reinterpret_as_s32(v_shr<8>(wu[g])), i1));
-                v_float32 r = v_mul(sqrtV(v_mul(logVec(k1), vneg)), vsigma);
+                v_float32 r = sqrtV(v_mul(logVec(k1), vneg));
 
                 v_uint32 v = v_add(wv[g], v_reinterpret_as_u32(qbias));
                 v_uint32 v1 = v_shl<1>(v);
@@ -337,8 +337,8 @@ struct NormalF32
                 v_float32 swap = v_reinterpret_as_f32(v_shr<31>(v_reinterpret_as_s32(v1)));
                 v_uint32 cb = v_xor(v_reinterpret_as_u32(v_select(swap, sv, cs)), v_and(v_xor(v, v1), signbit));
                 v_uint32 sb = v_xor(v_reinterpret_as_u32(v_select(swap, cs, sv)), v_and(v, signbit));
-                v_store(dst + g * VL, v_add(v_mul(v_reinterpret_as_f32(cb), r), vmean));
-                v_store(dst + LANES + g * VL, v_add(v_mul(v_reinterpret_as_f32(sb), r), vmean));
+                v_store(dst + g * VL, v_add(v_mul(v_mul(v_reinterpret_as_f32(cb), r), vsigma), vmean));
+                v_store(dst + LANES + g * VL, v_add(v_mul(v_mul(v_reinterpret_as_f32(sb), r), vsigma), vmean));
             }
         }
         gen.save(st);
