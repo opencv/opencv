@@ -283,22 +283,33 @@ void pyPopulateArgumentConversionErrors()
 
 //======================================================================================================================
 
+// Keep track of the previous handler parameter, so we can decref it when no longer used
+static PyObject* last_on_error = NULL;
+
 static int OnError(int status, const char *func_name, const char *err_msg, const char *file_name, int line, void *userdata)
 {
+    (void)userdata;
     PyGILState_STATE gstate;
     gstate = PyGILState_Ensure();
 
-    PyObject *on_error = (PyObject*)userdata;
-    PyObject *args = Py_BuildValue("isssi", status, func_name, err_msg, file_name, line);
-
-    PyObject *r = PyObject_Call(on_error, args, NULL);
-    if (r == NULL) {
-        PyErr_Print();
-    } else {
-        Py_DECREF(r);
+    PyObject *on_error = last_on_error;
+    if (on_error != NULL) {
+        Py_INCREF(on_error);
+        PyObject *args = Py_BuildValue("isssi", status, func_name, err_msg, file_name, line);
+        if (args != NULL) {
+            PyObject *r = PyObject_Call(on_error, args, NULL);
+            if (r == NULL) {
+                PyErr_Print();
+            } else {
+                Py_DECREF(r);
+            }
+            Py_DECREF(args);
+        } else {
+            PyErr_Print();
+        }
+        Py_DECREF(on_error);
     }
 
-    Py_DECREF(args);
     PyGILState_Release(gstate);
 
     return 0; // The return value isn't used
@@ -317,19 +328,29 @@ PyObject *pycvRedirectError(PyObject*, PyObject *args, PyObject *kw)
         return NULL;
     }
 
-    // Keep track of the previous handler parameter, so we can decref it when no longer used
-    static PyObject* last_on_error = NULL;
-    if (last_on_error) {
-        Py_DECREF(last_on_error);
-        last_on_error = NULL;
+    // Update/unregister the C++ callback under the GIL before decref'ing the previous
+    // handler so destructors or concurrent error calls cannot observe a freed object
+    // or reorder native registration relative to last_on_error.
+    PyObject *old_on_error = last_on_error;
+    try {
+        if (on_error == Py_None) {
+            last_on_error = NULL;
+            redirectError(NULL);
+        } else {
+            Py_INCREF(on_error);
+            last_on_error = on_error;
+            redirectError(OnError, NULL);
+        }
+    } catch (const cv::Exception &e) {
+        pyRaiseCVException(e);
+        return NULL;
+    } catch (const std::exception &e) {
+        PyErr_SetString(opencv_error, e.what());
+        return NULL;
+    } catch (...) {
+        PyErr_SetString(opencv_error, "Unknown C++ exception from OpenCV code");
+        return NULL;
     }
-
-    if (on_error == Py_None) {
-        ERRWRAP2(redirectError(NULL));
-    } else {
-        last_on_error = on_error;
-        Py_INCREF(last_on_error);
-        ERRWRAP2(redirectError(OnError, last_on_error));
-    }
+    Py_XDECREF(old_on_error);
     Py_RETURN_NONE;
 }
