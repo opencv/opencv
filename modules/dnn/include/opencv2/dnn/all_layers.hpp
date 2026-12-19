@@ -1670,6 +1670,8 @@ CV__DNN_INLINE_NS_BEGIN
      * @param p Normalization factor. The most common `p = 1` for \f$ L_1 \f$ -
      *          normalization or `p = 2` for \f$ L_2 \f$ - normalization or a custom one.
      * @param eps Parameter \f$ \epsilon \f$ to prevent a division by zero.
+     * @param eps_mode How `eps` is applied: `add_sum` (default, as in the formulas below), `max_sum`,
+     *                 `add_norm` or `max_norm`, i.e. added to or used as a lower limit of the sum or the norm.
      * @param across_spatial If true, normalize an input across all non-batch dimensions.
      *                       Otherwise normalize an every channel separately.
      *
