@@ -340,8 +340,7 @@ class Arguments(NewOpenCVTests):
     def test_InputArray_int64_exact_dtypes_rejected_as_int32_input(self):
         self.addCleanup(cv.setUseExactNumpyDtypes, cv.useExactNumpyDtypes())
         cv.setUseExactNumpyDtypes(True)
-        points = np.array([[1, 1], [8, 1], [8, 8]])
-        self.assertEqual(points.dtype, np.int64)
+        points = np.array([[1, 1], [8, 1], [8, 8]], dtype=np.int64)
         img = np.zeros((10, 10), dtype=np.uint8)
         with self.assertRaises(cv.error):
             cv.fillPoly(img, [points], 255)
