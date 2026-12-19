@@ -3672,6 +3672,11 @@ void ONNXImporter2::parseLinearAttention(LayerParams& params, const opencv_onnx:
 }
 
 void ONNXImporter2::parseFlexAttention(LayerParams& params, const opencv_onnx::NodeProto& node_proto) {
+    // Q, K and V are always required: the fused path below passes three inputs to the
+    // layer, and the sub-graph path reads input(0..2) unconditionally. Validate the arity
+    // before any of them: protobuf's repeated-field Get() is only DCHECK-guarded, so an
+    // out-of-range index reads past the field and faults in a stock Release build.
+    CV_CheckGE(node_proto.input_size(), 3, "DNN/ONNX: FlexAttention requires at least 3 inputs");
     const opencv_onnx::GraphProto* scoreMod = nullptr;
     const opencv_onnx::GraphProto* probMod = nullptr;
     for (int i = 0; i < node_proto.attribute_size(); i++) {
