@@ -94,6 +94,7 @@ TEST(CUDA_GpuMat, UploadDownloadCudaUMat_Full)
     const int types[] = { CV_8UC4, CV_32FC1 };
     for (int t : types)
     {
+        SCOPED_TRACE(cv::format("type=%d", t));
         Mat src(48, 64, t);
         randu(src, 0, 100);
 
@@ -189,6 +190,7 @@ TEST(CUDA_GpuMat, UploadDownloadCudaUMat_ROI)
     // Symmetric sync & async download into CUDA UMat ROI (preserving outside pixels)
     for (int useAsync = 0; useAsync < 2; ++useAsync)
     {
+        SCOPED_TRACE(cv::format("async=%d", useAsync));
         Mat bgHost(80, 96, CV_32FC1, Scalar(-5.0f));
         UMat uDstParent = makeCudaUMat();
         bgHost.copyTo(uDstParent);
@@ -453,6 +455,7 @@ TEST(CUDA_GpuMat, UploadDownloadCudaUMat_SelfCopyAndPartialOverlap)
     // Partial byte-range overlap on upload (must fall back safely without UB)
     for (int useAsync = 0; useAsync < 2; ++useAsync)
     {
+        SCOPED_TRACE(cv::format("upload overlap async=%d", useAsync));
         UMat u = makeCudaUMat();
         src.copyTo(u);
 
@@ -481,6 +484,7 @@ TEST(CUDA_GpuMat, UploadDownloadCudaUMat_SelfCopyAndPartialOverlap)
     // Partial byte-range overlap on download (must fall back safely without UB)
     for (int useAsync = 0; useAsync < 2; ++useAsync)
     {
+        SCOPED_TRACE(cv::format("download overlap async=%d", useAsync));
         UMat u = makeCudaUMat();
         src.copyTo(u);
 
@@ -517,6 +521,7 @@ TEST(CUDA_GpuMat, DownloadCudaUMat_MapcountAndHostDirtyRoiGuards)
     // 1. A live host view (refcount > 0) must see the downloaded data
     for (int useAsync = 0; useAsync < 2; ++useAsync)
     {
+        SCOPED_TRACE(cv::format("activeView async=%d", useAsync));
         Mat initHost(24, 32, CV_32FC1, Scalar(1.0f));
         Mat newHost(24, 32, CV_32FC1, Scalar(17.0f));
 
@@ -525,6 +530,8 @@ TEST(CUDA_GpuMat, DownloadCudaUMat_MapcountAndHostDirtyRoiGuards)
 
         cv::cuda::GpuMat gSrc;
         gSrc.upload(newHost);
+        // host fallback below runs on a non-blocking stream without ordering after the pageable upload on stream 0
+        cv::cuda::Stream::Null().waitForCompletion();
 
         {
             Mat activeView = uDst.getMat(ACCESS_READ);
@@ -551,6 +558,7 @@ TEST(CUDA_GpuMat, DownloadCudaUMat_MapcountAndHostDirtyRoiGuards)
     //    must preserve host-dirty pixels outside the downloaded ROI
     for (int useAsync = 0; useAsync < 2; ++useAsync)
     {
+        SCOPED_TRACE(cv::format("hostDirtyRoi async=%d", useAsync));
         Mat staleDev(32, 32, CV_32FC1, Scalar(1.0f));
         UMat uParent = makeCudaUMat();
         staleDev.copyTo(uParent);
@@ -605,6 +613,7 @@ TEST(CUDA_GpuMat, DownloadCudaUMat_UserAllocatedAndMatGetUMat)
     // USER_ALLOCATED / Mat::getUMat() destinations must write through to the backing host Mat
     for (int useAsync = 0; useAsync < 2; ++useAsync)
     {
+        SCOPED_TRACE(cv::format("userAlloc async=%d", useAsync));
         Mat srcHost(24, 32, CV_32FC1);
         randu(srcHost, 10, 50);
         cv::cuda::GpuMat gSrc(srcHost);
@@ -732,6 +741,7 @@ TEST(CUDA_GpuMat, UploadDownloadCudaUMat_OverlapOneRow)
 
     for (int useAsync = 0; useAsync < 2; ++useAsync)
     {
+        SCOPED_TRACE(cv::format("overlapOneRow async=%d", useAsync));
         UMat u = makeCudaUMat();
         src.copyTo(u);
 
