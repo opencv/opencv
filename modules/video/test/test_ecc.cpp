@@ -512,6 +512,18 @@ TEST(Video_ECC_BoolMask, matches_uchar_mask) {
                      MOTION_TRANSLATION, criteria, mask_uchar);
 
     EXPECT_LE(cv::norm(warp_bool, warp_uchar, NORM_INF), 1e-5);
+
+    Mat warp_ms_bool = Mat::eye(2, 3, CV_64F);
+    Mat warp_ms_uchar = Mat::eye(2, 3, CV_64F);
+    ECCParameters msParams;
+    msParams.motionType = MOTION_TRANSLATION;
+    msParams.nlevels = 2;
+    msParams.criteria = criteria;
+    ASSERT_NO_THROW(findTransformECCMultiScale(templateImage, inputImage, warp_ms_bool,
+                                               msParams, mask_bool, mask_bool));
+    findTransformECCMultiScale(templateImage, inputImage, warp_ms_uchar,
+                               msParams, mask_uchar, mask_uchar);
+    EXPECT_LE(cv::norm(warp_ms_bool, warp_ms_uchar, NORM_INF), 1e-5);
 }
 
 static Mat makeEccPattern(Size sz, int type)
@@ -665,6 +677,15 @@ TEST_P(Video_ECC_ComputeMultichannel, matches_fp64_reference)
 
     Mat wrongSize(Size(sz.width + 1, sz.height), type);
     EXPECT_THROW(computeECC(a, wrongSize), cv::Exception);
+
+    if (type == CV_64FC3)
+    {
+        Mat smallRamp(sz, CV_64FC1);
+        for (int y = 0; y < sz.height; ++y)
+            for (int x = 0; x < sz.width; ++x)
+                smallRamp.at<double>(y, x) = (y * sz.width + x) * 1e-20;
+        EXPECT_NEAR(computeECC(smallRamp, smallRamp), 1.0, 1e-6);
+    }
 }
 
 INSTANTIATE_TEST_CASE_P(Video_ECC, Video_ECC_ComputeMultichannel,
@@ -720,6 +741,17 @@ TEST(Video_ECC_MaskFixes, template_bool_mask_and_large_epsilon)
     EXPECT_GT(rhoInputOnly, 0.99);
     EXPECT_NEAR(warpInputOnly.at<float>(0, 2), -2.f, 0.05f);
     EXPECT_NEAR(warpInputOnly.at<float>(1, 2), 1.f, 0.05f);
+
+    // CV_32F with NaNs outside both valid masks must still converge cleanly
+    Mat tmplNan = makeEccPattern(sz, CV_32FC1);
+    Mat inNan = tmplNan.clone();
+    const float nanVal = std::numeric_limits<float>::quiet_NaN();
+    tmplNan(Rect(0, 0, 10, 80)) = nanVal;
+    inNan(Rect(0, 0, 8, 80)) = nanVal;
+    Mat warpNan = Mat::eye(2, 3, CV_32F);
+    double rhoNan = findTransformECCWithMask(tmplNan, inNan, tmplBoolMask, inMask, warpNan,
+                                             MOTION_TRANSLATION, criteria);
+    EXPECT_NEAR(rhoNan, 1.0, 1e-5);
 }
 
 typedef testing::TestWithParam<MatType> Video_ECC_InputTypes;

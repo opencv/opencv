@@ -688,7 +688,7 @@ static void buildPyramidECC(InputArray inputImage,
     inputImage.getMat().convertTo(imgPyramid[0], CV_8UC1);
     maskPyramid.resize(nlevels);
     if (!mask.empty()) {
-        mask.getMat().convertTo(maskPyramid[0], CV_8UC1);
+        mask.getMat().convertTo(maskPyramid[0], CV_8UC1, mask.depth() == CV_Bool ? 255.0 : 1.0);
     }
     for (int pyrLevel = 0; pyrLevel < nlevels - 1; ++pyrLevel) {
         Size size = Size((imgPyramid[pyrLevel].cols + 1) / 2, (imgPyramid[pyrLevel].rows + 1) / 2);
@@ -701,7 +701,7 @@ static void buildPyramidECC(InputArray inputImage,
 }
 
 static Mat spliceWithMask(const Mat& image, const Mat& mask) {
-    CV_Assert(image.type() == CV_32F && (mask.empty() || mask.type() == CV_8U));
+    CV_Assert(image.type() == CV_32F && (mask.empty() || mask.type() == CV_8U || mask.type() == CV_Bool));
     if (!mask.empty() && image.size() != mask.size()) {
         CV_Error(Error::BadImageSize, "spliceWithMask: Mask and image have to be of same size.");
     }

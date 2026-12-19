@@ -363,7 +363,7 @@ double cv::computeECC(InputArray templateImage, InputArray inputImage, InputArra
     subtract(inputMat, meanInput, inputImage_zeromean, inputMask);
     double inputImagenorm = std::sqrt(active_pixels * norm(sdInput, NORM_L2SQR));
 
-    if (templateImagenorm <= DBL_EPSILON || inputImagenorm <= DBL_EPSILON)
+    if (!(templateImagenorm > 0.0 && inputImagenorm > 0.0))
         return 0.0;
 
     return templateImage_zeromean.dot(inputImage_zeromean) / (templateImagenorm * inputImagenorm);
@@ -565,6 +565,7 @@ double cv::findTransformECCWithMask( InputArray templateImage,
             cv::Mat zeroMask = (imageMask == 0);
             gradientXWarped.setTo(0, zeroMask);
             gradientYWarped.setTo(0, zeroMask);
+            imageWarped.setTo(0, zeroMask);
         }
 
         int validPixels = countNonZero(imageMask);
