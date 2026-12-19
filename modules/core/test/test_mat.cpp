@@ -1,6 +1,13 @@
 // This file is part of OpenCV project.
 // It is subject to the license terms in the LICENSE file found in the top-level directory
 // of this distribution and at http://opencv.org/license.html.
+#if defined(_WIN64) && !defined(NOMINMAX)
+#define NOMINMAX
+#endif
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
+
 #include "test_precomp.hpp"
 
 #ifdef HAVE_EIGEN
@@ -14,7 +21,14 @@
 #include "opencv2/core/cuda.hpp"
 #include "opencv2/core/bindings_utils.hpp"
 
+#include <cstdint>
 #include <cstring>
+
+#if defined(_WIN64)
+#include <windows.h>
+#elif defined(__linux__) && INTPTR_MAX == INT64_MAX
+#include <sys/mman.h>
+#endif
 
 namespace opencv_test { namespace {
 
@@ -1476,6 +1490,80 @@ TEST(Core_Mat, reshape_1942)
     ASSERT_EQ(1, cn);
 }
 
+TEST(Core_Mat, reshape_checked_arithmetic)
+{
+    Mat src(2, 3, CV_8UC3);
+
+    Mat channelsChanged = src.reshape(1);
+    EXPECT_EQ(2, channelsChanged.rows);
+    EXPECT_EQ(9, channelsChanged.cols);
+    EXPECT_EQ(1, channelsChanged.channels());
+
+    Mat rowsChanged = src.reshape(1, 3);
+    EXPECT_EQ(3, rowsChanged.rows);
+    EXPECT_EQ(6, rowsChanged.cols);
+    EXPECT_EQ(1, rowsChanged.channels());
+
+    Mat parent(3, 4, CV_8UC3);
+    Mat roi = parent(Rect(0, 0, 3, 2));
+    EXPECT_FALSE(roi.isContinuous());
+    EXPECT_THROW(roi.reshape(1, 1), cv::Exception);
+}
+
+static void* allocateReshapeTestBuffer(size_t size)
+{
+#if defined(_WIN64)
+    return VirtualAlloc(NULL, size, MEM_RESERVE, PAGE_READWRITE);
+#elif defined(__linux__) && INTPTR_MAX == INT64_MAX
+    void* ptr = mmap(NULL, size, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    return ptr == MAP_FAILED ? NULL : ptr;
+#else
+    (void)size;
+    return NULL;
+#endif
+}
+
+static void releaseReshapeTestBuffer(void* ptr)
+{
+#if defined(_WIN64)
+    if (ptr)
+        VirtualFree(ptr, 0, MEM_RELEASE);
+#elif defined(__linux__) && INTPTR_MAX == INT64_MAX
+    if (ptr)
+        munmap(ptr, size_t(1) << 31);
+#else
+    (void)ptr;
+#endif
+}
+
+struct ReshapeTestBuffer
+{
+    explicit ReshapeTestBuffer(void* ptr_) : ptr(ptr_) {}
+    ~ReshapeTestBuffer() { releaseReshapeTestBuffer(ptr); }
+    void* ptr;
+};
+
+TEST(Core_Mat, reshape_large_channel_count_overflow)
+{
+    const size_t rowBytes = size_t(1) << 31;
+    ReshapeTestBuffer backing(allocateReshapeTestBuffer(rowBytes));
+    if (!backing.ptr)
+        throw cvtest::SkipTestException("Unable to reserve 2 GiB for the external matrix buffer");
+
+    {
+        Mat src(1, 16'777'216, CV_8UC(128), backing.ptr, rowBytes);
+        EXPECT_EQ(128, src.channels());
+
+        EXPECT_THROW(src.reshape(1, 1), cv::Exception);
+
+        Mat dst = src.reshape(2, 1);
+        EXPECT_EQ(1, dst.rows);
+        EXPECT_EQ(1'073'741'824, dst.cols);
+        EXPECT_EQ(2, dst.channels());
+    }
+}
+
 static void check_ndim_shape(const cv::Mat &mat, int cn, int ndims, const int *sizes)
 {
     EXPECT_EQ(mat.channels(), cn);
@@ -1511,6 +1599,28 @@ TEST(Core_Mat, reshape_ndims_2)
         cv::Mat A_sliced = A(cv::Range::all(), cv::Range(0, 15));
         ASSERT_ANY_THROW(A_sliced.reshape(4, 4, new_sizes));
     }
+}
+
+TEST(Core_Mat, reshape_ndims_to_2_checks_divisibility)
+{
+    const int sizes[] = {2, 3, 4};
+    const Mat src(3, sizes, CV_8UC3);
+
+    Mat dst = src.reshape(2, 3);
+    EXPECT_EQ(2, dst.dims);
+    EXPECT_EQ(3, dst.rows);
+    EXPECT_EQ(12, dst.cols);
+    EXPECT_EQ(2, dst.channels());
+
+    EXPECT_THROW(src.reshape(2, 5), cv::Exception); // 72 scalar elements are not divisible by 5 rows
+    EXPECT_THROW(src.reshape(5, 3), cv::Exception); // 24 scalar elements per row are not divisible by 5 channels
+
+    const int emptySizes[] = {0, 1, 1};
+    const Mat emptySrc(3, emptySizes, CV_8UC1);
+    Mat emptyDst = emptySrc.reshape(128, INT_MAX);
+    EXPECT_EQ(INT_MAX, emptyDst.rows);
+    EXPECT_EQ(0, emptyDst.cols);
+    EXPECT_EQ(128, emptyDst.channels());
 }
 
 TEST(Core_Mat, reshape_ndims_4)
