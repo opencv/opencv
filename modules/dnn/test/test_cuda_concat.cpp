@@ -175,6 +175,7 @@ TEST_P(Layer_Test_CUDA_Concat, InputCountsAndBatchSizes)
     {
         for (int n : counts)
         {
+            SCOPED_TRACE(cv::format("batch=%d n=%d", batch, n));
             std::vector<Mat> inputs;
             inputs.reserve(static_cast<size_t>(n));
             for (int i = 0; i < n; ++i)
@@ -197,6 +198,7 @@ TEST_P(Layer_Test_CUDA_Concat, AllAxes)
     {
         for (int n : counts)
         {
+            SCOPED_TRACE(cv::format("axis=%d n=%d", axis, n));
             std::vector<Mat> inputs;
             inputs.reserve(static_cast<size_t>(n));
             for (int i = 0; i < n; ++i)
@@ -238,6 +240,7 @@ TEST_P(Layer_Test_CUDA_Concat, VectorizationAlignments)
     {
         for (const AlignCase& tc : cases)
         {
+            SCOPED_TRACE(cv::format("%s batch=%d", tc.name, batch));
             std::vector<Mat> inputs;
             inputs.reserve(tc.channels.size());
             for (size_t i = 0; i < tc.channels.size(); ++i)
@@ -268,6 +271,7 @@ TEST_P(Layer_Test_CUDA_Concat, DataTypes)
     {
         for (int n : counts)
         {
+            SCOPED_TRACE(cv::format("type=%d n=%d", matType, n));
             std::vector<Mat> inputs;
             inputs.reserve(static_cast<size_t>(n));
             for (int i = 0; i < n; ++i)
@@ -303,27 +307,62 @@ TEST_P(Layer_Test_CUDA_Concat, Concat2GraphEngineAndZeroBatch)
 
     const std::vector<String> outNames = { "Y_aligned", "Y_unaligned", "Y_height", "Y_default" };
 
-    // Non-empty batch exercises Concat2 -> ConcatOp::forward(vector<UMat>&)
+    // expectNoFallbacks*() returns early on 5.x new-engine graphs; inspect Graph::opBackend directly
+    auto verifyConcatOnCuda = [](const Net& net) {
+        Ptr<Graph> mainGraph = net.getMainGraph();
+        ASSERT_TRUE(mainGraph);
+        const auto& prog = mainGraph->prog();
+        int concatOps = 0;
+        for (int i = 0; i < static_cast<int>(prog.size()); ++i)
+        {
+            if (prog[i] && (prog[i]->type == "Concat2" || prog[i]->type == "Concat"))
+            {
+                EXPECT_EQ(DNN_BACKEND_CUDA, mainGraph->opBackend(i))
+                    << prog[i]->type << " op " << i << " fell back from CUDA";
+                ++concatOps;
+            }
+        }
+        EXPECT_GT(concatOps, 0) << "Expected at least one Concat2 op in main graph";
+    };
+
+    // Non-empty batch exercises Concat2 -> ConcatOp::forward(vector<UMat>&) across 3 forwards
+    // (eager, CUDA Graph record, and CUDA Graph replay with updated input).
+    // Use [-1, 1] inputs so split_block_layout.onnx's Conv outputs stay in standard FP16 tolerance range.
     {
-        Mat x = makeRandomTensor({ 2, 8, 10, 12 }, CV_32F);
+        Mat x1(std::vector<int>{ 2, 8, 10, 12 }, CV_32F);
+        Mat x2(std::vector<int>{ 2, 8, 10, 12 }, CV_32F);
+        randu(x1, -1.f, 1.f);
+        randu(x2, -1.f, 1.f);
         Net refNet = readNetFromONNX(modelPath, ENGINE_OPENCV);
         refNet.setPreferableBackend(DNN_BACKEND_OPENCV);
         refNet.setPreferableTarget(DNN_TARGET_CPU);
-        refNet.setInput(x);
-        std::vector<Mat> refOuts;
-        refNet.forward(refOuts, outNames);
+        refNet.setInput(x1);
+        std::vector<Mat> refOuts1, refOuts2;
+        refNet.forward(refOuts1, outNames);
+        for (Mat& m : refOuts1)
+            m = m.clone();
+        refNet.setInput(x2);
+        refNet.forward(refOuts2, outNames);
+        for (Mat& m : refOuts2)
+            m = m.clone();
 
         Net net = readNetFromONNX(modelPath, ENGINE_OPENCV);
         ASSERT_TRUE(net.getMainGraph());
         net.setPreferableBackend(backend);
         net.setPreferableTarget(target);
-        net.setInput(x);
-        std::vector<Mat> outs;
-        net.forward(outs, outNames);
-        expectNoFallbacksFromCUDA(net);
-        ASSERT_EQ(refOuts.size(), outs.size());
-        for (size_t i = 0; i < refOuts.size(); ++i)
-            normAssert(refOuts[i], outs[i], outNames[i].c_str(), default_l1, default_lInf);
+        for (int iter = 1; iter <= 3; ++iter)
+        {
+            SCOPED_TRACE(cv::format("forward #%d", iter));
+            net.setInput(iter < 3 ? x1 : x2);
+            std::vector<Mat> outs;
+            net.forward(outs, outNames);
+            if (backend == DNN_BACKEND_CUDA && iter == 1)
+                verifyConcatOnCuda(net);
+            const std::vector<Mat>& refOuts = (iter < 3) ? refOuts1 : refOuts2;
+            ASSERT_EQ(refOuts.size(), outs.size());
+            for (size_t i = 0; i < refOuts.size(); ++i)
+                normAssert(refOuts[i], outs[i], outNames[i].c_str(), default_l1, default_lInf);
+        }
     }
 
     // Zero batch exercises empty-tensor handling in ConcatOp::forward(vector<UMat>&)
@@ -335,7 +374,8 @@ TEST_P(Layer_Test_CUDA_Concat, Concat2GraphEngineAndZeroBatch)
         net.setInput(Mat(std::vector<int>{ 0, 8, 10, 12 }, CV_32F));
         std::vector<Mat> outs;
         net.forward(outs, outNames);
-        expectNoFallbacksFromCUDA(net);
+        if (backend == DNN_BACKEND_CUDA)
+            verifyConcatOnCuda(net);
         ASSERT_EQ(4u, outs.size());
         EXPECT_EQ(MatShape({ 0, 48, 10, 12 }), outs[0].shape());
         EXPECT_EQ(MatShape({ 0, 32, 10, 12 }), outs[1].shape());
