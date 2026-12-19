@@ -52,6 +52,7 @@ public:
                          const int requiredOutputs,
                          std::vector<MatShape> &outputs,
                          std::vector<MatShape> &internals) const CV_OVERRIDE {
+        CV_CheckEQ(inputs.size(), static_cast<size_t>(3), "DNN/InstanceNorm: 3 inputs (input, scale, bias) are required");
         const auto &input = inputs[0];
         const auto &scale = inputs[1];
         const auto &bias = inputs[2];

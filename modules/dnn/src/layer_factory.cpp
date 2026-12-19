@@ -6,6 +6,8 @@
 
 #include <opencv2/dnn/layer_reg.private.hpp>  // getLayerFactoryImpl
 
+#include <set>
+
 
 namespace cv {
 namespace dnn {
@@ -76,6 +78,35 @@ void LayerFactory::unregisterLayer(const String& type)
         else
             getLayerFactoryImpl().erase(it);
     }
+}
+
+static std::set<std::string>& getBuiltinLayerTypes_()
+{
+    static std::set<std::string> builtin;
+    return builtin;
+}
+
+void recordBuiltinLayerTypes()
+{
+    // initializeLayerFactory() runs with the factory mutex held and the factory
+    // instance already published, so re-entering getLayerFactoryImpl() here is safe.
+    std::set<std::string>& builtin = getBuiltinLayerTypes_();
+    const LayerFactory_Impl& registeredLayers = getLayerFactoryImpl();
+    for (LayerFactory_Impl::const_iterator it = registeredLayers.begin(); it != registeredLayers.end(); ++it)
+        builtin.insert(it->first);
+}
+
+bool isBuiltinOnlyLayer(const std::string& type)
+{
+    cv::AutoLock lock(getLayerFactoryMutex());
+    // Force factory initialisation first: initializeLayerFactory() registers the
+    // built-in layers and records their names in the snapshot below.
+    const LayerFactory_Impl& registeredLayers = getLayerFactoryImpl();
+    const std::set<std::string>& builtin = getBuiltinLayerTypes_();
+    if (builtin.find(type) == builtin.end())
+        return false;
+    LayerFactory_Impl::const_iterator it = registeredLayers.find(type);
+    return it != registeredLayers.end() && it->second.size() == 1;
 }
 
 bool LayerFactory::isLayerRegistered(const std::string& type)

@@ -65,6 +65,7 @@ public:
     {
         size_t ninputs = inpShapes.size();
         CV_Assert(ninputs == inputs.size());
+        CV_Assert(!inpShapes.empty());
 
         const MatShape& inpShape0 = inpShapes[0];
         int inpDims = inpShape0.dims;

@@ -41,6 +41,7 @@
 
 #include "precomp.hpp"
 #include <opencv2/dnn/layer.details.hpp>
+#include <opencv2/dnn/layer_reg.private.hpp>
 
 #if defined(HAVE_PROTOBUF) && !defined(BUILD_PLUGIN)
 #include <google/protobuf/stubs/common.h>
@@ -338,6 +339,10 @@ void initializeLayerFactory()
     CV_DNN_REGISTER_LAYER_CLASS(PermuteInt8,      PermuteLayer);
     CV_DNN_REGISTER_LAYER_CLASS(ReorgInt8,        ReorgLayer);
     CV_DNN_REGISTER_LAYER_CLASS(ShuffleChannelInt8, ShuffleChannelLayer);
+
+    // Snapshot the built-in layer types, so the ONNX importer can tell a built-in
+    // layer type from a user-registered custom layer (see isBuiltinOnlyLayer()).
+    recordBuiltinLayerTypes();
 }
 
 CV__DNN_INLINE_NS_END

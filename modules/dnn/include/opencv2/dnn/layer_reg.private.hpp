@@ -22,6 +22,15 @@ LayerFactory_Impl& getLayerFactoryImpl();
 //! Get the mutex guarding @ref LayerFactory_Impl, see getLayerFactoryImpl() function.
 Mutex& getLayerFactoryMutex();
 
+//! Snapshot the layer types registered by initializeLayerFactory() as built-in layers.
+//! Called at the end of initializeLayerFactory(), with the factory mutex held.
+void recordBuiltinLayerTypes();
+
+//! Returns true if @p type is registered as a built-in layer only: the name is part of
+//! the snapshot taken in initializeLayerFactory() and no further (user) constructor has
+//! been registered for it.
+bool isBuiltinOnlyLayer(const std::string& type);
+
 //! @}
 CV__DNN_INLINE_NS_END
 }
