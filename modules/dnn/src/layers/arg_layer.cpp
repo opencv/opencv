@@ -63,6 +63,7 @@ public:
                                  std::vector<MatShape> &outputs,
                                  std::vector<MatShape> &internals) const CV_OVERRIDE
     {
+        CV_CheckEQ(inputs.size(), 1u, "Arg: exactly one input is required");
         MatShape inpShape = inputs[0];
         // no axis for scalar
         if (inpShape.empty()){
