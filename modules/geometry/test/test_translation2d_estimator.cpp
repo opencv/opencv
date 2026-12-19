@@ -66,6 +66,17 @@ static inline cv::Vec2d getTxTy(const cv::Mat& T)
 
 TEST_P(EstimateTranslation2D, test1Point)
 {
+    const int method = GetParam();
+    {
+        std::vector<cv::Vec2f> fpts, tpts;
+        std::vector<uchar> inliers;
+        EXPECT_THROW(estimateTranslation2D(fpts, tpts, inliers, method), cv::Exception);
+    }
+    {
+        std::vector<cv::Vec2f> fpts(1), tpts(2);
+        std::vector<uchar> inliers;
+        EXPECT_THROW(estimateTranslation2D(fpts, tpts, inliers, method), cv::Exception);
+    }
     // minimal sample is 1 point
     for (size_t i = 0; i < 500; ++i)
     {
@@ -79,7 +90,7 @@ TEST_P(EstimateTranslation2D, test1Point)
         transform(fpts, tpts, T);
 
         std::vector<uchar> inliers;
-        cv::Vec2d T_est = estimateTranslation2D(fpts, tpts, inliers, GetParam() /* method */);
+        cv::Vec2d T_est = estimateTranslation2D(fpts, tpts, inliers, method);
 
         EXPECT_NEAR(T_est[0], T_ref[0], 1e-6);
         EXPECT_NEAR(T_est[1], T_ref[1], 1e-6);

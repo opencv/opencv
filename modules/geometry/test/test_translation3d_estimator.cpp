@@ -97,4 +97,21 @@ TEST(Calib3d_EstimateTranslation3D, testNPoints)
     EXPECT_TRUE(outl_good);
 }
 
+TEST(Calib3d_EstimateTranslation3D, insufficient_points)
+{
+    for (size_t i = 0; i < 4; ++i)
+    {
+        std::vector<cv::Point3f> fpts(i), tpts(i);
+        cv::Matx13d trans;
+        std::vector<uchar> inliers;
+        EXPECT_THROW(estimateTranslation3D(fpts, tpts, trans, inliers), cv::Exception);
+    }
+    {
+        std::vector<cv::Point3f> fpts(4), tpts(5);
+        cv::Matx13d trans;
+        std::vector<uchar> inliers;
+        EXPECT_THROW(estimateTranslation3D(fpts, tpts, trans, inliers), cv::Exception);
+    }
+}
+
 }} // namespace
