@@ -2425,6 +2425,7 @@ void ONNXImporter2::parseBitwiseNot(LayerParams& layerParams, const opencv_onnx:
 void ONNXImporter2::parseTrilu(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
 {
     int ninputs = node_proto.input_size();
+    CV_Check(ninputs, 1 <= ninputs && ninputs <= 2, "DNN/ONNX: Trilu requires 1 or 2 inputs");
     layerParams.type = "Trilu";
     addLayer(layerParams, node_proto, ninputs);
 

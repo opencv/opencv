@@ -18,6 +18,7 @@ class TriluLayerImpl CV_FINAL : public TriluLayer {
                                     const int requiredOutputs,
                                     std::vector<MatShape> &outputs,
                                     std::vector<MatShape> &internals) const CV_OVERRIDE {
+            CV_CheckGE(inputs.size(), 1u, "Trilu: at least one input is required");
             outputs.assign(1, inputs[0]);
             return false;
         }
