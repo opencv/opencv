@@ -640,7 +640,7 @@ TEST(Core_RNGFast, output_is_identical_on_all_cpu_targets)
         std::memcpy(&u, uf.ptr<float>() + i, 4);
         h = (h ^ u) * 1099511628211ULL;
     }
-    EXPECT_EQ((uint64)6116333927895215514ULL, h);
+    EXPECT_EQ((uint64)12743413120832986584ULL, h);
 }
 
 typedef testing::TestWithParam<int> Core_RNGFast_Depth;
@@ -787,6 +787,28 @@ TEST(Core_RNGFast, normal_extreme_stddev)
         EXPECT_EQ((int)m.total(), nonzero) << "sigma " << sigma;
         if (finite == (int)m.total())
             EXPECT_NEAR(1., sumSq / m.total(), 0.15) << "sigma " << sigma;
+    }
+}
+
+TEST(Core_RNGFast, normal_extreme_stddev_matches_unit_draws)
+{
+    // The unit normal z = radius * sin/cos is at most about 5.8, so z * sigma fits in float for much
+    // larger sigma than radius * sigma does. Every such output must be finite and equal z * sigma.
+    Mat unit(1, 4099, CV_32FC1);
+    RNGFast(2).fill(unit, RNG::NORMAL, 0, 1);
+    for (double sigma : { 2e38, 3e38, (double)FLT_MAX, 1e-30, 1e-38 })
+    {
+        Mat m(1, 4099, CV_32FC1);
+        RNGFast(2).fill(m, RNG::NORMAL, 0, sigma);
+        const float fs = (float)sigma;
+        for (int i = 0; i < (int)m.total(); i++)
+        {
+            const double want = (double)unit.at<float>(i) * fs;
+            if (std::fabs(want) > FLT_MAX)
+                continue;
+            ASSERT_TRUE(std::isfinite(m.at<float>(i))) << "sigma " << sigma << " index " << i;
+            ASSERT_EQ((float)want, m.at<float>(i)) << "sigma " << sigma << " index " << i;
+        }
     }
 }
 
