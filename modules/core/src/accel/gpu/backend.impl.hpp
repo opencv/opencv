@@ -14,6 +14,7 @@
 #include "opencv2/core/utils/logger.hpp"
 #include "runtime.hpp"
 #include "gpu/common.hpp"    // non_cpu_hal/: what the kernels and operations of every module share
+#include "gpu/tuning.hpp"
 
 #include <algorithm>
 #include <map>
@@ -181,6 +182,9 @@ GpuStream& gpuStreamOf(Stream& s)
     return *gs;
 }
 
+void setKernelTuning(const String& spec);
+void setKernelSelectionPolicy(const String& name, const String& config);
+void describeDevice(int index, const cvGpuDeviceProp& p);
 void createModuleOps(std::map<std::string, Ptr<Ops> >& ops);
 
 //! one device; a backend's constructor says whether the CPU addresses its memory (shared)
@@ -221,6 +225,7 @@ public:
 #ifdef CV_ACCEL_GPU_JIT
             d->jit = kernels::createJitCache(i);
 #endif
+            describeDevice(i, d->prop);
             devs_.push_back(std::move(d));
         }
         createModuleOps(ops_);
@@ -284,6 +289,16 @@ public:
     {
         std::map<std::string, Ptr<Ops> >::const_iterator i = ops_.find(module);
         return i == ops_.end() ? 0 : i->second.get();
+    }
+
+    void setTuning(const String& spec) CV_OVERRIDE
+    {
+        setKernelTuning(spec);
+    }
+
+    void setSelectionPolicy(const String& name, const String& config) CV_OVERRIDE
+    {
+        setKernelSelectionPolicy(name, config);
     }
 
 protected:

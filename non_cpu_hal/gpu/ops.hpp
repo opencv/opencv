@@ -11,6 +11,8 @@
 // are constructed directly here.
 
 #include "common.hpp"
+#include "tuning.ops.hpp"
+#include "heuristic/policy.hpp"
 
 #include "core/src/ops.hpp"
 
