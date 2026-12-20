@@ -44,8 +44,14 @@
 #include "test_precomp.hpp"
 
 #include <chrono>
+#include <cmath>
+#include <cstdint>
 #include <future>
 #include <thread>
+
+#if defined(__linux__)
+#include <sys/mman.h>
+#endif
 
 namespace opencv_test { namespace {
 
@@ -2062,6 +2068,163 @@ INSTANTIATE_TEST_CASE_P(/**/, Imgproc_WarpThreadCount, testing::Combine(
     testing::Values(13, 64, 256, 600),
     testing::Values((int)WARP_OP_REMAP, (int)WARP_OP_AFFINE, (int)WARP_OP_PERSPECTIVE),
     testing::Values((int)INTER_NEAREST, (int)INTER_LINEAR)));
+
+TEST(Imgproc_Warp, narrow_grayscale_linear_no_overread)
+{
+    constexpr int kDstRows = 4;
+    constexpr int kDstCols = 16;
+    for (int src_rows : {1, 2, 3, 4, 5})
+    {
+        for (int src_cols : {1, 2, 3, 4, 5, 6, 7})
+        {
+            Mat src(src_rows, src_cols, CV_8UC1);
+            for (int r = 0; r < src_rows; ++r)
+            {
+                uchar* row = src.ptr<uchar>(r);
+                for (int c = 0; c < src_cols; ++c)
+                    row[c] = static_cast<uchar>((r * 37 + c * 17 + 13) & 0xff);
+            }
+
+            const int ix = std::max(src_cols - 2, 0);
+            const int iy = std::max(src_rows - 3, 0);
+            const float fx = 0.25f;
+            const float fy = 0.5f;
+            const Mat map_x(kDstRows, kDstCols, CV_32FC1, Scalar(static_cast<float>(ix) + fx));
+            const Mat map_y(kDstRows, kDstCols, CV_32FC1, Scalar(static_cast<float>(iy) + fy));
+
+            auto pixel_or_zero = [&](int r, int c) -> float {
+                if (r < 0 || r >= src_rows || c < 0 || c >= src_cols)
+                    return 0.0f;
+                return static_cast<float>(src.at<uchar>(r, c));
+            };
+            const float expected_f =
+                (1.0f - fx) * (1.0f - fy) * pixel_or_zero(iy, ix) +
+                fx * (1.0f - fy) * pixel_or_zero(iy, ix + 1) +
+                (1.0f - fx) * fy * pixel_or_zero(iy + 1, ix) +
+                fx * fy * pixel_or_zero(iy + 1, ix + 1);
+            const int expected = static_cast<int>(std::lround(expected_f));
+
+            const Matx23d M_affine(0.0, 0.0, ix + fx, 0.0, 0.0, iy + fy);
+            const Matx33d M_persp(0.0, 0.0, ix + fx, 0.0, 0.0, iy + fy, 0.0, 0.0, 1.0);
+
+            for (AlgorithmHint hint : {ALGO_HINT_ACCURATE, ALGO_HINT_APPROX})
+            {
+                Mat remap_dst, affine_dst, persp_dst;
+                remap(src, remap_dst, map_x, map_y, INTER_LINEAR, BORDER_CONSTANT, Scalar(0), hint);
+                warpAffine(src, affine_dst, M_affine, Size(kDstCols, kDstRows),
+                           INTER_LINEAR | WARP_INVERSE_MAP, BORDER_CONSTANT, Scalar(0), hint);
+                warpPerspective(src, persp_dst, M_persp, Size(kDstCols, kDstRows),
+                                INTER_LINEAR | WARP_INVERSE_MAP, BORDER_CONSTANT, Scalar(0), hint);
+
+                for (const Mat* dst : {&remap_dst, &affine_dst, &persp_dst})
+                {
+                    ASSERT_EQ(dst->rows, kDstRows);
+                    ASSERT_EQ(dst->cols, kDstCols);
+                    for (int r = 0; r < kDstRows; ++r)
+                    {
+                        for (int c = 0; c < kDstCols; ++c)
+                        {
+                            EXPECT_LE(std::abs(static_cast<int>(dst->at<uchar>(r, c)) - expected), 1)
+                                << "src=" << src_rows << "x" << src_cols << " hint=" << (int)(hint);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#if defined(__linux__) && INTPTR_MAX == INT64_MAX
+TEST(Imgproc_Warp, wide_stride_no_int32_overflow)
+{
+    constexpr int kSrcRows = 3;
+    constexpr int kSrcCols = 8;
+    constexpr int kDstRows = 2;
+    constexpr int kDstCols = 16;
+
+    const Mat map_x(kDstRows, kDstCols, CV_32FC1, Scalar(2.0f));
+    Mat map_y(kDstRows, kDstCols, CV_32FC1);
+    map_y.row(0).setTo(Scalar(2.0f));
+    map_y.row(1).setTo(Scalar(1.5f));
+    const Matx23d M_affine(0.0, 0.0, 2.0, 0.0, -0.5, 2.0);
+    const Matx33d M_persp(0.0, 0.0, 2.0, 0.0, -0.5, 2.0, 0.0, 0.0, 1.0);
+
+    for (size_t step : {(size_t(1) << 30) + 64, (size_t(1) << 31) + 64})
+    {
+        const size_t total_bytes = static_cast<size_t>(kSrcRows) * step;
+        void* raw = mmap(nullptr, total_bytes, PROT_READ | PROT_WRITE,
+                         MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        if (raw == MAP_FAILED)
+            throw SkipTestException("Sparse mmap failed; skipping >2GiB stride test.");
+
+        struct MmapGuard
+        {
+            void* ptr;
+            size_t len;
+            ~MmapGuard() { munmap(ptr, len); }
+        } guard{raw, total_bytes};
+
+        for (int type : {CV_8UC1, CV_8UC3})
+        {
+            Mat src(kSrcRows, kSrcCols, type, raw, step);
+            const int cn = src.channels();
+            for (int r = 0; r < kSrcRows; ++r)
+            {
+                uchar* row = src.ptr<uchar>(r);
+                const uchar base_val = static_cast<uchar>(40 + r * 80);
+                for (int c = 0; c < kSrcCols * cn; ++c)
+                    row[c] = static_cast<uchar>(base_val + (c % cn));
+            }
+
+            auto check_linear = [&](const Mat& dst, const char* op) {
+                for (int c = 0; c < kDstCols; ++c)
+                {
+                    for (int ch = 0; ch < cn; ++ch)
+                    {
+                        EXPECT_EQ(dst.ptr<uchar>(0)[c * cn + ch], 200 + ch) << op << " step=" << step;
+                        EXPECT_LE(std::abs(static_cast<int>(dst.ptr<uchar>(1)[c * cn + ch]) - (160 + ch)), 1)
+                            << op << " step=" << step;
+                    }
+                }
+            };
+            auto check_nearest = [&](const Mat& dst, const char* op) {
+                for (int c = 0; c < kDstCols; ++c)
+                {
+                    for (int ch = 0; ch < cn; ++ch)
+                        EXPECT_EQ(dst.ptr<uchar>(0)[c * cn + ch], 200 + ch) << op << " step=" << step;
+                }
+            };
+
+            for (AlgorithmHint hint : {ALGO_HINT_ACCURATE, ALGO_HINT_APPROX})
+            {
+                Mat dst;
+                remap(src, dst, map_x, map_y, INTER_LINEAR, BORDER_CONSTANT, Scalar(), hint);
+                check_linear(dst, "remap");
+
+                warpAffine(src, dst, M_affine, Size(kDstCols, kDstRows),
+                           INTER_LINEAR | WARP_INVERSE_MAP, BORDER_CONSTANT, Scalar(), hint);
+                check_linear(dst, "warpAffine");
+
+                warpPerspective(src, dst, M_persp, Size(kDstCols, kDstRows),
+                                INTER_LINEAR | WARP_INVERSE_MAP, BORDER_CONSTANT, Scalar(), hint);
+                check_linear(dst, "warpPerspective");
+            }
+
+            Mat nearest_dst;
+            remap(src, nearest_dst, map_x, map_y, INTER_NEAREST, BORDER_CONSTANT);
+            check_nearest(nearest_dst, "remap_nearest");
+
+            warpAffine(src, nearest_dst, M_affine, Size(kDstCols, kDstRows),
+                       INTER_NEAREST | WARP_INVERSE_MAP, BORDER_CONSTANT);
+            check_nearest(nearest_dst, "warpAffine_nearest");
+
+            warpPerspective(src, nearest_dst, M_persp, Size(kDstCols, kDstRows),
+                            INTER_NEAREST | WARP_INVERSE_MAP, BORDER_CONSTANT);
+            check_nearest(nearest_dst, "warpPerspective_nearest");
+        }
+    }
+}
+#endif
 
 }} // namespace
 /* End of file. */
