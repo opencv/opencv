@@ -2635,22 +2635,17 @@ void cv::warpAffine( InputArray _src, OutputArray _dst,
     if (borderType < 0 || borderType > BORDER_TRANSPARENT)
       CV_Error(Error::StsBadArg, "Unknown/unsupported border type");
 
-    CV_OCL_RUN(_src.dims() <= 2 && _dst.isUMat() &&
-               _src.cols() <= SHRT_MAX && _src.rows() <= SHRT_MAX,
+    const bool useAccel = _src.isUMat() && _dst.isUMat() && !accel::getDevice(_src.getUMat()).empty();
+    CV_OCL_RUN(!useAccel && _dst.isUMat() && _src.cols() <= SHRT_MAX && _src.rows() <= SHRT_MAX,
                ocl_warpTransform_cols4(_src, _dst, _M0, dsize, flags, borderType,
                                        borderValue, OCL_OP_AFFINE))
 
-    CV_OCL_RUN(_src.dims() <= 2 && _dst.isUMat(),
+    CV_OCL_RUN(!useAccel && _dst.isUMat(),
                ocl_warpTransform(_src, _dst, _M0, dsize, flags, borderType,
                                  borderValue, OCL_OP_AFFINE))
 
-    Mat src = _src.getMat(), M0 = _M0.getMat();
-    _dst.create( dsize.empty() ? src.size() : dsize, src.type() );
-    Mat dst = _dst.getMat();
-    CV_Assert( src.cols > 0 && src.rows > 0 );
-    if( dst.data == src.data )
-        src = src.clone();
-
+    CV_Assert(!_src.empty());
+    const Mat M0 = _M0.getMat();
     double M[6] = {0};
     Mat matM(2, 3, CV_64F, M);
     if( interpolation == INTER_AREA )
@@ -2670,6 +2665,17 @@ void cv::warpAffine( InputArray _src, OutputArray _dst,
         double b2 = -M[3]*M[2] - M[4]*M[5];
         M[2] = b1; M[5] = b2;
     }
+
+    const Size dstSize = dsize.empty() ? _src.size() : dsize;
+    CV_ACCEL_RUN(useAccel && borderType != BORDER_TRANSPARENT,
+                 accel::run(&accel::ImgprocOps::warpAffine, "imgproc", _src, _dst, dstSize,
+                            _src.type(), M, interpolation, borderType, borderValue))
+
+    Mat src = _src.getMat();
+    _dst.create(dstSize, src.type());
+    Mat dst = _dst.getMat();
+    if (dst.data == src.data)
+        src = src.clone();
 
     if (genericWarp(src, matM, Mat(), Mat(), dst, interpolation, borderType, borderValue, false)) {
         return;

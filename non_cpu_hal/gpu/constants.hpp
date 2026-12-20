@@ -9,5 +9,9 @@
 namespace cv { namespace accel { namespace CV_GPU_NS { namespace kernels {
 const int BLOCK_X = 32, BLOCK_Y = 8;
 const long long MAX_GRID_Y = 65535;
+//! the longest GaussianBlur kernel, in taps
+const int GAUSSIAN_MAX_TAPS = 63;
+//! cv::InterpolationFlags used by the GPU imgproc kernels.
+enum { INTER_NEAREST = 0, INTER_LINEAR = 1 };
 }}}}
 #endif
