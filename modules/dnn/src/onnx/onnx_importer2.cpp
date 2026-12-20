@@ -83,9 +83,9 @@ static std::string dataType2str(int dt)
 }
 
 static Mat getMatFromTensor2(const opencv_onnx::TensorProto& tensor_proto,
-                             const std::string base_path="", ExternalDataCache* cache=nullptr)
+                             const std::string model_path="", ExternalDataCache* cache=nullptr)
 {
-    Mat m = getMatFromTensor(tensor_proto, false, base_path, cache);
+    Mat m = getMatFromTensor(tensor_proto, false, model_path, cache);
     m.size.dims = m.dims = (int)tensor_proto.dims_size();
     return m;
 }
@@ -160,7 +160,6 @@ protected:
     Net net;
     Net::Impl* netimpl;
     std::string onnxFilename;
-    std::string onnxBasePath;
     ExternalDataCache externalData;
     Ptr<Graph> curr_graph;
     opencv_onnx::GraphProto* curr_graph_proto;
@@ -388,8 +387,6 @@ Net ONNXImporter2::parseFile(const char *onnxFilename_, bool mapExternalData)
     CV_Assert(onnxFilename_);
     onnxFilename = onnxFilename_;
     externalData.mappingEnabled = resolveExternalDataMapping(mapExternalData);
-
-    onnxBasePath = utils::fs::getParent(onnxFilename_);
 
     CV_LOG_DEBUG(NULL, "DNN/ONNX: processing ONNX model from file: " << onnxFilename);
 
@@ -876,7 +873,7 @@ bool ONNXImporter2::parseValueInfo(const opencv_onnx::ValueInfoProto& valueInfoP
 
 Mat ONNXImporter2::parseTensor(const opencv_onnx::TensorProto& tensor_proto)
 {
-    return getMatFromTensor2(tensor_proto, onnxBasePath, &externalData);
+    return getMatFromTensor2(tensor_proto, onnxFilename, &externalData);
 }
 
 std::string ONNXImporter2::remap(const std::string& name) const
@@ -996,7 +993,7 @@ Ptr<Graph> ONNXImporter2::parseGraph(opencv_onnx::GraphProto* graph_proto, bool 
 {
     CV_LOG_DEBUG(NULL, "DNN/ONNX: parsing graph '" << graph_proto->name() << "' of " << graph_proto->node_size() << " nodes");
     dropRepeatedInitializers(*graph_proto);
-    simplifySubgraphs(*graph_proto, onnxBasePath);
+    simplifySubgraphs(*graph_proto, onnxFilename);
     int n_nodes = graph_proto->node_size();
     CV_LOG_DEBUG(NULL, "DNN/ONNX: simplified the graph to " << n_nodes << " nodes");
 
