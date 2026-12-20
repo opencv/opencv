@@ -2702,15 +2702,18 @@ typedef DNNTestLayer Layer_Test_GlobalPooling_Backend;
 
 TEST_P(Layer_Test_GlobalPooling_Backend, GlobalAvgAndMax)
 {
-    // Covers 1D/2D/3D, sub-warp (R <= 64, incl. output_count % 4 != 0 & R < 8),
-    // warp (64 < R <= 256), block (R > 256), and large plane counts
+    // Covers 1D/2D/3D, sub-warp (R <= 64, incl. output_count % 4 != 0, R < 8, and vec_count < GroupSize),
+    // warp (64 < R <= 256, and O >= 1024 with R > 256), block (R > 256 with small O), and vectorized FP32/FP16 paths
     const std::vector<MatShape> shapes = {
         MatShape{1, 1, 7, 7},
         MatShape{1, 3, 1, 3},
+        MatShape{1, 5, 1, 8},
+        MatShape{1, 5, 2, 8},
         MatShape{1, 5, 8, 8},
         MatShape{2, 8, 1, 1},
         MatShape{2, 16, 7, 7},
         MatShape{1, 16, 14, 14},
+        MatShape{1, 8, 16, 16},
         MatShape{1, 8, 28, 28},
         MatShape{3, 5, 9, 15},
         MatShape{2, 16, 17},
@@ -2718,6 +2721,7 @@ TEST_P(Layer_Test_GlobalPooling_Backend, GlobalAvgAndMax)
         MatShape{2, 8, 3, 5, 7},
         MatShape{1, 4, 4, 6, 7},
         MatShape{1, 1100, 8, 16},
+        MatShape{1, 1040, 20, 20},
     };
     for (const MatShape& sizes : shapes)
     {
@@ -2855,24 +2859,39 @@ TEST_P(Layer_Test_GlobalPooling_Backend, GlobalMaxNanPropagation)
     if (backend != DNN_BACKEND_CUDA)
         throw SkipTestException("CUDA NaN propagation parity check (matches CUDNN_PROPAGATE_NAN)");
 
-    // Exercise sub-warp (7x7 = 49, 1x3 = 3 < 8, plus partial warp C=5),
-    // warp (14x14 = 196), and block (20x20 = 400) paths
+    // Exercise sub-warp (1x3 = 3 < 8, 7x7 = 49, 8x8 = 64 vec8),
+    // warp (14x14 = 196 vec4, 16x16 = 256 vec8), and block (20x20 = 400 vec8, 28x28 = 784 vec8 with valid_threads < 256) paths
     const std::vector<MatShape> shapes = {
         MatShape{1, 5, 1, 3},
         MatShape{1, 5, 7, 7},
-        MatShape{1, 4, 14, 14},
-        MatShape{1, 4, 20, 20},
+        MatShape{1, 10, 8, 8},
+        MatShape{1, 10, 14, 14},
+        MatShape{1, 10, 16, 16},
+        MatShape{1, 10, 20, 20},
+        MatShape{1, 10, 28, 28},
     };
     for (const MatShape& sizes : shapes)
     {
+        const int C = sizes[1];
         const int planeElems = sizes[2] * sizes[3];
-        SCOPED_TRACE(cv::format("C=%d planeElems=%d", sizes[1], planeElems));
+        SCOPED_TRACE(cv::format("C=%d planeElems=%d", C, planeElems));
         Mat inp((int)sizes.size(), sizes.data(), CV_32F, Scalar(1.0f));
-        // Channel 0: NaN at first element; Channel 1: NaN at middle; Channel 2: NaN at last; Channel 3: finite
-        inp.ptr<float>(0, 0)[0] = std::numeric_limits<float>::quiet_NaN();
-        inp.ptr<float>(0, 1)[planeElems / 2] = std::numeric_limits<float>::quiet_NaN();
-        inp.ptr<float>(0, 2)[planeElems - 1] = std::numeric_limits<float>::quiet_NaN();
-        inp.ptr<float>(0, 3)[planeElems - 1] = 7.5f;
+        if (C == 5)
+        {
+            // Channel 0: NaN at first element; Channel 1: NaN at middle; Channel 2: NaN at last; Channel 3: finite
+            inp.ptr<float>(0, 0)[0] = std::numeric_limits<float>::quiet_NaN();
+            inp.ptr<float>(0, 1)[planeElems / 2] = std::numeric_limits<float>::quiet_NaN();
+            inp.ptr<float>(0, 2)[planeElems - 1] = std::numeric_limits<float>::quiet_NaN();
+            inp.ptr<float>(0, 3)[planeElems - 1] = 7.5f;
+        }
+        else
+        {
+            // Channels 0..7: NaN in every lane 0..7 of an 8-element vector; Channel 8: last element; Channel 9: finite
+            for (int lane = 0; lane < 8; lane++)
+                inp.ptr<float>(0, lane)[lane] = std::numeric_limits<float>::quiet_NaN();
+            inp.ptr<float>(0, 8)[planeElems - 1] = std::numeric_limits<float>::quiet_NaN();
+            inp.ptr<float>(0, 9)[planeElems - 1] = 7.5f;
+        }
 
         Net net;
         LayerParams lp;
@@ -2890,10 +2909,20 @@ TEST_P(Layer_Test_GlobalPooling_Backend, GlobalMaxNanPropagation)
         Mat out = net.forward();
         expectNoFallbacksFromCUDA(net);
         const float* p = out.ptr<float>();
-        EXPECT_TRUE(cvIsNaN(p[0])) << "planeElems=" << planeElems << " ch=0 (first)";
-        EXPECT_TRUE(cvIsNaN(p[1])) << "planeElems=" << planeElems << " ch=1 (middle)";
-        EXPECT_TRUE(cvIsNaN(p[2])) << "planeElems=" << planeElems << " ch=2 (last)";
-        EXPECT_NEAR(7.5f, p[3], 1e-2f) << "planeElems=" << planeElems << " ch=3 (finite)";
+        if (C == 5)
+        {
+            EXPECT_TRUE(cvIsNaN(p[0])) << "planeElems=" << planeElems << " ch=0 (first)";
+            EXPECT_TRUE(cvIsNaN(p[1])) << "planeElems=" << planeElems << " ch=1 (middle)";
+            EXPECT_TRUE(cvIsNaN(p[2])) << "planeElems=" << planeElems << " ch=2 (last)";
+            EXPECT_NEAR(7.5f, p[3], 1e-2f) << "planeElems=" << planeElems << " ch=3 (finite)";
+        }
+        else
+        {
+            for (int lane = 0; lane < 8; lane++)
+                EXPECT_TRUE(cvIsNaN(p[lane])) << "planeElems=" << planeElems << " lane=" << lane;
+            EXPECT_TRUE(cvIsNaN(p[8])) << "planeElems=" << planeElems << " ch=8 (last)";
+            EXPECT_NEAR(7.5f, p[9], 1e-2f) << "planeElems=" << planeElems << " ch=9 (finite)";
+        }
     }
 }
 
