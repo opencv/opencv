@@ -701,7 +701,7 @@ static void buildPyramidECC(InputArray inputImage,
 }
 
 static Mat spliceWithMask(const Mat& image, const Mat& mask) {
-    CV_Assert(image.type() == CV_32F && (mask.empty() || mask.type() == CV_8U || mask.type() == CV_Bool));
+    CV_Assert(image.type() == CV_32F && (mask.empty() || mask.type() == CV_8U));
     if (!mask.empty() && image.size() != mask.size()) {
         CV_Error(Error::BadImageSize, "spliceWithMask: Mask and image have to be of same size.");
     }
