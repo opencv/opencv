@@ -706,7 +706,7 @@ public:
     @param backendId DNN backend identifier (see cv::dnn::Backend); 0 = DNN_BACKEND_DEFAULT.
     @param targetId  DNN target identifier (see cv::dnn::Target);  0 = DNN_TARGET_CPU.
     */
-    CV_WRAP static Ptr<DISK> create(const String& modelPath,
+    CV_WRAP static Ptr<DISK> create(CV_WRAP_FILE_PATH const String& modelPath,
                                     int maxKeypoints = -1,
                                     float scoreThreshold = 0.0f,
                                     const Size& imageSize = Size(),
@@ -777,7 +777,7 @@ public:
     @param backendId DNN backend identifier (see cv::dnn::Backend); 0 = DNN_BACKEND_DEFAULT.
     @param targetId  DNN target identifier (see cv::dnn::Target);  0 = DNN_TARGET_CPU.
     */
-    CV_WRAP static Ptr<XFeat> create(const String& modelPath,
+    CV_WRAP static Ptr<XFeat> create(CV_WRAP_FILE_PATH const String& modelPath,
                                      int maxKeypoints = -1,
                                      float scoreThreshold = 0.5f,
                                      const Size& inputSize = Size(640, 640),
@@ -1399,7 +1399,7 @@ public:
     @param target DNN target
     @param type Model variant: LG_ALIKED (default) or LG_DISK.
     */
-    CV_WRAP static Ptr<LightGlueMatcher> create(const String& modelPath, float scoreThreshold = 0.0f, int backend = 0, int target = 0, int type = LG_ALIKED);
+    CV_WRAP static Ptr<LightGlueMatcher> create(CV_WRAP_FILE_PATH const String& modelPath, float scoreThreshold = 0.0f, int backend = 0, int target = 0, int type = LG_ALIKED);
 
 #ifdef HAVE_OPENCV_DNN
     /** @brief Creates LightGlueMatcher from in-memory model data.
