@@ -425,10 +425,6 @@ public:
     template <class T>
     void forward_impl(const Mat& inp, Mat& out)
     {
-        const size_t* newStride = &_newStride[0];
-        const size_t* oldStride = &_oldStride[0];
-        const size_t* order = &_order[0];
-
         CV_Assert(inp.isContinuous() && out.isContinuous());
 
         if( _numAxes == 4 )
@@ -438,21 +434,7 @@ public:
         }
         else
         {
-            const T *srcData = inp.ptr<T>();
-            T *dstData = out.ptr<T>();
-
-            for (size_t i = 0; i < _count; ++i)
-            {
-                size_t oldPosition = 0;
-                size_t newPosition = i;
-
-                for (size_t j = 0; j < _numAxes; ++j)
-                {
-                    oldPosition += (newPosition / newStride[j]) * oldStride[order[j]];
-                    newPosition %= newStride[j];
-                }
-                dstData[i] = srcData[oldPosition];
-            }
+            cv::transpose(inp, std::vector<int>(_order.begin(), _order.end()), out);
         }
     }
 
