@@ -1446,25 +1446,45 @@ TEST(Core_Accel_HIP, flip_uses_manual_and_heuristic_tuning)
     EXPECT_EQ(0, cvtest::norm(expected, toHost(input), NORM_INF));
 
     // The manual entry above targets 8UC4, so 8UC1 is selected by the heuristic.
-    accel::setSelectionPolicy("hip", "heuristic", "trust=all,topK=3,dump=" + path);
     const Mat gray = randomMat(src.size(), CV_8UC1);
     input = gray.upload(device);
     dst.createOn(device, gray.size(), gray.type());
-    ASSERT_TRUE(ops->flip(input, dst, -1, stream));
-    ASSERT_TRUE(ops->flip(input, dst, -1, stream));
-    accel::synchronize(device);
     cv::flip(gray, expected, -1);
-    EXPECT_EQ(0, cvtest::norm(expected, toHost(dst), NORM_INF));
 
-    std::ifstream dump(path);
-    int headers = 0, ranked = 0;
-    for (std::string line; std::getline(dump, line);)
+    const struct
     {
-        headers += line.find("kind\tkernel\t") == 0;
-        ranked += line.find("ranked\tflip\t") == 0;
+        const char* options;
+        int newRanks;
+    } cases[] = {
+        { "", 1 },
+        { ",topK=3", 3 },
+        { ",topK=3,reuse=0", 6 },
+    };
+
+    int expectedRanks = 0;
+    for (const auto& test : cases)
+    {
+        const std::string config = "trust=all,dump=" + path + test.options;
+        SCOPED_TRACE(config);
+        accel::setSelectionPolicy("hip", "heuristic", config);
+        ASSERT_TRUE(ops->flip(input, dst, -1, stream));
+        ASSERT_TRUE(ops->flip(input, dst, -1, stream));
+        accel::synchronize(device);
+        EXPECT_EQ(0, cvtest::norm(expected, toHost(dst), NORM_INF));
+
+        // Each new policy starts with an empty cache. Only reuse=0 ranks the second identical launch.
+        std::ifstream dump(path);
+        ASSERT_TRUE(dump.is_open());
+        int headers = 0, ranked = 0;
+        for (std::string line; std::getline(dump, line);)
+        {
+            headers += line.find("kind\tkernel\t") == 0;
+            ranked += line.find("ranked\tflip\t") == 0;
+        }
+        expectedRanks += test.newRanks;
+        EXPECT_EQ(1, headers);
+        EXPECT_EQ(expectedRanks, ranked);
     }
-    EXPECT_EQ(1, headers);
-    EXPECT_EQ(6, ranked);
 }
 #endif
 

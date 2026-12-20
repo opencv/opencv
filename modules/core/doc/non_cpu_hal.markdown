@@ -222,7 +222,8 @@ The checked-in CSV profile is a placeholder with no trusted kernels. To try the 
 up to three choices by predicted cost, set
 `OPENCV_ACCEL_HIP_POLICY=heuristic:trust=all,topK=3,dump=flip.tsv`.
 `topK` defaults to one. The TSV records the selected launch at rank one and any requested alternatives
-after it. Manual settings take precedence when both are configured.
+after it. A later launch that reuses a cached choice adds no rows. Add `reuse=0` to record a new
+ranking on every heuristic launch. Manual settings take precedence when both are configured.
 
 Adding an operation
 -------------------
