@@ -590,7 +590,9 @@ LayerParams ONNXImporter2::getLayerParams(const opencv_onnx::NodeProto& node_pro
             else if (attribute_proto.has_i())
             {
                 ::google::protobuf::int64 src = attribute_proto.i();
-                if (src < std::numeric_limits<int32_t>::min() || src > std::numeric_limits<int32_t>::max())
+                if (node_proto.op_type() == "Constant")
+                    lp.set(attribute_name, (int64)src);  // value_int is an int64 tensor value, keep it as it is
+                else if (src < std::numeric_limits<int32_t>::min() || src > std::numeric_limits<int32_t>::max())
                     CV_Error(Error::StsOutOfRange, "Input is out of OpenCV 32S range");
                 else
                     lp.set(attribute_name, saturate_cast<int32_t>(src));
@@ -618,8 +620,8 @@ LayerParams ONNXImporter2::getLayerParams(const opencv_onnx::NodeProto& node_pro
             else if (attribute_proto.ints_size() > 0)
             {
                 lp.set(attribute_name, parse(attribute_proto.ints()));
-                if (node_proto.op_type() == "Constant")
-                    lp.set("value_ints", parse(attribute_proto.ints()));
+                if (node_proto.op_type() == "Constant")  // value_ints are int64 tensor values, keep them as they are
+                    lp.set("value_ints", DictValue::arrayInt(attribute_proto.ints().data(), attribute_proto.ints_size()));
             }
             else if (attribute_proto.has_t())
             {
