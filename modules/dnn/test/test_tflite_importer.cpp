@@ -15,6 +15,8 @@ Test for TFLite models loading
 
 #ifdef OPENCV_TEST_DNN_TFLITE
 
+#include "../misc/tflite/schema_generated.h"
+
 namespace opencv_test { namespace {
 
 using namespace cv;
@@ -579,6 +581,198 @@ TEST(Test_TFLite_Importer, reject_out_of_range_tensor_index)
         std::string model = findDataFile(format("dnn/tflite/invalid_tensor_index_%d.tflite", idx));
         EXPECT_THROW(readNetFromTFLite(model), cv::Exception) << "output tensor index " << idx;
     }
+}
+
+static const char* const kArgmaxPool = "MaxPoolingWithArgmax2D";
+static const char* const kUnpool = "MaxUnpooling2D";
+static const char* const kDeconv = "Convolution2DTransposeBias";
+static const char* const kDetection = "TFLite_Detection_PostProcess";
+
+static std::vector<uint8_t> int32Options(const std::vector<int32_t>& values)
+{
+    std::vector<uint8_t> bytes(values.size() * sizeof(int32_t));
+    std::memcpy(bytes.data(), values.data(), bytes.size());
+    return bytes;
+}
+
+// TfLitePoolParams through activation: VALID padding, 2x2 stride, 2x2 filter, no activation.
+static std::vector<uint8_t> validPoolOptions() { return int32Options({2, 2, 2, 2, 2, 0}); }
+// TfLiteTransposeConvParams: VALID padding, 2x2 stride.
+static std::vector<uint8_t> validDeconvOptions() { return int32Options({2, 2, 2}); }
+
+// Sorted NUL-delimited keys, the 0x0a marker, 24 bytes the importer skips, then one value per key.
+static std::vector<uint8_t> validDetectionOptions()
+{
+    const char keys[] = "h_scale\0max_detections\0nms_iou_threshold\0nms_score_threshold\0w_scale\0x_scale\0y_scale";
+    std::vector<uint8_t> opts(keys, keys + sizeof(keys));
+    opts.push_back(0x0a);
+    opts.resize(opts.size() + 24, 0);
+    // h_scale=1.0, max_detections=1, nms_iou_threshold=0.5, nms_score_threshold=0.25, w/x/y_scale=1.0
+    std::vector<uint8_t> values = int32Options({0x3f800000, 1, 0x3f000000, 0x3e800000, 0x3f800000, 0x3f800000, 0x3f800000});
+    opts.insert(opts.end(), values.begin(), values.end());
+    return opts;
+}
+
+// Builds a model around the custom operator `opName` whose custom_options are `options`
+// (nullptr leaves the field absent). Pooling and unpooling are chained; the other operator gets valid options.
+static std::vector<uchar> makeCustomOpModel(const std::string& opName, const std::vector<uint8_t>* options,
+                                            bool rank2Scores = false)
+{
+    using namespace opencv_tflite;
+    typedef std::vector<int32_t> Ids;
+    flatbuffers::FlatBufferBuilder b;
+    std::vector<flatbuffers::Offset<Buffer>> buffers(1, CreateBuffer(b));
+    std::vector<flatbuffers::Offset<Tensor>> tensors;
+    std::vector<flatbuffers::Offset<OperatorCode>> codes;
+    std::vector<flatbuffers::Offset<Operator>> ops;
+    Ids inputs{0}, outputs;
+    auto addTensor = [&](const char* name, const Ids& shape, const std::vector<float>& data = {},
+                         TensorType type = TensorType_FLOAT32) {
+        uint32_t buffer = 0;
+        if (!data.empty())
+        {
+            buffers.push_back(CreateBuffer(b, b.CreateVector(reinterpret_cast<const uint8_t*>(data.data()),
+                                                             data.size() * sizeof(float))));
+            buffer = (uint32_t)buffers.size() - 1;
+        }
+        tensors.push_back(CreateTensorDirect(b, &shape, type, buffer, name));
+    };
+    auto addOp = [&](const char* code, const Ids& in, const Ids& out, const std::vector<uint8_t>* opts) {
+        codes.push_back(CreateOperatorCodeDirect(b, BuiltinOperator_CUSTOM, code, 1, BuiltinOperator_CUSTOM));
+        ops.push_back(CreateOperatorDirect(b, (uint32_t)codes.size() - 1, &in, &out, BuiltinOptions_NONE, 0, opts));
+        outputs = out;
+    };
+
+    if (opName == kDetection)
+    {
+        addTensor("locations", {1, 1, 4});
+        addTensor("scores", rank2Scores ? Ids{1, 2} : Ids{1, 1, 2});
+        addTensor("priors", {1, 4}, {0.5f, 0.5f, 1.f, 1.f});
+        addTensor("boxes", {1, 1, 4});
+        addTensor("classes", {1, 1});
+        addTensor("confidences", {1, 1});
+        addTensor("count", {1});
+        inputs.push_back(1);
+        addOp(kDetection, {0, 1, 2}, {3, 4, 5, 6}, options);
+    }
+    else if (opName == kDeconv)
+    {
+        addTensor("x", {1, 2, 2, 1});
+        addTensor("filter", {1, 2, 2, 1}, {1.f, 1.f, 1.f, 1.f});
+        addTensor("bias", {1}, {0.f});
+        addTensor("y", {1, 4, 4, 1});
+        addOp(kDeconv, {0, 1, 2}, {3}, options);
+    }
+    else
+    {
+        CV_Assert(opName == kArgmaxPool || opName == kUnpool);
+        const std::vector<uint8_t> valid = validPoolOptions();
+        addTensor("x", {1, 2, 2, 1});
+        addTensor("pooled", {1, 1, 1, 1});
+        addTensor("indices", {1, 1, 1, 1}, {}, TensorType_INT64);
+        addTensor("y", {1, 2, 2, 1});
+        addOp(kArgmaxPool, {0}, {1, 2}, opName == kArgmaxPool ? options : &valid);
+        addOp(kUnpool, {1, 2}, {3}, opName == kUnpool ? options : &valid);
+    }
+
+    std::vector<flatbuffers::Offset<SubGraph>> graphs(1, CreateSubGraphDirect(b, &tensors, &inputs, &outputs, &ops, "main"));
+    FinishModelBuffer(b, CreateModelDirect(b, 3, &codes, &graphs, nullptr, &buffers));
+    return std::vector<uchar>(b.GetBufferPointer(), b.GetBufferPointer() + b.GetSize());
+}
+
+static void expectImportError(const std::string& opName, const std::vector<uint8_t>* options,
+                              const std::string& message, bool rank2Scores = false)
+{
+    SCOPED_TRACE(opName + ": " + (options ? cv::format("%zu bytes", options->size()) : std::string("no custom_options")));
+    try
+    {
+        readNetFromTFLite(makeCustomOpModel(opName, options, rank2Scores));
+        ADD_FAILURE() << "Expected cv::Exception containing \"" << message << "\"";
+    }
+    catch (const cv::Exception& e)
+    {
+        EXPECT_NE(e.err.find(message), std::string::npos) << e.what();
+    }
+}
+
+TEST(Test_TFLite_Importer, reject_invalid_custom_options)
+{
+    const std::vector<uint8_t> empty;
+    for (const char* op : {kArgmaxPool, kUnpool, kDeconv, kDetection})
+    {
+        expectImportError(op, nullptr, "customOptions != nullptr");
+        expectImportError(op, &empty, op == kDetection ? "custom_options is empty" : "custom_options too small");
+    }
+
+    for (const char* op : {kArgmaxPool, kUnpool, kDeconv})
+    {
+        std::vector<uint8_t> undersized = op == kDeconv ? validDeconvOptions() : validPoolOptions();
+        undersized.pop_back();
+        expectImportError(op, &undersized, "custom_options too small");
+
+        std::vector<uint8_t> zeroStride = op == kDeconv ? int32Options({2, 2, 0}) : int32Options({2, 0, 2, 2, 2, 0});
+        expectImportError(op, &zeroStride, op == kDeconv ? "stride_h must be positive" : "stride_w must be positive");
+    }
+    for (const char* op : {kArgmaxPool, kUnpool})
+    {
+        std::vector<uint8_t> negativeFilter = int32Options({2, 2, 2, 2, -1, 0});
+        expectImportError(op, &negativeFilter, "filter_h must be positive");
+    }
+
+    std::vector<uint8_t> opts = {'k', 0};
+    expectImportError(kDetection, &opts, "missing expected 0x0a marker");
+    opts.push_back(0x0a);
+    opts.resize(26, 0);  // marker + 23 bytes
+    expectImportError(kDetection, &opts, "truncated before parameter values");
+    opts.resize(30, 0);  // one key, 3 value bytes
+    expectImportError(kDetection, &opts, "truncated in parameter values");
+    // 4096 empty keys before the marker would need 16 KB of values.
+    opts.assign(4096, 0);
+    opts.push_back(0x0a);
+    opts.resize(opts.size() + 24, 0);
+    expectImportError(kDetection, &opts, "truncated in parameter values");
+
+    const std::vector<uint8_t> detection = validDetectionOptions();
+    expectImportError(kDetection, &detection, "at least 3 dimensions", /*rank2Scores*/ true);
+}
+
+static void checkForward(Net& net, const std::vector<float>& expected)
+{
+    Mat out = net.forward();
+    ASSERT_EQ(CV_32F, out.type());
+    ASSERT_TRUE(out.isContinuous());
+    ASSERT_EQ(expected.size(), out.total());
+    normAssert(Mat(expected).reshape(1, 1), Mat(1, (int)out.total(), CV_32F, out.ptr<float>()));
+}
+
+// Minimal options and options with trailing bytes (ignored) are both accepted.
+TEST(Test_TFLite_Importer, accept_valid_custom_options)
+{
+    const Mat x = Mat_<float>({1, 1, 2, 2}, {1.f, 2.f, 4.f, 3.f});
+    for (const char* op : {kArgmaxPool, kUnpool, kDeconv})
+    {
+        std::vector<uint8_t> opts = op == kDeconv ? validDeconvOptions() : validPoolOptions();
+        for (size_t size : {opts.size(), size_t(48)})
+        {
+            SCOPED_TRACE(cv::format("%s: %zu bytes", op, size));
+            opts.resize(size, 0xff);
+            Net net = readNetFromTFLite(makeCustomOpModel(op, &opts));
+            net.setInput(x, "x");
+            if (op == kDeconv)
+                checkForward(net, {1, 1, 2, 2, 1, 1, 2, 2, 4, 4, 3, 3, 4, 4, 3, 3});
+            else
+                checkForward(net, {0, 0, 4, 0});
+        }
+    }
+
+    const std::vector<uint8_t> opts = validDetectionOptions();
+    Net net = readNetFromTFLite(makeCustomOpModel(kDetection, &opts));
+    Mat scores(std::vector<int>{1, 1, 2}, CV_32F, Scalar(0));
+    scores.ptr<float>()[1] = 0.875f;
+    net.setInput(Mat(std::vector<int>{1, 1, 4}, CV_32F, Scalar(0)), "locations");
+    net.setInput(scores, "scores");
+    // [image_id, label, confidence, xmin, ymin, xmax, ymax]
+    checkForward(net, {0, 1, 0.875f, 0, 0, 1, 1});
 }
 
 INSTANTIATE_TEST_CASE_P(/**/, Test_TFLite, dnnBackendsAndTargets());
