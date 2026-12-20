@@ -1850,6 +1850,131 @@ TEST(Layer_Einsum, UppercaseSubscripts)
     normAssert(outputs[0], expected);
 }
 
+TEST(Layer_Einsum, Diagonal2DAndLeadingDims)
+{
+    // 2D diagonal ("ii->i") and trace ("ii->")
+    {
+        float data[] = {1, 2, 3, 4,
+                        5, 6, 7, 8,
+                        9, 10, 11, 12,
+                        13, 14, 15, 16};
+        Mat input(4, 4, CV_32F, data);
+
+        LayerParams lpDiag;
+        lpDiag.type = "Einsum";
+        lpDiag.name = "diag_2d";
+        lpDiag.set("equation", "ii->i");
+        Ptr<Layer> diagLayer = EinsumLayer::create(lpDiag);
+
+        std::vector<Mat> inputs{input}, outputs;
+        runLayer(diagLayer, inputs, outputs);
+        ASSERT_EQ(outputs.size(), (size_t)1);
+        EXPECT_EQ(shape(outputs[0]), MatShape({4}));
+        float expectedDiagData[] = {1, 6, 11, 16};
+        Mat expectedDiag(MatShape{4}, CV_32F, expectedDiagData);
+        normAssert(outputs[0], expectedDiag);
+
+        LayerParams lpTrace;
+        lpTrace.type = "Einsum";
+        lpTrace.name = "trace_2d";
+        lpTrace.set("equation", "ii->");
+        Ptr<Layer> traceLayer = EinsumLayer::create(lpTrace);
+
+        outputs.clear();
+        runLayer(traceLayer, inputs, outputs);
+        ASSERT_EQ(outputs.size(), (size_t)1);
+        EXPECT_NEAR(outputs[0].at<float>(0), 34.f, 1e-5f);
+
+        // Non-contiguous 2D ROI ("ii->i")
+        Mat roi = input(Rect(1, 1, 2, 2));
+        ASSERT_FALSE(roi.isContinuous());
+        std::vector<Mat> roiInputs{roi}, roiOutputs;
+        runLayer(diagLayer, roiInputs, roiOutputs);
+        ASSERT_EQ(roiOutputs.size(), (size_t)1);
+        EXPECT_EQ(shape(roiOutputs[0]), MatShape({2}));
+        float expectedRoiData[] = {6, 11};
+        Mat expectedRoi(MatShape{2}, CV_32F, expectedRoiData);
+        normAssert(roiOutputs[0], expectedRoi);
+    }
+
+    // 3D leading diagonal ("iij->ij"): second_dim == rank - 2 -> preserve_innermost_dim_val = true
+    {
+        Mat input(MatShape{3, 3, 4}, CV_32F);
+        float* ptr = input.ptr<float>();
+        for (int i = 0; i < 3 * 3 * 4; ++i)
+            ptr[i] = static_cast<float>(i + 1);
+
+        LayerParams lp;
+        lp.type = "Einsum";
+        lp.name = "diag_3d_iij";
+        lp.set("equation", "iij->ij");
+        Ptr<Layer> layer = EinsumLayer::create(lp);
+
+        std::vector<Mat> inputs{input}, outputs;
+        runLayer(layer, inputs, outputs);
+        ASSERT_EQ(outputs.size(), (size_t)1);
+        EXPECT_EQ(shape(outputs[0]), MatShape({3, 4}));
+
+        Mat expected(MatShape{3, 4}, CV_32F);
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 4; ++j)
+                expected.at<float>(i, j) = input.at<float>(i, i, j);
+        normAssert(outputs[0], expected);
+    }
+
+    // 3D triple repeated subscript ("iii->i") exercises both 3D leading diagonal and 2D diagonal
+    {
+        Mat input(MatShape{3, 3, 3}, CV_32F);
+        float* ptr = input.ptr<float>();
+        for (int i = 0; i < 27; ++i)
+            ptr[i] = static_cast<float>(i + 1);
+
+        LayerParams lp;
+        lp.type = "Einsum";
+        lp.name = "diag_3d_iii";
+        lp.set("equation", "iii->i");
+        Ptr<Layer> layer = EinsumLayer::create(lp);
+
+        std::vector<Mat> inputs{input}, outputs;
+        runLayer(layer, inputs, outputs);
+        ASSERT_EQ(outputs.size(), (size_t)1);
+        EXPECT_EQ(shape(outputs[0]), MatShape({3}));
+        float expectedData[] = {1, 14, 27};
+        Mat expected(MatShape{3}, CV_32F, expectedData);
+        normAssert(outputs[0], expected);
+    }
+
+    // 4D middle diagonal ("biij->bij"): rank > 3 and second_dim == rank - 2
+    {
+        Mat input(MatShape{2, 3, 3, 4}, CV_32F);
+        float* ptr = input.ptr<float>();
+        for (int i = 0; i < 2 * 3 * 3 * 4; ++i)
+            ptr[i] = static_cast<float>(i + 1);
+
+        LayerParams lp;
+        lp.type = "Einsum";
+        lp.name = "diag_4d_biij";
+        lp.set("equation", "biij->bij");
+        Ptr<Layer> layer = EinsumLayer::create(lp);
+
+        std::vector<Mat> inputs{input}, outputs;
+        runLayer(layer, inputs, outputs);
+        ASSERT_EQ(outputs.size(), (size_t)1);
+        EXPECT_EQ(shape(outputs[0]), MatShape({2, 3, 4}));
+
+        Mat expected(MatShape{2, 3, 4}, CV_32F);
+        for (int b = 0; b < 2; ++b)
+            for (int i = 0; i < 3; ++i)
+                for (int j = 0; j < 4; ++j)
+                {
+                    int inIdx[4] = {b, i, i, j};
+                    int outIdx[3] = {b, i, j};
+                    expected.at<float>(outIdx) = input.at<float>(inIdx);
+                }
+        normAssert(outputs[0], expected);
+    }
+}
+
 TEST(Layer_TopK2, ZeroK)
 {
     Mat input(MatShape{2, 5}, CV_32F);
