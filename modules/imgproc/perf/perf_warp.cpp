@@ -75,6 +75,22 @@ PERF_TEST_P(TestWarpAffine, WarpAffineManyChannels,
     SANITY_CHECK_NOTHING();
 }
 
+PERF_TEST_P(TestWarpPerspective, WarpPerspectiveManyChannels,
+            Combine(Values(Size(256, 256), Size(512, 512), szVGA, Size(1024, 1024), sz1080p),
+                    Values(INTER_LINEAR), BorderMode::all(),
+                    Values(CV_8UC(5), CV_32FC(5))))
+{
+    const Size size = get<0>(GetParam());
+    const int type = get<3>(GetParam());
+    const int border = get<2>(GetParam());
+    Mat src(size, type), dst(size, type);
+    theRNG().fill(src, RNG::UNIFORM, 0, 100);
+    Matx33d matrix(0.877, 0.2025, -1.5, -0.2025, 0.877, 6.2, 1e-4, -5e-5, 1);
+    declare.in(src).out(dst);
+    TEST_CYCLE() warpPerspective(src, dst, matrix, size, INTER_LINEAR, border);
+    SANITY_CHECK_NOTHING();
+}
+
 PERF_TEST_P( TestWarpPerspective, WarpPerspective,
              Combine(
                 Values( szVGA, sz720p, sz1080p ),
