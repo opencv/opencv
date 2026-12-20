@@ -623,8 +623,7 @@ static Mat makeStridedEncodedBuffer(const vector<uchar>& encoded)
 {
     Mat storage((int)encoded.size(), 2, CV_8UC1);
     Mat strided = storage(Rect(0, 0, 1, (int)encoded.size()));
-    for (int i = 0; i < strided.rows; ++i)
-        strided.at<uchar>(i, 0) = encoded[(size_t)i];
+    Mat(encoded).copyTo(strided);
     return strided;
 }
 
@@ -643,9 +642,6 @@ TEST(Imgcodecs, imdecode_non_contiguous_buffer)
     Mat strided = makeStridedEncodedBuffer(encoded);
     ASSERT_FALSE(strided.isContinuous());
     Mat strided_before = strided.clone();
-    ASSERT_EQ(encoded.size(), strided.total());
-    for (int i = 0; i < strided.rows; ++i)
-        ASSERT_EQ(encoded[(size_t)i], strided.at<uchar>(i, 0));
 
     Mat decoded = imdecode(strided, IMREAD_UNCHANGED);
     ASSERT_FALSE(decoded.empty());

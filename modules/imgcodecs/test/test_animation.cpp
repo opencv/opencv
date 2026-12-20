@@ -252,8 +252,7 @@ TEST(Imgcodecs_WebP, imdecodeanimation_non_contiguous_column_vector)
 
     Mat storage((int)encoded.size(), 2, CV_8UC1);
     Mat strided = storage(Rect(0, 0, 1, (int)encoded.size()));
-    for (int i = 0; i < strided.rows; ++i)
-        strided.at<uchar>(i, 0) = encoded[(size_t)i];
+    Mat(encoded).copyTo(strided);
     ASSERT_FALSE(strided.isContinuous());
 
     Animation decoded;

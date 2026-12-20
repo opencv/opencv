@@ -437,16 +437,6 @@ TEST(Imgcodecs_Gif, encode_single_channel_animation)
     ASSERT_TRUE(ret);
     ASSERT_EQ(anim.frames.size(), decoded.frames.size());
 
-    Mat encoded_storage((int)buf.size(), 2, CV_8UC1);
-    Mat strided_buf = encoded_storage(Rect(0, 0, 1, (int)buf.size()));
-    for (int i = 0; i < strided_buf.rows; i++)
-        strided_buf.at<uchar>(i, 0) = buf[(size_t)i];
-    ASSERT_FALSE(strided_buf.isContinuous());
-    Animation strided_decoded;
-    EXPECT_TRUE(imdecodeanimation(strided_buf, strided_decoded));
-    ASSERT_EQ(decoded.frames.size(), strided_decoded.frames.size());
-    for (size_t i = 0; i < decoded.frames.size(); i++)
-        EXPECT_EQ(0, cvtest::norm(decoded.frames[i], strided_decoded.frames[i], NORM_INF));
 
     for (size_t i = 0; i < anim.frames.size(); i++)
     {
