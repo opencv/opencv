@@ -1425,6 +1425,7 @@ void ONNXImporter2::parseCustomLayer(LayerParams& layerParams, const opencv_onnx
 void ONNXImporter2::parseArgMinMax(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
 {
     const std::string& layer_type = node_proto.op_type();
+    CV_CheckEQ(node_proto.input_size(), 1, "DNN/ONNX: ArgMax/ArgMin requires exactly 1 input");
     layerParams.type = "Arg";
     layerParams.set("op", layer_type == "ArgMax" ? "max" : "min");
     addLayer(layerParams, node_proto);
@@ -1674,6 +1675,7 @@ void ONNXImporter2::parseRNN(LayerParams& layerParams, const opencv_onnx::NodePr
 
 void ONNXImporter2::parseImageScaler(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
 {
+    CV_CheckEQ(node_proto.input_size(), 1, "DNN/ONNX: ImageScaler requires exactly 1 input");
     const float scale = layerParams.has("scale") ? layerParams.get<float>("scale") : 1.0f;
     layerParams.erase("scale");
 
