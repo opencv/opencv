@@ -62,4 +62,36 @@ PERF_TEST_P(Accel_Size_MatType, transpose, testing::Combine(testing::Values(ACCE
     SANITY_CHECK_NOTHING();
 }
 
+CV_ENUM(AccelNorm, NORM_INF, NORM_L1, NORM_L2, NORM_MINMAX)
+typedef perf::TestBaseWithParam<tuple<Size, MatType, AccelNorm> > Accel_Size_MatType_Norm;
+
+//! whether the device wrote @p m, so the CPU did not run the function measured
+static bool writtenByDevice(const UMat& m)
+{
+    return m.u && m.u->hostCopyObsolete();
+}
+
+// normalize has HIP kernels only
+PERF_TEST_P(Accel_Size_MatType_Norm, normalize,
+            testing::Combine(testing::Values(ACCEL_SIZES), testing::Values(CV_8UC1, CV_8UC3, CV_32FC1),
+                             AccelNorm::all()))
+{
+    const accel::Device d = accel::Device::find("hip");
+    if (d.empty())
+        throw SkipTestException("no HIP device");
+    const int normType = get<2>(GetParam());
+    UMat src = onDevice(d, get<0>(GetParam()), get<1>(GetParam())), dst;
+    cv::normalize(src, dst, 0, 255, normType, CV_8U);
+    accel::synchronize(d);
+    ASSERT_TRUE(writtenByDevice(dst)) << "the CPU ran it, not the device";
+
+    TEST_CYCLE()
+    {
+        cv::normalize(src, dst, 0, 255, normType, CV_8U);
+        accel::synchronize(d);
+    }
+
+    SANITY_CHECK_NOTHING();
+}
+
 }}  // namespace opencv_test

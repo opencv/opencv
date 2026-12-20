@@ -2,8 +2,9 @@ Non-CPU HAL: accelerators behind cv:: functions {#non_cpu_hal}
 ===============================================
 
 UMat data can be placed on an accelerator, such as a discrete GPU, an integrated GPU or an NPU.
-A cv:: function with an accelerator hook (cv::flip and cv::transpose in this version) runs on the
-device of its input UMat if the device's backend implements it, and on the CPU otherwise. Either
+A cv:: function with an accelerator hook (cv::flip and cv::transpose in this version, and
+cv::normalize and cv::warpPerspective on HIP devices) runs on the device of its input UMat if the
+device's backend implements it, and on the CPU otherwise. Either
 way its output is created on the device, so a pipeline of such functions stays where its data
 is. Functions without a hook run on the CPU and create regular UMats for their outputs.
 
@@ -166,7 +167,7 @@ A built-in backend registers itself in `registry.cpp`; tests register theirs wit
   and `transpose`, in place too. Its devices, memory and streams (`src/accel/gpu/`) are written once for the
   CUDA and HIP runtimes, and so are its kernels and operations, which live in the non-CPU HAL,
   `non_cpu_hal/gpu/`, one folder per module laid out like the CPU HAL in `hal/ipp/`. A family of a
-  module (`flip`, `transpose`) has three files in its `src/`:
+  module (`flip`, `transpose`, `normalize`, `warp`) has three files in its `src/`:
   `<family>.hpp`, what its kernels and its operation share; `<family>.kernels.hpp`, its kernels,
   compiled in a translation unit of their own for AOT (`src/cuda/accel_<module>_<family>.cu`,
   `src/hip/accel_<module>_<family>.hip`) or embedded for JIT; and `<family>.ops.hpp`, its operation, compiled with the GPU
@@ -176,7 +177,27 @@ A built-in backend registers itself in `registry.cpp`; tests register theirs wit
   `opencv_core`, which holds the runtimes, devices and memory the operations need.
 * HIP (`src/accel/backend_hip.cpp`), built in when OpenCV is configured with `WITH_HIP=ON`, which
   compiles its kernels at run time by default. `opencv_core` links `libamdhip64`, so ROCm must be installed
-  wherever that build runs. It has the operations of the CUDA backend, from the same sources.
+  wherever that build runs. It has the operations of the CUDA backend, from the same sources, and
+  two families with HIP kernels only, whose JIT entries are listed in `_accel_hip_families`:
+  * core's `normalize`: CV_8U, CV_8S, CV_16U, CV_16S, CV_32S and CV_32F images of 1 to 4 channels into
+    any of those depths, with NORM_INF, NORM_L1, NORM_L2 or NORM_MINMAX, and masks for single-channel
+    images. A reduction leaves one partial result per block, one block folds them and computes the
+    scale and shift in cv::normalize's double arithmetic, and the conversion reads them from device
+    memory, so a call queues three kernels and waits for none. NORM_MINMAX, NORM_INF and the sums of
+    integers are exact (64-bit sums); float elements and CV_32S squares are summed in double, as on the
+    CPU, in another order. The conversion is Mat::convertTo's, an fma in float, or in double from
+    CV_32S to CV_32S, so the results are those of the CPU's vector loops unless a float sum moves the
+    scale's last bit.
+  * imgproc's `warp`: warpPerspective with INTER_NEAREST and INTER_LINEAR for CV_8U, CV_16U and
+    CV_32F with 1, 3 or 4 channels, and every border but BORDER_TRANSPARENT. The coordinates are those
+    of the CPU's vector loop, `fma(M0, x, y*M1 + M2) / fma(M6, x, y*M7 + M8)` with `y*M1 + M2` not
+    fused, and NaN or coordinates beyond int become INT_MIN, as x86 converts them; the CPU's scalar
+    tail rounds them differently, so a pixel there may differ. A thread computes 4 rows of a column,
+    and reads the four pixels of a linear sample directly when all are inside the image, as the CPU's
+    vector loop does; with the border arithmetic for every pixel and a pixel per thread, the kernels
+    were up to 2.1x slower at 4K on a gfx1151.
+
+  Both copy an input that is elsewhere in the output's buffer first.
   How the kernels are compiled, and when they fall back to the CPU, is described below.
 
 ### GPU kernel compilation
@@ -202,12 +223,19 @@ On Windows, HIP JIT uses the detected SDK's versioned HIPRTC DLL by default. JIT
 compilation latency (about 350 ms for flip with hiprtc on gfx1151, 17 ms once ROCm's compiler cache
 has it); AOT avoids that cost.
 
-Each device owns its JIT cache and loaded modules. A family compiles once for that device: every kernel
-instance its `<family>JitInstances()` lists, in one compilation, since a compilation has a fixed cost
-(about 180 ms with hiprtc on gfx1151, against about 4 ms for each instance of flip). A family whose
-instances are costly to compile can be split into several families. Different families/devices can
-compile concurrently; launches of already compiled families do not wait for an unrelated compile.
-Compilation and load failures are cached and warn once per family/device before CPU fallback. Actual
+Each device owns its JIT cache and loaded modules. A kernel instance compiles on its first launch on a
+device, in one compilation with the instances its family's `<family>JitInstances()` names for it. A
+compilation has a fixed cost (about 180 ms with hiprtc on gfx1151, 15-30 ms with NVRTC), and an instance
+adds about 4 ms for flip or transpose, so these compile all their instances at once. warpPerspective
+compiles the one instance a call launches: 0.41-0.44 s on first use with an empty compiler cache, where
+all 9 at once took 2.5 s.
+normalize compiles the instances of the call's source depth and masking together, the reductions of
+the four norms, the fold and the conversions to the six depths (0.27-0.30 s), so that its three kernels
+cost one compilation; all of its 121 instances at once took 1.5 s. With the compiler cache warm, a first
+call costs 13-16 ms.
+Different instances/devices can compile concurrently; launches of already compiled instances do not wait
+for an unrelated compile. Compilation and load failures are cached and warn once per compilation and
+device before CPU fallback. Actual
 launch errors retain the runtime's error code. Devices live as long as the process, and so do their
 modules.
 
@@ -215,7 +243,7 @@ Adding an operation
 -------------------
 
 1. Add a virtual method, returning false by default, to the module's interface (`CoreOps` for
-   core).
+   core, `ImgprocOps` for imgproc).
 2. Add the hook to the function, before `CV_OCL_RUN`:
 
 ```cpp
@@ -243,13 +271,23 @@ if (accel_flip(_src, _dst, flip_mode))
     return;
 ```
 
+   For a 2-D image, `cv::accel::run()` does all of this, so the hook is one statement that runs only
+   for a UMat input. The operation then takes the function's own arguments, as a CPU HAL function
+   does:
+
+```cpp
+CV_ACCEL_RUN(_src.isUMat() && borderType != BORDER_TRANSPARENT,
+             accel::run(&accel::ImgprocOps::warpPerspective, "imgproc", _src, _dst,
+                        dsize.empty() ? _src.size() : dsize, _src.type(), _M0, flags, borderType, borderValue))
+```
+
 3. Implement it in the backends that can. For the GPU backends, a new family has its three files in
    `non_cpu_hal/gpu/<module>/src/`, a translation unit of its kernels in core's `src/cuda/` and `src/hip/`,
    its declarations listed in the module's `src/common.hpp`, and its mixin in the module's `src/ops.hpp`.
    For JIT, its launchers pass `jitLaunch()` the name expression of the instance they launch, and its
-   `<family>JitInstances()` lists every such name. Add `<module>/<family>` to `_accel_families` in
-   `modules/core/CMakeLists.txt`; this generates its embedded source, its runtime lookup entry and the
-   includes of its launchers together. An unknown family or instance is an assertion failure.
+   `<family>JitInstances()` names the instances compiled together with each of them. Add
+   `<module>/<family>` to `_accel_families` in `modules/core/CMakeLists.txt`; this generates its
+   embedded source, its runtime lookup entry and the includes of its launchers together. An unknown family or instance is an assertion failure.
 4. Write the body of each GPU kernel as a `__device__ __forceinline__` function that takes where it runs as a
    `ThreadContext2D` (block, thread, block size, grid size) and any shared memory as a pointer. The `__global__`
    kernel only builds that context with `currentThreadContext2D()`, declares the shared memory and calls the body.
@@ -273,7 +311,14 @@ transfers between devices. Its streams run work on a thread of their own, after 
 delay, so a missing wait shows up as wrong data, and work on freed memory or on another device's
 memory is counted. The `Core_Accel_GPU` tests run once for each GPU backend of the build (CUDA,
 HIP), on its first device when one is present, and `perf_accel.cpp` measures flip and transpose
-on the first CUDA or HIP device.
+on the first CUDA or HIP device, and normalize on the first HIP device. The `Core_Accel_GPU`
+normalize tests compare it with the CPU's own code (IPP off, as IPP sums floats in another order)
+for every depth, norm and output depth the kernels take, with and without a mask, in place and
+into regions. The `Imgproc_Accel` tests compare warpPerspective the same way, out of place and in
+place, on every device whose backend has imgproc operations (HIP), for every type, interpolation and
+border the kernels take. imgproc's `perf_accel.cpp` measures it on the first such device, with the
+host's cost per call (16x16 images) and a pipeline of warpPerspective and normalize waited for once.
+They fail when the CPU ran instead of the device.
 
 Run the GPU regressions in both modes on CUDA discrete GPUs, Jetson, and ROCm APUs. In addition to
 normal operation, run missing-compiler fallback in a fresh process (compiler failures are cached):

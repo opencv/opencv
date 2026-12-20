@@ -11,7 +11,12 @@
 // move elements of @p esz bytes as opaque groups of bytes, so one kernel serves every type of the same element size;
 // rows are @p sstep / @p dstep / @p step bytes apart.
 
+#include "opencv2/core/hal/interface.h"
+
 #include "flip.hpp"
 #include "transpose.hpp"
+#ifdef CV_ACCEL_GPU_HIP     // normalize has HIP kernels only
+#include "normalize.hpp"
+#endif
 
 #endif // OPENCV_NON_CPU_HAL_GPU_CORE_COMMON_HPP

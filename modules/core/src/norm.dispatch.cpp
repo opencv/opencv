@@ -7,6 +7,7 @@
 
 #include "precomp.hpp"
 #include "opencl_kernels_core.hpp"
+#include "opencv2/core/private/accel_backend.hpp"
 #include "stat.hpp"
 
 #include "norm.simd.hpp"
@@ -817,6 +818,45 @@ static bool ocl_normalize( InputArray _src, InputOutputArray _dst, InputArray _m
 }  // ocl_normalize
 #endif  // HAVE_OPENCL
 
+/* The device of a UMat input runs it when its backend can. A masked call keeps the output's other
+   values, so those of an output elsewhere stay there, and an output allocated on the device starts as
+   zeros, as the CPU's masked copy leaves one it allocates. */
+static bool accel_normalize(InputArray _src, InputOutputArray _dst, double a, double b, int norm_type, int rtype,
+                            InputArray _mask)
+{
+    // NORM_MINMAX rounds its scale to float for rtype CV_32F itself, not for a CV_32F type with channels
+    if (!_src.isUMat() || !_dst.isUMat() || _src.empty() || _src.dims() > 2 || !(_mask.empty() || _mask.isUMat()) ||
+        (CV_MAT_DEPTH(rtype) == CV_32F && rtype != CV_32F))
+        return false;
+    const UMat src = _src.getUMat(), mask = _mask.getUMat();
+    const accel::Device device = accel::getDevice(src);
+    const int dtype = CV_MAKETYPE(CV_MAT_DEPTH(rtype), src.channels());
+    if (device.empty() || !accel::outputUsable(_dst, device, src.size(), dtype))
+        return false;
+    UMat& dst = _dst.getUMatRef();
+    const bool reused = !dst.empty() && dst.dims == 2 && dst.size() == src.size() && dst.type() == dtype;
+    if (!mask.empty() && (accel::getDevice(mask) != device || (reused && accel::getDevice(dst) != device)))
+        return false;
+    accel::CoreOps* ops = device.ops<accel::CoreOps>("core");
+    if (_src.getObj() == _dst.getObj() && src.type() != dtype)
+    {
+        // in place with another type: a new buffer only when the device runs it, so the CPU still finds the input
+        UMat out;
+        out.createOn(device, src.size(), dtype);
+        if (!ops || !ops->normalize(src, out, a, b, norm_type, mask, true, device.threadStream()))
+            return false;
+        dst = out;
+        return true;
+    }
+    const bool fresh = !(reused && accel::getDevice(dst) == device);
+    dst.createOn(device, src.size(), dtype);
+    if (ops && ops->normalize(src, dst, a, b, norm_type, mask, fresh, device.threadStream()))
+        return true;
+    if (fresh && !mask.empty())
+        dst.setTo(Scalar::all(0));
+    return false;
+}
+
 void normalize(InputArray _src, InputOutputArray _dst, double a, double b,
                int norm_type, int rtype, InputArray _mask)
 {
@@ -827,6 +867,8 @@ void normalize(InputArray _src, InputOutputArray _dst, double a, double b,
 
     if( rtype < 0 )
         rtype = _dst.fixedType() ? _dst.depth() : depth;
+
+    CV_ACCEL_RUN(_src.isUMat(), accel_normalize(_src, _dst, a, b, norm_type, rtype, _mask))
 
     if( norm_type == NORM_MINMAX )
     {

@@ -46,13 +46,20 @@ bool runnable(const UMat& src, const UMat& dst)
 
 #include "flip.ops.hpp"
 #include "transpose.ops.hpp"
+#ifdef CV_ACCEL_GPU_HIP
+#include "normalize.ops.hpp"
+#endif
 
 namespace cv { namespace accel { namespace CV_GPU_NS {
 
 namespace {
 
 //! the core operations: one mixin per family
+#ifdef CV_ACCEL_GPU_HIP
+class GpuCoreOps CV_FINAL : public GpuNormalizeOps<GpuTransposeOps<GpuFlipOps<CoreOps> > > {};
+#else
 class GpuCoreOps CV_FINAL : public GpuTransposeOps<GpuFlipOps<CoreOps> > {};
+#endif
 
 } // namespace
 
