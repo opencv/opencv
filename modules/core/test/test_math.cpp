@@ -2757,6 +2757,52 @@ TEST(Core_SVD, flt)
     EXPECT_LE(cvtest::norm(B1, B, NORM_L2 + NORM_RELATIVE), FLT_EPSILON*10);
 }
 
+typedef testing::TestWithParam<std::tuple<cvtest::MatDepth, bool, int> > Core_SVBkSb;
+
+TEST_P(Core_SVBkSb, accuracy)
+{
+    const int depth = std::get<0>(GetParam());
+    const bool rankDeficient = std::get<1>(GetParam());
+    const int rhsColumns = std::get<2>(GetParam());
+
+    // Compact SVD of a 3-by-2 matrix with two orthonormal columns in U.
+    const Mat w64 = Mat_<double>({2, 1}, {4., rankDeficient ? 0. : 2.});
+    const Mat u64 = Mat_<double>({3, 2}, {0.6, 0., 0.8, 0., 0., 1.});
+    const Mat vt64 = Mat_<double>({2, 2}, {0., 1., -1., 0.});
+    Mat w, u, vt;
+    w64.convertTo(w, depth);
+    u64.convertTo(u, depth);
+    vt64.convertTo(vt, depth);
+
+    // Evaluate V * diag(w)^+ * U^T by hand, then apply it to the RHS when supplied.
+    Mat rhs, expected64;
+    if (rhsColumns == 0)
+    {
+        expected64 = Mat_<double>({2, 3}, {0., 0., -0.5, 0.15, 0.2, 0.});
+    }
+    else
+    {
+        const Mat rhs64 = Mat_<double>({3, 2}, {4., -8., 2., 6., 6., -2.});
+        rhs64.colRange(0, rhsColumns).convertTo(rhs, depth);
+        expected64 = Mat_<double>({2, 2}, {-3., 1., 1., 0.});
+        expected64 = expected64.colRange(0, rhsColumns);
+    }
+    if (rankDeficient)
+        expected64.row(0).setTo(0);
+
+    Mat expected, actual;
+    expected64.convertTo(expected, depth);
+    SVD::backSubst(w, u, vt, rhs, actual);
+
+    ASSERT_EQ(expected.size(), actual.size());
+    ASSERT_EQ(expected.type(), actual.type());
+    ASSERT_TRUE(checkRange(actual));
+    EXPECT_LE(cvtest::norm(actual, expected, NORM_INF), depth == CV_32F ? 1e-6 : 1e-12);
+}
+
+INSTANTIATE_TEST_CASE_P(/*nothing*/, Core_SVBkSb, testing::Combine(
+    testing::Values(CV_32F, CV_64F), testing::Bool(), testing::Values(0, 1, 2)));
+
 
 // TODO: eigenvv, invsqrt, cbrt, fastarctan, (round, floor, ceil(?)),
 
