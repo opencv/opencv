@@ -11,8 +11,10 @@
 // are constructed directly here.
 
 #include "common.hpp"
+#ifdef CV_ACCEL_GPU_HIP
 #include "tuning.ops.hpp"
 #include "heuristic/policy.hpp"
+#endif
 
 #include "core/src/ops.hpp"
 

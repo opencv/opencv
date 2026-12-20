@@ -39,11 +39,7 @@ typedef hipDeviceAttribute_t cvGpuDeviceAttr;
 #  define CV_GPU(name) cuda##name
 #  define CV_GPU_NS cuda_impl
 #  define CV_GPU_RUNTIME "cuda"
-#  define CV_GPU_TUNING_ENV "OPENCV_ACCEL_CUDA_TUNING"
-#  define CV_GPU_POLICY_ENV "OPENCV_ACCEL_CUDA_POLICY"
 #  define CV_GPU_ATTR_MAX_THREADS_PER_CU cudaDevAttrMaxThreadsPerMultiProcessor
-#  define CV_GPU_ATTR_CLOCK_RATE cudaDevAttrClockRate
-#  define CV_GPU_ATTR_MAX_BLOCKS_PER_CU cudaDevAttrMaxBlocksPerMultiprocessor
 #  define CV_GPU_ATTR_MAX_REGISTERS_PER_CU cudaDevAttrMaxRegistersPerMultiprocessor
 #  define CV_GPU_ATTR_MAX_SHARED_PER_CU cudaDevAttrMaxSharedMemoryPerMultiprocessor
 #  define CV_GPU_ATTR_L2_CACHE_SIZE cudaDevAttrL2CacheSize

@@ -162,7 +162,7 @@ public:
 The built-in CUDA and HIP backends register themselves. Backends stay registered for the life of the process. */
 CV_EXPORTS void registerBackend(const Ptr<Backend>& backend);
 
-/** @brief Backend::setTuning() of the backend named @p backend ("cuda", "hip"), for tests and tuning runs.
+/** @brief Backend::setTuning() of the backend named @p backend ("hip"), for tests and tuning runs.
 Work already queued keeps the launches it had. */
 CV_EXPORTS void setTuning(const String& backend, const String& spec);
 

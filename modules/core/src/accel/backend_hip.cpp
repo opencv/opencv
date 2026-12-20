@@ -27,10 +27,21 @@ public:
         {
             GpuDevice& d = *devs_[i];
             d.shared = d.prop.integrated && d.prop.canMapHostMemory;
+            describeDevice((int)i, d.prop);
         }
     }
 
     String name() const CV_OVERRIDE { return "hip"; }
+
+    void setTuning(const String& spec) CV_OVERRIDE
+    {
+        setKernelTuning(spec);
+    }
+
+    void setSelectionPolicy(const String& name, const String& config) CV_OVERRIDE
+    {
+        setKernelSelectionPolicy(name, config);
+    }
 };
 
 } // namespace

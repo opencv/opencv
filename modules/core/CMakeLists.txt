@@ -129,6 +129,12 @@ if(HAVE_CUDA OR HAVE_HIP)
   # the GPU backends of the non-CPU HAL (src/accel/gpu/) take their kernels and operations from non_cpu_hal/gpu/
   ocv_module_include_directories("${OpenCV_SOURCE_DIR}/non_cpu_hal")
 endif()
+if(HAVE_HIP)
+  set(_accel_heuristic_dir "${OpenCV_SOURCE_DIR}/non_cpu_hal/gpu/heuristic")
+  include("${_accel_heuristic_dir}/profiles.cmake")
+  ocv_generate_accel_calibration("${_accel_heuristic_dir}/profiles.csv"
+                                "${CMAKE_CURRENT_BINARY_DIR}/accel_calibration_profiles.hpp")
+endif()
 if(HAVE_SME_INTRINSICS)
   # Only the streaming-mode GEMM kernels are built with the SME flags.
   set_property(SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/src/gemm/gemm_sme.cpp APPEND_STRING PROPERTY COMPILE_FLAGS " ${CPU_SME_FLAGS_ON}")

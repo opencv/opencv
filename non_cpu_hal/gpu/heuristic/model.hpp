@@ -22,11 +22,10 @@ namespace cv { namespace accel { namespace CV_GPU_NS {
 namespace {
 
 /** @brief The calibrated efficiencies of an architecture: shares of the theoretical throughputs, and the costs the
-model cannot derive. An entry of profiles.hpp, fitted offline to measurements; the first, for an unknown GPU, holds
-conservative guesses. */
+model cannot derive. An entry of profiles.csv, with a HIP fallback for unfamiliar architectures. */
 struct Calibration
 {
-    const char* arch;                           // "sm_89", "gfx1151"; "cuda" or "hip" for an unknown GPU
+    const char* arch;                           // "gfx1151", for example, or "hip" for an unknown GPU
     double dram, cache, memInstr, shared, fp, integer;
     double launchUs, barrierCycles, blockCycles, workspaceUs;     // blockCycles: a unit's cost of starting a block
     double latencyCycles;                       // a global load's latency, which a thread's chain of loads waits
@@ -56,17 +55,10 @@ struct DeviceBasis
 //! FP32 and INT32 lanes per compute unit of @p d's architecture
 inline void archLanes(const DeviceInfo& d, double& fp, double& integer)
 {
-#ifdef CV_ACCEL_GPU_HIP
     // RDNA 3 and later (gfx11+) issue two FP32 operations per lane and clock
     const bool dualIssue = d.arch.compare(0, 4, "gfx1") == 0 && d.arch.size() >= 6 && d.computeMajor >= 11;
     fp = dualIssue ? 128 : 64;
     integer = 64;
-#else
-    // sm_86 and later: 128 FP32 lanes per multiprocessor, half of them also integer
-    const bool doubleFp = d.computeMajor > 8 || (d.computeMajor == 8 && d.computeMinor >= 6);
-    fp = doubleFp ? 128 : 64;
-    integer = 64;
-#endif
 }
 
 inline DeviceBasis deviceBasis(const DeviceInfo& d)

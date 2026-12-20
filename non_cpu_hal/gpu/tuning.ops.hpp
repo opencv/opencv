@@ -16,6 +16,7 @@
 #include <climits>
 #include <tuple>
 
+#include "tuning.hpp"
 #include "heuristic/cost.hpp"
 
 namespace cv { namespace accel { namespace CV_GPU_NS {
@@ -30,9 +31,9 @@ const int MAX_BLOCK_THREADS = 1024;
 struct DeviceInfo
 {
     int index = -1;
-    std::string name;                   // the runtime's name and the architecture, "NVIDIA GeForce RTX 4080 (sm_89)"
-    std::string arch;                   // "sm_89", "gfx1151"
-    int computeMajor = 0, computeMinor = 0;
+    std::string name;                   // the device's name and architecture
+    std::string arch;                   // "gfx1151", for example
+    int computeMajor = 0;
     int computeUnits = 0;               // multiprocessors or compute units
     int clockKHz = 0;                   // the peak clock of the compute units
     int warpSize = 32;
@@ -736,15 +737,10 @@ void describeDevice(int index, const cvGpuDeviceProp& p)
 {
     DeviceInfo d;
     d.index = index;
-#ifdef CV_ACCEL_GPU_HIP
     const std::string arch = p.gcnArchName;
     d.arch = arch.substr(0, arch.find(':'));
-#else
-    d.arch = cv::format("sm_%d%d", p.major, p.minor);
-#endif
     d.name = std::string(p.name) + " (" + d.arch + ")";
     d.computeMajor = p.major;
-    d.computeMinor = p.minor;
     d.computeUnits = p.multiProcessorCount;
     d.clockKHz = deviceAttribute(CV_GPU_ATTR_CLOCK_RATE, index);
     d.maxBlocksPerComputeUnit = deviceAttribute(CV_GPU_ATTR_MAX_BLOCKS_PER_CU, index);
