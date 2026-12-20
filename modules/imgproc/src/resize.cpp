@@ -3372,6 +3372,32 @@ static int computeResizeAreaTab( int ssize, int dsize, int cn, double scale, Dec
     return k;
 }
 
+static int computeResizeAreaUpTab(int ssize, int dsize, int cn, double scale,
+                                  double inv_scale, DecimateAlpha* tab)
+{
+    int k = 0;
+    for (int dx = 0; dx < dsize; dx++)
+    {
+        int sx = cvFloor(dx * scale);
+        float fx = (float)((dx + 1) - (sx + 1) * inv_scale);
+        fx = fx <= 0 ? 0.f : fx - cvFloor(fx);
+        if (sx >= ssize - 1)
+            fx = 0.f, sx = ssize - 1;
+
+        tab[k].di = dx * cn;
+        tab[k].si = sx * cn;
+        tab[k++].alpha = 1.f - fx;
+
+        if (fx > 0.f)
+        {
+            tab[k].di = dx * cn;
+            tab[k].si = (sx + 1) * cn;
+            tab[k++].alpha = fx;
+        }
+    }
+    return k;
+}
+
 #ifdef HAVE_OPENCL
 static void ocl_computeResizeAreaTabs(int ssize, int dsize, double scale, int * const map_tab,
                                       float * const alpha_tab, int * const ofs_tab)
@@ -3817,9 +3843,11 @@ void resize(int src_type,
         if( interpolation == INTER_LINEAR && is_area_fast && iscale_x == 2 && iscale_y == 2 )
             interpolation = INTER_AREA;
 
-        // true "area" interpolation is only implemented for the case (scale_x >= 1 && scale_y >= 1).
-        // In other cases it is emulated using some variant of bilinear interpolation
-        if( interpolation == INTER_AREA && scale_x >= 1 && scale_y >= 1 )
+        // Use area weights on shrinking axes and the fallback's two-tap weights
+        // on enlarging axes. Enlargement-only cases retain the fallback below.
+        if( interpolation == INTER_AREA &&
+            ((scale_x >= 1 && scale_y >= 1) ||
+             (scale_x > 1 && scale_y < 1) || (scale_y > 1 && scale_x < 1)) )
         {
             if( is_area_fast )
             {
@@ -3850,11 +3878,24 @@ void resize(int src_type,
             ResizeAreaFunc func = area_tab[depth];
             CV_Assert( func != 0 );
 
-            AutoBuffer<DecimateAlpha> _xytab((src_width + src_height)*2);
-            DecimateAlpha* xtab = _xytab.data(), *ytab = xtab + src_width*2;
+            AutoBuffer<DecimateAlpha> _xtab(std::max(src_width * 2, dsize.width * 2));
+            AutoBuffer<DecimateAlpha> _ytab(std::max(src_height * 2, dsize.height * 2));
+            DecimateAlpha* xtab = _xtab.data();
+            DecimateAlpha* ytab = _ytab.data();
 
-            int xtab_size = computeResizeAreaTab(src_width, dsize.width, cn, scale_x, xtab);
-            int ytab_size = computeResizeAreaTab(src_height, dsize.height, 1, scale_y, ytab);
+            int xtab_size;
+            if( scale_x >= 1 )
+                xtab_size = computeResizeAreaTab(src_width, dsize.width, cn, scale_x, xtab);
+            else
+                xtab_size = computeResizeAreaUpTab(
+                    src_width, dsize.width, cn, scale_x, inv_scale_x, xtab);
+
+            int ytab_size;
+            if( scale_y >= 1 )
+                ytab_size = computeResizeAreaTab(src_height, dsize.height, 1, scale_y, ytab);
+            else
+                ytab_size = computeResizeAreaUpTab(
+                    src_height, dsize.height, 1, scale_y, inv_scale_y, ytab);
 
             AutoBuffer<int> _tabofs(dsize.height + 1);
             int* tabofs = _tabofs.data();
