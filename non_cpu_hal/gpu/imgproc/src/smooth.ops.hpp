@@ -20,14 +20,6 @@ bool validKernel(const Mat& k, int type)
     return k.type() == type && k.isContinuous() && n % 2 == 1 && n <= kernels::GAUSSIAN_MAX_TAPS;
 }
 
-//! the shared memory a block may take on @p device
-size_t sharedBytesPerBlock(int device)
-{
-    int v = 0;
-    check(CV_GPU(DeviceGetAttribute)(&v, CV_GPU_ATTR_MAX_SHARED_PER_BLOCK, device), "DeviceGetAttribute");
-    return (size_t)v;
-}
-
 //! gaussianBlur, one of the ImgprocOps the module mixes together (ops.hpp)
 template<typename Base>
 struct GpuSmoothOps : Base
@@ -67,11 +59,10 @@ bool GpuSmoothOps<Base>::gaussianBlur(const UMat& src, UMat& dst, const Mat& kx,
     a.buf = 0;
     a.bstep = 0;
     UMat buf;
-    if (src.u == dst.u || kernels::gaussianBlurTileBytes(depth, cn, a.kyn) > sharedBytesPerBlock(s.device_))
+    if (src.u == dst.u || kernels::gaussianBlurTileBytes(depth, cn, a.kyn) > s.sharedMemPerBlock_)
     {
         // the row sums: 16 bits for CV_8U, else 32, in memory only the kernels touch
-        buf.createOn(getDevice(src), src.size(), CV_MAKETYPE(depth == CV_8U ? CV_16U : CV_32F, cn),
-                     USAGE_ALLOCATE_DEVICE_MEMORY);
+        buf.createOn(getDevice(src), src.size(), CV_MAKETYPE(tapType, cn), USAGE_ALLOCATE_DEVICE_MEMORY);
         a.buf = (unsigned char*)buf.handle(ACCESS_WRITE);
         a.bstep = buf.step[0];
     }

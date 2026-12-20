@@ -130,8 +130,9 @@ public:
 class GpuStream CV_FINAL : public Stream
 {
 public:
-    GpuStream(int device, unsigned int eventFlags, const std::shared_ptr<kernels::JitCache>& jit)
-        : device_(device), s_(0), eventFlags_(eventFlags), jit_(jit)
+    GpuStream(int device, unsigned int eventFlags, size_t sharedMemPerBlock,
+              const std::shared_ptr<kernels::JitCache>& jit)
+        : device_(device), s_(0), eventFlags_(eventFlags), sharedMemPerBlock_(sharedMemPerBlock), jit_(jit)
     {
         DeviceGuard g(device);
         check(CV_GPU(StreamCreateWithFlags)(&s_, CV_GPU(StreamNonBlocking)), "StreamCreateWithFlags");
@@ -160,6 +161,7 @@ public:
     const int device_;
     CV_GPU(Stream_t) s_;
     const unsigned int eventFlags_;
+    const size_t sharedMemPerBlock_;
     const std::shared_ptr<kernels::JitCache> jit_;
 };
 
@@ -179,6 +181,15 @@ GpuStream& gpuStreamOf(Stream& s)
     GpuStream* gs = dynamic_cast<GpuStream*>(&s);
     CV_Assert(gs && "accel(" CV_GPU_RUNTIME "): the stream belongs to another backend");
     return *gs;
+}
+
+CV_GPU(Error_t) copyRowsAsync(void* dst, size_t dstStep, const void* src, size_t srcStep,
+                              size_t widthBytes, size_t rows, CV_GPU(Stream_t) stream)
+{
+    // A contiguous region goes as one span. Memcpy2D refuses pitches above the device limit.
+    if (rows == 1 || (dstStep == widthBytes && srcStep == widthBytes))
+        return CV_GPU(MemcpyAsync)(dst, src, widthBytes * rows, CV_GPU(MemcpyDefault), stream);
+    return CV_GPU(Memcpy2DAsync)(dst, dstStep, src, srcStep, widthBytes, rows, CV_GPU(MemcpyDefault), stream);
 }
 
 void createModuleOps(std::map<std::string, Ptr<Ops> >& ops);
@@ -263,21 +274,15 @@ public:
         const void* sp = (const uchar*)src.handle + src.offset;
         GpuStream& s = gpuStreamOf(stream);
         DeviceGuard g(device);
-        // a contiguous region goes as one span: Memcpy2D refuses a pitch above cudaDevAttrMaxPitch
-        // (2 GiB), and map() passes a whole buffer as one row of its full size
-        if (rows == 1 || (dstStep == widthBytes && srcStep == widthBytes))
-            check(CV_GPU(MemcpyAsync)(d, sp, widthBytes * rows, CV_GPU(MemcpyDefault), s.s_),
-                  "MemcpyAsync");
-        else
-            check(CV_GPU(Memcpy2DAsync)(d, dstStep, sp, srcStep, widthBytes, rows,
-                                        CV_GPU(MemcpyDefault), s.s_), "Memcpy2DAsync");
+        check(copyRowsAsync(d, dstStep, sp, srcStep, widthBytes, rows, s.s_), "copyRowsAsync");
         if (kind != COPY_DEVICE_TO_DEVICE)
             s.synchronize();
     }
 
     Ptr<Stream> createStream(int device) CV_OVERRIDE
     {
-        return makePtr<GpuStream>(device, eventFlags(device), devs_[device]->jit);
+        return makePtr<GpuStream>(device, eventFlags(device), devs_[device]->prop.sharedMemPerBlock,
+                                  devs_[device]->jit);
     }
 
     Ops* ops(const char* module) CV_OVERRIDE

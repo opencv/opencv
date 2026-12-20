@@ -409,6 +409,15 @@ TEST(Imgproc_Accel, warpAffine_in_place_region_and_fallbacks)
         expected.copyTo(bigExpected(Rect(50, 70, 200, 160)));
         EXPECT_LE(warpMismatches(bigExpected, toHost(big)), 1e-3) << d.name() << " region";
 
+        Mat parent = randomImage(Size(220, 180), CV_8UC3);
+        const Rect srcRect(3, 5, 200, 160), dstRect(11, 13, 197, 157);
+        Mat parentExpected = parent.clone();
+        cv::warpAffine(parent(srcRect), parentExpected(dstRect), M, dstRect.size());
+        UMat parentOnDevice = parent.upload(d);
+        cv::warpAffine(parentOnDevice(srcRect), parentOnDevice(dstRect), M, dstRect.size());
+        EXPECT_TRUE(writtenByDevice(parentOnDevice));
+        EXPECT_LE(warpMismatches(parentExpected, toHost(parentOnDevice)), 1e-3) << d.name() << " overlapping regions";
+
         // no kernel for cubic interpolation: the CPU runs it, the output is still on the device
         UMat cubic;
         cv::warpAffine(src.upload(d), cubic, M, src.size(), INTER_CUBIC);
@@ -416,6 +425,14 @@ TEST(Imgproc_Accel, warpAffine_in_place_region_and_fallbacks)
         EXPECT_FALSE(writtenByDevice(cubic));
         cv::warpAffine(src, expected, M, src.size(), INTER_CUBIC);
         EXPECT_EQ(0, cvtest::norm(expected, toHost(cubic), NORM_INF)) << d.name() << " cubic";
+
+        const Mat twoChannelSrc = randomImage(src.size(), CV_8UC2);
+        UMat twoChannelDst;
+        cv::warpAffine(twoChannelSrc.upload(d), twoChannelDst, M, twoChannelSrc.size());
+        EXPECT_EQ(d, accel::getDevice(twoChannelDst));
+        EXPECT_FALSE(writtenByDevice(twoChannelDst));
+        cv::warpAffine(twoChannelSrc, expected, M, twoChannelSrc.size());
+        EXPECT_EQ(0, cvtest::norm(expected, toHost(twoChannelDst), NORM_INF)) << d.name() << " two channels";
 
         // BORDER_TRANSPARENT keeps what the output held, wherever it is
         Mat keep(src.size(), CV_8UC3, Scalar(1, 2, 3));

@@ -2653,12 +2653,13 @@ void cv::warpAffine( InputArray _src, OutputArray _dst,
         M[2] = b1; M[5] = b2;
     }
 
+    const Size dstSize = dsize.empty() ? _src.size() : dsize;
     CV_ACCEL_RUN(useAccel && borderType != BORDER_TRANSPARENT,
-                 accel::run(&accel::ImgprocOps::warpAffine, "imgproc", _src, _dst, dsize.empty() ? _src.size() : dsize,
+                 accel::run(&accel::ImgprocOps::warpAffine, "imgproc", _src, _dst, dstSize,
                             _src.type(), M, interpolation, borderType, borderValue))
 
     Mat src = _src.getMat();
-    _dst.create(dsize.empty() ? src.size() : dsize, src.type());
+    _dst.create(dstSize, src.type());
     Mat dst = _dst.getMat();
     if (dst.data == src.data)
         src = src.clone();

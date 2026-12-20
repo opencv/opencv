@@ -13,8 +13,8 @@ namespace cv { namespace accel { namespace CV_GPU_NS { namespace kernels {
 
 namespace {
 
-// the output pixels a thread computes, PX x PY, and the blocks, as sweeps on an RTX 4080 and a gfx1151 chose them: a
-// pixel per thread in the two passes, 2 x 4 pixels per thread of 16 x 16 blocks in the one pass, tiles of 32 x 64
+// PASS_PX and PASS_PY are launch tuning knobs for the two-pass kernels. Sweeps on an RTX 4080 and a
+// gfx1151 chose one pixel per thread there and 2 x 4 pixels per thread in the tiled kernel.
 const int PASS_PX = 1, PASS_PY = 1;
 const int TILE_BLOCK_X = 16, TILE_BLOCK_Y = 16, TILE_PX = 2, TILE_PY = 4;
 
@@ -39,8 +39,8 @@ struct BlurPassArgs
     int border;
 };
 
-//! the taps of the tiled kernel, in whole 32-bit words: with 16-bit ones in its arguments, gfx1151 code read some
-//! taps of the second row of a patch from the wrong address
+//! Work around a HIP/Clang miscompile on gfx1151: 16-bit taps in kernel arguments led to incorrect tap
+//! loads for the second row of a patch. Store these taps in 32-bit words.
 template<typename K> struct TapWord { typedef K type; };
 template<> struct TapWord<unsigned short> { typedef unsigned type; };
 

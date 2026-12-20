@@ -260,8 +260,9 @@ if (accel_flip(_src, _dst, flip_mode))
    for a UMat input. The operation takes the prepared arguments used by the CPU HAL:
 
 ```cpp
+const Size dstSize = dsize.empty() ? _src.size() : dsize;
 CV_ACCEL_RUN(useAccel && borderType != BORDER_TRANSPARENT,
-             accel::run(&accel::ImgprocOps::warpAffine, "imgproc", _src, _dst, dsize.empty() ? _src.size() : dsize,
+             accel::run(&accel::ImgprocOps::warpAffine, "imgproc", _src, _dst, dstSize,
                         _src.type(), M, interpolation, borderType, borderValue))
 ```
 
@@ -271,7 +272,8 @@ CV_ACCEL_RUN(useAccel && borderType != BORDER_TRANSPARENT,
    For JIT, its launchers pass `jitLaunch()` the name expression of the instance they launch, and its
    `<family>JitInstances()` names the instances compiled together with each of them. Add
    `<module>/<family>` to `_accel_families` in `modules/core/CMakeLists.txt`; this generates its
-   embedded source, its runtime lookup entry and the includes of its launchers together. An unknown family or instance is an assertion failure.
+   embedded source, its runtime lookup entry and the includes of its launchers together. An unknown
+   family or instance is an assertion failure.
 4. Write the body of each GPU kernel as a `__device__ __forceinline__` function that takes where it runs as a
    `ThreadContext2D` (block, thread, block size, grid size) and any shared memory as a pointer. The `__global__`
    kernel only builds that context with `currentThreadContext2D()`, declares the shared memory and calls the body.

@@ -13,12 +13,6 @@ namespace cv { namespace accel { namespace CV_GPU_NS { namespace kernels {
 
 namespace {
 
-//! cv::InterpolationFlags, which core does not see
-enum { INTER_NEAREST = 0, INTER_LINEAR = 1 };
-
-//! the output pixels a thread computes, PX x PY: 1 x 1 was the best default on an RTX 4080 and a gfx1151
-const int WARP_PX = 1, WARP_PY = 1;
-
 //! warpAffine's work as its kernel takes it (warpAffine() in warp.hpp)
 struct WarpAffineArgs
 {
@@ -66,7 +60,7 @@ __device__ inline void sampleLinear(const WarpAffineArgs& a, float sx, float sy,
     }
 }
 
-//! output pixel (@p x, @p y) before it is stored, so that a fused kernel can use it without writing an image
+//! output pixel (@p x, @p y) before conversion to the destination depth
 template<typename T, int CN>
 __device__ __forceinline__ Pixel<CN> warpAffineAt(const WarpAffineArgs& a, int x, int y)
 {
@@ -81,40 +75,25 @@ __device__ __forceinline__ Pixel<CN> warpAffineAt(const WarpAffineArgs& a, int x
     return p;
 }
 
-// a thread computes PX x PY output pixels
-template<typename T, int CN, int PX, int PY>
+template<typename T, int CN>
 __device__ __forceinline__ void warpAffineDevice(const WarpAffineArgs& a, const ThreadContext2D& ctx)
 {
     const int drows = a.drows, dcols = a.dcols;     // copies: stores through out would make the compiler reload a
-    const int x0 = (int)(ctx.blockX * ctx.blockSizeX + ctx.threadX) * PX;
-    if (x0 >= dcols)
+    const int x = (int)(ctx.blockX * ctx.blockSizeX + ctx.threadX);
+    if (x >= dcols)
         return;
-    for (unsigned y0 = (ctx.blockY * ctx.blockSizeY + ctx.threadY) * PY; y0 < (unsigned)drows;
-         y0 += ctx.gridSizeY * ctx.blockSizeY * PY)
+    for (unsigned y = ctx.blockY * ctx.blockSizeY + ctx.threadY; y < (unsigned)drows;
+         y += ctx.gridSizeY * ctx.blockSizeY)
     {
-#pragma unroll
-        for (int m = 0; m < PY; m++)
-        {
-            const unsigned y = y0 + m;
-            if (y >= (unsigned)drows)
-                break;
-            T* out = (T*)(a.dst + (size_t)y * a.dstep) + x0 * CN;
-#pragma unroll
-            for (int i = 0; i < PX; i++)
-            {
-                const int x = x0 + i;
-                if (x >= dcols)
-                    break;
-                storePixel<T, CN>(out + i * CN, warpAffineAt<T, CN>(a, x, (int)y));
-            }
-        }
+        T* out = (T*)(a.dst + (size_t)y * a.dstep) + x * CN;
+        storePixel<T, CN>(out, warpAffineAt<T, CN>(a, x, (int)y));
     }
 }
 
-template<typename T, int CN, int PX, int PY>
+template<typename T, int CN>
 __global__ void warpAffineKernel(WarpAffineArgs a)
 {
-    warpAffineDevice<T, CN, PX, PY>(a, currentThreadContext2D());
+    warpAffineDevice<T, CN>(a, currentThreadContext2D());
 }
 
 #endif // !CV_ACCEL_GPU_JIT_HOST
@@ -123,7 +102,7 @@ __global__ void warpAffineKernel(WarpAffineArgs a)
 //! the name expression of warpAffineKernel for elements of @p type with @p cn channels
 inline std::string warpAffineName(const char* type, int cn)
 {
-    return jitKernel("warpAffineKernel", format("%s, %d, %d, %d", type, cn, WARP_PX, WARP_PY));
+    return jitKernel("warpAffineKernel", format("%s, %d", type, cn));
 }
 #endif
 
@@ -133,13 +112,13 @@ template<typename T, int CN>
 CV_GPU(Error_t) warpAffineN(WarpAffineArgs& a, CV_GPU(Stream_t) s, JitCache* jit)
 {
     void* args[] = { &a };
-    const dim3 g = grid(a.drows, a.dcols, BLOCK_X * WARP_PX, BLOCK_Y * WARP_PY), b(BLOCK_X, BLOCK_Y);
+    const dim3 g = grid(a.drows, a.dcols, BLOCK_X, BLOCK_Y), b(BLOCK_X, BLOCK_Y);
 #ifdef CV_ACCEL_GPU_JIT_HOST
     static const std::string name = warpAffineName(jitTypeName<T>(), CN);
     return jitLaunch(jit, "warp", name, g, b, args, s);
 #else
     (void)jit;
-    return CV_GPU(LaunchKernel)((const void*)warpAffineKernel<T, CN, WARP_PX, WARP_PY>, g, b, args, 0, s);
+    return CV_GPU(LaunchKernel)((const void*)warpAffineKernel<T, CN>, g, b, args, 0, s);
 #endif
 }
 
