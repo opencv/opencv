@@ -278,15 +278,12 @@ void Cloning::poissonSolver(const Mat &img, Mat &laplacianX , Mat &laplacianY, M
     solve(img,mod_diff,result);
 }
 
-void Cloning::initVariables(const Mat &destination, const Mat &binaryMask)
+void Cloning::initVariables(const Mat &destination)
 {
     destinationGradientX = Mat(destination.size(),CV_32FC3);
     destinationGradientY = Mat(destination.size(),CV_32FC3);
     patchGradientX = Mat(destination.size(),CV_32FC3);
     patchGradientY = Mat(destination.size(),CV_32FC3);
-
-    binaryMaskFloat = Mat(binaryMask.size(),CV_32FC1);
-    binaryMaskFloatInverted = Mat(binaryMask.size(),CV_32FC1);
 
     //init of the filters used in the dst
     const int w = destination.cols;
@@ -302,15 +299,20 @@ void Cloning::initVariables(const Mat &destination, const Mat &binaryMask)
         filter_Y[j] = 2.0f * (float)std::cos(scale * (j + 1));
 }
 
-void Cloning::computeDerivatives(const Mat& destination, const Mat &patch, Mat &binaryMask)
+void Cloning::computeDerivatives(const Mat& destination, const Mat& patch)
 {
-    initVariables(destination, binaryMask);
+    initVariables(destination);
 
     computeGradientX(destination, destinationGradientX);
     computeGradientY(destination, destinationGradientY);
 
     computeGradientX(patch, patchGradientX);
     computeGradientY(patch, patchGradientY);
+}
+
+void Cloning::prepareLocalEdit(const Mat& destination, const Mat& patch, Mat& binaryMask)
+{
+    computeDerivatives(destination, patch);
 
     Mat Kernel(Size(3, 3), CV_8UC1);
     Kernel.setTo(Scalar(1));
@@ -377,81 +379,55 @@ void Cloning::evaluate(const Mat &I, Mat &wmask, const Mat &cloned)
     merge(output,cloned);
 }
 
-void Cloning::normalClone(const Mat &destination, const Mat &patch, Mat &binaryMask, Mat &cloned, int flag)
+void Cloning::normalClone(const Mat &destination, const Mat &patch, const Mat &binaryMask, Mat &cloned, int flag)
 {
-    const int w = destination.cols;
-    const int h = destination.rows;
-    const int channel = destination.channels();
-    const int n_elem_in_line = w * channel;
+    Mat gray;
+    if (flag == MONOCHROME_TRANSFER || flag == MONOCHROME_TRANSFER_WIDE)
+        cvtColor(patch, gray, COLOR_BGR2GRAY);
+    computeDerivatives(destination, gray.empty() ? patch : gray);
 
-    computeDerivatives(destination,patch,binaryMask);
-
-    switch(flag)
+    const bool mixed = flag == MIXED_CLONE || flag == MIXED_CLONE_WIDE;
+    for (int y = 0; y < binaryMask.rows; ++y)
     {
-        case NORMAL_CLONE:
-        case NORMAL_CLONE_WIDE:
-            arrayProduct(patchGradientX, binaryMaskFloat, patchGradientX);
-            arrayProduct(patchGradientY, binaryMaskFloat, patchGradientY);
-            break;
+        const uchar* mask = binaryMask.ptr<uchar>(y);
+        const uchar* below = y + 1 < binaryMask.rows ? binaryMask.ptr<uchar>(y + 1) : nullptr;
+        Vec3f* px = patchGradientX.ptr<Vec3f>(y);
+        Vec3f* py = patchGradientY.ptr<Vec3f>(y);
+        Vec3f* dx = destinationGradientX.ptr<Vec3f>(y);
+        Vec3f* dy = destinationGradientY.ptr<Vec3f>(y);
 
-        case MIXED_CLONE:
-        case MIXED_CLONE_WIDE:
+        for (int x = 0; x < binaryMask.cols; ++x)
         {
-            AutoBuffer<int> maskIndices(n_elem_in_line);
-            for (int i = 0; i < n_elem_in_line; ++i)
-                maskIndices[i] = i / channel;
-
-            for(int i=0;i < h; i++)
+            // Each forward difference needs only its two endpoints. Exclude edges
+            // into the zero-filled part of the patch without shrinking the whole mask.
+            const uchar right = x + 1 < binaryMask.cols ? mask[x + 1] : 0;
+            const float wx = std::min(mask[x], right) * (1.f / 255.f);
+            const float wy = below ? std::min(mask[x], below[x]) * (1.f / 255.f) : 0.f;
+            for (int c = 0; c < 3; ++c)
             {
-                float * patchXLinePtr = patchGradientX.ptr<float>(i);
-                float * patchYLinePtr = patchGradientY.ptr<float>(i);
-                const float * destinationXLinePtr = destinationGradientX.ptr<float>(i);
-                const float * destinationYLinePtr = destinationGradientY.ptr<float>(i);
-                const float * binaryMaskLinePtr = binaryMaskFloat.ptr<float>(i);
-
-                for(int j=0; j < n_elem_in_line; j++)
+                // Ignore unsupported directions in the mixed gradient comparison too.
+                if (mixed && std::abs(wx * px[x][c] - wy * py[x][c]) <=
+                             std::abs(wx * dx[x][c] - wy * dy[x][c]))
                 {
-                    int maskIndex = maskIndices[j];
-
-                    if(abs(patchXLinePtr[j] - patchYLinePtr[j]) >
-                       abs(destinationXLinePtr[j] - destinationYLinePtr[j]))
-                    {
-                        patchXLinePtr[j] *= binaryMaskLinePtr[maskIndex];
-                        patchYLinePtr[j] *= binaryMaskLinePtr[maskIndex];
-                    }
-                    else
-                    {
-                        patchXLinePtr[j] = destinationXLinePtr[j]
-                            * binaryMaskLinePtr[maskIndex];
-                        patchYLinePtr[j] = destinationYLinePtr[j]
-                            * binaryMaskLinePtr[maskIndex];
-                    }
+                    px[x][c] = py[x][c] = 0.f;
+                    continue;
                 }
+                px[x][c] *= wx;
+                py[x][c] *= wy;
+                dx[x][c] *= 1.f - wx;
+                dy[x][c] *= 1.f - wy;
             }
         }
-        break;
-
-        case MONOCHROME_TRANSFER:
-        case MONOCHROME_TRANSFER_WIDE:
-            Mat gray;
-            cvtColor(patch, gray, COLOR_BGR2GRAY );
-
-            computeGradientX(gray,patchGradientX);
-            computeGradientY(gray,patchGradientY);
-
-            arrayProduct(patchGradientX, binaryMaskFloat, patchGradientX);
-            arrayProduct(patchGradientY, binaryMaskFloat, patchGradientY);
-        break;
-
     }
 
-    evaluate(destination,binaryMask,cloned);
+    poisson(destination);
+    merge(output, cloned);
 }
 
 void Cloning::localColorChange(Mat &I, Mat &mask, Mat &wmask, Mat &cloned, float red_mul=1.0,
                                  float green_mul=1.0, float blue_mul=1.0)
 {
-    computeDerivatives(I,mask,wmask);
+    prepareLocalEdit(I, mask, wmask);
 
     arrayProduct(patchGradientX,binaryMaskFloat, patchGradientX);
     arrayProduct(patchGradientY,binaryMaskFloat, patchGradientY);
@@ -465,7 +441,7 @@ void Cloning::illuminationChange(Mat &I, Mat &mask, Mat &wmask, Mat &cloned, flo
 {
     CV_INSTRUMENT_REGION();
 
-    computeDerivatives(I,mask,wmask);
+    prepareLocalEdit(I, mask, wmask);
 
     arrayProduct(patchGradientX,binaryMaskFloat, patchGradientX);
     arrayProduct(patchGradientY,binaryMaskFloat, patchGradientY);
@@ -491,7 +467,7 @@ void Cloning::illuminationChange(Mat &I, Mat &mask, Mat &wmask, Mat &cloned, flo
 void Cloning::textureFlatten(Mat &I, Mat &mask, Mat &wmask, float low_threshold,
         float high_threshold, int kernel_size, Mat &cloned)
 {
-    computeDerivatives(I,mask,wmask);
+    prepareLocalEdit(I, mask, wmask);
 
     Mat out;
     Canny(mask,out,low_threshold,high_threshold,kernel_size);

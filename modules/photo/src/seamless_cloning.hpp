@@ -53,15 +53,16 @@ namespace cv
     class Cloning
     {
         public:
-            void normalClone(const cv::Mat& destination, const cv::Mat &mask, cv::Mat &wmask, cv::Mat &cloned, int flag);
+            void normalClone(const cv::Mat& destination, const cv::Mat &patch, const cv::Mat &binaryMask, cv::Mat &cloned, int flag);
             void illuminationChange(cv::Mat &I, cv::Mat &mask, cv::Mat &wmask, cv::Mat &cloned, float alpha, float beta);
             void localColorChange(cv::Mat &I, cv::Mat &mask, cv::Mat &wmask, cv::Mat &cloned, float red_mul, float green_mul, float blue_mul);
             void textureFlatten(cv::Mat &I, cv::Mat &mask, cv::Mat &wmask, float low_threshold, float high_threhold, int kernel_size, cv::Mat &cloned);
 
         protected:
 
-            void initVariables(const cv::Mat &destination, const cv::Mat &binaryMask);
-            void computeDerivatives(const cv::Mat &destination, const cv::Mat &patch, cv::Mat &binaryMask);
+            void initVariables(const cv::Mat &destination);
+            void computeDerivatives(const cv::Mat &destination, const cv::Mat &patch);
+            void prepareLocalEdit(const cv::Mat &destination, const cv::Mat &patch, cv::Mat &binaryMask);
             void scalarProduct(cv::Mat mat, float r, float g, float b);
             void poisson(const cv::Mat &destination);
             void evaluate(const cv::Mat &I, cv::Mat &wmask, const cv::Mat &cloned);
