@@ -1412,6 +1412,14 @@ void ONNXImporter2::parseCustomLayer(LayerParams& layerParams, const opencv_onnx
     std::string& layer_type = layerParams.type;
     const std::string& layer_type_domain = node_proto.has_domain() ? node_proto.domain() : std::string();
 
+    if (!layer_type_domain.empty() && layer_type_domain != str_domain_ai_onnx)
+    {
+        static const bool includeDomainName =
+            utils::getConfigurationParameterBool("OPENCV_DNN_CUSTOM_ONNX_TYPE_INCLUDE_DOMAIN_NAME", true);
+        if (includeDomainName)
+            layer_type = layer_type_domain + "." + layer_type;
+    }
+
     if (!LayerFactory::isLayerRegistered(layer_type))
     {
         CV_LOG_INFO(NULL, "DNN/ONNX: unknown node type '" << layer_type

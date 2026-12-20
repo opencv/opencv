@@ -4470,4 +4470,190 @@ TEST(Test_ONNX_importer, read_bool_tensor_int32_graph)
     EXPECT_EQ(out.ptr<bool>()[1], true);
     EXPECT_EQ(out.ptr<bool>()[2], false);
 }
+
+// Minimal protobuf writer for one-node ONNX models, so the custom-domain tests
+// below need no opencv_extra data.
+static void onnxPutVarint(std::vector<uchar>& buf, uint64_t v)
+{
+    for (; v >= 0x80; v >>= 7)
+        buf.push_back((uchar)(v | 0x80));
+    buf.push_back((uchar)v);
+}
+
+static void onnxPutInt(std::vector<uchar>& buf, int field, int64_t v)
+{
+    onnxPutVarint(buf, (uint64_t)field << 3);
+    onnxPutVarint(buf, (uint64_t)v);
+}
+
+static void onnxPutBytes(std::vector<uchar>& buf, int field, const std::vector<uchar>& bytes)
+{
+    onnxPutVarint(buf, ((uint64_t)field << 3) | 2);
+    onnxPutVarint(buf, bytes.size());
+    buf.insert(buf.end(), bytes.begin(), bytes.end());
+}
+
+static void onnxPutString(std::vector<uchar>& buf, int field, const std::string& s)
+{
+    onnxPutBytes(buf, field, std::vector<uchar>(s.begin(), s.end()));
+}
+
+// ValueInfoProto for a float tensor of shape [1, 4].
+static std::vector<uchar> onnxFloatValueInfo(const std::string& name)
+{
+    std::vector<uchar> shape, tensor, type, info;
+    for (int i = 0; i < 2; i++)
+    {
+        std::vector<uchar> dim;
+        onnxPutInt(dim, 1, i == 0 ? 1 : 4);           // Dimension.dim_value
+        onnxPutBytes(shape, 1, dim);                   // TensorShapeProto.dim
+    }
+    onnxPutInt(tensor, 1, 1);                          // Tensor.elem_type = FLOAT
+    onnxPutBytes(tensor, 2, shape);                    // Tensor.shape
+    onnxPutBytes(type, 1, tensor);                     // TypeProto.tensor_type
+    onnxPutString(info, 1, name);                      // ValueInfoProto.name
+    onnxPutBytes(info, 2, type);                       // ValueInfoProto.type
+    return info;
+}
+
+// Model with a single node domain::op_type(X) -> Y, or () -> Y when withInput is false.
+static std::vector<uchar> makeOneNodeOnnxModel(const std::string& domain, const std::string& op_type,
+                                               bool withInput)
+{
+    std::vector<uchar> node, graph, opset, model;
+    if (withInput)
+        onnxPutString(node, 1, "X");                   // NodeProto.input
+    onnxPutString(node, 2, "Y");                       // NodeProto.output
+    onnxPutString(node, 3, "n0");                      // NodeProto.name
+    onnxPutString(node, 4, op_type);                   // NodeProto.op_type
+    if (!domain.empty())
+        onnxPutString(node, 7, domain);                // NodeProto.domain
+
+    onnxPutBytes(graph, 1, node);                      // GraphProto.node
+    onnxPutString(graph, 2, "g");                      // GraphProto.name
+    if (withInput)
+        onnxPutBytes(graph, 11, onnxFloatValueInfo("X")); // GraphProto.input
+    onnxPutBytes(graph, 12, onnxFloatValueInfo("Y"));  // GraphProto.output
+
+    onnxPutInt(model, 1, 9);                           // ModelProto.ir_version
+    onnxPutString(model, 2, "opencv_test");            // ModelProto.producer_name
+    onnxPutBytes(model, 7, graph);                     // ModelProto.graph
+    onnxPutInt(opset, 2, 18);                          // default domain, opset 18
+    onnxPutBytes(model, 8, opset);                     // ModelProto.opset_import
+    if (!domain.empty())
+    {
+        opset.clear();
+        onnxPutString(opset, 1, domain);
+        onnxPutInt(opset, 2, 1);
+        onnxPutBytes(model, 8, opset);
+    }
+    return model;
+}
+
+static bool onnxCustomDomainPrefixEnabled()
+{
+    return utils::getConfigurationParameterBool("OPENCV_DNN_CUSTOM_ONNX_TYPE_INCLUDE_DOMAIN_NAME", true);
+}
+
+// A custom-domain op is looked up as "<domain>.<op_type>". Before that, a
+// zero-input com.example::InstanceNormalization reached the built-in layer,
+// skipped the ai.onnx parser's input check and crashed during import.
+TEST(Test_ONNX_importer, custom_domain_op_named_like_builtin_is_refused)
+{
+    if (!onnxCustomDomainPrefixEnabled())
+        throw SkipTestException("OPENCV_DNN_CUSTOM_ONNX_TYPE_INCLUDE_DOMAIN_NAME is disabled");
+
+    const char* const ops[] = {
+        "InstanceNormalization", "GroupNormalization", "Concat2", "Einsum", "OneHot"
+    };
+    for (const char* op : ops)
+    {
+        SCOPED_TRACE(op);
+        const std::vector<uchar> model = makeOneNodeOnnxModel("com.example", op, false);
+
+        Net net;
+        ASSERT_NO_THROW(net = readNetFromONNX(model));
+        EXPECT_TRUE(net.empty());
+
+        try
+        {
+            net.setInput(Mat(1, 4, CV_32F, Scalar(1)));
+            ADD_FAILURE() << "setInput() did not throw on a refused model";
+        }
+        catch (const cv::Exception& e)
+        {
+            EXPECT_NE(std::string(e.what()).find(std::string("com.example.") + op), std::string::npos)
+                << e.what();
+        }
+    }
+}
+
+class CustomDomainTestLayer CV_FINAL : public Layer
+{
+public:
+    CustomDomainTestLayer(const LayerParams& params) : Layer(params) {}
+
+    static Ptr<Layer> create(LayerParams& params)
+    {
+        return makePtr<CustomDomainTestLayer>(params);
+    }
+
+    bool getMemoryShapes(const std::vector<MatShape>& inputs, const int,
+                         std::vector<MatShape>& outputs, std::vector<MatShape>&) const CV_OVERRIDE
+    {
+        outputs.assign(1, inputs[0]);
+        return false;
+    }
+
+    void forward(InputArrayOfArrays inputs_arr, OutputArrayOfArrays outputs_arr, OutputArrayOfArrays) CV_OVERRIDE
+    {
+        std::vector<Mat> inputs, outputs;
+        inputs_arr.getMatVector(inputs);
+        outputs_arr.getMatVector(outputs);
+        inputs[0].convertTo(outputs[0], CV_32F, 1.0, 1.0);
+    }
+};
+
+struct CustomDomainTestLayerRegistration
+{
+    std::string type;
+    explicit CustomDomainTestLayerRegistration(const std::string& type_) : type(type_)
+    {
+        LayerFactory::registerLayer(type, CustomDomainTestLayer::create);
+    }
+    ~CustomDomainTestLayerRegistration() { LayerFactory::unregisterLayer(type); }
+};
+
+TEST(Test_ONNX_importer, custom_domain_op_uses_qualified_registration)
+{
+    if (!onnxCustomDomainPrefixEnabled())
+        throw SkipTestException("OPENCV_DNN_CUSTOM_ONNX_TYPE_INCLUDE_DOMAIN_NAME is disabled");
+
+    const float inputData[] = {1.f, 2.f, 3.f, 4.f};
+    const float expectedData[] = {2.f, 3.f, 4.f, 5.f};
+    const Mat input = Mat(1, 4, CV_32F, (void*)inputData).clone();
+    const Mat expected = Mat(1, 4, CV_32F, (void*)expectedData).clone();
+
+    {
+        CustomDomainTestLayerRegistration reg("com.example.CustomDomainTestOp");
+        Net net = readNetFromONNX(makeOneNodeOnnxModel("com.example", "CustomDomainTestOp", true));
+        ASSERT_FALSE(net.empty());
+        net.setInput(input);
+        Mat out = net.forward();
+        EXPECT_EQ(0, cvtest::norm(out.reshape(1, 1), expected, NORM_INF));
+    }
+    {
+        // A bare registration still serves default-domain nodes, but not custom-domain ones.
+        CustomDomainTestLayerRegistration reg("CustomDomainTestOp");
+        Net net;
+        ASSERT_NO_THROW(net = readNetFromONNX(makeOneNodeOnnxModel("com.example", "CustomDomainTestOp", true)));
+        EXPECT_TRUE(net.empty());
+
+        net = readNetFromONNX(makeOneNodeOnnxModel("", "CustomDomainTestOp", true));
+        ASSERT_FALSE(net.empty());
+        net.setInput(input);
+        Mat out = net.forward();
+        EXPECT_EQ(0, cvtest::norm(out.reshape(1, 1), expected, NORM_INF));
+    }
+}
 }} // namespace
