@@ -14,7 +14,9 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
 #include <deque>
+#include <fstream>
 #include <functional>
 #include <map>
 #include <mutex>
@@ -1402,6 +1404,88 @@ INSTANTIATE_TEST_CASE_P(CUDA, Core_Accel_GPU, testing::Values(std::string("cuda"
 #endif
 #ifdef HAVE_HIP
 INSTANTIATE_TEST_CASE_P(HIP, Core_Accel_GPU, testing::Values(std::string("hip")));
+
+TEST(Core_Accel_HIP, flip_uses_manual_and_heuristic_tuning)
+{
+    const accel::Device device = gpuDevice("hip");
+    accel::CoreOps* ops = device.ops<accel::CoreOps>("core");
+    ASSERT_TRUE(ops != nullptr);
+    const std::string path = cv::tempfile(".tsv");
+    struct Restore
+    {
+        const std::string& path;
+        ~Restore()
+        {
+            try
+            {
+                accel::setSelectionPolicy("hip", "default");
+                accel::setTuning("hip", "");
+            }
+            catch (const cv::Exception& e)
+            {
+                ADD_FAILURE() << e.what();
+            }
+            std::remove(path.c_str());
+        }
+    } restore = { path };
+
+    const Mat src = randomMat(Size(97, 129), CV_8UC4);
+    UMat input = src.upload(device), dst;
+    dst.createOn(device, src.size(), src.type());
+    accel::Stream& stream = device.threadStream();
+    Mat expected;
+    cv::flip(src, expected, -1);
+
+    accel::setTuning("hip", "flip@8UC4:block=16x8x2");
+    EXPECT_THROW(ops->flip(input, dst, -1, stream), cv::Exception);
+    accel::setTuning("hip", "flip@8UC4:block=16x16");
+    ASSERT_TRUE(ops->flip(input, dst, -1, stream));
+    ASSERT_TRUE(ops->flip(input, input, -1, stream));
+    accel::synchronize(device);
+    EXPECT_EQ(0, cvtest::norm(expected, toHost(dst), NORM_INF));
+    EXPECT_EQ(0, cvtest::norm(expected, toHost(input), NORM_INF));
+
+    // The manual entry above targets 8UC4, so 8UC1 is selected by the heuristic.
+    const Mat gray = randomMat(src.size(), CV_8UC1);
+    input = gray.upload(device);
+    dst.createOn(device, gray.size(), gray.type());
+    cv::flip(gray, expected, -1);
+
+    const struct
+    {
+        const char* options;
+        int newRanks;
+    } cases[] = {
+        { "", 1 },
+        { ",topK=3", 3 },
+        { ",topK=3,reuse=0", 6 },
+    };
+
+    int expectedRanks = 0;
+    for (const auto& test : cases)
+    {
+        const std::string config = "trust=all,dump=" + path + test.options;
+        SCOPED_TRACE(config);
+        accel::setSelectionPolicy("hip", "heuristic", config);
+        ASSERT_TRUE(ops->flip(input, dst, -1, stream));
+        ASSERT_TRUE(ops->flip(input, dst, -1, stream));
+        accel::synchronize(device);
+        EXPECT_EQ(0, cvtest::norm(expected, toHost(dst), NORM_INF));
+
+        // Each new policy starts with an empty cache. Only reuse=0 ranks the second identical launch.
+        std::ifstream dump(path);
+        ASSERT_TRUE(dump.is_open());
+        int headers = 0, ranked = 0;
+        for (std::string line; std::getline(dump, line);)
+        {
+            headers += line.find("kind\tkernel\t") == 0;
+            ranked += line.find("ranked\tflip\t") == 0;
+        }
+        expectedRanks += test.newRanks;
+        EXPECT_EQ(1, headers);
+        EXPECT_EQ(expectedRanks, ranked);
+    }
+}
 #endif
 
 #endif // HAVE_CUDA || HAVE_HIP

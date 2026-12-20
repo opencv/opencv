@@ -211,6 +211,20 @@ Compilation and load failures are cached and warn once per family/device before 
 launch errors retain the runtime's error code. Devices live as long as the process, and so do their
 modules.
 
+### HIP flip launch tuning
+
+The HIP backend can vary the block shape of the existing flip kernels. A manual setting such as
+`OPENCV_ACCEL_HIP_TUNING=flip:block=16x16` uses that block for both in-place and out-of-place flips.
+The same setting can be applied with `cv::accel::setTuning("hip", "flip:block=16x16")` from
+`opencv2/core/private/accel_backend.hpp`.
+
+The checked-in CSV profile is a placeholder with no trusted kernels. To try the heuristic and record
+up to three choices by predicted cost, set
+`OPENCV_ACCEL_HIP_POLICY=heuristic:trust=all,topK=3,dump=flip.tsv`.
+`topK` defaults to one. The TSV records the selected launch at rank one and any requested alternatives
+after it. A later launch that reuses a cached choice adds no rows. Add `reuse=0` to record a new
+ranking on every heuristic launch. Manual settings take precedence when both are configured.
+
 Adding an operation
 -------------------
 

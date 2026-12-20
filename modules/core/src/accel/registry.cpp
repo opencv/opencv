@@ -27,6 +27,18 @@ void* Backend::allocateDeviceOnly(int device, size_t size) { return allocate(dev
 void Backend::deallocateDeviceOnly(int device, void* handle) { deallocate(device, handle); }
 Ops* Backend::ops(const char*) { return 0; }
 
+void Backend::setTuning(const String& spec)
+{
+    if (!spec.empty())
+        CV_Error_(Error::StsNotImplemented, ("accel: the backend '%s' has nothing to tune", name().c_str()));
+}
+
+void Backend::setSelectionPolicy(const String& name, const String&)
+{
+    if (name != "default")
+        CV_Error_(Error::StsNotImplemented, ("accel: the backend '%s' has no selection policies", this->name().c_str()));
+}
+
 struct Stream::Impl
 {
     cv::Mutex mutex;
@@ -135,6 +147,17 @@ public:
         return devices_;
     }
 
+    //! the backend named @p name, or NULL
+    Ptr<Backend> find(const String& name)
+    {
+        loadBuiltins();
+        cv::AutoLock lock(mutex_);
+        for (size_t i = 0; i < backends_.size(); i++)
+            if (backends_[i]->name() == name)
+                return backends_[i];
+        return Ptr<Backend>();
+    }
+
 private:
     Registry() {}
 
@@ -190,6 +213,25 @@ void registerBackend(const Ptr<Backend>& backend)
     Registry& r = Registry::get();
     r.loadBuiltins();   // built-in backends come first in Device::enumerate()
     r.add(backend);
+}
+
+//! the registered backend named @p backend; an error when there is none
+static Ptr<Backend> backendNamed(const String& backend)
+{
+    const Ptr<Backend> b = Registry::get().find(backend);
+    if (!b)
+        CV_Error_(Error::StsObjectNotFound, ("accel: no backend named '%s'", backend.c_str()));
+    return b;
+}
+
+void setTuning(const String& backend, const String& spec)
+{
+    backendNamed(backend)->setTuning(spec);
+}
+
+void setSelectionPolicy(const String& backend, const String& name, const String& config)
+{
+    backendNamed(backend)->setSelectionPolicy(name, config);
 }
 
 std::vector<Device> Device::enumerate()

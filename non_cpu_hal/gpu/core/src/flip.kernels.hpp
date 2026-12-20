@@ -73,7 +73,7 @@ __global__ void flipInplaceKernel(unsigned char* data, size_t step, int rows, in
 
 template<int N>
 CV_GPU(Error_t) flipN(const unsigned char* src, size_t sstep, unsigned char* dst, size_t dstep,
-                      int rows, int cols, int mode, CV_GPU(Stream_t) s, JitCache* jit)
+                      int rows, int cols, int mode, CV_GPU(Stream_t) s, JitCache* jit, dim3 block)
 {
     // OpenCV's codes: 0 around the x axis (rows), > 0 around the y axis (columns), < 0 both
     bool flipRows = mode <= 0, flipCols = mode != 0;
@@ -82,17 +82,18 @@ CV_GPU(Error_t) flipN(const unsigned char* src, size_t sstep, unsigned char* dst
 #ifdef CV_ACCEL_GPU_JIT_HOST
     static const std::string names[2] = { jitElementKernel("flipKernel", N, false),
                                           jitElementKernel("flipKernel", N, true) };
-    return jitLaunch(jit, "flip", names[wide], grid(rows, cols, BLOCK_X, BLOCK_Y), dim3(BLOCK_X, BLOCK_Y), args, s);
+    return jitLaunch(jit, "flip", names[wide], grid(rows, cols, block.x, block.y), block, args, s);
 #else
     (void)jit;
     const void* k = wide ? (const void*)flipKernel<Elem<N> > : (const void*)flipKernel<Bytes<N> >;
-    return CV_GPU(LaunchKernel)(k, grid(rows, cols, BLOCK_X, BLOCK_Y), dim3(BLOCK_X, BLOCK_Y),
+    return CV_GPU(LaunchKernel)(k, grid(rows, cols, block.x, block.y), block,
                                 args, 0, s);
 #endif
 }
 
 template<int N>
-CV_GPU(Error_t) flipInplaceN(unsigned char* data, size_t step, int rows, int cols, int mode, CV_GPU(Stream_t) s, JitCache* jit)
+CV_GPU(Error_t) flipInplaceN(unsigned char* data, size_t step, int rows, int cols, int mode,
+                            CV_GPU(Stream_t) s, JitCache* jit, dim3 block)
 {
     bool flipRows = mode <= 0, flipCols = mode != 0;
     void* args[] = { &data, &step, &rows, &cols, &flipRows, &flipCols };
@@ -100,11 +101,11 @@ CV_GPU(Error_t) flipInplaceN(unsigned char* data, size_t step, int rows, int col
 #ifdef CV_ACCEL_GPU_JIT_HOST
     static const std::string names[2] = { jitElementKernel("flipInplaceKernel", N, false),
                                           jitElementKernel("flipInplaceKernel", N, true) };
-    return jitLaunch(jit, "flip", names[wide], grid(rows, cols, BLOCK_X, BLOCK_Y), dim3(BLOCK_X, BLOCK_Y), args, s);
+    return jitLaunch(jit, "flip", names[wide], grid(rows, cols, block.x, block.y), block, args, s);
 #else
     (void)jit;
     const void* k = wide ? (const void*)flipInplaceKernel<Elem<N> > : (const void*)flipInplaceKernel<Bytes<N> >;
-    return CV_GPU(LaunchKernel)(k, grid(rows, cols, BLOCK_X, BLOCK_Y), dim3(BLOCK_X, BLOCK_Y),
+    return CV_GPU(LaunchKernel)(k, grid(rows, cols, block.x, block.y), block,
                                 args, 0, s);
 #endif
 }
@@ -124,19 +125,19 @@ inline void flipJitInstances(std::vector<std::string>& names)
 
 #ifndef CV_ACCEL_GPU_JIT_DEVICE
 CV_GPU(Error_t) flip(const unsigned char* src, size_t sstep, unsigned char* dst, size_t dstep,
-                     int rows, int cols, int esz, int mode, CV_GPU(Stream_t) s, JitCache* jit)
+                     int rows, int cols, int esz, int mode, CV_GPU(Stream_t) s, JitCache* jit, dim3 block)
 {
     if (rows <= 0 || cols <= 0)
         return CV_GPU(Success);
-    CV_ACCEL_GPU_BY_SIZE(flipN, src, sstep, dst, dstep, rows, cols, mode, s, jit)
+    CV_ACCEL_GPU_BY_SIZE(flipN, src, sstep, dst, dstep, rows, cols, mode, s, jit, block)
 }
 
 CV_GPU(Error_t) flipInplace(unsigned char* data, size_t step, int rows, int cols, int esz, int mode,
-                            CV_GPU(Stream_t) s, JitCache* jit)
+                            CV_GPU(Stream_t) s, JitCache* jit, dim3 block)
 {
     if (rows <= 0 || cols <= 0)
         return CV_GPU(Success);
-    CV_ACCEL_GPU_BY_SIZE(flipInplaceN, data, step, rows, cols, mode, s, jit)
+    CV_ACCEL_GPU_BY_SIZE(flipInplaceN, data, step, rows, cols, mode, s, jit, block)
 }
 
 #endif // !CV_ACCEL_GPU_JIT_DEVICE
