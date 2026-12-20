@@ -157,9 +157,8 @@ struct Prediction
     double memEfficiency = 1, issueEfficiency = 1;
 };
 
-/** @brief The time of a launch that does the work @p c in the residency @p z on a device of profile @p p, its body
-scaled by the calibrated efficiency @p variant of the kernel's variant (profiles.hpp). */
-inline Prediction predict(const KernelCost& c, const Residency& z, const DeviceProfile& p, double variant = 1)
+//! Predicts the time of a launch with work @p c and residency @p z on a device of profile @p p.
+inline Prediction predict(const KernelCost& c, const Residency& z, const DeviceProfile& p)
 {
     const Calibration& k = p.cal;
     Prediction t;
@@ -177,8 +176,7 @@ inline Prediction predict(const KernelCost& c, const Residency& z, const DeviceP
     for (double x : parts)
         sum += std::pow(x, k.overlap);
     // units without a block add nothing: the throughputs are the device's, shared by the busy units
-    t.body = std::pow(sum, 1. / k.overlap) * (1 + k.tailWeight * (1 / z.tailEfficiency - 1)) / z.unitUtilization *
-             variant;
+    t.body = std::pow(sum, 1. / k.overlap) * (1 + k.tailWeight * (1 / z.tailEfficiency - 1)) / z.unitUtilization;
     // however many units help, a thread's own chain of loads takes its latency
     t.chain = c.serialLoads * p.latency;
     t.body = std::pow(std::pow(t.body, k.overlap) + std::pow(t.chain, k.overlap), 1. / k.overlap);

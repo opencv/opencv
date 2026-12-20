@@ -16,7 +16,9 @@
 
 #include "model.hpp"
 #include "profiles.hpp"
+#include "opencv2/core/utils/tls.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
@@ -131,13 +133,13 @@ inline bool sameChoice(const TunableKernel& k, const kernels::KernelChoice& a, c
 /** @brief What a choice is kept under: the policy, the kernel, the device and the work, its detail by content. */
 struct ChoiceKey
 {
-    unsigned long long policy = 0, detail = 0;
+    unsigned long long detail = 0;
     const TunableKernel* kernel = 0;
     int device = -1, rows = 0, cols = 0, type = -1;
 
     bool operator==(const ChoiceKey& o) const
     {
-        return policy == o.policy && detail == o.detail && kernel == o.kernel && device == o.device &&
+        return detail == o.detail && kernel == o.kernel && device == o.device &&
                rows == o.rows && cols == o.cols && type == o.type;
     }
 };
@@ -202,7 +204,7 @@ std::vector<PricedChoice> combineStages(const std::vector<PricedChoice>& partial
 class CandidateDump
 {
 public:
-    explicit CandidateDump(const std::string& path) : path_(path) {}
+    CandidateDump(const std::string& path, std::mutex& mutex) : path_(path), mutex_(mutex) {}
 
     bool on() const { return !path_.empty(); }
 
@@ -216,12 +218,11 @@ public:
     {
         if (lines_.empty())
             return;
-        static std::mutex m;
-        std::lock_guard<std::mutex> lock(m);
+        std::lock_guard<std::mutex> lock(mutex_);
         FILE* f = fopen(path_.c_str(), "a");
         if (!f)
             return;
-        if (ftell(f) == 0)
+        if (fseek(f, 0, SEEK_END) == 0 && ftell(f) == 0)
             fputs("kind\tkernel\trows\tcols\ttype\tdetail\tspec\tstatus\tpredicted_us\tfpOps\tintOps\tmemInstr\t"
                   "cacheBytes\tdramBytes\tsharedBytes\tbarriers\tbytesInFlight\tserialLoads\tblocks\tblocksPerUnit\t"
                   "warpsPerBlock\tactiveWarps\twaves\ttailEff\tlaneEff\tunitUtil\twarpSize\tbusiestBlocks\tclockHz\t"
@@ -233,6 +234,7 @@ public:
 
 private:
     std::string path_, lines_;
+    std::mutex& mutex_;
 };
 
 inline std::string workDescription(const kernels::Workload& w)
@@ -256,7 +258,8 @@ void dumpRank(CandidateDump& dump, const TunableKernel& k, const kernels::Worklo
 class HeuristicPolicy CV_FINAL : public SelectionPolicy
 {
 public:
-    explicit HeuristicPolicy(const std::string& config) : settings_(heuristicSettings(config)), id_(nextId()) {}
+    HeuristicPolicy(const std::string& config, std::mutex& dumpMutex)
+        : settings_(heuristicSettings(config)), dumpMutex_(dumpMutex) {}
 
     bool choose(const TunableKernel& kernel, const DeviceInfo& device, const kernels::Workload& work,
                 kernels::KernelChoice& choice) const CV_OVERRIDE
@@ -269,12 +272,6 @@ public:
     }
 
 private:
-    static unsigned long long nextId()
-    {
-        static std::atomic<unsigned long long> n(0);
-        return ++n;
-    }
-
     /* The cheapest valid choice of @p k for @p w and its predicted time; false when the heuristic cannot price k (no
        cost model) or nothing valid runs it. */
     bool best(const TunableKernel& k, const DeviceInfo& d, const kernels::Workload& w, PricedChoice& selected,
@@ -294,7 +291,7 @@ private:
         for (size_t i = 0; i < settings_.coefficients.size(); i++)
             setCoefficient(cal, settings_.coefficients[i].first, settings_.coefficients[i].second);
         const DeviceProfile p = deviceProfile(d, cal);
-        CandidateDump dump(settings_.dump);
+        CandidateDump dump(settings_.dump, dumpMutex_);
         std::vector<PricedChoice> choices;
         const bool rank = stageChoices || (dump.on() && settings_.topK > 1);
         // a kernel its architecture does not trust keeps its default, which is kept too, so it costs a lookup
@@ -342,7 +339,6 @@ private:
         const unsigned char* b = (const unsigned char*)w.detail;
         for (int i = 0; b && i < w.detailBytes; i++)
             h = (h ^ b[i]) * 1099511628211ull;
-        key.policy = id_;
         key.detail = h;
         key.kernel = &k;
         key.device = d.index;
@@ -351,16 +347,14 @@ private:
         key.type = w.type;
         unsigned long long slot = h ^ (unsigned long long)(size_t)&k ^ ((unsigned long long)w.rows << 20) ^
                                   ((unsigned long long)w.cols << 40) ^ ((unsigned long long)w.type << 8) ^
-                                  ((unsigned long long)d.index << 4) ^ id_;
+                                  ((unsigned long long)d.index << 4);
         slot ^= slot >> 29;
-        static thread_local KeptChoice table[CHOICE_CACHE_SIZE];
-        return &table[(slot * 0x9E3779B97F4A7C15ull >> 32) % CHOICE_CACHE_SIZE];
+        return &cache_.getRef().entries[(slot * 0x9E3779B97F4A7C15ull >> 32) % CHOICE_CACHE_SIZE];
     }
 
-    /* Prices @p c in @p seconds, its variant's calibrated factor @p factor (variantFactor()); false, and nothing
-       priced, when it does not pass validation. */
+    //! Prices @p c in @p seconds when the choice passes validation.
     static bool price(const TunableKernel& k, const DeviceInfo& d, const DeviceProfile& p, const kernels::Workload& w,
-                      const kernels::KernelChoice& c, double factor, double& seconds, CandidateDump& dump)
+                      const kernels::KernelChoice& c, double& seconds, CandidateDump& dump)
     {
         if (!KernelTuning::valid(k, c, d, w))
         {
@@ -376,7 +370,7 @@ private:
         const kernels::LaunchShape s = k.shape(c.variant, w, c.launch);
         const Residency z = residency(s, d);
         const KernelCost cost = k.cost(c.variant, w, c.launch, s, d);
-        const Prediction t = predict(cost, z, p, factor);
+        const Prediction t = predict(cost, z, p);
         seconds = t.seconds;
         if (!std::isfinite(seconds))
             return false;
@@ -411,7 +405,7 @@ private:
         bool found = false;
         PricedChoice candidate;
         candidate.choice = k.defaults;
-        if (price(k, d, p, w, k.defaults, variantFactor(d.arch, stableKey(k, k.defaults.variant)), candidate.seconds, dump))
+        if (price(k, d, p, w, k.defaults, candidate.seconds, dump))
         {
             bar = candidate.seconds * (1 - settings_.margin);
             selected = candidate;
@@ -423,13 +417,16 @@ private:
         {
             if (settings_.exact && k.sameResults && !k.sameResults(k.defaults.variant, v))
                 continue;
-            const double factor = variantFactor(d.arch, stableKey(k, v));
             for (int i = 0; i < n; i++)
             {
                 candidate.choice.variant = v;
                 candidate.choice.launch = configs[i];
-                if (sameChoice(k, candidate.choice, k.defaults) ||
-                    !price(k, d, p, w, candidate.choice, factor, candidate.seconds, dump))
+                const bool repeated = std::any_of(configs, configs + i, [&](const kernels::LaunchConfig& config)
+                {
+                    return sameChoice(k, candidate.choice, kernels::KernelChoice{ v, config });
+                });
+                if (repeated || sameChoice(k, candidate.choice, k.defaults) ||
+                    !price(k, d, p, w, candidate.choice, candidate.seconds, dump))
                     continue;
                 if (choices)
                     choices->push_back(candidate);
@@ -459,12 +456,13 @@ private:
                 if ((v == k.defaults.variant) != (pass == 0) ||
                     (settings_.exact && k.sameResults && !k.sameResults(k.defaults.variant, v)))
                     continue;
-                AlgorithmPlan plan;
-                if (!k.plan(v, w, plan) || plan.workspaceBytes > budget)
-                    continue;
                 PricedChoice candidate;
                 candidate.choice = k.defaults;
                 candidate.choice.variant = v;
+                AlgorithmPlan plan;
+                if (!KernelTuning::valid(k, candidate.choice, d, w) ||
+                    !k.plan(v, w, plan) || plan.workspaceBytes > budget)
+                    continue;
                 candidate.workspaceBytes = plan.workspaceBytes;
                 candidate.seconds = plan.workspaceBytes ? p.workspace : 0;
                 std::vector<PricedChoice> combinations;
@@ -508,22 +506,17 @@ private:
         return found;
     }
 
-    HeuristicSettings settings_;
-    unsigned long long id_;
+    struct ChoiceCache { KeptChoice entries[CHOICE_CACHE_SIZE]; };
+
+    const HeuristicSettings settings_;
+    std::mutex& dumpMutex_;
+    cv::TLSData<ChoiceCache> cache_;
 };
 
-std::shared_ptr<SelectionPolicy> createHeuristicPolicy(const std::string& config)
+std::shared_ptr<SelectionPolicy> createHeuristicPolicy(const std::string& config, std::mutex& dumpMutex)
 {
-    return std::make_shared<HeuristicPolicy>(config);
+    return std::make_shared<HeuristicPolicy>(config, dumpMutex);
 }
-
-//! makes the policy "heuristic" available
-struct HeuristicRegistration
-{
-    HeuristicRegistration() { KernelTuning::get().addPolicy("heuristic", &createHeuristicPolicy); }
-};
-
-const HeuristicRegistration heuristicRegistration;
 
 } // namespace
 

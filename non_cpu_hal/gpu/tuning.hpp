@@ -16,6 +16,7 @@
 // (LaunchConfig: the block and the kernel's own parameters), derived ones (LaunchShape: grid, block, dynamic shared
 // memory), the work (the kernel's argument struct, which selection sees as a Workload) and the device's properties.
 
+#include "constants.hpp"
 #include "opencv2/core/hal/interface.h"
 #include <stddef.h>
 
@@ -102,12 +103,6 @@ struct LaunchShape
     unsigned grid[3] = { 1, 1, 1 }, block[3] = { 1, 1, 1 };
     size_t sharedBytes = 0;
 };
-
-//! the number of blocks needed to cover @p n items with @p per items per block
-inline long long blocksFor(long long n, long long per)
-{
-    return n <= 0 || per <= 0 ? 1 : (n + per - 1) / per;
-}
 
 //! the channels of @p type, as CV_MAT_CN (cvdef.h, which the kernels do not include)
 inline int channelsOf(int type)

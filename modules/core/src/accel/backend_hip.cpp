@@ -21,27 +21,39 @@ namespace {
 class HipBackend CV_FINAL : public GpuBackend
 {
 public:
-    HipBackend()
+    HipBackend() : tuning_(std::make_shared<KernelTuning>())
     {
+        tuning_->add(flipTunable());
+        tuning_->addPolicy("heuristic", &createHeuristicPolicy);
         for (size_t i = 0; i < devs_.size(); i++)
         {
             GpuDevice& d = *devs_[i];
             d.shared = d.prop.integrated && d.prop.canMapHostMemory;
-            describeDevice((int)i, d.prop);
+            tuning_->setDevice(describeDevice((int)i, d.prop));
         }
     }
 
     String name() const CV_OVERRIDE { return "hip"; }
 
+    Ptr<Stream> createStream(int device) CV_OVERRIDE
+    {
+        Ptr<GpuStream> stream = makePtr<GpuStream>(device, eventFlags(device), devs_[device]->jit);
+        stream->tuning_ = tuning_;
+        return stream;
+    }
+
     void setTuning(const String& spec) CV_OVERRIDE
     {
-        setKernelTuning(spec);
+        tuning_->setManual(spec);
     }
 
     void setSelectionPolicy(const String& name, const String& config) CV_OVERRIDE
     {
-        setKernelSelectionPolicy(name, config);
+        tuning_->setPolicy(name, config);
     }
+
+private:
+    const std::shared_ptr<KernelTuning> tuning_;
 };
 
 } // namespace

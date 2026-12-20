@@ -1,3 +1,2 @@
 arch,dram,cache,memInstr,shared,fp,integer,launchUs,barrierCycles,blockCycles,workspaceUs,latencyCycles,cacheMB,latencyKB,issueWarps,tailWeight,overlap,trusted
 hip,3.255,3.599,9.084,9.085,0.285,0.5158,2.037,509.5,81.6,2.083,1057,63.28,2,49.53,1.33,1.359,""
-gfx1151,3.255,3.599,9.084,9.085,0.285,0.5158,2.037,509.5,81.6,2.083,1057,63.28,2,49.53,1.33,1.359,""

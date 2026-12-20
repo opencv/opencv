@@ -116,7 +116,7 @@ public:
                         kernels::KernelChoice& choice) const = 0;
 };
 
-typedef std::shared_ptr<SelectionPolicy> (*PolicyFactory)(const std::string& config);
+typedef std::shared_ptr<SelectionPolicy> (*PolicyFactory)(const std::string& config, std::mutex& dumpMutex);
 
 inline std::string trimmed(const std::string& s)
 {
@@ -418,9 +418,7 @@ private:
     std::map<const TunableKernel*, std::vector<Entry> > entries_;
 };
 
-/** @brief One consistent view of how kernels run: the manual tuning and the selection policy. An operation takes one
-(currentTuning()) for all its launches; a new tuning or policy replaces the view, and an operation holding the old
-one finishes with it. */
+//! The tuning and policy an operation holds for the duration of its launches.
 struct TuningSnapshot
 {
     std::shared_ptr<const TuningTable> manual;
@@ -448,20 +446,10 @@ private:
     std::shared_ptr<const TuningTable> table_;
 };
 
-/* The registered tunable kernels and selection policies, the devices, and the current TuningSnapshot. A manual tuning
-   comes from OPENCV_ACCEL_<RUNTIME>_TUNING or Backend::setTuning(), a policy from OPENCV_ACCEL_<RUNTIME>_POLICY or
-   Backend::setSelectionPolicy(). Selection reads the devices and a snapshot each thread keeps, checked against a
-   generation count, so it neither locks nor shares a reference count; only registering and setting a tuning or a
-   policy lock. */
+// The HIP backend owns the tunable kernels, device information, and current tuning snapshot.
 class KernelTuning
 {
 public:
-    static KernelTuning& get()
-    {
-        static KernelTuning* t = new KernelTuning();    // leaked: operations may run while the process exits
-        return *t;
-    }
-
     //! makes @p k known to tunings and policies
     void add(const TunableKernel& k)
     {
@@ -491,47 +479,41 @@ public:
         return devices_[index];
     }
 
-    //! replaces the manual tuning with @p spec, or with the environment's when it is empty; a bad spec changes nothing
+    //! Replaces the manual tuning, or reloads it from the environment when @p spec is empty.
     void setManual(const String& spec)
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        TuningSnapshot t = *snapshotLocked();
+        const auto old = std::atomic_load(&snapshot_);
+        TuningSnapshot t;
         t.manual = manualTable(spec.empty() ? utils::getConfigurationParameterString(CV_GPU_TUNING_ENV)
                                             : std::string(spec));
+        t.policy = old ? old->policy : policyFromEnvironment();
         publish(t);
     }
 
-    //! replaces the selection policy with the one named @p name ("default": none) made from @p config
+    //! Replaces the selection policy with the one named @p name ("default": none).
     void setPolicy(const std::string& name, const std::string& config)
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        TuningSnapshot t = *snapshotLocked();
+        const auto old = std::atomic_load(&snapshot_);
+        TuningSnapshot t;
         t.policy = createPolicy(name, config);
+        t.manual = old ? old->manual : manualTable(utils::getConfigurationParameterString(CV_GPU_TUNING_ENV));
         publish(t);
     }
 
-    /** @brief The current view, valid until the calling thread's next call; the environment's tuning and policy are
-    read on the first call. Each thread keeps the view it last took and takes the new one once the generation
-    changes, so the common call is an uncontended load. */
-    const TuningSnapshot& snapshot()
+    std::shared_ptr<const TuningSnapshot> snapshot()
     {
-        struct Kept
-        {
-            unsigned long long generation = 0;
-            std::shared_ptr<const TuningSnapshot> view;
-        };
-        static thread_local Kept kept;
-        const unsigned long long g = generation_.load(std::memory_order_acquire);
-        if (g != 0 && g == kept.generation)
-            return *kept.view;
-        if (g == 0)
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            snapshotLocked();
-        }
-        kept.generation = generation_.load(std::memory_order_acquire);
-        kept.view = std::atomic_load(&snapshot_);
-        return *kept.view;
+        auto view = std::atomic_load(&snapshot_);
+        if (view)
+            return view;
+        std::lock_guard<std::mutex> lock(mutex_);
+        view = std::atomic_load(&snapshot_);
+        if (view)
+            return view;
+        const TuningSnapshot t = { manualTable(utils::getConfigurationParameterString(CV_GPU_TUNING_ENV)),
+                                   policyFromEnvironment() };
+        return publish(t);
     }
 
     /** @brief How @p k runs on @p device for @p w under @p t, into @p out: the manual tuning's choice, else the
@@ -579,27 +561,19 @@ public:
     }
 
 private:
-    //! makes @p t the current view: later snapshot() calls take it
-    void publish(const TuningSnapshot& t)
+    std::shared_ptr<const TuningSnapshot> publish(const TuningSnapshot& t)
     {
-        std::atomic_store(&snapshot_, std::shared_ptr<const TuningSnapshot>(std::make_shared<TuningSnapshot>(t)));
-        generation_.fetch_add(1, std::memory_order_release);
+        const std::shared_ptr<const TuningSnapshot> view = std::make_shared<TuningSnapshot>(t);
+        std::atomic_store(&snapshot_, view);
+        return view;
     }
 
-    std::shared_ptr<const TuningSnapshot> snapshotLocked()
+    std::shared_ptr<const SelectionPolicy> policyFromEnvironment() const
     {
-        if (!std::atomic_load(&snapshot_))
-        {
-            TuningSnapshot t;
-            t.manual = manualTable(utils::getConfigurationParameterString(CV_GPU_TUNING_ENV));
-            const std::string policy = utils::getConfigurationParameterString(CV_GPU_POLICY_ENV);
-            const size_t colon = policy.find(':');
-            if (!policy.empty())
-                t.policy = createPolicy(trimmed(policy.substr(0, colon)),
-                                        colon == std::string::npos ? std::string() : policy.substr(colon + 1));
-            publish(t);
-        }
-        return std::atomic_load(&snapshot_);
+        const std::string policy = utils::getConfigurationParameterString(CV_GPU_POLICY_ENV);
+        const size_t colon = policy.find(':');
+        return createPolicy(trimmed(policy.substr(0, colon)),
+                            colon == std::string::npos ? std::string() : policy.substr(colon + 1));
     }
 
     std::shared_ptr<const TuningTable> manualTable(const std::string& spec) const
@@ -619,7 +593,7 @@ private:
         std::map<std::string, PolicyFactory>::const_iterator f = policies_.find(name);
         if (f == policies_.end())
             tuningError(name, "unknown selection policy; there are default, table" + policyNames());
-        return f->second(config);
+        return f->second(config, dumpMutex_);
     }
 
     std::string policyNames() const
@@ -685,41 +659,12 @@ private:
     }
 
     std::mutex mutex_;                                      // guards the registries and replacing snapshot_
+    mutable std::mutex dumpMutex_;                           // serializes dumps across policy changes
     std::map<std::string, const TunableKernel*> kernels_;
     std::map<std::string, PolicyFactory> policies_;
     std::shared_ptr<const TuningSnapshot> snapshot_;        // replaced with std::atomic_store, under mutex_
-    std::atomic<unsigned long long> generation_{0};        // of snapshot_, 0 before the first
     std::vector<DeviceInfo> devices_;
 };
-
-//! makes @p k known to tunings and policies; a family registers each tunable kernel when its operations are created
-inline void registerKernel(const TunableKernel& k)
-{
-    KernelTuning::get().add(k);
-}
-
-//! the view of the tuning an operation uses for all its launches, valid until the thread's next call
-inline const TuningSnapshot& currentTuning()
-{
-    return KernelTuning::get().snapshot();
-}
-
-//! how @p k runs on @p device for @p w under @p t (KernelTuning::select())
-inline bool selectLaunch(const TuningSnapshot& t, const TunableKernel& k, int device, const kernels::Workload& w,
-                         kernels::KernelChoice& out)
-{
-    return KernelTuning::get().select(t, k, device, w, out);
-}
-
-void setKernelTuning(const String& spec)
-{
-    KernelTuning::get().setManual(spec);
-}
-
-void setKernelSelectionPolicy(const String& name, const String& config)
-{
-    KernelTuning::get().setPolicy(name, config);
-}
 
 //! a device attribute, 0 when the runtime will not tell
 inline int deviceAttribute(cvGpuDeviceAttr a, int device)
@@ -733,7 +678,7 @@ inline int deviceAttribute(cvGpuDeviceAttr a, int device)
     return v;
 }
 
-void describeDevice(int index, const cvGpuDeviceProp& p)
+DeviceInfo describeDevice(int index, const cvGpuDeviceProp& p)
 {
     DeviceInfo d;
     d.index = index;
@@ -759,7 +704,7 @@ void describeDevice(int index, const cvGpuDeviceProp& p)
     d.l2CacheBytes = (size_t)deviceAttribute(CV_GPU_ATTR_L2_CACHE_SIZE, index);
     d.memoryClockKHz = deviceAttribute(CV_GPU_ATTR_MEMORY_CLOCK, index);
     d.memoryBusBits = deviceAttribute(CV_GPU_ATTR_MEMORY_BUS_WIDTH, index);
-    KernelTuning::get().setDevice(d);
+    return d;
 }
 
 } // namespace
