@@ -2971,6 +2971,57 @@ TEST_P(Core_KMeans_BadInput, bad_input)
 
 INSTANTIATE_TEST_CASE_P(AllFlags, Core_KMeans_BadInput, KMeansFlags::all());
 
+typedef testing::TestWithParam<std::tuple<int, int, bool, cvtest::MatDepth>> Core_CovarMatrix;
+
+TEST_P(Core_CovarMatrix, accuracy)
+{
+    const int layout = std::get<0>(GetParam());
+    const int mode = std::get<1>(GetParam());
+    const bool useMean = std::get<2>(GetParam());
+    const int depth = std::get<3>(GetParam());
+
+    const Mat rowSamples = Mat_<double>({3, 2}, {1, 4, 3, 0, 8, 5});
+    const Mat rowMean = useMean ? Mat_<double>({1, 2}, {2, -1})
+                               : Mat_<double>({1, 2}, {4, 3});
+    const bool samplesInRows = layout == COVAR_ROWS;
+    Mat samples, expectedMean;
+    (samplesInRows ? rowSamples : Mat(rowSamples.t())).convertTo(samples, depth);
+    (samplesInRows ? rowMean : Mat(rowMean.t())).convertTo(expectedMean, depth);
+
+    // With centered samples as rows of X, normal covariance is X^T * X and scrambled is X * X^T.
+    Mat expected;
+    if (mode == COVAR_SCRAMBLED)
+    {
+        expected = useMean ? Mat_<double>({3, 3}, {26, 4, 24, 4, 2, 12, 24, 12, 72})
+                           : Mat_<double>({3, 3}, {10, 0, -10, 0, 10, -10, -10, -10, 20});
+    }
+    else
+    {
+        expected = useMean ? Mat_<double>({2, 2}, {38, 32, 32, 62})
+                           : Mat_<double>({2, 2}, {26, 8, 8, 14});
+    }
+    if (mode & COVAR_SCALE)
+        expected /= rowSamples.rows;
+    expected.convertTo(expected, depth);
+
+    Mat mean = useMean ? expectedMean.clone() : Mat();
+    Mat actual;
+    calcCovarMatrix(samples, actual, mean, layout | mode | (useMean ? COVAR_USE_AVG : 0), depth);
+
+    ASSERT_EQ(expectedMean.size(), mean.size());
+    ASSERT_EQ(depth, mean.type());
+    EXPECT_EQ(0.0, cvtest::norm(expectedMean, mean, NORM_INF));
+    ASSERT_EQ(expected.size(), actual.size());
+    ASSERT_EQ(depth, actual.type());
+    EXPECT_LE(cvtest::norm(expected, actual, NORM_INF), depth == CV_32F ? 1e-5 : 1e-12);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_CovarMatrix, testing::Combine(
+    testing::Values(COVAR_ROWS, COVAR_COLS),
+    testing::Values(COVAR_SCRAMBLED, COVAR_NORMAL, COVAR_NORMAL | COVAR_SCALE),
+    testing::Bool(),
+    testing::Values(cvtest::MatDepth(CV_32F), cvtest::MatDepth(CV_64F))));
+
 TEST(CovariationMatrixVectorOfMat, accuracy)
 {
     unsigned int col_problem_size = 8, row_problem_size = 8, vector_size = 16;
