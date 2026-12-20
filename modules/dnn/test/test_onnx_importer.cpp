@@ -4445,6 +4445,225 @@ TEST(Test_ONNX_importer, parse_qconv_empty_x_scale)
     EXPECT_TRUE(net.empty());
 }
 
+// Minimal protobuf wire-format writer, used to build single-node ONNX models in
+// memory for the input-count tests below. Only the fields those models need.
+namespace onnx_wire {
+static void varint(std::string& out, uint64_t v)
+{
+    while (v >= 0x80) { out += (char)((v & 0x7f) | 0x80); v >>= 7; }
+    out += (char)v;
+}
+static void intField(std::string& out, int field, int64_t v)
+{
+    varint(out, (uint64_t)field << 3);
+    varint(out, (uint64_t)v);
+}
+static void bytesField(std::string& out, int field, const std::string& s)
+{
+    varint(out, ((uint64_t)field << 3) | 2);
+    varint(out, s.size());
+    out += s;
+}
+static void floatField(std::string& out, int field, float v)
+{
+    varint(out, ((uint64_t)field << 3) | 5);
+    uint32_t bits;
+    memcpy(&bits, &v, sizeof(bits));
+    for (int i = 0; i < 4; i++)
+        out += (char)((bits >> (8 * i)) & 0xff);  // fixed32 is little-endian on the wire
+}
+
+enum { FLOAT = 1, INT64 = 7 };  // TensorProto.DataType
+
+static std::string valueInfo(const std::string& name, int elemType, const std::vector<int>& dims)
+{
+    std::string shape, tensor, type, vi;
+    for (int d : dims)
+    {
+        std::string dim;
+        intField(dim, 1, d);             // Dimension.dim_value
+        bytesField(shape, 1, dim);       // TensorShapeProto.dim
+    }
+    intField(tensor, 1, elemType);       // TypeProto.Tensor.elem_type
+    bytesField(tensor, 2, shape);        // TypeProto.Tensor.shape
+    bytesField(type, 1, tensor);         // TypeProto.tensor_type
+    bytesField(vi, 1, name);             // ValueInfoProto.name
+    bytesField(vi, 2, type);             // ValueInfoProto.type
+    return vi;
+}
+
+static std::string int64Tensor(const std::string& name, int64_t v)  // scalar
+{
+    std::string t;
+    intField(t, 2, INT64);               // data_type
+    intField(t, 7, v);                   // int64_data
+    bytesField(t, 8, name);              // name
+    return t;
+}
+
+static std::string floatTensor(const std::string& name, const std::vector<float>& v)  // 1-D
+{
+    std::string t;
+    intField(t, 1, (int64_t)v.size());   // dims
+    intField(t, 2, FLOAT);               // data_type
+    for (float x : v)
+        floatField(t, 4, x);             // float_data
+    bytesField(t, 8, name);              // name
+    return t;
+}
+
+static std::string intAttr(const std::string& name, int64_t v)
+{
+    std::string a;
+    bytesField(a, 1, name);
+    intField(a, 3, v);                   // i
+    intField(a, 20, 2);                  // type = INT
+    return a;
+}
+
+static std::string stringAttr(const std::string& name, const std::string& v)
+{
+    std::string a;
+    bytesField(a, 1, name);
+    bytesField(a, 4, v);                 // s
+    intField(a, 20, 3);                  // type = STRING
+    return a;
+}
+
+// One node with output "y"; graph inputs, initializers and the output are given explicitly.
+static std::string model(const std::string& opType,
+                         const std::vector<std::string>& nodeInputs,
+                         const std::vector<std::string>& attrs,
+                         const std::vector<std::string>& graphInputs,
+                         const std::vector<std::string>& initializers,
+                         const std::string& graphOutput)
+{
+    std::string node, graph, opset, m;
+    for (const auto& in : nodeInputs)
+        bytesField(node, 1, in);         // NodeProto.input
+    bytesField(node, 2, "y");            // NodeProto.output
+    bytesField(node, 3, opType);         // NodeProto.name
+    bytesField(node, 4, opType);         // NodeProto.op_type
+    for (const auto& a : attrs)
+        bytesField(node, 5, a);          // NodeProto.attribute
+
+    bytesField(graph, 1, node);          // GraphProto.node
+    bytesField(graph, 2, "g");           // GraphProto.name
+    for (const auto& t : initializers)
+        bytesField(graph, 5, t);         // GraphProto.initializer
+    for (const auto& vi : graphInputs)
+        bytesField(graph, 11, vi);       // GraphProto.input
+    bytesField(graph, 12, graphOutput);  // GraphProto.output
+
+    intField(opset, 2, 13);              // OperatorSetIdProto.version (default domain)
+    intField(m, 1, 8);                   // ModelProto.ir_version
+    bytesField(m, 7, graph);             // ModelProto.graph
+    bytesField(m, 8, opset);             // ModelProto.opset_import
+    return m;
+}
+
+static std::string oneHotModel(int ninputs, bool runtimeDepth = false)
+{
+    static const char* names[] = {"x", "depth", "values", "extra"};
+    std::vector<std::string> nodeInputs(names, names + ninputs), graphInputs, initializers;
+    if (ninputs >= 1)
+        graphInputs.push_back(valueInfo("x", INT64, {2}));
+    if (ninputs >= 2)
+    {
+        if (runtimeDepth)
+            graphInputs.push_back(valueInfo("depth", INT64, {}));
+        else
+            initializers.push_back(int64Tensor("depth", 3));
+    }
+    if (ninputs >= 3)
+        initializers.push_back(floatTensor("values", {0.f, 1.f}));
+    if (ninputs >= 4)
+        graphInputs.push_back(valueInfo("extra", FLOAT, {1}));
+    return model("OneHot", nodeInputs, {}, graphInputs, initializers, valueInfo("y", FLOAT, {2, 3}));
+}
+}  // namespace onnx_wire
+
+// A model the importer refuses comes back as an empty Net; the failure surfaces at setInput().
+static void expectRejectedONNX(const std::string& model)
+{
+    Net net;
+    ASSERT_NO_THROW(net = readNetFromONNX(model.data(), model.size(), ENGINE_OPENCV));
+    EXPECT_TRUE(net.empty());
+    EXPECT_THROW(net.setInput(Mat(1, 1, CV_32F, Scalar(0))), cv::Exception);
+}
+
+// Concat and Einsum need at least one input and OneHot exactly three (indices, depth,
+// values). Without the importer checks these schema-invalid nodes reached graph
+// constant folding, whose shape inference read a missing input.
+TEST(Test_ONNX_importer, parse_concat_no_inputs)
+{
+    using namespace onnx_wire;
+    expectRejectedONNX(model("Concat", {}, {intAttr("axis", 1)}, {}, {}, valueInfo("y", FLOAT, {2, 3})));
+}
+
+TEST(Test_ONNX_importer, parse_einsum_no_inputs)
+{
+    using namespace onnx_wire;
+    expectRejectedONNX(model("Einsum", {}, {stringAttr("equation", "ij->ji")}, {}, {}, valueInfo("y", FLOAT, {3, 2})));
+}
+
+TEST(Test_ONNX_importer, parse_onehot_wrong_input_count)
+{
+    for (int ninputs : {0, 1, 2, 4})
+    {
+        SCOPED_TRACE(cv::format("OneHot with %d inputs", ninputs));
+        expectRejectedONNX(onnx_wire::oneHotModel(ninputs));
+    }
+}
+
+// Valid counterparts of the models above still import and run.
+TEST(Test_ONNX_importer, parse_concat_einsum_single_input)
+{
+    using namespace onnx_wire;
+    const Mat x = Mat(std::vector<float>{1, 2, 3, 4, 5, 6}, true).reshape(1, 2);
+    for (bool einsum : {false, true})
+    {
+        SCOPED_TRACE(einsum ? "Einsum" : "Concat");
+        const std::string m = einsum
+            ? model("Einsum", {"x"}, {stringAttr("equation", "ij->ji")},
+                    {valueInfo("x", FLOAT, {2, 3})}, {}, valueInfo("y", FLOAT, {3, 2}))
+            : model("Concat", {"x"}, {intAttr("axis", 1)},
+                    {valueInfo("x", FLOAT, {2, 3})}, {}, valueInfo("y", FLOAT, {2, 3}));
+        Net net = readNetFromONNX(m.data(), m.size(), ENGINE_OPENCV);
+        ASSERT_FALSE(net.empty());
+        net.setInput(x, "x");
+        Mat y = net.forward();
+        Mat expected = einsum ? Mat(x.t()) : x;
+        ASSERT_EQ(y.shape(), expected.shape());
+        EXPECT_EQ(cvtest::norm(y, expected, NORM_INF), 0);
+    }
+}
+
+TEST(Test_ONNX_importer, parse_onehot_three_inputs)
+{
+    const Mat expected = Mat(std::vector<float>{1, 0, 0, 0, 0, 1}, true).reshape(1, 2);
+    for (bool runtimeDepth : {false, true})
+    {
+        SCOPED_TRACE(runtimeDepth ? "runtime depth" : "constant depth");
+        const std::string m = onnx_wire::oneHotModel(3, runtimeDepth);
+        Net net = readNetFromONNX(m.data(), m.size(), ENGINE_OPENCV);
+        ASSERT_FALSE(net.empty());
+        Mat indices(std::vector<int>{2}, CV_64S);
+        indices.ptr<int64_t>()[0] = 0;
+        indices.ptr<int64_t>()[1] = 2;
+        net.setInput(indices, "x");
+        if (runtimeDepth)
+        {
+            Mat depth(MatShape::scalar(), CV_64S);
+            depth.ptr<int64_t>()[0] = 3;
+            net.setInput(depth, "depth");
+        }
+        Mat y = net.forward();
+        ASSERT_EQ(y.shape(), expected.shape());
+        EXPECT_EQ(cvtest::norm(y, expected, NORM_INF), 0);
+    }
+}
+
 TEST(Test_ONNX_importer, parse_bool_tensor_int32)
 {
     Mat m = readTensorFromONNX(_tf("models/bool_tensor_int32.pb"));

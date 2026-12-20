@@ -970,6 +970,7 @@ void LayerEinsumImpl::processBroadcastedDims()
 
 void LayerEinsumImpl::processEquation(const std::vector<MatShape>& inputs)
 {
+    CV_CheckGE(inputs.size(), 1u, "Einsum: at least one input is required");
 
     // fill in the einsumInpShapes
     for (const auto& input : inputs) {

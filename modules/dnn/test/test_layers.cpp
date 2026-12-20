@@ -5830,6 +5830,32 @@ INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_Hardmax, Values(
     make_tuple(CV_Bool, 0.0)
 ));
 
+TEST(Layer_Test_Concat2, RejectEmptyInputs)
+{
+    Ptr<Layer> layer = Concat2Layer::create(LayerParams());
+    std::vector<MatShape> outputs, internals;
+    EXPECT_THROW(layer->getMemoryShapes({}, 1, outputs, internals), cv::Exception);
+}
+
+TEST(Layer_Test_Einsum, RejectEmptyInputs)
+{
+    LayerParams lp;
+    lp.set("equation", "ij->ji");
+    Ptr<Layer> layer = EinsumLayer::create(lp);
+    std::vector<MatShape> outputs, internals;
+    EXPECT_THROW(layer->getMemoryShapes({}, 1, outputs, internals), cv::Exception);
+}
+
+TEST(Layer_Test_OneHot, MissingDepthIsDynamic)
+{
+    Net net;
+    Ptr<Layer> layer = OneHotLayer::create(LayerParams());
+    layer->netimpl = net.getImpl();
+    EXPECT_TRUE(layer->dynamicOutputShapes());
+    layer->inputs.resize(1);
+    EXPECT_TRUE(layer->dynamicOutputShapes());
+}
+
 typedef testing::TestWithParam<MatDepth> Layer_Test_OneHot_ValuesDepth;
 TEST_P(Layer_Test_OneHot_ValuesDepth, Accuracy)
 {
