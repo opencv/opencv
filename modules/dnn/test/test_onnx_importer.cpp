@@ -4445,6 +4445,116 @@ TEST(Test_ONNX_importer, parse_qconv_empty_x_scale)
     EXPECT_TRUE(net.empty());
 }
 
+// Minimal protobuf wire-format writer, enough to build tiny ONNX models in memory.
+static void flexPbVarint(std::string& s, uint64_t v)
+{
+    for (; v >= 0x80; v >>= 7)
+        s += (char)((v & 0x7f) | 0x80);
+    s += (char)v;
+}
+static std::string flexPbInt(int field, uint64_t v)
+{
+    std::string s;
+    flexPbVarint(s, (uint64_t)field << 3);
+    flexPbVarint(s, v);
+    return s;
+}
+static std::string flexPbBytes(int field, const std::string& payload)
+{
+    std::string s;
+    flexPbVarint(s, ((uint64_t)field << 3) | 2);
+    flexPbVarint(s, payload.size());
+    return s + payload;
+}
+
+// ValueInfoProto for a float tensor; a 4D [1, 2, 4, 8] shape unless shaped == false.
+static std::string flexFloatValueInfo(const std::string& name, bool shaped)
+{
+    std::string shape;
+    if (shaped)
+    {
+        const int dims[] = {1, 2, 4, 8};
+        for (int d : dims)
+            shape += flexPbBytes(1, flexPbInt(1, d));          // TensorShapeProto.dim { dim_value }
+    }
+    std::string tensor = flexPbInt(1, 1);                  // elem_type = FLOAT
+    if (shaped)
+        tensor += flexPbBytes(2, shape);
+    return flexPbBytes(1, name) + flexPbBytes(2, flexPbBytes(1, tensor));
+}
+
+static std::string flexOnnxNode(const std::string& opType, const std::string& domain,
+                            const std::vector<std::string>& inputs, const std::string& output,
+                            const std::string& attrs = std::string())
+{
+    std::string node;
+    for (const std::string& in : inputs)
+        node += flexPbBytes(1, in);
+    node += flexPbBytes(2, output) + flexPbBytes(4, opType);
+    if (!domain.empty())
+        node += flexPbBytes(7, domain);
+    return node + attrs;
+}
+
+// ai.onnx.preview FlexAttention whose node takes the first nInputs of Q, K, V.
+// graphAttr names an optional score_mod/prob_mod attribute holding an Identity sub-graph.
+static std::vector<uchar> makeFlexAttentionModel(int nInputs, const std::string& graphAttr)
+{
+    const char* qkv[] = {"Q", "K", "V"};
+    std::string attrs;
+    if (!graphAttr.empty())
+    {
+        std::string body = flexPbBytes(1, flexOnnxNode("Identity", "", {"s"}, "s_out"))
+                         + flexPbBytes(2, "mod")
+                         + flexPbBytes(11, flexFloatValueInfo("s", false))
+                         + flexPbBytes(12, flexFloatValueInfo("s_out", false));
+        attrs = flexPbBytes(5, flexPbBytes(1, graphAttr) + flexPbBytes(6, body) + flexPbInt(20, 5));  // type = GRAPH
+    }
+    std::string graph = flexPbBytes(1, flexOnnxNode("FlexAttention", "ai.onnx.preview",
+                                            std::vector<std::string>(qkv, qkv + nInputs), "Y", attrs))
+                      + flexPbBytes(2, "flex_attention");
+    for (const char* name : qkv)
+        graph += flexPbBytes(11, flexFloatValueInfo(name, true));
+    graph += flexPbBytes(12, flexFloatValueInfo("Y", false));
+
+    std::string model = flexPbInt(1, 8)                                                  // ir_version
+                      + flexPbBytes(8, flexPbInt(2, 17))                                     // opset ai.onnx
+                      + flexPbBytes(8, flexPbBytes(1, "ai.onnx.preview") + flexPbInt(2, 1))      // opset preview
+                      + flexPbBytes(7, graph);
+    return std::vector<uchar>(model.begin(), model.end());
+}
+
+// FlexAttention needs Q, K and V. With a score_mod/prob_mod graph attribute the importer
+// read node inputs 0..2 directly, and the fused path accepted a node with no inputs, so a
+// node with too few inputs crashed readNetFromONNX(). It has to be rejected cleanly.
+TEST(Test_ONNX_importer, parse_flex_attention_too_few_inputs)
+{
+    const std::string attrs[] = {"", "score_mod", "prob_mod"};
+
+    // Valid 3-input models load, so the rejections below come from the input count.
+    for (const std::string& attr : attrs)
+    {
+        SCOPED_TRACE("3 inputs, graph attribute '" + attr + "'");
+        Net net;
+        ASSERT_NO_THROW(net = readNetFromONNX(makeFlexAttentionModel(3, attr)));
+        ASSERT_FALSE(net.empty());
+    }
+
+    const int shape[] = {1, 2, 4, 8};
+    Mat q(4, shape, CV_32F, Scalar(0));
+    for (const std::string& attr : attrs)
+    {
+        for (int n = 0; n < 3; n++)
+        {
+            SCOPED_TRACE(cv::format("%d inputs, graph attribute '%s'", n, attr.c_str()));
+            Net net;
+            EXPECT_NO_THROW(net = readNetFromONNX(makeFlexAttentionModel(n, attr)));
+            EXPECT_TRUE(net.empty());
+            EXPECT_THROW(net.setInput(q, "Q"), cv::Exception);
+        }
+    }
+}
+
 TEST(Test_ONNX_importer, parse_bool_tensor_int32)
 {
     Mat m = readTensorFromONNX(_tf("models/bool_tensor_int32.pb"));
