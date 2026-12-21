@@ -58,9 +58,17 @@ CV_HAL_RVV_COMMON_CUSTOM_INTRIN_ABSDIFF(vint32m8_t, vuint32m8_t, __riscv_vreinte
 
 // ############ reciprocal ############
 
-inline vfloat32m4_t __riscv_vfrec(const vfloat32m4_t &x, const int vl)
-{
-    return __riscv_vfrdiv(x, 1.f, vl);
+inline vfloat32m4_t __riscv_vfrec(const vfloat32m4_t &x, const int vl) {
+    auto rec = __riscv_vfrec7(x, vl);
+    auto cls = __riscv_vfclass(rec, vl);
+    // Newton refinement needs a normal reciprocal estimate of either sign.
+    if (__riscv_vfirst(__riscv_vmseq(__riscv_vand(cls, 0b01000010, vl), 0, vl), vl) >= 0)
+        return __riscv_vfrdiv(x, 1.f, vl);
+
+    auto two = __riscv_vfmv_v_f_f32m4(2.f, vl);
+    rec = __riscv_vfmul(__riscv_vfnmsac(two, x, rec, vl), rec, vl);
+    rec = __riscv_vfmul(__riscv_vfnmsac(two, x, rec, vl), rec, vl);
+    return rec;
 }
 
 // ############ atan ############
@@ -134,16 +142,60 @@ struct Sqrt64f
     static constexpr size_t iter_times = 3;
 };
 
+// Newton-Raphson method
+// Use 4 LMUL registers
 template <size_t iter_times, typename VEC_T>
 inline VEC_T sqrt(VEC_T x, size_t vl)
 {
-    return __riscv_vfsqrt(x, vl);
+    // A positive subnormal can overflow y*y during refinement.
+    if (__riscv_vfirst(__riscv_vmseq(__riscv_vfclass(x, vl), 1 << 5, vl), vl) >= 0)
+        return __riscv_vfsqrt(x, vl);
+
+    auto x2 = __riscv_vfmul(x, 0.5, vl);
+    auto y = __riscv_vfrsqrt7(x, vl);
+#ifdef __clang__
+#pragma unroll
+#endif
+    for (size_t i = 0; i < iter_times; i++)
+    {
+        auto t = __riscv_vfmul(y, y, vl);
+        t = __riscv_vfmul(t, x2, vl);
+        t = __riscv_vfrsub(t, 1.5, vl);
+        y = __riscv_vfmul(t, y, vl);
+    }
+    // just to prevent the compiler from calculating mask before the iteration, which will run out
+    // of registers and cause memory access.
+    asm volatile("" ::: "memory");
+    auto classified = __riscv_vfclass(x, vl);
+    // block -0, +0, positive subnormal number, +inf
+    auto mask = __riscv_vmseq(__riscv_vand(classified, 0b10111000, vl), 0, vl);
+    return __riscv_vfmul_mu(mask, x, x, y, vl);
 }
 
+// Newton-Raphson method
+// Use 3 LMUL registers and 1 mask register
 template <size_t iter_times, typename VEC_T>
 inline VEC_T invSqrt(VEC_T x, size_t vl)
 {
-    return __riscv_vfrdiv(__riscv_vfsqrt(x, vl), 1.f, vl);
+    auto classified = __riscv_vfclass(x, vl);
+    if (__riscv_vfirst(__riscv_vmseq(classified, 1 << 5, vl), vl) >= 0)
+        return __riscv_vfrdiv(__riscv_vfsqrt(x, vl), 1.f, vl);
+
+    // block -0, +0, positive subnormal number, +inf
+    auto mask = __riscv_vmseq(__riscv_vand(classified, 0b10111000, vl), 0, vl);
+    auto x2 = __riscv_vfmul(x, 0.5, vl);
+    auto y = __riscv_vfrsqrt7(x, vl);
+#ifdef __clang__
+#pragma unroll
+#endif
+    for (size_t i = 0; i < iter_times; i++)
+    {
+        auto t = __riscv_vfmul(y, y, vl);
+        t = __riscv_vfmul(t, x2, vl);
+        t = __riscv_vfrsub(t, 1.5, vl);
+        y = __riscv_vfmul_mu(mask, y, t, y, vl);
+    }
+    return y;
 }
 
 #endif // CV_HAL_RVV_1P0_ENABLED

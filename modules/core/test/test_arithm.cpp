@@ -4239,6 +4239,19 @@ TEST(Core_MinMaxIdx, rows_overflow)
     }
 }
 
+TEST(Core_Magnitude, subnormal_squared_input)
+{
+    float x[] = { 1e-20f, 3.f, -4.f, 0.f };
+    float y[] = { 0.f, 4.f, 3.f, 0.f };
+    Mat result;
+    magnitude(Mat(1, 4, CV_32F, x), Mat(1, 4, CV_32F, y), result);
+
+    EXPECT_NEAR(1e-20f, result.at<float>(0, 0), 1e-25f);
+    EXPECT_NEAR(5.f, result.at<float>(0, 1), 1e-5f);
+    EXPECT_NEAR(5.f, result.at<float>(0, 2), 1e-5f);
+    EXPECT_EQ(0.f, result.at<float>(0, 3));
+}
+
 TEST(Core_Magnitude, regression_19506)
 {
     for (int N = 1; N <= 64; ++N)
