@@ -90,12 +90,14 @@ if(ORT_LIB AND ORT_INCLUDE)
   endif()
 
   # Check DirectML Execution Provider availability
-  get_filename_component(dml_dir ${__ort_root_for_ep}/include/onnxruntime/core/providers/dml ABSOLUTE)
-  detect_onxxrt_ep(
-      dml_provider_factory.h
-      ${dml_dir}
-      HAVE_ONNX_DML
-  )
+  if(WIN32)
+    get_filename_component(dml_dir ${__ort_root_for_ep}/include/onnxruntime/core/providers/dml ABSOLUTE)
+    detect_onxxrt_ep(
+        dml_provider_factory.h
+        ${dml_dir}
+        HAVE_ONNX_DML
+    )
+  endif()
 
   # Check CoreML Execution Provider availability
   get_filename_component(coreml_dir ${__ort_root_for_ep}/include/onnxruntime/core/providers/coreml ABSOLUTE)
