@@ -288,7 +288,8 @@ TEST(Imgproc_Hist_Calc, nan_mask_consistency_32f)
 {
     int channels[] = {0};
     int histSize[] = {10};
-    float range[] = {0.f, 10.f};
+    // A range wider than the bin count keeps the unmasked call off the IPP path.
+    float range[] = {0.f, 20.f};
     const float* ranges[] = {range};
     for (int cn = 1; cn <= 2; ++cn)
     {
