@@ -82,7 +82,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
                             stride *= in_spatial_dims[i];
                         }
 
-                        if (input[outer_offset + offset] > max_value) {
+                        if (max_idx == -1 || input[outer_offset + offset] > max_value) {
                             max_idx = offset;
                             max_value = input[outer_offset + offset];
                         }
@@ -98,7 +98,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
                                 stride *= in_spatial_dims[i];
                             }
 
-                            if (input[outer_offset + offset] > max_value) {
+                            if (max_idx == -1 || input[outer_offset + offset] > max_value) {
                                 max_idx = offset;
                                 max_value = input[outer_offset + offset];
                             }
@@ -116,7 +116,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
                                     stride *= in_spatial_dims[i];
                                 }
 
-                                if (input[outer_offset + offset] > max_value) {
+                                if (max_idx == -1 || input[outer_offset + offset] > max_value) {
                                     max_idx = offset;
                                     max_value = input[outer_offset + offset];
                                 }
