@@ -88,8 +88,10 @@ public:
     typedef typename Distance::ResultType DistanceType;
 
     CV_DescriptorExtractorTest( const string _name, DistanceType _maxDist, const Ptr<DescriptorExtractor>& _dextractor,
-                                Distance d = Distance(), Ptr<FeatureDetector> _detector = Ptr<FeatureDetector>()):
-        name(_name), maxDist(_maxDist), dextractor(_dextractor), distance(d) , detector(_detector) {}
+                                Distance d = Distance(), Ptr<FeatureDetector> _detector = Ptr<FeatureDetector>(),
+                                bool _useUMat = false):
+        name(_name), maxDist(_maxDist), dextractor(_dextractor), distance(d) , detector(_detector),
+        useUMat(_useUMat) {}
 
     ~CV_DescriptorExtractorTest()
     {
@@ -265,7 +267,16 @@ protected:
         {
             Mat calcDescriptors;
             double t = (double)getTickCount();
-            dextractor->compute(img, keypoints, calcDescriptors);
+            if (useUMat)
+            {
+                // An extractor may select its OpenCL path on input kind alone, so a Mat here
+                // would compare a CPU result against OpenCL reference data.
+                UMat uimg;
+                img.copyTo(uimg);
+                dextractor->compute(uimg, keypoints, calcDescriptors);
+            }
+            else
+                dextractor->compute(img, keypoints, calcDescriptors);
             t = getTickCount() - t;
             ts->printf(cvtest::TS::LOG, "\nAverage time of computing one descriptor = %g ms.\n", t/((double)getTickFrequency()*1000.)/calcDescriptors.rows);
 
@@ -336,6 +347,7 @@ protected:
     Ptr<DescriptorExtractor> dextractor;
     Distance distance;
     Ptr<FeatureDetector> detector;
+    bool useUMat;
 
 private:
     CV_DescriptorExtractorTest& operator=(const CV_DescriptorExtractorTest&) { return *this; }
