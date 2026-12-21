@@ -139,73 +139,85 @@ static const uint_fast8_t globalRoundingMode = round_near_even;
 #define isNaNF64UI( a ) (((~(a) & UINT64_C( 0x7FF0000000000000 )) == 0) && ((a) & UINT64_C( 0x000FFFFFFFFFFFFF )))
 
 /*----------------------------------------------------------------------------
+| Types used to pass 32-bit and 64-bit floating-point
+| arguments and results to/from functions.  These types must be exactly
+| 32 bits and 64 bits in size, respectively.  Where a
+| platform has "native" support for IEEE-Standard floating-point formats,
+| the types below may, if desired, be defined as aliases for the native types
+| (typically 'float' and 'double').
+*----------------------------------------------------------------------------*/
+// Macros, not typedefs: a cv::float32_t breaks the arm_neon.h macros that clang-cl expands late.
+#define float32_t softfloat
+#define float64_t softdouble
+
+/*----------------------------------------------------------------------------
 | Integer-to-floating-point conversion routines.
 *----------------------------------------------------------------------------*/
-static softfloat ui32_to_f32( uint32_t );
-static softdouble ui32_to_f64( uint32_t );
-static softfloat ui64_to_f32( uint64_t );
-static softdouble ui64_to_f64( uint64_t );
-static softfloat i32_to_f32( int32_t );
-static softdouble i32_to_f64( int32_t );
-static softfloat i64_to_f32( int64_t );
-static softdouble i64_to_f64( int64_t );
+static float32_t ui32_to_f32( uint32_t );
+static float64_t ui32_to_f64( uint32_t );
+static float32_t ui64_to_f32( uint64_t );
+static float64_t ui64_to_f64( uint64_t );
+static float32_t i32_to_f32( int32_t );
+static float64_t i32_to_f64( int32_t );
+static float32_t i64_to_f32( int64_t );
+static float64_t i64_to_f64( int64_t );
 
 /*----------------------------------------------------------------------------
 | 32-bit (single-precision) floating-point operations.
 *----------------------------------------------------------------------------*/
-static int_fast32_t f32_to_i32( softfloat, uint_fast8_t, bool );
-static int_fast32_t f32_to_i32_r_minMag( softfloat, bool );
-static softdouble f32_to_f64( softfloat );
-static softfloat f32_roundToInt( softfloat, uint_fast8_t, bool );
-static softfloat f32_add( softfloat, softfloat );
-static softfloat f32_sub( softfloat, softfloat );
-static softfloat f32_mul( softfloat, softfloat );
-static softfloat f32_mulAdd( softfloat, softfloat, softfloat );
-static softfloat f32_div( softfloat, softfloat );
-static softfloat f32_rem( softfloat, softfloat );
-static softfloat f32_sqrt( softfloat );
-static bool f32_eq( softfloat, softfloat );
-static bool f32_le( softfloat, softfloat );
-static bool f32_lt( softfloat, softfloat );
+static int_fast32_t f32_to_i32( float32_t, uint_fast8_t, bool );
+static int_fast32_t f32_to_i32_r_minMag( float32_t, bool );
+static float64_t f32_to_f64( float32_t );
+static float32_t f32_roundToInt( float32_t, uint_fast8_t, bool );
+static float32_t f32_add( float32_t, float32_t );
+static float32_t f32_sub( float32_t, float32_t );
+static float32_t f32_mul( float32_t, float32_t );
+static float32_t f32_mulAdd( float32_t, float32_t, float32_t );
+static float32_t f32_div( float32_t, float32_t );
+static float32_t f32_rem( float32_t, float32_t );
+static float32_t f32_sqrt( float32_t );
+static bool f32_eq( float32_t, float32_t );
+static bool f32_le( float32_t, float32_t );
+static bool f32_lt( float32_t, float32_t );
 
 /*----------------------------------------------------------------------------
 | 64-bit (double-precision) floating-point operations.
 *----------------------------------------------------------------------------*/
-static int_fast32_t f64_to_i32( softdouble, uint_fast8_t, bool );
-static int_fast64_t f64_to_i64( softdouble, uint_fast8_t, bool );
-static int_fast32_t f64_to_i32_r_minMag( softdouble, bool );
-static softfloat f64_to_f32( softdouble );
-static softdouble f64_roundToInt( softdouble, uint_fast8_t, bool );
-static softdouble f64_add( softdouble, softdouble );
-static softdouble f64_sub( softdouble, softdouble );
-static softdouble f64_mul( softdouble, softdouble );
-static softdouble f64_mulAdd( softdouble, softdouble, softdouble );
-static softdouble f64_div( softdouble, softdouble );
-static softdouble f64_rem( softdouble, softdouble );
-static softdouble f64_sqrt( softdouble );
-static bool f64_eq( softdouble, softdouble );
-static bool f64_le( softdouble, softdouble );
-static bool f64_lt( softdouble, softdouble );
+static int_fast32_t f64_to_i32( float64_t, uint_fast8_t, bool );
+static int_fast64_t f64_to_i64( float64_t, uint_fast8_t, bool );
+static int_fast32_t f64_to_i32_r_minMag( float64_t, bool );
+static float32_t f64_to_f32( float64_t );
+static float64_t f64_roundToInt( float64_t, uint_fast8_t, bool );
+static float64_t f64_add( float64_t, float64_t );
+static float64_t f64_sub( float64_t, float64_t );
+static float64_t f64_mul( float64_t, float64_t );
+static float64_t f64_mulAdd( float64_t, float64_t, float64_t );
+static float64_t f64_div( float64_t, float64_t );
+static float64_t f64_rem( float64_t, float64_t );
+static float64_t f64_sqrt( float64_t );
+static bool f64_eq( float64_t, float64_t );
+static bool f64_le( float64_t, float64_t );
+static bool f64_lt( float64_t, float64_t );
 
 /*----------------------------------------------------------------------------
 | Ported from OpenCV and fdlibm and added for usability
 *----------------------------------------------------------------------------*/
 
-static softfloat f32_powi( softfloat x, int y);
-static softdouble f64_powi( softdouble x, int y);
-static softdouble f64_sin_kernel(softdouble x);
-static softdouble f64_cos_kernel(softdouble x);
-static void f64_sincos_reduce(const softdouble& x, softdouble& y, int& n);
+static float32_t f32_powi( float32_t x, int y);
+static float64_t f64_powi( float64_t x, int y);
+static float64_t f64_sin_kernel(float64_t x);
+static float64_t f64_cos_kernel(float64_t x);
+static void f64_sincos_reduce(const float64_t& x, float64_t& y, int& n);
 
-static softfloat f32_exp( softfloat x);
-static softdouble f64_exp(softdouble x);
-static softfloat f32_log(softfloat x);
-static softdouble f64_log(softdouble x);
-static softfloat f32_cbrt(softfloat x);
-static softfloat f32_pow( softfloat x, softfloat y);
-static softdouble f64_pow( softdouble x, softdouble y);
-static softdouble f64_sin( softdouble x );
-static softdouble f64_cos( softdouble x );
+static float32_t f32_exp( float32_t x);
+static float64_t f64_exp(float64_t x);
+static float32_t f32_log(float32_t x);
+static float64_t f64_log(float64_t x);
+static float32_t f32_cbrt(float32_t x);
+static float32_t f32_pow( float32_t x, float32_t y);
+static float64_t f64_pow( float64_t x, float64_t y);
+static float64_t f64_sin( float64_t x );
+static float64_t f64_cos( float64_t x );
 
 /*----------------------------------------------------------------------------
 | softfloat and softdouble methods and members
@@ -417,12 +429,12 @@ static int_fast32_t softfloat_roundToI32( bool, uint_fast64_t, uint_fast8_t, boo
 struct exp16_sig32 { int_fast16_t exp; uint_fast32_t sig; };
 static struct exp16_sig32 softfloat_normSubnormalF32Sig( uint_fast32_t );
 
-static softfloat softfloat_roundPackToF32( bool, int_fast16_t, uint_fast32_t );
-static softfloat softfloat_normRoundPackToF32( bool, int_fast16_t, uint_fast32_t );
+static float32_t softfloat_roundPackToF32( bool, int_fast16_t, uint_fast32_t );
+static float32_t softfloat_normRoundPackToF32( bool, int_fast16_t, uint_fast32_t );
 
-static softfloat softfloat_addMagsF32( uint_fast32_t, uint_fast32_t );
-static softfloat softfloat_subMagsF32( uint_fast32_t, uint_fast32_t );
-static softfloat softfloat_mulAddF32(uint_fast32_t, uint_fast32_t, uint_fast32_t, uint_fast8_t );
+static float32_t softfloat_addMagsF32( uint_fast32_t, uint_fast32_t );
+static float32_t softfloat_subMagsF32( uint_fast32_t, uint_fast32_t );
+static float32_t softfloat_mulAddF32(uint_fast32_t, uint_fast32_t, uint_fast32_t, uint_fast8_t );
 
 /*----------------------------------------------------------------------------
 *----------------------------------------------------------------------------*/
@@ -431,12 +443,12 @@ static int_fast64_t softfloat_roundToI64( bool, uint_fast64_t, uint_fast64_t, ui
 struct exp16_sig64 { int_fast16_t exp; uint_fast64_t sig; };
 static struct exp16_sig64 softfloat_normSubnormalF64Sig( uint_fast64_t );
 
-static softdouble softfloat_roundPackToF64( bool, int_fast16_t, uint_fast64_t );
-static softdouble softfloat_normRoundPackToF64( bool, int_fast16_t, uint_fast64_t );
+static float64_t softfloat_roundPackToF64( bool, int_fast16_t, uint_fast64_t );
+static float64_t softfloat_normRoundPackToF64( bool, int_fast16_t, uint_fast64_t );
 
-static softdouble softfloat_addMagsF64( uint_fast64_t, uint_fast64_t, bool );
-static softdouble softfloat_subMagsF64( uint_fast64_t, uint_fast64_t, bool );
-static softdouble softfloat_mulAddF64( uint_fast64_t, uint_fast64_t, uint_fast64_t, uint_fast8_t );
+static float64_t softfloat_addMagsF64( uint_fast64_t, uint_fast64_t, bool );
+static float64_t softfloat_subMagsF64( uint_fast64_t, uint_fast64_t, bool );
+static float64_t softfloat_mulAddF64( uint_fast64_t, uint_fast64_t, uint_fast64_t, uint_fast8_t );
 
 /*----------------------------------------------------------------------------
 *----------------------------------------------------------------------------*/
@@ -652,7 +664,7 @@ static struct uint128 softfloat_mul64To128( uint64_t a, uint64_t b );
 /*----------------------------------------------------------------------------
 *----------------------------------------------------------------------------*/
 
-static softfloat f32_add( softfloat a, softfloat b )
+static float32_t f32_add( float32_t a, float32_t b )
 {
     uint_fast32_t uiA = a.v;
     uint_fast32_t uiB = b.v;
@@ -664,7 +676,7 @@ static softfloat f32_add( softfloat a, softfloat b )
     }
 }
 
-static softfloat f32_div( softfloat a, softfloat b )
+static float32_t f32_div( float32_t a, float32_t b )
 {
     uint_fast32_t uiA;
     bool signA;
@@ -759,10 +771,10 @@ static softfloat f32_div( softfloat a, softfloat b )
  zero:
     uiZ = packToF32UI( signZ, 0, 0 );
  uiZ:
-    return softfloat::fromRaw(uiZ);
+    return float32_t::fromRaw(uiZ);
 }
 
-static bool f32_eq( softfloat a, softfloat b )
+static bool f32_eq( float32_t a, float32_t b )
 {
     uint_fast32_t uiA;
     uint_fast32_t uiB;
@@ -778,7 +790,7 @@ static bool f32_eq( softfloat a, softfloat b )
     return (uiA == uiB) || ! (uint32_t) ((uiA | uiB)<<1);
 }
 
-static bool f32_le( softfloat a, softfloat b )
+static bool f32_le( float32_t a, float32_t b )
 {
     uint_fast32_t uiA;
     uint_fast32_t uiB;
@@ -797,7 +809,7 @@ static bool f32_le( softfloat a, softfloat b )
                             : (uiA == uiB) || (signA ^ (uiA < uiB));
 }
 
-static bool f32_lt( softfloat a, softfloat b )
+static bool f32_lt( float32_t a, float32_t b )
 {
     uint_fast32_t uiA;
     uint_fast32_t uiB;
@@ -815,7 +827,7 @@ static bool f32_lt( softfloat a, softfloat b )
                             : (uiA != uiB) && (signA ^ (uiA < uiB));
 }
 
-static softfloat f32_mulAdd( softfloat a, softfloat b, softfloat c )
+static float32_t f32_mulAdd( float32_t a, float32_t b, float32_t c )
 {
     uint_fast32_t uiA;
     uint_fast32_t uiB;
@@ -827,7 +839,7 @@ static softfloat f32_mulAdd( softfloat a, softfloat b, softfloat c )
     return softfloat_mulAddF32( uiA, uiB, uiC, 0 );
 }
 
-static softfloat f32_mul( softfloat a, softfloat b )
+static float32_t f32_mul( float32_t a, float32_t b )
 {
     uint_fast32_t uiA;
     bool signA;
@@ -911,10 +923,10 @@ static softfloat f32_mul( softfloat a, softfloat b )
  zero:
     uiZ = packToF32UI( signZ, 0, 0 );
  uiZ:
-    return softfloat::fromRaw(uiZ);
+    return float32_t::fromRaw(uiZ);
 }
 
-static softfloat f32_rem( softfloat a, softfloat b )
+static float32_t f32_rem( float32_t a, float32_t b )
 {
     uint_fast32_t uiA;
     bool signA;
@@ -1031,10 +1043,10 @@ static softfloat f32_rem( softfloat a, softfloat b )
     raiseFlags( flag_invalid );
     uiZ = defaultNaNF32UI;
  uiZ:
-    return softfloat::fromRaw(uiZ);
+    return float32_t::fromRaw(uiZ);
 }
 
-static softfloat f32_roundToInt( softfloat a, uint_fast8_t roundingMode, bool exact )
+static float32_t f32_roundToInt( float32_t a, uint_fast8_t roundingMode, bool exact )
 {
     uint_fast32_t uiA;
     int_fast16_t exp;
@@ -1096,10 +1108,10 @@ static softfloat f32_roundToInt( softfloat a, uint_fast8_t roundingMode, bool ex
         raiseFlags(flag_inexact);
     }
  uiZ:
-    return softfloat::fromRaw(uiZ);
+    return float32_t::fromRaw(uiZ);
 }
 
-static softfloat f32_sqrt( softfloat a )
+static float32_t f32_sqrt( float32_t a )
 {
     uint_fast32_t uiA;
     bool signA;
@@ -1169,10 +1181,10 @@ static softfloat f32_sqrt( softfloat a )
     raiseFlags( flag_invalid );
     uiZ = defaultNaNF32UI;
  uiZ:
-    return softfloat::fromRaw(uiZ);
+    return float32_t::fromRaw(uiZ);
 }
 
-static softfloat f32_sub( softfloat a, softfloat b )
+static float32_t f32_sub( float32_t a, float32_t b )
 {
     uint_fast32_t uiA;
     uint_fast32_t uiB;
@@ -1186,7 +1198,7 @@ static softfloat f32_sub( softfloat a, softfloat b )
     }
 }
 
-static softdouble f32_to_f64( softfloat a )
+static float64_t f32_to_f64( float32_t a )
 {
     uint_fast32_t uiA;
     bool sign;
@@ -1228,10 +1240,10 @@ static softdouble f32_to_f64( softfloat a )
     *------------------------------------------------------------------------*/
     uiZ = packToF64UI( sign, exp + 0x380, (uint_fast64_t) frac<<29 );
  uiZ:
-    return softdouble::fromRaw(uiZ);
+    return float64_t::fromRaw(uiZ);
 }
 
-static int_fast32_t f32_to_i32( softfloat a, uint_fast8_t roundingMode, bool exact )
+static int_fast32_t f32_to_i32( float32_t a, uint_fast8_t roundingMode, bool exact )
 {
     uint_fast32_t uiA;
     bool sign;
@@ -1269,7 +1281,7 @@ static int_fast32_t f32_to_i32( softfloat a, uint_fast8_t roundingMode, bool exa
     return softfloat_roundToI32( sign, sig64, roundingMode, exact );
 }
 
-static int_fast32_t f32_to_i32_r_minMag( softfloat a, bool exact )
+static int_fast32_t f32_to_i32_r_minMag( float32_t a, bool exact )
 {
     uint_fast32_t uiA;
     int_fast16_t exp;
@@ -1312,7 +1324,7 @@ static int_fast32_t f32_to_i32_r_minMag( softfloat a, bool exact )
     return sign ? -absZ : absZ;
 }
 
-static softdouble f64_add( softdouble a, softdouble b )
+static float64_t f64_add( float64_t a, float64_t b )
 {
     uint_fast64_t uiA;
     bool signA;
@@ -1330,7 +1342,7 @@ static softdouble f64_add( softdouble a, softdouble b )
     }
 }
 
-static softdouble f64_div( softdouble a, softdouble b )
+static float64_t f64_div( float64_t a, float64_t b )
 {
     uint_fast64_t uiA;
     bool signA;
@@ -1449,10 +1461,10 @@ static softdouble f64_div( softdouble a, softdouble b )
  zero:
     uiZ = packToF64UI( signZ, 0, 0 );
  uiZ:
-    return softdouble::fromRaw(uiZ);
+    return float64_t::fromRaw(uiZ);
 }
 
-static bool f64_eq( softdouble a, softdouble b )
+static bool f64_eq( float64_t a, float64_t b )
 {
     uint_fast64_t uiA;
     uint_fast64_t uiB;
@@ -1468,7 +1480,7 @@ static bool f64_eq( softdouble a, softdouble b )
     return (uiA == uiB) || ! ((uiA | uiB) & UINT64_C( 0x7FFFFFFFFFFFFFFF ));
 }
 
-static bool f64_le( softdouble a, softdouble b )
+static bool f64_le( float64_t a, float64_t b )
 {
     uint_fast64_t uiA;
     uint_fast64_t uiB;
@@ -1486,7 +1498,7 @@ static bool f64_le( softdouble a, softdouble b )
                             : (uiA == uiB) || (signA ^ (uiA < uiB));
 }
 
-static bool f64_lt( softdouble a, softdouble b )
+static bool f64_lt( float64_t a, float64_t b )
 {
     uint_fast64_t uiA;
     uint_fast64_t uiB;
@@ -1504,7 +1516,7 @@ static bool f64_lt( softdouble a, softdouble b )
                             : (uiA != uiB) && (signA ^ (uiA < uiB));
 }
 
-static softdouble f64_mulAdd( softdouble a, softdouble b, softdouble c )
+static float64_t f64_mulAdd( float64_t a, float64_t b, float64_t c )
 {
     uint_fast64_t uiA;
     uint_fast64_t uiB;
@@ -1516,7 +1528,7 @@ static softdouble f64_mulAdd( softdouble a, softdouble b, softdouble c )
     return softfloat_mulAddF64( uiA, uiB, uiC, 0 );
 }
 
-static softdouble f64_mul( softdouble a, softdouble b )
+static float64_t f64_mul( float64_t a, float64_t b )
 {
     uint_fast64_t uiA;
     bool signA;
@@ -1603,10 +1615,10 @@ static softdouble f64_mul( softdouble a, softdouble b )
  zero:
     uiZ = packToF64UI( signZ, 0, 0 );
  uiZ:
-    return softdouble::fromRaw(uiZ);
+    return float64_t::fromRaw(uiZ);
 }
 
-static softdouble f64_rem( softdouble a, softdouble b )
+static float64_t f64_rem( float64_t a, float64_t b )
 {
     uint_fast64_t uiA;
     bool signA;
@@ -1739,10 +1751,10 @@ static softdouble f64_rem( softdouble a, softdouble b )
     raiseFlags( flag_invalid );
     uiZ = defaultNaNF64UI;
  uiZ:
-    return softdouble::fromRaw(uiZ);
+    return float64_t::fromRaw(uiZ);
 }
 
-static softdouble f64_roundToInt( softdouble a, uint_fast8_t roundingMode, bool exact )
+static float64_t f64_roundToInt( float64_t a, uint_fast8_t roundingMode, bool exact )
 {
     uint_fast64_t uiA;
     int_fast16_t exp;
@@ -1804,10 +1816,10 @@ static softdouble f64_roundToInt( softdouble a, uint_fast8_t roundingMode, bool 
         raiseFlags(flag_inexact);
     }
  uiZ:
-    return softdouble::fromRaw(uiZ);
+    return float64_t::fromRaw(uiZ);
 }
 
-static softdouble f64_sqrt( softdouble a )
+static float64_t f64_sqrt( float64_t a )
 {
     uint_fast64_t uiA;
     bool signA;
@@ -1889,10 +1901,10 @@ static softdouble f64_sqrt( softdouble a )
     raiseFlags( flag_invalid );
     uiZ = defaultNaNF64UI;
  uiZ:
-    return softdouble::fromRaw(uiZ);
+    return float64_t::fromRaw(uiZ);
 }
 
-static softdouble f64_sub( softdouble a, softdouble b )
+static float64_t f64_sub( float64_t a, float64_t b )
 {
     uint_fast64_t uiA;
     bool signA;
@@ -1911,7 +1923,7 @@ static softdouble f64_sub( softdouble a, softdouble b )
     }
 }
 
-static softfloat f64_to_f32( softdouble a )
+static float32_t f64_to_f32( float64_t a )
 {
     uint_fast64_t uiA;
     bool sign;
@@ -1948,10 +1960,10 @@ static softfloat f64_to_f32( softdouble a )
     *------------------------------------------------------------------------*/
     return softfloat_roundPackToF32( sign, exp - 0x381, frac32 | 0x40000000 );
  uiZ:
-    return softfloat::fromRaw(uiZ);
+    return float32_t::fromRaw(uiZ);
 }
 
-static int_fast32_t f64_to_i32( softdouble a, uint_fast8_t roundingMode, bool exact )
+static int_fast32_t f64_to_i32( float64_t a, uint_fast8_t roundingMode, bool exact )
 {
     uint_fast64_t uiA;
     bool sign;
@@ -1987,7 +1999,7 @@ static int_fast32_t f64_to_i32( softdouble a, uint_fast8_t roundingMode, bool ex
     return softfloat_roundToI32( sign, sig, roundingMode, exact );
 }
 
-static int_fast64_t f64_to_i64(softdouble a, uint_fast8_t roundingMode, bool exact )
+static int_fast64_t f64_to_i64(float64_t a, uint_fast8_t roundingMode, bool exact )
 {
     uint_fast64_t uiA;
     bool sign;
@@ -2044,7 +2056,7 @@ static int_fast64_t f64_to_i64(softdouble a, uint_fast8_t roundingMode, bool exa
     }
 }
 
-static int_fast32_t f64_to_i32_r_minMag( softdouble a, bool exact )
+static int_fast32_t f64_to_i32_r_minMag( float64_t a, bool exact )
 {
     uint_fast64_t uiA;
     int_fast16_t exp;
@@ -2094,21 +2106,21 @@ static int_fast32_t f64_to_i32_r_minMag( softdouble a, bool exact )
     return sign ? -absZ : absZ;
 }
 
-static softfloat i32_to_f32( int32_t a )
+static float32_t i32_to_f32( int32_t a )
 {
     bool sign;
     uint_fast32_t absA;
 
     sign = (a < 0);
     if ( ! (a & 0x7FFFFFFF) ) {
-        return softfloat::fromRaw(sign ? packToF32UI( 1, 0x9E, 0 ) : 0);
+        return float32_t::fromRaw(sign ? packToF32UI( 1, 0x9E, 0 ) : 0);
     }
     //fixed unsigned unary minus: -x == ~x + 1
     absA = sign ? (~(uint_fast32_t) a + 1) : (uint_fast32_t) a;
     return softfloat_normRoundPackToF32( sign, 0x9C, absA );
 }
 
-static softdouble i32_to_f64( int32_t a )
+static float64_t i32_to_f64( int32_t a )
 {
     uint_fast64_t uiZ;
     bool sign;
@@ -2126,10 +2138,10 @@ static softdouble i32_to_f64( int32_t a )
             packToF64UI(
                 sign, 0x432 - shiftDist, (uint_fast64_t) absA<<shiftDist );
     }
-    return softdouble::fromRaw(uiZ);
+    return float64_t::fromRaw(uiZ);
 }
 
-static softfloat i64_to_f32( int64_t a )
+static float32_t i64_to_f32( int64_t a )
 {
     bool sign;
     uint_fast64_t absA;
@@ -2141,7 +2153,7 @@ static softfloat i64_to_f32( int64_t a )
     absA = sign ? (~(uint_fast64_t) a + 1) : (uint_fast64_t) a;
     shiftDist = softfloat_countLeadingZeros64( absA ) - 40;
     if ( 0 <= shiftDist ) {
-        return softfloat::fromRaw(a ? packToF32UI(sign, 0x95 - shiftDist, (uint_fast32_t) absA<<shiftDist ) : 0);
+        return float32_t::fromRaw(a ? packToF32UI(sign, 0x95 - shiftDist, (uint_fast32_t) absA<<shiftDist ) : 0);
     } else {
         shiftDist += 7;
         sig =
@@ -2152,21 +2164,21 @@ static softfloat i64_to_f32( int64_t a )
     }
 }
 
-static softdouble i64_to_f64( int64_t a )
+static float64_t i64_to_f64( int64_t a )
 {
     bool sign;
     uint_fast64_t absA;
 
     sign = (a < 0);
     if ( ! (a & UINT64_C( 0x7FFFFFFFFFFFFFFF )) ) {
-        return softdouble::fromRaw(sign ? packToF64UI( 1, 0x43E, 0 ) : 0);
+        return float64_t::fromRaw(sign ? packToF64UI( 1, 0x43E, 0 ) : 0);
     }
     //fixed unsigned unary minus: -x == ~x + 1
     absA = sign ? (~(uint_fast64_t) a + 1) : (uint_fast64_t) a;
     return softfloat_normRoundPackToF64( sign, 0x43C, absA );
 }
 
-static softfloat softfloat_addMagsF32( uint_fast32_t uiA, uint_fast32_t uiB )
+static float32_t softfloat_addMagsF32( uint_fast32_t uiA, uint_fast32_t uiB )
 {
     int_fast16_t expA;
     uint_fast32_t sigA;
@@ -2244,10 +2256,10 @@ static softfloat softfloat_addMagsF32( uint_fast32_t uiA, uint_fast32_t uiB )
  propagateNaN:
     uiZ = softfloat_propagateNaNF32UI( uiA, uiB );
  uiZ:
-    return softfloat::fromRaw(uiZ);
+    return float32_t::fromRaw(uiZ);
 }
 
-static softdouble
+static float64_t
  softfloat_addMagsF64( uint_fast64_t uiA, uint_fast64_t uiB, bool signZ )
 {
     int_fast16_t expA;
@@ -2327,7 +2339,7 @@ static softdouble
  propagateNaN:
     uiZ = softfloat_propagateNaNF64UI( uiA, uiB );
  uiZ:
-    return softdouble::fromRaw(uiZ);
+    return float64_t::fromRaw(uiZ);
 }
 
 static uint32_t softfloat_approxRecipSqrt32_1( unsigned int oddExpA, uint32_t a )
@@ -2455,7 +2467,7 @@ static struct uint128 softfloat_mul64To128( uint64_t a, uint64_t b )
     return z;
 }
 
-static softfloat
+static float32_t
  softfloat_mulAddF32(
      uint_fast32_t uiA, uint_fast32_t uiB, uint_fast32_t uiC, uint_fast8_t op )
 {
@@ -2630,10 +2642,10 @@ static softfloat
             packToF32UI((globalRoundingMode == round_min), 0, 0 );
     }
  uiZ:
-    return softfloat::fromRaw(uiZ);
+    return float32_t::fromRaw(uiZ);
 }
 
-static softdouble
+static float64_t
  softfloat_mulAddF64(
      uint_fast64_t uiA, uint_fast64_t uiB, uint_fast64_t uiC, uint_fast8_t op )
 {
@@ -2826,10 +2838,10 @@ static softdouble
             packToF64UI((globalRoundingMode == round_min), 0, 0 );
     }
  uiZ:
-    return softdouble::fromRaw(uiZ);
+    return float64_t::fromRaw(uiZ);
 }
 
-static softfloat
+static float32_t
  softfloat_normRoundPackToF32( bool sign, int_fast16_t exp, uint_fast32_t sig )
 {
     int_fast8_t shiftDist;
@@ -2837,13 +2849,13 @@ static softfloat
     shiftDist = softfloat_countLeadingZeros32( sig ) - 1;
     exp -= shiftDist;
     if ( (7 <= shiftDist) && ((unsigned int) exp < 0xFD) ) {
-        return softfloat::fromRaw(packToF32UI( sign, sig ? exp : 0, sig<<(shiftDist - 7) ));
+        return float32_t::fromRaw(packToF32UI( sign, sig ? exp : 0, sig<<(shiftDist - 7) ));
     } else {
         return softfloat_roundPackToF32( sign, exp, sig<<shiftDist );
     }
 }
 
-static softdouble
+static float64_t
  softfloat_normRoundPackToF64( bool sign, int_fast16_t exp, uint_fast64_t sig )
 {
     int_fast8_t shiftDist;
@@ -2851,7 +2863,7 @@ static softdouble
     shiftDist = softfloat_countLeadingZeros64( sig ) - 1;
     exp -= shiftDist;
     if ( (10 <= shiftDist) && ((unsigned int) exp < 0x7FD) ) {
-        return softdouble::fromRaw(packToF64UI( sign, sig ? exp : 0, sig<<(shiftDist - 10) ));
+        return float64_t::fromRaw(packToF64UI( sign, sig ? exp : 0, sig<<(shiftDist - 10) ));
     } else {
         return softfloat_roundPackToF64( sign, exp, sig<<shiftDist );
     }
@@ -2917,7 +2929,7 @@ static uint_fast64_t
     return (isNaNF64UI( uiA ) ? uiA : uiB) | UINT64_C( 0x0008000000000000 );
 }
 
-static softfloat
+static float32_t
  softfloat_roundPackToF32( bool sign, int_fast16_t exp, uint_fast32_t sig )
 {
     uint_fast8_t roundingMode;
@@ -2980,10 +2992,10 @@ static softfloat
  packReturn:
     uiZ = packToF32UI( sign, exp, sig );
  uiZ:
-    return softfloat::fromRaw(uiZ);
+    return float32_t::fromRaw(uiZ);
 }
 
-static softdouble
+static float64_t
  softfloat_roundPackToF64( bool sign, int_fast16_t exp, uint_fast64_t sig )
 {
     uint_fast8_t roundingMode;
@@ -3050,7 +3062,7 @@ static softdouble
  packReturn:
     uiZ = packToF64UI( sign, exp, sig );
  uiZ:
-    return softdouble::fromRaw(uiZ);
+    return float64_t::fromRaw(uiZ);
 }
 
 static int_fast32_t
@@ -3159,7 +3171,7 @@ static struct uint128
     return z;
 }
 
-static softfloat softfloat_subMagsF32( uint_fast32_t uiA, uint_fast32_t uiB )
+static float32_t softfloat_subMagsF32( uint_fast32_t uiA, uint_fast32_t uiB )
 {
     int_fast16_t expA;
     uint_fast32_t sigA;
@@ -3253,10 +3265,10 @@ static softfloat softfloat_subMagsF32( uint_fast32_t uiA, uint_fast32_t uiB )
  propagateNaN:
     uiZ = softfloat_propagateNaNF32UI( uiA, uiB );
  uiZ:
-    return softfloat::fromRaw(uiZ);
+    return float32_t::fromRaw(uiZ);
 }
 
-static softdouble
+static float64_t
  softfloat_subMagsF64( uint_fast64_t uiA, uint_fast64_t uiB, bool signZ )
 {
     int_fast16_t expA;
@@ -3348,13 +3360,13 @@ static softdouble
  propagateNaN:
     uiZ = softfloat_propagateNaNF64UI( uiA, uiB );
  uiZ:
-    return softdouble::fromRaw(uiZ);
+    return float64_t::fromRaw(uiZ);
 }
 
-static softfloat ui32_to_f32( uint32_t a )
+static float32_t ui32_to_f32( uint32_t a )
 {
     if ( ! a ) {
-        return softfloat::fromRaw(0);
+        return float32_t::fromRaw(0);
     }
     if ( a & 0x80000000 ) {
         return softfloat_roundPackToF32( 0, 0x9D, a>>1 | (a & 1) );
@@ -3363,7 +3375,7 @@ static softfloat ui32_to_f32( uint32_t a )
     }
 }
 
-static softdouble ui32_to_f64( uint32_t a )
+static float64_t ui32_to_f64( uint32_t a )
 {
     uint_fast64_t uiZ;
     int_fast8_t shiftDist;
@@ -3375,17 +3387,17 @@ static softdouble ui32_to_f64( uint32_t a )
         uiZ =
             packToF64UI( 0, 0x432 - shiftDist, (uint_fast64_t) a<<shiftDist );
     }
-    return softdouble::fromRaw(uiZ);
+    return float64_t::fromRaw(uiZ);
 }
 
-static softfloat ui64_to_f32( uint64_t a )
+static float32_t ui64_to_f32( uint64_t a )
 {
     int_fast8_t shiftDist;
     uint_fast32_t sig;
 
     shiftDist = softfloat_countLeadingZeros64( a ) - 40;
     if ( 0 <= shiftDist ) {
-        return softfloat::fromRaw(a ? packToF32UI(0, 0x95 - shiftDist, (uint_fast32_t) a<<shiftDist ) : 0);
+        return float32_t::fromRaw(a ? packToF32UI(0, 0x95 - shiftDist, (uint_fast32_t) a<<shiftDist ) : 0);
     } else {
         shiftDist += 7;
         sig =
@@ -3395,10 +3407,10 @@ static softfloat ui64_to_f32( uint64_t a )
     }
 }
 
-static softdouble ui64_to_f64( uint64_t a )
+static float64_t ui64_to_f64( uint64_t a )
 {
     if ( ! a ) {
-        return softdouble::fromRaw(0);
+        return float64_t::fromRaw(0);
     }
     if ( a & UINT64_C( 0x8000000000000000 ) ) {
         return
@@ -3419,7 +3431,7 @@ static softdouble ui64_to_f64( uint64_t a )
 #define EXPTAB_MASK  ((1 << EXPTAB_SCALE) - 1)
 
 // .9670371139572337719125840413672004409288e-2
-static const softdouble EXPPOLY_32F_A0 = softdouble::fromRaw(0x3f83ce0f3e46f431);
+static const softdouble EXPPOLY_32F_A0 = float64_t::fromRaw(0x3f83ce0f3e46f431);
 
 static const uint64_t expTab[] = {
     0x3ff0000000000000, // 1.000000
@@ -3489,23 +3501,23 @@ static const uint64_t expTab[] = {
 };
 
 // 1 / ln(2) * (1 << EXPTAB_SCALE) == 1.4426950408889634073599246810019 * (1 << EXPTAB_SCALE)
-static const softdouble exp_prescale = softdouble::fromRaw(0x3ff71547652b82fe) * softdouble(1 << EXPTAB_SCALE);
-static const softdouble exp_postscale = softdouble::one()/softdouble(1 << EXPTAB_SCALE);
-static const softdouble exp_max_val(3000*(1 << EXPTAB_SCALE)); // log10(DBL_MAX) < 3000
+static const float64_t exp_prescale = float64_t::fromRaw(0x3ff71547652b82fe) * float64_t(1 << EXPTAB_SCALE);
+static const float64_t exp_postscale = float64_t::one()/float64_t(1 << EXPTAB_SCALE);
+static const float64_t exp_max_val(3000*(1 << EXPTAB_SCALE)); // log10(DBL_MAX) < 3000
 
-static softfloat f32_exp( softfloat x)
+static float32_t f32_exp( float32_t x)
 {
     //special cases
-    if(x.isNaN()) return softfloat::nan();
-    if(x.isInf()) return (x == softfloat::inf()) ? x : softfloat::zero();
+    if(x.isNaN()) return float32_t::nan();
+    if(x.isInf()) return (x == float32_t::inf()) ? x : float32_t::zero();
 
-    static const softdouble
-        A4 = softdouble::one() / EXPPOLY_32F_A0,
-        A3 = softdouble::fromRaw(0x3fe62e42fef9277b) / EXPPOLY_32F_A0, // .6931471805521448196800669615864773144641 / EXPPOLY_32F_A0,
-        A2 = softdouble::fromRaw(0x3fcebfbe081585e7) / EXPPOLY_32F_A0, // .2402265109513301490103372422686535526573 / EXPPOLY_32F_A0,
-        A1 = softdouble::fromRaw(0x3fac6af0d93cf576) / EXPPOLY_32F_A0; // .5550339366753125211915322047004666939128e-1 / EXPPOLY_32F_A0;
+    static const float64_t
+        A4 = float64_t::one() / EXPPOLY_32F_A0,
+        A3 = float64_t::fromRaw(0x3fe62e42fef9277b) / EXPPOLY_32F_A0, // .6931471805521448196800669615864773144641 / EXPPOLY_32F_A0,
+        A2 = float64_t::fromRaw(0x3fcebfbe081585e7) / EXPPOLY_32F_A0, // .2402265109513301490103372422686535526573 / EXPPOLY_32F_A0,
+        A1 = float64_t::fromRaw(0x3fac6af0d93cf576) / EXPPOLY_32F_A0; // .5550339366753125211915322047004666939128e-1 / EXPPOLY_32F_A0;
 
-    softdouble x0;
+    float64_t x0;
     if(expF32UI(x.v) > 127 + 10)
         x0 = signF32UI(x.v) ? -exp_max_val : exp_max_val;
     else
@@ -3514,28 +3526,28 @@ static softfloat f32_exp( softfloat x)
     int val0 = f64_to_i32(x0, round_near_even, false);
     int t = (val0 >> EXPTAB_SCALE) + 1023;
     t = t < 0 ? 0 : (t > 2047 ? 2047 : t);
-    softdouble buf; buf.v = packToF64UI(0, t, 0);
+    float64_t buf; buf.v = packToF64UI(0, t, 0);
 
     x0 = (x0 - f64_roundToInt(x0, round_near_even, false)) * exp_postscale;
 
-    return (buf * EXPPOLY_32F_A0 * softdouble::fromRaw(expTab[val0 & EXPTAB_MASK]) * ((((x0 + A1)*x0 + A2)*x0 + A3)*x0 + A4));
+    return (buf * EXPPOLY_32F_A0 * float64_t::fromRaw(expTab[val0 & EXPTAB_MASK]) * ((((x0 + A1)*x0 + A2)*x0 + A3)*x0 + A4));
 }
 
-static softdouble f64_exp(softdouble x)
+static float64_t f64_exp(float64_t x)
 {
     //special cases
-    if(x.isNaN()) return softdouble::nan();
-    if(x.isInf()) return (x == softdouble::inf()) ? x : softdouble::zero();
+    if(x.isNaN()) return float64_t::nan();
+    if(x.isInf()) return (x == float64_t::inf()) ? x : float64_t::zero();
 
-    static const softdouble
-        A5 = softdouble::one() / EXPPOLY_32F_A0,
-        A4 = softdouble::fromRaw(0x3fe62e42fefa39f1) / EXPPOLY_32F_A0, // .69314718055994546743029643825322 / EXPPOLY_32F_A0
-        A3 = softdouble::fromRaw(0x3fcebfbdff82a45a) / EXPPOLY_32F_A0, // .24022650695886477918181338054308 / EXPPOLY_32F_A0
-        A2 = softdouble::fromRaw(0x3fac6b08d81fec75) / EXPPOLY_32F_A0, // .55504108793649567998466049042729e-1 / EXPPOLY_32F_A0
-        A1 = softdouble::fromRaw(0x3f83b2a72b4f3cd3) / EXPPOLY_32F_A0, // .96180973140732918010002372686186e-2 / EXPPOLY_32F_A0
-        A0 = softdouble::fromRaw(0x3f55e7aa1566c2a4) / EXPPOLY_32F_A0; // .13369713757180123244806654839424e-2 / EXPPOLY_32F_A0
+    static const float64_t
+        A5 = float64_t::one() / EXPPOLY_32F_A0,
+        A4 = float64_t::fromRaw(0x3fe62e42fefa39f1) / EXPPOLY_32F_A0, // .69314718055994546743029643825322 / EXPPOLY_32F_A0
+        A3 = float64_t::fromRaw(0x3fcebfbdff82a45a) / EXPPOLY_32F_A0, // .24022650695886477918181338054308 / EXPPOLY_32F_A0
+        A2 = float64_t::fromRaw(0x3fac6b08d81fec75) / EXPPOLY_32F_A0, // .55504108793649567998466049042729e-1 / EXPPOLY_32F_A0
+        A1 = float64_t::fromRaw(0x3f83b2a72b4f3cd3) / EXPPOLY_32F_A0, // .96180973140732918010002372686186e-2 / EXPPOLY_32F_A0
+        A0 = float64_t::fromRaw(0x3f55e7aa1566c2a4) / EXPPOLY_32F_A0; // .13369713757180123244806654839424e-2 / EXPPOLY_32F_A0
 
-    softdouble x0;
+    float64_t x0;
     if(expF64UI(x.v) > 1023 + 10)
         x0 = signF64UI(x.v) ? -exp_max_val : exp_max_val;
     else
@@ -3544,11 +3556,11 @@ static softdouble f64_exp(softdouble x)
     int val0 = cvRound(x0);
     int t = (val0 >> EXPTAB_SCALE) + 1023;
     t = t < 0 ? 0 : (t > 2047 ? 2047 : t);
-    softdouble buf; buf.v = packToF64UI(0, t, 0);
+    float64_t buf; buf.v = packToF64UI(0, t, 0);
 
     x0 = (x0 - f64_roundToInt(x0, round_near_even, false)) * exp_postscale;
 
-    return buf * EXPPOLY_32F_A0 * softdouble::fromRaw(expTab[val0 & EXPTAB_MASK]) * (((((A0*x0 + A1)*x0 + A2)*x0 + A3)*x0 + A4)*x0 + A5);
+    return buf * EXPPOLY_32F_A0 * float64_t::fromRaw(expTab[val0 & EXPTAB_MASK]) * (((((A0*x0 + A1)*x0 + A2)*x0 + A3)*x0 + A4)*x0 + A5);
 }
 
 #undef EXPTAB_SCALE
@@ -3819,63 +3831,63 @@ static const uint64_t CV_DECL_ALIGNED(16) icvLogTab[] = {
 };
 
 // 0.69314718055994530941723212145818
-static const softdouble ln_2 = softdouble::fromRaw(0x3fe62e42fefa39ef);
+static const float64_t ln_2 = float64_t::fromRaw(0x3fe62e42fefa39ef);
 
-static softfloat f32_log(softfloat x)
+static float32_t f32_log(float32_t x)
 {
     //special cases
-    if(x.isNaN() || x < softfloat::zero()) return softfloat::nan();
-    if(x == softfloat::zero()) return -softfloat::inf();
+    if(x.isNaN() || x < float32_t::zero()) return float32_t::nan();
+    if(x == float32_t::zero()) return -float32_t::inf();
 
     //first 8 bits of mantissa
     int h0 = (x.v >> (23 - LOGTAB_SCALE)) & ((1 << LOGTAB_SCALE) - 1);
     //buf == 0.00000000_the_rest_mantissa_bits
-    softdouble buf; buf.v = packToF64UI(0, 1023, ((uint64_t)x.v << 29) & ((1LL << (52 - LOGTAB_SCALE)) - 1));
-    buf -= softdouble::one();
+    float64_t buf; buf.v = packToF64UI(0, 1023, ((uint64_t)x.v << 29) & ((1LL << (52 - LOGTAB_SCALE)) - 1));
+    buf -= float64_t::one();
 
-    softdouble tab0 = softdouble::fromRaw(icvLogTab[2*h0]);
-    softdouble tab1 = softdouble::fromRaw(icvLogTab[2*h0+1]);
+    float64_t tab0 = float64_t::fromRaw(icvLogTab[2*h0]);
+    float64_t tab1 = float64_t::fromRaw(icvLogTab[2*h0+1]);
 
-    softdouble x0 = buf * tab1;
+    float64_t x0 = buf * tab1;
     //if last elements of icvLogTab
-    if(h0 == 255) x0 += softdouble(-softdouble::one() / softdouble(512));
+    if(h0 == 255) x0 += float64_t(-float64_t::one() / float64_t(512));
 
-    softdouble y0 = ln_2 * softdouble(expF32UI(x.v) - 127) + tab0 + x0*x0*x0/softdouble(3) - x0*x0/softdouble(2) + x0;
+    float64_t y0 = ln_2 * float64_t(expF32UI(x.v) - 127) + tab0 + x0*x0*x0/float64_t(3) - x0*x0/float64_t(2) + x0;
 
     return y0;
 }
 
-static softdouble f64_log(softdouble x)
+static float64_t f64_log(float64_t x)
 {
     //special cases
-    if(x.isNaN() || x < softdouble::zero()) return softdouble::nan();
-    if(x == softdouble::zero()) return -softdouble::inf();
+    if(x.isNaN() || x < float64_t::zero()) return float64_t::nan();
+    if(x == float64_t::zero()) return -float64_t::inf();
 
-    static const softdouble
+    static const float64_t
     A7(1),
-    A6(-softdouble::one() / softdouble(2)),
-    A5( softdouble::one() / softdouble(3)),
-    A4(-softdouble::one() / softdouble(4)),
-    A3( softdouble::one() / softdouble(5)),
-    A2(-softdouble::one() / softdouble(6)),
-    A1( softdouble::one() / softdouble(7)),
-    A0(-softdouble::one() / softdouble(8));
+    A6(-float64_t::one() / float64_t(2)),
+    A5( float64_t::one() / float64_t(3)),
+    A4(-float64_t::one() / float64_t(4)),
+    A3( float64_t::one() / float64_t(5)),
+    A2(-float64_t::one() / float64_t(6)),
+    A1( float64_t::one() / float64_t(7)),
+    A0(-float64_t::one() / float64_t(8));
 
     //first 8 bits of mantissa
     int h0 = (x.v >> (52 - LOGTAB_SCALE)) & ((1 << LOGTAB_SCALE) - 1);
     //buf == 0.00000000_the_rest_mantissa_bits
-    softdouble buf; buf.v = packToF64UI(0, 1023, x.v & ((1LL << (52 - LOGTAB_SCALE)) - 1));
-    buf -= softdouble::one();
+    float64_t buf; buf.v = packToF64UI(0, 1023, x.v & ((1LL << (52 - LOGTAB_SCALE)) - 1));
+    buf -= float64_t::one();
 
-    softdouble tab0 = softdouble::fromRaw(icvLogTab[2*h0]);
-    softdouble tab1 = softdouble::fromRaw(icvLogTab[2*h0 + 1]);
+    float64_t tab0 = float64_t::fromRaw(icvLogTab[2*h0]);
+    float64_t tab1 = float64_t::fromRaw(icvLogTab[2*h0 + 1]);
 
-    softdouble x0 = buf * tab1;
+    float64_t x0 = buf * tab1;
     //if last elements of icvLogTab
-    if(h0 == 255) x0 += softdouble(-softdouble::one()/softdouble(512));
-    softdouble xq = x0*x0;
+    if(h0 == 255) x0 += float64_t(-float64_t::one()/float64_t(512));
+    float64_t xq = x0*x0;
 
-    return ln_2 * softdouble( expF64UI(x.v) - 1023) + tab0 + (((A0*xq + A2)*xq + A4)*xq + A6)*xq +
+    return ln_2 * float64_t( expF64UI(x.v) - 1023) + tab0 + (((A0*xq + A2)*xq + A4)*xq + A6)*xq +
            (((A1*xq + A3)*xq + A5)*xq + A7)*x0;
 }
 
@@ -3883,10 +3895,10 @@ static softdouble f64_log(softdouble x)
    Fast cube root by Ken Turkowski
    (http://www.worldserver.com/turk/computergraphics/papers.html)
 \* ************************************************************************** */
-static softfloat f32_cbrt(softfloat x)
+static float32_t f32_cbrt(float32_t x)
 {
     //special cases
-    if (x.isNaN()) return softfloat::nan();
+    if (x.isNaN()) return float32_t::nan();
     if (x.isInf()) return x;
 
     int s = signF32UI(x.v);
@@ -3894,39 +3906,39 @@ static softfloat f32_cbrt(softfloat x)
     int shx = ex % 3;
     shx -= shx >= 0 ? 3 : 0;
     ex = (ex - shx) / 3 - 1; /* exponent of cube root */
-    softdouble fr; fr.v = packToF64UI(0, shx + 1023, ((uint64_t)fracF32UI(x.v)) << 29);
+    float64_t fr; fr.v = packToF64UI(0, shx + 1023, ((uint64_t)fracF32UI(x.v)) << 29);
 
     /* 0.125 <= fr < 1.0 */
     /* Use quartic rational polynomial with error < 2^(-24) */
-    const softdouble A1 = softdouble::fromRaw(0x4046a09e6653ba70); //  45.2548339756803022511987494
-    const softdouble A2 = softdouble::fromRaw(0x406808f46c6116e0); // 192.2798368355061050458134625
-    const softdouble A3 = softdouble::fromRaw(0x405dca97439cae14); // 119.1654824285581628956914143
-    const softdouble A4 = softdouble::fromRaw(0x402add70d2827500); //  13.43250139086239872172837314
-    const softdouble A5 = softdouble::fromRaw(0x3fc4f15f83f55d2d); //   0.1636161226585754240958355063
-    const softdouble A6 = softdouble::fromRaw(0x402d9e20660edb21); //  14.80884093219134573786480845
-    const softdouble A7 = softdouble::fromRaw(0x4062ff15c0285815); // 151.9714051044435648658557668
-    const softdouble A8 = softdouble::fromRaw(0x406510d06a8112ce); // 168.5254414101568283957668343
-    const softdouble A9 = softdouble::fromRaw(0x4040fecbc9e2c375); //  33.9905941350215598754191872
-    const softdouble A10 = softdouble::one();
+    const float64_t A1 = float64_t::fromRaw(0x4046a09e6653ba70); //  45.2548339756803022511987494
+    const float64_t A2 = float64_t::fromRaw(0x406808f46c6116e0); // 192.2798368355061050458134625
+    const float64_t A3 = float64_t::fromRaw(0x405dca97439cae14); // 119.1654824285581628956914143
+    const float64_t A4 = float64_t::fromRaw(0x402add70d2827500); //  13.43250139086239872172837314
+    const float64_t A5 = float64_t::fromRaw(0x3fc4f15f83f55d2d); //   0.1636161226585754240958355063
+    const float64_t A6 = float64_t::fromRaw(0x402d9e20660edb21); //  14.80884093219134573786480845
+    const float64_t A7 = float64_t::fromRaw(0x4062ff15c0285815); // 151.9714051044435648658557668
+    const float64_t A8 = float64_t::fromRaw(0x406510d06a8112ce); // 168.5254414101568283957668343
+    const float64_t A9 = float64_t::fromRaw(0x4040fecbc9e2c375); //  33.9905941350215598754191872
+    const float64_t A10 = float64_t::one();
 
     fr = ((((A1 * fr + A2) * fr + A3) * fr + A4) * fr + A5)/
          ((((A6 * fr + A7) * fr + A8) * fr + A9) * fr + A10);
     /* fr *= 2^ex * sign */
 
     // checks for "+0" and "-0", reset sign bit
-    softfloat y; y.v = ((x.v & ((1u << 31) - 1)) != 0) ? packToF32UI(s, ex + 127, (uint32_t)(fracF64UI(fr.v) >> 29)) : 0;
+    float32_t y; y.v = ((x.v & ((1u << 31) - 1)) != 0) ? packToF32UI(s, ex + 127, (uint32_t)(fracF64UI(fr.v) >> 29)) : 0;
     return y;
 }
 
 /// POW functions ///
 
-static softfloat f32_pow( softfloat x, softfloat y)
+static float32_t f32_pow( float32_t x, float32_t y)
 {
-    static const softfloat zero = softfloat::zero(), one = softfloat::one(), inf = softfloat::inf(), nan = softfloat::nan();
+    static const float32_t zero = float32_t::zero(), one = float32_t::one(), inf = float32_t::inf(), nan = float32_t::nan();
     bool xinf = x.isInf(), yinf = y.isInf(), xnan = x.isNaN(), ynan = y.isNaN();
-    softfloat ax = abs(x);
+    float32_t ax = abs(x);
     bool useInf = (y > zero) == (ax > one);
-    softfloat v;
+    float32_t v;
     //special cases
     if(ynan) v = nan;
     else if(yinf) v = (ax == one || xnan) ? nan : (useInf ? inf : zero);
@@ -3947,13 +3959,13 @@ static softfloat f32_pow( softfloat x, softfloat y)
     return v;
 }
 
-static softdouble f64_pow( softdouble x, softdouble y)
+static float64_t f64_pow( float64_t x, float64_t y)
 {
-    static const softdouble zero = softdouble::zero(), one = softdouble::one(), inf = softdouble::inf(), nan = softdouble::nan();
+    static const float64_t zero = float64_t::zero(), one = float64_t::one(), inf = float64_t::inf(), nan = float64_t::nan();
     bool xinf = x.isInf(), yinf = y.isInf(), xnan = x.isNaN(), ynan = y.isNaN();
-    softdouble ax = abs(x);
+    float64_t ax = abs(x);
     bool useInf = (y > zero) == (ax > one);
-    softdouble v;
+    float64_t v;
     //special cases
     if(ynan) v = nan;
     else if(yinf) v = (ax == one || xnan) ? nan : (useInf ? inf : zero);
@@ -3976,19 +3988,19 @@ static softdouble f64_pow( softdouble x, softdouble y)
 
 // These functions are for internal use only
 
-static softfloat f32_powi( softfloat x, int y)
+static float32_t f32_powi( float32_t x, int y)
 {
-    softfloat v;
+    float32_t v;
     //special case: (0 ** 0) == 1
-    if(x == softfloat::zero())
-        v = (y < 0) ? softfloat::inf() : (y == 0 ? softfloat::one() : softfloat::zero());
+    if(x == float32_t::zero())
+        v = (y < 0) ? float32_t::inf() : (y == 0 ? float32_t::one() : float32_t::zero());
     // here x and y are ok
     else
     {
-        softfloat a = softfloat::one(), b = x;
+        float32_t a = float32_t::one(), b = x;
         int p = std::abs(y);
         if( y < 0 )
-            b = softfloat::one()/b;
+            b = float32_t::one()/b;
         while( p > 1 )
         {
             if( p & 1 )
@@ -4002,19 +4014,19 @@ static softfloat f32_powi( softfloat x, int y)
     return v;
 }
 
-static softdouble f64_powi( softdouble x, int y)
+static float64_t f64_powi( float64_t x, int y)
 {
-    softdouble v;
+    float64_t v;
     //special case: (0 ** 0) == 1
-    if(x == softdouble::zero())
-        v = (y < 0) ? softdouble::inf() : (y == 0 ? softdouble::one() : softdouble::zero());
+    if(x == float64_t::zero())
+        v = (y < 0) ? float64_t::inf() : (y == 0 ? float64_t::one() : float64_t::zero());
     // here x and y are ok
     else
     {
-        softdouble a = softdouble::one(), b = x;
+        float64_t a = float64_t::one(), b = x;
         int p = std::abs(y);
         if( y < 0 )
-            b = softdouble::one()/b;
+            b = float64_t::one()/b;
         while( p > 1 )
         {
             if( p & 1 )
@@ -4033,11 +4045,11 @@ static softdouble f64_powi( softdouble x, int y)
  * (edited where needed)
  */
 
-static const softdouble pi2   = softdouble::pi().setExp(2);
-static const softdouble piby2 = softdouble::pi().setExp(0);
-static const softdouble piby4 = softdouble::pi().setExp(-1);
-static const softdouble half  = softdouble::one()/softdouble(2);
-static const softdouble third = softdouble::one()/softdouble(3);
+static const float64_t pi2   = float64_t::pi().setExp(2);
+static const float64_t piby2 = float64_t::pi().setExp(0);
+static const float64_t piby4 = float64_t::pi().setExp(-1);
+static const float64_t half  = float64_t::one()/float64_t(2);
+static const float64_t third = float64_t::one()/float64_t(3);
 
 /* __kernel_sin( x, y, iy)
  * N.B. from OpenCV side: y and iy removed, simplified to polynomial
@@ -4069,21 +4081,21 @@ static const softdouble third = softdouble::one()/softdouble(3);
  *      sin(x) = x + (S1*x + (x *(r-y/2)+y))
  */
 
-static const softdouble
+static const float64_t
 // -1/3!  = -1/6
-S1  = softdouble::fromRaw( 0xBFC5555555555549 ),
+S1  = float64_t::fromRaw( 0xBFC5555555555549 ),
 //  1/5!  =  1/120
-S2  = softdouble::fromRaw( 0x3F8111111110F8A6 ),
+S2  = float64_t::fromRaw( 0x3F8111111110F8A6 ),
 // -1/7!  = -1/5040
-S3  = softdouble::fromRaw( 0xBF2A01A019C161D5 ),
+S3  = float64_t::fromRaw( 0xBF2A01A019C161D5 ),
 //  1/9!  =  1/362880
-S4  = softdouble::fromRaw( 0x3EC71DE357B1FE7D ),
+S4  = float64_t::fromRaw( 0x3EC71DE357B1FE7D ),
 // -1/11! = -1/39916800
-S5  = softdouble::fromRaw( 0xBE5AE5E68A2B9CEB ),
+S5  = float64_t::fromRaw( 0xBE5AE5E68A2B9CEB ),
 //  1/13! =  1/6227020800
-S6  = softdouble::fromRaw( 0x3DE5D93A5ACFD57C );
+S6  = float64_t::fromRaw( 0x3DE5D93A5ACFD57C );
 
-static softdouble f64_sin_kernel(softdouble x)
+static float64_t f64_sin_kernel(float64_t x)
 {
     if(x.getExp() < -27)
     {
@@ -4091,7 +4103,7 @@ static softdouble f64_sin_kernel(softdouble x)
         return x;
     }
 
-    softdouble z = x*x;
+    float64_t z = x*x;
     return x*mulAdd(z, mulAdd(z, mulAdd(z, mulAdd(z, mulAdd(z, mulAdd(z,
                     S6, S5), S4), S3), S2), S1), x.one());
 }
@@ -4136,21 +4148,21 @@ static softdouble f64_sin_kernel(softdouble x)
  *     thus, reducing the rounding error in the subtraction.
  */
 
-static const softdouble
+static const float64_t
 //  1/4!  =  1/24
-C1  = softdouble::fromRaw( 0x3FA555555555554C ),
+C1  = float64_t::fromRaw( 0x3FA555555555554C ),
 // -1/6!  = -1/720
-C2  = softdouble::fromRaw( 0xBF56C16C16C15177 ),
+C2  = float64_t::fromRaw( 0xBF56C16C16C15177 ),
 //  1/8!  =  1/40320
-C3  = softdouble::fromRaw( 0x3EFA01A019CB1590 ),
+C3  = float64_t::fromRaw( 0x3EFA01A019CB1590 ),
 // -1/10! = -1/3628800
-C4  = softdouble::fromRaw( 0xBE927E4F809C52AD ),
+C4  = float64_t::fromRaw( 0xBE927E4F809C52AD ),
 //  1/12! =  1/479001600
-C5  = softdouble::fromRaw( 0x3E21EE9EBDB4B1C4 ),
+C5  = float64_t::fromRaw( 0x3E21EE9EBDB4B1C4 ),
 // -1/14! = -1/87178291200
-C6  = softdouble::fromRaw( 0xBDA8FAE9BE8838D4 );
+C6  = float64_t::fromRaw( 0xBDA8FAE9BE8838D4 );
 
-static softdouble f64_cos_kernel(softdouble x)
+static float64_t f64_cos_kernel(float64_t x)
 {
     if(x.getExp() < -27)
     {
@@ -4158,12 +4170,12 @@ static softdouble f64_cos_kernel(softdouble x)
         return x.one();
     }
 
-    softdouble z = x*x;
+    float64_t z = x*x;
     return mulAdd(mulAdd(z, mulAdd(z, mulAdd(z, mulAdd(z, mulAdd(z, mulAdd(z,
                   C6, C5), C4), C3), C2), C1), -half), z, x.one());
 }
 
-static void f64_sincos_reduce(const softdouble& x, softdouble& y, int& n)
+static void f64_sincos_reduce(const float64_t& x, float64_t& y, int& n)
 {
     if(abs(x) < piby4)
     {
@@ -4172,13 +4184,13 @@ static void f64_sincos_reduce(const softdouble& x, softdouble& y, int& n)
     else
     {
         /* argument reduction needed */
-        softdouble p = f64_rem(x, pi2);
-        softdouble v = p - softdouble::eps().setExp(-10);
+        float64_t p = f64_rem(x, pi2);
+        float64_t v = p - float64_t::eps().setExp(-10);
         if(abs(v) <= piby4)
         {
             n = 0; y = p;
         }
-        else if(abs(v) <= (softdouble(3)*piby4))
+        else if(abs(v) <= (float64_t(3)*piby4))
         {
             n = (p > 0) ? 1 : 3;
             y = (p > 0) ? p - piby2 : p + piby2;
@@ -4223,11 +4235,11 @@ static void f64_sincos_reduce(const softdouble& x, softdouble& y, int& n)
  *  TRIG(x) returns trig(x) nearly rounded
  */
 
-static softdouble f64_sin( softdouble x )
+static float64_t f64_sin( float64_t x )
 {
     if(x.isInf() || x.isNaN()) return x.nan();
 
-    softdouble y; int n;
+    float64_t y; int n;
     f64_sincos_reduce(x, y, n);
     switch (n)
     {
@@ -4268,11 +4280,11 @@ static softdouble f64_sin( softdouble x )
  *  TRIG(x) returns trig(x) nearly rounded
  */
 
-static softdouble f64_cos( softdouble x )
+static float64_t f64_cos( float64_t x )
 {
     if(x.isInf() || x.isNaN()) return x.nan();
 
-    softdouble y; int n;
+    float64_t y; int n;
     f64_sincos_reduce(x, y, n);
     switch (n)
     {
