@@ -19,8 +19,6 @@ class warp_border_values_test(NewOpenCVTests):
             values = holder[:, 0]
             expected = np.broadcast_to(values.astype(dtype), image.shape)
             for interpolation in (cv.INTER_NEAREST, cv.INTER_LINEAR, cv.INTER_CUBIC, cv.INTER_LANCZOS4):
-                if dtype == np.float16 and interpolation == cv.INTER_NEAREST:
-                    continue
                 results = (
                     cv.warpAffineWithBorderValues(image, affine, (7, 5), values, flags=interpolation),
                     cv.warpAffineWithBorderValues(image, affine, (7, 5), tuple(values), flags=interpolation),

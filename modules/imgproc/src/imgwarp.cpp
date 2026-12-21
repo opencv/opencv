@@ -112,9 +112,10 @@ static WarpBorder prepareWarpBorder(InputArray input, int type, int borderType)
 }
 
 static bool genericWarp(const Mat& src, const Mat& M_, const Mat& mapx, const Mat& mapy, Mat& dst,
-                        int interpolation, int borderType_, const Scalar& borderValue, bool relativeMap_,
-                        const void* channelBorder = nullptr)
+                        int interpolation, int borderType_, const WarpBorder& border, bool relativeMap_)
 {
+    const Scalar& borderValue = border.scalar;
+    const void* channelBorder = border.values.empty() ? nullptr : border.values.data;
     int srctype = src.type();
     if (interpolation == INTER_LINEAR && M_.empty() && mapx.depth() != CV_32F)
         return false;
@@ -448,17 +449,11 @@ static inline v_float32 loadHalfChannels(const hfloat* src)
 }
 #endif
 
-struct RemapBorder
-{
-    Scalar scalar;
-    const void* values;
-};
-
 template<typename T>
-static inline const T* remapBorderValues(const RemapBorder& border, int count, T* buffer)
+static inline const T* remapBorderValues(const WarpBorder& border, int count, T* buffer)
 {
-    if (border.values)
-        return static_cast<const T*>(border.values);
+    if (!border.values.empty())
+        return border.values.ptr<T>();
     for (int channel = 0; channel < count; ++channel)
         buffer[channel] = saturate_cast<T>(border.scalar[channel & 3]);
     return buffer;
@@ -466,15 +461,15 @@ static inline const T* remapBorderValues(const RemapBorder& border, int count, T
 
 template<typename T, bool isRelative>
 static void remapNearest( const Mat& _src, Mat& _dst, const Mat& _xy,
-                          int borderType, const RemapBorder& _borderValue, const Point& _offset )
+                          int borderType, const WarpBorder& _borderValue, const Point& _offset )
 {
     Size ssize = _src.size(), dsize = _dst.size();
     const int cn = _src.channels();
     const T* S0 = _src.ptr<T>();
     T borderBuffer[CV_CN_MAX];
     const T* cval = borderBuffer;
-    if (_borderValue.values)
-        cval = static_cast<const T*>(_borderValue.values);
+    if (!_borderValue.values.empty())
+        cval = _borderValue.values.ptr<T>();
     else
         scalarToRawData(_borderValue.scalar, borderBuffer, CV_MAKETYPE(_src.depth(), 4), cn);
     size_t sstep = _src.step/sizeof(S0[0]);
@@ -878,7 +873,7 @@ static inline int remapBilinearSameRun( const short* XY, int dx, int end,
 template<class CastOp, class VecOp, typename AT, bool isRelative>
 static void remapBilinear( const Mat& _src, Mat& _dst, const Mat& _xy,
                            const Mat& _fxy, const void* _wtab,
-                           int borderType, const RemapBorder& _borderValue, const Point& _offset )
+                           int borderType, const WarpBorder& _borderValue, const Point& _offset )
 {
     typedef typename CastOp::rtype T;
     typedef typename CastOp::type1 WT;
@@ -1249,7 +1244,7 @@ static RemapLanczosHalfFunc getRemapLanczosHalf(int cn)
 template<class CastOp, typename AT, int ONE, bool isRelative>
 static void remapLanczos4( const Mat& _src, Mat& _dst, const Mat& _xy,
                            const Mat& _fxy, const void* _wtab,
-                           int borderType, const RemapBorder& _borderValue, const Point& _offset )
+                           int borderType, const WarpBorder& _borderValue, const Point& _offset )
 {
     typedef typename CastOp::rtype T;
     typedef typename CastOp::type1 WT;
@@ -1400,11 +1395,11 @@ static void remapLanczos4( const Mat& _src, Mat& _dst, const Mat& _xy,
 
 
 typedef void (*RemapNNFunc)(const Mat& _src, Mat& _dst, const Mat& _xy,
-                            int borderType, const RemapBorder& _borderValue, const Point& _offset);
+                            int borderType, const WarpBorder& _borderValue, const Point& _offset);
 
 typedef void (*RemapFunc)(const Mat& _src, Mat& _dst, const Mat& _xy,
                           const Mat& _fxy, const void* _wtab,
-                          int borderType, const RemapBorder& _borderValue, const Point& _offset);
+                          int borderType, const WarpBorder& _borderValue, const Point& _offset);
 
 // Number of tasks for the row-parallel loop of the warp kernels. Counting pixels only (one task per
 // 65536) leaves a 256x256 image with 5 or more channels on one thread, although a pixel of such an
@@ -1424,10 +1419,10 @@ class RemapInvoker :
 {
 public:
     RemapInvoker(const Mat& _src, Mat& _dst, const Mat *_m1,
-                 const Mat *_m2, int _borderType, const Scalar& _borderValue, const void* _channelBorder,
+                 const Mat *_m2, int _borderType, const WarpBorder& _borderValue,
                  int _planar_input, RemapNNFunc _nnfunc, RemapFunc _ifunc, const void *_ctab) :
         ParallelLoopBody(), src(&_src), dst(&_dst), m1(_m1), m2(_m2),
-        borderType(_borderType), borderValue{_borderValue, _channelBorder},
+        borderType(_borderType), borderValue(_borderValue),
         planar_input(_planar_input), nnfunc(_nnfunc), ifunc(_ifunc), ctab(_ctab)
     {
     }
@@ -1628,7 +1623,7 @@ private:
     Mat* dst;
     const Mat *m1, *m2;
     int borderType;
-    RemapBorder borderValue;
+    WarpBorder borderValue;
     int planar_input;
     RemapNNFunc nnfunc;
     RemapFunc ifunc;
@@ -1733,9 +1728,10 @@ namespace cv
 {
 static void remapImpl( InputArray _src, OutputArray _dst,
                 InputArray _map1, InputArray _map2,
-                int interpolation, int borderType, const Scalar& borderValue,
-                AlgorithmHint hint, const Mat& channelBorder )
+                int interpolation, int borderType, const WarpBorder& border, AlgorithmHint hint )
 {
+    const Scalar& borderValue = border.scalar;
+    const Mat& channelBorder = border.values;
     if (hint == cv::ALGO_HINT_DEFAULT)
         hint = cv::getDefaultAlgorithmHint();
 
@@ -1787,8 +1783,7 @@ static void remapImpl( InputArray _src, OutputArray _dst,
     if( interpolation == INTER_AREA )
         interpolation = INTER_LINEAR;
 
-    if (genericWarp(src, Mat(), map1, map2, dst, interpolation, borderType, borderValue, hasRelativeFlag,
-                    channelBorder.empty() ? nullptr : channelBorder.data)) {
+    if (genericWarp(src, Mat(), map1, map2, dst, interpolation, borderType, border, hasRelativeFlag)) {
         return;
     }
 
@@ -2015,8 +2010,7 @@ static void remapImpl( InputArray _src, OutputArray _dst,
         planar_input = map1.channels() == 1;
     }
 
-    RemapInvoker invoker(src, dst, m1, m2, borderType, borderValue,
-                         channelBorder.empty() ? nullptr : channelBorder.data,
+    RemapInvoker invoker(src, dst, m1, m2, borderType, border,
                          planar_input, nnfunc, ifunc,
                          ctab);
     parallel_for_(Range(0, dst.rows), invoker, warpStripes(dst));
@@ -2029,7 +2023,7 @@ void cv::remap(InputArray src, OutputArray dst, InputArray map1, InputArray map2
                int interpolation, int borderMode, const Scalar& borderValue, AlgorithmHint hint)
 {
     CV_INSTRUMENT_REGION();
-    remapImpl(src, dst, map1, map2, interpolation, borderMode, borderValue, hint, Mat());
+    remapImpl(src, dst, map1, map2, interpolation, borderMode, WarpBorder{borderValue, Mat()}, hint);
 }
 
 void cv::remapWithBorderValues(InputArray src, OutputArray dst, InputArray map1, InputArray map2,
@@ -2037,7 +2031,7 @@ void cv::remapWithBorderValues(InputArray src, OutputArray dst, InputArray map1,
 {
     CV_INSTRUMENT_REGION();
     const WarpBorder border = prepareWarpBorder(borderValues, src.type(), borderMode);
-    remapImpl(src, dst, map1, map2, interpolation, borderMode, border.scalar, hint, border.values);
+    remapImpl(src, dst, map1, map2, interpolation, borderMode, border, hint);
 }
 
 
@@ -2363,11 +2357,10 @@ class WarpAffineInvoker :
 {
 public:
     WarpAffineInvoker(const Mat &_src, Mat &_dst, int _interpolation, int _borderType,
-                      const Scalar &_borderValue, int *_adelta, int *_bdelta, const double *_M,
-                      const Mat& _channelBorder) :
+                      const WarpBorder &_border, int *_adelta, int *_bdelta, const double *_M) :
         ParallelLoopBody(), src(_src), dst(_dst), interpolation(_interpolation),
-        borderType(_borderType), borderValue(_borderValue), adelta(_adelta), bdelta(_bdelta),
-        M(_M), channelBorder(_channelBorder)
+        borderType(_borderType), border(_border), adelta(_adelta), bdelta(_bdelta),
+        M(_M)
     {
     }
 
@@ -2407,13 +2400,11 @@ public:
                 }
 
                 if( interpolation == INTER_NEAREST )
-                    remapImpl(src, dpart, _XY, Mat(), interpolation, borderType, borderValue,
-                              cv::ALGO_HINT_DEFAULT, channelBorder);
+                    remapImpl(src, dpart, _XY, Mat(), interpolation, borderType, border, cv::ALGO_HINT_DEFAULT);
                 else
                 {
                     Mat _matA(bh, bw, CV_16U, A);
-                    remapImpl(src, dpart, _XY, _matA, interpolation, borderType, borderValue,
-                              cv::ALGO_HINT_DEFAULT, channelBorder);
+                    remapImpl(src, dpart, _XY, _matA, interpolation, borderType, border, cv::ALGO_HINT_DEFAULT);
                 }
             }
         }
@@ -2423,10 +2414,9 @@ private:
     Mat src;
     Mat dst;
     int interpolation, borderType;
-    Scalar borderValue;
+    WarpBorder border;
     int *adelta, *bdelta;
     const double *M;
-    Mat channelBorder;
 };
 
 #ifdef HAVE_OPENCL
@@ -2623,8 +2613,10 @@ namespace hal {
 static void warpAffine(int src_type,
                        const uchar * src_data, size_t src_step, int src_width, int src_height,
                        uchar * dst_data, size_t dst_step, int dst_width, int dst_height,
-                       const double M[6], int interpolation, int borderType, const double borderValue[4], AlgorithmHint hint, const Mat& channelBorder)
+                       const double M[6], int interpolation, int borderType, const WarpBorder& border, AlgorithmHint hint)
 {
+    const double* borderValue = border.scalar.val;
+    const Mat& channelBorder = border.values;
     if (channelBorder.empty())
     {
         CALL_HAL(warpAffine, cv_hal_warpAffine, src_type, src_data, src_step, src_width, src_height, dst_data, dst_step, dst_width, dst_height, M, interpolation, borderType, borderValue);
@@ -2750,9 +2742,7 @@ static void warpAffine(int src_type,
     }
 
     Range range(0, dst.rows);
-    WarpAffineInvoker invoker(src, dst, interpolation, borderType,
-                              Scalar(borderValue[0], borderValue[1], borderValue[2], borderValue[3]),
-                              adelta, bdelta, M, channelBorder);
+    WarpAffineInvoker invoker(src, dst, interpolation, borderType, border, adelta, bdelta, M);
     parallel_for_(range, invoker, warpStripes(dst));
 }
 
@@ -2848,9 +2838,10 @@ namespace cv
 {
 static void warpAffineImpl( InputArray _src, OutputArray _dst,
                      InputArray _M0, Size dsize,
-                     int flags, int borderType, const Scalar& borderValue,
-                     AlgorithmHint hint, const Mat& channelBorder )
+                     int flags, int borderType, const WarpBorder& border, AlgorithmHint hint )
 {
+    const Scalar& borderValue = border.scalar;
+    const Mat& channelBorder = border.values;
     if (hint == cv::ALGO_HINT_DEFAULT)
         hint = cv::getDefaultAlgorithmHint();
 
@@ -2904,13 +2895,12 @@ static void warpAffineImpl( InputArray _src, OutputArray _dst,
     if (dst.data == src.data)
         src = src.clone();
 
-    if (genericWarp(src, matM, Mat(), Mat(), dst, interpolation, borderType, borderValue, false,
-                    channelBorder.empty() ? nullptr : channelBorder.data)) {
+    if (genericWarp(src, matM, Mat(), Mat(), dst, interpolation, borderType, border, false)) {
         return;
     }
 
     hal::warpAffine(src.type(), src.data, src.step, src.cols, src.rows, dst.data, dst.step, dst.cols, dst.rows,
-                    M, interpolation, borderType, borderValue.val, hint, channelBorder);
+                    M, interpolation, borderType, border, hint);
 }
 
 } // namespace cv
@@ -2920,7 +2910,7 @@ void cv::warpAffine(InputArray src, OutputArray dst, InputArray matrix, Size siz
                       int flags, int borderMode, const Scalar& borderValue, AlgorithmHint hint)
 {
     CV_INSTRUMENT_REGION();
-    warpAffineImpl(src, dst, matrix, size, flags, borderMode, borderValue, hint, Mat());
+    warpAffineImpl(src, dst, matrix, size, flags, borderMode, WarpBorder{borderValue, Mat()}, hint);
 }
 
 
@@ -2929,7 +2919,7 @@ void cv::warpAffineWithBorderValues(InputArray src, OutputArray dst, InputArray 
 {
     CV_INSTRUMENT_REGION();
     const WarpBorder border = prepareWarpBorder(borderValues, src.type(), borderMode);
-    warpAffineImpl(src, dst, matrix, size, flags, borderMode, border.scalar, hint, border.values);
+    warpAffineImpl(src, dst, matrix, size, flags, borderMode, border, hint);
 }
 
 
@@ -3193,9 +3183,9 @@ class WarpPerspectiveInvoker :
 {
 public:
     WarpPerspectiveInvoker(const Mat &_src, Mat &_dst, const double *_M, int _interpolation,
-                           int _borderType, const Scalar &_borderValue, const Mat& _channelBorder) :
+                           int _borderType, const WarpBorder &_border) :
         ParallelLoopBody(), src(_src), dst(_dst), M(_M), interpolation(_interpolation),
-        borderType(_borderType), borderValue(_borderValue), channelBorder(_channelBorder)
+        borderType(_borderType), border(_border)
     {}
 
     virtual void operator() (const Range& range) const CV_OVERRIDE
@@ -3229,8 +3219,7 @@ public:
                 }
 
                 Mat _matA(bh, bw, CV_16U, A);
-                remapImpl(src, dpart, _XY, _matA, interpolation, borderType, borderValue,
-                          cv::ALGO_HINT_DEFAULT, channelBorder);
+                remapImpl(src, dpart, _XY, _matA, interpolation, borderType, border, cv::ALGO_HINT_DEFAULT);
             }
         }
     }
@@ -3240,8 +3229,7 @@ private:
     Mat dst;
     const double* M;
     int interpolation, borderType;
-    Scalar borderValue;
-    Mat channelBorder;
+    WarpBorder border;
 };
 
 namespace hal {
@@ -3249,8 +3237,10 @@ namespace hal {
 static void warpPerspective(int src_type,
                     const uchar * src_data, size_t src_step, int src_width, int src_height,
                     uchar * dst_data, size_t dst_step, int dst_width, int dst_height,
-                    const double M[9], int interpolation, int borderType, const double borderValue[4], AlgorithmHint hint, const Mat& channelBorder)
+                    const double M[9], int interpolation, int borderType, const WarpBorder& border, AlgorithmHint hint)
 {
+    const double* borderValue = border.scalar.val;
+    const Mat& channelBorder = border.values;
     if (channelBorder.empty())
     {
         CALL_HAL(warpPerspective, cv_hal_warpPerspective, src_type, src_data, src_step, src_width, src_height, dst_data, dst_step, dst_width, dst_height, M, interpolation, borderType, borderValue);
@@ -3297,15 +3287,15 @@ static void warpPerspective(int src_type,
             default: {
                 // Other types must pick the same pixels as the kernels above
                 const uint8_t* borderPtr = channelBorder.data;
-                Mat border;
+                Mat converted;
                 if (channelBorder.empty())
                 {
                     const int cn = CV_MAT_CN(src_type);
                     Mat border64f(1, cn, CV_64F);
                     for (int k = 0; k < cn; k++)
                         border64f.at<double>(k) = borderValue[k & 3];
-                    border64f.convertTo(border, CV_MAT_DEPTH(src_type));
-                    borderPtr = border.data;
+                    border64f.convertTo(converted, CV_MAT_DEPTH(src_type));
+                    borderPtr = converted.data;
                 }
                 CV_CPU_DISPATCH(warpPerspectiveNearestInvoker_generic, (src_data, src_step, src_height, src_width, dst_data, dst_step, dst_height, dst_width, M, borderType, borderPtr, CV_ELEM_SIZE(src_type)), CV_CPU_DISPATCH_MODES_ALL);
                 break;
@@ -3382,7 +3372,7 @@ static void warpPerspective(int src_type,
     Mat dst(Size(dst_width, dst_height), src_type, dst_data, dst_step);
 
     Range range(0, dst.rows);
-    WarpPerspectiveInvoker invoker(src, dst, M, interpolation, borderType, Scalar(borderValue[0], borderValue[1], borderValue[2], borderValue[3]), channelBorder);
+    WarpPerspectiveInvoker invoker(src, dst, M, interpolation, borderType, border);
     parallel_for_(range, invoker, warpStripes(dst));
 }
 
@@ -3460,9 +3450,10 @@ void warpPerspectiveBlockline(const double *M, short* xy, short* alpha, double X
 namespace cv
 {
 static void warpPerspectiveImpl( InputArray _src, OutputArray _dst, InputArray _M0,
-                          Size dsize, int flags, int borderType, const Scalar& borderValue,
-                          AlgorithmHint hint, const Mat& channelBorder )
+                          Size dsize, int flags, int borderType, const WarpBorder& border, AlgorithmHint hint )
 {
+    const Scalar& borderValue = border.scalar;
+    const Mat& channelBorder = border.values;
     if (hint == cv::ALGO_HINT_DEFAULT)
         hint = cv::getDefaultAlgorithmHint();
 
@@ -3504,13 +3495,12 @@ static void warpPerspectiveImpl( InputArray _src, OutputArray _dst, InputArray _
     if( !(flags & WARP_INVERSE_MAP) )
         invert(matM, matM);
 
-    if (genericWarp(src, matM, Mat(), Mat(), dst, interpolation, borderType, borderValue, false,
-                    channelBorder.empty() ? nullptr : channelBorder.data)) {
+    if (genericWarp(src, matM, Mat(), Mat(), dst, interpolation, borderType, border, false)) {
         return;
     }
 
     hal::warpPerspective(src.type(), src.data, src.step, src.cols, src.rows, dst.data, dst.step, dst.cols, dst.rows,
-                        matM.ptr<double>(), interpolation, borderType, borderValue.val, hint, channelBorder);
+                        matM.ptr<double>(), interpolation, borderType, border, hint);
 }
 
 } // namespace cv
@@ -3520,7 +3510,7 @@ void cv::warpPerspective(InputArray src, OutputArray dst, InputArray matrix, Siz
                       int flags, int borderMode, const Scalar& borderValue, AlgorithmHint hint)
 {
     CV_INSTRUMENT_REGION();
-    warpPerspectiveImpl(src, dst, matrix, size, flags, borderMode, borderValue, hint, Mat());
+    warpPerspectiveImpl(src, dst, matrix, size, flags, borderMode, WarpBorder{borderValue, Mat()}, hint);
 }
 
 
@@ -3529,7 +3519,7 @@ void cv::warpPerspectiveWithBorderValues(InputArray src, OutputArray dst, InputA
 {
     CV_INSTRUMENT_REGION();
     const WarpBorder border = prepareWarpBorder(borderValues, src.type(), borderMode);
-    warpPerspectiveImpl(src, dst, matrix, size, flags, borderMode, border.scalar, hint, border.values);
+    warpPerspectiveImpl(src, dst, matrix, size, flags, borderMode, border, hint);
 }
 
 /****************************************************************************************
