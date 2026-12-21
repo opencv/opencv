@@ -1467,6 +1467,8 @@ PERF_TEST_P_(Layer_Permute, permute) {
 
 INSTANTIATE_TEST_CASE_P(/**/, Layer_Permute, Values(
     std::make_tuple(std::vector<int>{1, 84, 8400}, std::vector<int>{0, 2, 1}),
+    std::make_tuple(std::vector<int>{1, 3, 224, 224}, std::vector<int>{0, 2, 3, 1}),
+    std::make_tuple(std::vector<int>{1, 12, 197, 64}, std::vector<int>{0, 2, 1, 3}),
     std::make_tuple(std::vector<int>{1, 3, 85, 80, 80}, std::vector<int>{0, 1, 3, 4, 2}),
     std::make_tuple(std::vector<int>{1, 8, 7, 8, 7, 96}, std::vector<int>{0, 1, 3, 2, 4, 5})
 ));
