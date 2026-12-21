@@ -783,10 +783,14 @@ TEST(Core_RNGFast, normal_extreme_stddev)
         }
         // The largest |z| is about 5.77, so only sigma near FLT_MAX can leave the float range.
         if (sigma < 1e38)
+        {
             EXPECT_EQ((int)m.total(), finite) << "sigma " << sigma;
+        }
         EXPECT_EQ((int)m.total(), nonzero) << "sigma " << sigma;
         if (finite == (int)m.total())
+        {
             EXPECT_NEAR(1., sumSq / m.total(), 0.15) << "sigma " << sigma;
+        }
     }
 }
 
