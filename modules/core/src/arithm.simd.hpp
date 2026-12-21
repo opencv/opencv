@@ -1223,7 +1223,7 @@ static inline bool hasWideByteLut(int cn)
 #endif
 }
 
-// dst[i] = tab[i % cn][src[i]] over n elements, hasWideByteLut(cn) being true
+// Looks up n elements, element i in table i % cn. Only when hasWideByteLut(cn) is true.
 template<typename T, typename R>
 static void wideByteLut(const T* src, R* dst, const R (*tab)[256], size_t n, int cn)
 {
