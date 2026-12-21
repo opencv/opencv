@@ -938,7 +938,7 @@ TEST(Multiview_VisibilityMask, disconnectedCamerasReportIsolatedAndConnected)
     runCase(mask3, "Isolated cameras (or components) 2 from the connected component 0, 1!");
 }
 
-TEST_F(MultiViewTest, FisheyeUseIntrinsicGuessWithDistortion)
+TEST(Multiview_IntrinsicGuess, fisheyeDistortion)
 {
     const int cameras = 2, frames = 5;
     const cv::Size imgSize(1280, 960);
@@ -973,13 +973,10 @@ TEST_F(MultiViewTest, FisheyeUseIntrinsicGuessWithDistortion)
     std::vector<std::vector<cv::Mat>> imagePoints(cameras, std::vector<cv::Mat>(frames));
     for (int f = 0; f < frames; ++f)
     {
+        cv::fisheye::projectPoints(objPoints[f], imagePoints[0][f], r_board[f], t_board[f], Kgt, Dgt);
+
         cv::Mat Rb;
         cv::Rodrigues(r_board[f], Rb);
-        cv::Mat r0, t0;
-        cv::Rodrigues(Rb, r0);
-        t0 = cv::Mat(t_board[f]);
-        cv::fisheye::projectPoints(objPoints[f], imagePoints[0][f], r0, t0, Kgt, Dgt);
-
         cv::Mat R1b = R1_gt * Rb;
         cv::Mat r1;
         cv::Rodrigues(R1b, r1);

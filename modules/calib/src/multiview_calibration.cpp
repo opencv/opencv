@@ -766,9 +766,8 @@ double calibrateMultiview(
                 if (!detection_mask_mat[k][i]) continue;
                 Vec3d rvec, tvec;
                 if (models_mat.at<uchar>(k) == cv::CALIB_MODEL_FISHEYE) {
-                    const Mat obj_pts = objPoints_norm[i].channels() != 3 ? objPoints_norm[i].reshape(3) : objPoints_norm[i];
                     const Mat img_pts = imagePoints[k][i].channels() != 2 ? imagePoints[k][i].reshape(2) : imagePoints[k][i];
-                    fisheye::solvePnP(obj_pts, img_pts, Ks.getMat(k), distortions.getMat(k), rvec, tvec, false, SOLVEPNP_ITERATIVE);
+                    fisheye::solvePnP(objPoints_norm[i], img_pts, Ks.getMat(k), distortions.getMat(k), rvec, tvec, false, SOLVEPNP_ITERATIVE);
                 } else {
                     solvePnP(objPoints_norm[i], imagePoints[k][i], Ks.getMat(k), distortions.getMat(k), rvec, tvec, false, SOLVEPNP_ITERATIVE);
                 }
