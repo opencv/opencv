@@ -1025,6 +1025,16 @@ resizeNN1Tab_vbmi( const int* x_ofs, int width, int swidth, std::vector<int>& ba
     CV_CPU_DISPATCH(resizeNN1Tab_vbmi, (x_ofs, width, swidth, base, idx), CV_CPU_DISPATCH_MODES_ALL);
 }
 
+static void halfToFloatRow(const hfloat* S, float* D, int n)
+{
+    CV_CPU_DISPATCH(halfToFloatRow, (S, D, n), CV_CPU_DISPATCH_MODES_ALL);
+}
+
+static void floatToHalfRow(const float* S, hfloat* D, int n)
+{
+    CV_CPU_DISPATCH(floatToHalfRow, (S, D, n), CV_CPU_DISPATCH_MODES_ALL);
+}
+
 static void
 resizeNN1_vbmi( const Mat& src, Mat& dst, const int* x_ofs, const int* y_ofs,
                 const int* base, const uchar* idx, const Range& range )
@@ -1224,6 +1234,19 @@ struct VPackF32
     static void store(DT* dst, const v_float32& a0) { v_store(dst, a0); }
 };
 
+// Half packing in this baseline file, only where the conversion is a hardware instruction: x86
+// baselines emulate it, and go through floatToHalfRow of the dispatched code instead.
+#if CV_NEON || CV_FP16
+#define CV_RESIZE_HALF_NATIVE 1
+struct VPackF16
+{
+    typedef hfloat DT;
+    enum { groups = 1 };
+    static int step() { return VTraits<v_float32>::vlanes(); }
+    static void store(DT* dst, const v_float32& a0) { v_pack_store(dst, a0); }
+};
+#endif
+
 template <typename DT_, bool Unsigned>
 struct VPack16  // 16u (v_pack_u) / 16s (v_pack) - selected at compile time
 {
@@ -1280,6 +1303,9 @@ struct VResizeVec_32f
 typedef VResizeVec_32f<2, VPack16<ushort, true> > VResizeLinearVec_32f16u;
 typedef VResizeVec_32f<2, VPack16<short, false> > VResizeLinearVec_32f16s;
 typedef VResizeVec_32f<2, VPackF32> VResizeLinearVec_32f;
+#ifdef CV_RESIZE_HALF_NATIVE
+typedef VResizeVec_32f<2, VPackF16> VResizeLinearVec_32f16f;
+#endif
 
 
 struct VResizeCubicVec_32s8u
@@ -1320,6 +1346,9 @@ struct VResizeCubicVec_32s8u
 typedef VResizeVec_32f<4, VPack16<ushort, true> > VResizeCubicVec_32f16u;
 typedef VResizeVec_32f<4, VPack16<short, false> > VResizeCubicVec_32f16s;
 typedef VResizeVec_32f<4, VPackF32> VResizeCubicVec_32f;
+#ifdef CV_RESIZE_HALF_NATIVE
+typedef VResizeVec_32f<4, VPackF16> VResizeCubicVec_32f16f;
+#endif
 
 
 #if CV_TRY_SSE4_1
@@ -1340,6 +1369,9 @@ typedef VResizeVec_32f<8, VPack16<ushort, true> > VResizeLanczos4Vec_32f16u;
 
 typedef VResizeVec_32f<8, VPack16<short, false> > VResizeLanczos4Vec_32f16s;
 typedef VResizeVec_32f<8, VPackF32> VResizeLanczos4Vec_32f;
+#ifdef CV_RESIZE_HALF_NATIVE
+typedef VResizeVec_32f<8, VPackF16> VResizeLanczos4Vec_32f16f;
+#endif
 
 #else
 
@@ -2334,7 +2366,7 @@ public:
             if( sy0 >= ssize.height )
             {
                 for( dx = 0; dx < dsize.width; dx++ )
-                    D[dx] = 0;
+                    D[dx] = saturate_cast<T>(0);
                 continue;
             }
 
@@ -2360,7 +2392,7 @@ public:
                 WT sum = 0;
                 int count = 0, sx0 = xofs[dx];
                 if( sx0 >= ssize.width )
-                    D[dx] = 0;
+                    D[dx] = saturate_cast<T>(0);
 
                 for( int sy = 0; sy < scale_y; sy++ )
                 {
@@ -2471,6 +2503,10 @@ inline void saturate_store(const WT* sum, int width, T* D) {
     for (; dx < width; ++dx) {
         D[dx] = saturate_cast<T>(sum[dx]);
     }
+}
+
+inline void saturate_store(const float* sum, int width, hfloat* D) {
+    floatToHalfRow(sum, D, width);
 }
 
 // Optimization when T == WT.
@@ -2653,6 +2689,12 @@ static void areaHPass( const float* S, float* D, const AreaXPlan& p, int cn )
 
 static inline const float* areaRowToFloat( const float* S, int, float* ) { return S; }
 
+static inline const float* areaRowToFloat( const hfloat* S, int n, float* buf )
+{
+    halfToFloatRow(S, buf, n);
+    return buf;
+}
+
 template<typename T>
 static const float* areaRowToFloat( const T* S, int n, float* buf )
 {
@@ -2682,6 +2724,153 @@ static const float* areaRowToFloat( const T* S, int n, float* buf )
     return buf;
 }
 
+static int resizeArea2x2RowF32(const float* S, float* D, int w, int step, int cn)
+{
+#if CV_SIMD
+    CV_CPU_DISPATCH(resizeArea2x2Row, (S, D, w, step, cn), CV_CPU_DISPATCH_MODES_ALL);
+#else
+    CV_UNUSED(S); CV_UNUSED(D); CV_UNUSED(w); CV_UNUSED(step); CV_UNUSED(cn);
+    return 0;
+#endif
+}
+
+// CV_16F INTER_AREA at an integer decimation: the source rows of a destination row are expanded to
+// float once and added there in the order of the float32 kernel, then packed to half. Scalar half
+// arithmetic would convert every sample, which is software emulation on CPUs without native half.
+class ResizeAreaFastVec_SIMD_16f
+{
+public:
+    ResizeAreaFastVec_SIMD_16f(int _scale_x, int _scale_y, int _cn, int _step) :
+        scale_x(_scale_x), scale_y(_scale_y), cn(_cn), step(_step),
+        block2x2(_scale_x == 2 && _scale_y == 2 && (_cn == 1 || _cn == 3 || _cn == 4)), ofsW(-1) {}
+
+    int operator() (const hfloat* S, hfloat* D, int w) const
+    {
+        if (w <= 0)
+            return 0;
+
+        const int n = w*scale_x, area = scale_x*scale_y;
+        if (buf.size() < (size_t)scale_y*n + w)
+            buf.allocate((size_t)scale_y*n + w);
+        float* rows = buf.data(), * out = rows + (size_t)scale_y*n;
+        for (int y = 0; y < scale_y; y++)
+            areaRowToFloat((const hfloat*)((const uchar*)S + (size_t)y*step), n, rows + (size_t)y*n);
+
+        int dx = w;
+        if (block2x2)
+            dx = resizeArea2x2RowF32(rows, out, w, (int)((size_t)n*sizeof(float)), cn);
+        else
+        {
+            if (ofsW != w)
+            {
+                ofs.resize(area);
+                for (int y = 0, k = 0; y < scale_y; y++)
+                    for (int x = 0; x < scale_x; x++)
+                        ofs[k++] = y*n + x*cn;
+                xb.resize(w);
+                for (int i = 0; i < w; i++)
+                    xb[i] = (i/cn)*cn*scale_x + i%cn;
+                ofsW = w;
+            }
+            const float scale = 1.f/area;
+            int i = 0;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+            const int L = VTraits<v_float32>::vlanes();
+            const v_float32 vscale = vx_setall_f32(scale);
+            for ( ; i <= w - L; i += L)
+            {
+                v_float32 sum = vx_setzero_f32();
+                int k = 0;
+#if CV_ENABLE_UNROLLED
+                for ( ; k <= area - 4; k += 4)
+                    sum = v_add(sum, v_add(v_add(v_add(vx_lut(rows + ofs[k], xb.data() + i), vx_lut(rows + ofs[k+1], xb.data() + i)),
+                                                 vx_lut(rows + ofs[k+2], xb.data() + i)), vx_lut(rows + ofs[k+3], xb.data() + i)));
+#endif
+                for ( ; k < area; k++)
+                    sum = v_add(sum, vx_lut(rows + ofs[k], xb.data() + i));
+                v_store(out + i, v_mul(sum, vscale));
+            }
+#endif
+            for ( ; i < w; i++)
+            {
+                const float* Sp = rows + xb[i];
+                float sum = 0.f;
+                int k = 0;
+#if CV_ENABLE_UNROLLED
+                for ( ; k <= area - 4; k += 4)
+                    sum += Sp[ofs[k]] + Sp[ofs[k+1]] + Sp[ofs[k+2]] + Sp[ofs[k+3]];
+#endif
+                for ( ; k < area; k++)
+                    sum += Sp[ofs[k]];
+                out[i] = sum*scale;
+            }
+        }
+
+        floatToHalfRow(out, D, dx);
+        return dx;
+    }
+
+private:
+    int scale_x, scale_y, cn, step;
+    bool block2x2;
+    mutable AutoBuffer<float> buf;
+    mutable std::vector<int> ofs, xb;
+    mutable int ofsW;
+};
+
+// CV_16F: the horizontal pass of the float kernel HR, run on source rows expanded to float.
+// Everything after it stays in float, so the output is the float resize rounded to half once.
+template<typename VR>
+struct VResizeHalf
+{
+    typedef hfloat value_type;
+    typedef float buf_type;
+    typedef typename VR::alpha_type alpha_type;
+
+    void operator()(const float** src, hfloat* dst, const float* beta, int width) const
+    {
+        if( buf.size() < (size_t)width )
+            buf.allocate(width);
+        VR()(src, buf.data(), beta, width);
+        floatToHalfRow(buf.data(), dst, width);
+    }
+
+    mutable AutoBuffer<float> buf;
+};
+
+#ifdef CV_RESIZE_HALF_NATIVE
+typedef VResizeLinear<hfloat, float, float, Cast<float, hfloat>, VResizeLinearVec_32f16f> VResizeLinear16f;
+typedef VResizeCubic<hfloat, float, float, Cast<float, hfloat>, VResizeCubicVec_32f16f> VResizeCubic16f;
+typedef VResizeLanczos4<hfloat, float, float, Cast<float, hfloat>, VResizeLanczos4Vec_32f16f> VResizeLanczos4_16f;
+#else
+typedef VResizeHalf<VResizeLinear<float, float, float, Cast<float, float>, VResizeLinearVec_32f> > VResizeLinear16f;
+typedef VResizeHalf<VResizeCubic<float, float, float, Cast<float, float>, VResizeCubicVec_32f> > VResizeCubic16f;
+typedef VResizeHalf<VResizeLanczos4<float, float, float, Cast<float, float>, VResizeLanczos4Vec_32f> > VResizeLanczos4_16f;
+#endif
+
+template<typename HR>
+struct HResizeHalf
+{
+    typedef hfloat value_type;
+    typedef float buf_type;
+    typedef typename HR::alpha_type alpha_type;
+
+    void operator()(const hfloat** src, float** dst, int count,
+                    const int* xofs, const float* alpha,
+                    int swidth, int dwidth, int cn, int xmin, int xmax ) const
+    {
+        const float* rows[MAX_ESIZE];
+        CV_Assert(count <= MAX_ESIZE);
+        if( buf.size() < (size_t)count*swidth )
+            buf.allocate((size_t)count*swidth);
+        for( int k = 0; k < count; k++ )
+            rows[k] = areaRowToFloat(src[k], swidth, buf.data() + (size_t)k*swidth);
+        HR()(rows, dst, count, xofs, alpha, swidth, dwidth, cn, xmin, xmax);
+    }
+
+    mutable AutoBuffer<float> buf;
+};
+
 template<typename T>
 static bool areaHRow( const T* S, float* D, float* srow, int n, const AreaXPlan& p, int cn )
 {
@@ -2693,6 +2882,19 @@ static bool areaHRow( const T* S, float* D, float* srow, int n, const AreaXPlan&
 
 template<typename T>
 static bool areaHRow( const T*, double*, float*, int, const AreaXPlan&, int ) { return false; }
+
+// The row the scalar loops of ResizeArea_Invoker read: half rows are expanded to float first.
+template<typename T> struct AreaSrc
+{
+    typedef T type;
+    static const T* get(const T* S, int, float*) { return S; }
+};
+
+template<> struct AreaSrc<hfloat>
+{
+    typedef float type;
+    static const float* get(const hfloat* S, int n, float* buf) { return areaRowToFloat(S, n, buf); }
+};
 
 template<typename T, typename WT> class ResizeArea_Invoker :
     public ParallelLoopBody
@@ -2719,7 +2921,7 @@ public:
         int cn = dst->channels();
         dsize.width *= cn;
         AutoBuffer<WT> _buffer(dsize.width*2);
-        AutoBuffer<float> _srow(xplan.ntaps > 0 && !std::is_same<T, float>::value ? src->cols*cn : 1);
+        AutoBuffer<float> _srow((xplan.ntaps > 0 || std::is_same<T, hfloat>::value) && !std::is_same<T, float>::value ? src->cols*cn : 1);
         const DecimateAlpha* xtab = xtab0;
         int xtab_size = xtab_size0;
         WT *buf = _buffer.data(), *sum = buf + dsize.width;
@@ -2740,9 +2942,10 @@ public:
             if( sy != prev_sy )
             {
                 prev_sy = sy;
-                const T* S = src->template ptr<T>(sy);
-                if( !areaHRow(S, buf, _srow.data(), src->cols*cn, xplan, cn) )
+                const T* S0 = src->template ptr<T>(sy);
+                if( !areaHRow(S0, buf, _srow.data(), src->cols*cn, xplan, cn) )
                 {
+                    const typename AreaSrc<T>::type* S = AreaSrc<T>::get(S0, src->cols*cn, _srow.data());
                     for( dx = 0; dx < dsize.width; dx++ )
                         buf[dx] = (WT)0;
 
@@ -2933,7 +3136,8 @@ static bool ocl_resize( InputArray _src, OutputArray _dst, Size dsize,
     if( interpolation == INTER_LINEAR && is_area_fast && iscale_x == 2 && iscale_y == 2 )
         /*interpolation = INTER_AREA*/CV_UNUSED(0); // INTER_AREA is slower
 
-    if( !(cn <= 4 &&
+    // the OpenCL kernels have no half-precision variant: CV_16F runs on the CPU
+    if( !(cn <= 4 && depth != CV_16F &&
            (interpolation == INTER_NEAREST || interpolation == INTER_LINEAR ||
             (interpolation == INTER_AREA && inv_fx >= 1 && inv_fy >= 1) )) )
         return false;
@@ -3143,7 +3347,7 @@ namespace {
 // float degrades to INTER_LINEAR, which has no fixed-point kernel to be exact about.
 int resolveInterpolation(const ResizeParams& params, int depth)
 {
-    if (params.interpolation == INTER_LINEAR_EXACT && (depth == CV_32F || depth == CV_64F))
+    if (params.interpolation == INTER_LINEAR_EXACT && (depth == CV_32F || depth == CV_64F || depth == CV_16F))
         return INTER_LINEAR;
     return params.interpolation;
 }
@@ -3443,7 +3647,7 @@ public:
             0,
             resizeAreaFast_<float, float, ResizeAreaFastVec_SIMD_32f>,
             resizeAreaFast_<double, double, ResizeAreaFastNoVec<double, double> >,
-            0
+            resizeAreaFast_<hfloat, float, ResizeAreaFastVec_SIMD_16f>
         };
         func = areafast_tab[CV_MAT_DEPTH(type)];
         CV_Assert( func != 0 );
@@ -3495,7 +3699,7 @@ public:
         {
             resizeArea_<uchar, float>, 0, resizeArea_<ushort, float>,
             resizeArea_<short, float>, 0, resizeArea_<float, float>,
-            resizeArea_<double, double>, 0
+            resizeArea_<double, double>, resizeArea_<hfloat, float>
         };
         const int cn = CV_MAT_CN(type);
         func = area_tab[CV_MAT_DEPTH(type)];
@@ -3608,7 +3812,10 @@ SeparableKernel::SeparableKernel(int _type, Size _ssize, Size _dsize, int interp
                 HResizeNoVec>,
             VResizeLinear<double, double, float, Cast<double, double>,
                 VResizeNoVec> >,
-        0
+        resizeGeneric_<
+            HResizeHalf<HResizeLinear<float, float, float, 1,
+                HResizeLinearVec_32f> >,
+            VResizeLinear16f >
     };
 
     static ResizeFunc cubic_tab[CV_DEPTH_MAX] =
@@ -3636,7 +3843,9 @@ SeparableKernel::SeparableKernel(int _type, Size _ssize, Size _dsize, int interp
             HResizeCubic<double, double, float>,
             VResizeCubic<double, double, float, Cast<double, double>,
             VResizeNoVec> >,
-        0
+        resizeGeneric_<
+            HResizeHalf<HResizeCubic<float, float, float> >,
+            VResizeCubic16f >
     };
 
     static ResizeFunc lanczos4_tab[CV_DEPTH_MAX] =
@@ -3659,7 +3868,8 @@ SeparableKernel::SeparableKernel(int _type, Size _ssize, Size _dsize, int interp
         resizeGeneric_<HResizeLanczos4<double, double, float>,
             VResizeLanczos4<double, double, float, Cast<double, double>,
             VResizeNoVec> >,
-        0
+        resizeGeneric_<HResizeHalf<HResizeLanczos4<float, float, float> >,
+            VResizeLanczos4_16f >
     };
 
     const int depth = CV_MAT_DEPTH(type), cn = CV_MAT_CN(type);

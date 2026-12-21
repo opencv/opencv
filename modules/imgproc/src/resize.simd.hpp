@@ -72,6 +72,10 @@ int resizeArea2x2Row(const uchar* S, uchar* D, int w, int step, int cn);
 int resizeArea2x2Row(const ushort* S, ushort* D, int w, int step, int cn);
 int resizeArea2x2Row(const short* S, short* D, int w, int step, int cn);
 int resizeArea2x2Row(const float* S, float* D, int w, int step, int cn);
+// CV_16F rows to float and back. They live here, not in resize.cpp, so that x86 builds use the F16C
+// conversions of the AVX2 dispatch instead of the baseline's emulation.
+void halfToFloatRow(const hfloat* S, float* D, int n);
+void floatToHalfRow(const float* S, hfloat* D, int n);
 
 #ifndef CV_CPU_OPTIMIZATION_DECLARATIONS_ONLY
 
@@ -810,6 +814,42 @@ int resizeArea2x2Row(const float* S, float* D, int w, int step, int cn)
     CV_UNUSED(S); CV_UNUSED(D); CV_UNUSED(w); CV_UNUSED(step); CV_UNUSED(cn);
     return 0;
 #endif
+}
+
+void halfToFloatRow(const hfloat* S, float* D, int n)
+{
+    int x = 0;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+    const int L = VTraits<v_float32>::vlanes();
+    for ( ; x <= n - 2*L; x += 2*L)
+    {
+        v_store(D + x, vx_load_expand(S + x));
+        v_store(D + x + L, vx_load_expand(S + x + L));
+    }
+    for ( ; x <= n - L; x += L)
+        v_store(D + x, vx_load_expand(S + x));
+    vx_cleanup();
+#endif
+    for ( ; x < n; x++)
+        D[x] = (float)S[x];
+}
+
+void floatToHalfRow(const float* S, hfloat* D, int n)
+{
+    int x = 0;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+    const int L = VTraits<v_float32>::vlanes();
+    for ( ; x <= n - 2*L; x += 2*L)
+    {
+        v_pack_store(D + x, vx_load(S + x));
+        v_pack_store(D + x + L, vx_load(S + x + L));
+    }
+    for ( ; x <= n - L; x += L)
+        v_pack_store(D + x, vx_load(S + x));
+    vx_cleanup();
+#endif
+    for ( ; x < n; x++)
+        D[x] = hfloat(S[x]);
 }
 
 #endif // CV_CPU_OPTIMIZATION_DECLARATIONS_ONLY
