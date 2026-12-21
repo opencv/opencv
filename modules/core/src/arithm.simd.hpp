@@ -22,6 +22,7 @@
 #include "opencv2/core/hal/intrin.hpp"
 #include "convert.hpp"          // typed load/store-as helpers (cv::), and getConvert*Func
 #include "arithm_expr.hpp"      // the kernel contract: TOp / TKernel / KernelFunc
+#include <limits>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -301,6 +302,7 @@ CV_CPU_OPTIMIZATION_NAMESPACE_BEGIN
 TKernel getAddFunc_(int T, int R);
 TKernel getSubFunc_(int T, int R);
 TKernel getMulFunc_(int T, int R);
+TKernel getMixedFunc_(TOp op, int T, int W, int R);   // array T (op) work-type scalar W -> R, ADD/SUB/MUL
 TKernel getDivFunc_(int T, int R, bool checked);
 TKernel getMinFunc_(int T, int R);
 TKernel getMaxFunc_(int T, int R);
@@ -1093,6 +1095,156 @@ static int vecBinaryKernel(const void* src0_, size_t s0y, size_t s0x,
 }
 
 // ===========================================================================
+// Array (op) scalar in a wider work type: T x W -> R in ONE pass.
+//
+// An integer array combined with a scalar that its own type cannot hold (add(u8, 1.5),
+// multiply(u8, 1.3)) computes in a wider float W. Lowered as cast -> op -> cast that is three passes
+// and two temporaries; this kernel loads T, widens to W in registers, applies the op, and saturates
+// straight to R, with the same arithmetic, so the results are bit-identical.
+// src0 is the array (T); src1 is the W scalar - one broadcast value, a per-channel pattern, or an
+// array of W. Anything else takes the scalar loop.
+// ===========================================================================
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+// Store 4 work vectors as R. f32: the saturating pair stores. f64 -> integer R: clamp to R's range
+// first (v_round(f64) narrows to int32), so an out-of-range product saturates like saturate_cast.
+template<typename R>
+static inline void mixedStore4(R* p, const v_float32& a, const v_float32& b, const v_float32& c, const v_float32& d,
+                               bool)
+{
+    v_store_pair_as(p, a, b);
+    v_store_pair_as(p + 2*VTraits<v_float32>::vlanes(), c, d);
+}
+#if CV_SIMD_64F || CV_SIMD_SCALABLE_64F
+template<typename R>
+static inline void mixedStore4(R* p, const v_float64& a, const v_float64& b, const v_float64& c, const v_float64& d,
+                               bool clamp)
+{
+    if constexpr (std::is_floating_point_v<R>)
+    {
+        v_store_pair_as(p, a, b);
+        v_store_pair_as(p + 2*VTraits<v_float64>::vlanes(), c, d);
+    }
+    else
+    {
+        v_int32 i0, i1;
+        if (clamp)
+        {
+            const v_float64 lo = vx_setall_f64((double)std::numeric_limits<R>::lowest());
+            const v_float64 hi = vx_setall_f64((double)std::numeric_limits<R>::max());
+            i0 = v_round(v_min(v_max(a, lo), hi), v_min(v_max(b, lo), hi));
+            i1 = v_round(v_min(v_max(c, lo), hi), v_min(v_max(d, lo), hi));
+        }
+        else
+        {
+            i0 = v_round(a, b);
+            i1 = v_round(c, d);
+        }
+        v_store_pair_as(p, i0, i1);
+    }
+}
+#endif
+#endif
+
+template<typename T, typename W, typename R, class Op, typename Wvec, bool simd>
+static int mixedKernel(const void* src0_, size_t s0y, size_t s0x,
+                       const void* src1_, size_t s1y, size_t s1x,
+                       const void*, size_t, size_t,
+                       void* dst_, size_t dsty, int width, int height,
+                       const double*, int, void*)
+{
+    if (width <= 0 || height <= 0) return 0;
+    s0y /= sizeof(T);
+    s1y /= sizeof(W);
+    dsty /= sizeof(R);
+
+    const T* src0 = (const T*)src0_;
+    const W* src1 = (const W*)src1_;
+    R* dst = (R*)dst_;
+
+    // f64 work narrowed to an integer result clamps before v_round (which narrows to int32), unless
+    // the scalar is known to keep every product inside int32: |scalar| * max|T| < 2^31
+    [[maybe_unused]] bool clamp = true;
+    if constexpr (sizeof(W) == 8 && !std::is_floating_point_v<R>)
+    {
+        const int nscalar = s1x == 0 ? 1 : (s1x == 1 && s1y == 0 && width <= 4) ? width : 0;
+        if (nscalar > 0)
+        {
+            double m = 0;
+            for (int i = 0; i < nscalar; i++) m = std::max(m, std::abs((double)src1[i]));
+            const double tmax = std::max(-(double)std::numeric_limits<T>::lowest(), (double)std::numeric_limits<T>::max());
+            clamp = m * tmax >= 2147483647.0;
+        }
+    }
+
+    EW_TRY_COLLAPSE(2);
+    int y = 0;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+    if constexpr (simd)
+    {
+        const int VL = VTraits<Wvec>::vlanes();
+        const int BL = 4*VL;
+        // the last block backs off to the row end (overlapping the previous one) unless dst aliases src0
+        const bool tail_trick = width >= BL && (const void*)src0_ != dst_;
+
+        if (s0x == 1 && s1x == 1 && s1y == 0 && width <= 4 && height > 1 &&
+            s0y == (size_t)width && dsty == (size_t)width)
+        {
+            // short rows of a per-channel scalar (width = channels): lay the pattern over 12 vectors,
+            // a multiple of the row width, and run whole blocks across row boundaries
+            constexpr int MAXVL = VTraits<Wvec>::max_nlanes;
+            W scbuf[MAXVL*12] = {};
+            const int ewidth = VL*12;
+            for (int i = 0; i < ewidth; i++) scbuf[i] = src1[i % width];
+            const int dy = ewidth / width;
+            for (; y + dy <= height; y += dy, src0 += s0y*dy, dst += dsty*dy)
+                for (int k = 0; k < 3; k++)
+                {
+                    Wvec a0, a1, a2, a3;
+                    vx_load_pair_as(src0 + k*BL, a0, a1);
+                    vx_load_pair_as(src0 + k*BL + 2*VL, a2, a3);
+                    const W* sc = scbuf + k*BL;
+                    mixedStore4(dst + k*BL, Op::vec(a0, vx_load(sc)), Op::vec(a1, vx_load(sc + VL)),
+                                Op::vec(a2, vx_load(sc + 2*VL)), Op::vec(a3, vx_load(sc + 3*VL)), clamp);
+                }
+        }
+        else if (s0x == 1 && (s1x == 0 || s1x == 1))
+        {
+            Wvec b0 = v_setall_<Wvec>(src1[0]);
+            for (; y < height; y++, src0 += s0y, src1 += s1y, dst += dsty)
+            {
+                int x = 0;
+                for (; x < width; x += BL)
+                {
+                    if (x + BL > width) { if (!tail_trick) break; x = width - BL; }
+                    Wvec a0, a1, a2, a3;
+                    vx_load_pair_as(src0 + x, a0, a1);
+                    vx_load_pair_as(src0 + x + 2*VL, a2, a3);
+                    if (s1x == 0)
+                        mixedStore4(dst + x, Op::vec(a0, b0), Op::vec(a1, b0), Op::vec(a2, b0), Op::vec(a3, b0), clamp);
+                    else
+                    {
+                        Wvec b1, b2, b3;
+                        vx_load_pair_as(src1 + x, b0, b1);
+                        vx_load_pair_as(src1 + x + 2*VL, b2, b3);
+                        mixedStore4(dst + x, Op::vec(a0, b0), Op::vec(a1, b1), Op::vec(a2, b2), Op::vec(a3, b3), clamp);
+                    }
+                }
+                for (; x < width; x++)
+                    dst[x] = saturate_cast<R>(Op::scl((W)src0[x], src1[x*s1x], W(1)));
+            }
+        }
+    }
+#endif
+    for (; y < height; y++, src0 += s0y, src1 += s1y, dst += dsty)
+        for (int x = 0; x < width; x++)
+            dst[x] = saturate_cast<R>(Op::scl((W)src0[x*s0x], src1[x*s1x], W(1)));
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+    vx_cleanup();
+#endif
+    return 0;
+}
+
+// ===========================================================================
 // OP_ADD
 // ===========================================================================
 
@@ -1175,6 +1327,73 @@ TKernel getAddSubFunc(int T, int R)
     default:
         ;
     }
+    return {fptr, nullptr, 0};
+}
+
+// getMixedFunc_: kernel for ADD/SUB/MUL of an array of depth T with a scalar of work depth W, result R.
+// Only the combinations the compiler lowers to cast -> op -> cast are listed (see emitBinary):
+//   ADD/SUB  W = f32 : 8/16/32-bit integers -> same type or f32  (add(u8, 1.5))
+//   MUL      W = f64 : 8/16/32-bit integers -> same type or f32   (multiply(u8, 1.3))
+// Anything else returns {} and keeps the cast form. Results match the cast form bit for bit.
+template<class Op, typename T, typename W, typename Wvec, bool simd>
+static KernelFunc mixedFor(int R)
+{
+    switch (R)
+    {
+    case CV_8U:  return mixedKernel<T, W, uchar,  Op, Wvec, simd>;
+    case CV_8S:  return mixedKernel<T, W, schar,  Op, Wvec, simd>;
+    case CV_16U: return mixedKernel<T, W, ushort, Op, Wvec, simd>;
+    case CV_16S: return mixedKernel<T, W, short,  Op, Wvec, simd>;
+    case CV_32S: return mixedKernel<T, W, int,    Op, Wvec, simd>;
+    case CV_32F: return mixedKernel<T, W, float,  Op, Wvec, simd>;
+    default:     return nullptr;
+    }
+}
+
+template<class Op>
+static KernelFunc mixedFunc(int T, int W, int R)
+{
+    constexpr bool isMul = std::is_same_v<Op, EwMul>;
+    if (T != R && R != CV_32F)
+        return nullptr;
+    if (W == CV_32F && !isMul)
+        switch (T)
+        {
+        case CV_8U:  return mixedFor<Op, uchar,  float, v_float32, true>(R);
+        case CV_8S:  return mixedFor<Op, schar,  float, v_float32, true>(R);
+        case CV_16U: return mixedFor<Op, ushort, float, v_float32, true>(R);
+        case CV_16S: return mixedFor<Op, short,  float, v_float32, true>(R);
+        case CV_32S: return mixedFor<Op, int,    float, v_float32, true>(R);
+        default: return nullptr;
+        }
+    if (W == CV_64F)
+    {
+#if CV_SIMD_64F || CV_SIMD_SCALABLE_64F
+        constexpr bool s = true;
+        using V64 = v_float64;
+#else
+        constexpr bool s = false;
+        using V64 = v_float32;      // never used as a vector, only names the type
+#endif
+        switch (T)
+        {
+        case CV_8U:  return isMul ? mixedFor<Op, uchar,  double, V64, s>(R) : nullptr;
+        case CV_8S:  return isMul ? mixedFor<Op, schar,  double, V64, s>(R) : nullptr;
+        case CV_16U: return isMul ? mixedFor<Op, ushort, double, V64, s>(R) : nullptr;
+        case CV_16S: return isMul ? mixedFor<Op, short,  double, V64, s>(R) : nullptr;
+        case CV_32S: return isMul ? mixedFor<Op, int,    double, V64, s>(R) : nullptr;
+        default: return nullptr;
+        }
+    }
+    return nullptr;
+}
+
+TKernel getMixedFunc_(TOp op, int T, int W, int R)
+{
+    KernelFunc fptr = nullptr;
+    if (op == OP_ADD)      fptr = mixedFunc<EwAdd>(T, W, R);
+    else if (op == OP_SUB) fptr = mixedFunc<EwSub>(T, W, R);
+    else if (op == OP_MUL) fptr = mixedFunc<EwMul>(T, W, R);
     return {fptr, nullptr, 0};
 }
 

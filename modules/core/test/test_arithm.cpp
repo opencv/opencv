@@ -5717,6 +5717,78 @@ TEST(Core_Multiply, scale_simd_scalar_consistency)
 // which is how countNonZero, norm and the scalar overload already read it. A matrix wrapping an
 // external buffer is never converted, so bytes other than 0 and 1 are reachable through the
 // public API and must not compare as integers.
+// array (op) scalar its own type cannot hold: computed in a wider type, then saturated to the result
+// depth. The reference widens to that type, runs the same-type op against a Mat of the scalar and
+// converts back, so it shares no code with the one-pass path.
+typedef testing::TestWithParam< tuple<int, int, int, int> > Core_ArithFractionalScalar;
+
+TEST_P(Core_ArithFractionalScalar, matches_widen_op_narrow)
+{
+    const int depth = get<0>(GetParam()), cn = get<1>(GetParam());
+    const int op = get<2>(GetParam());                          // 0 add, 1 subtract, 2 multiply
+    const int rdepth = get<3>(GetParam()) ? CV_32F : depth;
+    const int wdepth = (op == 2 && depth != CV_32F) ? CV_64F : CV_32F;   // the work type of the cast form
+    const double bases[] = { 1.3, 0.1, 1./255, -2.7, 1.5, 2.5, 255.7, 1e10 + 0.5, -1e10 - 0.5, 4e9 + 0.25 };
+    const Size sizes[] = { Size(1, 1), Size(3, 2), Size(17, 5), Size(64, 3), Size(257, 31), Size(1000, 2) };
+    RNG& rng = theRNG();
+
+    for (const Size& sz : sizes)
+    {
+        Mat big(sz.height + 2, sz.width + 3, CV_MAKETYPE(depth, cn));
+        rng.fill(big, RNG::UNIFORM, depth == CV_32F ? Scalar::all(-1000) : Scalar::all(-1e9),
+                 depth == CV_32F ? Scalar::all(1000) : Scalar::all(1e9));
+        if (depth == CV_8U || depth == CV_8S || depth == CV_16U || depth == CV_16S)
+            rng.fill(big, RNG::UNIFORM, Scalar::all(-32768), Scalar::all(65536));   // saturates into the type
+        const Mat roi = big(Rect(1, 1, sz.width, sz.height));
+        for (double base : bases)
+        {
+            const Scalar s(base, base*0.37 + 0.1, -base*1.9, base/3);
+            for (int form = 0; form < 3; form++)               // continuous, ROI source and result, in place
+            {
+                SCOPED_TRACE(cv::format("size=%dx%d scalar=%g form=%d", sz.width, sz.height, base, form));
+                Mat src = form == 0 ? roi.clone() : roi;
+                Mat ref, w, sc(src.size(), CV_MAKETYPE(wdepth, cn));
+                src.convertTo(w, CV_MAKETYPE(wdepth, cn));
+                sc.setTo(wdepth == CV_32F ? Scalar((float)s[0], (float)s[1], (float)s[2], (float)s[3]) : s);
+                if (op == 0) cv::add(w, sc, ref);
+                else if (op == 1) cv::subtract(w, sc, ref);
+                else cv::multiply(w, sc, ref);
+                ref.convertTo(ref, CV_MAKETYPE(rdepth, cn));
+
+                Mat dst;
+                if (form == 2)
+                {
+                    if (rdepth != depth) continue;
+                    dst = src.clone();
+                    Mat& d = dst;
+                    if (op == 0) cv::add(d, s, d);
+                    else if (op == 1) cv::subtract(d, s, d);
+                    else cv::multiply(d, s, d);
+                }
+                else
+                {
+                    Mat out(sz.height + 2, sz.width + 3, CV_MAKETYPE(rdepth, cn), Scalar::all(77));
+                    dst = form == 1 ? out(Rect(1, 1, sz.width, sz.height)) : Mat();
+                    if (op == 0) cv::add(src, s, dst, noArray(), rdepth);
+                    else if (op == 1) cv::subtract(src, s, dst, noArray(), rdepth);
+                    else cv::multiply(src, s, dst, 1., rdepth);
+                }
+                ASSERT_EQ(ref.size(), dst.size());
+                ASSERT_EQ(ref.type(), dst.type());
+                for (int y = 0; y < ref.rows; y++)
+                    ASSERT_EQ(0, memcmp(ref.ptr(y), dst.ptr(y), ref.cols*ref.elemSize()))
+                        << "row " << y;
+            }
+        }
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_ArithFractionalScalar, testing::Combine(
+    testing::Values(CV_8U, CV_8S, CV_16U, CV_16S, CV_32S, CV_32F),
+    testing::Values(1, 2, 3, 4),
+    testing::Values(0, 1, 2),
+    testing::Values(0, 1)));
+
 typedef testing::TestWithParam<int> Core_CompareBool_canonical;
 typedef testing::TestWithParam<int> Core_CompareBool_nonCanonical;
 typedef testing::TestWithParam<int> Core_CompareBool_scalarAgreement;
