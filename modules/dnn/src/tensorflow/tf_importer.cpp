@@ -1621,7 +1621,10 @@ void TFImporter::parseSplit(tensorflow::GraphDef& net, const tensorflow::NodeDef
     CV_CheckEQ(num_inputs, 2, "");
     // num_split
     // 1st blob is dims tensor
-    int axis = getConstBlob(layer, value_id, 0).int_val().Get(0);
+    Mat axisTensor = getTensorContent(getConstBlob(layer, value_id, 0));
+    CV_CheckEQ(axisTensor.total(), (size_t)1, "Split: axis tensor must have a single element");
+    CV_CheckTypeEQ(axisTensor.type(), CV_32SC1, "Split: axis tensor must have type int32");
+    int axis = axisTensor.at<int>(0);
     if (getDataLayout(name, data_layouts) == DNN_LAYOUT_NHWC)
         axis = toNCHW(axis);
     layerParams.set("axis", axis);
