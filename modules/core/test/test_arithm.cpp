@@ -5725,9 +5725,12 @@ typedef testing::TestWithParam< tuple<int, int, int, int> > Core_ArithFractional
 TEST_P(Core_ArithFractionalScalar, matches_widen_op_narrow)
 {
     const int depth = get<0>(GetParam()), cn = get<1>(GetParam());
-    const int op = get<2>(GetParam());                          // 0 add, 1 subtract, 2 multiply
+    const int op = get<2>(GetParam());     // 0 add, 1 subtract, 2 multiply, 3 scalar - array, 4 divide, 5 scalar / array, 6 absdiff
     const int rdepth = get<3>(GetParam()) ? CV_32F : depth;
-    const int wdepth = (op == 2 && depth != CV_32F) ? CV_64F : CV_32F;   // the work type of the cast form
+    const bool f64Work = op == 2 || op == 4 || op == 5;
+    const int wdepth = (f64Work && depth != CV_32F) ? CV_64F : CV_32F;   // the work type of the cast form
+    if (op == 6 && rdepth != depth)
+        return;                                                          // cv::absdiff has no result depth
     const double bases[] = { 1.3, 0.1, 1./255, -2.7, 1.5, 2.5, 255.7, 0.5, 1./3, 100.7, 1e10 + 0.5, -1e10 - 0.5, 4e9 + 0.25 };
     std::vector<Size> sizes = { Size(1, 1), Size(3, 2), Size(17, 5), Size(64, 3), Size(257, 31), Size(1000, 2),
                                 Size(97, 40), Size(2500, 1), Size(700, 5) };   // the larger ones reach the 8-bit table and f32 paths
@@ -5755,7 +5758,11 @@ TEST_P(Core_ArithFractionalScalar, matches_widen_op_narrow)
                 sc.setTo(wdepth == CV_32F ? Scalar((float)s[0], (float)s[1], (float)s[2], (float)s[3]) : s);
                 if (op == 0) cv::add(w, sc, ref);
                 else if (op == 1) cv::subtract(w, sc, ref);
-                else cv::multiply(w, sc, ref);
+                else if (op == 2) cv::multiply(w, sc, ref);
+                else if (op == 3) cv::subtract(sc, w, ref);
+                else if (op == 4) cv::divide(w, sc, ref);
+                else if (op == 5) cv::divide(sc, w, ref);
+                else cv::absdiff(w, sc, ref);
                 ref.convertTo(ref, CV_MAKETYPE(rdepth, cn));
 
                 Mat dst;
@@ -5766,7 +5773,11 @@ TEST_P(Core_ArithFractionalScalar, matches_widen_op_narrow)
                     Mat& d = dst;
                     if (op == 0) cv::add(d, s, d);
                     else if (op == 1) cv::subtract(d, s, d);
-                    else cv::multiply(d, s, d);
+                    else if (op == 2) cv::multiply(d, s, d);
+                    else if (op == 3) cv::subtract(s, d, d);
+                    else if (op == 4) cv::divide(d, s, d);
+                    else if (op == 5) cv::divide(s, d, d);
+                    else cv::absdiff(d, s, d);
                 }
                 else
                 {
@@ -5774,7 +5785,11 @@ TEST_P(Core_ArithFractionalScalar, matches_widen_op_narrow)
                     dst = form == 1 ? out(Rect(1, 1, sz.width, sz.height)) : Mat();
                     if (op == 0) cv::add(src, s, dst, noArray(), rdepth);
                     else if (op == 1) cv::subtract(src, s, dst, noArray(), rdepth);
-                    else cv::multiply(src, s, dst, 1., rdepth);
+                    else if (op == 2) cv::multiply(src, s, dst, 1., rdepth);
+                    else if (op == 3) cv::subtract(s, src, dst, noArray(), rdepth);
+                    else if (op == 4) cv::divide(src, s, dst, 1., rdepth);
+                    else if (op == 5) cv::divide(s, src, dst, 1., rdepth);
+                    else cv::absdiff(src, s, dst);
                 }
                 ASSERT_EQ(ref.size(), dst.size());
                 ASSERT_EQ(ref.type(), dst.type());
@@ -5789,7 +5804,7 @@ TEST_P(Core_ArithFractionalScalar, matches_widen_op_narrow)
 INSTANTIATE_TEST_CASE_P(/**/, Core_ArithFractionalScalar, testing::Combine(
     testing::Values(CV_8U, CV_8S, CV_16U, CV_16S, CV_32S, CV_32F),
     testing::Values(1, 2, 3, 4),
-    testing::Values(0, 1, 2),
+    testing::Values(0, 1, 2, 3, 4, 5, 6),
     testing::Values(0, 1)));
 
 typedef testing::TestWithParam<int> Core_CompareBool_canonical;

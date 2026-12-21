@@ -653,14 +653,17 @@ int TExpr::emitBinary(TOp op, int a, int b, int rdepth, const Scalar& params)
 
     // array (op) scalar that forced a wider work depth: the array's cast to `depth` and the cast of
     // the result back fold into ONE kernel that widens in registers, when one exists for this
-    // (array depth, work depth, result) - same arithmetic, so the same bits, in one pass. The scalar
-    // is the second operand (add and multiply commute; scalar - array keeps the cast form), and
-    // it must be finite: the kernel's saturation of NaN is not the cast's.
-    if (op == OP_ADD || op == OP_SUB || op == OP_MUL)
+    // (array depth, work depth, result) - same arithmetic, so the same bits, in one pass. add, multiply
+    // and absdiff commute, so the scalar may come first; for subtract and divide that is the reversed
+    // kernel. The scalar must be finite: the kernel's saturation of NaN is not the cast's.
+    if (op == OP_ADD || op == OP_SUB || op == OP_MUL || op == OP_DIV || op == OP_ABSDIFF)
     {
         const bool constA = isFlexConst(*this, a), constB = isFlexConst(*this, b);
-        const int arr = (constB && !constA) ? a : (constA && !constB && op != OP_SUB) ? b : -1;
-        if (arr >= 0 && arginfo[arr].depth != depth && (op != OP_MUL || params[0] == 1.0))
+        const bool commutes = op == OP_ADD || op == OP_MUL || op == OP_ABSDIFF;
+        const bool rev = constA && !constB && !commutes;
+        const int arr = (constB && !constA) ? a : (constA && !constB) ? b : -1;
+        if (arr >= 0 && arginfo[arr].depth != depth && ((op != OP_MUL && op != OP_DIV) || params[0] == 1.0) &&
+            !divGuard)
         {
             const int cst = arr == a ? b : a;
             AutoBuffer<double, MAX_LOCAL_CN> v;
@@ -668,7 +671,7 @@ int TExpr::emitBinary(TOp op, int a, int b, int rdepth, const Scalar& params)
             bool finite = true;
             for (int ch = 0; ch < cn; ch++)
                 finite = finite && std::isfinite(v[ch]);
-            const TKernel mk = finite ? getMixedFunc(op, arginfo[arr].depth, depth, result) : TKernel();
+            const TKernel mk = finite ? getMixedFunc(op, arginfo[arr].depth, depth, result, rev) : TKernel();
             if (mk.fptr)
             {
                 const int cs = typedConstFrom(cst, depth);

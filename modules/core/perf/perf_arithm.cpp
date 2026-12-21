@@ -949,6 +949,54 @@ PERF_TEST_P_(ArithmFractionalScalarTest, subtract)
     SANITY_CHECK_NOTHING();
 }
 
+PERF_TEST_P_(ArithmFractionalScalarTest, subtractFrom)
+{
+    Size sz = get<0>(GetParam());
+    int type = get<1>(GetParam());
+    cv::Mat a(sz, type), c(sz, type);
+    declare.in(a, WARMUP_RNG).out(c);
+
+    TEST_CYCLE() cv::subtract(cv::Scalar::all(1.5), a, c);
+
+    SANITY_CHECK_NOTHING();
+}
+
+PERF_TEST_P_(ArithmFractionalScalarTest, absdiff)
+{
+    Size sz = get<0>(GetParam());
+    int type = get<1>(GetParam());
+    cv::Mat a(sz, type), c(sz, type);
+    declare.in(a, WARMUP_RNG).out(c);
+
+    TEST_CYCLE() cv::absdiff(a, cv::Scalar::all(1.5), c);
+
+    SANITY_CHECK_NOTHING();
+}
+
+PERF_TEST_P_(ArithmFractionalScalarTest, divide)
+{
+    Size sz = get<0>(GetParam());
+    int type = get<1>(GetParam());
+    cv::Mat a(sz, type), c(sz, type);
+    declare.in(a, WARMUP_RNG).out(c);
+
+    TEST_CYCLE() cv::divide(a, cv::Scalar::all(1.3), c);
+
+    SANITY_CHECK_NOTHING();
+}
+
+PERF_TEST_P_(ArithmFractionalScalarTest, divideScalarBy)
+{
+    Size sz = get<0>(GetParam());
+    int type = get<1>(GetParam());
+    cv::Mat a(sz, type), c(sz, type);
+    declare.in(a, WARMUP_RNG).out(c);
+
+    TEST_CYCLE() cv::divide(cv::Scalar::all(1.3), a, c);
+
+    SANITY_CHECK_NOTHING();
+}
+
 PERF_TEST_P_(ArithmFractionalScalarTest, multiplyToFloat)
 {
     Size sz = get<0>(GetParam());

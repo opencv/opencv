@@ -302,7 +302,7 @@ CV_CPU_OPTIMIZATION_NAMESPACE_BEGIN
 TKernel getAddFunc_(int T, int R);
 TKernel getSubFunc_(int T, int R);
 TKernel getMulFunc_(int T, int R);
-TKernel getMixedFunc_(TOp op, int T, int W, int R);   // array T (op) work-type scalar W -> R, ADD/SUB/MUL
+TKernel getMixedFunc_(TOp op, int T, int W, int R, bool rev);   // array T (op) work-type scalar W -> R; rev: scalar (op) array
 TKernel getDivFunc_(int T, int R, bool checked);
 TKernel getMinFunc_(int T, int R);
 TKernel getMaxFunc_(int T, int R);
@@ -433,6 +433,23 @@ struct EwDivFlt {
     template<typename V> static V vec(const V& a, const V& b, const V& s) { return v_div(v_mul(a, s), b); }
     template<typename V> static V preproc(const V& a, const V&) { return a; }   // identity: scale is in vec
     template<typename W, typename ST> static W scl(W a, W b, ST s) { return a * s / b; }
+};
+
+// scalar (op) array, for the one-pass array/scalar kernels: the kernel's first operand is the array and
+// its second the scalar, so these swap them back (c - x, c / x)
+struct EwRSub {
+    static constexpr bool useScalar = false;
+    template<typename V> static V vec(const V& a, const V& b) { return v_sub(b, a); }
+    template<typename V, typename S> static V vec(const V& a, const V& b, const S&) { return vec(a, b); }
+    template<typename V> static V preproc(const V& a, const V&) { return a; }
+    template<typename W, typename ST> static W scl(W a, W b, ST) { return W(b - a); }
+};
+struct EwRDiv {
+    static constexpr bool useScalar = true;
+    template<typename V> static V vec(const V& a, const V& b) { return v_div(b, a); }
+    template<typename V> static V vec(const V& a, const V& b, const V& s) { return v_div(v_mul(b, s), a); }
+    template<typename V> static V preproc(const V& a, const V&) { return a; }
+    template<typename W, typename ST> static W scl(W a, W b, ST s) { return b * s / a; }
 };
 
 // atan2(y, x) in RADIANS over the standard C range (-pi, pi] - the fastAtan2 minimax polynomial
@@ -1152,6 +1169,29 @@ static inline void lutRun(const T* src, R* dst, const R (*tab)[256], size_t npix
 {
     constexpr int B = 16*CN;
     size_t i = 0;
+#if CV_NEON && CV_NEON_AARCH64
+    // one channel of 1-byte results: the 256-byte table sits in 16 registers and tbl looks up 16 bytes
+    // per instruction group (tbx leaves out-of-range indices alone, so the four 64-byte quarters or together)
+    if constexpr (CN == 1 && sizeof(R) == 1)
+    {
+        const uint8x16x4_t t0 = vld1q_u8_x4((const uchar*)tab[0]),       t1 = vld1q_u8_x4((const uchar*)tab[0] + 64);
+        const uint8x16x4_t t2 = vld1q_u8_x4((const uchar*)tab[0] + 128), t3 = vld1q_u8_x4((const uchar*)tab[0] + 192);
+        const uint8x16_t c64 = vdupq_n_u8(64), c128 = vdupq_n_u8(128), c192 = vdupq_n_u8(192);
+        for (; i + 16 <= npix; i += 16)
+        {
+            const uint8x16_t idx = vld1q_u8((const uchar*)src + i);
+            uint8x16_t r = vqtbl4q_u8(t0, idx);
+            r = vqtbx4q_u8(r, t1, vsubq_u8(idx, c64));
+            r = vqtbx4q_u8(r, t2, vsubq_u8(idx, c128));
+            r = vqtbx4q_u8(r, t3, vsubq_u8(idx, c192));
+            vst1q_u8((uchar*)dst + i, r);
+        }
+        src += i;
+        dst += i;
+        npix -= i;
+        i = 0;
+    }
+#endif
     for (; i + 16 <= npix; i += 16, src += B, dst += B)
     {
         uchar in[B];
@@ -1167,9 +1207,11 @@ static inline void lutRun(const T* src, R* dst, const R (*tab)[256], size_t npix
 }
 
 #if (CV_SIMD || CV_SIMD_SCALABLE)
-// x*c in f32, three forms of rising precision (c = hi + mid as two floats). Tier 0: x*hi. Tier 1: x*hi
-// with x*mid fused in. Tier 2: p = x*hi rounded plus the exact residual p - x*hi and x*mid summed
-// first, ~2^-47 relative precision; its constants arrive negated (-hi, -mid), one fma per step.
+// x*c in f32, three forms of rising cost (hi = (float)c, mid = (float)(c - hi)).
+// Tier 0 is x*hi. Tier 1 splits c = ch + cm, where ch keeps only 24 - (bits of x) mantissa bits so that
+// x*ch is exact, and fuses x*cm in: fma(x, cm, x*ch). Tier 2 takes p = x*hi rounded and sums the exact
+// residual p - x*hi with x*mid before adding it to p, which keeps about 2^-47 relative precision; its
+// constants arrive negated (-hi, -mid), so each step is one fma.
 template<int tier>
 static inline v_float32 mulF32(const v_float32& x, const v_float32& k0, const v_float32& k1)
 {
@@ -1183,6 +1225,28 @@ static inline v_float32 mulF32(const v_float32& x, const v_float32& k0, const v_
         const v_float32 ne = v_fma(x, k0, p);           // p - x*hi
         const v_float32 nd = v_fma(x, k1, ne);          // p - x*hi - x*mid
         return v_sub(p, nd);
+    }
+}
+
+// The two f32 constants of a tier for the scalar c and an operand of T.
+template<int tier, typename T>
+static inline void mulConsts(double c, float& k0, float& k1)
+{
+    const float hi = (float)c;
+    if constexpr (tier == 1)
+    {
+        int e = 0;
+        const double m = std::frexp(c, &e);                         // c = m * 2^e, 0.5 <= |m| < 1
+        const int keep = 24 - 8*(int)sizeof(T);                      // mantissa bits of ch
+        const double ch = std::ldexp(std::nearbyint(std::ldexp(m, keep)), e - keep);
+        k0 = (float)ch;
+        k1 = (float)(c - ch);
+    }
+    else
+    {
+        const float mid = (float)(c - (double)hi);
+        k0 = tier == 2 ? -hi : hi;
+        k1 = tier == 2 ? -mid : mid;
     }
 }
 
@@ -1217,21 +1281,24 @@ static int mulPickTier(int n, int cn, const double* sc, RefFn ref)
     bool ok[3] = { true, true, true };
     for (int c = 0; c < cn; c++)
     {
-        const float hi = (float)sc[c], mid = (float)(sc[c] - (double)hi);
         const R* r = ref(c);
+        float k0, k1;
         if (ok[0])
         {
-            mulDomain<0>(xs.data(), n, chk.data(), hi, mid);
+            mulConsts<0, T>(sc[c], k0, k1);
+            mulDomain<0>(xs.data(), n, chk.data(), k0, k1);
             ok[0] = std::memcmp(chk.data(), r, n*sizeof(R)) == 0;
         }
         if (ok[1])
         {
-            mulDomain<1>(xs.data(), n, chk.data(), hi, mid);
+            mulConsts<1, T>(sc[c], k0, k1);
+            mulDomain<1>(xs.data(), n, chk.data(), k0, k1);
             ok[1] = std::memcmp(chk.data(), r, n*sizeof(R)) == 0;
         }
         if (ok[2])
         {
-            mulDomain<2>(xs.data(), n, chk.data(), -hi, -mid);
+            mulConsts<2, T>(sc[c], k0, k1);
+            mulDomain<2>(xs.data(), n, chk.data(), k0, k1);
             ok[2] = std::memcmp(chk.data(), r, n*sizeof(R)) == 0;
         }
     }
@@ -1251,11 +1318,7 @@ static size_t mulRun(const T* src0, R* dst, const double* sc, int cn, bool bcast
     constexpr int MAXVL = VTraits<v_float32>::max_nlanes;
     float k0[4], k1[4];
     for (int c = 0; c < cn; c++)
-    {
-        const float hi = (float)sc[c], mid = (float)(sc[c] - (double)hi);
-        k0[c] = tier == 2 ? -hi : hi;
-        k1[c] = tier == 2 ? -mid : mid;
-    }
+        mulConsts<tier, T>(sc[c], k0[c], k1[c]);
     if (bcast)
     {
         if (width < BL)
@@ -1323,7 +1386,7 @@ static int mixedKernel(const void*, size_t, size_t, const void*, size_t, size_t,
 // scalar on this thread; the outcome, including "no tier", is then remembered, so a repeated call does
 // not verify again. Returns -1 while the f64 path should run.
 template<typename T, typename W, typename R, class Op, typename Wvec, bool simd>
-static int mul16Tier(const double* sc, int cn, size_t count)
+static int mul16Tier(const double* sc, const double* kc, int cn, size_t count)
 {
     constexpr int N = 65536;
     constexpr size_t VERIFY_AFTER = 131072;
@@ -1350,7 +1413,7 @@ static int mul16Tier(const double* sc, int cn, size_t count)
     for (int i = 0; i < N; i++)
         xs[i] = (T)(ushort)i;
     verifying = true;
-    memo.tier = mulPickTier<T, R>(N, cn, sc, [&](int c) {
+    memo.tier = mulPickTier<T, R>(N, cn, kc, [&](int c) {
         mixedKernel<T, W, R, Op, Wvec, simd>(xs.data(), 0, 1, sc + c, 0, 0, nullptr, 0, 0, ref.data(), 0, N, 1,
                                              nullptr, 0, nullptr);
         return ref.data();
@@ -1391,6 +1454,9 @@ static int mixedKernel(const void* src0_, size_t s0y, size_t s0x,
             clamp = m * tmax >= 2147483647.0;
         }
     }
+#if CV_NEON && CV_NEON_AARCH64
+    clamp = false;     // v_round(f64) there narrows with saturation, and the store packs saturate further
+#endif
 
     EW_TRY_COLLAPSE(2);
     int y = 0;
@@ -1405,20 +1471,33 @@ static int mixedKernel(const void* src0_, size_t s0y, size_t s0x,
                              s0y == (size_t)width && dsty == (size_t)width;
         const bool bcast = s1x == 0 && s0x == 1;
         const size_t total = (size_t)width*height;
-        if ((bcast || pattern) && total >= (sizeof(T) == 1 ? 2048u : 4096u))
+        // multiply and divide are a product with a constant (c, or 1/c), the form the f32 path computes
+        constexpr bool mulLike = std::is_same_v<Op, EwMul> || std::is_same_v<Op, EwDivFlt>;
+        if ((bcast || pattern) && total >= (sizeof(T) == 1 ? 2048u : (mulLike ? 4096u : (size_t)-1)))
         {
             const int cn = bcast ? 1 : width;
             size_t done = 0;
+            [[maybe_unused]] double kc[4];
+            for (int c = 0; c < cn; c++)
+                kc[c] = std::is_same_v<Op, EwDivFlt> ? 1.0 / src1[c] : src1[c];
             if constexpr (sizeof(T) == 1)
             {
+                // the table is this kernel's own result over the whole domain (a run this short takes the
+                // f64 loop), so the lookup and the f32 path both match it by construction
                 R tab[4][256];
+                T xs[256];
+                for (int i = 0; i < 256; i++)
+                    xs[i] = (T)(uchar)i;
                 for (int c = 0; c < cn; c++)
-                    for (int i = 0; i < 256; i++)
-                        tab[c][i] = saturate_cast<R>(Op::scl((W)(T)i, src1[c], W(1)));
+                    mixedKernel<T, W, R, Op, Wvec, simd>(xs, 0, 1, src1 + c, 0, 0, nullptr, 0, 0, tab[c], 0, 256, 1,
+                                                         nullptr, 0, nullptr);
 #if (CV_SIMD || CV_SIMD_SCALABLE)
-                const int tier = mulPickTier<T, R>(256, cn, src1, [&](int c) { return tab[c]; });
-                done = mulFast(tier, src0, dst, src1, cn, bcast, width, height, s0y, dsty,
-                               [&](const T* s, R* d, int n, int) { lutRun<T, R, 1>(s, d, tab, (size_t)n); });
+                if constexpr (mulLike)
+                {
+                    const int tier = mulPickTier<T, R>(256, cn, kc, [&](int c) { return tab[c]; });
+                    done = mulFast(tier, src0, dst, kc, cn, bcast, width, height, s0y, dsty,
+                                   [&](const T* s, R* d, int n, int) { lutRun<T, R, 1>(s, d, tab, (size_t)n); });
+                }
 #endif
                 if (done == total)
                     return 0;
@@ -1441,12 +1520,12 @@ static int mixedKernel(const void* src0_, size_t s0y, size_t s0x,
                 return 0;
             }
 #if (CV_SIMD || CV_SIMD_SCALABLE)
-            else
+            else if constexpr (mulLike)
             {
-                const int tier = mul16Tier<T, W, R, Op, Wvec, simd>(src1, cn, total);
+                const int tier = mul16Tier<T, W, R, Op, Wvec, simd>(src1, kc, cn, total);
                 if (tier >= 0)
                 {
-                    done = mulFast(tier, src0, dst, src1, cn, bcast, width, height, s0y, dsty,
+                    done = mulFast(tier, src0, dst, kc, cn, bcast, width, height, s0y, dsty,
                                    [&](const T* s, R* d, int n, int) {
                                        for (int i = 0; i < n; i++)
                                            d[i] = saturate_cast<R>(Op::scl((W)s[i], src1[0], W(1)));
@@ -1618,11 +1697,12 @@ TKernel getAddSubFunc(int T, int R)
     return {fptr, nullptr, 0};
 }
 
-// getMixedFunc_: kernel for ADD/SUB/MUL of an array of depth T with a scalar of work depth W, result R.
-// Only the combinations the compiler lowers to cast -> op -> cast are listed (see emitBinary):
-//   ADD/SUB  W = f32 : 8/16/32-bit integers -> same type or f32  (add(u8, 1.5))
-//   MUL      W = f64 : 8/16/32-bit integers -> same type or f32   (multiply(u8, 1.3))
-// Anything else returns {} and keeps the cast form. Results match the cast form bit for bit.
+// getMixedFunc_: kernel for an array of depth T (op) a scalar of work depth W -> R, in one pass. Only the
+// combinations the compiler lowers to cast -> op -> cast are listed (see emitBinary):
+//   ADD/SUB/RSUB/ABSDIFF  W = f32 : 8/16/32-bit integers -> same type or f32  (add(u8, 1.5), 1.5 - u8)
+//   MUL/DIV/RDIV          W = f64 : 8/16/32-bit integers -> same type or f32   (multiply(u8, 1.3), 255 / u8)
+// RSUB and RDIV are scalar - array and scalar / array (rev). Anything else returns {} and keeps the cast
+// form. Results match the cast form bit for bit.
 template<class Op, typename T, typename W, typename Wvec, bool simd>
 static KernelFunc mixedFor(int R)
 {
@@ -1641,10 +1721,10 @@ static KernelFunc mixedFor(int R)
 template<class Op>
 static KernelFunc mixedFunc(int T, int W, int R)
 {
-    constexpr bool isMul = std::is_same_v<Op, EwMul>;
+    constexpr bool f64Work = std::is_same_v<Op, EwMul> || std::is_same_v<Op, EwDivFlt> || std::is_same_v<Op, EwRDiv>;
     if (T != R && R != CV_32F)
         return nullptr;
-    if (W == CV_32F && !isMul)
+    if (W == CV_32F && !f64Work)
         switch (T)
         {
         case CV_8U:  return mixedFor<Op, uchar,  float, v_float32, true>(R);
@@ -1654,7 +1734,7 @@ static KernelFunc mixedFunc(int T, int W, int R)
         case CV_32S: return mixedFor<Op, int,    float, v_float32, true>(R);
         default: return nullptr;
         }
-    if (W == CV_64F)
+    if (W == CV_64F && f64Work)
     {
 #if CV_SIMD_64F || CV_SIMD_SCALABLE_64F
         constexpr bool s = true;
@@ -1665,23 +1745,33 @@ static KernelFunc mixedFunc(int T, int W, int R)
 #endif
         switch (T)
         {
-        case CV_8U:  return isMul ? mixedFor<Op, uchar,  double, V64, s>(R) : nullptr;
-        case CV_8S:  return isMul ? mixedFor<Op, schar,  double, V64, s>(R) : nullptr;
-        case CV_16U: return isMul ? mixedFor<Op, ushort, double, V64, s>(R) : nullptr;
-        case CV_16S: return isMul ? mixedFor<Op, short,  double, V64, s>(R) : nullptr;
-        case CV_32S: return isMul ? mixedFor<Op, int,    double, V64, s>(R) : nullptr;
+        case CV_8U:  return mixedFor<Op, uchar,  double, V64, s>(R);
+        case CV_8S:  return mixedFor<Op, schar,  double, V64, s>(R);
+        case CV_16U: return mixedFor<Op, ushort, double, V64, s>(R);
+        case CV_16S: return mixedFor<Op, short,  double, V64, s>(R);
+        case CV_32S: return mixedFor<Op, int,    double, V64, s>(R);
         default: return nullptr;
         }
     }
     return nullptr;
 }
 
-TKernel getMixedFunc_(TOp op, int T, int W, int R)
+TKernel getMixedFunc_(TOp op, int T, int W, int R, bool rev)
 {
     KernelFunc fptr = nullptr;
-    if (op == OP_ADD)      fptr = mixedFunc<EwAdd>(T, W, R);
-    else if (op == OP_SUB) fptr = mixedFunc<EwSub>(T, W, R);
-    else if (op == OP_MUL) fptr = mixedFunc<EwMul>(T, W, R);
+    if (!rev)
+    {
+        if (op == OP_ADD)           fptr = mixedFunc<EwAdd>(T, W, R);
+        else if (op == OP_SUB)      fptr = mixedFunc<EwSub>(T, W, R);
+        else if (op == OP_MUL)      fptr = mixedFunc<EwMul>(T, W, R);
+        else if (op == OP_DIV)      fptr = mixedFunc<EwDivFlt>(T, W, R);
+        else if (op == OP_ABSDIFF)  fptr = mixedFunc<EwAbsdiff>(T, W, R);
+    }
+    else
+    {
+        if (op == OP_SUB)           fptr = mixedFunc<EwRSub>(T, W, R);
+        else if (op == OP_DIV)      fptr = mixedFunc<EwRDiv>(T, W, R);
+    }
     return {fptr, nullptr, 0};
 }
 
