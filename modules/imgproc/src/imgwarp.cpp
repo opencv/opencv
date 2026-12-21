@@ -73,6 +73,9 @@ ImgWarpFunc getImgWarpFunc(int type, int interpolation)
     if (interpolation == INTER_CUBIC) {
         CV_CPU_DISPATCH(getBicubicWarpFunc_, (type), CV_CPU_DISPATCH_MODES_ALL);
     }
+    if (interpolation == INTER_LINEAR && type == CV_16FC3) {
+        CV_CPU_DISPATCH(getBilinearHalfWarpFunc_, (), CV_CPU_DISPATCH_MODES_ALL);
+    }
     return (ImgWarpFunc)nullptr;
 }
 
@@ -80,6 +83,8 @@ static bool genericWarp(const Mat& src, const Mat& M_, const Mat& mapx, const Ma
                         int interpolation, int borderType_, const Scalar& borderValue, bool relativeMap_)
 {
     int srctype = src.type();
+    if (interpolation == INTER_LINEAR && M_.empty() && mapx.depth() != CV_32F)
+        return false;
 
     ImgWarpFunc func = getImgWarpFunc(srctype, interpolation);
     if (!func) {
@@ -397,6 +402,16 @@ static inline int clip(int x, int a, int b)
 /****************************************************************************************\
 *                       General warping (affine, perspective, remap)                     *
 \****************************************************************************************/
+
+#if CV_SIMD || CV_SIMD_SCALABLE
+static inline v_float32 loadHalfChannels(const hfloat* src)
+{
+    // Some half expansions read a full vector register.
+    alignas(64) hfloat values[2*VTraits<v_float32>::max_nlanes] = {};
+    std::memcpy(values, src, VTraits<v_float32>::vlanes()*sizeof(hfloat));
+    return vx_load_expand(values);
+}
+#endif
 
 template<typename T, bool isRelative>
 static void remapNearest( const Mat& _src, Mat& _dst, const Mat& _xy,
@@ -767,6 +782,13 @@ struct RemapBilinearVecC1<T, float>
     }
 };
 
+#if CV_TRY_AVX2
+static RemapBilinearHalfRGBFunc getRemapBilinearHalfRGB(bool relative)
+{
+    CV_CPU_DISPATCH(getRemapBilinearHalfRGB_, (relative), CV_CPU_DISPATCH_MODES_ALL);
+}
+#endif
+
 static inline int remapBilinearSameRun( const short* XY, int dx, int end,
                                          unsigned width1, unsigned height1, bool inl )
 {
@@ -885,16 +907,35 @@ static void remapBilinear( const Mat& _src, Mat& _dst, const Mat& _xy,
                         D[0] = castOp(t0); D[1] = castOp(t1);
                     }
                 else if( cn == 3 )
+                {
+#if CV_TRY_AVX2
+                    if constexpr (std::is_same_v<T, hfloat> && std::is_same_v<AT, float>)
+                    {
+                        static const auto kernel = getRemapBilinearHalfRGB(isRelative);
+                        if (kernel)
+                        {
+                            kernel(S0, sstep, D, XY + 2*dx, FXY + dx, wtab, X1 - dx, subOffset);
+                            D += (X1 - dx)*3;
+                            dx = X1;
+                        }
+                    }
+#endif
                     for( ; dx < X1; dx++, D += 3 )
                     {
                         int sx = XY[dx*2]+(isRelative ? (_offset.x+dx) : 0), sy = XY[dx*2+1]+off_y;
                         const AT* w = wtab + FXY[dx]*4;
                         const T* S = S0 + sy*sstep + sx*3;
-                        WT t0 = S[0]*w[0] + S[3]*w[1] + S[sstep]*w[2] + S[sstep+3]*w[3];
-                        WT t1 = S[1]*w[0] + S[4]*w[1] + S[sstep+1]*w[2] + S[sstep+4]*w[3];
-                        WT t2 = S[2]*w[0] + S[5]*w[1] + S[sstep+2]*w[2] + S[sstep+5]*w[3];
-                        D[0] = castOp(t0); D[1] = castOp(t1); D[2] = castOp(t2);
+                        if constexpr (std::is_same_v<T, hfloat>)
+                            bilinearHalfRGB(S, S + sstep, w[0], w[1], w[2], w[3], D);
+                        else
+                        {
+                            WT t0 = S[0]*w[0] + S[3]*w[1] + S[sstep]*w[2] + S[sstep+3]*w[3];
+                            WT t1 = S[1]*w[0] + S[4]*w[1] + S[sstep+1]*w[2] + S[sstep+4]*w[3];
+                            WT t2 = S[2]*w[0] + S[5]*w[1] + S[sstep+2]*w[2] + S[sstep+5]*w[3];
+                            D[0] = castOp(t0); D[1] = castOp(t1); D[2] = castOp(t2);
+                        }
                     }
+                }
                 else if( cn == 4 )
                     for( ; dx < X1; dx++, D += 4 )
                     {
@@ -916,18 +957,27 @@ static void remapBilinear( const Mat& _src, Mat& _dst, const Mat& _xy,
                         const T* S = S0 + sy*sstep + sx*cn;
                         int k = 0;
 #if CV_SIMD || CV_SIMD_SCALABLE
-                        if constexpr (std::is_same_v<T, float> && std::is_same_v<AT, float>)
+                        if constexpr ((std::is_same_v<T, float> || std::is_same_v<T, hfloat>) && std::is_same_v<AT, float>)
                         {
                             const int lanes = VTraits<v_float32>::vlanes();
                             const v_float32 w0 = vx_setall_f32(w[0]), w1 = vx_setall_f32(w[1]);
                             const v_float32 w2 = vx_setall_f32(w[2]), w3 = vx_setall_f32(w[3]);
+                            const auto load = [](const T* ptr) {
+                                if constexpr (std::is_same_v<T, hfloat>)
+                                    return loadHalfChannels(ptr);
+                                else
+                                    return vx_load(ptr);
+                            };
                             for (; k <= cn - lanes; k += lanes)
                             {
-                                v_float32 sum = v_add(v_mul(vx_load(S + k), w0),
-                                                     v_mul(vx_load(S + cn + k), w1));
-                                sum = v_add(sum, v_mul(vx_load(S + sstep + k), w2));
-                                sum = v_add(sum, v_mul(vx_load(S + sstep + cn + k), w3));
-                                vx_store(D + k, sum);
+                                v_float32 sum = v_add(v_mul(load(S + k), w0),
+                                                     v_mul(load(S + cn + k), w1));
+                                sum = v_add(sum, v_mul(load(S + sstep + k), w2));
+                                sum = v_add(sum, v_mul(load(S + sstep + cn + k), w3));
+                                if constexpr (std::is_same_v<T, hfloat>)
+                                    v_pack_store(D + k, sum);
+                                else
+                                    vx_store(D + k, sum);
                             }
                         }
 #endif
@@ -1098,6 +1148,13 @@ struct RemapLanczos4VecC1<T, float>
     }
 };
 
+#if CV_TRY_AVX2 || CV_TRY_NEON || CV_TRY_NEON_FP16
+static RemapLanczosHalfRGBFunc getRemapLanczosHalfRGB()
+{
+    CV_CPU_DISPATCH(getRemapLanczosHalfRGB_, (), CV_CPU_DISPATCH_MODES_ALL);
+}
+#endif
+
 template<class CastOp, typename AT, int ONE, bool isRelative>
 static void remapLanczos4( const Mat& _src, Mat& _dst, const Mat& _xy,
                            const Mat& _fxy, const void* _wtab,
@@ -1146,7 +1203,43 @@ static void remapLanczos4( const Mat& _src, Mat& _dst, const Mat& _xy,
             if( (unsigned)sx < width1 && (unsigned)sy < height1 )
             {
                 const T* S = S0 + sy*sstep + sx*cn;
-                for(int k = 0; k < cn; k++ )
+#if CV_TRY_AVX2 || CV_TRY_NEON || CV_TRY_NEON_FP16
+                if constexpr (std::is_same_v<T, hfloat> && std::is_same_v<AT, float>)
+                {
+                    if (cn == 3)
+                    {
+                        static const auto kernel = getRemapLanczosHalfRGB();
+                        if (kernel)
+                        {
+                            kernel(S, sstep, w, D);
+                            continue;
+                        }
+                    }
+                }
+#endif
+                int k = 0;
+#if CV_SIMD || CV_SIMD_SCALABLE
+                if constexpr (std::is_same_v<T, hfloat>)
+                {
+                    const int lanes = VTraits<v_float32>::vlanes();
+                    for (; k <= cn - lanes; k += lanes)
+                    {
+                        v_float32 sum = vx_setzero_f32();
+                        for (int row = 0; row < 8; ++row)
+                        {
+                            const T* ptr = S + size_t(row)*sstep + k;
+                            v_float32 horizontal = v_mul(loadHalfChannels(ptr), vx_setall_f32(w[row*8]));
+                            for (int column = 1; column < 8; ++column)
+                                horizontal = v_add(horizontal, v_mul(loadHalfChannels(ptr + column*cn),
+                                                                      vx_setall_f32(w[row*8 + column])));
+                            sum = v_add(sum, horizontal);
+                        }
+                        v_pack_store(D + k, sum);
+                    }
+                    S += k;
+                }
+#endif
+                for(; k < cn; k++ )
                 {
                     WT sum = 0;
                     for( int r = 0; r < 8; r++, S += sstep, w += 8 )
@@ -1710,12 +1803,20 @@ void cv::remap( InputArray _src, OutputArray _dst,
                     CV_CPU_DISPATCH(remapLinearInvoker_32FC1, ((const float*)src_data, src_step, src_rows, src_cols, (float*)dst_data, dst_step, dst_rows, dst_cols, borderType, borderValue.val, map1_data, map1_step, map2_data, map2_step, hasRelativeFlag), CV_CPU_DISPATCH_MODES_ALL);
                     break;
                 }
+                case CV_16FC1: {
+                    CV_CPU_DISPATCH(remapLinearInvoker_16FC1, ((const hfloat*)src_data, src_step, src_rows, src_cols, (hfloat*)dst_data, dst_step, dst_rows, dst_cols, borderType, borderValue.val, map1_data, map1_step, map2_data, map2_step, hasRelativeFlag), CV_CPU_DISPATCH_MODES_ALL);
+                    break;
+                }
                 case CV_32FC3: {
                     CV_CPU_DISPATCH(remapLinearInvoker_32FC3, ((const float*)src_data, src_step, src_rows, src_cols, (float*)dst_data, dst_step, dst_rows, dst_cols, borderType, borderValue.val, map1_data, map1_step, map2_data, map2_step, hasRelativeFlag), CV_CPU_DISPATCH_MODES_ALL);
                     break;
                 }
                 case CV_32FC4: {
                     CV_CPU_DISPATCH(remapLinearInvoker_32FC4, ((const float*)src_data, src_step, src_rows, src_cols, (float*)dst_data, dst_step, dst_rows, dst_cols, borderType, borderValue.val, map1_data, map1_step, map2_data, map2_step, hasRelativeFlag), CV_CPU_DISPATCH_MODES_ALL);
+                    break;
+                }
+                case CV_16FC4: {
+                    CV_CPU_DISPATCH(remapLinearInvoker_16FC4, ((const hfloat*)src_data, src_step, src_rows, src_cols, (hfloat*)dst_data, dst_step, dst_rows, dst_cols, borderType, borderValue.val, map1_data, map1_step, map2_data, map2_step, hasRelativeFlag), CV_CPU_DISPATCH_MODES_ALL);
                     break;
                 }
                 // no default
@@ -1754,14 +1855,16 @@ void cv::remap( InputArray _src, OutputArray _dst,
             remapBilinear<Cast<float, ushort>, RemapNoVec<false>, float, false>,
             remapBilinear<Cast<float, short>, RemapNoVec<false>, float, false>, 0,
             remapBilinear<Cast<float, float>, RemapNoVec<false>, float, false>,
-            remapBilinear<Cast<double, double>, RemapNoVec<false>, float, false>, 0
+            remapBilinear<Cast<double, double>, RemapNoVec<false>, float, false>,
+            remapBilinear<Cast<float, hfloat>, RemapNoVec<false>, float, false>
         },
         {
             remapBilinear<FixedPtCast<int, uchar, INTER_REMAP_COEF_BITS>, RemapVec_8u<true>, short, true>, 0,
             remapBilinear<Cast<float, ushort>, RemapNoVec<true>, float, true>,
             remapBilinear<Cast<float, short>, RemapNoVec<true>, float, true>, 0,
             remapBilinear<Cast<float, float>, RemapNoVec<true>, float, true>,
-            remapBilinear<Cast<double, double>, RemapNoVec<true>, float, true>, 0
+            remapBilinear<Cast<double, double>, RemapNoVec<true>, float, true>,
+            remapBilinear<Cast<float, hfloat>, RemapNoVec<true>, float, true>
         }
     };
 
@@ -1772,14 +1875,16 @@ void cv::remap( InputArray _src, OutputArray _dst,
             remapLanczos4<Cast<float, ushort>, float, 1, false>,
             remapLanczos4<Cast<float, short>, float, 1, false>, 0,
             remapLanczos4<Cast<float, float>, float, 1, false>,
-            remapLanczos4<Cast<double, double>, float, 1, false>, 0
+            remapLanczos4<Cast<double, double>, float, 1, false>,
+            remapLanczos4<Cast<float, hfloat>, float, 1, false>
         },
         {
             remapLanczos4<FixedPtCast<int, uchar, INTER_REMAP_COEF_BITS>, short, INTER_REMAP_COEF_SCALE, true>, 0,
             remapLanczos4<Cast<float, ushort>, float, 1, true>,
             remapLanczos4<Cast<float, short>, float, 1, true>, 0,
             remapLanczos4<Cast<float, float>, float, 1, true>,
-            remapLanczos4<Cast<double, double>, float, 1, true>, 0
+            remapLanczos4<Cast<double, double>, float, 1, true>,
+            remapLanczos4<Cast<float, hfloat>, float, 1, true>
         }
     };
 
@@ -2494,12 +2599,20 @@ static void warpAffine(int src_type,
                 CV_CPU_DISPATCH(warpAffineLinearInvoker_32FC1, ((const float*)src_data, src_step, src_height, src_width, (float*)dst_data, dst_step, dst_height, dst_width, M, borderType, borderValue), CV_CPU_DISPATCH_MODES_ALL);
                 break;
             }
+            case CV_16FC1: {
+                CV_CPU_DISPATCH(warpAffineLinearInvoker_16FC1, ((const hfloat*)src_data, src_step, src_height, src_width, (hfloat*)dst_data, dst_step, dst_height, dst_width, M, borderType, borderValue), CV_CPU_DISPATCH_MODES_ALL);
+                break;
+            }
             case CV_32FC3: {
                 CV_CPU_DISPATCH(warpAffineLinearInvoker_32FC3, ((const float*)src_data, src_step, src_height, src_width, (float*)dst_data, dst_step, dst_height, dst_width, M, borderType, borderValue), CV_CPU_DISPATCH_MODES_ALL);
                 break;
             }
             case CV_32FC4: {
                 CV_CPU_DISPATCH(warpAffineLinearInvoker_32FC4, ((const float*)src_data, src_step, src_height, src_width, (float*)dst_data, dst_step, dst_height, dst_width, M, borderType, borderValue), CV_CPU_DISPATCH_MODES_ALL);
+                break;
+            }
+            case CV_16FC4: {
+                CV_CPU_DISPATCH(warpAffineLinearInvoker_16FC4, ((const hfloat*)src_data, src_step, src_height, src_width, (hfloat*)dst_data, dst_step, dst_height, dst_width, M, borderType, borderValue), CV_CPU_DISPATCH_MODES_ALL);
                 break;
             }
             // no default
@@ -3096,12 +3209,20 @@ static void warpPerspective(int src_type,
                 CV_CPU_DISPATCH(warpPerspectiveLinearInvoker_32FC1, ((const float*)src_data, src_step, src_height, src_width, (float*)dst_data, dst_step, dst_height, dst_width, M, borderType, borderValue), CV_CPU_DISPATCH_MODES_ALL);
                 break;
             }
+            case CV_16FC1: {
+                CV_CPU_DISPATCH(warpPerspectiveLinearInvoker_16FC1, ((const hfloat*)src_data, src_step, src_height, src_width, (hfloat*)dst_data, dst_step, dst_height, dst_width, M, borderType, borderValue), CV_CPU_DISPATCH_MODES_ALL);
+                break;
+            }
             case CV_32FC3: {
                 CV_CPU_DISPATCH(warpPerspectiveLinearInvoker_32FC3, ((const float*)src_data, src_step, src_height, src_width, (float*)dst_data, dst_step, dst_height, dst_width, M, borderType, borderValue), CV_CPU_DISPATCH_MODES_ALL);
                 break;
             }
             case CV_32FC4: {
                 CV_CPU_DISPATCH(warpPerspectiveLinearInvoker_32FC4, ((const float*)src_data, src_step, src_height, src_width, (float*)dst_data, dst_step, dst_height, dst_width, M, borderType, borderValue), CV_CPU_DISPATCH_MODES_ALL);
+                break;
+            }
+            case CV_16FC4: {
+                CV_CPU_DISPATCH(warpPerspectiveLinearInvoker_16FC4, ((const hfloat*)src_data, src_step, src_height, src_width, (hfloat*)dst_data, dst_step, dst_height, dst_width, M, borderType, borderValue), CV_CPU_DISPATCH_MODES_ALL);
                 break;
             }
             // no default
