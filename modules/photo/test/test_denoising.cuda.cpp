@@ -119,7 +119,7 @@ TEST_P(CUDA_BruteForceNonLocalMeansBorder, BeyondImageLength)
 }
 
 INSTANTIATE_TEST_CASE_P(CUDA_Photo, CUDA_BruteForceNonLocalMeansBorder, testing::Combine(
-    testing::Values(cv::Size(4, 5), cv::Size(1, 5), cv::Size(1, 1)),
+    testing::Values(cv::Size(4, 5), cv::Size(1, 5), cv::Size(5, 1)),
     testing::Values(BorderType(cv::BORDER_REFLECT), BorderType(cv::BORDER_REFLECT_101), BorderType(cv::BORDER_WRAP))
 ));
 
