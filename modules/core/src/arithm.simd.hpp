@@ -1307,8 +1307,8 @@ static int mulPickTier(int n, int cn, const double* sc, RefFn ref)
 
 // Multiply a 8/16-bit array by the verified f32 product. bcast: one scalar, `height` rows of `width`
 // elements; otherwise `cn` scalars repeat over the flat array of width*height elements. Processes whole
-// blocks and returns the number of elements done; tail(src, dst, count, channel) finishes a row's
-// remainder (bcast), and the caller finishes the flat remainder (pattern).
+// blocks and returns the number of elements done; tail(src, dst, count) finishes a row's remainder
+// (bcast), and the caller finishes the flat remainder (pattern).
 template<int tier, typename T, typename R, class Tail>
 static size_t mulRun(const T* src0, R* dst, const double* sc, int cn, bool bcast,
                      int width, int height, size_t s0y, size_t dsty, Tail tail)
@@ -1335,7 +1335,7 @@ static size_t mulRun(const T* src0, R* dst, const double* sc, int cn, bool bcast
                 mixedStore4(dst + x, mulF32<tier>(a0, v0, v1), mulF32<tier>(a1, v0, v1),
                             mulF32<tier>(a2, v0, v1), mulF32<tier>(a3, v0, v1), false);
             }
-            tail(src0 + x, dst + x, width - x, 0);
+            tail(src0 + x, dst + x, width - x);
         }
         return (size_t)width*height;
     }
@@ -1496,7 +1496,7 @@ static int mixedKernel(const void* src0_, size_t s0y, size_t s0x,
                 {
                     const int tier = mulPickTier<T, R>(256, cn, kc, [&](int c) { return tab[c]; });
                     done = mulFast(tier, src0, dst, kc, cn, bcast, width, height, s0y, dsty,
-                                   [&](const T* s, R* d, int n, int) { lutRun<T, R, 1>(s, d, tab, (size_t)n); });
+                                   [&](const T* s, R* d, int n) { lutRun<T, R, 1>(s, d, tab, (size_t)n); });
                 }
 #endif
                 if (done == total)
@@ -1526,7 +1526,7 @@ static int mixedKernel(const void* src0_, size_t s0y, size_t s0x,
                 if (tier >= 0)
                 {
                     done = mulFast(tier, src0, dst, kc, cn, bcast, width, height, s0y, dsty,
-                                   [&](const T* s, R* d, int n, int) {
+                                   [&](const T* s, R* d, int n) {
                                        for (int i = 0; i < n; i++)
                                            d[i] = saturate_cast<R>(Op::scl((W)s[i], src1[0], W(1)));
                                    });
