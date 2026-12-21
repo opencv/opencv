@@ -490,6 +490,35 @@ int TExpr::emitBinary(TOp op, int a, int b, int rdepth, const Scalar& params)
     else if (nd1 == EW_DEPTH_NONE) base = nd0;
     else base = promote2(nd0, nd1);
 
+    // Unmasked/masked CV_8U +/- uniform finite fractional scalar -> CV_8U:
+    // emit a single OP_CONVERT_SCALE (cvtScale8u) instead of widening to CV_32F and casting back.
+    if ((op == OP_ADD || op == OP_SUB) && result == CV_8U &&
+        ((nd0 == CV_8U && nd1 == EW_DEPTH_NONE) || (nd1 == CV_8U && nd0 == EW_DEPTH_NONE)))
+    {
+        const int arr = (nd0 == CV_8U) ? a : b;
+        const int cSlot = (nd0 == CV_8U) ? b : a;
+        AutoBuffer<double, MAX_LOCAL_CN> v;
+        const int n = constDoubles(*this, cSlot, v);
+        const double v0 = v[0];
+        bool uniform = std::isfinite(v0) && std::abs(v0) <= 1e6;
+        for (int ch = 1; ch < n && uniform; ch++)
+            uniform = (v[ch] == v0);
+        const bool isFractional = (v0 != std::floor(v0));
+        if (uniform && isFractional)
+        {
+            TKernel k = getElemwiseFunc(OP_CONVERT_SCALE, CV_8U, CV_8U, EW_DEPTH_NONE, CV_8U);
+            if (k.fptr)
+            {
+                const double alpha = (op == OP_SUB && nd0 == EW_DEPTH_NONE) ? -1.0 : 1.0;
+                const double beta = (op == OP_SUB && nd1 == EW_DEPTH_NONE) ? -v0 : v0;
+                int res = addTemp(CV_8U);
+                checkPartialOverlap = true;
+                addInsn(OP_CONVERT_SCALE, arr, 0, 0, res, k, Scalar(alpha, beta));
+                return res;
+            }
+        }
+    }
+
     // COMPARE of an INTEGER array against a threshold that doesn't fit that type as-is (fractional,
     // out-of-range, or EQ/NE of a non-representable value): emit a SINGLE NATIVE integer compare instead
     // of widening both sides to f64. Per channel the relation is either a REAL boundary (a>=B / a<=B) or
@@ -1029,6 +1058,7 @@ void TExpr::clear()
     bufferOfTemp.allocate(0);
     constbuf.allocate(0);
     ninputs = noutputs = ntemps = nbuffers = 0;
+    checkPartialOverlap = false;
     Arg none;                       // slot 0: the reserved empty operand (kind == NONE)
     arginfo.push_back(none);
 }
@@ -1351,6 +1381,54 @@ CV_EW_NOINLINE static void execTileWithTemps(
 
 #undef CV_EW_NOINLINE
 
+static inline const uchar* matSpanEnd(const Mat& m)
+{
+    if (!m.data || m.empty())
+        return m.data;
+    if (m.isContinuous())
+        return m.data + m.total() * m.elemSize();
+    if (m.dims <= 2)
+        return m.data + static_cast<size_t>(m.rows - 1) * m.step[0] + static_cast<size_t>(m.cols) * m.elemSize();
+    size_t off = 0;
+    for (int d = 0; d < m.dims; ++d)
+        off += static_cast<size_t>(m.size[d] - 1) * m.step[d];
+    return m.data + off + m.elemSize();
+}
+
+static bool matsPartiallyOverlap(const Mat& in, const Mat& out)
+{
+    if (!in.data || !out.data || in.empty() || out.empty())
+        return false;
+    if (in.data == out.data && in.dims == out.dims &&
+        std::equal(in.step.p, in.step.p + in.dims, out.step.p))
+        return false;
+    const uchar* inEnd = matSpanEnd(in);
+    const uchar* outEnd = matSpanEnd(out);
+    if (!std::less<const uchar*>{}(in.data, outEnd) ||
+        !std::less<const uchar*>{}(out.data, inEnd))
+        return false;
+    // Disjoint sibling ROIs of a shared parent have interleaved bounding spans
+    // but disjoint intervals within at least one dimension's stride period.
+    if (in.dims == out.dims && in.dims >= 2)
+    {
+        const bool inFirst = std::less<const uchar*>{}(in.data, out.data);
+        const Mat& lo = inFirst ? in : out;
+        const Mat& hi = inFirst ? out : in;
+        for (int d = 1; d < in.dims; ++d)
+        {
+            if (lo.step[d - 1] != hi.step[d - 1] || lo.step[d - 1] == 0)
+                continue;
+            const size_t S = lo.step[d - 1];
+            const size_t loW = static_cast<size_t>(lo.size[d]) * lo.step[d];
+            const size_t hiW = static_cast<size_t>(hi.size[d]) * hi.step[d];
+            const size_t off = static_cast<size_t>(hi.data - lo.data) % S;
+            if (off >= loW && off + hiW <= S)
+                return false;
+        }
+    }
+    return true;
+}
+
 void TExpr::exec(const Mat* const* inputs, Mat* outputs)
 {
     using BrTile = BroadcastOp::Tile;
@@ -1400,29 +1478,46 @@ void TExpr::exec(const Mat* const* inputs, Mat* outputs)
 
             if (nbuffers == 0)
             {
-                // No temps (single-op add/sub/mul/...): one flat (total x 1) pass, operands point
-                // straight at the Mat data - no scratch, no fragment loop. Referenced slots are INPUT/
-                // OUTPUT (a moved-from NONE slot may exist but is never an instruction argument).
-                auto ptrOf = [&](int s) -> void* {
-                    if (s <= 0) return nullptr;
-                    const Arg& ai = arginfo[s];
-                    if (ai.kind == INPUT)  return (void*)inputs[ai.index]->data;
-                    if (ai.kind == OUTPUT) return (void*)outputs[ai.index].data;
-                    return nullptr;   // NONE
-                };
-                const int w = (int)total;
-                for (int n = 0; n < ninsn; n++)
+                bool fastPartialOverlap = false;
+                if (checkPartialOverlap)
                 {
-                    const Insn& ins = prog[n];
-                    runInsn(ins, ptrOf(ins.arg0), 0, 1, ptrOf(ins.arg1), 0, 1,
-                            ptrOf(ins.arg2), 0, 1, ptrOf(ins.result), 0, w, 1);
+                    for (int i = 0; i < ninputs && !fastPartialOverlap; i++)
+                        for (int s = 1; s < nslots; s++)
+                            if (arginfo[s].kind == OUTPUT &&
+                                matsPartiallyOverlap(*inputs[i], outputs[arginfo[s].index]))
+                            {
+                                fastPartialOverlap = true;
+                                break;
+                            }
                 }
+                if (!fastPartialOverlap)
+                {
+                    // No temps (single-op add/sub/mul/...): one flat (total x 1) pass, operands point
+                    // straight at the Mat data - no scratch, no fragment loop. Referenced slots are INPUT/
+                    // OUTPUT (a moved-from NONE slot may exist but is never an instruction argument).
+                    auto ptrOf = [&](int s) -> void* {
+                        if (s <= 0) return nullptr;
+                        const Arg& ai = arginfo[s];
+                        if (ai.kind == INPUT)  return (void*)inputs[ai.index]->data;
+                        if (ai.kind == OUTPUT) return (void*)outputs[ai.index].data;
+                        return nullptr;   // NONE
+                    };
+                    const int w = (int)total;
+                    for (int n = 0; n < ninsn; n++)
+                    {
+                        const Insn& ins = prog[n];
+                        runInsn(ins, ptrOf(ins.arg0), 0, 1, ptrOf(ins.arg1), 0, 1,
+                                ptrOf(ins.arg2), 0, 1, ptrOf(ins.result), 0, w, 1);
+                    }
+                    return;
+                }
+            }
+            else
+            {
+                // Temps present: walk the strip in L1-sized fragments so the intermediates stay hot.
+                execFastStripWithTemps(*this, inputs, outputs, total);
                 return;
             }
-
-            // Temps present: walk the strip in L1-sized fragments so the intermediates stay hot.
-            execFastStripWithTemps(*this, inputs, outputs, total);
-            return;
         }
     }
 
@@ -1449,11 +1544,21 @@ void TExpr::exec(const Mat* const* inputs, Mat* outputs)
     // In-place: an input shares its data buffer with an output. An output create() may realloc that
     // buffer while an input still needs the old contents, so we incref (header-copy) every input and
     // read through the copies. Cheap data-pointer aliasing test (nullptr data => never matches).
-    bool inplace = false;
-    for (int i = 0; i < ninputs && !inplace; i++)
+    bool inplace = false, partialOverlap = false;
+    for (int i = 0; i < ninputs; i++)
         for (int j = 0; j < noutputs; j++)
-            if (inputs[i]->data && inputs[i]->data == outputs[j].data) { inplace = true; break; }
-    int nhdrs = inplace ? ninputs : 0;
+        {
+            const Mat& in = *inputs[i];
+            const Mat& out = outputs[j];
+            if (!in.data || !out.data) continue;
+            if (in.data == out.data && in.dims == out.dims &&
+                std::equal(in.step.p, in.step.p + in.dims, out.step.p))
+                inplace = true;
+            else if (checkPartialOverlap && nbuffers == 0 && matsPartiallyOverlap(in, out))
+                partialOverlap = true;
+        }
+    const bool needHdrCopy = inplace || (partialOverlap && nbuffers == 0);
+    int nhdrs = needHdrCopy ? ninputs : 0;
 
     AutoBuffer<const Mat*, LOCAL_OPS> arr(ninputs + noutputs + nconsts);
     AutoBuffer<Mat, LOCAL_HDRS> hdrs(std::max(nhdrs, 1));   // non-owning input headers (in-place incref)
@@ -1462,10 +1567,13 @@ void TExpr::exec(const Mat* const* inputs, Mat* outputs)
     AutoBuffer<int, LOCAL_OPS> slotMap(nslots);
     AutoBuffer<signed char, LOCAL_OPS> slotKind(nslots);
     int narr = 0, nc = 0;
-    if (inplace) {
-        // save (incref) inputs in the case of in-place operation
-        // to protect them from premature deallocation
-        for (int j = 0; j < ninputs; j++) { hdrs[j] = *inputs[j]; inptr[j] = &hdrs[j]; }
+    if (needHdrCopy) {
+        // save (incref) inputs in the case of in-place operation to protect them from premature
+        // deallocation, or clone on partial storage overlap when executing without temp buffers.
+        for (int j = 0; j < ninputs; j++) {
+            hdrs[j] = (partialOverlap && nbuffers == 0) ? inputs[j]->clone() : *inputs[j];
+            inptr[j] = &hdrs[j];
+        }
         inputs = inptr.data();
     }
     slotKind[0] = (signed char)TExpr::NONE;
