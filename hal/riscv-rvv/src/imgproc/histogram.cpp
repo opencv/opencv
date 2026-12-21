@@ -170,7 +170,7 @@ int calc_hist(const uchar* src_data, size_t src_step, int src_type, int src_widt
                     auto m = __riscv_vmor(m0, m1, vl);
 
                     auto fidx = __riscv_vfadd(__riscv_vfmul(v, a, vl), b, vl);
-                    auto idx = __riscv_vfncvt_x(__riscv_vfsub(fidx, 0.5f - 1e-6, vl), vl);
+                    auto idx = __riscv_vfncvt_rtz_x(fidx, vl);
                     idx = __riscv_vmerge(idx, 0, __riscv_vmslt(idx, 0, vl), vl);
                     idx = __riscv_vmerge(idx, sz-1, __riscv_vmsgt(idx, sz-1, vl), vl);
                     idx = __riscv_vmerge(idx, -1, m, vl);
@@ -196,7 +196,7 @@ int calc_hist(const uchar* src_data, size_t src_step, int src_type, int src_widt
                     auto m = __riscv_vmor(m0, m1, vl);
 
                     auto fidx = __riscv_vfadd(__riscv_vfmul(v, a, vl), b, vl);
-                    auto idx = __riscv_vfncvt_x(__riscv_vfsub(fidx, 0.5f - 1e-6, vl), vl);
+                    auto idx = __riscv_vfncvt_rtz_x(fidx, vl);
                     idx = __riscv_vmerge(idx, 0, __riscv_vmslt(idx, 0, vl), vl);
                     idx = __riscv_vmerge(idx, sz-1, __riscv_vmsgt(idx, sz-1, vl), vl);
                     idx = __riscv_vmerge(idx, -1, m, vl);
