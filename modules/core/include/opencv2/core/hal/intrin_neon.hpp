@@ -2262,9 +2262,12 @@ inline v_int32x4 v_round(const v_float32x4& a)
 #else
 inline v_int32x4 v_round(const v_float32x4& a)
 {
+    // Adding and subtracting 2^23 with the sign of a rounds half to even; from 2^23 on a is already integral.
     // See https://github.com/opencv/opencv/pull/24271#issuecomment-1867318007
-    float32x4_t delta = vdupq_n_f32(12582912.0f);
-    return v_int32x4(vcvtq_s32_f32(vsubq_f32(vaddq_f32(a.val, delta), delta)));
+    const float32x4_t big = vdupq_n_f32(8388608.0f);
+    const float32x4_t delta = vbslq_f32(vdupq_n_u32(0x80000000u), a.val, big);
+    const float32x4_t r = vsubq_f32(vaddq_f32(a.val, delta), delta);
+    return v_int32x4(vcvtq_s32_f32(vbslq_f32(vcaltq_f32(a.val, big), r, a.val)));
 }
 #endif
 inline v_int32x4 v_floor(const v_float32x4& a)
