@@ -100,14 +100,39 @@ static void runTypedDFT(const Mat& src,
             matTypeComplex, 0, inverse,
             [&](Mat& inRow, const T* in, int origLen, int len, size_t stride){
                 ComplexVec* ptr = inRow.ptr<ComplexVec>(0);
-                for (int n = 0; n < origLen; ++n)
+                const int copyLen = std::min(origLen, len);
+                for (int n = 0; n < copyLen; ++n)
                 {
                     size_t offSrc = (size_t)n * stride;
                     ptr[n][0] = in[offSrc + 0];
                     ptr[n][1] = in[offSrc + 1];
                 }
                 const ComplexVec zeroVal(T(0), T(0));
-                for (int n = origLen; n < len; ++n) ptr[n] = zeroVal;
+                for (int n = copyLen; n < len; ++n) ptr[n] = zeroVal;
+            }
+        );
+    }
+    else if (inverse)
+    {
+        // cv::dft with DFT_INVERSE on a 1-channel Mat interprets the input as a CCS-packed
+        // spectrum and produces a 1-channel output. Pack the real signal as (re, 0) so
+        // cv::dft runs a complex-to-complex IDFT and outputs a 2-channel ComplexVec row.
+        dftAlongAxisWorker<T, ComplexVec>(
+            src, dst, dimSizesSrc, stridesSrc, stridesDst,
+            iterDims, outerSizes, outerStep, totalOuter,
+            axis, N, outN, strideAxisSrc, strideAxisDst,
+            matTypeComplex, 0, true,
+            [&](Mat& inRow, const T* in, int origLen, int len, size_t stride){
+                ComplexVec* ptr = inRow.ptr<ComplexVec>(0);
+                const int copyLen = std::min(origLen, len);
+                for (int n = 0; n < copyLen; ++n)
+                {
+                    size_t offSrc = (size_t)n * stride;
+                    ptr[n][0] = in[offSrc];
+                    ptr[n][1] = T(0);
+                }
+                const ComplexVec zeroVal(T(0), T(0));
+                for (int n = copyLen; n < len; ++n) ptr[n] = zeroVal;
             }
         );
     }
@@ -117,15 +142,16 @@ static void runTypedDFT(const Mat& src,
             src, dst, dimSizesSrc, stridesSrc, stridesDst,
             iterDims, outerSizes, outerStep, totalOuter,
             axis, N, outN, strideAxisSrc, strideAxisDst,
-            matTypeReal, DFT_COMPLEX_OUTPUT, inverse,
+            matTypeReal, DFT_COMPLEX_OUTPUT, false,
             [&](Mat& inRow, const T* in, int origLen, int len, size_t stride){
                 T* ptr = inRow.ptr<T>(0);
-                for (int n = 0; n < origLen; ++n)
+                const int copyLen = std::min(origLen, len);
+                for (int n = 0; n < copyLen; ++n)
                 {
                     size_t offSrc = (size_t)n * stride;
                     ptr[n] = in[offSrc];
                 }
-                for (int n = origLen; n < len; ++n) ptr[n] = T(0);
+                for (int n = copyLen; n < len; ++n) ptr[n] = T(0);
             }
         );
     }

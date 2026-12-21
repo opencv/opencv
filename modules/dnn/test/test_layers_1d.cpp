@@ -1953,4 +1953,94 @@ TEST(Layer_Det, EmptyMatrices)
     normAssert(expected, outputs[0]);
 }
 
+TEST(Layer_DFT, TruncateDftLength)
+{
+    for (int depth : {CV_32F, CV_64F})
+    {
+        for (int lastDim : {1, 2})
+        {
+            SCOPED_TRACE(cv::format("depth=%d lastDim=%d", depth, lastDim));
+            Mat full(MatShape{1, 16, lastDim}, depth);
+            randu(full, -5.0, 5.0);
+
+            Mat sliced(MatShape{1, 8, lastDim}, depth);
+            std::memcpy(sliced.data, full.data, sliced.total() * sliced.elemSize());
+
+            Mat dftLen(MatShape{1}, CV_64S, Scalar(8));
+
+            for (int onesided : (lastDim == 1 ? std::vector<int>{0, 1} : std::vector<int>{0}))
+            {
+                LayerParams lp;
+                lp.type = "DFT";
+                lp.name = "dft_truncate";
+                lp.set("axis", 1);
+                lp.set("inverse", 0);
+                lp.set("onesided", onesided);
+                Ptr<Layer> layer = DFTLayer::create(lp);
+
+                std::vector<Mat> inputsTrunc{full, dftLen}, outputsTrunc(1), internals;
+                layer->forward(inputsTrunc, outputsTrunc, internals);
+
+                std::vector<Mat> inputsRef{sliced}, outputsRef(1);
+                layer->forward(inputsRef, outputsRef, internals);
+
+                const int expectedOutN = onesided ? 5 : 8;
+                EXPECT_EQ(shape(outputsTrunc[0]), MatShape({1, expectedOutN, 2}));
+                normAssert(outputsRef[0], outputsTrunc[0], "", 1e-4, 1e-4);
+            }
+        }
+    }
+}
+
+TEST(Layer_DFT, InverseRealInput)
+{
+    for (int depth : {CV_32F, CV_64F})
+    {
+        for (int dftLenVal : {-1, 4, 12})
+        {
+            SCOPED_TRACE(cv::format("depth=%d dftLen=%d", depth, dftLenVal));
+            Mat realIn(MatShape{1, 8, 1}, depth);
+            Mat complexIn(MatShape{1, 8, 2}, depth, Scalar(0));
+            for (int i = 0; i < 8; ++i)
+            {
+                double val = static_cast<double>(i + 1);
+                if (depth == CV_32F)
+                {
+                    realIn.ptr<float>()[i] = static_cast<float>(val);
+                    complexIn.ptr<float>()[2 * i] = static_cast<float>(val);
+                }
+                else
+                {
+                    realIn.ptr<double>()[i] = val;
+                    complexIn.ptr<double>()[2 * i] = val;
+                }
+            }
+
+            LayerParams lp;
+            lp.type = "DFT";
+            lp.name = "dft_inverse_real";
+            lp.set("axis", 1);
+            lp.set("inverse", 1);
+            lp.set("onesided", 0);
+            Ptr<Layer> layer = DFTLayer::create(lp);
+
+            std::vector<Mat> inputsReal{realIn}, inputsComplex{complexIn};
+            if (dftLenVal > 0)
+            {
+                Mat dftLen(MatShape{1}, CV_64S, Scalar(dftLenVal));
+                inputsReal.push_back(dftLen);
+                inputsComplex.push_back(dftLen);
+            }
+
+            std::vector<Mat> outputsReal(1), outputsComplex(1), internals;
+            layer->forward(inputsReal, outputsReal, internals);
+            layer->forward(inputsComplex, outputsComplex, internals);
+
+            const int expectedN = dftLenVal > 0 ? dftLenVal : 8;
+            EXPECT_EQ(shape(outputsReal[0]), MatShape({1, expectedN, 2}));
+            normAssert(outputsComplex[0], outputsReal[0], "", 1e-4, 1e-4);
+        }
+    }
+}
+
 }}
