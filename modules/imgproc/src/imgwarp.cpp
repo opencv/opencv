@@ -3452,8 +3452,6 @@ namespace cv
 static void warpPerspectiveImpl( InputArray _src, OutputArray _dst, InputArray _M0,
                           Size dsize, int flags, int borderType, const WarpBorder& border, AlgorithmHint hint )
 {
-    const Scalar& borderValue = border.scalar;
-    const Mat& channelBorder = border.values;
     if (hint == cv::ALGO_HINT_DEFAULT)
         hint = cv::getDefaultAlgorithmHint();
 
@@ -3467,13 +3465,13 @@ static void warpPerspectiveImpl( InputArray _src, OutputArray _dst, InputArray _
     if (borderType < 0 || borderType > BORDER_TRANSPARENT)
       CV_Error(Error::StsBadArg, "Unknown/unsupported border type");
 
-    CV_OCL_RUN(channelBorder.empty() && _src.dims() <= 2 && _dst.isUMat() &&
+    CV_OCL_RUN(border.values.empty() && _src.dims() <= 2 && _dst.isUMat() &&
                _src.cols() <= SHRT_MAX && _src.rows() <= SHRT_MAX,
-               ocl_warpTransform_cols4(_src, _dst, _M0, dsize, flags, borderType, borderValue,
+               ocl_warpTransform_cols4(_src, _dst, _M0, dsize, flags, borderType, border.scalar,
                                        OCL_OP_PERSPECTIVE))
 
-    CV_OCL_RUN(channelBorder.empty() && _src.dims() <= 2 && _dst.isUMat(),
-               ocl_warpTransform(_src, _dst, _M0, dsize, flags, borderType, borderValue,
+    CV_OCL_RUN(border.values.empty() && _src.dims() <= 2 && _dst.isUMat(),
+               ocl_warpTransform(_src, _dst, _M0, dsize, flags, borderType, border.scalar,
                               OCL_OP_PERSPECTIVE))
 
     Mat src = _src.getMat(), M0 = _M0.getMat();
