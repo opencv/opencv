@@ -93,11 +93,39 @@ TEST(CUDA4DNN_Tensor, TensorSpanSubspan)
     EXPECT_EQ(static_cast<std::size_t>(1), lastScalar.size());
     EXPECT_EQ(basePtr + 23, lastScalar.get().get());
 
-    // OOB slice, invalid axis sizes, and invalid subspan constructor throw StsBadArg
+    // OOB slice, invalid axis sizes, overflow-wrapping shapes, and invalid subspan constructor throw StsBadArg
     const std::vector<std::int64_t> oobShape = { 2, 5 }; // 10 elements at offset 15 > 24
     expectErrorCode(cv::Error::StsBadArg, [&]() { (void)span.subspan(15, oobShape.begin(), oobShape.end()); });
     expectErrorCode(cv::Error::StsBadArg, [&]() { (void)span.subspan(20, 2, 3); });
     expectErrorCode(cv::Error::StsBadArg, [&]() { TensorSpan<float> bad(span, 20, 2, 3); (void)bad; });
+    const std::vector<int> intOverflowShape = { 65536, 65536 }; // 65536 * 65536 wraps 32-bit int to 0
+    expectErrorCode(cv::Error::StsBadArg, [&]() { (void)span.subspan(0, intOverflowShape.begin(), intOverflowShape.end()); });
+    const std::vector<std::int64_t> int64OverflowShape = { 65536, 65536 };
+    expectErrorCode(cv::Error::StsBadArg, [&]() { (void)span.subspan(0, int64OverflowShape.begin(), int64OverflowShape.end()); });
+    expectErrorCode(cv::Error::StsBadArg, [&]() { (void)span.subspan(0, 65536, 65536); });
+    const std::vector<std::uint64_t> u64OverflowShape = { std::uint64_t(1) << 32, std::uint64_t(1) << 32 };
+    expectErrorCode(cv::Error::StsBadArg, [&]() { (void)span.subspan(0, u64OverflowShape.begin(), u64OverflowShape.end()); });
+    std::vector<float> largeStorage(70000);
+    const std::vector<int> largeShape = { 1, 70000 }; // each axis in intOverflowShape <= 70000, product wraps int to 0
+    TensorSpan<float> largeSpan(DevicePtr<float>(largeStorage.data()), largeShape.begin(), largeShape.end());
+    expectErrorCode(cv::Error::StsBadArg, [&]() { (void)largeSpan.subspan(0, intOverflowShape.begin(), intOverflowShape.end()); });
+    expectErrorCode(cv::Error::StsBadArg, [&]() { (void)largeSpan.subspan(0, 65536, 65536); });
+    // Parent span with size > INT_MAX must not wrap int in size() and bypass subspan bound checks
+    const std::vector<std::size_t> hugeShape = { 2, 1073741825 };
+    const std::vector<std::size_t> hugeTooBig = { 2, 1073741826 };
+    TensorSpan<float> hugeSpan(DevicePtr<float>(nullptr), hugeShape.begin(), hugeShape.end());
+    EXPECT_EQ(static_cast<std::size_t>(2147483650UL), hugeSpan.size());
+    EXPECT_EQ(static_cast<std::size_t>(2147483650UL), hugeSpan.subspan(0, hugeShape.begin(), hugeShape.end()).size());
+    expectErrorCode(cv::Error::StsBadArg, [&]() { (void)hugeSpan.subspan(0, hugeTooBig.begin(), hugeTooBig.end()); });
+    if (sizeof(std::size_t) >= 8)
+    {
+        const std::vector<std::size_t> wrap32Shape = { 65536, 65536 };
+        const std::vector<std::size_t> wrap32TooBig = { 65536, 65537 };
+        TensorSpan<float> wrap32Span(DevicePtr<float>(nullptr), wrap32Shape.begin(), wrap32Shape.end());
+        EXPECT_EQ(static_cast<std::size_t>(4294967296ULL), wrap32Span.size());
+        EXPECT_EQ(static_cast<std::size_t>(10), wrap32Span.subspan(0, subShape.begin(), subShape.end()).size());
+        expectErrorCode(cv::Error::StsBadArg, [&]() { (void)wrap32Span.subspan(0, wrap32TooBig.begin(), wrap32TooBig.end()); });
+    }
     const std::vector<std::int64_t> zeroShape = { 0, 2 };
     expectErrorCode(cv::Error::StsBadArg, [&]() { (void)span.subspan(0, zeroShape.begin(), zeroShape.end()); });
     const std::vector<std::int64_t> negShape = { -1, 2 };
@@ -169,11 +197,39 @@ TEST(CUDA4DNN_Tensor, TensorViewSubview)
     EXPECT_EQ(static_cast<std::size_t>(1), lastScalar.size());
     EXPECT_EQ(basePtr + 23, lastScalar.get().get());
 
-    // OOB slice, invalid axis sizes, and invalid subview constructor throw StsBadArg (must not terminate)
+    // OOB slice, invalid axis sizes, overflow-wrapping shapes, and invalid subview constructor throw StsBadArg (must not terminate)
     const std::vector<std::int64_t> oobShape = { 2, 5 }; // 10 elements at offset 15 > 24
     expectErrorCode(cv::Error::StsBadArg, [&]() { (void)view.subview(15, oobShape.begin(), oobShape.end()); });
     expectErrorCode(cv::Error::StsBadArg, [&]() { (void)view.subview(20, 2, 3); });
     expectErrorCode(cv::Error::StsBadArg, [&]() { TensorView<float> bad(view, 20, 2, 3); (void)bad; });
+    const std::vector<int> intOverflowShape = { 65536, 65536 }; // 65536 * 65536 wraps 32-bit int to 0
+    expectErrorCode(cv::Error::StsBadArg, [&]() { (void)view.subview(0, intOverflowShape.begin(), intOverflowShape.end()); });
+    const std::vector<std::int64_t> int64OverflowShape = { 65536, 65536 };
+    expectErrorCode(cv::Error::StsBadArg, [&]() { (void)view.subview(0, int64OverflowShape.begin(), int64OverflowShape.end()); });
+    expectErrorCode(cv::Error::StsBadArg, [&]() { (void)view.subview(0, 65536, 65536); });
+    const std::vector<std::uint64_t> u64OverflowShape = { std::uint64_t(1) << 32, std::uint64_t(1) << 32 };
+    expectErrorCode(cv::Error::StsBadArg, [&]() { (void)view.subview(0, u64OverflowShape.begin(), u64OverflowShape.end()); });
+    std::vector<float> largeStorage(70000);
+    const std::vector<int> largeShape = { 1, 70000 }; // each axis in intOverflowShape <= 70000, product wraps int to 0
+    TensorView<float> largeView(DevicePtr<const float>(largeStorage.data()), largeShape.begin(), largeShape.end());
+    expectErrorCode(cv::Error::StsBadArg, [&]() { (void)largeView.subview(0, intOverflowShape.begin(), intOverflowShape.end()); });
+    expectErrorCode(cv::Error::StsBadArg, [&]() { (void)largeView.subview(0, 65536, 65536); });
+    // Parent view with size > INT_MAX must not wrap int in size() and bypass subview bound checks
+    const std::vector<std::size_t> hugeShape = { 2, 1073741825 };
+    const std::vector<std::size_t> hugeTooBig = { 2, 1073741826 };
+    TensorView<float> hugeView(DevicePtr<const float>(nullptr), hugeShape.begin(), hugeShape.end());
+    EXPECT_EQ(static_cast<std::size_t>(2147483650UL), hugeView.size());
+    EXPECT_EQ(static_cast<std::size_t>(2147483650UL), hugeView.subview(0, hugeShape.begin(), hugeShape.end()).size());
+    expectErrorCode(cv::Error::StsBadArg, [&]() { (void)hugeView.subview(0, hugeTooBig.begin(), hugeTooBig.end()); });
+    if (sizeof(std::size_t) >= 8)
+    {
+        const std::vector<std::size_t> wrap32Shape = { 65536, 65536 };
+        const std::vector<std::size_t> wrap32TooBig = { 65536, 65537 };
+        TensorView<float> wrap32View(DevicePtr<const float>(nullptr), wrap32Shape.begin(), wrap32Shape.end());
+        EXPECT_EQ(static_cast<std::size_t>(4294967296ULL), wrap32View.size());
+        EXPECT_EQ(static_cast<std::size_t>(10), wrap32View.subview(0, subShape.begin(), subShape.end()).size());
+        expectErrorCode(cv::Error::StsBadArg, [&]() { (void)wrap32View.subview(0, wrap32TooBig.begin(), wrap32TooBig.end()); });
+    }
     const std::vector<std::int64_t> zeroShape = { 0, 2 };
     expectErrorCode(cv::Error::StsBadArg, [&]() { (void)view.subview(0, zeroShape.begin(), zeroShape.end()); });
     const std::vector<std::int64_t> negShape = { -1, 2 };

@@ -58,6 +58,31 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
         return axis < 0 ? axis + rank : axis;
     }
 
+    namespace detail {
+        template <class ForwardItr>
+        inline std::size_t checked_shape_product(
+            ForwardItr start, ForwardItr end, std::size_t max_elems,
+            Error::Code overflow_code, const char* overflow_msg)
+        {
+            std::size_t total = 1;
+            for (auto it = start; it != end; ++it) {
+                if (!(*it > 0)) {
+                    CV_Error(Error::StsBadArg, "invalid axis size");
+                }
+                const auto dim64 = static_cast<std::uint64_t>(*it);
+                if (dim64 > static_cast<std::uint64_t>(max_elems) ||
+                    total > max_elems / static_cast<std::size_t>(dim64)) {
+                    CV_Error(overflow_code, overflow_msg);
+                }
+                total *= static_cast<std::size_t>(dim64);
+            }
+            if (total > max_elems) {
+                CV_Error(overflow_code, overflow_msg);
+            }
+            return total;
+        }
+    }
+
     /** @brief multi-dimensional contiguous non-copyable GPU tensor
      *
      * \tparam  T       type of data stored
@@ -496,7 +521,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
          */
         size_type size() const noexcept {
             CV_Assert(!empty());
-            return std::accumulate(std::begin(shape), std::end(shape), 1, std::multiplies<size_type>());
+            return std::accumulate(std::begin(shape), std::end(shape), size_type{ 1 }, std::multiplies<size_type>());
         }
 
         /** returns the rank of the span
@@ -773,20 +798,10 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
             auto cur_size = size();
             CV_Assert(offset < cur_size);
 
-            using ItrValueType = typename std::iterator_traits<ForwardItr>::value_type;
-
-            /* sizes must be positive numbers */
-            auto invalid_sizes = std::count_if(start, end, [](ItrValueType x) {
-                return !(x > 0);
-            });
-            if (invalid_sizes) { CV_Error(Error::StsBadArg, "invalid axis size"); }
-
-            /* the number of elements must be equal to the new size */
+            /* the number of elements must not exceed the remaining span size */
             auto max_size = (cur_size - offset);
-            auto total = std::accumulate(start, end, 1, std::multiplies<ItrValueType>());
-            if (total > max_size) {
-                CV_Error(Error::StsBadArg, "axis lengths lead to OOB accesses");
-            }
+            detail::checked_shape_product(
+                start, end, max_size, Error::StsBadArg, "axis lengths lead to OOB accesses");
 
             TensorSpan temp;
             temp.shape.assign(start, end);
@@ -902,7 +917,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
          */
         size_type size() const noexcept {
             CV_Assert(!empty());
-            return std::accumulate(std::begin(shape), std::end(shape), 1, std::multiplies<size_type>());
+            return std::accumulate(std::begin(shape), std::end(shape), size_type{ 1 }, std::multiplies<size_type>());
         }
 
         /** returns the rank of the view
@@ -1168,20 +1183,10 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
             auto cur_size = size();
             CV_Assert(offset < cur_size);
 
-            using ItrValueType = typename std::iterator_traits<ForwardItr>::value_type;
-
-            /* sizes must be positive numbers */
-            auto invalid_sizes = std::count_if(start, end, [](ItrValueType x) {
-                return !(x > 0);
-            });
-            if (invalid_sizes) { CV_Error(Error::StsBadArg, "invalid axis size"); }
-
-            /* the number of elements must be equal to the new size */
+            /* the number of elements must not exceed the remaining view size */
             auto max_size = (cur_size - offset);
-            auto total = std::accumulate(start, end, 1, std::multiplies<ItrValueType>());
-            if (total > max_size) {
-                CV_Error(Error::StsBadArg, "axes lengths lead to OOB accesses");
-            }
+            detail::checked_shape_product(
+                start, end, max_size, Error::StsBadArg, "axes lengths lead to OOB accesses");
 
             TensorView temp;
             temp.shape.assign(start, end);
