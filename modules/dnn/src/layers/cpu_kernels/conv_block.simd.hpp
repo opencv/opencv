@@ -489,7 +489,7 @@ void convBlockMR1_F32(int np, const float * a, const float * b, float *c, const 
 }
 #endif
 
-#if defined(CV_NEON_AARCH64) && CV_NEON_AARCH64 && defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC)
+#if defined(CV_NEON_AARCH64) && CV_NEON_AARCH64 && defined(CV_CPU_COMPILE_NEON_FP16)
 
 void convBlock_F16(int np, const char * _a, const char * _b, char * _c, int ldc, bool init_c, int width,
                     const int convMR_fp16, const int convNR_fp16)
@@ -604,9 +604,9 @@ void convBlock_F16(int np, const char * _a, const char * _b, char * _c, int ldc,
     {
         #undef _FX_UPDATE_CBUF_ROW
         #define _FX_UPDATE_CBUF_ROW(row) \
-        c##row##0 = c##row##0 + vld1q_f16(c + row*ldc); \
-        c##row##1 = c##row##1 + vld1q_f16(c + row*ldc + 8); \
-        c##row##2 = c##row##2 + vld1q_f16(c + row*ldc + 16)
+        c##row##0 = vaddq_f16(c##row##0, vld1q_f16(c + row*ldc)); \
+        c##row##1 = vaddq_f16(c##row##1, vld1q_f16(c + row*ldc + 8)); \
+        c##row##2 = vaddq_f16(c##row##2, vld1q_f16(c + row*ldc + 16))
 
         _FX_UPDATE_CBUF_ROW(0);
         _FX_UPDATE_CBUF_ROW(1);
@@ -689,12 +689,12 @@ void convBlockMR1_F16(int np, const char* _a, const char* _b, float *c, const fl
 
     if (init_c)
     {
-        c00 += vld1q_f32(c);
-        c01 += vld1q_f32(c + 4);
-        c10 += vld1q_f32(c + 8);
-        c11 += vld1q_f32(c + 12);
-        c20 += vld1q_f32(c + 16);
-        c21 += vld1q_f32(c + 20);
+        c00 = vaddq_f32(c00, vld1q_f32(c));
+        c01 = vaddq_f32(c01, vld1q_f32(c + 4));
+        c10 = vaddq_f32(c10, vld1q_f32(c + 8));
+        c11 = vaddq_f32(c11, vld1q_f32(c + 12));
+        c20 = vaddq_f32(c20, vld1q_f32(c + 16));
+        c21 = vaddq_f32(c21, vld1q_f32(c + 20));
     }
 
     if (ifMinMaxAct)

@@ -1,7 +1,9 @@
 #include <stdio.h>
 
-#if (defined __GNUC__ && (defined __arm__ || defined __aarch64__)) || (defined __clang__ && (defined _M_ARM64 || defined _M_ARM64EC))
-// MSVC + ARM64 case disabled: https://github.com/opencv/opencv/issues/25052
+#if (defined __GNUC__ && (defined __arm__ || defined __aarch64__)) || (defined _MSC_VER && (defined _M_ARM64 || defined _M_ARM64EC) && (defined __clang__ || __ARM_ARCH >= 802))
+// MSVC accepts the intrinsics without any option, so require /arch:armv8.2 to keep them out of the baseline.
+// It hides the *_f16 names in this mode, OpenCV adds them in neon_fp16_msvc.hpp.
+#undef _ARM64_DISTINCT_NEON_TYPES
 #include "arm_neon.h"
 
 float16x8_t vld1q_as_f16(const float* src)

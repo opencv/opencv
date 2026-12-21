@@ -1029,4 +1029,9 @@ inline int CV_FOURCC(char c1, char c2, char c3, char c4)
 #include "opencv2/core/fast_math.hpp" // define cvRound(double)
 #endif
 
+#if CV_FP16 && defined _MSC_VER && !defined __clang__ && defined _ARM64_DISTINCT_NEON_TYPES \
+    && (defined CV_CPU_COMPILE_NEON_FP16 || defined CV_CPU_DISPATCH_COMPILE_NEON_FP16)
+#include "opencv2/core/hal/neon_fp16_msvc.hpp"
+#endif
+
 #endif // OPENCV_CORE_CVDEF_H

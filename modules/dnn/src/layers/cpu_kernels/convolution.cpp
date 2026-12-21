@@ -1586,11 +1586,11 @@ void runFastConv(InputArray _input, OutputArray _output, const Ptr<FastConv>& co
                             {
                                 for (; j + 7 < out_width; j += 8)
                                 {
-                                    float32x4_t v0 = vcvt_f32_f16(vld1_f16((const __fp16 *)cptr_fp16 + j)) + vbias;
-                                    float32x4_t v1 = vcvt_f32_f16(vld1_f16((const __fp16 *)cptr_fp16 + + j + 4)) + vbias;
+                                    float32x4_t v0 = vaddq_f32(vcvt_f32_f16(vld1_f16((const __fp16 *)cptr_fp16 + j)), vbias);
+                                    float32x4_t v1 = vaddq_f32(vcvt_f32_f16(vld1_f16((const __fp16 *)cptr_fp16 + j + 4)), vbias);
 
-                                    v0 += vld1q_f32(pbptr + j);
-                                    v1 += vld1q_f32(pbptr + j + 4);
+                                    v0 = vaddq_f32(v0, vld1q_f32(pbptr + j));
+                                    v1 = vaddq_f32(v1, vld1q_f32(pbptr + j + 4));
 
                                     if (ifMinMaxAct)
                                     {
@@ -1606,8 +1606,8 @@ void runFastConv(InputArray _input, OutputArray _output, const Ptr<FastConv>& co
                             {
                                 for (; j + 7 < out_width; j += 8)
                                 {
-                                    float32x4_t v0 = vcvt_f32_f16(vld1_f16((const __fp16 *)cptr_fp16 + j)) + vbias;
-                                    float32x4_t v1 = vcvt_f32_f16(vld1_f16((const __fp16 *)cptr_fp16 + j + 4)) + vbias;
+                                    float32x4_t v0 = vaddq_f32(vcvt_f32_f16(vld1_f16((const __fp16 *)cptr_fp16 + j)), vbias);
+                                    float32x4_t v1 = vaddq_f32(vcvt_f32_f16(vld1_f16((const __fp16 *)cptr_fp16 + j + 4)), vbias);
 
                                     if (ifMinMaxAct)
                                     {
