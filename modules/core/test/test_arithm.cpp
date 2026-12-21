@@ -4001,6 +4001,25 @@ TEST(Core_MeanStdDev, regression_multichannel)
     }
 }
 
+TEST(Core_MeanStdDev, four_channels_without_mean)
+{
+    uchar pixels[] = { 1, 2, 3, 4, 3, 6, 9, 12 };
+    Mat src(1, 2, CV_8UC4, pixels);
+    Scalar sd;
+    meanStdDev(src, noArray(), sd);
+    EXPECT_EQ(Scalar(1, 2, 3, 4), sd);
+}
+
+TEST(Core_MeanStdDev, four_channels_zero_mask)
+{
+    Mat src(1, 2, CV_8UC4, Scalar::all(42));
+    Mat mask = Mat::zeros(src.size(), CV_8U);
+    Scalar m = Scalar::all(-1), sd = Scalar::all(-1);
+    meanStdDev(src, m, sd, mask);
+    EXPECT_EQ(Scalar::all(0), m);
+    EXPECT_EQ(Scalar::all(0), sd);
+}
+
 TEST(Core_MeanStdDev, bool_input)
 {
     uchar src_buf[] = { 0, 1, 0, 255, 1, 0 };   // any non-zero byte means true
