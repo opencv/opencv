@@ -143,8 +143,8 @@ inline int meanStdDev_8UC4(const uchar* src_data, size_t src_step, int width, in
         nz = height * width;
     }
     if (nz == 0) {
-        if (mean_val) *mean_val = 0.0;
-        if (stddev_val) *stddev_val = 0.0;
+        if (mean_val) mean_val[0] = mean_val[1] = mean_val[2] = mean_val[3] = 0.0;
+        if (stddev_val) stddev_val[0] = stddev_val[1] = stddev_val[2] = stddev_val[3] = 0.0;
         return CV_HAL_ERROR_OK;
     }
     uint64_t s[256], sq[256], sum[4] = {0}, sqsum[4] = {0};
@@ -155,17 +155,23 @@ inline int meanStdDev_8UC4(const uchar* src_data, size_t src_step, int width, in
         sum[i % 4] += s[i];
         sqsum[i % 4] += sq[i];
     }
+    double mean[4] = {
+        (double)sum[0] / nz,
+        (double)sum[1] / nz,
+        (double)sum[2] / nz,
+        (double)sum[3] / nz
+    };
     if (mean_val) {
-        mean_val[0] = (double)sum[0] / nz;
-        mean_val[1] = (double)sum[1] / nz;
-        mean_val[2] = (double)sum[2] / nz;
-        mean_val[3] = (double)sum[3] / nz;
+        mean_val[0] = mean[0];
+        mean_val[1] = mean[1];
+        mean_val[2] = mean[2];
+        mean_val[3] = mean[3];
     }
     if (stddev_val) {
-        stddev_val[0] = std::sqrt(std::max(((double)sqsum[0] / nz) - (mean_val[0] * mean_val[0]), 0.0));
-        stddev_val[1] = std::sqrt(std::max(((double)sqsum[1] / nz) - (mean_val[1] * mean_val[1]), 0.0));
-        stddev_val[2] = std::sqrt(std::max(((double)sqsum[2] / nz) - (mean_val[2] * mean_val[2]), 0.0));
-        stddev_val[3] = std::sqrt(std::max(((double)sqsum[3] / nz) - (mean_val[3] * mean_val[3]), 0.0));
+        stddev_val[0] = std::sqrt(std::max(((double)sqsum[0] / nz) - (mean[0] * mean[0]), 0.0));
+        stddev_val[1] = std::sqrt(std::max(((double)sqsum[1] / nz) - (mean[1] * mean[1]), 0.0));
+        stddev_val[2] = std::sqrt(std::max(((double)sqsum[2] / nz) - (mean[2] * mean[2]), 0.0));
+        stddev_val[3] = std::sqrt(std::max(((double)sqsum[3] / nz) - (mean[3] * mean[3]), 0.0));
     }
     return CV_HAL_ERROR_OK;
 }
