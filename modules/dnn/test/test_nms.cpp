@@ -178,4 +178,26 @@ TEST(NMS, ZeroDetections_Reshape)
     normAssert(ref, outs[0], "NMS_ZeroDetections_Reshape");
 }
 
+TEST(SoftNMS, ZeroSigma)
+{
+    std::vector<Rect> boxes = {
+        Rect(0, 0, 10, 10),
+        Rect(100, 100, 10, 10),  // no overlap with the first box
+        Rect(0, 0, 10, 10)       // full overlap with the first box
+    };
+    std::vector<float> scores = {0.9f, 0.8f, 0.7f};
+    std::vector<float> updated_scores;
+    std::vector<int> indices;
+
+    cv::dnn::softNMSBoxes(boxes, scores, updated_scores, 0.1f, 0.5f, indices,
+                          0, 0.0f, cv::dnn::SoftNMSMethod::SOFTNMS_GAUSSIAN);
+
+    ASSERT_EQ(2u, indices.size());
+    ASSERT_EQ(2u, updated_scores.size());
+    EXPECT_EQ(0, indices[0]);
+    EXPECT_EQ(1, indices[1]);
+    EXPECT_FLOAT_EQ(0.9f, updated_scores[0]);
+    EXPECT_FLOAT_EQ(0.8f, updated_scores[1]);
+}
+
 }} // namespace
