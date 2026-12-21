@@ -736,7 +736,11 @@ static bool ocl_filter2D( InputArray _src, OutputArray _dst, int ddepth,
         }
     }
 
-    const bool aliased = _dst.isUMat() && src.u == _dst.getUMat().u;
+    kernelMat.release();
+
+    const bool aliased = _dst.isUMat() &&
+        (src.u == _dst.getUMat().u ||
+         (_kernel.isUMat() && _kernel.getUMat().u == _dst.getUMat().u));
     UMat dst;
     if (aliased)
         dst.create(sz, dtype);
@@ -1542,7 +1546,9 @@ void filter2D(InputArray _src, OutputArray _dst, int ddepth,
     if( ddepth < 0 )
         ddepth = src.depth();
 
-    const bool aliasedUMat = _src.isUMat() && _dst.isUMat() && _src.getUMat().u == _dst.getUMat().u;
+    const bool aliasedUMat = _dst.isUMat() &&
+        ((_src.isUMat() && _src.getUMat().u == _dst.getUMat().u) ||
+         (_kernel.isUMat() && _kernel.getUMat().u == _dst.getUMat().u));
     Mat dst;
     if (aliasedUMat)
         dst.create( src.size(), CV_MAKETYPE(ddepth, src.channels()) );
@@ -1568,6 +1574,7 @@ void filter2D(InputArray _src, OutputArray _dst, int ddepth,
     if (aliasedUMat)
     {
         src.release();
+        kernel.release();
         dst.copyTo(_dst);
     }
 }
