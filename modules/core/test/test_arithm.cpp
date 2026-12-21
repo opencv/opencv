@@ -5728,8 +5728,9 @@ TEST_P(Core_ArithFractionalScalar, matches_widen_op_narrow)
     const int op = get<2>(GetParam());                          // 0 add, 1 subtract, 2 multiply
     const int rdepth = get<3>(GetParam()) ? CV_32F : depth;
     const int wdepth = (op == 2 && depth != CV_32F) ? CV_64F : CV_32F;   // the work type of the cast form
-    const double bases[] = { 1.3, 0.1, 1./255, -2.7, 1.5, 2.5, 255.7, 1e10 + 0.5, -1e10 - 0.5, 4e9 + 0.25 };
-    const Size sizes[] = { Size(1, 1), Size(3, 2), Size(17, 5), Size(64, 3), Size(257, 31), Size(1000, 2) };
+    const double bases[] = { 1.3, 0.1, 1./255, -2.7, 1.5, 2.5, 255.7, 0.5, 1./3, 100.7, 1e10 + 0.5, -1e10 - 0.5, 4e9 + 0.25 };
+    const Size sizes[] = { Size(1, 1), Size(3, 2), Size(17, 5), Size(64, 3), Size(257, 31), Size(1000, 2),
+                           Size(97, 40), Size(2500, 1), Size(700, 5) };   // the larger ones reach the 8-bit table and f32 paths
     RNG& rng = theRNG();
 
     for (const Size& sz : sizes)

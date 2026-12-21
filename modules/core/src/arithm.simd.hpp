@@ -1145,6 +1145,148 @@ static inline void mixedStore4(R* p, const v_float64& a, const v_float64& b, con
 #endif
 #endif
 
+// 8-bit lookup: npix pixels of CN channels, channel c through tab[c]. Each block is read whole
+// before any of it is written, so in-place use does not serialize the loads behind the stores.
+template<typename T, typename R, int CN>
+static inline void lutRun(const T* src, R* dst, const R (*tab)[256], size_t npix)
+{
+    constexpr int B = 16*CN;
+    size_t i = 0;
+    for (; i + 16 <= npix; i += 16, src += B, dst += B)
+    {
+        uchar in[B];
+        R out[B];
+        std::memcpy(in, src, B);
+        for (int k = 0; k < B; k++)
+            out[k] = tab[k % CN][in[k]];
+        std::memcpy(dst, out, sizeof(out));
+    }
+    for (; i < npix; i++, src += CN, dst += CN)
+        for (int c = 0; c < CN; c++)
+            dst[c] = tab[c][(uchar)src[c]];
+}
+
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+// x*c in f32, three forms of rising precision (c = hi + mid as two floats). Tier 0: x*hi. Tier 1: x*hi
+// with x*mid fused in. Tier 2: p = x*hi rounded plus the exact residual p - x*hi and x*mid summed
+// first, ~2^-47 relative precision; its constants arrive negated (-hi, -mid), one fma per step.
+template<int tier>
+static inline v_float32 mulF32(const v_float32& x, const v_float32& k0, const v_float32& k1)
+{
+    if constexpr (tier == 0)
+        return v_mul(x, k0);
+    else if constexpr (tier == 1)
+        return v_fma(x, k1, v_mul(x, k0));
+    else
+    {
+        const v_float32 p = v_mul(x, v_sub(vx_setzero_f32(), k0));
+        const v_float32 ne = v_fma(x, k0, p);           // p - x*hi
+        const v_float32 nd = v_fma(x, k1, ne);          // p - x*hi - x*mid
+        return v_sub(p, nd);
+    }
+}
+
+template<int TT, typename T, typename R>
+static bool mul8Verify(const R (*tab)[256], int cn, const float* hi, const float* mid)
+{
+    const int VL = VTraits<v_float32>::vlanes();
+    const int BL = 4*VL;
+    for (int c = 0; c < cn; c++)
+    {
+        T xs[256];
+        R chk[256];
+        for (int i = 0; i < 256; i++) xs[i] = (T)i;
+        const v_float32 vh = vx_setall_f32(hi[c]), vm = vx_setall_f32(mid[c]);
+        for (int i = 0; i < 256; i += BL)
+        {
+            v_float32 a0, a1, a2, a3;
+            vx_load_pair_as(xs + i, a0, a1);
+            vx_load_pair_as(xs + i + 2*VL, a2, a3);
+            mixedStore4(chk + i, mulF32<TT>(a0, vh, vm), mulF32<TT>(a1, vh, vm),
+                        mulF32<TT>(a2, vh, vm), mulF32<TT>(a3, vh, vm), false);
+        }
+        if (std::memcmp(chk, tab[c], sizeof(chk)) != 0)
+            return false;
+    }
+    return true;
+}
+
+template<int TT, typename T, typename R>
+static size_t mul8Run(const T* src0, R* dst, const float* hi, const float* mid, int cn, bool bcast,
+                      int width, int height, size_t s0y, size_t dsty, const R (*tab)[256])
+{
+    const int VL = VTraits<v_float32>::vlanes();
+    const int BL = 4*VL;
+    constexpr int MAXVL = VTraits<v_float32>::max_nlanes;
+    if (bcast)
+    {
+        if (width < BL)
+            return 0;
+        const v_float32 vh = vx_setall_f32(hi[0]), vm = vx_setall_f32(mid[0]);
+        for (int y = 0; y < height; y++, src0 += s0y, dst += dsty)
+        {
+            int x = 0;
+            for (; x + BL <= width; x += BL)
+            {
+                v_float32 a0, a1, a2, a3;
+                vx_load_pair_as(src0 + x, a0, a1);
+                vx_load_pair_as(src0 + x + 2*VL, a2, a3);
+                mixedStore4(dst + x, mulF32<TT>(a0, vh, vm), mulF32<TT>(a1, vh, vm),
+                            mulF32<TT>(a2, vh, vm), mulF32<TT>(a3, vh, vm), false);
+            }
+            for (; x < width; x++)
+                dst[x] = tab[0][(uchar)src0[x]];
+        }
+        return (size_t)width*height;
+    }
+
+    // per-channel pattern over the flat array: 12 vectors hold a whole number of periods
+    float hbuf[MAXVL*12], mbuf[MAXVL*12];
+    const int chunk = VL*12;
+    for (int i = 0; i < chunk; i++) { hbuf[i] = hi[i % cn]; mbuf[i] = mid[i % cn]; }
+    const size_t total = (size_t)width*height;
+    size_t i = 0;
+    for (; i + chunk <= total; i += chunk)
+        for (int k = 0; k < 3; k++)
+        {
+            v_float32 a0, a1, a2, a3;
+            vx_load_pair_as(src0 + i + k*BL, a0, a1);
+            vx_load_pair_as(src0 + i + k*BL + 2*VL, a2, a3);
+            const float* h = hbuf + k*BL;
+            const float* m = mbuf + k*BL;
+            mixedStore4(dst + i + k*BL,
+                        mulF32<TT>(a0, vx_load(h), vx_load(m)),
+                        mulF32<TT>(a1, vx_load(h + VL), vx_load(m + VL)),
+                        mulF32<TT>(a2, vx_load(h + 2*VL), vx_load(m + 2*VL)),
+                        mulF32<TT>(a3, vx_load(h + 3*VL), vx_load(m + 3*VL)), false);
+        }
+    return i;
+}
+
+template<typename T, typename R>
+static size_t mul8Fast(const T* src0, R* dst, const double* sc, const R (*tab)[256], int cn, bool bcast,
+                       int width, int height, size_t s0y, size_t dsty)
+{
+    const int BL = 4*VTraits<v_float32>::vlanes();
+    if (256 % BL != 0)
+        return 0;
+    float hi[4], mid[4];
+    for (int c = 0; c < cn; c++)
+    {
+        hi[c] = (float)sc[c];
+        mid[c] = (float)(sc[c] - (double)hi[c]);
+    }
+    if (mul8Verify<0, T>(tab, cn, hi, mid))
+        return mul8Run<0>(src0, dst, hi, mid, cn, bcast, width, height, s0y, dsty, tab);
+    if (mul8Verify<1, T>(tab, cn, hi, mid))
+        return mul8Run<1>(src0, dst, hi, mid, cn, bcast, width, height, s0y, dsty, tab);
+    for (int c = 0; c < cn; c++) { hi[c] = -hi[c]; mid[c] = -mid[c]; }
+    if (mul8Verify<2, T>(tab, cn, hi, mid))
+        return mul8Run<2>(src0, dst, hi, mid, cn, bcast, width, height, s0y, dsty, tab);
+    return 0;
+}
+#endif
+
 template<typename T, typename W, typename R, class Op, typename Wvec, bool simd>
 static int mixedKernel(const void* src0_, size_t s0y, size_t s0x,
                        const void* src1_, size_t s1y, size_t s1x,
@@ -1178,6 +1320,53 @@ static int mixedKernel(const void* src0_, size_t s0y, size_t s0x,
 
     EW_TRY_COLLAPSE(2);
     int y = 0;
+
+    // 8-bit source with an f64 work type (multiply): only 256 distinct inputs. Tabulate the exact
+    // scalar expression once per channel; run an f32 product if it reproduces the whole table (the
+    // entire input domain, so it is proven identical), else the lookup itself.
+    if constexpr (sizeof(T) == 1 && sizeof(W) == 8)
+    {
+        const bool pattern = s1x == 1 && s1y == 0 && width <= 4 && height > 1 &&
+                             s0y == (size_t)width && dsty == (size_t)width;
+        const bool bcast = s1x == 0 && s0x == 1;
+        if ((bcast || pattern) && (size_t)width*height >= 2048)
+        {
+            const int cn = bcast ? 1 : width;
+            R tab[4][256];
+            for (int c = 0; c < cn; c++)
+                for (int i = 0; i < 256; i++)
+                    tab[c][i] = saturate_cast<R>(Op::scl((W)(T)i, src1[c], W(1)));
+            const size_t total = (size_t)width*height;
+            size_t done = 0;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+            done = mul8Fast<T, R>(src0, dst, src1, tab, cn, bcast, width, height, s0y, dsty);
+            if (done == total)
+                return 0;
+            if (done > 0 && !bcast)      // a flat prefix of the pattern case
+            {
+                src0 += done;
+                dst += done;
+            }
+#endif
+            if (bcast)
+            {
+                for (; y < height; y++, src0 += s0y, dst += dsty)
+                    lutRun<T, R, 1>(src0, dst, tab, (size_t)width);
+            }
+            else
+            {
+                const size_t rest = (total - done) / width;
+                switch (width)
+                {
+                case 1: lutRun<T, R, 1>(src0, dst, tab, rest); break;
+                case 2: lutRun<T, R, 2>(src0, dst, tab, rest); break;
+                case 3: lutRun<T, R, 3>(src0, dst, tab, rest); break;
+                default: lutRun<T, R, 4>(src0, dst, tab, rest); break;
+                }
+            }
+            return 0;
+        }
+    }
 #if (CV_SIMD || CV_SIMD_SCALABLE)
     if constexpr (simd)
     {
