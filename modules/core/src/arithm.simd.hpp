@@ -1885,6 +1885,11 @@ static KernelFunc mixedFunc(int T, int W, int R)
 
 TKernel getMixedFunc_(TOp op, int T, int W, int R, bool rev)
 {
+#if CV_RVV && defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 15
+    // GCC 14 miscompiles these kernels for RVV (its vsetvli overwrites a live pointer register)
+    CV_UNUSED(op); CV_UNUSED(T); CV_UNUSED(W); CV_UNUSED(R); CV_UNUSED(rev);
+    return {};
+#else
     KernelFunc fptr = nullptr;
     if (!rev)
     {
@@ -1900,6 +1905,7 @@ TKernel getMixedFunc_(TOp op, int T, int W, int R, bool rev)
         else if (op == OP_DIV)      fptr = mixedFunc<EwRDiv>(T, W, R);
     }
     return {fptr, nullptr, 0};
+#endif
 }
 
 TKernel getMulFunc_(int T, int R)
