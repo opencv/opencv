@@ -1186,43 +1186,81 @@ static inline v_float32 mulF32(const v_float32& x, const v_float32& k0, const v_
     }
 }
 
-template<int TT, typename T, typename R>
-static bool mul8Verify(const R (*tab)[256], int cn, const float* hi, const float* mid)
+// The f32 product of the whole 8- or 16-bit input domain xs[0..n) into out, as R.
+template<int tier, typename T, typename R>
+static void mulDomain(const T* xs, int n, R* out, float k0, float k1)
 {
     const int VL = VTraits<v_float32>::vlanes();
-    const int BL = 4*VL;
-    for (int c = 0; c < cn; c++)
+    const v_float32 v0 = vx_setall_f32(k0), v1 = vx_setall_f32(k1);
+    for (int i = 0; i < n; i += 4*VL)
     {
-        T xs[256];
-        R chk[256];
-        for (int i = 0; i < 256; i++) xs[i] = (T)i;
-        const v_float32 vh = vx_setall_f32(hi[c]), vm = vx_setall_f32(mid[c]);
-        for (int i = 0; i < 256; i += BL)
-        {
-            v_float32 a0, a1, a2, a3;
-            vx_load_pair_as(xs + i, a0, a1);
-            vx_load_pair_as(xs + i + 2*VL, a2, a3);
-            mixedStore4(chk + i, mulF32<TT>(a0, vh, vm), mulF32<TT>(a1, vh, vm),
-                        mulF32<TT>(a2, vh, vm), mulF32<TT>(a3, vh, vm), false);
-        }
-        if (std::memcmp(chk, tab[c], sizeof(chk)) != 0)
-            return false;
+        v_float32 a0, a1, a2, a3;
+        vx_load_pair_as(xs + i, a0, a1);
+        vx_load_pair_as(xs + i + 2*VL, a2, a3);
+        mixedStore4(out + i, mulF32<tier>(a0, v0, v1), mulF32<tier>(a1, v0, v1),
+                    mulF32<tier>(a2, v0, v1), mulF32<tier>(a3, v0, v1), false);
     }
-    return true;
 }
 
-template<int TT, typename T, typename R>
-static size_t mul8Run(const T* src0, R* dst, const float* hi, const float* mid, int cn, bool bcast,
-                      int width, int height, size_t s0y, size_t dsty, const R (*tab)[256])
+// Lowest tier whose f32 product reproduces, for every channel, the exact result ref(c) over the whole
+// input domain of T (n = 256 or 65536 values), or -1. The domain is exhausted, so a tier that passes
+// is identical to the scalar expression for every input.
+template<typename T, typename R, class RefFn>
+static int mulPickTier(int n, int cn, const double* sc, RefFn ref)
+{
+    if (n % (4*VTraits<v_float32>::vlanes()) != 0)
+        return -1;
+    AutoBuffer<T> xs(n);
+    AutoBuffer<R> chk(n);
+    for (int i = 0; i < n; i++)
+        xs[i] = (T)(typename std::make_unsigned<T>::type)i;
+    bool ok[3] = { true, true, true };
+    for (int c = 0; c < cn; c++)
+    {
+        const float hi = (float)sc[c], mid = (float)(sc[c] - (double)hi);
+        const R* r = ref(c);
+        if (ok[0])
+        {
+            mulDomain<0>(xs.data(), n, chk.data(), hi, mid);
+            ok[0] = std::memcmp(chk.data(), r, n*sizeof(R)) == 0;
+        }
+        if (ok[1])
+        {
+            mulDomain<1>(xs.data(), n, chk.data(), hi, mid);
+            ok[1] = std::memcmp(chk.data(), r, n*sizeof(R)) == 0;
+        }
+        if (ok[2])
+        {
+            mulDomain<2>(xs.data(), n, chk.data(), -hi, -mid);
+            ok[2] = std::memcmp(chk.data(), r, n*sizeof(R)) == 0;
+        }
+    }
+    return ok[0] ? 0 : ok[1] ? 1 : ok[2] ? 2 : -1;
+}
+
+// Multiply a 8/16-bit array by the verified f32 product. bcast: one scalar, `height` rows of `width`
+// elements; otherwise `cn` scalars repeat over the flat array of width*height elements. Processes whole
+// blocks and returns the number of elements done; tail(src, dst, count, channel) finishes a row's
+// remainder (bcast), and the caller finishes the flat remainder (pattern).
+template<int tier, typename T, typename R, class Tail>
+static size_t mulRun(const T* src0, R* dst, const double* sc, int cn, bool bcast,
+                     int width, int height, size_t s0y, size_t dsty, Tail tail)
 {
     const int VL = VTraits<v_float32>::vlanes();
     const int BL = 4*VL;
     constexpr int MAXVL = VTraits<v_float32>::max_nlanes;
+    float k0[4], k1[4];
+    for (int c = 0; c < cn; c++)
+    {
+        const float hi = (float)sc[c], mid = (float)(sc[c] - (double)hi);
+        k0[c] = tier == 2 ? -hi : hi;
+        k1[c] = tier == 2 ? -mid : mid;
+    }
     if (bcast)
     {
         if (width < BL)
             return 0;
-        const v_float32 vh = vx_setall_f32(hi[0]), vm = vx_setall_f32(mid[0]);
+        const v_float32 v0 = vx_setall_f32(k0[0]), v1 = vx_setall_f32(k1[0]);
         for (int y = 0; y < height; y++, src0 += s0y, dst += dsty)
         {
             int x = 0;
@@ -1231,19 +1269,18 @@ static size_t mul8Run(const T* src0, R* dst, const float* hi, const float* mid, 
                 v_float32 a0, a1, a2, a3;
                 vx_load_pair_as(src0 + x, a0, a1);
                 vx_load_pair_as(src0 + x + 2*VL, a2, a3);
-                mixedStore4(dst + x, mulF32<TT>(a0, vh, vm), mulF32<TT>(a1, vh, vm),
-                            mulF32<TT>(a2, vh, vm), mulF32<TT>(a3, vh, vm), false);
+                mixedStore4(dst + x, mulF32<tier>(a0, v0, v1), mulF32<tier>(a1, v0, v1),
+                            mulF32<tier>(a2, v0, v1), mulF32<tier>(a3, v0, v1), false);
             }
-            for (; x < width; x++)
-                dst[x] = tab[0][(uchar)src0[x]];
+            tail(src0 + x, dst + x, width - x, 0);
         }
         return (size_t)width*height;
     }
 
     // per-channel pattern over the flat array: 12 vectors hold a whole number of periods
-    float hbuf[MAXVL*12], mbuf[MAXVL*12];
+    float b0[MAXVL*12], b1[MAXVL*12];
     const int chunk = VL*12;
-    for (int i = 0; i < chunk; i++) { hbuf[i] = hi[i % cn]; mbuf[i] = mid[i % cn]; }
+    for (int i = 0; i < chunk; i++) { b0[i] = k0[i % cn]; b1[i] = k1[i % cn]; }
     const size_t total = (size_t)width*height;
     size_t i = 0;
     for (; i + chunk <= total; i += chunk)
@@ -1252,38 +1289,75 @@ static size_t mul8Run(const T* src0, R* dst, const float* hi, const float* mid, 
             v_float32 a0, a1, a2, a3;
             vx_load_pair_as(src0 + i + k*BL, a0, a1);
             vx_load_pair_as(src0 + i + k*BL + 2*VL, a2, a3);
-            const float* h = hbuf + k*BL;
-            const float* m = mbuf + k*BL;
+            const float* p0 = b0 + k*BL;
+            const float* p1 = b1 + k*BL;
             mixedStore4(dst + i + k*BL,
-                        mulF32<TT>(a0, vx_load(h), vx_load(m)),
-                        mulF32<TT>(a1, vx_load(h + VL), vx_load(m + VL)),
-                        mulF32<TT>(a2, vx_load(h + 2*VL), vx_load(m + 2*VL)),
-                        mulF32<TT>(a3, vx_load(h + 3*VL), vx_load(m + 3*VL)), false);
+                        mulF32<tier>(a0, vx_load(p0), vx_load(p1)),
+                        mulF32<tier>(a1, vx_load(p0 + VL), vx_load(p1 + VL)),
+                        mulF32<tier>(a2, vx_load(p0 + 2*VL), vx_load(p1 + 2*VL)),
+                        mulF32<tier>(a3, vx_load(p0 + 3*VL), vx_load(p1 + 3*VL)), false);
         }
     return i;
 }
 
-template<typename T, typename R>
-static size_t mul8Fast(const T* src0, R* dst, const double* sc, const R (*tab)[256], int cn, bool bcast,
-                       int width, int height, size_t s0y, size_t dsty)
+template<typename T, typename R, class Tail>
+static size_t mulFast(int tier, const T* src0, R* dst, const double* sc, int cn, bool bcast,
+                      int width, int height, size_t s0y, size_t dsty, Tail tail)
 {
-    const int BL = 4*VTraits<v_float32>::vlanes();
-    if (256 % BL != 0)
-        return 0;
-    float hi[4], mid[4];
-    for (int c = 0; c < cn; c++)
+    switch (tier)
     {
-        hi[c] = (float)sc[c];
-        mid[c] = (float)(sc[c] - (double)hi[c]);
+    case 0: return mulRun<0>(src0, dst, sc, cn, bcast, width, height, s0y, dsty, tail);
+    case 1: return mulRun<1>(src0, dst, sc, cn, bcast, width, height, s0y, dsty, tail);
+    case 2: return mulRun<2>(src0, dst, sc, cn, bcast, width, height, s0y, dsty, tail);
+    default: return 0;
     }
-    if (mul8Verify<0, T>(tab, cn, hi, mid))
-        return mul8Run<0>(src0, dst, hi, mid, cn, bcast, width, height, s0y, dsty, tab);
-    if (mul8Verify<1, T>(tab, cn, hi, mid))
-        return mul8Run<1>(src0, dst, hi, mid, cn, bcast, width, height, s0y, dsty, tab);
-    for (int c = 0; c < cn; c++) { hi[c] = -hi[c]; mid[c] = -mid[c]; }
-    if (mul8Verify<2, T>(tab, cn, hi, mid))
-        return mul8Run<2>(src0, dst, hi, mid, cn, bcast, width, height, s0y, dsty, tab);
-    return 0;
+}
+
+template<typename T, typename W, typename R, class Op, typename Wvec, bool simd>
+static int mixedKernel(const void*, size_t, size_t, const void*, size_t, size_t, const void*, size_t, size_t,
+                       void*, size_t, int, int, const double*, int, void*);
+
+// mulPickTier for a 16-bit source: the exact results come from the f64 kernel itself run over the
+// whole domain (a tile of that size takes its own path). Verifying costs about as much as running
+// 131072 elements through the f64 path, so it starts once that much work has gone through it for this
+// scalar on this thread; the outcome, including "no tier", is then remembered, so a repeated call does
+// not verify again. Returns -1 while the f64 path should run.
+template<typename T, typename W, typename R, class Op, typename Wvec, bool simd>
+static int mul16Tier(const double* sc, int cn, size_t count)
+{
+    constexpr int N = 65536;
+    constexpr size_t VERIFY_AFTER = 131072;
+    struct Memo { double sc[4]; int cn = 0; int tier = -1; size_t seen = 0; bool known = false; };
+    static thread_local Memo memo;
+    static thread_local bool verifying = false;     // the reference run below must take the f64 path
+    if (verifying)
+        return -1;
+    if (memo.cn != cn || std::memcmp(memo.sc, sc, cn*sizeof(double)) != 0)
+    {
+        std::memcpy(memo.sc, sc, cn*sizeof(double));
+        memo.cn = cn;
+        memo.tier = -1;
+        memo.seen = 0;
+        memo.known = false;
+    }
+    if (memo.known)
+        return memo.tier;
+    memo.seen += count;
+    if (memo.seen < VERIFY_AFTER)
+        return -1;
+    AutoBuffer<T> xs(N);
+    AutoBuffer<R> ref(N);
+    for (int i = 0; i < N; i++)
+        xs[i] = (T)(ushort)i;
+    verifying = true;
+    memo.tier = mulPickTier<T, R>(N, cn, sc, [&](int c) {
+        mixedKernel<T, W, R, Op, Wvec, simd>(xs.data(), 0, 1, sc + c, 0, 0, nullptr, 0, 0, ref.data(), 0, N, 1,
+                                             nullptr, 0, nullptr);
+        return ref.data();
+    });
+    verifying = false;
+    memo.known = true;
+    return memo.tier;
 }
 #endif
 
@@ -1321,50 +1395,75 @@ static int mixedKernel(const void* src0_, size_t s0y, size_t s0x,
     EW_TRY_COLLAPSE(2);
     int y = 0;
 
-    // 8-bit source with an f64 work type (multiply): only 256 distinct inputs. Tabulate the exact
-    // scalar expression once per channel; run an f32 product if it reproduces the whole table (the
-    // entire input domain, so it is proven identical), else the lookup itself.
-    if constexpr (sizeof(T) == 1 && sizeof(W) == 8)
+    // 8- and 16-bit source with an f64 work type (multiply): the input domain is only 256 or 65536
+    // values. An f32 product that reproduces the exact scalar expression over the whole domain is
+    // identical to it for every input, so use it when one exists. 8-bit sources fall back to the
+    // table of exact results itself.
+    if constexpr (sizeof(T) <= 2 && sizeof(W) == 8)
     {
         const bool pattern = s1x == 1 && s1y == 0 && width <= 4 && height > 1 &&
                              s0y == (size_t)width && dsty == (size_t)width;
         const bool bcast = s1x == 0 && s0x == 1;
-        if ((bcast || pattern) && (size_t)width*height >= 2048)
+        const size_t total = (size_t)width*height;
+        if ((bcast || pattern) && total >= (sizeof(T) == 1 ? 2048u : 4096u))
         {
             const int cn = bcast ? 1 : width;
-            R tab[4][256];
-            for (int c = 0; c < cn; c++)
-                for (int i = 0; i < 256; i++)
-                    tab[c][i] = saturate_cast<R>(Op::scl((W)(T)i, src1[c], W(1)));
-            const size_t total = (size_t)width*height;
             size_t done = 0;
+            if constexpr (sizeof(T) == 1)
+            {
+                R tab[4][256];
+                for (int c = 0; c < cn; c++)
+                    for (int i = 0; i < 256; i++)
+                        tab[c][i] = saturate_cast<R>(Op::scl((W)(T)i, src1[c], W(1)));
 #if (CV_SIMD || CV_SIMD_SCALABLE)
-            done = mul8Fast<T, R>(src0, dst, src1, tab, cn, bcast, width, height, s0y, dsty);
-            if (done == total)
-                return 0;
-            if (done > 0 && !bcast)      // a flat prefix of the pattern case
-            {
-                src0 += done;
-                dst += done;
-            }
+                const int tier = mulPickTier<T, R>(256, cn, src1, [&](int c) { return tab[c]; });
+                done = mulFast(tier, src0, dst, src1, cn, bcast, width, height, s0y, dsty,
+                               [&](const T* s, R* d, int n, int) { lutRun<T, R, 1>(s, d, tab, (size_t)n); });
 #endif
-            if (bcast)
-            {
-                for (; y < height; y++, src0 += s0y, dst += dsty)
-                    lutRun<T, R, 1>(src0, dst, tab, (size_t)width);
+                if (done == total)
+                    return 0;
+                if (bcast)
+                    for (; y < height; y++, src0 += s0y, dst += dsty)
+                        lutRun<T, R, 1>(src0, dst, tab, (size_t)width);
+                else
+                {
+                    src0 += done;
+                    dst += done;
+                    const size_t rest = (total - done) / width;
+                    switch (width)
+                    {
+                    case 1: lutRun<T, R, 1>(src0, dst, tab, rest); break;
+                    case 2: lutRun<T, R, 2>(src0, dst, tab, rest); break;
+                    case 3: lutRun<T, R, 3>(src0, dst, tab, rest); break;
+                    default: lutRun<T, R, 4>(src0, dst, tab, rest); break;
+                    }
+                }
+                return 0;
             }
+#if (CV_SIMD || CV_SIMD_SCALABLE)
             else
             {
-                const size_t rest = (total - done) / width;
-                switch (width)
+                const int tier = mul16Tier<T, W, R, Op, Wvec, simd>(src1, cn, total);
+                if (tier >= 0)
                 {
-                case 1: lutRun<T, R, 1>(src0, dst, tab, rest); break;
-                case 2: lutRun<T, R, 2>(src0, dst, tab, rest); break;
-                case 3: lutRun<T, R, 3>(src0, dst, tab, rest); break;
-                default: lutRun<T, R, 4>(src0, dst, tab, rest); break;
+                    done = mulFast(tier, src0, dst, src1, cn, bcast, width, height, s0y, dsty,
+                                   [&](const T* s, R* d, int n, int) {
+                                       for (int i = 0; i < n; i++)
+                                           d[i] = saturate_cast<R>(Op::scl((W)s[i], src1[0], W(1)));
+                                   });
+                    if (done == total)
+                        return 0;
+                    if (done > 0)           // the pattern case leaves a flat remainder (bcast is all or nothing)
+                    {
+                        src0 += done;
+                        dst += done;
+                        for (size_t i = 0; i < total - done; i++)
+                            dst[i] = saturate_cast<R>(Op::scl((W)src0[i], src1[i % cn], W(1)));
+                        return 0;
+                    }
                 }
             }
-            return 0;
+#endif
         }
     }
 #if (CV_SIMD || CV_SIMD_SCALABLE)
