@@ -8,9 +8,7 @@
 #include "precomp.hpp"
 #include "hash_tsdf_functions.hpp"
 #include "opencl_kernels_ptcloud.hpp"
-#ifdef OPENCV_PTCLOUD_TESTS
 #include "hash_tsdf_raycast_test.hpp"
-#endif
 
 namespace cv {
 
@@ -991,13 +989,11 @@ Point3f ocl_getNormalVoxel(
 
 #endif
 
-#ifdef OPENCV_PTCLOUD_TESTS
 detail::HashTsdfRaycastTestState& detail::getHashTsdfRaycastTestState()
 {
     static thread_local HashTsdfRaycastTestState state;
     return state;
 }
-#endif
 
 void raycastHashTsdfVolumeUnit(
     const VolumeSettings& settings, const Matx44f& cameraPose, int height, int width, InputArray intr, const int volumeUnitDegree,
@@ -1066,11 +1062,9 @@ void raycastHashTsdfVolumeUnit(
     const float minZNear = 1e-4f;
     bool canRasterize = std::isfinite(zFar) && maxDepth < backgroundThreshold &&
                         backgroundThreshold < zFar && fovY > 0 && fovY < CV_PI;
-#ifdef OPENCV_PTCLOUD_TESTS
     auto& testState = detail::getHashTsdfRaycastTestState();
     if (testState.disableRasterization)
         canRasterize = false;
-#endif
 
     // Match the rasterizer's projection with an identity view matrix.
     const double projY = canRasterize ? 1.0 / std::tan(fovY * 0.5) : 0.0;
@@ -1438,11 +1432,9 @@ void raycastHashTsdfVolumeUnit(
 
     parallel_for_(Range(0, points.rows), _HashRaycastInvoker, nstripes);
 
-#ifdef OPENCV_PTCLOUD_TESTS
     // Building the sample table can still discard the rasterized depth buffer.
     testState.path = depthBuffer.empty() ? detail::HashTsdfRaycastTestState::Original
                                          : detail::HashTsdfRaycastTestState::Rasterized;
-#endif
 }
 
 #ifdef HAVE_OPENCL

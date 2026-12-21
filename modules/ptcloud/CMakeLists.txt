@@ -6,10 +6,6 @@ ocv_define_module(ptcloud opencv_geometry opencv_imgproc opencv_features opencv_
 )
 ocv_target_link_libraries(${the_module} ${LAPACK_LIBRARIES})
 
-if(TARGET opencv_test_ptcloud)
-  ocv_target_compile_definitions(${the_module} PRIVATE OPENCV_PTCLOUD_TESTS)
-endif()
-
 if(NOT HAVE_EIGEN)
   message(STATUS "Geometry: Eigen support is disabled. Eigen is Required for Posegraph optimization")
 endif()
