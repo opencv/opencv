@@ -294,7 +294,10 @@ static inline void v_store_pair_as(hfloat* p, const v_float16& a, const v_float1
 
 #endif // CV_CPU_OPTIMIZATION_DECLARATIONS_ONLY
 
+void LUT8u_dispatch(const uchar* src, const uchar* lut, uchar* dst, int len, int cn, int lutcn);   // lut.dispatch.cpp
+
 namespace ew {
+
 CV_CPU_OPTIMIZATION_NAMESPACE_BEGIN
 
 // ---- per-op kernel entry points for THIS baseline (the regular dispatchers in
@@ -1206,6 +1209,38 @@ static inline void lutRun(const T* src, R* dst, const R (*tab)[256], size_t npix
             dst[c] = tab[c][(uchar)src[c]];
 }
 
+// Whether 1-byte results come fastest from the table: AArch64 tbl (one table) and AVX-512 VBMI (one, or
+// three interleaved by channel; only in builds that dispatch AVX512_ICL) look up a whole register of indices at once.
+static inline bool hasWideByteLut(int cn)
+{
+#if CV_NEON && CV_NEON_AARCH64
+    return cn == 1;
+#elif CV_TRY_AVX512_ICL          // the default x86 CPU_DISPATCH does not build it, and then cv::LUT is scalar
+    return (cn == 1 || cn == 3) && checkHardwareSupport(CV_CPU_AVX512_ICL);
+#else
+    CV_UNUSED(cn);
+    return false;
+#endif
+}
+
+// dst[i] = tab[i % cn][src[i]] over n elements, hasWideByteLut(cn) being true
+template<typename T, typename R>
+static void wideByteLut(const T* src, R* dst, const R (*tab)[256], size_t n, int cn)
+{
+#if CV_NEON && CV_NEON_AARCH64
+    CV_UNUSED(cn);
+    lutRun<T, R, 1>(src, dst, tab, n);
+#else
+    uchar interleaved[3*256];
+    if (cn == 3)
+        for (int i = 0; i < 256; i++)
+            for (int c = 0; c < 3; c++)
+                interleaved[i*3 + c] = (uchar)tab[c][i];
+    LUT8u_dispatch((const uchar*)src, cn == 1 ? (const uchar*)tab[0] : interleaved, (uchar*)dst,
+                   (int)(n / cn), cn, cn);
+#endif
+}
+
 #if (CV_SIMD || CV_SIMD_SCALABLE)
 // x*c in f32, three forms of rising cost (hi = (float)c, mid = (float)(c - hi)).
 // Tier 0 is x*hi. Tier 1 splits c = ch + cm, where ch keeps only 24 - (bits of x) mantissa bits so that
@@ -1547,12 +1582,19 @@ static int mixedKernel(const void* src0_, size_t s0y, size_t s0x,
                     mixedKernel<T, W, R, Op, Wvec, simd>(xs, 0, 1, src1 + c, 0, 0, nullptr, 0, 0, tab[c], 0, 256, 1,
                                                          nullptr, 0, nullptr);
 #if (CV_SIMD || CV_SIMD_SCALABLE)
-#if CV_NEON && CV_NEON_AARCH64
-                const bool tableIsFaster = sizeof(R) == 1 && cn == 1;      // tbl looks up 16 bytes at once
-#else
-                const bool tableIsFaster = false;
-#endif
-                if (hasF32 && !tableIsFaster)
+                if constexpr (sizeof(R) == 1)
+                {
+                    if (hasWideByteLut(cn))
+                    {
+                        if (bcast)
+                            for (; y < height; y++, src0 += s0y, dst += dsty)
+                                wideByteLut(src0, dst, tab, (size_t)width, 1);
+                        else
+                            wideByteLut(src0, dst, tab, total, cn);
+                        return 0;
+                    }
+                }
+                if (hasF32)
                 {
                     float zero[4];
                     const int tier = mulPickTier<rev, T, R>(256, cn, kc, zero, [&](int c) { return tab[c]; });
@@ -1607,24 +1649,30 @@ static int mixedKernel(const void* src0_, size_t s0y, size_t s0x,
 #endif
         }
     }
-#if CV_NEON && CV_NEON_AARCH64
-    // 8-bit -> 8-bit with one scalar: tbl looks the 256 results up 16 at once, faster than widening to f32
+    // 8-bit -> 8-bit with f32 work: a wide table lookup beats widening to f32
     if constexpr (sizeof(T) == 1 && sizeof(R) == 1 && sizeof(W) == 4)
     {
-        if (s1x == 0 && s0x == 1 && (size_t)width*height >= 2048)
+        const bool bcast = s1x == 0 && s0x == 1;
+        const bool pattern = s0x == 1 && s1x == 1 && s1y == 0 && width <= 4 && height > 1 &&
+                             s0y == (size_t)width && dsty == (size_t)width;
+        const int cn = bcast ? 1 : width;
+        if ((bcast || pattern) && (size_t)width*height >= 2048 && hasWideByteLut(cn))
         {
-            R tab[1][256];
+            R tab[4][256];
             T xs[256];
             for (int i = 0; i < 256; i++)
                 xs[i] = (T)(uchar)i;
-            mixedKernel<T, W, R, Op, Wvec, simd>(xs, 0, 1, src1, 0, 0, nullptr, 0, 0, tab[0], 0, 256, 1,
-                                                 nullptr, 0, nullptr);
-            for (; y < height; y++, src0 += s0y, dst += dsty)
-                lutRun<T, R, 1>(src0, dst, tab, (size_t)width);
+            for (int c = 0; c < cn; c++)
+                mixedKernel<T, W, R, Op, Wvec, simd>(xs, 0, 1, src1 + c, 0, 0, nullptr, 0, 0, tab[c], 0, 256, 1,
+                                                     nullptr, 0, nullptr);
+            if (bcast)
+                for (; y < height; y++, src0 += s0y, dst += dsty)
+                    wideByteLut(src0, dst, tab, (size_t)width, 1);
+            else
+                wideByteLut(src0, dst, tab, (size_t)width*height, cn);
             return 0;
         }
     }
-#endif
 #if (CV_SIMD || CV_SIMD_SCALABLE)
     if constexpr (simd)
     {
