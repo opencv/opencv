@@ -15,6 +15,19 @@ namespace cv { namespace rvv_hal { namespace core {
 
 namespace {
 
+struct FpEnvScope {
+    unsigned old_frm;
+    unsigned old_fflags;
+    FpEnvScope() {
+        asm volatile("fsrmi %0, 0" : "=r"(old_frm) : : "memory");
+        asm volatile("frflags %0" : "=r"(old_fflags) : : "memory");
+    }
+    ~FpEnvScope() {
+        asm volatile("fsflags %0" : : "r"(old_fflags) : "memory");
+        asm volatile("fsrm %0" : : "r"(old_frm) : "memory");
+    }
+};
+
 inline size_t setvl(int l) { return __riscv_vsetvl_e8m1(l); }
 
 inline   vuint8m1_t vle(const uint8_t  *p, int vl) { return __riscv_vle8_v_u8m1(p, vl); }
@@ -104,6 +117,7 @@ vuint32m4_t recip_sat(const vuint32m4_t &v, const float scale, const int vl) {
 template <typename ST> inline
 int div(const ST *src1, size_t step1, const ST *src2, size_t step2,
          ST *dst, size_t step, int width, int height, float scale) {
+    FpEnvScope fp_env_scope;
     float max_fval = static_cast<float>(std::numeric_limits<ST>::max());
     if (scale == 0.f || ((scale * max_fval) <  1.f && (scale * max_fval) > -1.f)) {
         for (int h = 0; h < height; h++) {
@@ -126,7 +140,8 @@ int div(const ST *src1, size_t step1, const ST *src2, size_t step2,
             auto v2 = vle(src2_h + w, vl);
 
             auto mask = __riscv_vmseq(v2, 0, vl);
-            vse(dst_h + w, __riscv_vmerge(div_sat(v1, v2, scale, vl), 0, mask, vl), vl);
+            auto v2_nz = __riscv_vmerge(v2, 1, mask, vl);
+            vse(dst_h + w, __riscv_vmerge(div_sat(v1, v2_nz, scale, vl), 0, mask, vl), vl);
         }
     }
 
@@ -184,6 +199,7 @@ int div(const float *src1, size_t step1, const float *src2, size_t step2,
 template <typename ST> inline
 int recip(const ST *src_data, size_t src_step, ST *dst_data, size_t dst_step,
           int width, int height, float scale) {
+    FpEnvScope fp_env_scope;
     if (scale == 0.f || (scale < 1.f && scale > -1.f)) {
         for (int h = 0; h < height; h++) {
             ST *dst_h = reinterpret_cast<ST*>((uchar*)dst_data + h * dst_step);
@@ -203,7 +219,8 @@ int recip(const ST *src_data, size_t src_step, ST *dst_data, size_t dst_step,
             auto v = vle(src_h + w, vl);
 
             auto mask = __riscv_vmseq(v, 0, vl);
-            vse(dst_h + w, __riscv_vmerge(recip_sat(v, scale, vl), 0, mask, vl), vl);
+            auto v_nz = __riscv_vmerge(v, 1, mask, vl);
+            vse(dst_h + w, __riscv_vmerge(recip_sat(v_nz, scale, vl), 0, mask, vl), vl);
         }
     }
 
