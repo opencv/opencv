@@ -100,15 +100,14 @@ static void runTypedDFT(const Mat& src,
             matTypeComplex, 0, inverse,
             [&](Mat& inRow, const T* in, int origLen, int len, size_t stride){
                 ComplexVec* ptr = inRow.ptr<ComplexVec>(0);
-                const int copyLen = std::min(origLen, len);
-                for (int n = 0; n < copyLen; ++n)
+                for (int n = 0; n < origLen; ++n)
                 {
                     size_t offSrc = (size_t)n * stride;
                     ptr[n][0] = in[offSrc + 0];
                     ptr[n][1] = in[offSrc + 1];
                 }
                 const ComplexVec zeroVal(T(0), T(0));
-                for (int n = copyLen; n < len; ++n) ptr[n] = zeroVal;
+                for (int n = origLen; n < len; ++n) ptr[n] = zeroVal;
             }
         );
     }
@@ -145,13 +144,12 @@ static void runTypedDFT(const Mat& src,
             matTypeReal, DFT_COMPLEX_OUTPUT, false,
             [&](Mat& inRow, const T* in, int origLen, int len, size_t stride){
                 T* ptr = inRow.ptr<T>(0);
-                const int copyLen = std::min(origLen, len);
-                for (int n = 0; n < copyLen; ++n)
+                for (int n = 0; n < origLen; ++n)
                 {
                     size_t offSrc = (size_t)n * stride;
                     ptr[n] = in[offSrc];
                 }
-                for (int n = copyLen; n < len; ++n) ptr[n] = T(0);
+                for (int n = origLen; n < len; ++n) ptr[n] = T(0);
             }
         );
     }
