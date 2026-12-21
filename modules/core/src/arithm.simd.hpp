@@ -1377,16 +1377,15 @@ static size_t mulRun(const T* src0, R* dst, const double* sc, const float* zero,
     for (; i + chunk <= total; i += chunk)
         for (int b = 0; b < 3; b++)
         {
-            v_float32 a[4];
-            vx_load_pair_as(src0 + i + b*BL, a[0], a[1]);
-            vx_load_pair_as(src0 + i + b*BL + 2*VL, a[2], a[3]);
-            for (int v = 0; v < 4; v++)
-            {
+            v_float32 a0, a1, a2, a3;           // no arrays: RVV vectors are sizeless
+            vx_load_pair_as(src0 + i + b*BL, a0, a1);
+            vx_load_pair_as(src0 + i + b*BL + 2*VL, a2, a3);
+            const auto f = [&](const v_float32& x, int v) {
                 const int o = b*BL + v*VL;
-                a[v] = mulF32<tier, rev>(a[v], vx_load(buf[0] + o), vx_load(buf[1] + o),
+                return mulF32<tier, rev>(x, vx_load(buf[0] + o), vx_load(buf[1] + o),
                                          vx_load(buf[2] + o), vx_load(buf[3] + o));
-            }
-            mixedStore4(dst + i + b*BL, a[0], a[1], a[2], a[3], false);
+            };
+            mixedStore4(dst + i + b*BL, f(a0, 0), f(a1, 1), f(a2, 2), f(a3, 3), false);
         }
     return i;
 }
@@ -1608,6 +1607,24 @@ static int mixedKernel(const void* src0_, size_t s0y, size_t s0x,
 #endif
         }
     }
+#if CV_NEON && CV_NEON_AARCH64
+    // 8-bit -> 8-bit with one scalar: tbl looks the 256 results up 16 at once, faster than widening to f32
+    if constexpr (sizeof(T) == 1 && sizeof(R) == 1 && sizeof(W) == 4)
+    {
+        if (s1x == 0 && s0x == 1 && (size_t)width*height >= 2048)
+        {
+            R tab[1][256];
+            T xs[256];
+            for (int i = 0; i < 256; i++)
+                xs[i] = (T)(uchar)i;
+            mixedKernel<T, W, R, Op, Wvec, simd>(xs, 0, 1, src1, 0, 0, nullptr, 0, 0, tab[0], 0, 256, 1,
+                                                 nullptr, 0, nullptr);
+            for (; y < height; y++, src0 += s0y, dst += dsty)
+                lutRun<T, R, 1>(src0, dst, tab, (size_t)width);
+            return 0;
+        }
+    }
+#endif
 #if (CV_SIMD || CV_SIMD_SCALABLE)
     if constexpr (simd)
     {
