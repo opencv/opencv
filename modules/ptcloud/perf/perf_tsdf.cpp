@@ -680,4 +680,85 @@ INSTANTIATE_TEST_CASE_P(Volume, VolumePerfFixture, /*::testing::Combine(Platform
                                           PlatformVolumeType {PlatformType::GPU, VolumeType::HashTSDF}),
                         VolumeTestSrcTypeEnum::all(), SequenceEnum::all()));
 
+// The same cubes as in CubesScene from test_tsdf.cpp
+struct CubesMap
+{
+    static float map(Point3f p, bool /*unused*/)
+    {
+        float plane = p.y + 0.5f;
+
+        float step = 0.7f;
+        Point3f boxPose {std::fmod(p.x, step)*(p.x < 0.f ? -1.f : 1.f) - step / 2.f,
+                         p.y,
+                         std::fmod(p.z, step)*(p.z < 0.f ? -1.f : 1.f) - step / 2.f};
+        float boxSize = 0.3f;
+        float roundness = 0.01f;
+        Point3f boxTmp;
+        boxTmp.x = std::max(std::abs(boxPose.x) - boxSize, 0.0f);
+        boxTmp.y = std::max(std::abs(boxPose.y) - boxSize, 0.0f);
+        boxTmp.z = std::max(std::abs(boxPose.z) - boxSize, 0.0f);
+        float roundBox = (float)cv::norm(boxTmp) - roundness;
+
+        float sphereRadius = 0.4f;
+        float sphere = (float)cv::norm(boxPose) - sphereRadius;
+
+        return std::min(std::max(roundBox, -sphere), plane);
+    }
+};
+
+// CUBES: many allocated volume units (about 40K)
+// DENSE: a close plane covering the whole frame, almost no empty space to skip
+enum { CUBES, DENSE };
+CV_ENUM(HashTsdfRaycastScene, CUBES, DENSE)
+
+typedef perf::TestBaseWithParam<HashTsdfRaycastScene> HashTsdfRaycastPerfTest;
+
+// Scenes where the overhead of rasterizing volume units is high compared to the skipped empty space
+PERF_TEST_P(HashTsdfRaycastPerfTest, raycast, HashTsdfRaycastScene::all())
+{
+    const int sceneType = GetParam();
+
+    OpenCLStatusRevert oclStatus;
+    oclStatus.off();
+
+    VolumeSettings vs(VolumeType::HashTSDF);
+    vs.setMaxDepth(10.f);
+    Volume volume(VolumeType::HashTSDF, vs);
+
+    const Size integrateSize(vs.getIntegrateWidth(), vs.getIntegrateHeight());
+    const Size raycastSize(vs.getRaycastWidth(), vs.getRaycastHeight());
+    Matx33f intrIntegrate, intrRaycast;
+    vs.getCameraIntegrateIntrinsics(intrIntegrate);
+    vs.getCameraRaycastIntrinsics(intrRaycast);
+
+    Affine3f raycastPose = Affine3f::Identity();
+    Mat_<float> depth(integrateSize);
+    if (sceneType == CUBES)
+    {
+        raycastPose = Affine3f(Vec3f(-1.5f, 0.f, 0.f), Vec3f(1.5f, 3.3f, -2.1f));
+        const Vec3f shift(0.2f, 0.01f, 0.1f);
+        const int nFrames = 22;
+        for (int i = 0; i < nFrames; i++)
+        {
+            const Affine3f pose = raycastPose.translate(shift * i);
+            parallel_for_(Range(0, depth.rows),
+                          RenderInvoker<CubesMap>(depth, pose, Reprojector(intrIntegrate), vs.getDepthFactor(), false));
+            volume.integrate(depth, pose.matrix);
+        }
+    }
+    else
+    {
+        depth.setTo(0.15f * vs.getDepthFactor());
+        volume.integrate(depth, raycastPose.matrix);
+    }
+
+    Mat points, normals;
+    TEST_CYCLE()
+    {
+        volume.raycast(raycastPose.matrix, raycastSize.height, raycastSize.width, intrRaycast, points, normals);
+    }
+
+    SANITY_CHECK_NOTHING();
+}
+
 }} // namespace
