@@ -170,6 +170,13 @@ static inline int add_sqsum_prefix(int previous, int prefix)
 // lanes of the preceding block carry the prefixes for the next three lanes.
 static inline v_int32 v_integral_prefix3(v_int32 x, const v_int32& prev)
 {
+#if CV_AVX2 && CV_SIMD_WIDTH == 32
+    // Scan independently of prev, then add the last three prefixes cyclically.
+    x = v_add(x, v_rotate_left<3>(x));
+    x = v_add(x, v_rotate_left<6>(x));
+    const __m256i lanes = _mm256_setr_epi32(5, 6, 7, 5, 6, 7, 5, 6);
+    return v_add(x, v_int32(_mm256_permutevar8x32_epi32(prev.val, lanes)));
+#else
     const int vl = VTraits<v_int32>::nlanes;
     x = v_add(x, v_rotate_right<vl - 3>(prev));
     x = v_add(x, v_rotate_left<3>(x));
@@ -180,6 +187,7 @@ static inline v_int32 v_integral_prefix3(v_int32 x, const v_int32& prev)
 #endif
 #endif
     return x;
+#endif
 }
 
 template <typename ST, typename QT>
