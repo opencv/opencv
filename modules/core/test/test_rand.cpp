@@ -812,6 +812,33 @@ TEST(Core_RNGFast, normal_extreme_stddev_matches_unit_draws)
     }
 }
 
+typedef testing::TestWithParam<tuple<double, double> > Core_RNGFast_NormalMean;
+
+TEST_P(Core_RNGFast_NormalMean, outputs_that_fit_in_float_are_finite)
+{
+    // sigma * z can exceed FLT_MAX while sigma * z + mean still fits in float; the sum must not be
+    // spoiled by an overflowing intermediate.
+    const double mean = get<0>(GetParam()), sigma = get<1>(GetParam());
+    Mat unit(1, 4099, CV_32FC1), m(1, 4099, CV_32FC1);
+    RNGFast(2).fill(unit, RNG::NORMAL, 0, 1);
+    RNGFast(2).fill(m, RNG::NORMAL, mean, sigma);
+    int checked = 0;
+    for (int i = 0; i < (int)m.total(); i++)
+    {
+        const double want = (double)unit.at<float>(i) * (double)(float)sigma + (double)(float)mean;
+        if (std::fabs(want) > FLT_MAX * 0.999)
+            continue;
+        ASSERT_TRUE(std::isfinite(m.at<float>(i))) << "index " << i;
+        ASSERT_NEAR(want, m.at<float>(i), 1e-6 * std::max(std::fabs(want), std::fabs(mean))) << "index " << i;
+        if (std::fabs((double)unit.at<float>(i) * (double)(float)sigma) > FLT_MAX)
+            checked++;
+    }
+    EXPECT_GT(checked, 0) << "no draw reached the case where sigma * z alone overflows";
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_RNGFast_NormalMean, testing::Values(
+    make_tuple(2e38, 2e38), make_tuple(-2e38, 2e38), make_tuple(2e38, 3e38), make_tuple(-3e38, 3e38)));
+
 TEST(Core_RNGFast, uniform_float_is_flat)
 {
     Mat m(1, 4 << 20, CV_32FC1);

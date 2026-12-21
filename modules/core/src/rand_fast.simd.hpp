@@ -68,11 +68,15 @@ static inline float logScalar(float x)
 }
 
 // Box-Muller on two words; cosOut/sinOut are the two normals scaled by sigma and shifted by mean.
-// The standard normal radius * sin/cos is formed first and sigma applied afterwards, so every output
-// that fits in float is finite even for a stddev near FLT_MAX.
+// The standard normal radius * sin/cos is formed first and sigma applied afterwards. For a stddev
+// above HALF_SCALE_SIGMA the caller passes sigma and mean halved and post = 2, so z * sigma cannot
+// overflow before the mean is added; the halving and the final doubling are exact, so the result
+// is the one an unbounded float would give.
 // The angle is the whole word wv read as a fraction of a turn, rounded to the nearest quadrant q;
 // the remainder is a signed offset in [-pi/4, pi/4) for the sin/cos polynomials.
-static inline void normalPairScalar(unsigned wu, unsigned wv, float sigma, float mean,
+static const float HALF_SCALE_SIGMA = 1e30f;
+
+static inline void normalPairScalar(unsigned wu, unsigned wv, float sigma, float mean, float post,
                                     float& cosOut, float& sinOut)
 {
     const float k1 = (float)((int)(wu >> 8) + 1);
@@ -93,8 +97,8 @@ static inline void normalPairScalar(unsigned wu, unsigned wv, float sigma, float
     const bool swap = (v & 0x40000000u) != 0;
     const unsigned cb = floatToBits(swap ? sv : cs) ^ ((v ^ (v << 1)) & 0x80000000u);
     const unsigned sb = floatToBits(swap ? cs : sv) ^ (v & 0x80000000u);
-    cosOut = bitsToFloat(cb) * r * sigma + mean;
-    sinOut = bitsToFloat(sb) * r * sigma + mean;
+    cosOut = (bitsToFloat(cb) * r * sigma + mean) * post;
+    sinOut = (bitsToFloat(sb) * r * sigma + mean) * post;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -284,13 +288,20 @@ struct NormalF32
 {
     typedef float T;
     enum { E = 1, UNIT = 2 * LANES };
-    float sigma, mean;
+    float sigma, mean, post;
     NormalF32(double m, double s)
     {
         CV_Check(s, s >= 0 && s <= FLT_MAX, "RNGFast normal: stddev must be finite and non-negative");
         CV_Check(m, std::fabs(m) <= FLT_MAX, "RNGFast normal: the mean must be finite and fit in float");
         mean = (float)m;
         sigma = (float)s;
+        post = 1.f;
+        if (sigma > HALF_SCALE_SIGMA)
+        {
+            sigma *= 0.5f;
+            mean *= 0.5f;
+            post = 2.f;
+        }
     }
     void scalar(const unsigned* buf, int w0, size_t cnt, float* dst) const
     {
@@ -302,7 +313,7 @@ struct NormalF32
             const unsigned* blk = buf + (p & ~(size_t)(2 * LANES - 1));
             const size_t lane = p & (LANES - 1);
             float c, s;
-            normalPairScalar(blk[lane], blk[LANES + lane], sigma, mean, c, s);
+            normalPairScalar(blk[lane], blk[LANES + lane], sigma, mean, post, c, s);
             dst[j] = (p & LANES) ? s : c;
         }
     }
@@ -310,7 +321,7 @@ struct NormalF32
     {
 #if CV_RNGFAST_SIMD
         Gen gen(st);
-        const v_float32 vneg = vx_setall_f32(-2.f), vsigma = vx_setall_f32(sigma), vmean = vx_setall_f32(mean);
+        const v_float32 vneg = vx_setall_f32(-2.f), vsigma = vx_setall_f32(sigma), vmean = vx_setall_f32(mean), vpost = vx_setall_f32(post);
         const v_float32 vC = vx_setall_f32(HALF_PI_2M32), vhalf = vx_setall_f32(-0.5f), vone = vx_setall_f32(1.f);
         const v_int32 i1 = vx_setall_s32(1), qbias = vx_setall_s32(0x20000000);
         const v_uint32 signbit = vx_setall_u32(0x80000000u);
@@ -337,8 +348,8 @@ struct NormalF32
                 v_float32 swap = v_reinterpret_as_f32(v_shr<31>(v_reinterpret_as_s32(v1)));
                 v_uint32 cb = v_xor(v_reinterpret_as_u32(v_select(swap, sv, cs)), v_and(v_xor(v, v1), signbit));
                 v_uint32 sb = v_xor(v_reinterpret_as_u32(v_select(swap, cs, sv)), v_and(v, signbit));
-                v_store(dst + g * VL, v_add(v_mul(v_mul(v_reinterpret_as_f32(cb), r), vsigma), vmean));
-                v_store(dst + LANES + g * VL, v_add(v_mul(v_mul(v_reinterpret_as_f32(sb), r), vsigma), vmean));
+                v_store(dst + g * VL, v_mul(v_add(v_mul(v_mul(v_reinterpret_as_f32(cb), r), vsigma), vmean), vpost));
+                v_store(dst + LANES + g * VL, v_mul(v_add(v_mul(v_mul(v_reinterpret_as_f32(sb), r), vsigma), vmean), vpost));
             }
         }
         gen.save(st);
