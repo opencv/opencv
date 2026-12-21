@@ -78,4 +78,71 @@ INSTANTIATE_TEST_CASE_P(/**/, Test_Conv2_3x3, Combine(
     Values(6, 8, 16, 24, 28, 32, 56),
     Values(1, 2)));
 
+// Half activations through Conv2: the 1x1 stride-1 case runs the FP16 kernel on CPUs with NEON FP16,
+// every other case, and every other CPU, widens to FP32 and narrows the result. Both agree with the
+// FP32 layer fed the same half-rounded input and weights. The budget is the half rounding of the
+// output (2^-11 relative, so up to 4e-3 at the |y| ~ 8..16 these sums reach) plus the half partial
+// sums over up to 32 input channels. Measured on Neoverse-V2: mean 2.5e-3, max 1.8e-2.
+typedef testing::TestWithParam<tuple<int, int, int, int> > Test_Conv2_Half;
+TEST_P(Test_Conv2_Half, MatchesFloat)
+{
+    const int C = get<0>(GetParam()), K = get<1>(GetParam()), groups = get<2>(GetParam()), ksize = get<3>(GetParam());
+    const int N = 2, H = 5, W = 13, C0 = 8, Cg = C / groups;
+    const int C1 = divUp(C, C0), K1 = divUp(K, C0);
+
+    LayerParams lp;
+    const int pads[] = {ksize / 2, ksize / 2, ksize / 2, ksize / 2};
+    lp.set("pad", DictValue::arrayInt(pads, 4));
+    lp.set("group", groups);
+    Ptr<cv::dnn::Conv2Layer> layer = cv::dnn::Conv2Layer::create(lp);
+    Net net;
+    layer->netimpl = net.getImpl();
+
+    Mat weights({K, Cg, ksize, ksize}, CV_32F), bias({K}, CV_32F);
+    Mat inp(MatShape({N, C1, H, W, C0}, DATA_LAYOUT_BLOCK, C), CV_32F);
+    RNG& rng = theRNG();
+    rng.fill(weights, RNG::UNIFORM, -1.f, 1.f);
+    rng.fill(bias, RNG::UNIFORM, -1.f, 1.f);
+    rng.fill(inp, RNG::UNIFORM, -1.f, 1.f);
+    // Lanes past the last channel are zero, as the layout transform leaves them.
+    for (int c = C; c < C1 * C0; c++)
+        for (int n = 0; n < N; n++)
+            for (int p = 0; p < H * W; p++)
+                inp.ptr<float>()[((n * C1 + c / C0) * H * W + p) * C0 + c % C0] = 0.f;
+    // Round the data to half, so that the FP32 reference sees what the half kernel sees.
+    Mat inpHalf, weightsHalf;
+    // fit() first, so that the half tensor keeps the block layout
+    inpHalf.fit(inp.shape(), CV_16F);
+    inp.convertTo(inpHalf, CV_16F);
+    inpHalf.convertTo(inp, CV_32F);
+    weights.convertTo(weightsHalf, CV_16F);
+    weightsHalf.convertTo(weights, CV_32F);
+    layer->setWeights(weights, bias, C0, CV_32F);
+
+    std::vector<Mat> inputs(1, inp), outputs, internals;
+    layer->forward(inputs, outputs, internals);
+    ASSERT_EQ(outputs.size(), 1u);
+    const Mat ref = outputs[0].clone();
+
+    inputs[0] = inpHalf;
+    std::vector<Mat> halfOutputs;
+    layer->forward(inputs, halfOutputs, internals);
+    ASSERT_EQ(halfOutputs.size(), 1u);
+    ASSERT_EQ(halfOutputs[0].type(), CV_16F);
+    ASSERT_EQ(halfOutputs[0].total(), (size_t)N * K1 * H * W * C0);
+    Mat out32;
+    halfOutputs[0].convertTo(out32, CV_32F);
+    normAssert(ref, out32, "", 4e-3, 5e-2);
+}
+INSTANTIATE_TEST_CASE_P(/**/, Test_Conv2_Half, Combine(
+    Values(3, 16, 64, 130),
+    Values(6, 8, 24, 40),
+    Values(1),
+    Values(1, 3)));
+// Grouped 1x1, with a group that starts inside a channel block (Cg = 4) and one that spans blocks (Cg = 12).
+INSTANTIATE_TEST_CASE_P(Grouped, Test_Conv2_Half, Values(
+    make_tuple(16, 16, 4, 1),
+    make_tuple(24, 24, 2, 1),
+    make_tuple(16, 16, 2, 3)));
+
 }}  // namespace
