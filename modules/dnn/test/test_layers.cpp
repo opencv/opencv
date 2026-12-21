@@ -297,6 +297,216 @@ TEST(Layer_Test_QuantizeLinear, int4_per_tensor_saturates)
     }
 }
 
+TEST(Layer_Test_QuantizeLinear, precision_rounding_and_zero_point)
+{
+    const int two = 2, one = 1;
+    const float aboveHalf = std::nextafter(0.5f, 1.f);
+    Mat x(1, two, CV_32F);
+    x.at<float>(0, 0) = aboveHalf;
+    x.at<float>(0, 1) = -aboveHalf;
+    Mat scale16(1, &one, CV_16F);
+    scale16.ptr<cv::hfloat>()[0] = cv::hfloat(1.f);
+
+    for (int precision : {0, 10, 1})
+    {
+        LayerParams lp;
+        if (precision != 0)
+            lp.set("precision", precision);
+        Mat zp8s(1, &one, CV_8S, Scalar(1));
+        Mat zp8u(1, &one, CV_8U, Scalar(129));
+        std::vector<Mat> signedInputs{x, scale16, zp8s};
+        std::vector<Mat> unsignedInputs{x, scale16, zp8u};
+        Mat signedOut = runQuantizeLinear(lp, signedInputs);
+        Mat unsignedOut = runQuantizeLinear(lp, unsignedInputs);
+        ASSERT_EQ(CV_8S, signedOut.type());
+        ASSERT_EQ(CV_8U, unsignedOut.type());
+
+        const bool fp16 = precision == 0 || precision == 10;
+        EXPECT_EQ(fp16 ? 1 : 2, (int)signedOut.at<schar>(0, 0));
+        EXPECT_EQ(fp16 ? 1 : 0, (int)signedOut.at<schar>(0, 1));
+        EXPECT_EQ(fp16 ? 129 : 130, (int)unsignedOut.at<uchar>(0, 0));
+        EXPECT_EQ(fp16 ? 129 : 128, (int)unsignedOut.at<uchar>(0, 1));
+    }
+}
+
+TEST(Layer_Test_QuantizeLinear, precision_default_from_float_scale_and_no_zero_point)
+{
+    const int two = 2, one = 1;
+    const float belowOne = std::nextafter(1.f, 0.f);
+    Mat x16(1, two, CV_16F);
+    x16.ptr<cv::hfloat>()[0] = cv::hfloat(0.5f);
+    x16.ptr<cv::hfloat>()[1] = cv::hfloat(-0.5f);
+    Mat scale32(1, &one, CV_32F, Scalar(belowOne));
+    Mat zp8s(1, &one, CV_8S, Scalar(1));
+    Mat zp8u(1, &one, CV_8U, Scalar(129));
+
+    LayerParams defaultFp32;
+    std::vector<Mat> signedInputs{x16, scale32, zp8s};
+    std::vector<Mat> unsignedInputs{x16, scale32, zp8u};
+    Mat signedOut = runQuantizeLinear(defaultFp32, signedInputs);
+    Mat unsignedOut = runQuantizeLinear(defaultFp32, unsignedInputs);
+    EXPECT_EQ(2, (int)signedOut.at<schar>(0, 0));
+    EXPECT_EQ(0, (int)signedOut.at<schar>(0, 1));
+    EXPECT_EQ(130, (int)unsignedOut.at<uchar>(0, 0));
+    EXPECT_EQ(128, (int)unsignedOut.at<uchar>(0, 1));
+
+    LayerParams explicitFp16;
+    explicitFp16.set("precision", 10);
+    std::vector<Mat> fp16Inputs{x16, scale32};  // no zero point: default UINT8 output
+    Mat noZpOut = runQuantizeLinear(explicitFp16, fp16Inputs);
+    ASSERT_EQ(CV_8U, noZpOut.type());
+    EXPECT_EQ(0, (int)noZpOut.at<uchar>(0, 0));
+    EXPECT_EQ(0, (int)noZpOut.at<uchar>(0, 1));
+}
+
+TEST(Layer_Test_QuantizeLinear, precision_per_axis_and_blocked_partial_block)
+{
+    const int two = 2;
+    const float aboveHalf = std::nextafter(0.5f, 1.f);
+    Mat xAxis(1, two, CV_32F);
+    xAxis.at<float>(0, 0) = aboveHalf;
+    xAxis.at<float>(0, 1) = 2.f * aboveHalf;
+    Mat axisScale(1, &two, CV_16F);
+    axisScale.ptr<cv::hfloat>()[0] = cv::hfloat(1.f);
+    axisScale.ptr<cv::hfloat>()[1] = cv::hfloat(2.f);
+    Mat axisZp(1, &two, CV_8S);
+    axisZp.ptr<schar>()[0] = 1;
+    axisZp.ptr<schar>()[1] = 3;
+    LayerParams axisParams;
+    axisParams.set("axis", 1);
+    std::vector<Mat> axisInputs{xAxis, axisScale, axisZp};
+    Mat axisOut = runQuantizeLinear(axisParams, axisInputs);
+    EXPECT_EQ(1, (int)axisOut.at<schar>(0, 0));
+    EXPECT_EQ(3, (int)axisOut.at<schar>(0, 1));
+
+    const int xShape[] = {1, 5}, scaleShape[] = {1, 2};
+    Mat xBlocked(2, xShape, CV_32F);
+    for (int i = 0; i < 3; i++) xBlocked.at<float>(0, i) = aboveHalf;
+    for (int i = 3; i < 5; i++) xBlocked.at<float>(0, i) = 2.f * aboveHalf;
+    Mat blockedScale(2, scaleShape, CV_16F);
+    blockedScale.ptr<cv::hfloat>()[0] = cv::hfloat(1.f);
+    blockedScale.ptr<cv::hfloat>()[1] = cv::hfloat(2.f);
+    Mat blockedZp(2, scaleShape, CV_8S);
+    blockedZp.ptr<schar>()[0] = 1;
+    blockedZp.ptr<schar>()[1] = 3;
+    LayerParams blockedParams;
+    blockedParams.set("axis", 1);
+    blockedParams.set("block_size", 3);
+    std::vector<Mat> blockedInputs{xBlocked, blockedScale, blockedZp};
+    Mat blockedOut = runQuantizeLinear(blockedParams, blockedInputs);
+    ASSERT_EQ(MatShape({1, 5}), shape(blockedOut));
+    for (int i = 0; i < 3; i++) EXPECT_EQ(1, (int)blockedOut.at<schar>(0, i));
+    for (int i = 3; i < 5; i++) EXPECT_EQ(3, (int)blockedOut.at<schar>(0, i));
+}
+
+TEST(Layer_Test_QuantizeLinear, precision_saturation_and_fp32_avx2_path)
+{
+    const int four = 4, one = 1;
+    Mat x(1, four, CV_32F);
+    const float values[] = {-200.f, -129.f, 126.f, 200.f};
+    for (int i = 0; i < four; i++) x.at<float>(0, i) = values[i];
+    Mat scale(1, &one, CV_16F);
+    scale.ptr<cv::hfloat>()[0] = cv::hfloat(1.f);
+    Mat zp8s(1, &one, CV_8S, Scalar(1));
+    Mat zp8u(1, &one, CV_8U, Scalar(129));
+    LayerParams fp16Params;
+    std::vector<Mat> signedInputs{x, scale, zp8s}, unsignedInputs{x, scale, zp8u};
+    Mat signedOut = runQuantizeLinear(fp16Params, signedInputs);
+    Mat unsignedOut = runQuantizeLinear(fp16Params, unsignedInputs);
+    const int expectedSigned[] = {-128, -128, 127, 127};
+    const int expectedUnsigned[] = {0, 0, 255, 255};
+    for (int i = 0; i < four; i++) {
+        EXPECT_EQ(expectedSigned[i], (int)signedOut.at<schar>(0, i));
+        EXPECT_EQ(expectedUnsigned[i], (int)unsignedOut.at<uchar>(0, i));
+    }
+
+    // 35 elements enter the AVX2 kernel on supported x86 CPUs. Explicit FP16
+    // must bypass it; explicit FP32 must retain its existing result.
+    const int n = 35;
+    const float aboveHalf = std::nextafter(0.5f, 1.f);
+    Mat longX(1, n, CV_32F, Scalar(aboveHalf));
+    Mat scale32(1, &one, CV_32F, Scalar(1.f));
+    Mat zpLong(1, &one, CV_8S, Scalar(1));
+    LayerParams fp16Division;
+    fp16Division.set("precision", 10);
+    std::vector<Mat> fp16Inputs{longX, scale32, zpLong};
+    Mat fp16Out = runQuantizeLinear(fp16Division, fp16Inputs);
+    LayerParams fp32Division;
+    fp32Division.set("precision", 1);
+    std::vector<Mat> fp32Inputs{longX, scale32, zpLong};
+    Mat fp32Out = runQuantizeLinear(fp32Division, fp32Inputs);
+    for (int i = 0; i < n; i++) {
+        EXPECT_EQ(1, (int)fp16Out.at<schar>(0, i));
+        EXPECT_EQ(2, (int)fp32Out.at<schar>(0, i));
+    }
+}
+
+TEST(Layer_Test_QuantizeLinear, precision_rejects_unknown_value)
+{
+    LayerParams lp;
+    lp.set("precision", 2);
+    EXPECT_THROW(LayerFactory::createLayerInstance("QuantizeLinear", lp), cv::Exception);
+}
+
+TEST(Layer_Test_QuantizeLinear, fp8_precision_rounding)
+{
+    const int one = 1;
+    Mat scale32(1, &one, CV_32F, Scalar(1.f));
+
+    // Just above the E4M3FN midpoint between 1.0 and 1.125. FP16 division
+    // rounds to the midpoint, which encodes as 1.0; FP32 division stays above.
+    Mat e4m3x(1, &one, CV_32F);
+    e4m3x.at<float>(0, 0) = std::nextafter(1.0625f, 2.f);
+    LayerParams e4m3Fp16;
+    e4m3Fp16.set("output_dtype", CV_8F_E4M3FN);
+    e4m3Fp16.set("output_onnx_dtype", 17);  // ONNX FLOAT8E4M3FN
+    e4m3Fp16.set("precision", 10);
+    LayerParams e4m3Fp32 = e4m3Fp16;
+    e4m3Fp32.set("precision", 1);
+    std::vector<Mat> e4m3Inputs{e4m3x, scale32};
+    Mat e4m3Fp16Out = runQuantizeLinear(e4m3Fp16, e4m3Inputs);
+    Mat e4m3Fp32Out = runQuantizeLinear(e4m3Fp32, e4m3Inputs);
+    ASSERT_EQ(CV_8F_E4M3FN, e4m3Fp16Out.type());
+    ASSERT_EQ(CV_8F_E4M3FN, e4m3Fp32Out.type());
+    EXPECT_EQ(0x38, (int)e4m3Fp16Out.ptr<uchar>()[0]);  // 1.0
+    EXPECT_EQ(0x39, (int)e4m3Fp32Out.ptr<uchar>()[0]);  // 1.125
+
+    // Just above the E5M2 midpoint between 1.0 and 1.25. The wide output
+    // stores the encoded FP8 result decoded into CV_16F.
+    Mat e5m2x(1, &one, CV_32F);
+    e5m2x.at<float>(0, 0) = std::nextafter(1.125f, 2.f);
+    LayerParams e5m2Fp16;
+    e5m2Fp16.set("output_dtype", CV_16F);
+    e5m2Fp16.set("output_onnx_dtype", 19);  // ONNX FLOAT8E5M2
+    e5m2Fp16.set("precision", 10);
+    LayerParams e5m2Fp32 = e5m2Fp16;
+    e5m2Fp32.set("precision", 1);
+    std::vector<Mat> e5m2Inputs{e5m2x, scale32};
+    Mat e5m2Fp16Out = runQuantizeLinear(e5m2Fp16, e5m2Inputs);
+    Mat e5m2Fp32Out = runQuantizeLinear(e5m2Fp32, e5m2Inputs);
+    ASSERT_EQ(CV_16F, e5m2Fp16Out.type());
+    ASSERT_EQ(CV_16F, e5m2Fp32Out.type());
+    EXPECT_EQ(1.f, (float)e5m2Fp16Out.ptr<cv::hfloat>()[0]);
+    EXPECT_EQ(1.25f, (float)e5m2Fp32Out.ptr<cv::hfloat>()[0]);
+
+    // With no precision attribute, an FP16 scale selects FP16 division.
+    Mat scale16(1, &one, CV_16F);
+    scale16.ptr<cv::hfloat>()[0] = cv::hfloat(1.f);
+    LayerParams e4m3Default;
+    e4m3Default.set("output_dtype", CV_8F_E4M3FN);
+    e4m3Default.set("output_onnx_dtype", 17);  // ONNX FLOAT8E4M3FN
+    std::vector<Mat> defaultInputs{e4m3x, scale16};
+    std::vector<Mat> explicitFp32Inputs{e4m3x, scale16};
+    Mat e4m3DefaultOut = runQuantizeLinear(e4m3Default, defaultInputs);
+    LayerParams e4m3ExplicitFp32 = e4m3Default;
+    e4m3ExplicitFp32.set("precision", 1);
+    Mat e4m3ExplicitFp32Out = runQuantizeLinear(e4m3ExplicitFp32, explicitFp32Inputs);
+    ASSERT_EQ(CV_8F_E4M3FN, e4m3DefaultOut.type());
+    ASSERT_EQ(CV_8F_E4M3FN, e4m3ExplicitFp32Out.type());
+    EXPECT_EQ(0x38, (int)e4m3DefaultOut.ptr<uchar>()[0]);  // 1.0
+    EXPECT_EQ(0x39, (int)e4m3ExplicitFp32Out.ptr<uchar>()[0]);  // 1.125
+}
+
 // GatherBlockQuantized's optional zero_points was only shape-checked when its rank was
 // positive, so a rank-0 scalar slipped through getMemoryShapes. forward() then indexes it as
 // zp[x * zpStride + b / components], up to one packed byte per block per quantized row, and

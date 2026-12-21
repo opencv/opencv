@@ -1560,7 +1560,7 @@ void ONNXImporter2::parseSplit(LayerParams& layerParams, const opencv_onnx::Node
     addLayer(layerParams, node_proto);
 }
 
-void ONNXImporter2::parseConstant(LayerParams& layerParams, const opencv_onnx::NodeProto&)
+void ONNXImporter2::parseConstant(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
 {
     CV_Assert(node_inputs.empty());
     CV_Assert(node_outputs.size() == 1);
@@ -1607,6 +1607,28 @@ void ONNXImporter2::parseConstant(LayerParams& layerParams, const opencv_onnx::N
         else
         {
             CV_Error(Error::StsBadArg, "DNN/ONNX: Constant node has no supported attributes");
+        }
+    }
+
+    for (int i = 0; i < node_proto.attribute_size(); ++i)
+    {
+        const opencv_onnx::AttributeProto& attr = node_proto.attribute(i);
+        int producedType = -1;
+        if (attr.name() == "value" && attr.has_t())
+            producedType = attr.t().data_type();
+        else if (attr.name() == "value_float" && attr.has_f())
+            producedType = opencv_onnx::TensorProto_DataType_FLOAT;
+        else if (attr.name() == "value_floats" && attr.floats_size() > 0)
+            producedType = opencv_onnx::TensorProto_DataType_FLOAT;
+        else if (attr.name() == "value_int" && attr.has_i())
+            producedType = opencv_onnx::TensorProto_DataType_INT64;
+        else if (attr.name() == "value_ints" && attr.ints_size() > 0)
+            producedType = opencv_onnx::TensorProto_DataType_INT64;
+
+        if (producedType >= 0)
+        {
+            rememberProducedOnnxType(node_proto, producedType);
+            break;
         }
     }
 
@@ -2836,6 +2858,31 @@ void ONNXImporter2::parseDequantizeLinear(LayerParams& layerParams, const opencv
 
 void ONNXImporter2::parseQuantizeLinear(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
 {
+    if (onnx_opset_map.find(str_domain_ai_onnx) == onnx_opset_map.end())
+        CV_Error(Error::StsParseError, "ONNX/QuantizeLinear: opset for ai.onnx domain is not found");
+    const int opset_onnx_ai = onnx_opset_map[str_domain_ai_onnx];
+    const bool hasPrecision = layerParams.has("precision");
+    int precision = layerParams.get<int>("precision", 0);
+    if (opset_onnx_ai < 23)
+    {
+        if (hasPrecision)
+            CV_Error(Error::StsParseError, "ONNX/QuantizeLinear: precision attribute requires opset 23 or later");
+        layerParams.set<int>("precision", 1);
+    }
+    else if (precision == 0)
+    {
+        CV_CheckGE(node_proto.input_size(), 2, "QuantizeLinear expects a scale input");
+        const int scaleType = findGraphTensorOnnxType(node_proto.input(1));
+        if (scaleType == opencv_onnx::TensorProto_DataType_FLOAT)
+            precision = 1;
+        else if (scaleType == opencv_onnx::TensorProto_DataType_FLOAT16)
+            precision = 10;
+        else
+            CV_Error_(Error::StsNotImplemented,
+                      ("DNN/ONNX/QuantizeLinear: cannot infer precision from scale tensor type %d", scaleType));
+        layerParams.set<int>("precision", precision);
+    }
+
     // Raw dtype disambiguates E5M2 vs E5M2FNUZ, which both collapse to CV_16F.
     int dt = layerParams.get<int>("output_dtype", -1);
     if (dt < 0 && node_proto.input_size() >= 3)
