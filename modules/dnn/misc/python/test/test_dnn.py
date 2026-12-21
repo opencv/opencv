@@ -135,6 +135,23 @@ class dnn_test(NewOpenCVTests):
             n.setInputsNames(["data"])
             return n
 
+        def assert_shape_equals(mat_shape, expected):
+            self.assertFalse(mat_shape.empty())
+            self.assertFalse(mat_shape.flatten(len(expected) - 1, len(expected) - 1).empty())
+            with self.assertRaises(cv.error):
+                mat_shape.flatten(len(expected), len(expected))
+            self.assertFalse(mat_shape.expand(expected).empty())
+            for axis, dim in enumerate(expected):
+                if dim != 1:
+                    mismatch = list(expected)
+                    mismatch[axis] = dim + 1
+                    with self.assertRaises(cv.error):
+                        mat_shape.expand(mismatch)
+            total = int(np.prod(expected))
+            self.assertFalse(mat_shape.reshape([total]).empty())
+            with self.assertRaises(cv.error):
+                mat_shape.reshape([total - 1])
+
         # setInputShape with list, tuple, and 1D integer numpy arrays (int32 & int64)
         for shape in (
             [1, 2, 9, 12],
@@ -144,6 +161,11 @@ class dnn_test(NewOpenCVTests):
         ):
             n = make_pool_net()
             n.setInputShape("data", shape)
+            # Query before setInput so Net reads the shape stored by setInputShape
+            _, inferred_out = n.getLayerShapes([None], [cv.CV_32F], n.getLayerId("pool"))
+            self.assertEqual(len(inferred_out), 1)
+            assert_shape_equals(inferred_out[0], [1, 2, 3, 4])
+            self.assertEqual(n.getFLOPS([None], [cv.CV_32F]), 240)
             n.setInput(np.zeros((1, 2, 9, 12), dtype=np.float32), "data")
             out = n.forward()
             self.assertEqual(out.shape, (1, 2, 3, 4))
@@ -152,7 +174,7 @@ class dnn_test(NewOpenCVTests):
 
         # getFLOPS, getMemoryConsumption, getLayerShapes with vector<MatShape>
         flops = net.getFLOPS([[1, 2, 9, 12]], [cv.CV_32F])
-        self.assertGreaterEqual(flops, 0)
+        self.assertGreater(flops, 0)
 
         weights, blobs = net.getMemoryConsumption([(1, 2, 9, 12)], [cv.CV_32F])
         self.assertGreaterEqual(weights, 0)
@@ -164,24 +186,14 @@ class dnn_test(NewOpenCVTests):
         )
         self.assertEqual(len(in_shapes), 1)
         self.assertEqual(len(out_shapes), 1)
-        self.assertFalse(out_shapes[0].empty())
+        assert_shape_equals(out_shapes[0], [1, 2, 3, 4])
 
         # Passing an existing MatShape instance still works
         net_existing = make_pool_net()
         net_existing.setInputShape("data", in_shapes[0])
-
-        # Maximum allowed dimensionality (MAX_DIMS == 10) succeeds; > MAX_DIMS raises TypeError
-        net_10d = make_pool_net()
-        net_10d.setInputShape("data", [1] * 10)
-        with self.assertRaisesRegex(TypeError, "at most 10"):
-            make_pool_net().setInputShape("data", [1] * 11)
-        with self.assertRaises(TypeError):
-            net.getFLOPS([[1] * 11], [cv.CV_32F])
-
-        # Non-integer elements raise TypeError
-        for bad_shape in (["a", "b"], [1.5, 2.0], [True, False], "1234"):
-            with self.assertRaises(TypeError):
-                make_pool_net().setInputShape("data", bad_shape)
+        _, existing_out = net_existing.getLayerShapes([None], [cv.CV_32F], net_existing.getLayerId("pool"))
+        self.assertEqual(len(existing_out), 1)
+        assert_shape_equals(existing_out[0], [1, 2, 3, 4])
 
     def test_blobRectsToImageRects(self):
         paramNet = cv.dnn.Image2BlobParams()

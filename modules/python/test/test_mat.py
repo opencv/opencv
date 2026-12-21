@@ -191,10 +191,14 @@ try:
             self.assertFalse(sym_shape.empty())
 
             # Maximum allowed dimensionality (MAX_DIMS == 10) succeeds
-            max_valid = scalar_shape.expand([1] * 10)
+            max_valid = scalar_shape.expand([2] + [1] * 9)
             self.assertFalse(max_valid.empty())
             self.assertFalse(max_valid.isScalar())
-            self.assertFalse(max_valid.expand([2] + [1] * 9).empty())
+            self.assertFalse(max_valid.flatten(9, 9).empty())
+            with self.assertRaises(cv.error):
+                max_valid.flatten(10, 10)
+            with self.assertRaises(cv.error):
+                max_valid.expand([3] + [1] * 9)
 
             # > MAX_DIMS (11) raises TypeError cleanly via cv_mappable_to guard
             with self.assertRaisesRegex(TypeError, "at most 10"):
