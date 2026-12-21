@@ -253,8 +253,13 @@ void initInverseRectificationMap( InputArray _cameraMatrix, InputArray _distCoef
 
     // Copy to map
     if (m1type == CV_16SC2) {
-        for (size_t i=0; i < p2i_objPoints.size(); i++) {
-            map1.at<Vec2s>(p2i_objPoints[i].y, p2i_objPoints[i].x) = Vec2s(saturate_cast<short>(p2f_sourcePoints[i].x), saturate_cast<short>(p2f_sourcePoints[i].y));
+        for (size_t i = 0; i < p2i_objPoints.size(); i++) {
+            int ix = saturate_cast<int>(p2f_sourcePoints[i].x * static_cast<float>(INTER_TAB_SIZE));
+            int iy = saturate_cast<int>(p2f_sourcePoints[i].y * static_cast<float>(INTER_TAB_SIZE));
+            map1.at<Vec2s>(p2i_objPoints[i].y, p2i_objPoints[i].x) =
+                Vec2s(saturate_cast<short>(ix >> INTER_BITS), saturate_cast<short>(iy >> INTER_BITS));
+            map2.at<ushort>(p2i_objPoints[i].y, p2i_objPoints[i].x) =
+                static_cast<ushort>((iy & (INTER_TAB_SIZE - 1)) * INTER_TAB_SIZE + (ix & (INTER_TAB_SIZE - 1)));
         }
     } else if (m1type == CV_32FC2) {
         for (size_t i=0; i < p2i_objPoints.size(); i++) {
