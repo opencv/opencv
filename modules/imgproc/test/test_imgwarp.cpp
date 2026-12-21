@@ -49,8 +49,20 @@
 #include <future>
 #include <thread>
 
-#if defined(__linux__)
+#if !defined(_WIN32) && (defined(__unix__) || defined(__APPLE__))
 #include <sys/mman.h>
+#include <unistd.h>
+#ifndef MAP_ANONYMOUS
+#define MAP_ANONYMOUS MAP_ANON
+#endif
+#elif defined(_WIN32) && !defined(WINRT)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
 #endif
 
 namespace opencv_test { namespace {
@@ -2069,15 +2081,88 @@ INSTANTIATE_TEST_CASE_P(/**/, Imgproc_WarpThreadCount, testing::Combine(
     testing::Values((int)WARP_OP_REMAP, (int)WARP_OP_AFFINE, (int)WARP_OP_PERSPECTIVE),
     testing::Values((int)INTER_NEAREST, (int)INTER_LINEAR)));
 
+struct GuardPageBuffer
+{
+    uchar* base = nullptr;
+    size_t page_size = 0;
+
+    GuardPageBuffer()
+    {
+#if !defined(_WIN32) && (defined(__unix__) || defined(__APPLE__)) && !defined(__EMSCRIPTEN__)
+        const long ps = sysconf(_SC_PAGESIZE);
+        if (ps > 0)
+        {
+            page_size = static_cast<size_t>(ps);
+            void* raw = mmap(nullptr, 2 * page_size, PROT_READ | PROT_WRITE,
+                             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (raw != MAP_FAILED)
+            {
+                base = static_cast<uchar*>(raw);
+                if (mprotect(base + page_size, page_size, PROT_NONE) != 0)
+                {
+                    munmap(base, 2 * page_size);
+                    base = nullptr;
+                }
+            }
+        }
+#elif defined(_WIN32) && !defined(WINRT)
+        SYSTEM_INFO si;
+        GetSystemInfo(&si);
+        page_size = static_cast<size_t>(si.dwPageSize);
+        if (page_size > 0)
+        {
+            base = static_cast<uchar*>(
+                VirtualAlloc(nullptr, 2 * page_size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+            DWORD old_protect = 0;
+            if (base && !VirtualProtect(base + page_size, page_size, PAGE_NOACCESS, &old_protect))
+            {
+                VirtualFree(base, 0, MEM_RELEASE);
+                base = nullptr;
+            }
+        }
+#endif
+    }
+
+    ~GuardPageBuffer()
+    {
+#if !defined(_WIN32) && (defined(__unix__) || defined(__APPLE__)) && !defined(__EMSCRIPTEN__)
+        if (base)
+            munmap(base, 2 * page_size);
+#elif defined(_WIN32) && !defined(WINRT)
+        if (base)
+            VirtualFree(base, 0, MEM_RELEASE);
+#endif
+    }
+
+    GuardPageBuffer(const GuardPageBuffer&) = delete;
+    GuardPageBuffer& operator=(const GuardPageBuffer&) = delete;
+
+    uchar* tail(size_t nbytes) const
+    {
+        return base && nbytes <= page_size ? base + page_size - nbytes : nullptr;
+    }
+};
+
 TEST(Imgproc_Warp, narrow_grayscale_linear_no_overread)
 {
+    GuardPageBuffer guard;
+#if (!defined(_WIN32) && (defined(__unix__) || defined(__APPLE__)) && !defined(__EMSCRIPTEN__)) || \
+    (defined(_WIN32) && !defined(WINRT))
+    if (!guard.base)
+        throw SkipTestException("Guard page allocation failed; skipping over-read test.");
+#endif
+
     constexpr int kDstRows = 4;
     constexpr int kDstCols = 16;
     for (int src_rows : {1, 2, 3, 4, 5})
     {
         for (int src_cols : {1, 2, 3, 4, 5, 6, 7})
         {
-            Mat src(src_rows, src_cols, CV_8UC1);
+            // Place src flush against an unreadable guard page so any SIMD over-read faults.
+            const size_t src_bytes = static_cast<size_t>(src_rows) * static_cast<size_t>(src_cols);
+            uchar* guarded_ptr = guard.tail(src_bytes);
+            Mat src = guarded_ptr ? Mat(src_rows, src_cols, CV_8UC1, guarded_ptr)
+                                  : Mat(src_rows, src_cols, CV_8UC1);
             for (int r = 0; r < src_rows; ++r)
             {
                 uchar* row = src.ptr<uchar>(r);
@@ -2135,6 +2220,71 @@ TEST(Imgproc_Warp, narrow_grayscale_linear_no_overread)
 }
 
 #if defined(__linux__) && INTPTR_MAX == INT64_MAX
+template <typename T>
+static void runWideStrideWarpCase(void* raw, size_t step, int type,
+                                  int src_rows, int src_cols, int dst_rows, int dst_cols,
+                                  const Mat& map_x, const Mat& map_y,
+                                  const Matx23d& M_affine, const Matx33d& M_persp)
+{
+    Mat src(src_rows, src_cols, type, raw, step);
+    const int cn = src.channels();
+    for (int r = 0; r < src_rows; ++r)
+    {
+        T* row = src.ptr<T>(r);
+        const int base_val = 40 + r * 80;
+        for (int c = 0; c < src_cols * cn; ++c)
+            row[c] = static_cast<T>(base_val + (c % cn));
+    }
+
+    auto check_linear = [&](const Mat& dst, const char* op) {
+        for (int c = 0; c < dst_cols; ++c)
+        {
+            for (int ch = 0; ch < cn; ++ch)
+            {
+                EXPECT_NEAR(static_cast<double>(dst.ptr<T>(0)[c * cn + ch]), 200.0 + ch, 1e-3)
+                    << op << " type=" << type << " step=" << step;
+                EXPECT_LE(std::fabs(static_cast<double>(dst.ptr<T>(1)[c * cn + ch]) - (160.0 + ch)), 1.0)
+                    << op << " type=" << type << " step=" << step;
+            }
+        }
+    };
+    auto check_nearest = [&](const Mat& dst, const char* op) {
+        for (int c = 0; c < dst_cols; ++c)
+        {
+            for (int ch = 0; ch < cn; ++ch)
+                EXPECT_NEAR(static_cast<double>(dst.ptr<T>(0)[c * cn + ch]), 200.0 + ch, 1e-3)
+                    << op << " type=" << type << " step=" << step;
+        }
+    };
+
+    for (AlgorithmHint hint : {ALGO_HINT_ACCURATE, ALGO_HINT_APPROX})
+    {
+        Mat dst;
+        remap(src, dst, map_x, map_y, INTER_LINEAR, BORDER_CONSTANT, Scalar(), hint);
+        check_linear(dst, "remap");
+
+        warpAffine(src, dst, M_affine, Size(dst_cols, dst_rows),
+                   INTER_LINEAR | WARP_INVERSE_MAP, BORDER_CONSTANT, Scalar(), hint);
+        check_linear(dst, "warpAffine");
+
+        warpPerspective(src, dst, M_persp, Size(dst_cols, dst_rows),
+                        INTER_LINEAR | WARP_INVERSE_MAP, BORDER_CONSTANT, Scalar(), hint);
+        check_linear(dst, "warpPerspective");
+    }
+
+    Mat nearest_dst;
+    remap(src, nearest_dst, map_x, map_y, INTER_NEAREST, BORDER_CONSTANT);
+    check_nearest(nearest_dst, "remap_nearest");
+
+    warpAffine(src, nearest_dst, M_affine, Size(dst_cols, dst_rows),
+               INTER_NEAREST | WARP_INVERSE_MAP, BORDER_CONSTANT);
+    check_nearest(nearest_dst, "warpAffine_nearest");
+
+    warpPerspective(src, nearest_dst, M_persp, Size(dst_cols, dst_rows),
+                    INTER_NEAREST | WARP_INVERSE_MAP, BORDER_CONSTANT);
+    check_nearest(nearest_dst, "warpPerspective_nearest");
+}
+
 TEST(Imgproc_Warp, wide_stride_no_int32_overflow)
 {
     constexpr int kSrcRows = 3;
@@ -2149,7 +2299,7 @@ TEST(Imgproc_Warp, wide_stride_no_int32_overflow)
     const Matx23d M_affine(0.0, 0.0, 2.0, 0.0, -0.5, 2.0);
     const Matx33d M_persp(0.0, 0.0, 2.0, 0.0, -0.5, 2.0, 0.0, 0.0, 1.0);
 
-    for (size_t step : {(size_t(1) << 30) + 64, (size_t(1) << 31) + 64})
+    for (size_t step : {(size_t(1) << 30) + 64, (size_t(1) << 31) + 64, (size_t(1) << 32) + 64})
     {
         const size_t total_bytes = static_cast<size_t>(kSrcRows) * step;
         void* raw = mmap(nullptr, total_bytes, PROT_READ | PROT_WRITE,
@@ -2164,64 +2314,18 @@ TEST(Imgproc_Warp, wide_stride_no_int32_overflow)
             ~MmapGuard() { munmap(ptr, len); }
         } guard{raw, total_bytes};
 
-        for (int type : {CV_8UC1, CV_8UC3})
-        {
-            Mat src(kSrcRows, kSrcCols, type, raw, step);
-            const int cn = src.channels();
-            for (int r = 0; r < kSrcRows; ++r)
-            {
-                uchar* row = src.ptr<uchar>(r);
-                const uchar base_val = static_cast<uchar>(40 + r * 80);
-                for (int c = 0; c < kSrcCols * cn; ++c)
-                    row[c] = static_cast<uchar>(base_val + (c % cn));
-            }
-
-            auto check_linear = [&](const Mat& dst, const char* op) {
-                for (int c = 0; c < kDstCols; ++c)
-                {
-                    for (int ch = 0; ch < cn; ++ch)
-                    {
-                        EXPECT_EQ(dst.ptr<uchar>(0)[c * cn + ch], 200 + ch) << op << " step=" << step;
-                        EXPECT_LE(std::abs(static_cast<int>(dst.ptr<uchar>(1)[c * cn + ch]) - (160 + ch)), 1)
-                            << op << " step=" << step;
-                    }
-                }
-            };
-            auto check_nearest = [&](const Mat& dst, const char* op) {
-                for (int c = 0; c < kDstCols; ++c)
-                {
-                    for (int ch = 0; ch < cn; ++ch)
-                        EXPECT_EQ(dst.ptr<uchar>(0)[c * cn + ch], 200 + ch) << op << " step=" << step;
-                }
-            };
-
-            for (AlgorithmHint hint : {ALGO_HINT_ACCURATE, ALGO_HINT_APPROX})
-            {
-                Mat dst;
-                remap(src, dst, map_x, map_y, INTER_LINEAR, BORDER_CONSTANT, Scalar(), hint);
-                check_linear(dst, "remap");
-
-                warpAffine(src, dst, M_affine, Size(kDstCols, kDstRows),
-                           INTER_LINEAR | WARP_INVERSE_MAP, BORDER_CONSTANT, Scalar(), hint);
-                check_linear(dst, "warpAffine");
-
-                warpPerspective(src, dst, M_persp, Size(kDstCols, kDstRows),
-                                INTER_LINEAR | WARP_INVERSE_MAP, BORDER_CONSTANT, Scalar(), hint);
-                check_linear(dst, "warpPerspective");
-            }
-
-            Mat nearest_dst;
-            remap(src, nearest_dst, map_x, map_y, INTER_NEAREST, BORDER_CONSTANT);
-            check_nearest(nearest_dst, "remap_nearest");
-
-            warpAffine(src, nearest_dst, M_affine, Size(kDstCols, kDstRows),
-                       INTER_NEAREST | WARP_INVERSE_MAP, BORDER_CONSTANT);
-            check_nearest(nearest_dst, "warpAffine_nearest");
-
-            warpPerspective(src, nearest_dst, M_persp, Size(kDstCols, kDstRows),
-                            INTER_NEAREST | WARP_INVERSE_MAP, BORDER_CONSTANT);
-            check_nearest(nearest_dst, "warpPerspective_nearest");
-        }
+        runWideStrideWarpCase<uchar>(raw, step, CV_8UC1, kSrcRows, kSrcCols, kDstRows, kDstCols,
+                                     map_x, map_y, M_affine, M_persp);
+        runWideStrideWarpCase<uchar>(raw, step, CV_8UC3, kSrcRows, kSrcCols, kDstRows, kDstCols,
+                                     map_x, map_y, M_affine, M_persp);
+        runWideStrideWarpCase<ushort>(raw, step, CV_16UC1, kSrcRows, kSrcCols, kDstRows, kDstCols,
+                                      map_x, map_y, M_affine, M_persp);
+        runWideStrideWarpCase<ushort>(raw, step, CV_16UC3, kSrcRows, kSrcCols, kDstRows, kDstCols,
+                                      map_x, map_y, M_affine, M_persp);
+        runWideStrideWarpCase<float>(raw, step, CV_32FC1, kSrcRows, kSrcCols, kDstRows, kDstCols,
+                                     map_x, map_y, M_affine, M_persp);
+        runWideStrideWarpCase<float>(raw, step, CV_32FC3, kSrcRows, kSrcCols, kDstRows, kDstCols,
+                                     map_x, map_y, M_affine, M_persp);
     }
 }
 #endif

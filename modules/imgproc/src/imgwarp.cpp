@@ -1544,12 +1544,15 @@ static bool ocl_remap(InputArray _src, OutputArray _dst, InputArray _map1, Input
 
 #endif
 
-static inline bool srcOffsetsFitInt32(size_t src_step, int src_rows, size_t elem_size)
+static inline bool srcOffsetsFitInt32(size_t src_step, int src_rows, size_t elem_size, size_t elem_size1)
 {
-    return src_rows > 0 &&
-           elem_size < static_cast<size_t>(INT_MAX) &&
-           src_step <= (static_cast<size_t>(INT_MAX) - elem_size) /
-                           static_cast<size_t>(src_rows);
+    if (src_rows <= 0 || elem_size1 == 0 || (src_step % elem_size1) != 0)
+        return false;
+    const size_t step_elems = src_step / elem_size1;
+    const size_t cn = elem_size / elem_size1;
+    return cn < static_cast<size_t>(INT_MAX) &&
+           step_elems <= (static_cast<size_t>(INT_MAX) - cn) /
+                             static_cast<size_t>(src_rows);
 }
 
 }
@@ -1618,7 +1621,7 @@ void cv::remap( InputArray _src, OutputArray _dst,
 
     int type = src.type(), depth = CV_MAT_DEPTH(type);
 
-    const bool src_offsets_fit_int32 = srcOffsetsFitInt32(src.step, src.rows, src.elemSize());
+    const bool src_offsets_fit_int32 = srcOffsetsFitInt32(src.step, src.rows, src.elemSize(), src.elemSize1());
 
     if (interpolation == INTER_NEAREST && map1.depth() == CV_32F && src_offsets_fit_int32) {
         const auto *src_data = src.ptr<const uchar>();
@@ -2423,7 +2426,7 @@ static void warpAffine(int src_type,
     Mat src(Size(src_width, src_height), src_type, const_cast<uchar*>(src_data), src_step);
     Mat dst(Size(dst_width, dst_height), src_type, dst_data, dst_step);
 
-    const bool src_offsets_fit_int32 = srcOffsetsFitInt32(src_step, src_height, CV_ELEM_SIZE(src_type));
+    const bool src_offsets_fit_int32 = srcOffsetsFitInt32(src_step, src_height, CV_ELEM_SIZE(src_type), CV_ELEM_SIZE1(src_type));
 
     if (interpolation == INTER_NEAREST && src_offsets_fit_int32) {
         switch (src_type) {
@@ -3017,7 +3020,7 @@ static void warpPerspective(int src_type,
 {
     CALL_HAL(warpPerspective, cv_hal_warpPerspective, src_type, src_data, src_step, src_width, src_height, dst_data, dst_step, dst_width, dst_height, M, interpolation, borderType, borderValue);
 
-    const bool src_offsets_fit_int32 = srcOffsetsFitInt32(src_step, src_height, CV_ELEM_SIZE(src_type));
+    const bool src_offsets_fit_int32 = srcOffsetsFitInt32(src_step, src_height, CV_ELEM_SIZE(src_type), CV_ELEM_SIZE1(src_type));
 
     if (interpolation == INTER_NEAREST) {
         if (src_offsets_fit_int32) {
