@@ -179,6 +179,12 @@ public:
 
     The copy operation may be overlapped with operations in other non-default streams if \p stream is
     not the default stream and \p dst is HostMem allocated with HostMem::PAGE_LOCKED option.
+
+    If \p arr is a UMat allocated by cv::cuda::getCudaAllocator() on the current device with an
+    up-to-date device copy, it is copied directly device-to-device on \p stream and must not be
+    modified until \p stream completes (overlapping ranges copy via a temporary buffer and wait for
+    \p stream). Any other UMat falls back to a temporary host mapping and waits for \p stream to
+    complete before returning.
     */
     CV_WRAP void upload(InputArray arr, Stream& stream);
 
@@ -196,6 +202,13 @@ public:
 
     The copy operation may be overlapped with operations in other non-default streams if \p stream is
     not the default stream and \p dst is HostMem allocated with HostMem::PAGE_LOCKED option.
+
+    If \p dst is a UMat allocated by cv::cuda::getCudaAllocator() on the current device without an
+    active host mapping or user-allocated storage (and either has an up-to-date device copy or covers
+    the whole backing buffer), it is copied directly device-to-device on \p stream and must not be
+    read or modified until \p stream completes (overlapping ranges copy via a temporary buffer and
+    wait for \p stream). Any other UMat falls back to a temporary host mapping and waits for
+    \p stream to complete before returning.
     */
     CV_WRAP void download(OutputArray dst, Stream& stream) const;
 

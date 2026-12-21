@@ -288,8 +288,15 @@ namespace
         if (async && stream != 0)
             orderStreamAfterDefault(stream);
 
-        const size_t widthBytes = static_cast<size_t>(cols) * CV_ELEM_SIZE(type);
         const size_t height = static_cast<size_t>(rows);
+        if (dst == src && (height == 1 || dpitch == spitch))
+        {
+            if (!async)
+                CV_CUDEV_SAFE_CALL( cudaStreamSynchronize(stream) );
+            return;
+        }
+
+        const size_t widthBytes = static_cast<size_t>(cols) * CV_ELEM_SIZE(type);
         const size_t srcSpan = (height - 1) * spitch + widthBytes;
         const size_t dstSpan = (height - 1) * dpitch + widthBytes;
         if (rangesOverlap(dst, dstSpan, src, srcSpan))
@@ -338,15 +345,6 @@ namespace
         const size_t spitch = height > 1 ? u.step.p[0] : widthBytes;
         const size_t dpitch = height > 1 ? dst.step : widthBytes;
 
-        if (dst.data == srcPtr && (height == 1 || dpitch == spitch))
-        {
-            if (async && stream != 0)
-                orderStreamAfterDefault(stream);
-            else if (!async)
-                CV_CUDEV_SAFE_CALL( cudaStreamSynchronize(stream) );
-            return true;
-        }
-
         copyDeviceToDevice2D(dst.data, dpitch, srcPtr, spitch, dst.rows, dst.cols, dst.type(), stream, async);
         return true;
     }
@@ -393,17 +391,7 @@ namespace
         const size_t spitch = height > 1 ? src.step : widthBytes;
         const size_t dpitch = height > 1 ? dst.step.p[0] : widthBytes;
 
-        if (dstPtr == src.data && (height == 1 || dpitch == spitch))
-        {
-            if (async && stream != 0)
-                orderStreamAfterDefault(stream);
-            else if (!async)
-                CV_CUDEV_SAFE_CALL( cudaStreamSynchronize(stream) );
-        }
-        else
-        {
-            copyDeviceToDevice2D(dstPtr, dpitch, src.data, spitch, src.rows, src.cols, src.type(), stream, async);
-        }
+        copyDeviceToDevice2D(dstPtr, dpitch, src.data, spitch, src.rows, src.cols, src.type(), stream, async);
 
         {
             UMatDataAutoLock autolock(dst.u);
