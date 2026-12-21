@@ -214,9 +214,10 @@ static bool calc_new_start(vector<ApproxItem>& ares, size_t& res)
     {
         // find first non-removed element from the start
         i1 = get_next_idx(ares, 0);
-        // append first item to the end
+        // move first item to the end
         ares.push_back(ares[0]);
         (ares.end() - 1)->removed = false;
+        ares[0].removed = true;
     }
     res = i1;
     return true;

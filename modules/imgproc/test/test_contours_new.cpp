@@ -71,6 +71,28 @@ inline static void drawContours(Mat& img,
 }
 
 #if CHECK_OLD
+// Checks that 'vertices' appear along the closed 'boundary' in the same order,
+// going around it at most once. The walk can start at any occurrence of the
+// first vertex, because a 1-pixel-wide boundary visits some points twice.
+static bool followsBoundaryOrder(const vector<Point>& vertices, const vector<Point>& boundary)
+{
+    const size_t n = boundary.size();
+    for (size_t start = 0; start < n; ++start)
+    {
+        if (boundary[start] != vertices[0])
+            continue;
+        size_t matched = 1;
+        for (size_t step = 1; step < n && matched < vertices.size(); ++step)
+        {
+            if (boundary[(start + step) % n] == vertices[matched])
+                ++matched;
+        }
+        if (matched == vertices.size())
+            return true;
+    }
+    return false;
+}
+
 static void checkLegacyContours(const Mat& image, const vector<vector<Point>>& contours,
                                 const vector<Vec4i>& hierarchy, int mode, int method)
 {
@@ -92,6 +114,7 @@ static void checkLegacyContours(const Mat& image, const vector<vector<Point>>& c
         ASSERT_EQ(reference.size(), boundary.size());
         EXPECT_MAT_NEAR(Mat(boundaryHierarchy), Mat(hierarchy), 0);
     }
+    size_t vertexCount = 0, boundaryCount = 0;
     for (size_t i = 0; i < contours.size(); ++i)
     {
         SCOPED_TRACE(format("contour = %zu", i));
@@ -108,7 +131,16 @@ static void checkLegacyContours(const Mat& image, const vector<vector<Point>>& c
                 EXPECT_TRUE(std::find(boundary[i].begin(), boundary[i].end(), point) != boundary[i].end())
                     << "Point " << point << " is not on the unapproximated boundary";
             }
+            EXPECT_TRUE(followsBoundaryOrder(contours[i], boundary[i]))
+                << "Vertices do not follow the unapproximated boundary order";
+            vertexCount += contours[i].size();
+            boundaryCount += boundary[i].size();
         }
+    }
+    if (!exact)
+    {
+        // The test images contain large shapes, so TC89_L1 must drop some boundary points.
+        EXPECT_LT(vertexCount, boundaryCount);
     }
 }
 #endif
