@@ -62,7 +62,7 @@ def main():
         if os.path.isfile(mask):
             expanded_names.append(mask)  # literal path, may contain glob characters
             continue
-        matches = sorted(glob(mask))
+        matches = [path for path in sorted(glob(mask)) if os.path.isfile(path)]
         if matches:
             expanded_names.extend(matches)
         elif not any(ch in mask for ch in '*?['):
