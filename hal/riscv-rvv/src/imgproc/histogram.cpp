@@ -222,7 +222,7 @@ int calc_hist(const uchar* src_data, size_t src_step, int src_type, int src_widt
 
                     auto m0 = __riscv_vmflt(v, v0_lo, vl);
                     auto m1 = __riscv_vmfge(v, v0_hi, vl);
-                    auto m = __riscv_vmor(__riscv_vmor(m0, m1, vl), __riscv_vmfne(v, v, vl), vl);
+                    auto m = __riscv_vmor(m0, m1, vl);
 
                     auto fidx = __riscv_vfadd(__riscv_vfmul(v, a, vl), b, vl);
                     auto idx = __riscv_vfncvt_rtz_x(fidx, vl);
@@ -248,7 +248,7 @@ int calc_hist(const uchar* src_data, size_t src_step, int src_type, int src_widt
 
                     auto m0 = __riscv_vmflt(v, v0_lo, vl);
                     auto m1 = __riscv_vmfge(v, v0_hi, vl);
-                    auto m = __riscv_vmor(__riscv_vmor(m0, m1, vl), __riscv_vmfne(v, v, vl), vl);
+                    auto m = __riscv_vmor(m0, m1, vl);
 
                     auto fidx = __riscv_vfadd(__riscv_vfmul(v, a, vl), b, vl);
                     auto idx = __riscv_vfncvt_rtz_x(fidx, vl);
