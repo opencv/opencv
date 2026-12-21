@@ -1212,10 +1212,24 @@ static inline void lutRun(const T* src, R* dst, const R (*tab)[256], size_t npix
 // x*ch is exact, and fuses x*cm in: fma(x, cm, x*ch). Tier 2 takes p = x*hi rounded and sums the exact
 // residual p - x*hi with x*mid before adding it to p, which keeps about 2^-47 relative precision; its
 // constants arrive negated (-hi, -mid), so each step is one fma.
-template<int tier>
-static inline v_float32 mulF32(const v_float32& x, const v_float32& k0, const v_float32& k1)
+// With rev it is c/x in two forms: q = hi/x, and q corrected by the exact residual hi - q*x plus mid,
+// divided by x through q/hi (k2 = 1/hi). k3 is the result for x == 0.
+template<int tier, bool rev>
+static inline v_float32 mulF32(const v_float32& x, const v_float32& k0, const v_float32& k1,
+                               const v_float32& k2, const v_float32& k3)
 {
-    if constexpr (tier == 0)
+    if constexpr (rev)
+    {
+        const v_float32 z = vx_setzero_f32();
+        v_float32 q = v_div(k0, x);
+        if constexpr (tier != 0)
+        {
+            const v_float32 e = v_fma(q, v_sub(z, x), k0);      // hi - q*x
+            q = v_fma(v_add(e, k1), v_mul(q, k2), q);
+        }
+        return v_select(v_eq(x, z), k3, q);
+    }
+    else if constexpr (tier == 0)
         return v_mul(x, k0);
     else if constexpr (tier == 1)
         return v_fma(x, k1, v_mul(x, k0));
@@ -1228,49 +1242,60 @@ static inline v_float32 mulF32(const v_float32& x, const v_float32& k0, const v_
     }
 }
 
-// The two f32 constants of a tier for the scalar c and an operand of T.
-template<int tier, typename T>
-static inline void mulConsts(double c, float& k0, float& k1)
+// The f32 constants of a tier for the scalar c and an operand of T; zero is the result for x == 0 (rev).
+template<int tier, bool rev, typename T>
+static inline void mulConsts(double c, float zero, float* k)
 {
     const float hi = (float)c;
-    if constexpr (tier == 1)
+    const float mid = (float)(c - (double)hi);
+    k[0] = hi;
+    k[1] = mid;
+    k[2] = k[3] = 0.f;
+    if constexpr (rev)
+    {
+        k[2] = 1.f / hi;
+        k[3] = zero;
+    }
+    else if constexpr (tier == 1)
     {
         int e = 0;
         const double m = std::frexp(c, &e);                         // c = m * 2^e, 0.5 <= |m| < 1
         const int keep = 24 - 8*(int)sizeof(T);                      // mantissa bits of ch
         const double ch = std::ldexp(std::nearbyint(std::ldexp(m, keep)), e - keep);
-        k0 = (float)ch;
-        k1 = (float)(c - ch);
+        k[0] = (float)ch;
+        k[1] = (float)(c - ch);
     }
-    else
+    else if constexpr (tier == 2)
     {
-        const float mid = (float)(c - (double)hi);
-        k0 = tier == 2 ? -hi : hi;
-        k1 = tier == 2 ? -mid : mid;
+        k[0] = -hi;
+        k[1] = -mid;
     }
 }
 
-// The f32 product of the whole 8- or 16-bit input domain xs[0..n) into out, as R.
-template<int tier, typename T, typename R>
-static void mulDomain(const T* xs, int n, R* out, float k0, float k1)
+// The f32 result of the whole 8- or 16-bit input domain xs[0..n) into out, as R.
+template<int tier, bool rev, typename T, typename R>
+static void mulDomain(const T* xs, int n, R* out, double c, float zero)
 {
     const int VL = VTraits<v_float32>::vlanes();
-    const v_float32 v0 = vx_setall_f32(k0), v1 = vx_setall_f32(k1);
+    float k[4];
+    mulConsts<tier, rev, T>(c, zero, k);
+    const v_float32 v0 = vx_setall_f32(k[0]), v1 = vx_setall_f32(k[1]), v2 = vx_setall_f32(k[2]),
+                    v3 = vx_setall_f32(k[3]);
     for (int i = 0; i < n; i += 4*VL)
     {
         v_float32 a0, a1, a2, a3;
         vx_load_pair_as(xs + i, a0, a1);
         vx_load_pair_as(xs + i + 2*VL, a2, a3);
-        mixedStore4(out + i, mulF32<tier>(a0, v0, v1), mulF32<tier>(a1, v0, v1),
-                    mulF32<tier>(a2, v0, v1), mulF32<tier>(a3, v0, v1), false);
+        mixedStore4(out + i, mulF32<tier, rev>(a0, v0, v1, v2, v3), mulF32<tier, rev>(a1, v0, v1, v2, v3),
+                    mulF32<tier, rev>(a2, v0, v1, v2, v3), mulF32<tier, rev>(a3, v0, v1, v2, v3), false);
     }
 }
 
-// Lowest tier whose f32 product reproduces, for every channel, the exact result ref(c) over the whole
+// Lowest tier whose f32 form reproduces, for every channel, the exact result ref(c) over the whole
 // input domain of T (n = 256 or 65536 values), or -1. The domain is exhausted, so a tier that passes
-// is identical to the scalar expression for every input.
-template<typename T, typename R, class RefFn>
-static int mulPickTier(int n, int cn, const double* sc, RefFn ref)
+// is identical to the scalar expression for every input. zero[c] receives ref(c)[0], the result for 0.
+template<bool rev, typename T, typename R, class RefFn>
+static int mulPickTier(int n, int cn, const double* sc, float* zero, RefFn ref)
 {
     if (n % (4*VTraits<v_float32>::vlanes()) != 0)
         return -1;
@@ -1278,52 +1303,53 @@ static int mulPickTier(int n, int cn, const double* sc, RefFn ref)
     AutoBuffer<R> chk(n);
     for (int i = 0; i < n; i++)
         xs[i] = (T)(typename std::make_unsigned<T>::type)i;
-    bool ok[3] = { true, true, true };
+    bool ok[3] = { true, true, !rev };
     for (int c = 0; c < cn; c++)
     {
         const R* r = ref(c);
-        float k0, k1;
+        zero[c] = (float)r[0];
         if (ok[0])
         {
-            mulConsts<0, T>(sc[c], k0, k1);
-            mulDomain<0>(xs.data(), n, chk.data(), k0, k1);
+            mulDomain<0, rev>(xs.data(), n, chk.data(), sc[c], zero[c]);
             ok[0] = std::memcmp(chk.data(), r, n*sizeof(R)) == 0;
         }
         if (ok[1])
         {
-            mulConsts<1, T>(sc[c], k0, k1);
-            mulDomain<1>(xs.data(), n, chk.data(), k0, k1);
+            mulDomain<1, rev>(xs.data(), n, chk.data(), sc[c], zero[c]);
             ok[1] = std::memcmp(chk.data(), r, n*sizeof(R)) == 0;
         }
-        if (ok[2])
+        if constexpr (!rev)
         {
-            mulConsts<2, T>(sc[c], k0, k1);
-            mulDomain<2>(xs.data(), n, chk.data(), k0, k1);
-            ok[2] = std::memcmp(chk.data(), r, n*sizeof(R)) == 0;
+            if (ok[2])
+            {
+                mulDomain<2, rev>(xs.data(), n, chk.data(), sc[c], zero[c]);
+                ok[2] = std::memcmp(chk.data(), r, n*sizeof(R)) == 0;
+            }
         }
     }
     return ok[0] ? 0 : ok[1] ? 1 : ok[2] ? 2 : -1;
 }
 
-// Multiply a 8/16-bit array by the verified f32 product. bcast: one scalar, `height` rows of `width`
+// Run the verified f32 form over a 8/16-bit array. bcast: one scalar, `height` rows of `width`
 // elements; otherwise `cn` scalars repeat over the flat array of width*height elements. Processes whole
 // blocks and returns the number of elements done; tail(src, dst, count) finishes a row's remainder
 // (bcast), and the caller finishes the flat remainder (pattern).
-template<int tier, typename T, typename R, class Tail>
-static size_t mulRun(const T* src0, R* dst, const double* sc, int cn, bool bcast,
+template<int tier, bool rev, typename T, typename R, class Tail>
+static size_t mulRun(const T* src0, R* dst, const double* sc, const float* zero, int cn, bool bcast,
                      int width, int height, size_t s0y, size_t dsty, Tail tail)
 {
     const int VL = VTraits<v_float32>::vlanes();
     const int BL = 4*VL;
     constexpr int MAXVL = VTraits<v_float32>::max_nlanes;
-    float k0[4], k1[4];
+    float k[4][4];
     for (int c = 0; c < cn; c++)
-        mulConsts<tier, T>(sc[c], k0[c], k1[c]);
+        mulConsts<tier, rev, T>(sc[c], zero[c], k[c]);
     if (bcast)
     {
         if (width < BL)
             return 0;
-        const v_float32 v0 = vx_setall_f32(k0[0]), v1 = vx_setall_f32(k1[0]);
+        const v_float32 v0 = vx_setall_f32(k[0][0]), v1 = vx_setall_f32(k[0][1]), v2 = vx_setall_f32(k[0][2]),
+                        v3 = vx_setall_f32(k[0][3]);
         for (int y = 0; y < height; y++, src0 += s0y, dst += dsty)
         {
             int x = 0;
@@ -1332,8 +1358,8 @@ static size_t mulRun(const T* src0, R* dst, const double* sc, int cn, bool bcast
                 v_float32 a0, a1, a2, a3;
                 vx_load_pair_as(src0 + x, a0, a1);
                 vx_load_pair_as(src0 + x + 2*VL, a2, a3);
-                mixedStore4(dst + x, mulF32<tier>(a0, v0, v1), mulF32<tier>(a1, v0, v1),
-                            mulF32<tier>(a2, v0, v1), mulF32<tier>(a3, v0, v1), false);
+                mixedStore4(dst + x, mulF32<tier, rev>(a0, v0, v1, v2, v3), mulF32<tier, rev>(a1, v0, v1, v2, v3),
+                            mulF32<tier, rev>(a2, v0, v1, v2, v3), mulF32<tier, rev>(a3, v0, v1, v2, v3), false);
             }
             tail(src0 + x, dst + x, width - x);
         }
@@ -1341,37 +1367,39 @@ static size_t mulRun(const T* src0, R* dst, const double* sc, int cn, bool bcast
     }
 
     // per-channel pattern over the flat array: 12 vectors hold a whole number of periods
-    float b0[MAXVL*12], b1[MAXVL*12];
+    float buf[4][MAXVL*12];
     const int chunk = VL*12;
-    for (int i = 0; i < chunk; i++) { b0[i] = k0[i % cn]; b1[i] = k1[i % cn]; }
+    for (int j = 0; j < 4; j++)
+        for (int i = 0; i < chunk; i++)
+            buf[j][i] = k[i % cn][j];
     const size_t total = (size_t)width*height;
     size_t i = 0;
     for (; i + chunk <= total; i += chunk)
-        for (int k = 0; k < 3; k++)
+        for (int b = 0; b < 3; b++)
         {
-            v_float32 a0, a1, a2, a3;
-            vx_load_pair_as(src0 + i + k*BL, a0, a1);
-            vx_load_pair_as(src0 + i + k*BL + 2*VL, a2, a3);
-            const float* p0 = b0 + k*BL;
-            const float* p1 = b1 + k*BL;
-            mixedStore4(dst + i + k*BL,
-                        mulF32<tier>(a0, vx_load(p0), vx_load(p1)),
-                        mulF32<tier>(a1, vx_load(p0 + VL), vx_load(p1 + VL)),
-                        mulF32<tier>(a2, vx_load(p0 + 2*VL), vx_load(p1 + 2*VL)),
-                        mulF32<tier>(a3, vx_load(p0 + 3*VL), vx_load(p1 + 3*VL)), false);
+            v_float32 a[4];
+            vx_load_pair_as(src0 + i + b*BL, a[0], a[1]);
+            vx_load_pair_as(src0 + i + b*BL + 2*VL, a[2], a[3]);
+            for (int v = 0; v < 4; v++)
+            {
+                const int o = b*BL + v*VL;
+                a[v] = mulF32<tier, rev>(a[v], vx_load(buf[0] + o), vx_load(buf[1] + o),
+                                         vx_load(buf[2] + o), vx_load(buf[3] + o));
+            }
+            mixedStore4(dst + i + b*BL, a[0], a[1], a[2], a[3], false);
         }
     return i;
 }
 
-template<typename T, typename R, class Tail>
-static size_t mulFast(int tier, const T* src0, R* dst, const double* sc, int cn, bool bcast,
+template<bool rev, typename T, typename R, class Tail>
+static size_t mulFast(int tier, const T* src0, R* dst, const double* sc, const float* zero, int cn, bool bcast,
                       int width, int height, size_t s0y, size_t dsty, Tail tail)
 {
     switch (tier)
     {
-    case 0: return mulRun<0>(src0, dst, sc, cn, bcast, width, height, s0y, dsty, tail);
-    case 1: return mulRun<1>(src0, dst, sc, cn, bcast, width, height, s0y, dsty, tail);
-    case 2: return mulRun<2>(src0, dst, sc, cn, bcast, width, height, s0y, dsty, tail);
+    case 0: return mulRun<0, rev>(src0, dst, sc, zero, cn, bcast, width, height, s0y, dsty, tail);
+    case 1: return mulRun<1, rev>(src0, dst, sc, zero, cn, bcast, width, height, s0y, dsty, tail);
+    case 2: return mulRun<2, rev>(src0, dst, sc, zero, cn, bcast, width, height, s0y, dsty, tail);
     default: return 0;
     }
 }
@@ -1386,11 +1414,11 @@ static int mixedKernel(const void*, size_t, size_t, const void*, size_t, size_t,
 // scalar on this thread; the outcome, including "no tier", is then remembered, so a repeated call does
 // not verify again. Returns -1 while the f64 path should run.
 template<typename T, typename W, typename R, class Op, typename Wvec, bool simd>
-static int mul16Tier(const double* sc, const double* kc, int cn, size_t count)
+static int mul16Tier(const double* sc, const double* kc, float* zero, int cn, size_t count)
 {
     constexpr int N = 65536;
     constexpr size_t VERIFY_AFTER = 131072;
-    struct Memo { double sc[4]; int cn = 0; int tier = -1; size_t seen = 0; bool known = false; };
+    struct Memo { double sc[4]; float zero[4]; int cn = 0; int tier = -1; size_t seen = 0; bool known = false; };
     static thread_local Memo memo;
     static thread_local bool verifying = false;     // the reference run below must take the f64 path
     if (verifying)
@@ -1404,7 +1432,10 @@ static int mul16Tier(const double* sc, const double* kc, int cn, size_t count)
         memo.known = false;
     }
     if (memo.known)
+    {
+        std::memcpy(zero, memo.zero, cn*sizeof(float));
         return memo.tier;
+    }
     memo.seen += count;
     if (memo.seen < VERIFY_AFTER)
         return -1;
@@ -1413,16 +1444,40 @@ static int mul16Tier(const double* sc, const double* kc, int cn, size_t count)
     for (int i = 0; i < N; i++)
         xs[i] = (T)(ushort)i;
     verifying = true;
-    memo.tier = mulPickTier<T, R>(N, cn, kc, [&](int c) {
+    memo.tier = mulPickTier<std::is_same_v<Op, EwRDiv>, T, R>(N, cn, kc, memo.zero, [&](int c) {
         mixedKernel<T, W, R, Op, Wvec, simd>(xs.data(), 0, 1, sc + c, 0, 0, nullptr, 0, 0, ref.data(), 0, N, 1,
                                              nullptr, 0, nullptr);
         return ref.data();
     });
     verifying = false;
     memo.known = true;
+    std::memcpy(zero, memo.zero, cn*sizeof(float));
     return memo.tier;
 }
 #endif
+
+// array / scalar in f64 without a division per element: with y = 1/c rounded to nearest, q0 = x*y
+// corrected once by the exact residual, fma(x - c*q0, y, q0), is the correctly rounded x/c (Markstein;
+// Brisebarre, Muller and Raina, "Accelerating correctly rounded floating-point division when the divisor
+// is known in advance", IEEE TC 2004). It pays off where f64 division is slow (x86); on AArch64 the
+// divide instruction is faster than the three operations. It needs a fused multiply-add, a significand of c that is not all
+// ones, and no overflow or underflow on the way, which divisorFitsReciprocal checks.
+#if CV_SIMD_64F && CV_FMA3
+static inline v_float64 divKnown(const v_float64& x, const v_float64& c, const v_float64& y)
+{
+    const v_float64 q = v_mul(x, y);
+    const v_float64 r = v_fma(v_sub(vx_setzero_f64(), c), q, x);
+    return v_fma(r, y, q);
+}
+#define EW_HAVE_DIV_KNOWN 1
+#endif
+
+static inline bool divisorFitsReciprocal(double c)
+{
+    int e = 0;
+    const double m = std::frexp(std::abs(c), &e);
+    return e > -500 && e < 500 && c != 0 && std::ldexp(m, 53) != 9007199254740991.0;
+}
 
 template<typename T, typename W, typename R, class Op, typename Wvec, bool simd>
 static int mixedKernel(const void* src0_, size_t s0y, size_t s0x,
@@ -1461,19 +1516,20 @@ static int mixedKernel(const void* src0_, size_t s0y, size_t s0x,
     EW_TRY_COLLAPSE(2);
     int y = 0;
 
-    // 8- and 16-bit source with an f64 work type (multiply): the input domain is only 256 or 65536
-    // values. An f32 product that reproduces the exact scalar expression over the whole domain is
-    // identical to it for every input, so use it when one exists. 8-bit sources fall back to the
-    // table of exact results itself.
+    // 8- and 16-bit source with an f64 work type (multiply, divide): the input domain is only 256 or 65536
+    // values. An f32 form that reproduces the exact scalar expression over the whole domain is identical
+    // to it for every input, so use it when one exists. 8-bit sources fall back to the table of exact
+    // results itself.
     if constexpr (sizeof(T) <= 2 && sizeof(W) == 8)
     {
         const bool pattern = s1x == 1 && s1y == 0 && width <= 4 && height > 1 &&
                              s0y == (size_t)width && dsty == (size_t)width;
         const bool bcast = s1x == 0 && s0x == 1;
         const size_t total = (size_t)width*height;
-        // multiply and divide are a product with a constant (c, or 1/c), the form the f32 path computes
-        constexpr bool mulLike = std::is_same_v<Op, EwMul> || std::is_same_v<Op, EwDivFlt>;
-        if ((bcast || pattern) && total >= (sizeof(T) == 1 ? 2048u : (mulLike ? 4096u : (size_t)-1)))
+        // x*c and x/c (= x*(1/c)) are a product with a constant; c/x is the reversed form
+        constexpr bool rev = std::is_same_v<Op, EwRDiv>;
+        constexpr bool hasF32 = rev || std::is_same_v<Op, EwMul> || std::is_same_v<Op, EwDivFlt>;
+        if ((bcast || pattern) && total >= (sizeof(T) == 1 ? 2048u : (hasF32 ? 4096u : (size_t)-1)))
         {
             const int cn = bcast ? 1 : width;
             size_t done = 0;
@@ -1492,11 +1548,17 @@ static int mixedKernel(const void* src0_, size_t s0y, size_t s0x,
                     mixedKernel<T, W, R, Op, Wvec, simd>(xs, 0, 1, src1 + c, 0, 0, nullptr, 0, 0, tab[c], 0, 256, 1,
                                                          nullptr, 0, nullptr);
 #if (CV_SIMD || CV_SIMD_SCALABLE)
-                if constexpr (mulLike)
+#if CV_NEON && CV_NEON_AARCH64
+                const bool tableIsFaster = sizeof(R) == 1 && cn == 1;      // tbl looks up 16 bytes at once
+#else
+                const bool tableIsFaster = false;
+#endif
+                if (hasF32 && !tableIsFaster)
                 {
-                    const int tier = mulPickTier<T, R>(256, cn, kc, [&](int c) { return tab[c]; });
-                    done = mulFast(tier, src0, dst, kc, cn, bcast, width, height, s0y, dsty,
-                                   [&](const T* s, R* d, int n) { lutRun<T, R, 1>(s, d, tab, (size_t)n); });
+                    float zero[4];
+                    const int tier = mulPickTier<rev, T, R>(256, cn, kc, zero, [&](int c) { return tab[c]; });
+                    done = mulFast<rev>(tier, src0, dst, kc, zero, cn, bcast, width, height, s0y, dsty,
+                                        [&](const T* s, R* d, int n) { lutRun<T, R, 1>(s, d, tab, (size_t)n); });
                 }
 #endif
                 if (done == total)
@@ -1520,12 +1582,13 @@ static int mixedKernel(const void* src0_, size_t s0y, size_t s0x,
                 return 0;
             }
 #if (CV_SIMD || CV_SIMD_SCALABLE)
-            else if constexpr (mulLike)
+            else if constexpr (hasF32)
             {
-                const int tier = mul16Tier<T, W, R, Op, Wvec, simd>(src1, kc, cn, total);
+                float zero[4];
+                const int tier = mul16Tier<T, W, R, Op, Wvec, simd>(src1, kc, zero, cn, total);
                 if (tier >= 0)
                 {
-                    done = mulFast(tier, src0, dst, kc, cn, bcast, width, height, s0y, dsty,
+                    done = mulFast<rev>(tier, src0, dst, kc, zero, cn, bcast, width, height, s0y, dsty,
                                    [&](const T* s, R* d, int n) {
                                        for (int i = 0; i < n; i++)
                                            d[i] = saturate_cast<R>(Op::scl((W)s[i], src1[0], W(1)));
@@ -1553,6 +1616,11 @@ static int mixedKernel(const void* src0_, size_t s0y, size_t s0x,
         // the last block backs off to the row end (overlapping the previous one) unless dst aliases src0
         const bool tail_trick = width >= BL && (const void*)src0_ != dst_;
 
+#ifdef EW_HAVE_DIV_KNOWN
+        constexpr bool knownDivisor = std::is_same_v<Op, EwDivFlt> && std::is_same_v<Wvec, v_float64>;
+#else
+        constexpr bool knownDivisor = false;
+#endif
         if (s0x == 1 && s1x == 1 && s1y == 0 && width <= 4 && height > 1 &&
             s0y == (size_t)width && dsty == (size_t)width)
         {
@@ -1563,6 +1631,14 @@ static int mixedKernel(const void* src0_, size_t s0y, size_t s0x,
             const int ewidth = VL*12;
             for (int i = 0; i < ewidth; i++) scbuf[i] = src1[i % width];
             const int dy = ewidth / width;
+            [[maybe_unused]] W ybuf[MAXVL*12];
+            [[maybe_unused]] bool useRecip = false;
+            if constexpr (knownDivisor)
+            {
+                useRecip = true;
+                for (int i = 0; i < width; i++) useRecip = useRecip && divisorFitsReciprocal((double)src1[i]);
+                for (int i = 0; i < ewidth; i++) ybuf[i] = (W)1 / scbuf[i];
+            }
             for (; y + dy <= height; y += dy, src0 += s0y*dy, dst += dsty*dy)
                 for (int k = 0; k < 3; k++)
                 {
@@ -1570,6 +1646,21 @@ static int mixedKernel(const void* src0_, size_t s0y, size_t s0x,
                     vx_load_pair_as(src0 + k*BL, a0, a1);
                     vx_load_pair_as(src0 + k*BL + 2*VL, a2, a3);
                     const W* sc = scbuf + k*BL;
+#ifdef EW_HAVE_DIV_KNOWN
+                    if constexpr (knownDivisor)
+                    {
+                        if (useRecip)
+                        {
+                            const W* rc = ybuf + k*BL;
+                            mixedStore4(dst + k*BL,
+                                        divKnown(a0, vx_load(sc), vx_load(rc)),
+                                        divKnown(a1, vx_load(sc + VL), vx_load(rc + VL)),
+                                        divKnown(a2, vx_load(sc + 2*VL), vx_load(rc + 2*VL)),
+                                        divKnown(a3, vx_load(sc + 3*VL), vx_load(rc + 3*VL)), clamp);
+                            continue;
+                        }
+                    }
+#endif
                     mixedStore4(dst + k*BL, Op::vec(a0, vx_load(sc)), Op::vec(a1, vx_load(sc + VL)),
                                 Op::vec(a2, vx_load(sc + 2*VL)), Op::vec(a3, vx_load(sc + 3*VL)), clamp);
                 }
@@ -1577,6 +1668,14 @@ static int mixedKernel(const void* src0_, size_t s0y, size_t s0x,
         else if (s0x == 1 && (s1x == 0 || s1x == 1))
         {
             Wvec b0 = v_setall_<Wvec>(src1[0]);
+            [[maybe_unused]] Wvec y0 = b0;
+            [[maybe_unused]] bool useRecip = false;
+            if constexpr (knownDivisor)
+            {
+                useRecip = s1x == 0 && s1y == 0 && divisorFitsReciprocal((double)src1[0]);
+                if (useRecip)
+                    y0 = v_setall_<Wvec>((W)1 / src1[0]);
+            }
             for (; y < height; y++, src0 += s0y, src1 += s1y, dst += dsty)
             {
                 int x = 0;
@@ -1586,6 +1685,17 @@ static int mixedKernel(const void* src0_, size_t s0y, size_t s0x,
                     Wvec a0, a1, a2, a3;
                     vx_load_pair_as(src0 + x, a0, a1);
                     vx_load_pair_as(src0 + x + 2*VL, a2, a3);
+#ifdef EW_HAVE_DIV_KNOWN
+                    if constexpr (knownDivisor)
+                    {
+                        if (useRecip)
+                        {
+                            mixedStore4(dst + x, divKnown(a0, b0, y0), divKnown(a1, b0, y0),
+                                        divKnown(a2, b0, y0), divKnown(a3, b0, y0), clamp);
+                            continue;
+                        }
+                    }
+#endif
                     if (s1x == 0)
                         mixedStore4(dst + x, Op::vec(a0, b0), Op::vec(a1, b0), Op::vec(a2, b0), Op::vec(a3, b0), clamp);
                     else
