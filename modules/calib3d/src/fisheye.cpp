@@ -951,6 +951,11 @@ void cv::fisheye::initUndistortRectifyMap( InputArray K, InputArray D, InputArra
 
             if( m1type == CV_16SC2 )
             {
+                // clamp before rounding: cvRound of inf (or of anything past the int range) is platform
+                // dependent, INT_MIN on x86 but -1 on ARM64, and -1 lands next to pixel (0, 0)
+                const double lim = std::numeric_limits<short>::max();
+                u = std::min(std::max(u, -lim), lim);
+                v = std::min(std::max(v, -lim), lim);
                 int iu = cv::saturate_cast<int>(u*static_cast<double>(cv::INTER_TAB_SIZE));
                 int iv = cv::saturate_cast<int>(v*static_cast<double>(cv::INTER_TAB_SIZE));
                 // saturate, so invalid (infinite) entries stay outside the image instead of wrapping to (0, 0)
