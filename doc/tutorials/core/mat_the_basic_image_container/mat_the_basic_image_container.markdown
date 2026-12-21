@@ -293,27 +293,11 @@ as `MatShape{5}`. `dims` and `rows` are 1, while `cols` and `total()` are N for 
 
 The following example demonstrates both forms:
 
-@code{.cpp}
-#include <opencv2/core.hpp>
+@snippet mat_the_basic_image_container.cpp mat-0d-1d
 
-void example_0d_1d()
-{
-    // 0D Mat (scalar)
-    cv::Mat scalar(cv::MatShape::scalar(), CV_32F);
-    scalar.at<float>() = 3.14f;
-
-    // 1D Mat with five elements
-    cv::Mat vector = cv::Mat::ones(cv::MatShape{5}, CV_32F);
-
-    // Access elements of the 1D Mat
-    for (int i = 0; i < vector.total(); ++i)
-        vector.at<float>(i) = static_cast<float>(i);
-}
-@endcode
-
-Use `Mat::empty()` to distinguish an empty matrix from a scalar.
-For a scalar, `dims` is 0 and `total()` is 1. For a one-dimensional
-matrix, `dims` is 1.
+@note A default-constructed `Mat()` also has `dims == 0`, so `dims` alone does not
+tell a scalar from an empty matrix. Use `!m.empty() && m.dims == 0` to check that
+`m` is a 0D scalar.
 
 Most of the samples here have been included in a small console application. You can download it from
 [here](https://github.com/opencv/opencv/tree/5.x/samples/cpp/tutorial_code/core/mat_the_basic_image_container/mat_the_basic_image_container.cpp)
