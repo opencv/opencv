@@ -146,6 +146,10 @@ struct ConstFolding
                     all_known = false;
                 }
             }
+            // DropoutMask is never folded: in training mode without a seed it must draw a new mask on
+            // every forward, so its output is not a constant even when all its inputs are.
+            if (all_const && layer.dynamicCast<DropoutMaskLayer>())
+                all_const = false;
             const bool fold_shape = !all_const && all_known && ninputs == 1 && layer->type == "Shape";
             if (fold_shape)
                 inpMats[0] = Mat(inpShapes[0], inpTypes[0], (void*)nullptr);

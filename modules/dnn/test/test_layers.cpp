@@ -7515,6 +7515,20 @@ TEST(Layer_Test_Dropout, SeedlessNodesAreNotMerged)
     EXPECT_GT(countNonZero(masks[0] != masks[1]), 0);
 }
 
+// A seedless training-mode Dropout whose inputs are all initializers must not be folded into a
+// constant at load time: each forward must draw a new mask.
+TEST(Layer_Test_Dropout, SeedlessOnInitializerIsNotFolded)
+{
+    // y = x + Dropout(P, ratio=0.5, training_mode=true), with P = ones(1, 1000) an initializer
+    Net net = readNetFromONNX(findDataFile("dnn/onnx/models/dropout_training_initializer_seedless.onnx"));
+    Mat x(1, 1000, CV_32F, Scalar(0));
+    net.setInput(x);
+    Mat y1 = net.forward().clone();
+    net.setInput(x);
+    Mat y2 = net.forward().clone();
+    EXPECT_GT(countNonZero(y1 != y2), 0);
+}
+
 TEST(Layer_Test_Dropout, TrainingWithoutMaskOutput)
 {
     Mat x(1, 100, CV_32F, Scalar(1));
