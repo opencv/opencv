@@ -619,6 +619,30 @@ TEST(Imgproc_Laplace, accuracy) { CV_LaplaceTest test; test.safe_run(); }
 
 TEST(Imgproc_PreCornerDetect, accuracy) { CV_PreCornerDetectTest test; test.safe_run(); }
 
+TEST(Imgproc_Integral, sqsum_int32_boundary)
+{
+    // 33025 is the largest width for which 255^2 * width fits in int32.
+    for (int width = 33025; width <= 33026; ++width)
+    {
+        for (int cn = 1; cn <= 4; ++cn)
+        {
+            Mat src(2, width, CV_8UC(cn), Scalar::all(255)), sum, sqsum;
+            integral(src, sum, sqsum, CV_32S, CV_64F);
+            for (int y = 0; y <= src.rows; ++y)
+            {
+                const int* s = sum.ptr<int>(y);
+                const double* sq = sqsum.ptr<double>(y);
+                for (int x = 0; x <= width; ++x)
+                    for (int c = 0; c < cn; ++c)
+                    {
+                        ASSERT_EQ(255 * x * y, s[x * cn + c]);
+                        ASSERT_EQ(255.0 * 255 * x * y, sq[x * cn + c]);
+                    }
+            }
+        }
+    }
+}
+
 //////////////////////////////////////////////////////////////////////////////////
 typedef std::pair<perf::MatDepth, perf::MatDepth> Imgproc_DepthAndDepth;
 typedef testing::TestWithParam< Imgproc_DepthAndDepth> Imgproc_FilterSupportedFormats;
