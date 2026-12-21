@@ -78,7 +78,7 @@ inline void flip_inplace_##name(uchar* data, size_t step, int width, int height,
             RVV::vstore(row_end - w - vl, RVV::gather(v_left, indices, vl), vl); \
         } \
     } \
-    if (flip_mode == -1 && new_height * 2 != height) { \
+    if (flip_mode < 0 && new_height * 2 != height) { \
         _Tps* row_begin = (_Tps*)(data + step * h); \
         _Tps* row_end   = (_Tps*)(data + step * h) + width; \
         new_width /= 2; \
@@ -166,7 +166,7 @@ inline void flip_inplace_##name(uchar* data, size_t step, int width, int height,
             RVV::vstore3(row_end - 3 * (w + vl), flipped_left, vl); \
         } \
     } \
-    if (flip_mode == -1 && new_height * 2 != height) { \
+    if (flip_mode < 0 && new_height * 2 != height) { \
         _Tps* row_begin = (_Tps*)(data + step * h); \
         _Tps* row_end   = (_Tps*)(data + step * h) + 3 * width; \
         new_width /= 2; \
