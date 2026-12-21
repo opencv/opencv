@@ -173,7 +173,7 @@ TEST(RangeMatcher, ClearsStalePairwiseMatches)
     }
 }
 
-TEST(RangeMatcher, RejectsNonSquareMask)
+TEST(FeaturesMatcher, RejectsNonSquareMask)
 {
     std::vector<detail::ImageFeatures> features(3);
     Mat bad_mask = Mat::ones(1, 3, CV_8U);
