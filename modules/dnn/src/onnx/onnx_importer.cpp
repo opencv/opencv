@@ -2948,6 +2948,7 @@ void ONNXImporter::parseDetectionOutput(LayerParams& layerParams, const opencv_o
 void ONNXImporter::parseCumSum(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
 {
     layerParams.type = "CumSum";
+    CV_CheckEQ(node_proto.input_size(), 2, "DNN/ONNX: CumSum requires 2 inputs");
 
     // Get axis.
     const std::string& input1 = node_proto.input(1);
@@ -2956,7 +2957,8 @@ void ONNXImporter::parseCumSum(LayerParams& layerParams, const opencv_onnx::Node
     {
         Mat axis_blob = getBlob(input1);
         CV_Assert(axis_blob.total() == 1u);
-        layerParams.set("axis", axis_blob.at<int>(0));
+        CV_CheckTypeEQ(axis_blob.type(), CV_32S, "DNN/ONNX: CumSum axis must have CV_32S type");
+        layerParams.set("axis", *axis_blob.ptr<int>());
     }
 
     addLayer(layerParams, node_proto);
