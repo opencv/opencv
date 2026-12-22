@@ -565,5 +565,55 @@ INSTANTIATE_TEST_CASE_P(Imgproc, StackBlur_NonContinuousROI,
                                 testing::Values(Size(5, 5), Size(1, 5))
                         )
 );
+
+TEST(Imgproc_StackBlur, right_border_accuracy)
+{
+    // Non-negative impulse near the right border must stay non-negative and match the triangular kernel.
+    {
+        Mat src = Mat::zeros(1, 100, CV_32FC1);
+        src.at<float>(0, 90) = 255.0f;
+        Mat dst;
+        stackBlur(src, dst, Size(41, 1));
+        double minVal = 0.0, maxVal = 0.0;
+        minMaxLoc(dst, &minVal, &maxVal);
+        EXPECT_GE(minVal, 0.0);
+        EXPECT_NEAR(dst.at<float>(0, 99), 12.0f * 255.0f / 441.0f, 1e-4f);
+    }
+
+    // Verify full image (including right border) against double-precision triangular sepFilter2D
+    // across depths, channel counts, and kernel widths >= 13 (including width == kernel).
+    const int depths[] = {CV_8U, CV_16U, CV_16S, CV_32F};
+    const int channels[] = {1, 2, 3, 4};
+    const int kernels[] = {13, 15, 41};
+
+    for (int depth : depths)
+    {
+        const double minVal = (depth == CV_16S) ? -1000.0 : 0.0;
+        const double maxVal = (depth == CV_32F) ? 255.0 : (depth == CV_8U ? 255.0 : 1000.0);
+        const double tol = (depth == CV_32F) ? 1e-3 : 2.0;
+
+        for (int cn : channels)
+        {
+            for (int kernel : kernels)
+            {
+                const int radius = kernel / 2;
+                Mat tri(1, kernel, CV_64F), one(1, 1, CV_64F, Scalar::all(1.));
+                for (int i = 0; i < kernel; i++)
+                    tri.at<double>(i) = (radius + 1 - std::abs(i - radius)) / double((radius + 1) * (radius + 1));
+
+                for (int cols : {kernel, kernel + 59})
+                {
+                    Mat src(4, cols, CV_MAKETYPE(depth, cn)), dst, ref, dst64;
+                    randu(src, Scalar::all(minVal), Scalar::all(maxVal));
+                    sepFilter2D(src, ref, CV_64F, tri, one, Point(-1, -1), 0, BORDER_REPLICATE);
+                    stackBlur(src, dst, Size(kernel, 1));
+                    dst.convertTo(dst64, CV_64F);
+                    EXPECT_LE(cvtest::norm(ref, dst64, NORM_INF), tol)
+                        << "depth=" << depth << " cn=" << cn << " kernel=" << kernel << " cols=" << cols;
+                }
+            }
+        }
+    }
+}
 }
 }
