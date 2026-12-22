@@ -274,6 +274,12 @@ void testMoreThanUint32Elements(Pointer ptr)
     expectErrorCode(cv::Error::StsBadArg, [&]() { wrong.reshape(65536, 65537); });
     const std::vector<int> wrongShape = { 65536, 65537 };
     expectErrorCode(cv::Error::StsBadArg, [&]() { wrong.reshape(wrongShape.begin(), wrongShape.end()); });
+
+    // 2^64 + 4 elements, which wrap to 4 in 64 bits
+    const std::vector<int> four = { 1, 2, 2 };
+    TensorType small(ptr, four.begin(), four.end());
+    expectErrorCode(cv::Error::StsBadArg, [&]() { small.reshape(2147418113, 1718039348, 5); });
+    EXPECT_EQ(std::size_t(4), small.size());
 }
 
 TEST(CUDA4DNN_Tensor, TensorSpanMoreThanUint32Elements)

@@ -79,6 +79,53 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
             }
             return total;
         }
+
+        template <class ForwardItr>
+        inline std::size_t validate_reshape_shape(
+            ForwardItr start, ForwardItr end, std::size_t cur_size)
+        {
+            using ItrValueType = typename std::iterator_traits<ForwardItr>::value_type;
+
+            /* the user may leave at most one axis size for deduction by specifying -1 */
+            auto sizes_to_deduce = std::count_if(start, end, [](ItrValueType x) {
+                return static_cast<std::int64_t>(x) == -1;
+            });
+            if (sizes_to_deduce > 1) {
+                CV_Error(Error::StsBadArg, "only one axis size can be deduced");
+            }
+
+            /* sizes must be positive numbers with the exception of -1 */
+            auto invalid_sizes = std::count_if(start, end, [](ItrValueType x) {
+                return !(x > 0 || static_cast<std::int64_t>(x) == -1);
+            });
+            if (invalid_sizes) {
+                CV_Error(Error::StsBadArg, "invalid axis size");
+            }
+
+            /* compute the product of known positive axes without signed or unsigned overflow */
+            std::size_t known_total = 1;
+            for (auto it = start; it != end; ++it) {
+                if (static_cast<std::int64_t>(*it) == -1) {
+                    continue;
+                }
+                const auto dim64 = static_cast<std::uint64_t>(*it);
+                if (dim64 > static_cast<std::uint64_t>(cur_size) ||
+                    known_total > cur_size / static_cast<std::size_t>(dim64)) {
+                    CV_Error(Error::StsBadArg, "new axes do not preserve the tensor element count");
+                }
+                known_total *= static_cast<std::size_t>(dim64);
+            }
+
+            if (sizes_to_deduce == 1) {
+                CV_CheckEQ(cur_size % known_total, std::size_t{ 0 }, "cannot be reshaped");
+                return cur_size / known_total;
+            }
+
+            if (known_total != cur_size) {
+                CV_Error(Error::StsBadArg, "new axes do not preserve the tensor element count");
+            }
+            return 0;
+        }
     }
 
     /** @brief multi-dimensional contiguous non-copyable GPU tensor
@@ -296,37 +343,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
         ::type reshape_(ForwardItr start, ForwardItr end) {
             CV_Assert(start != end);
 
-            using ItrValueType = typename std::iterator_traits<ForwardItr>::value_type;
-
-            /* the user may leave at most one axis size for deduction by specifying -1 */
-            auto sizes_to_deduce = std::count(start, end, -1);
-            if (sizes_to_deduce > 1) { CV_Error(Error::StsBadArg, "only one axis size can be deduced"); }
-
-            /* sizes must be positive numbers with the exception of -1 */
-            auto invalid_sizes = std::count_if(start, end, [](ItrValueType x) {
-                return !(x > 0 || x == -1);
-            });
-            if (invalid_sizes) { CV_Error(Error::StsBadArg, "invalid axis size"); }
-
-            /* compute the total number of elements in the new tensor */
-            size_type unknown_size = 0;
-            auto total = std::accumulate(start, end, std::int64_t{ 1 }, std::multiplies<std::int64_t>());
-            if (total < 0) {
-                /* there is an unknown size */
-                CV_CheckEQ(size() % std::abs(total), static_cast<size_type>(0), "cannot be reshaped"); // must be divisible
-                if (std::abs(total) <= size()) {
-                    unknown_size = size() / std::abs(total);
-                    total = size();
-                }
-                /* Edge case: if `total` is already more than size(), skip the deduction as it's impossible
-                ** Since `total` is negative, the size check which follows will fail and throw an error
-                */
-            }
-
-            /* the number of elements before and after reshape must be exactly same */
-            if (total != size()) {
-                CV_Error(Error::StsBadArg, "new axes do not preserve the tensor element count");
-            }
+            const auto unknown_size = detail::validate_reshape_shape(start, end, size());
 
             /* copy shape from given iterator and reshape -1 with deduced value */
             shape.resize(std::distance(start, end));
@@ -627,37 +644,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
             CV_Assert(start != end);
             CV_Assert(std::distance(start, end) <= rank());
 
-            using ItrValueType = typename std::iterator_traits<ForwardItr>::value_type;
-
-            /* the user may leave at most one axis size for deduction by specifying -1 */
-            auto sizes_to_deduce = std::count(start, end, -1);
-            if (sizes_to_deduce > 1) { CV_Error(Error::StsBadArg, "only one axis size can be deduced"); }
-
-            /* sizes must be positive numbers with the exception of -1 */
-            auto invalid_sizes = std::count_if(start, end, [](ItrValueType x) {
-                return !(x > 0 || x == -1);
-            });
-            if (invalid_sizes) { CV_Error(Error::StsBadArg, "invalid axis size"); }
-
-            /* compute the total number of elements in the new tensor */
-            size_type unknown_size = 0;
-            auto total = std::accumulate(start, end, std::int64_t{ 1 }, std::multiplies<std::int64_t>());
-            if (total < 0) {
-                /* there is an unknown size */
-                CV_CheckEQ(size() % std::abs(total), static_cast<size_type>(0), "cannot be reshaped"); // must be divisible
-                if (std::abs(total) <= size()) {
-                    unknown_size = size() / std::abs(total);
-                    total = size();
-                }
-                /* Edge case: if `total` is already more than size(), skip the deduction as it's impossible
-                ** Since `total` is negative, the size check which follows will fail and throw an error
-                */
-            }
-
-            /* the number of elements before and after reshape must be exactly same */
-            if (total != size()) {
-               CV_Error(Error::StsBadArg, "new axes do not preserve the tensor element count");
-            }
+            const auto unknown_size = detail::validate_reshape_shape(start, end, size());
 
             /* copy shape from given iterator and reshape -1 with deduced value */
             shape.resize(std::distance(start, end));
@@ -1009,37 +996,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
         ::type reshape_(ForwardItr start, ForwardItr end) {
             CV_Assert(start != end);
 
-            using ItrValueType = typename std::iterator_traits<ForwardItr>::value_type;
-
-            /* the user may leave at most one axis size for deduction by specifying -1 */
-            auto sizes_to_deduce = std::count(start, end, -1);
-            if (sizes_to_deduce > 1) { CV_Error(Error::StsBadArg, "only one axis size can be deduced"); }
-
-            /* sizes must be positive numbers with the exception of -1 */
-            auto invalid_sizes = std::count_if(start, end, [](ItrValueType x) {
-                return !(x > 0 || x == -1);
-            });
-            if (invalid_sizes) { CV_Error(Error::StsBadArg, "invalid axis size"); }
-
-            /* compute the total number of elements in the new tensor */
-            size_type unknown_size = 0;
-            auto total = std::accumulate(start, end, std::int64_t{ 1 }, std::multiplies<std::int64_t>());
-            if (total < 0) {
-                /* there is an unknown size */
-                CV_CheckEQ(size() % std::abs(total), static_cast<size_type>(0), "cannot be reshaped"); // must be divisible
-                if (std::abs(total) <= size()) {
-                    unknown_size = size() / std::abs(total);
-                    total = size();
-                }
-                /* Edge case: if `total` is already more than size(), skip the deduction as it's impossible
-                ** Since `total` is negative, the size check which follows will fail and throw an error
-                */
-            }
-
-            /* the number of elements before and after reshape must be exactly same */
-            if (total != size()) {
-                CV_Error(Error::StsBadArg, "new axes do not preserve the tensor element count");
-            }
+            const auto unknown_size = detail::validate_reshape_shape(start, end, size());
 
             /* copy shape from given iterator and reshape -1 with deduced value */
             shape.resize(std::distance(start, end));
