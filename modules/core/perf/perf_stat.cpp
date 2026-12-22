@@ -92,7 +92,7 @@ PERF_TEST_P(Size_MatType, meanStdDev, testing::Combine( testing::Values( TYPICAL
 
     TEST_CYCLE() meanStdDev(src, mean, dev);
 
-    // No stored regression data for CV_16F; accuracy is covered by Core_MeanStdDev.constant_16F.
+    // No stored regression data for CV_16F; accuracy is covered by Core_MeanStdDev_16F.constant.
     if (CV_MAT_DEPTH(matType) == CV_16F)
         SANITY_CHECK_NOTHING();
     else
