@@ -135,23 +135,6 @@ class dnn_test(NewOpenCVTests):
             n.setInputsNames(["data"])
             return n
 
-        def assert_shape_equals(mat_shape, expected):
-            self.assertFalse(mat_shape.empty())
-            self.assertFalse(mat_shape.flatten(len(expected) - 1, len(expected) - 1).empty())
-            with self.assertRaises(cv.error):
-                mat_shape.flatten(len(expected), len(expected))
-            self.assertFalse(mat_shape.expand(expected).empty())
-            for axis, dim in enumerate(expected):
-                if dim != 1:
-                    mismatch = list(expected)
-                    mismatch[axis] = dim + 1
-                    with self.assertRaises(cv.error):
-                        mat_shape.expand(mismatch)
-            total = int(np.prod(expected))
-            self.assertFalse(mat_shape.reshape([total]).empty())
-            with self.assertRaises(cv.error):
-                mat_shape.reshape([total - 1])
-
         # setInputShape with list, tuple, and 1D integer numpy arrays (int32 & int64)
         for shape in (
             [1, 2, 9, 12],
@@ -164,7 +147,7 @@ class dnn_test(NewOpenCVTests):
             # Query before setInput so Net reads the shape stored by setInputShape
             _, inferred_out = n.getLayerShapes([None], [cv.CV_32F], n.getLayerId("pool"))
             self.assertEqual(len(inferred_out), 1)
-            assert_shape_equals(inferred_out[0], [1, 2, 3, 4])
+            self.assertEqual(list(inferred_out[0].vec()), [1, 2, 3, 4])
             self.assertEqual(n.getFLOPS([None], [cv.CV_32F]), 240)
             n.setInput(np.zeros((1, 2, 9, 12), dtype=np.float32), "data")
             out = n.forward()
@@ -186,14 +169,14 @@ class dnn_test(NewOpenCVTests):
         )
         self.assertEqual(len(in_shapes), 1)
         self.assertEqual(len(out_shapes), 1)
-        assert_shape_equals(out_shapes[0], [1, 2, 3, 4])
+        self.assertEqual(list(out_shapes[0].vec()), [1, 2, 3, 4])
 
         # Passing an existing MatShape instance still works
         net_existing = make_pool_net()
         net_existing.setInputShape("data", in_shapes[0])
         _, existing_out = net_existing.getLayerShapes([None], [cv.CV_32F], net_existing.getLayerId("pool"))
         self.assertEqual(len(existing_out), 1)
-        assert_shape_equals(existing_out[0], [1, 2, 3, 4])
+        self.assertEqual(list(existing_out[0].vec()), [1, 2, 3, 4])
 
     def test_blobRectsToImageRects(self):
         paramNet = cv.dnn.Image2BlobParams()

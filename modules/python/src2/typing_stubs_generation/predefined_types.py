@@ -50,7 +50,11 @@ _PREDEFINED_TYPES = (
                AliasRefTypeNode("NumPyArrayNumeric")),
         export_name="MatLike"
     ),
-    AliasTypeNode.sequence_("MatShape", PrimitiveTypeNode.int_()),
+    AliasTypeNode.union_(
+        "MatShape",
+        items=(ASTNodeTypeNode("MatShape"),
+               SequenceTypeNode("MatShape", PrimitiveTypeNode.int_()))
+    ),
     AliasTypeNode.sequence_("Size", PrimitiveTypeNode.int_(),
                             doc="Required length is 2"),
     AliasTypeNode.sequence_("Size2f", PrimitiveTypeNode.float_(),

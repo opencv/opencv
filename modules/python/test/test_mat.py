@@ -155,30 +155,17 @@ try:
                 np.array([1, 2, 3, 4], dtype=np.int64),
                 np.array([1, 2, 3, 4], dtype=np.uint8),
             ):
-                s = scalar_shape.expand(seq)
-                self.assertFalse(s.empty())
-                self.assertFalse(s.isScalar())
-                # Verify exact resulting dimensions via broadcasting and reshape checks
-                expanded = s.expand([2, 1, 3, 4])
-                self.assertFalse(expanded.empty())
-                self.assertFalse(expanded.expand([2, 2, 3, 4]).empty())
-                with self.assertRaises(cv.error):
-                    expanded.expand([3, 2, 3, 4])
-
-                reshaped = s.reshape((1, 2, -1))
-                self.assertFalse(reshaped.reshape([24]).empty())
-                with self.assertRaises(cv.error):
-                    reshaped.reshape([23])
+                self.assertEqual(list(scalar_shape.expand(seq).vec()), [1, 2, 3, 4])
 
             # Passing an existing MatShape instance still works
             base = scalar_shape.expand([1, 2, 3, 4])
-            self.assertFalse(scalar_shape.expand(base).empty())
+            self.assertEqual(list(scalar_shape.expand(base).vec()), [1, 2, 3, 4])
 
             # Empty sequences map to a 0-D scalar MatShape (dims == 0, not empty)
             for empty_seq in ([], (), np.array([], dtype=np.int32), np.array([], dtype=np.int64)):
                 s = scalar_shape.expand(empty_seq)
                 self.assertTrue(s.isScalar())
-                self.assertFalse(s.empty())
+                self.assertEqual(len(s.vec()), 0)
 
             # None maps to default empty MatShape() (dims == -1, empty == True)
             none_shape = scalar_shape.expand(None)
@@ -188,17 +175,11 @@ try:
             # Negative symbolic dimensions map cleanly
             sym_shape = scalar_shape.expand([-1, 3, -2])
             self.assertTrue(sym_shape.hasSymbols())
-            self.assertFalse(sym_shape.empty())
+            self.assertEqual(list(sym_shape.vec()), [-1, 3, -2])
 
             # Maximum allowed dimensionality (MAX_DIMS == 10) succeeds
             max_valid = scalar_shape.expand([2] + [1] * 9)
-            self.assertFalse(max_valid.empty())
-            self.assertFalse(max_valid.isScalar())
-            self.assertFalse(max_valid.flatten(9, 9).empty())
-            with self.assertRaises(cv.error):
-                max_valid.flatten(10, 10)
-            with self.assertRaises(cv.error):
-                max_valid.expand([3] + [1] * 9)
+            self.assertEqual(list(max_valid.vec()), [2] + [1] * 9)
 
             # > MAX_DIMS (11) raises TypeError cleanly via cv_mappable_to guard
             with self.assertRaisesRegex(TypeError, "at most 10"):
