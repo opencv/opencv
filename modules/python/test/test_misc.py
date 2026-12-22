@@ -729,9 +729,13 @@ class Arguments(NewOpenCVTests):
         try_to_convert = partial(self._try_to_convert, cv.utils.dumpVectorOfInt)
         arr = np.random.randint(-20, 20, 40).astype(np.int32).reshape(10, 2, 2)
         int_min, int_max = get_limits(ctypes.c_int)
+        byte_swapped = np.array([1, -10, 24], dtype=np.dtype(np.int32).newbyteorder('S'))
+        unaligned = np.zeros(3, dtype=[('pad', np.uint8), ('value', np.int32)])['value']
+        unaligned[:] = (1, -10, 24)
         for convertible in ((int_min, 1, 2, 3, int_max), [40, 50], tuple(),
                             np.array([int_min, -10, 24, int_max], dtype=np.int32),
-                            np.array([10, 230, 12], dtype=np.uint8), arr[:, 0, 1],):
+                            np.array([10, 230, 12], dtype=np.uint8), arr[:, 0, 1],
+                            byte_swapped, unaligned,):
             expected = "[" + ", ".join(map(str, convertible)) + "]"
             actual = try_to_convert(convertible)
             self.assertEqual(expected, actual,
@@ -745,7 +749,8 @@ class Arguments(NewOpenCVTests):
         for not_convertible in ((int_min, 1, 2.5, 3, int_max), [True, 50], 'test', test_dict,
                                 reversed([1, 2, 3]),
                                 np.array([int_min, -10, 24, [1, 2]], dtype=object),
-                                np.array([[1, 2], [3, 4]]), arr[:, 0, 1],):
+                                np.array([[1, 2], [3, 4]]), arr[:, 0, 1],
+                                np.array(5, dtype=np.int32),):
             with self.assertRaises(TypeError, msg=get_no_exception_msg(not_convertible)):
                 _ = cv.utils.dumpVectorOfInt(not_convertible)
 
@@ -756,6 +761,7 @@ class Arguments(NewOpenCVTests):
         for convertible in ((1, 2.12, 3.5), [40, 50], tuple(),
                             np.array([-10, 24], dtype=np.int32),
                             np.array([-12.5, 1.4], dtype=np.double),
+                            np.array([-12.5, 1.4], dtype=np.dtype(np.double).newbyteorder('S')),
                             np.array([10, 230, 12], dtype=np.float32), arr[:, 0, 1], ):
             expected = "[" + ", ".join(map(lambda v: "{:.2f}".format(v), convertible)) + "]"
             actual = try_to_convert(convertible)
@@ -766,7 +772,7 @@ class Arguments(NewOpenCVTests):
         test_dict = {1: 2, 3: 10, 10: 20}
         for not_convertible in (('t', 'e', 's', 't'), [True, 50.55], 'test', test_dict,
                                 np.array([-10.1, 24.5, [1, 2]], dtype=object),
-                                np.array([[1, 2], [3, 4]]),):
+                                np.array([[1, 2], [3, 4]]), np.array(5.0),):
             with self.assertRaises(TypeError, msg=get_no_exception_msg(not_convertible)):
                 _ = cv.utils.dumpVectorOfDouble(not_convertible)
 
