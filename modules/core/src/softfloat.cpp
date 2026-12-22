@@ -146,7 +146,8 @@ static const uint_fast8_t globalRoundingMode = round_near_even;
 | the types below may, if desired, be defined as aliases for the native types
 | (typically 'float' and 'double').
 *----------------------------------------------------------------------------*/
-// Macros, not typedefs: a cv::float32_t breaks the arm_neon.h macros that clang-cl expands late.
+// Macros, not typedefs: clang-cl parses NEON templates at the end of this file,
+// where a cv::float32_t would hide arm_neon.h's float32_t.
 #define float32_t softfloat
 #define float64_t softdouble
 
