@@ -132,8 +132,8 @@ __kernel void warpPerspective(__global const uchar * srcptr, int src_step, int s
         float X0 = (M[0] * dx + M[1] * dy + M[2]) / W;
         float Y0 = (M[3] * dx + M[4] * dy + M[5]) / W;
 
-        int sx = convert_short_rtn(X0);
-        int sy = convert_short_rtn(Y0);
+        int sx = convert_short_sat_rtn(X0);
+        int sy = convert_short_sat_rtn(Y0);
         float ay = Y0 - (CT)sy;
         float ax = X0 - (CT)sx;
 
@@ -180,8 +180,8 @@ __kernel void warpPerspective(__global const uchar * srcptr, int src_step, int s
         float X0 = (float)fma(M[1], (CT)dy, fma(M[0], (CT)dx, M[2])) / W;
         float Y0 = (float)fma(M[4], (CT)dy, fma(M[3], (CT)dx, M[5])) / W;
 
-        int sx = convert_short_rtn(X0);
-        int sy = convert_short_rtn(Y0);
+        int sx = convert_short_sat_rtn(X0);
+        int sy = convert_short_sat_rtn(Y0);
         float ax = X0 - (float)sx;
         float ay = Y0 - (float)sy;
 
