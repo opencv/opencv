@@ -1481,7 +1481,7 @@ TEST_P(Imgproc_WarpAffineAxisAligned, matchesNearestPixels)
             for (int x = 0; x < dstSize.width; ++x)
                 map.at<Vec2f>(y, x) = Vec2f(static_cast<float>(a * x + c), static_cast<float>(e * y + f));
 
-        for (int type : {CV_8UC1, CV_8UC3, CV_16SC2, CV_32FC3, CV_64FC4, CV_8UC(5)})
+        for (int type : {CV_8UC1, CV_8UC3, CV_16UC1, CV_16UC3, CV_16SC2, CV_32FC3, CV_64FC4, CV_8UC(5)})
         {
             SCOPED_TRACE(cv::format("src=%dx%d shift=(%d,%d) type=%d", srcSize.width, srcSize.height,
                                     shift.x, shift.y, type));
