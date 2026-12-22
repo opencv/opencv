@@ -217,4 +217,58 @@ TEST(Core_LPSolver, phase1_auxiliary_basic_at_zero)
     ASSERT_LT(cvtest::norm(z, etalon_z, cv::NORM_L1), 1e-12);
 }
 
+// x + y <= inf is no limit at all, and it must stay so after the first pivot.
+TEST(Core_LPSolver, infinite_rhs)
+{
+    Mat A = cv::Mat_<double>({2, 1}, {1., 1.});
+    Mat B = cv::Mat_<double>({3, 3}, {
+        1., 0., 5.,
+        0., 1., 7.,
+        1., 1., std::numeric_limits<double>::infinity()
+    });
+    Mat z;
+    ASSERT_EQ(SOLVELP_SINGLE, cv::solveLP(A, B, z));
+    Mat etalon_z = cv::Mat_<double>({2, 1}, {5., 7.});
+    ASSERT_LT(cvtest::norm(z, etalon_z, cv::NORM_L1), 1e-12);
+}
+
+// The rows below are nearly parallel. The pivot leaves a small difference between them that is exact,
+// not rounding noise, and the answer depends on it.
+TEST(Core_LPSolver, near_parallel_objective_unbounded)
+{
+    const double M = 1 << 20;
+    Mat A = cv::Mat_<double>({2, 1}, {M + 1, -M - 2});
+    Mat B = cv::Mat_<double>({1, 3}, {M, -M - 1, 0.});
+    Mat z;
+    EXPECT_EQ(SOLVELP_UNBOUNDED, cv::solveLP(A, B, z));
+}
+
+TEST(Core_LPSolver, near_parallel_constraints_large_coefficients)
+{
+    const double M = 1 << 20;
+    Mat A = cv::Mat_<double>({2, 1}, {1., 0.});
+    Mat B = cv::Mat_<double>({2, 3}, {
+            M, 1 - M, 0.,
+        -M - 1,     M, 1.
+    });
+    Mat z;
+    ASSERT_EQ(SOLVELP_SINGLE, cv::solveLP(A, B, z));
+    Mat etalon_z = cv::Mat_<double>({2, 1}, {M - 1, M});
+    ASSERT_LT(cvtest::norm(z, etalon_z, cv::NORM_L1), 1e-6);
+}
+
+TEST(Core_LPSolver, near_parallel_constraints_unit_coefficients)
+{
+    const double K = std::ldexp(1., 42);
+    Mat A = cv::Mat_<double>({2, 1}, {1., 1.});
+    Mat B = cv::Mat_<double>({2, 3}, {
+         1.,       -1., 1.,
+        -1., 1 + 1 / K, 0.
+    });
+    Mat z;
+    ASSERT_EQ(SOLVELP_SINGLE, cv::solveLP(A, B, z));
+    Mat etalon_z = cv::Mat_<double>({2, 1}, {K + 1, K});
+    ASSERT_LT(cvtest::norm(z, etalon_z, cv::NORM_L1), 1.);
+}
+
 }} // namespace

@@ -164,12 +164,13 @@ int solveLP(InputArray Func, InputArray Constr, OutputArray z)
     return solveLP(Func, Constr, z, 1e-12);
 }
 
-// Returns x, or exactly 0 when x is only rounding noise: |x| <= 1e-12*scale, where scale is the
-// magnitude of the terms x was computed from. The simplex logic compares tableau entries with
+// Returns x, or exactly 0 when x is only rounding noise: |x| < 16*DBL_EPSILON*scale, where scale is
+// the magnitude of the terms x was computed from. The simplex logic compares tableau entries with
 // exactly 0, so the noise that a cancellation leaves behind would be taken as a real value.
-// The threshold is relative, so it does not depend on the scale of the problem.
+// The threshold is a few ulps, so a small but real difference is kept. The comparison is strict, so
+// an infinite right-hand side stays infinite.
 static inline double snap_zero(double x,double scale){
-    return std::abs(x)<=1e-12*scale?0.0:x;
+    return std::abs(x)<16*DBL_EPSILON*scale?0.0:x;
 }
 
 // Returns a-b, snapped to 0 relative to the operands.
