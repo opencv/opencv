@@ -113,9 +113,7 @@ static void runTypedDFT(const Mat& src,
     }
     else if (inverse)
     {
-        // cv::dft with DFT_INVERSE on a 1-channel Mat interprets the input as a CCS-packed
-        // spectrum and produces a 1-channel output. Pack the real signal as (re, 0) so
-        // cv::dft runs a complex-to-complex IDFT and outputs a 2-channel ComplexVec row.
+        // Pack real input as (re, 0) for complex-to-complex IDFT.
         dftAlongAxisWorker<T, ComplexVec>(
             src, dst, dimSizesSrc, stridesSrc, stridesDst,
             iterDims, outerSizes, outerStep, totalOuter,
