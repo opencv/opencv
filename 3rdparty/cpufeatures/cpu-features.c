@@ -1017,7 +1017,7 @@ android_cpuInit(void)
 #if defined(__i386__) || defined(__x86_64__)
     int regs[4];
 
-/* According to http://en.wikipedia.org/wiki/CPUID */
+/* According to https://en.wikipedia.org/wiki/CPUID */
 #define VENDOR_INTEL_b  0x756e6547
 #define VENDOR_INTEL_c  0x6c65746e
 #define VENDOR_INTEL_d  0x49656e69
