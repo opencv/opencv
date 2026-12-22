@@ -1583,8 +1583,11 @@ bool QRCodeDecoderImpl::errorCorrectionBlock(std::vector<uint8_t>& codewords) {
     size_t m = 1;   // shift value (between C and B)
     uint8_t b = 1;  // discrepancy from last L update
 
-    std::vector<uint8_t> C(numSyndromes, 0);  // Error locator polynomial
-    std::vector<uint8_t> B(numSyndromes, 0);  // A copy of error locator from previous L update
+    // Berlekamp-Massey can drive the locator degree L up to numSyndromes on a
+    // maximally corrupt block, and the Chien search below reads C[1..L], so the
+    // polynomials need room for index numSyndromes (one past the syndrome count).
+    std::vector<uint8_t> C(numSyndromes + 1, 0);  // Error locator polynomial
+    std::vector<uint8_t> B(numSyndromes + 1, 0);  // A copy of error locator from previous L update
     C[0] = B[0] = 1;
     for (size_t i = 0; i < numSyndromes; ++i) {
         CV_Assert(m + L - 1 < C.size());  // m >= 1 on any iteration
