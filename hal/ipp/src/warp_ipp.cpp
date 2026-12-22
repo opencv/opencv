@@ -127,6 +127,18 @@ int ipp_hal_warpAffine(int src_type, const uchar *src_data, size_t src_step, int
         return CV_HAL_ERROR_NOT_IMPLEMENTED;
     }
 
+    // Speed of the nearest warp on integer translations.
+    if (interpolation == cv::INTER_NEAREST && M[0] == 1 && M[1] == 0 && M[3] == 0 && M[4] == 1 &&
+        std::abs(M[2]) <= SHRT_MAX && std::abs(M[5]) <= SHRT_MAX && M[2] == cvRound(M[2]) && M[5] == cvRound(M[5]))
+    {
+        // The bilinear warp returns the same integer pixels and is faster.
+        if (CV_MAT_DEPTH(src_type) == CV_8U || CV_MAT_DEPTH(src_type) == CV_16U)
+            ippInter = ippLinear;
+        // OpenCV copies 32F pixels faster.
+        else if (CV_MAT_DEPTH(src_type) == CV_32F)
+            return CV_HAL_ERROR_NOT_IMPLEMENTED;
+    }
+
     // Acquire data and begin processing
     double coeffs[2][3];
     for( int i = 0; i < 2; i++ )
