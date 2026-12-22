@@ -877,6 +877,7 @@ class FuncInfo(object):
             code_decl = ""
             code_ret = ""
             code_cvt_list = []
+            image_paths = []
 
             code_args = "("
             all_cargs = []
@@ -934,6 +935,11 @@ class FuncInfo(object):
                     code_decl += "    PyObject* %s = NULL;\n" % (parse_name,)
                     if a.tp == 'char':
                         code_cvt_list.append("convert_to_char(%s, &%s, %s)" % (parse_name, a.full_name, a.crepr()))
+                    elif a.pathlike and a.tp == 'String' and self.cname in codegen.imgcodecs_functions:
+                        path_var = 'pyopencv_path_' + a.name
+                        code_decl += "    PyOpenCVImagePath %s;\n" % path_var
+                        code_cvt_list.append("%s.convert(%s, %s, %s)" % (path_var, parse_name, a.full_name, a.crepr()))
+                        image_paths.append((a.full_name, path_var))
                     else:
                         code_cvt_list.append("pyopencv_to_safe(%s, %s, %s)" % (parse_name, a.full_name, a.crepr()))
 
@@ -1057,12 +1063,10 @@ class FuncInfo(object):
                 code_ret = "return Py_BuildValue(\"(%s)\", %s)" % \
                     (fmtspec, ", ".join(["pyopencv_from(" + aname + ")" for aname, argno in v.py_outlist]))
 
-            # Only the Python binding knows these strings were converted to UTF-8.
-            for a in v.args:
-                if a.pathlike and a.tp == 'String':
-                    code_prelude = ("#if defined(_WIN32) && OPENCV_HAVE_FILESYSTEM_SUPPORT\n"
-                                    "        cv::utils::fs::Utf8PathScope path_%s(%s);\n"
-                                    "#endif\n        " % (a.name, a.name)) + code_prelude
+            for filename, path_var in image_paths:
+                code_prelude = ("#if defined(_WIN32) && OPENCV_HAVE_FILESYSTEM_SUPPORT\n"
+                                "        cv::utils::fs::Utf8PathScope %s_scope(%s, %s.wide.get());\n"
+                                "#endif\n        " % (path_var, filename, path_var)) + code_prelude
 
             all_code_variants.append(gen_template_func_body.substitute(code_decl=code_decl,
                 code_parse=code_parse, code_prelude=code_prelude, code_fcall=code_fcall, code_ret=code_ret))
@@ -1137,6 +1141,7 @@ class PythonWrapperGenerator(object):
 
     def clear(self):
         self.classes = {}
+        self.imgcodecs_functions = set()
         self.namespaces = {}
         self.consts = {}
         self.enums = {}
@@ -1390,6 +1395,8 @@ class PythonWrapperGenerator(object):
                     self.add_enum(name.rsplit(" ", 1)[1], decl)
                 else:
                     # function
+                    if hdr.replace('\\', '/').endswith('opencv2/imgcodecs.hpp'):
+                        self.imgcodecs_functions.add(decl[0].replace('.', '::'))
                     self.add_func(decl)
 
         # step 1.5 check if all base classes exist
