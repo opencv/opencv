@@ -4777,6 +4777,185 @@ TEST(Layer_Test_NormalizeBBox_Axis, keepsNegativeStartAndEndAxisAcrossRanks)
     normAssert(outputs[0], Mat(std::vector<int>{2, 2, 2}, CV_32F, expected), "", 1e-5, 1e-5);
 }
 
+static Ptr<NormalizeBBoxLayer> makeNormalizeBBoxLayer(int startAxis, int endAxis, const std::vector<Mat>& blobs = {})
+{
+    LayerParams lp;
+    lp.set("eps", 0.0f);
+    lp.set("start_axis", startAxis);
+    lp.set("end_axis", endAxis);
+    lp.blobs = blobs;
+    return NormalizeBBoxLayer::create(lp);
+}
+
+static Net readNormalizeBBoxNet(const std::string& model)
+{
+    return readNetFromONNX(findDataFile("dnn/normalize_bbox/" + model));
+}
+
+TEST(Layer_NormalizeBBox, FusedONNXModel)
+{
+    Net net = readNormalizeBBoxNet("valid_fused_normalize.onnx");
+    net.setPreferableBackend(DNN_BACKEND_OPENCV);
+    net.setInput(Mat_<float>({1, 2, 2}, {3, 0, 4, 0}));
+    normAssert(Mat_<float>({1, 2, 2}, {0.6f, 0, 0.8f, 0}), net.forward(), "", 1e-5, 1e-5);
+}
+
+TEST(Layer_NormalizeBBox, RejectsScalarInputShape)
+{
+    for (const char* model : {"scalar_fused_normalize.onnx", "scalar_direct_normalize.onnx"})
+    {
+        SCOPED_TRACE(model);
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(readNormalizeBBoxNet(model), "input shape must not be empty");
+    }
+}
+
+TEST(Layer_NormalizeBBox, ReplacesStaleInternalShape)
+{
+    std::vector<MatShape> outputs, internals(1);
+    makeNormalizeBBoxLayer(1, 1)->getMemoryShapes({MatShape{2, 3, 4}}, 0, outputs, internals);
+    EXPECT_EQ(std::vector<MatShape>(1, MatShape{1, 3, 4}), internals);
+}
+
+TEST(Layer_NormalizeBBox, RejectsNonFloatScale)
+{
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(readNormalizeBBoxNet("int8_scale_direct_normalize.onnx"), "scale blob must be CV_32F");
+}
+
+TEST(Layer_NormalizeBBox, RejectsEmptyScale)
+{
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(makeNormalizeBBoxLayer(1, 1, {Mat()}), "scale blob must not be empty");
+}
+
+TEST(Layer_NormalizeBBox, RejectsNonContinuousScale)
+{
+    const Mat scale = Mat(2, 2, CV_32F, Scalar(1)).col(0);
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(makeNormalizeBBoxLayer(1, 1, {scale}), "scale blob must be continuous");
+}
+
+TEST(Layer_NormalizeBBox, RejectsMultipleScales)
+{
+    const Mat scale(1, 1, CV_32F, Scalar(1));
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(makeNormalizeBBoxLayer(1, 1, {scale, scale}), "expected at most one scale blob");
+}
+
+// Holds valid forward() arguments for start_axis = end_axis = 1. Each rejection test breaks one of them.
+class Layer_NormalizeBBox_Forward : public testing::TestWithParam<Target>
+{
+public:
+    Ptr<NormalizeBBoxLayer> layer = makeNormalizeBBoxLayer(1, 1);
+    std::vector<Mat> inputs{Mat_<float>({1, 2, 2}, {3, 6, 4, 8})};
+    std::vector<Mat> outputs{Mat(MatShape{1, 2, 2}, CV_32F)};
+    std::vector<Mat> internals{Mat(MatShape{1, 2, 2}, CV_32F)};
+
+    void expectOutput(const Mat& expected)
+    {
+        layer->preferableTarget = GetParam();
+        runLayer(layer, inputs, outputs);
+        normAssert(expected, outputs[0], "", 1e-5, 1e-5);
+    }
+
+    void expectRejected(const char* reason)
+    {
+        layer->preferableTarget = GetParam();
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(layer->forward(inputs, outputs, internals), reason);
+    }
+};
+
+TEST_P(Layer_NormalizeBBox_Forward, ScalarScale)
+{
+    layer = makeNormalizeBBoxLayer(1, 1, {Mat(1, 1, CV_32F, Scalar(2))});
+    expectOutput(Mat_<float>({1, 2, 2}, {1.2f, 1.2f, 1.6f, 1.6f}));
+}
+
+TEST_P(Layer_NormalizeBBox_Forward, ChannelScale)
+{
+    layer = makeNormalizeBBoxLayer(1, 1, {Mat_<float>({2, 1}, {2, 3})});
+    expectOutput(Mat_<float>({1, 2, 2}, {1.2f, 1.2f, 2.4f, 2.4f}));
+}
+
+TEST_P(Layer_NormalizeBBox_Forward, AcrossSpatial)
+{
+    layer = makeNormalizeBBoxLayer(1, 2);
+    expectOutput(Mat_<float>({1, 2, 2}, {0.268328f, 0.536656f, 0.357771f, 0.715542f}));
+}
+
+TEST_P(Layer_NormalizeBBox_Forward, RejectsMissingInternalBuffer)
+{
+    internals.clear();
+    expectRejected("internal buffer is missing");
+}
+
+TEST_P(Layer_NormalizeBBox_Forward, RejectsNonFloatInput)
+{
+    inputs[0] = Mat(MatShape{1, 2, 2}, CV_8U, Scalar(1));
+    expectRejected("input must be CV_32F");
+}
+
+TEST_P(Layer_NormalizeBBox_Forward, RejectsNonFloatOutput)
+{
+    outputs[0] = Mat(MatShape{1, 2, 2}, CV_8U);
+    expectRejected("output must be CV_32F");
+}
+
+TEST_P(Layer_NormalizeBBox_Forward, RejectsOutputSizeMismatch)
+{
+    outputs[0] = Mat(MatShape{1, 2, 1}, CV_32F);
+    expectRejected("input and output sizes must match");
+}
+
+TEST_P(Layer_NormalizeBBox_Forward, RejectsNonContinuousInput)
+{
+    inputs[0] = Mat(2, 4, CV_32F, Scalar(1)).colRange(0, 2);
+    expectRejected("input must be continuous");
+}
+
+TEST_P(Layer_NormalizeBBox_Forward, RejectsNonContinuousOutput)
+{
+    outputs[0] = Mat(2, 4, CV_32F).colRange(0, 2);
+    expectRejected("output must be continuous");
+}
+
+TEST_P(Layer_NormalizeBBox_Forward, RejectsReversedAxes)
+{
+    layer = makeNormalizeBBoxLayer(2, 1);
+    expectRejected("start axis must not exceed end axis");
+}
+
+TEST_P(Layer_NormalizeBBox_Forward, RejectsZeroDimension)
+{
+    inputs[0] = outputs[0] = Mat(MatShape{0, 2, 2}, CV_32F);
+    expectRejected("input dimensions must be positive");
+}
+
+TEST_P(Layer_NormalizeBBox_Forward, RejectsWrappedElementCount)
+{
+    if (sizeof(size_t) < 8)
+        throw SkipTestException("The Mat header needs a 64-bit size_t");
+
+    // 2^64 + 4 elements: the header is continuous and total() wraps to 4.
+    float data[4] = {};
+    inputs[0] = outputs[0] = Mat(MatShape{2147418113, 1718039348, 5}, CV_32F, data);
+    ASSERT_TRUE(inputs[0].isContinuous());
+    ASSERT_EQ(inputs[0].total(), (size_t)4);
+    expectRejected("input element count must fit into int");
+}
+
+TEST_P(Layer_NormalizeBBox_Forward, RejectsScaleSizeMismatch)
+{
+    layer = makeNormalizeBBoxLayer(1, 1, {Mat(3, 1, CV_32F, Scalar(1))});
+    expectRejected("scale blob must have one element or one per channel");
+}
+
+// Net::setParam() can replace the blob after the constructor has checked it.
+TEST_P(Layer_NormalizeBBox_Forward, RejectsReplacedScale)
+{
+    layer = makeNormalizeBBoxLayer(1, 1, {Mat(1, 1, CV_32F, Scalar(1))});
+    layer->blobs[0] = Mat(1, 1, CV_8S, Scalar(1));
+    expectRejected("scale blob must be CV_32F");
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Layer_NormalizeBBox_Forward, testing::ValuesIn(getAvailableTargets(DNN_BACKEND_OPENCV)));
+
 TEST(Layer_Test_LayerNorm_Axis, keepsNegativeAxisAcrossRanks)
 {
     LayerParams lp;
