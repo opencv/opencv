@@ -1518,6 +1518,111 @@ TEST_P(Test_TensorFlow_layers, split_equals)
     runTensorFlowNet("split_equals");
 }
 
+static std::string makeSplitGraphPbtxt(const std::string& axisValueAttr,
+                                       const std::string& inputDataFormat = std::string(),
+                                       int numSplit = 2)
+{
+    std::string inputAttrs = "attr { key: \"dtype\" value { type: DT_FLOAT } } ";
+    if (!inputDataFormat.empty())
+        inputAttrs += "attr { key: \"data_format\" value { s: \"" + inputDataFormat + "\" } } ";
+    return
+        "node { name: \"x\" op: \"Placeholder\" " + inputAttrs + "}\n"
+        "node { name: \"axis\" op: \"Const\" "
+          "attr { key: \"dtype\" value { type: DT_INT32 } } "
+          "attr { key: \"value\" value { " + axisValueAttr + " } } }\n"
+        "node { name: \"split\" op: \"Split\" input: \"axis\" input: \"x\" "
+          "attr { key: \"T\" value { type: DT_FLOAT } } "
+          "attr { key: \"num_split\" value { i: " + format("%d", numSplit) + " } } }\n";
+}
+
+TEST(Test_TensorFlow_Importer, split_axis_tensor_controls)
+{
+    const int shape1x4[] = {1, 4, 1, 2};
+    const float data1x4[] = {1.f, 2.f, 3.f, 4.f, 5.f, 6.f, 7.f, 8.f};
+    const Mat inp1x4(4, shape1x4, CV_32F, const_cast<float*>(data1x4));
+    const int outShape1x2[] = {1, 2, 1, 2};
+    const Mat expFirst(4, outShape1x2, CV_32F, const_cast<float*>(data1x4));
+    const Mat expSecond(4, outShape1x2, CV_32F, const_cast<float*>(data1x4 + 4));
+
+    // Valid scalar DT_INT32 axis via int_val, negative axis, and NHWC->NCHW remapping (3 -> 1).
+    const struct {
+        const char* label;
+        std::string pbtxt;
+    } channelCases[] = {
+        {"int_val_1", makeSplitGraphPbtxt("tensor { dtype: DT_INT32 int_val: 1 }")},
+        {"int_val_neg3", makeSplitGraphPbtxt("tensor { dtype: DT_INT32 int_val: -3 }")},
+        {"nhwc_axis_3", makeSplitGraphPbtxt("tensor { dtype: DT_INT32 int_val: 3 }", "NHWC")},
+    };
+    for (size_t i = 0; i < sizeof(channelCases) / sizeof(channelCases[0]); ++i)
+    {
+        SCOPED_TRACE(channelCases[i].label);
+        Net net = readNetFromTensorflow(0, 0, channelCases[i].pbtxt.c_str(), channelCases[i].pbtxt.size());
+        net.setPreferableBackend(DNN_BACKEND_OPENCV);
+        net.setPreferableTarget(DNN_TARGET_CPU);
+        net.setInput(inp1x4, "x");
+        std::vector<Mat> outs;
+        net.forward(outs, "split");
+        ASSERT_EQ((size_t)2, outs.size());
+        normAssert(expFirst, outs[0]);
+        normAssert(expSecond, outs[1]);
+    }
+
+    // Scalar DT_INT32 axis stored in 4-byte tensor_content (axis 0 is endian-independent).
+    const int shape2x2[] = {2, 2, 1, 1};
+    const float data2x2[] = {10.f, 20.f, 30.f, 40.f};
+    const Mat inp2x2(4, shape2x2, CV_32F, const_cast<float*>(data2x2));
+    const int outShape1x2x1[] = {1, 2, 1, 1};
+    const std::string pbtxtContent =
+        makeSplitGraphPbtxt("tensor { dtype: DT_INT32 tensor_content: \"\\000\\000\\000\\000\" }");
+    Net net = readNetFromTensorflow(0, 0, pbtxtContent.c_str(), pbtxtContent.size());
+    net.setPreferableBackend(DNN_BACKEND_OPENCV);
+    net.setPreferableTarget(DNN_TARGET_CPU);
+    net.setInput(inp2x2, "x");
+    std::vector<Mat> outs;
+    net.forward(outs, "split");
+    ASSERT_EQ((size_t)2, outs.size());
+    normAssert(Mat(4, outShape1x2x1, CV_32F, const_cast<float*>(data2x2)), outs[0]);
+    normAssert(Mat(4, outShape1x2x1, CV_32F, const_cast<float*>(data2x2 + 2)), outs[1]);
+}
+
+TEST(Test_TensorFlow_Importer, split_invalid_axis_tensor_rejected)
+{
+    const struct {
+        const char* label;
+        std::string pbtxt;
+        const char* expectedMsg;
+    } cases[] = {
+        {"empty_value_attr", makeSplitGraphPbtxt(""), "Tensor's data type is not supported"},
+        {"empty_int32_tensor", makeSplitGraphPbtxt("tensor { dtype: DT_INT32 }"), "!field.empty()"},
+        {"truncated_tensor_content",
+         makeSplitGraphPbtxt("tensor { dtype: DT_INT32 tensor_content: \"\\001\" }"),
+         "Split: axis tensor must have a single element"},
+        {"multi_elem_int_val",
+         makeSplitGraphPbtxt("tensor { dtype: DT_INT32 int_val: 1 int_val: 2 }"),
+         "Split: axis tensor must have a single element"},
+        {"multi_elem_tensor_content",
+         makeSplitGraphPbtxt("tensor { dtype: DT_INT32 tensor_content: \"\\001\\000\\000\\000\\002\\000\\000\\000\" }"),
+         "Split: axis tensor must have a single element"},
+        {"float_dtype", makeSplitGraphPbtxt("tensor { dtype: DT_FLOAT float_val: 1.0 }"),
+         "Split: axis tensor must have type int32"},
+        {"double_dtype", makeSplitGraphPbtxt("tensor { dtype: DT_DOUBLE double_val: 1.0 }"),
+         "Split: axis tensor must have type int32"},
+        {"half_dtype", makeSplitGraphPbtxt("tensor { dtype: DT_HALF half_val: 15360 }"),
+         "Split: axis tensor must have type int32"},
+        {"quint8_dtype", makeSplitGraphPbtxt("tensor { dtype: DT_QUINT8 tensor_content: \"\\001\" }"),
+         "Split: axis tensor must have type int32"},
+        {"int64_dtype", makeSplitGraphPbtxt("tensor { dtype: DT_INT64 int64_val: 1 }"),
+         "Tensor's data type is not supported"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i)
+    {
+        SCOPED_TRACE(cases[i].label);
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(
+            readNetFromTensorflow(0, 0, cases[i].pbtxt.c_str(), cases[i].pbtxt.size()),
+            cases[i].expectedMsg);
+    }
+}
+
 TEST_P(Test_TensorFlow_layers, resize_nearest_neighbor)
 {
     runTensorFlowNet("resize_nearest_neighbor");
