@@ -3044,7 +3044,7 @@ TEST_P(Layer_Test_Reduce2_Rows, accuracy)
     if (backend == DNN_BACKEND_OPENCV && target != DNN_TARGET_CPU)
         throw SkipTestException("The graph engine supports CPU and CUDA targets only");
 
-    // The sums stay below 2^24, so CV_32F holds them exactly: the model declares this type for its output
+    // The sums stay below 2^24 (times 2^20 for CV_64S), so CV_32F, the output type of the model, holds them exactly
     Mat values(size, CV_64F), input;
     const double range = depth == CV_8S || depth == CV_8U ? 3 : depth == CV_32F ? 2 : 1 << 14;
     randu(values, depth == CV_8U ? 0 : -range, range);

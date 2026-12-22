@@ -123,8 +123,8 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         static inline InnerKernel select_inner_kernel(std::int64_t output_count, std::int64_t reduction_count) {
             if (reduction_count <= 64)
                 return InnerKernel::SUBWARP;
-            // With many rows the warps keep the GPU busy; longer rows need the 256 threads of a block
-            const std::int64_t max_warp_row = output_count >= 1024 ? 1024 : 256;
+            // With many rows the warps keep the GPU busy, and only very long rows need the 256 threads of a block
+            const std::int64_t max_warp_row = output_count >= 1024 ? 16384 : 256;
             return reduction_count <= max_warp_row ? InnerKernel::WARP : InnerKernel::BLOCK;
         }
 
