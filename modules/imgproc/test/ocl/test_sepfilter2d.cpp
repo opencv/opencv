@@ -152,6 +152,7 @@ OCL_TEST_P(SepFilter2D, Mat_BitExact)
 // The tests above use at most 9 taps; the single-pass OpenCL kernel takes up to 21. With 11 or more
 // vertical taps it moved rows of its local buffer in place without a barrier: wrong rows on an NVIDIA GPU,
 // see https://github.com/opencv/opencv/issues/30733
+// On devices where sepFilter2D() does not use that kernel by default, OPENCV_OPENCL_PERF_CHECK_BYPASS=1 selects it.
 OCL_TEST_P(SepFilter2D, Mat_LargeKernel)
 {
     const int ksizes[] = {11, 15, 21};
