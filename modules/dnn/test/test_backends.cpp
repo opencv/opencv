@@ -8,6 +8,14 @@
 #include "test_precomp.hpp"
 #include "opencv2/core/ocl.hpp"
 
+#include <limits>
+
+#ifdef HAVE_CUDA
+#include "opencv2/core/cuda.hpp"
+#include "../src/cuda4dnn/kernels/max_unpooling.hpp"
+#include "../src/cuda4dnn/csl/pointer.hpp"
+#endif
+
 namespace opencv_test { namespace {
 
 class DNNTestNetwork : public DNNTestLayer
@@ -732,6 +740,81 @@ INSTANTIATE_TEST_CASE_P(Layer_Test_Backends, AvePooling, testing::Combine(
 ////////////////////////////////////////////////////////////////////////////////
 // Maximum pooling
 ////////////////////////////////////////////////////////////////////////////////
+#ifdef HAVE_CUDA
+template <class T>
+static void testMaxUnpoolingIndices(const std::vector<T>& inputData,
+                                    const std::vector<T>& expectedPooled,
+                                    const std::vector<int64_t>& expectedIndices)
+{
+    using namespace cv::dnn::cuda4dnn;
+
+    const std::size_t channels = expectedPooled.size();
+    CV_Assert(inputData.size() == channels * 4);
+    CV_Assert(expectedIndices.size() == channels);
+
+    csl::Stream stream(true);
+    csl::Tensor<T> input(1, channels, 2, 2);
+    csl::Tensor<T> pooled(1, channels, 1, 1);
+    csl::Tensor<int64_t> indices(1, channels, 1, 1);
+    csl::Tensor<T> unpooled(channels * 4 + 2);
+    const T guardValue = std::numeric_limits<T>::max();
+    std::vector<T> guardedOutput(unpooled.size(), guardValue);
+    const std::vector<std::size_t> unpooledShape{1, channels, 2, 2};
+
+    csl::memcpy(input.get(), inputData.data(), inputData.size());
+    csl::memcpy(unpooled.get(), guardedOutput.data(), guardedOutput.size());
+    csl::TensorSpan<T> unpooledSpan(unpooled.get() + 1, unpooledShape.begin(), unpooledShape.end());
+    kernels::max_pooling_with_indices<T, int64_t>(
+        stream, csl::TensorSpan<T>(pooled), csl::TensorSpan<int64_t>(indices),
+        csl::TensorView<T>(input), {2, 2}, {2, 2}, {0, 0});
+    kernels::max_unpooling<T, int64_t>(
+        stream, unpooledSpan, csl::TensorView<T>(pooled),
+        csl::TensorView<int64_t>(indices), {2, 2}, {2, 2}, {0, 0});
+    stream.synchronize();
+
+    std::vector<T> actualPooled(pooled.size());
+    std::vector<int64_t> actualIndices(indices.size());
+    std::vector<T> actualUnpooled(unpooled.size());
+    csl::memcpy(actualPooled.data(), pooled.get(), pooled.size());
+    csl::memcpy(actualIndices.data(), indices.get(), indices.size());
+    csl::memcpy(actualUnpooled.data(), unpooled.get(), unpooled.size());
+
+    std::vector<T> expectedUnpooled(channels * 4, T(0));
+    for (std::size_t c = 0; c < channels; ++c)
+        expectedUnpooled[c * 4 + expectedIndices[c]] = expectedPooled[c];
+
+    EXPECT_EQ(guardValue, actualUnpooled.front());
+    EXPECT_EQ(guardValue, actualUnpooled.back());
+    EXPECT_EQ(expectedPooled, actualPooled);
+    EXPECT_EQ(expectedIndices, actualIndices);
+    EXPECT_EQ(expectedUnpooled, std::vector<T>(actualUnpooled.begin() + 1, actualUnpooled.end() - 1));
+}
+
+TEST(Test_CUDA, MaxUnpoolingIndices)
+{
+    if (cv::cuda::getCudaEnabledDeviceCount() <= 0)
+        throw SkipTestException("CUDA device is not available");
+    cv::cuda::setDevice(0);
+
+    testMaxUnpoolingIndices<uint8_t>(
+        {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+        {0, 0, 0}, {0, 0, 0});
+    testMaxUnpoolingIndices<int8_t>(
+        {-128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128},
+        {-128, -128, -128}, {0, 0, 0});
+
+    const float inf = std::numeric_limits<float>::infinity();
+    const float lowest = std::numeric_limits<float>::lowest();
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    testMaxUnpoolingIndices<float>(
+        {-inf, -inf, -inf, -inf,
+         lowest, lowest, lowest, lowest,
+         nan, 3.0f, 3.0f, 1.0f,
+         1.0f, 3.0f, 3.0f, 1.0f},
+        {-inf, lowest, 3.0f, 3.0f}, {0, 0, 1, 1});
+}
+#endif
+
 typedef TestWithParam<tuple<int, Size, Size, Size, Size, tuple<Backend, Target> > > MaxPooling;
 TEST_P(MaxPooling, Accuracy)
 {

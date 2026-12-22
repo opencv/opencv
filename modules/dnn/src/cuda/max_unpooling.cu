@@ -30,6 +30,23 @@ using namespace cv::dnn::cuda4dnn::csl::device;
 namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
 
     namespace raw {
+        template <class T>
+        __device__ bool is_nan(T value)
+        {
+            return value != value;
+        }
+
+        template <class T>
+        __device__ bool is_better_max(T value, T max_value, bool has_max)
+        {
+            if (!has_max)
+                return true;
+
+            const bool value_is_nan = is_nan(value);
+            const bool max_is_nan = is_nan(max_value);
+            return max_is_nan ? !value_is_nan : (!value_is_nan && value > max_value);
+        }
+
         template <class T, class T_INDEX, std::size_t Order,
         typename std::enable_if<Order == 1 || Order == 2 || Order == 3, bool>::type = true> /* Order has been hardcoded; see code */
         __global__ void max_pooling_with_indices(
@@ -82,9 +99,10 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
                             stride *= in_spatial_dims[i];
                         }
 
-                        if (max_idx == -1 || input[outer_offset + offset] > max_value) {
+                        const T value = input[outer_offset + offset];
+                        if (is_better_max(value, max_value, max_idx != -1)) {
                             max_idx = offset;
-                            max_value = input[outer_offset + offset];
+                            max_value = value;
                         }
                     }
                 } else if (Order == 2) {
@@ -98,9 +116,10 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
                                 stride *= in_spatial_dims[i];
                             }
 
-                            if (max_idx == -1 || input[outer_offset + offset] > max_value) {
+                            const T value = input[outer_offset + offset];
+                            if (is_better_max(value, max_value, max_idx != -1)) {
                                 max_idx = offset;
-                                max_value = input[outer_offset + offset];
+                                max_value = value;
                             }
                         }
                     }
@@ -116,9 +135,10 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
                                     stride *= in_spatial_dims[i];
                                 }
 
-                                if (max_idx == -1 || input[outer_offset + offset] > max_value) {
+                                const T value = input[outer_offset + offset];
+                                if (is_better_max(value, max_value, max_idx != -1)) {
                                     max_idx = offset;
-                                    max_value = input[outer_offset + offset];
+                                    max_value = value;
                                 }
                             }
                         }
