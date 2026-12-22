@@ -142,6 +142,31 @@ class Bindings(NewOpenCVTests):
             cv.utils.testRaiseGeneralException()
         self.assertEqual(str(cm.exception), 'exception text')
 
+    @unittest.skipIf(sys.version_info[0] < 3, 'bytes and str are the same type in Python 2')
+    def test_raiseExceptionWithInvalidUtf8Message(self):
+        # The error text contains a file name that is not valid UTF-8. It used to
+        # crash the interpreter; now the bad byte is replaced with U+FFFD.
+        with self.assertRaises(cv.error) as cm:
+            cv.samples.findFile(b'no_such_\xff_file.png')
+        self.assertIn('\ufffd', str(cm.exception))
+
+    @unittest.skipIf(sys.version_info[0] < 3, 'bytes and str are the same type in Python 2')
+    def test_redirectErrorWithInvalidUtf8Message(self):
+        # The error text contains a file name that is not valid UTF-8. The handler used to
+        # be called with no arguments and crash the interpreter; now the bad byte is replaced.
+        messages = []
+
+        def error_handler(status, func_name, err_msg, file_name, line):
+            messages.append(err_msg)
+
+        cv.redirectError(error_handler)
+        try:
+            with self.assertRaises(cv.error):
+                cv.samples.findFile(b'no_such_\xff_file.png')
+        finally:
+            cv.redirectError(None)
+        self.assertTrue(any('\ufffd' in m for m in messages))
+
     def test_redirectError(self):
         try:
             cv.imshow("", None)  # This causes an assert
