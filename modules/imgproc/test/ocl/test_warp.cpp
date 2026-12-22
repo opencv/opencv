@@ -207,6 +207,29 @@ OCL_TEST_P(WarpAffine, inplace_25853) // when src and dst are the same variable,
 
 typedef WarpTest_cols4_Base WarpAffine_cols4;
 
+// Coordinates outside the int and short ranges must saturate, not index the source.
+OCL_TEST(WarpAffine, huge_translation)
+{
+    const Mat src(1, 1, CV_8UC1, Scalar(7));
+    const UMat usrc = src.getUMat(ACCESS_READ);
+    const Size dsize(5, 5);
+    const Mat expected(dsize, CV_8UC1, Scalar(13));
+    const double shift = 2147483648.;
+    const Matx23d affine(1, 0, shift, 0, 1, shift);
+    const Matx33d perspective(1, 0, shift, 0, 1, shift, 0, 0, 1);
+
+    for (int interpolation : {INTER_NEAREST, INTER_LINEAR, INTER_CUBIC})
+    {
+        SCOPED_TRACE(interpolation);
+        const int flags = interpolation | WARP_INVERSE_MAP;
+        UMat dst;
+        OCL_ON(warpAffine(usrc, dst, affine, dsize, flags, BORDER_CONSTANT, Scalar(13)));
+        EXPECT_EQ(0., cvtest::norm(expected, dst, NORM_INF));
+        OCL_ON(warpPerspective(usrc, dst, perspective, dsize, flags, BORDER_CONSTANT, Scalar(13)));
+        EXPECT_EQ(0., cvtest::norm(expected, dst, NORM_INF));
+    }
+}
+
 OCL_TEST_P(WarpAffine_cols4, Mat)
 {
     for (int j = 0; j < test_loop_times; j++)
