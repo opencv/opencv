@@ -2540,7 +2540,7 @@ static void warpAxisAligned(const Mat& src, Mat& dst, int a, int c, int e, int f
             gather(src.ptr(sy), out, xofs.data(), 0, x0, outside, esz);
             gather(src.ptr(sy), out, xofs.data(), x1, dst.cols, outside, esz);
         }
-    }, warpStripes(dst));
+    }, dst.total() / (double)(1 << 14));
 }
 
 namespace hal {
