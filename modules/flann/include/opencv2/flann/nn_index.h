@@ -85,6 +85,9 @@ public:
         for (size_t i = 0; i < queries.rows; i++) {
             resultSet.clear();
             findNeighbors(resultSet, queries[i], params);
+            // Slots without a finite neighbour (e.g. NaN query) stay -1.
+            std::fill(indices[i], indices[i] + knn, -1);
+            std::fill(dists[i], dists[i] + knn, (std::numeric_limits<DistanceType>::max)());
             if (get_param(params,"sorted",true)) resultSet.sortAndCopy(indices[i], dists[i], knn);
             else resultSet.copy(indices[i], dists[i], knn);
         }
