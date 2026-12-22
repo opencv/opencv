@@ -33,13 +33,16 @@ namespace cv { namespace dnn { namespace cuda4dnn {
                      csl::Workspace& workspace) override {
             CV_UNUSED(workspace);
             CV_Assert(inputs.size() == 2 && outputs.size() == 1);
-            auto input = csl::viewOf<T>(inputs[0]);
-            auto scale = csl::viewOf<T>(inputs[1]);
-            auto output = csl::spanOf<T>(outputs[0]);
 
-            const std::size_t norm_axis = static_cast<std::size_t>(normalize_axis(axis, static_cast<int>(input.rank())));
-            const std::size_t loops = input.size_range(0, norm_axis);
-            const std::size_t norm_size = input.size_range(norm_axis, input.rank());
+            /* the kernel needs only these two sizes, so the input may have more than CSL_MAX_TENSOR_RANK axes */
+            const MatShape shape = inputs[0].shape();
+            const int norm_axis = normalize_axis(axis, shape.dims);
+            const std::size_t loops = total(shape, 0, norm_axis);
+            const std::size_t norm_size = total(shape, norm_axis);
+            const MatShape rows{ static_cast<int>(loops), static_cast<int>(norm_size) };
+            auto input = csl::viewOf<T>(inputs[0].reshape(1, rows));
+            auto scale = csl::viewOf<T>(inputs[1].reshape(1, MatShape{ rows[1] }));
+            auto output = csl::spanOf<T>(outputs[0].reshape(1, rows));
             kernels::fused_rmsnorm<T>(stream, output, input, scale, loops, norm_size, epsilon);
         }
 

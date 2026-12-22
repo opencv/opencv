@@ -36,7 +36,6 @@ bool getParam_DNN_OPENCL_ALLOW_ALL_DEVICES();
 #endif
 
 int getParam_DNN_BACKEND_DEFAULT();
-CV_EXPORTS void fuseRMSNorm(Net& net);
 
 // Additional checks (slowdowns execution!)
 bool getParam_DNN_CHECK_NAN_INF();
