@@ -1386,6 +1386,9 @@ static void requireRotaryEmbeddingSupport(Backend backend, Target target)
                             (target == DNN_TARGET_CUDA || target == DNN_TARGET_CUDA_FP16));
     if (!supported)
         throw SkipTestException("Backend/target is not supported by the new graph engine");
+    const int engine = static_cast<int>(cv::utils::getConfigurationParameterSizeT("OPENCV_FORCE_DNN_ENGINE", ENGINE_AUTO));
+    if (engine != ENGINE_AUTO && engine != ENGINE_OPENCV)
+        throw SkipTestException("Test requires the OpenCV graph engine");
 }
 
 static void expectRotaryEmbeddingOutOfRange(Net& net, Backend backend)
