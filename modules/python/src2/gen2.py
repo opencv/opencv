@@ -1057,6 +1057,13 @@ class FuncInfo(object):
                 code_ret = "return Py_BuildValue(\"(%s)\", %s)" % \
                     (fmtspec, ", ".join(["pyopencv_from(" + aname + ")" for aname, argno in v.py_outlist]))
 
+            # Only the Python binding knows these strings were converted to UTF-8.
+            for a in v.args:
+                if a.pathlike and a.tp == 'String':
+                    code_prelude = ("#if defined(_WIN32) && OPENCV_HAVE_FILESYSTEM_SUPPORT\n"
+                                    "        cv::utils::fs::Utf8PathScope path_%s(%s);\n"
+                                    "#endif\n        " % (a.name, a.name)) + code_prelude
+
             all_code_variants.append(gen_template_func_body.substitute(code_decl=code_decl,
                 code_parse=code_parse, code_prelude=code_prelude, code_fcall=code_fcall, code_ret=code_ret))
 
