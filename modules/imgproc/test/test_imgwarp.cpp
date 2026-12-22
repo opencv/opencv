@@ -1432,6 +1432,14 @@ INSTANTIATE_TEST_CASE_P(ImgProc, Imgproc_WarpAffineIntegerMapShortcut, testing::
     testing::Values((int)INTER_LINEAR, (int)INTER_CUBIC, (int)INTER_AREA, (int)INTER_LANCZOS4),
     testing::Values(false, true)));
 
+TEST(Imgproc_WarpAffine, CoordinatesBeyondInt16KeepRequestedInterpolation)
+{
+    const Mat src(8, 8, CV_32FC1, Scalar(std::numeric_limits<float>::infinity()));
+    Mat actual;
+    warpAffine(src, actual, Matx23d(1, 0, 40000, 0, 1, 0), src.size(), INTER_LINEAR | WARP_INVERSE_MAP, BORDER_WRAP);
+    EXPECT_TRUE(cvIsNaN(actual.at<float>(0, 0)));
+}
+
 TEST(Imgproc_WarpAffine, SingularMatrixSamplesFirstPixel)
 {
     Mat src(5, 7, CV_8UC3);

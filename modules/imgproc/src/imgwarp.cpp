@@ -2404,8 +2404,8 @@ static bool ocl_warpTransform(InputArray _src, OutputArray _dst, InputArray _M0,
 // so that every interpolation samples exactly one source pixel.
 static bool isIntegerAffineMap(const double M[6], const Size& dstSize)
 {
-    // Coordinates up to this value are exact in both the fixed-point and the float kernels.
-    const double maxCoordinate = 1 << 20;
+    // Larger coordinates saturate in the CV_16SC2 maps of the generic path.
+    const double maxCoordinate = SHRT_MAX;
     const double maxX = std::max(dstSize.width - 1, 1), maxY = std::max(dstSize.height - 1, 1);
     for (int i = 0; i < 6; i += 3)
     {
