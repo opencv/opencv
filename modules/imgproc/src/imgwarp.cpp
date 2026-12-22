@@ -2400,50 +2400,24 @@ static bool ocl_warpTransform(InputArray _src, OutputArray _dst, InputArray _M0,
 
 #endif
 
-static bool isIntegerOrthogonalTransform(const Mat& M, const Size& dstSize, bool inverseMap)
+// True when the dst-to-src map sends every destination pixel to an integer position,
+// so that every interpolation samples exactly one source pixel.
+static bool isIntegerAffineMap(const double M[6], const Size& dstSize)
 {
-    if (M.rows != 2 || M.cols != 3 || (M.type() != CV_32F && M.type() != CV_64F))
-        return false;
-
-    double values[6];
-    Mat matM(2, 3, CV_64F, values);
-    M.convertTo(matM, CV_64F);
-
-    if (!inverseMap)
+    // Coordinates up to this value are exact in both the fixed-point and the float kernels.
+    const double maxCoordinate = 1 << 20;
+    const double maxX = std::max(dstSize.width - 1, 1), maxY = std::max(dstSize.height - 1, 1);
+    for (int i = 0; i < 6; i += 3)
     {
-        const double det = values[0] * values[4] - values[1] * values[3];
-        if (det == 0)
+        const double error = std::abs(M[i] - std::round(M[i])) * maxX +
+                             std::abs(M[i + 1] - std::round(M[i + 1])) * maxY +
+                             std::abs(M[i + 2] - std::round(M[i + 2]));
+        const double reach = std::abs(M[i]) * maxX + std::abs(M[i + 1]) * maxY + std::abs(M[i + 2]);
+        // Written so that NaN is rejected.
+        if (!(error < FLT_EPSILON && reach <= maxCoordinate))
             return false;
-
-        double invValues[6];
-        Mat invM(2, 3, CV_64F, invValues);
-        invertAffineTransform(matM, invM);
-        std::copy(invValues, invValues + 6, values);
     }
-
-    static const double transforms[][4] = {
-        { 1.,  0.,  0.,  1.},
-        { 0., -1.,  1.,  0.},
-        {-1.,  0.,  0., -1.},
-        { 0.,  1., -1.,  0.},
-        { 0.,  1.,  1.,  0.}
-    };
-    static const int linearIndices[] = {0, 1, 3, 4};
-    const double coordinateTolerance = FLT_EPSILON;
-    const double maxX = dstSize.width > 0 ? dstSize.width - 1. : 0.;
-    const double maxY = dstSize.height > 0 ? dstSize.height - 1. : 0.;
-    for (size_t transform = 0; transform < sizeof(transforms) / sizeof(transforms[0]); ++transform)
-    {
-        const double xError = std::abs(values[linearIndices[0]] - transforms[transform][0]) * maxX +
-                              std::abs(values[linearIndices[1]] - transforms[transform][1]) * maxY +
-                              std::abs(values[2] - std::round(values[2]));
-        const double yError = std::abs(values[linearIndices[2]] - transforms[transform][2]) * maxX +
-                              std::abs(values[linearIndices[3]] - transforms[transform][3]) * maxY +
-                              std::abs(values[5] - std::round(values[5]));
-        if (xError < coordinateTolerance && yError < coordinateTolerance)
-            return true;
-    }
-    return false;
+    return true;
 }
 
 namespace hal {
@@ -2682,33 +2656,10 @@ void cv::warpAffine( InputArray _src, OutputArray _dst,
       CV_Error(Error::StsBadArg, "Unknown/unsupported border type");
 
     const bool useAccel = _src.isUMat() && _dst.isUMat() && !accel::getDevice(_src.getUMat()).empty();
-    Mat M0 = _M0.getMat();
-    if (interpolation == INTER_LINEAR || interpolation == INTER_AREA ||
-        interpolation == INTER_CUBIC || interpolation == INTER_LANCZOS4)
-    {
-        const Size dstSize = dsize.empty() ? _src.size() : dsize;
-        if (isIntegerOrthogonalTransform(M0, dstSize, (flags & WARP_INVERSE_MAP) != 0))
-        {
-            interpolation = INTER_NEAREST;
-            flags = (flags & ~INTER_MAX) | INTER_NEAREST;
-        }
-    }
-
-    CV_OCL_RUN(!useAccel && _dst.isUMat() && _src.cols() <= SHRT_MAX && _src.rows() <= SHRT_MAX,
-               ocl_warpTransform_cols4(_src, _dst, _M0, dsize, flags, borderType,
-                                       borderValue, OCL_OP_AFFINE))
-
-    CV_OCL_RUN(!useAccel && _dst.isUMat(),
-               ocl_warpTransform(_src, _dst, _M0, dsize, flags, borderType,
-                                 borderValue, OCL_OP_AFFINE))
-
-    CV_Assert(!_src.empty());
+    const Mat M0 = _M0.getMat();
+    CV_Assert( (M0.type() == CV_32F || M0.type() == CV_64F) && M0.rows == 2 && M0.cols == 3 );
     double M[6] = {0};
     Mat matM(2, 3, CV_64F, M);
-    if( interpolation == INTER_AREA )
-        interpolation = INTER_LINEAR;
-
-    CV_Assert( (M0.type() == CV_32F || M0.type() == CV_64F) && M0.rows == 2 && M0.cols == 3 );
     M0.convertTo(matM, matM.type());
 
     if( !(flags & WARP_INVERSE_MAP) )
@@ -2724,6 +2675,26 @@ void cv::warpAffine( InputArray _src, OutputArray _dst,
     }
 
     const Size dstSize = dsize.empty() ? _src.size() : dsize;
+    if ((interpolation == INTER_LINEAR || interpolation == INTER_AREA ||
+         interpolation == INTER_CUBIC || interpolation == INTER_LANCZOS4) &&
+        isIntegerAffineMap(M, dstSize))
+    {
+        interpolation = INTER_NEAREST;
+        flags = (flags & ~INTER_MAX) | INTER_NEAREST;
+    }
+
+    CV_OCL_RUN(!useAccel && _dst.isUMat() && _src.cols() <= SHRT_MAX && _src.rows() <= SHRT_MAX,
+               ocl_warpTransform_cols4(_src, _dst, _M0, dsize, flags, borderType,
+                                       borderValue, OCL_OP_AFFINE))
+
+    CV_OCL_RUN(!useAccel && _dst.isUMat(),
+               ocl_warpTransform(_src, _dst, _M0, dsize, flags, borderType,
+                                 borderValue, OCL_OP_AFFINE))
+
+    CV_Assert(!_src.empty());
+    if( interpolation == INTER_AREA )
+        interpolation = INTER_LINEAR;
+
     CV_ACCEL_RUN(useAccel && borderType != BORDER_TRANSPARENT,
                  accel::run(&accel::ImgprocOps::warpAffine, "imgproc", _src, _dst, dstSize,
                             _src.type(), M, interpolation, borderType, borderValue))

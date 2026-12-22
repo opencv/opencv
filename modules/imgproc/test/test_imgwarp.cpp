@@ -46,6 +46,7 @@
 #include <algorithm>
 #include <chrono>
 #include <future>
+#include <limits>
 #include <thread>
 
 namespace opencv_test { namespace {
@@ -1285,46 +1286,49 @@ TEST(Imgproc_Remap, DISABLED_memleak)
     }
 }
 
-enum IntegerOrthogonalTransform
+enum IntegerAffineTransform
 {
     INTEGER_ROTATE_90,
     INTEGER_ROTATE_180,
     INTEGER_ROTATE_270,
-    INTEGER_TRANSPOSE
+    INTEGER_TRANSPOSE,
+    INTEGER_ANTI_TRANSPOSE,
+    INTEGER_FLIP_X,
+    INTEGER_FLIP_Y,
+    INTEGER_DOWNSCALE_2X,
+    INTEGER_SHEAR
 };
 
-static Matx23d getIntegerOrthogonalTransform(int transform, const Size& srcSize, Size& dstSize)
+// Returns a src-to-dst matrix whose inverse has integer coefficients, shifted by (1, -1)
+// to exercise border handling.
+static Matx23d getIntegerAffineTransform(int transform, const Size& srcSize, Size& dstSize)
 {
-    dstSize = transform == INTEGER_ROTATE_180 ? srcSize : Size(srcSize.height, srcSize.width);
-    const Point2f srcCenter((srcSize.width - 1) * 0.5f, (srcSize.height - 1) * 0.5f);
-    const Point2f dstCenter((dstSize.width - 1) * 0.5f, (dstSize.height - 1) * 0.5f);
+    const double w = srcSize.width - 1, h = srcSize.height - 1;
+    const Size swapped(srcSize.height, srcSize.width);
+    dstSize = srcSize;
     Matx23d matrix;
-    if (transform == INTEGER_TRANSPOSE)
+    switch (transform)
     {
-        matrix = Matx23d(0, 1, dstCenter.x - srcCenter.y,
-                         1, 0, dstCenter.y - srcCenter.x);
+    case INTEGER_ROTATE_90:      matrix = Matx23d( 0,  1, 0,  -1,  0, w); dstSize = swapped; break;
+    case INTEGER_ROTATE_180:     matrix = Matx23d(-1,  0, w,   0, -1, h); break;
+    case INTEGER_ROTATE_270:     matrix = Matx23d( 0, -1, h,   1,  0, 0); dstSize = swapped; break;
+    case INTEGER_TRANSPOSE:      matrix = Matx23d( 0,  1, 0,   1,  0, 0); dstSize = swapped; break;
+    case INTEGER_ANTI_TRANSPOSE: matrix = Matx23d( 0, -1, h,  -1,  0, w); dstSize = swapped; break;
+    case INTEGER_FLIP_X:         matrix = Matx23d(-1,  0, w,   0,  1, 0); break;
+    case INTEGER_FLIP_Y:         matrix = Matx23d( 1,  0, 0,   0, -1, h); break;
+    case INTEGER_DOWNSCALE_2X:   matrix = Matx23d(0.5, 0, 0,   0, 0.5, 0); break;
+    case INTEGER_SHEAR:          matrix = Matx23d( 1,  1, 0,   0,  1, 0); break;
+    default: CV_Error(Error::StsBadArg, "Unknown transform");
     }
-    else
-    {
-        const double angle = transform == INTEGER_ROTATE_90 ? 90. :
-                             transform == INTEGER_ROTATE_180 ? 180. : 270.;
-        Mat rotation = getRotationMatrix2D(srcCenter, angle, 1.);
-        for (int y = 0; y < 2; ++y)
-            for (int x = 0; x < 3; ++x)
-                matrix(y, x) = rotation.at<double>(y, x);
-        matrix(0, 2) += dstCenter.x - srcCenter.x;
-        matrix(1, 2) += dstCenter.y - srcCenter.y;
-    }
-    // Shift the transformed image to exercise border handling.
     matrix(0, 2) += 1.;
     matrix(1, 2) -= 1.;
     return matrix;
 }
 
-typedef testing::tuple<int, int, int, int, bool> WarpAffineOrthogonalParam;
-typedef testing::TestWithParam<WarpAffineOrthogonalParam> Imgproc_WarpAffineIntegerOrthogonal;
+typedef testing::tuple<int, int, int, int, bool> WarpAffineIntegerMapParam;
+typedef testing::TestWithParam<WarpAffineIntegerMapParam> Imgproc_WarpAffineIntegerMap;
 
-TEST_P(Imgproc_WarpAffineIntegerOrthogonal, nearestForExactOrthogonalTransforms)
+TEST_P(Imgproc_WarpAffineIntegerMap, nearestForIntegerMaps)
 {
     const int transform = get<0>(GetParam());
     const int interpolation = get<1>(GetParam());
@@ -1333,11 +1337,8 @@ TEST_P(Imgproc_WarpAffineIntegerOrthogonal, nearestForExactOrthogonalTransforms)
     const bool inverse = get<4>(GetParam());
     const Size srcSize(7, 5);
     Size dstSize;
-    const Matx23d forward = getIntegerOrthogonalTransform(transform, srcSize, dstSize);
-    Mat forwardMat(2, 3, CV_64F);
-    for (int y = 0; y < 2; ++y)
-        for (int x = 0; x < 3; ++x)
-            forwardMat.at<double>(y, x) = forward(y, x);
+    const Matx23d forward = getIntegerAffineTransform(transform, srcSize, dstSize);
+    const Mat forwardMat(forward);
     Mat warpMatrix64;
     if (inverse)
         invertAffineTransform(forwardMat, warpMatrix64);
@@ -1387,13 +1388,63 @@ TEST_P(Imgproc_WarpAffineIntegerOrthogonal, nearestForExactOrthogonalTransforms)
     }
 }
 
-INSTANTIATE_TEST_CASE_P(ImgProc, Imgproc_WarpAffineIntegerOrthogonal, testing::Combine(
-    testing::Values(INTEGER_ROTATE_90, INTEGER_ROTATE_180, INTEGER_ROTATE_270, INTEGER_TRANSPOSE),
+INSTANTIATE_TEST_CASE_P(ImgProc, Imgproc_WarpAffineIntegerMap, testing::Combine(
+    testing::Range((int)INTEGER_ROTATE_90, (int)INTEGER_SHEAR + 1),
     testing::Values((int)INTER_NEAREST, (int)INTER_LINEAR, (int)INTER_CUBIC, (int)INTER_AREA, (int)INTER_LANCZOS4),
     testing::Values((int)BORDER_CONSTANT, (int)BORDER_REPLICATE, (int)BORDER_REFLECT_101,
                     (int)BORDER_WRAP, (int)BORDER_TRANSPARENT),
     testing::Values(CV_32F, CV_64F),
     testing::Values(false, true)));
+
+// An interpolation kernel multiplies the infinite neighbours by a zero weight and returns NaN,
+// so copying the source values bit for bit shows that the nearest-neighbor path was taken.
+typedef testing::TestWithParam<tuple<int, int, bool>> Imgproc_WarpAffineIntegerMapShortcut;
+
+TEST_P(Imgproc_WarpAffineIntegerMapShortcut, copiesValuesNextToInfinity)
+{
+    const int transform = get<0>(GetParam());
+    const int interpolation = get<1>(GetParam());
+    const bool inverse = get<2>(GetParam());
+
+    Mat src(16, 24, CV_32FC1);
+    theRNG().fill(src, RNG::UNIFORM, -100, 100);
+    for (int y = 0; y < src.rows; ++y)
+        for (int x = (y & 1); x < src.cols; x += 2)
+            src.at<float>(y, x) = std::numeric_limits<float>::infinity();
+
+    Size dstSize;
+    const Mat forward(getIntegerAffineTransform(transform, src.size(), dstSize));
+    Mat backward;
+    invertAffineTransform(forward, backward);
+
+    Mat expected, actual;
+    warpAffine(src, expected, backward, dstSize, INTER_NEAREST | WARP_INVERSE_MAP, BORDER_REPLICATE);
+    warpAffine(src, actual, inverse ? backward : forward, dstSize,
+               interpolation | (inverse ? WARP_INVERSE_MAP : 0), BORDER_REPLICATE);
+
+    const Size bytes(dstSize.width * (int)sizeof(float), dstSize.height);
+    EXPECT_EQ(0., cvtest::norm(Mat(bytes, CV_8U, expected.data, expected.step),
+                               Mat(bytes, CV_8U, actual.data, actual.step), NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(ImgProc, Imgproc_WarpAffineIntegerMapShortcut, testing::Combine(
+    testing::Range((int)INTEGER_ROTATE_90, (int)INTEGER_SHEAR + 1),
+    testing::Values((int)INTER_LINEAR, (int)INTER_CUBIC, (int)INTER_AREA, (int)INTER_LANCZOS4),
+    testing::Values(false, true)));
+
+TEST(Imgproc_WarpAffine, SingularMatrixSamplesFirstPixel)
+{
+    Mat src(5, 7, CV_8UC3);
+    theRNG().fill(src, RNG::UNIFORM, 0, 256);
+    const Mat expected(src.size(), src.type(), Scalar(src.at<Vec3b>(0, 0)));
+
+    for (int interpolation : {INTER_LINEAR, INTER_CUBIC, INTER_AREA, INTER_LANCZOS4})
+    {
+        Mat actual;
+        warpAffine(src, actual, Matx23d(1, 2, 3, 2, 4, 5), src.size(), interpolation);
+        EXPECT_EQ(0., cvtest::norm(expected, actual, NORM_INF)) << "interpolation=" << interpolation;
+    }
+}
 
 TEST(Imgproc_WarpAffine, FractionalTranslationKeepsRequestedInterpolation)
 {

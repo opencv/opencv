@@ -2290,8 +2290,10 @@ when the flag #WARP_INVERSE_MAP is set. Otherwise, the transformation is first i
 with #invertAffineTransform and then put in the formula above instead of M. The function cannot
 operate in-place.
 
-@note For integer-pixel translations, 90-, 180-, or 270-degree rotations, and transposition, the
-function uses #INTER_NEAREST regardless of the interpolation method specified in flags.
+@note When all six coefficients of the destination-to-source map are integers (for example integer-pixel
+translations, flips, 90-, 180- or 270-degree rotations and transpositions), every destination pixel
+corresponds to one source pixel, and the function uses #INTER_NEAREST regardless of the interpolation
+method specified in flags.
 
 @param src input image.
 @param dst output image that has the size dsize and the same type as src .
