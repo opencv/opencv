@@ -2750,7 +2750,8 @@ static void conv16fC8_1x1(const void* inp__, const void* residual__, void* out__
     const MatShape& outshape = cs.outshape;
 
     CV_Assert_N(inpshape.layout == DATA_LAYOUT_BLOCK, outshape.layout == DATA_LAYOUT_BLOCK);
-    CV_Assert_N(inpshape.back() == 8, outshape.back() == 8, !cs.depthwise, cs.wshape[2] == 1);
+    CV_Assert_N(inpshape.back() == 8, outshape.back() == 8, !cs.depthwise, cs.wshape[2] == 1,
+                cs.strides[0]*cs.strides[1]*cs.strides[2] == 1, !cs.hasPadding());
 
     const int K = outshape.channels(), C = inpshape.channels();
     const int ndims = outshape.dims;

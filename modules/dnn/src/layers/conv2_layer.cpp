@@ -918,6 +918,18 @@ public:
         }
     }
 
+    // Mat::convertTo() runs on one thread; dst is continuous and already has the shape of src.
+    static void convertParallel(const Mat& src, Mat& dst)
+    {
+        constexpr size_t CHUNK = 1 << 14;
+        const size_t total = src.total();
+        parallel_for_(Range(0, (int)divUp(total, (unsigned)CHUNK)), [&](const Range& r) {
+            const size_t begin = r.start*CHUNK, end = std::min(total, r.end*CHUNK);
+            Mat d(1, (int)(end - begin), dst.type(), dst.data + begin*dst.elemSize());
+            Mat(d.size(), src.type(), src.data + begin*src.elemSize()).convertTo(d, d.type());
+        });
+    }
+
     // Half input. Only the 1x1 stride-1 unpadded convolution has a half kernel (CPUs with NEON FP16);
     // anything else, or a CPU without it, runs the FP32 kernel on widened input and narrows the result.
     void forwardHalf(const Mat& inp, const Mat& residual, Mat& out,
@@ -933,18 +945,19 @@ public:
             half(inp.data, residual.data, out.data, cs, weights16_.data, scale_data, bias_data);
             return;
         }
-        Mat inp32, res32, out32;
-        inp32.fit(inp.shape(), CV_32F);
-        inp.convertTo(inp32, CV_32F);
+        half_inp32_.fit(inp.shape(), CV_32F);
+        convertParallel(inp, half_inp32_);
+        const void* res32 = nullptr;
         if (!residual.empty()) {
-            res32.fit(residual.shape(), CV_32F);
-            residual.convertTo(res32, CV_32F);
+            half_res32_.fit(residual.shape(), CV_32F);
+            convertParallel(residual, half_res32_);
+            res32 = half_res32_.data;
         }
-        out32.fit(out.shape(), CV_32F);
+        half_out32_.fit(out.shape(), CV_32F);
         ConvFunc func = cs.depthwise ? getDepthwiseConvFunc(CV_32F) : getConvFunc(CV_32F, C0);
         CV_Assert(func != nullptr);
-        func(inp32.data, res32.data, out32.data, cs, weights.data, scale_data, bias_data);
-        out32.convertTo(out, CV_16F);
+        func(half_inp32_.data, res32, half_out32_.data, cs, weights.data, scale_data, bias_data);
+        convertParallel(half_out32_, out);
     }
 
     // Patch embedding on the plain NCHW tensor: for each image, gather the input patches
@@ -1380,6 +1393,7 @@ public:
     Ptr<Layer> activ, batchNorm;
     Mat weights, bias, fusedScale, fusedBias;
     Mat weights16_;   // half copy of the packed weights for the half kernel, made on first use
+    Mat half_inp32_, half_res32_, half_out32_;   // FP32 copies for half convolutions without a half kernel
     Mat origWeights;  // original NCHW filter (FP32), kept for the CUDA path
     MatShape wshape0, prevInpshape;
     int packC0 = 0;   // block factor the weights were packed with

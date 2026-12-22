@@ -145,6 +145,42 @@ INSTANTIATE_TEST_CASE_P(Grouped, Test_Conv2_Half, Values(
     make_tuple(24, 24, 2, 1),
     make_tuple(16, 16, 2, 3)));
 
+// The fallback to the FP32 kernel keeps its buffers between calls.
+TEST(Test_Conv2_Half_Fallback, ShapeChanges)
+{
+    const int C = 16, K = 8, C0 = 8;
+    LayerParams lp;
+    Ptr<cv::dnn::Conv2Layer> layer = cv::dnn::Conv2Layer::create(lp);
+    Net net;
+    layer->netimpl = net.getImpl();
+
+    Mat weights({K, C, 3, 3}, CV_32F), bias({K}, CV_32F);
+    RNG& rng = theRNG();
+    rng.fill(weights, RNG::UNIFORM, -0.1f, 0.1f);
+    rng.fill(bias, RNG::UNIFORM, -1.f, 1.f);
+    layer->setWeights(weights, bias, C0, CV_32F);
+
+    const int sizes[] = {16, 5, 9, 21};
+    for (int size : sizes)
+    {
+        SCOPED_TRACE(size);
+        Mat inp(MatShape({1, C / C0, size, size, C0}, DATA_LAYOUT_BLOCK, C), CV_32F);
+        rng.fill(inp, RNG::UNIFORM, -1.f, 1.f);
+        Mat inpHalf;
+        inpHalf.fit(inp.shape(), CV_16F);
+        inp.convertTo(inpHalf, CV_16F);
+        inpHalf.convertTo(inp, CV_32F);
+
+        std::vector<Mat> inputs(1, inp), outputs, halfOutputs, internals;
+        layer->forward(inputs, outputs, internals);
+        inputs[0] = inpHalf;
+        layer->forward(inputs, halfOutputs, internals);
+        Mat out32;
+        halfOutputs[0].convertTo(out32, CV_32F);
+        normAssert(outputs[0], out32, "", 4e-3, 2e-2);
+    }
+}
+
 // Large values that cancel: the FP32 result is small, but half products or partial sums overflow.
 typedef testing::TestWithParam<float> Test_Conv2_Half_Overflow;
 TEST_P(Test_Conv2_Half_Overflow, CancellingSums)
