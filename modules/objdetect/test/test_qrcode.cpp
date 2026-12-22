@@ -635,22 +635,36 @@ INSTANTIATE_TEST_CASE_P(/**/, Objdetect_QRCode_detect_regression_23810, testing:
     testing::Values("33094", "37379", "74397"),
     testing::Values(4, 8, 24)));
 
-// The second finder pattern search added for #23810 must not find more codes in noise.
-// The first search alone detects 6 of these 50 images.
+// Keep the noise independent of --test_seed and of k-means inside detect().
 TEST(Objdetect_QRCode_detect, detect_regression_23810_noise)
 {
     RNG rng(777);
     QRCodeDetector qrcode;
-    int detected = 0;
+    Mat src(240, 320, CV_8UC1);
+    // Only these frames were already detected by the original search.
+    const std::set<int> baseline = {0, 23, 31, 34, 35, 42};
     for (int i = 0; i < 50; i++)
     {
-        Mat src(240, 320, CV_8UC1);
         rng.fill(src, RNG::UNIFORM, Scalar(0), Scalar(256));
-        std::vector<Point> corners;
-        if (qrcode.detect(src, corners))
-            detected++;
+        if (qrcode.detect(src, noArray()))
+        {
+            EXPECT_TRUE(baseline.count(i)) << "New detection on seed 777, frame " << i;
+        }
     }
-    EXPECT_LE(detected, 6);
 }
+
+// These frames matched the finder geometry only after relaxing the diagonal check.
+typedef testing::TestWithParam<std::tuple<unsigned, int>> Objdetect_QRCode_noise_regression_23810;
+TEST_P(Objdetect_QRCode_noise_regression_23810, detect)
+{
+    RNG rng(std::get<0>(GetParam()));
+    Mat src(240, 320, CV_8UC1);
+    for (int i = 0; i <= std::get<1>(GetParam()); i++)
+        rng.fill(src, RNG::UNIFORM, Scalar(0), Scalar(256));
+    EXPECT_FALSE(QRCodeDetector().detect(src, noArray()));
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Objdetect_QRCode_noise_regression_23810, testing::Values(
+    std::make_tuple(2u, 26), std::make_tuple(0xffffffffu, 39), std::make_tuple(0xffffffffu, 75)));
 
 }} // namespace

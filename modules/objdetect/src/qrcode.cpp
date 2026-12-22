@@ -242,10 +242,14 @@ vector<Point2f> QRDetect::separateVerticalLines(const vector<Vec3d> &list_lines)
     const double max_ratio = 1.0;
     bool found_candidates = false;
     vector<double> widths;
-    for (int coeff_epsilon_i = 1; coeff_epsilon_i < 101; ++coeff_epsilon_i)
+    // The retry relies on the finder ratios to reject chance matches. Do not
+    // relax its vertical and diagonal checks beyond the configured tolerance.
+    const int max_steps = check_diagonals ? 10 : 100;
+    for (int coeff_epsilon_i = 1; coeff_epsilon_i <= max_steps; ++coeff_epsilon_i)
     {
         const float coeff_epsilon = coeff_epsilon_i * 0.1f;
-        vector<Point2f> point2f_result = extractVerticalLines(list_lines, eps_horizontal * coeff_epsilon, &widths);
+        vector<Point2f> point2f_result = extractVerticalLines(list_lines, eps_horizontal * coeff_epsilon,
+                                                              check_diagonals ? &widths : nullptr);
         if (!point2f_result.empty())
         {
             found_candidates = true;
