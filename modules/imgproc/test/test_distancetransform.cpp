@@ -91,8 +91,7 @@ void CV_DisTransTest::get_test_array_types_and_sizes( int test_case_idx,
 
 double CV_DisTransTest::get_success_error_level( int /*test_case_idx*/, int /*i*/, int /*j*/ )
 {
-    Size sz = test_mat[INPUT][0].size();
-    return dist_type == DIST_C || dist_type == DIST_L1 ? 0 : 0.01 * std::max(sz.width, sz.height);
+    return dist_type == DIST_C || dist_type == DIST_L1 ? 0 : 1e-3;
 }
 
 
@@ -525,6 +524,10 @@ TEST(Imgproc_DistanceTransform, label_ccomp)
     distanceTransform(src, dist, labels, DIST_L2, DIST_MASK_5, DIST_LABEL_CCOMP);
     ASSERT_EQ(CV_32SC1, labels.type());
 
+    Mat ref(src.size(), CV_32FC1);
+    refDistTransform(src, ref, DIST_L2, DIST_MASK_5);
+    EXPECT_LE(cv::norm(dist, ref, NORM_INF), 1e-3);
+
     const int block_label = labels.at<int>(4, 5);
     const int isolated_label = labels.at<int>(25, 22);
     EXPECT_GT(block_label, 0);
@@ -591,6 +594,10 @@ TEST(Imgproc_DistanceTransform, label_pixel)
     Mat dist, labels;
     distanceTransform(src, dist, labels, DIST_L2, DIST_MASK_5, DIST_LABEL_PIXEL);
     ASSERT_EQ(CV_32SC1, labels.type());
+
+    Mat ref(src.size(), CV_32FC1);
+    refDistTransform(src, ref, DIST_L2, DIST_MASK_5);
+    EXPECT_LE(cv::norm(dist, ref, NORM_INF), 1e-3);
 
     std::vector<int> seed_labels(num_seeds, 0);
     for (size_t k = 0; k < num_seeds; ++k)
