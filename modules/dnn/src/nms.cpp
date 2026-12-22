@@ -182,7 +182,7 @@ void softNMSBoxes(const std::vector<Rect>& bboxes,
                     break;
                 case SoftNMSMethod::SOFTNMS_GAUSSIAN:
                     if (overlap > 0)
-                        bscore_i *= std::exp(-(overlap * overlap) / sigma);
+                        bscore_i *= sigma > 0 ? std::exp(-(overlap * overlap) / sigma) : 0.f;
                     break;
                 default:
                     CV_Error(Error::StsBadArg, "Not supported SoftNMS method.");
