@@ -2703,7 +2703,7 @@ typedef DNNTestLayer Layer_Test_GlobalPooling_Backend;
 TEST_P(Layer_Test_GlobalPooling_Backend, GlobalAvgAndMax)
 {
     // Covers 1D/2D/3D, sub-warp (R <= 64, incl. output_count % 4 != 0, R < 8, and vec_count < GroupSize),
-    // warp (64 < R <= 256, and O >= 1024 with R > 256), block (R > 256 with small O), and vectorized FP32/FP16 paths
+    // warp (64 < R <= 256, and R <= 16384 with O >= 1024), block (larger R), and vectorized FP32/FP16 paths
     const std::vector<MatShape> shapes = {
         MatShape{1, 1, 7, 7},
         MatShape{1, 3, 1, 3},
@@ -2722,6 +2722,8 @@ TEST_P(Layer_Test_GlobalPooling_Backend, GlobalAvgAndMax)
         MatShape{1, 4, 4, 6, 7},
         MatShape{1, 1100, 8, 16},
         MatShape{1, 1040, 20, 20},
+        MatShape{1, 1040, 64, 64},
+        MatShape{1, 1040, 130, 130},
     };
     for (const MatShape& sizes : shapes)
     {
