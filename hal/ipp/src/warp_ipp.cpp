@@ -127,11 +127,17 @@ int ipp_hal_warpAffine(int src_type, const uchar *src_data, size_t src_step, int
         return CV_HAL_ERROR_NOT_IMPLEMENTED;
     }
 
-    // On integer maps IPP's bilinear single-channel 8U/16U warp returns the nearest-neighbor result,
-    // and it is faster than the nearest one on flips.
-    if (interpolation == cv::INTER_NEAREST && (src_type == CV_8UC1 || src_type == CV_16UC1) &&
+    // Speed of the nearest warp on integer maps without an axis swap (translations, flips, scales).
+    if (interpolation == cv::INTER_NEAREST && M[1] == 0 && M[3] == 0 &&
         std::all_of(M, M + 6, [](double v) { return std::abs(v) <= SHRT_MAX && std::abs(v - cvRound(v)) < 1e-10; }))
-        ippInter = ippLinear;
+    {
+        // OpenCV flips 32FC4 faster than IPP does.
+        if (src_type == CV_32FC4 && (M[0] < 0 || M[4] < 0))
+            return CV_HAL_ERROR_NOT_IMPLEMENTED;
+        // IPP's bilinear single-channel 8U/16U warp returns the same pixels and is faster on flips.
+        if (src_type == CV_8UC1 || src_type == CV_16UC1)
+            ippInter = ippLinear;
+    }
 
     // Acquire data and begin processing
     double coeffs[2][3];
