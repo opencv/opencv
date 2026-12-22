@@ -55,8 +55,8 @@ static const char native_separator = '/';
 #if defined(_WIN32) && OPENCV_HAVE_FILESYSTEM_SUPPORT
 static thread_local Utf8PathScope* currentPath = nullptr;
 
-Utf8PathScope::Utf8PathScope(const std::string& path)
-    : path_(path), previous_(currentPath)
+Utf8PathScope::Utf8PathScope(const std::string& path, const wchar_t* wide)
+    : path_(path.c_str()), wide_(wide), previous_(currentPath)
 {
     currentPath = this;
 }
@@ -68,19 +68,13 @@ Utf8PathScope::~Utf8PathScope()
 
 const wchar_t* Utf8PathScope::lookup(const char* path)
 {
+    if (!path || !*path)
+        return nullptr;
     for (Utf8PathScope* p = currentPath; p; p = p->previous_)
     {
-        if (p->path_ != path || p->path_.empty())
-            continue;
-        if (p->wide_.empty())
-        {
-            const int size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, nullptr, 0);
-            CV_Assert(size > 0);
-            p->wide_.resize(size);
-            const int written = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, p->wide_.data(), size);
-            CV_Assert(written == size);
-        }
-        return p->wide_.c_str();
+        // A codec may copy the filename. A nested bytes path masks an outer Unicode name.
+        if (std::strcmp(p->path_, path) == 0)
+            return p->wide_;
     }
     return nullptr;
 }
