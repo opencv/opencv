@@ -3,10 +3,12 @@
 // of this distribution and at http://opencv.org/license.html.
 
 #include "test_precomp.hpp"
+#include <opencv2/core/cuda.hpp>
 
 #ifdef CV_CUDA4DNN
 
 #include "../src/cuda4dnn/csl/tensor.hpp"
+#include "../src/cuda4dnn/csl/workspace.hpp"
 
 #include <array>
 #include <cstddef>
@@ -16,8 +18,12 @@
 namespace opencv_test { namespace {
 
 using cv::dnn::cuda4dnn::csl::DevicePtr;
+using cv::dnn::cuda4dnn::csl::Tensor;
 using cv::dnn::cuda4dnn::csl::TensorSpan;
 using cv::dnn::cuda4dnn::csl::TensorView;
+using cv::dnn::cuda4dnn::csl::Workspace;
+using cv::dnn::cuda4dnn::csl::WorkspaceAllocator;
+using cv::dnn::cuda4dnn::csl::WorkspaceInstance;
 
 template <class Fn>
 void expectErrorCode(int expectedCode, Fn&& fn)
@@ -239,6 +245,92 @@ TEST(CUDA4DNN_Tensor, TensorViewSubview)
     expectErrorCode(cv::Error::StsAssert, [&]() { (void)view.subview(25, emptyShape.begin(), emptyShape.end()); });
     const std::vector<std::int64_t> tooManyAxes = { 2, 3, 2, 2 }; // rank 4 > view.rank() == 3
     expectErrorCode(cv::Error::StsAssert, [&]() { (void)view.subview(0, tooManyAxes.begin(), tooManyAxes.end()); });
+}
+
+// size(), size_range() and reshape() of spans and views with 2^32 elements. The memory is never touched.
+template <class TensorType, class Pointer>
+void testMoreThanUint32Elements(Pointer ptr)
+{
+    if (sizeof(std::size_t) < 8)
+        throw SkipTestException("Needs a 64-bit size_t");
+    const std::vector<int> shape = { 65536, 65536 };
+    const std::size_t total = std::size_t(1) << 32;
+    const TensorType tensor(ptr, shape.begin(), shape.end());
+    EXPECT_EQ(total, tensor.size());
+    EXPECT_EQ(total, tensor.size_range(0, 2));
+    EXPECT_EQ(std::size_t(65536), tensor.size_range(1, 2));
+
+    TensorType same = tensor;
+    same.reshape(32768, 131072);
+    EXPECT_EQ(std::size_t(32768), same.get_axis_size(0));
+    EXPECT_EQ(std::size_t(131072), same.get_axis_size(1));
+
+    TensorType deduced = tensor;
+    deduced.reshape(-1, 32768);
+    EXPECT_EQ(std::size_t(131072), deduced.get_axis_size(0));
+    EXPECT_EQ(std::size_t(32768), deduced.get_axis_size(1));
+
+    TensorType wrong = tensor;
+    expectErrorCode(cv::Error::StsBadArg, [&]() { wrong.reshape(65536, 65537); });
+    const std::vector<int> wrongShape = { 65536, 65537 };
+    expectErrorCode(cv::Error::StsBadArg, [&]() { wrong.reshape(wrongShape.begin(), wrongShape.end()); });
+}
+
+TEST(CUDA4DNN_Tensor, TensorSpanMoreThanUint32Elements)
+{
+    testMoreThanUint32Elements<TensorSpan<float> >(DevicePtr<float>(nullptr));
+}
+
+TEST(CUDA4DNN_Tensor, TensorViewMoreThanUint32Elements)
+{
+    testMoreThanUint32Elements<TensorView<float> >(DevicePtr<const float>(nullptr));
+}
+
+TEST(CUDA4DNN_Tensor, TensorMoreThanUint32Elements)
+{
+    applyTestTag(CV_TEST_TAG_MEMORY_6GB);
+    if (cv::cuda::getCudaEnabledDeviceCount() <= 0)
+        throw SkipTestException("CUDA device not available");
+
+    const std::vector<int> shape = { 65536, 65537 };
+    const std::size_t total = std::size_t(65536) * 65537;
+    Tensor<std::int8_t> tensor(shape.begin(), shape.end());
+    EXPECT_EQ(total, tensor.size());
+    EXPECT_EQ(total, tensor.size_range(0, 2));
+    tensor.reshape(65537, 65536);
+    EXPECT_EQ(std::size_t(65537), tensor.get_axis_size(0));
+    EXPECT_EQ(std::size_t(65536), tensor.get_axis_size(1));
+}
+
+TEST(CUDA4DNN_Tensor, TensorResizeOverflow)
+{
+    // 2^64 + 4 elements, which wrap to 4 in int and in size_t
+    const std::vector<int> shape = { 2147418113, 1718039348, 5 };
+    Tensor<std::int8_t> tensor;
+    expectErrorCode(cv::Error::StsBadArg, [&]() { tensor.resize(shape.begin(), shape.end()); });
+    EXPECT_TRUE(tensor.empty());
+}
+
+TEST(CUDA4DNN_Tensor, WorkspaceTensorSpan)
+{
+    if (cv::cuda::getCudaEnabledDeviceCount() <= 0)
+        throw SkipTestException("CUDA device not available");
+
+    Workspace workspace;
+    workspace.require(1 << 20);
+    const std::vector<int> fits = { 16, 16 };
+    // 2^32 and 2^32 + 32768 elements, which are 0 and 32768 in 32-bit int
+    const std::vector<int> tooLarge[] = { { 65536, 65536 }, { 32768, 131073 } };
+
+    WorkspaceAllocator allocator(workspace);
+    EXPECT_EQ(std::size_t(256), allocator.get_tensor_span<float>(fits.begin(), fits.end()).size());
+    for (const std::vector<int>& shape : tooLarge)
+        expectErrorCode(cv::Error::StsNoMem, [&]() { allocator.get_tensor_span<float>(shape.begin(), shape.end()); });
+
+    WorkspaceInstance instance = allocator.get_instance(1 << 19);
+    EXPECT_EQ(std::size_t(256), instance.get_tensor_span<float>(fits.begin(), fits.end()).size());
+    for (const std::vector<int>& shape : tooLarge)
+        expectErrorCode(cv::Error::StsNoMem, [&]() { instance.get_tensor_span<float>(shape.begin(), shape.end()); });
 }
 
 }} // namespace opencv_test

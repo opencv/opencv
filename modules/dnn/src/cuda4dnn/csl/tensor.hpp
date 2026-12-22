@@ -18,6 +18,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <type_traits>
 #include <array>
 #include <functional>
@@ -76,9 +77,6 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
                 }
                 total *= static_cast<std::size_t>(dim64);
             }
-            if (total > max_elems) {
-                CV_Error(overflow_code, overflow_msg);
-            }
             return total;
         }
     }
@@ -133,7 +131,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
          */
         size_type size() const noexcept {
             CV_Assert(!empty());
-            return std::accumulate(std::begin(shape), std::end(shape), 1, std::multiplies<size_type>());
+            return std::accumulate(std::begin(shape), std::end(shape), size_type{ 1 }, std::multiplies<size_type>());
         }
 
         /** returns the rank of the tensor
@@ -186,7 +184,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
             CV_Assert(axis_end <= rank());
             auto start = std::begin(shape) + axis_start;
             auto end = std::begin(shape) + axis_end;
-            return std::accumulate(start, end, 1, std::multiplies<size_type>());
+            return std::accumulate(start, end, size_type{ 1 }, std::multiplies<size_type>());
         }
 
         /** returns an std::vector containing axis lengths starting from axis zero
@@ -235,8 +233,9 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
             if (start != end) {
                 CV_Assert(std::distance(start, end) <= CSL_MAX_TENSOR_RANK);
 
-                using ItrValueType = typename std::iterator_traits<ForwardItr>::value_type;
-                auto total = std::accumulate(start, end, 1, std::multiplies<ItrValueType>());
+                const auto total = detail::checked_shape_product(
+                    start, end, std::numeric_limits<size_type>::max() / sizeof(value_type),
+                    Error::StsBadArg, "tensor shape overflows size_t");
                 data.reset(total);
 
                 shape.assign(start, end);
@@ -311,7 +310,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
 
             /* compute the total number of elements in the new tensor */
             size_type unknown_size = 0;
-            auto total = std::accumulate(start, end, 1, std::multiplies<ItrValueType>());
+            auto total = std::accumulate(start, end, std::int64_t{ 1 }, std::multiplies<std::int64_t>());
             if (total < 0) {
                 /* there is an unknown size */
                 CV_CheckEQ(size() % std::abs(total), static_cast<size_type>(0), "cannot be reshaped"); // must be divisible
@@ -574,7 +573,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
             CV_Assert(axis_end <= rank());
             auto start = std::begin(shape) + axis_start;
             auto end = std::begin(shape) + axis_end;
-            return std::accumulate(start, end, 1, std::multiplies<size_type>());
+            return std::accumulate(start, end, size_type{ 1 }, std::multiplies<size_type>());
         }
 
         /** returns an std::vector containing axis lengths starting from axis zero
@@ -642,7 +641,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
 
             /* compute the total number of elements in the new tensor */
             size_type unknown_size = 0;
-            auto total = std::accumulate(start, end, 1, std::multiplies<ItrValueType>());
+            auto total = std::accumulate(start, end, std::int64_t{ 1 }, std::multiplies<std::int64_t>());
             if (total < 0) {
                 /* there is an unknown size */
                 CV_CheckEQ(size() % std::abs(total), static_cast<size_type>(0), "cannot be reshaped"); // must be divisible
@@ -970,7 +969,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
             CV_Assert(axis_end <= rank());
             auto start = std::begin(shape) + axis_start;
             auto end = std::begin(shape) + axis_end;
-            return std::accumulate(start, end, 1, std::multiplies<size_type>());
+            return std::accumulate(start, end, size_type{ 1 }, std::multiplies<size_type>());
         }
 
         /** returns an std::vector containing axis lengths starting from axis zero
@@ -1024,7 +1023,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
 
             /* compute the total number of elements in the new tensor */
             size_type unknown_size = 0;
-            auto total = std::accumulate(start, end, 1, std::multiplies<ItrValueType>());
+            auto total = std::accumulate(start, end, std::int64_t{ 1 }, std::multiplies<std::int64_t>());
             if (total < 0) {
                 /* there is an unknown size */
                 CV_CheckEQ(size() % std::abs(total), static_cast<size_type>(0), "cannot be reshaped"); // must be divisible
