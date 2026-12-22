@@ -182,8 +182,8 @@ TEST(SoftNMS, ZeroSigma)
 {
     std::vector<Rect> boxes = {
         Rect(0, 0, 10, 10),
-        Rect(100, 100, 10, 10),  
-        Rect(0, 0, 10, 10)       
+        Rect(100, 100, 10, 10),
+        Rect(0, 0, 10, 10)
     };
     std::vector<float> scores = {0.9f, 0.8f, 0.7f};
 
