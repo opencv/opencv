@@ -272,9 +272,10 @@ void CV_SobelTest::get_test_array_types_and_sizes( int test_case_idx,
 
 void CV_SobelTest::run_func()
 {
+    // cvtest::filter2D extrapolates from the ROI itself.
     cv::Sobel( test_mat[inplace ? OUTPUT : INPUT][0],
                test_mat[OUTPUT][0], test_mat[OUTPUT][0].depth(),
-               dx, dy, _aperture_size, 1, 0, border );
+               dx, dy, _aperture_size, 1, 0, border | BORDER_ISOLATED );
 }
 
 
@@ -338,13 +339,14 @@ void CV_SpatialGradientTest::prepare_to_validation( int /*test_case_idx*/ )
 {
     int dx, dy;
 
+    // spatialGradient treats the input as an isolated image.
     dx = 1; dy = 0;
     Sobel( test_mat[INPUT][0], test_mat[REF_OUTPUT][0], CV_16SC1, dx, dy, ksize,
-           1, 0, border );
+           1, 0, border | BORDER_ISOLATED );
 
     dx = 0; dy = 1;
     Sobel( test_mat[INPUT][0], test_mat[REF_OUTPUT][1], CV_16SC1, dx, dy, ksize,
-           1, 0, border );
+           1, 0, border | BORDER_ISOLATED );
 }
 
 
@@ -391,7 +393,7 @@ void CV_LaplaceTest::run_func()
 {
     cv::Laplacian( test_mat[inplace ? OUTPUT : INPUT][0],
                    test_mat[OUTPUT][0],test_mat[OUTPUT][0].depth(),
-                   _aperture_size, 1, 0, cv::BORDER_REPLICATE );
+                   _aperture_size, 1, 0, cv::BORDER_REPLICATE | BORDER_ISOLATED );
 }
 
 
@@ -521,7 +523,7 @@ CV_PreCornerDetectTest::CV_PreCornerDetectTest() : CV_FeatureSelBaseTest( 1 )
 
 void CV_PreCornerDetectTest::run_func()
 {
-    cv::preCornerDetect( test_mat[INPUT][0], test_mat[OUTPUT][0], aperture_size, BORDER_REPLICATE );
+    cv::preCornerDetect( test_mat[INPUT][0], test_mat[OUTPUT][0], aperture_size, BORDER_REPLICATE | BORDER_ISOLATED );
 }
 
 
@@ -586,7 +588,35 @@ void CV_PreCornerDetectTest::prepare_to_validation( int /*test_case_idx*/ )
 
 TEST(Imgproc_Sobel, accuracy) { CV_SobelTest test; test.safe_run(); }
 TEST(Imgproc_SpatialGradient, accuracy) { CV_SpatialGradientTest test; test.safe_run(); }
+
+// Single-column images must not read past column 0 (run under ASan to catch OOB).
+// The source is wrapped around a tightly-sized buffer so there is no padding.
+typedef testing::TestWithParam<testing::tuple<int, int> > Imgproc_SpatialGradient_SingleColumn;
+
+TEST_P(Imgproc_SpatialGradient_SingleColumn, no_oob)
+{
+    const int border = get<0>(GetParam());
+    const int H      = get<1>(GetParam());
+
+    std::vector<uchar> buf(H);
+    for (int i = 0; i < H; i++)
+        buf[i] = (uchar)(i * 37 + 11);
+    Mat src(H, 1, CV_8UC1, buf.data());
+
+    Mat dx, dy, ref_dx, ref_dy;
+    ASSERT_NO_THROW(spatialGradient(src, dx, dy, 3, border));
+    Sobel(src, ref_dx, CV_16SC1, 1, 0, 3, 1, 0, border);
+    Sobel(src, ref_dy, CV_16SC1, 0, 1, 3, 1, 0, border);
+
+    EXPECT_EQ(0, cvtest::norm(dx, ref_dx, NORM_INF));
+    EXPECT_EQ(0, cvtest::norm(dy, ref_dy, NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Imgproc_SpatialGradient_SingleColumn,
+                        testing::Combine(testing::Values(BORDER_DEFAULT, BORDER_REPLICATE),
+                                         testing::Values(1, 2, 5, 33)));
 TEST(Imgproc_Laplace, accuracy) { CV_LaplaceTest test; test.safe_run(); }
+
 TEST(Imgproc_PreCornerDetect, accuracy) { CV_PreCornerDetectTest test; test.safe_run(); }
 
 //////////////////////////////////////////////////////////////////////////////////
@@ -708,6 +738,32 @@ TEST(Imgproc_Blur, inplace_roi)
     }
 }
 
+TEST(Imgproc_GaussianBlur, identity_copies_all_depths)
+{
+    for (const int depth : {CV_16F, CV_16BF, CV_Bool, CV_64U, CV_64S, CV_32U})
+    {
+        SCOPED_TRACE(depth);
+        Mat src(4, 5, depth);
+        Mat bytes(src.rows, static_cast<int>(src.cols * src.elemSize()), CV_8U, src.data, src.step);
+        randu(bytes, 0, depth == CV_Bool ? 2 : 256);
+        Mat dst;
+        GaussianBlur(src, dst, Size(1, 1), 0);
+        ASSERT_EQ(src.size(), dst.size());
+        ASSERT_EQ(src.type(), dst.type());
+        const Mat dstBytes(dst.rows, bytes.cols, CV_8U, dst.data, dst.step);
+        EXPECT_EQ(0, cvtest::norm(bytes, dstBytes, NORM_INF));
+
+        UMat usrc, udst;
+        src.copyTo(usrc);
+        GaussianBlur(usrc, udst, Size(1, 1), 0);
+        ASSERT_EQ(src.size(), udst.size());
+        ASSERT_EQ(src.type(), udst.type());
+        const Mat host = udst.getMat(ACCESS_READ);
+        const Mat hostBytes(host.rows, bytes.cols, CV_8U, host.data, host.step);
+        EXPECT_EQ(0, cvtest::norm(bytes, hostBytes, NORM_INF));
+    }
+}
+
 TEST(Imgproc_GaussianBlur, borderTypes)
 {
     Size kernelSize(3, 3);
@@ -727,6 +783,129 @@ TEST(Imgproc_GaussianBlur, borderTypes)
     cv::GaussianBlur(src_roi, dst, kernelSize, 0, 0, BORDER_REPLICATE);
 
     EXPECT_EQ(27, dst.at<uchar>(0, 0));
+}
+
+static std::vector<double> calcGaussianKernel1D(int n, double sigma)
+{
+    static const double small_gaussian_tab[][9] =
+    {
+        {1.0},
+        {1.0 / 4, 2.0 / 4, 1.0 / 4},
+        {1.0 / 16, 4.0 / 16, 6.0 / 16, 4.0 / 16, 1.0 / 16},
+        {2.0 / 64, 7.0 / 64, 14.0 / 64, 18.0 / 64, 14.0 / 64, 7.0 / 64, 2.0 / 64},
+        {4.0 / 256, 13.0 / 256, 30.0 / 256, 51.0 / 256, 60.0 / 256, 51.0 / 256, 30.0 / 256, 13.0 / 256, 4.0 / 256}
+    };
+
+    std::vector<double> kernel(n);
+    if (n <= 9 && sigma <= 0)
+    {
+        CV_Assert(n % 2 == 1);
+        for (int i = 0; i < n; ++i)
+            kernel[i] = small_gaussian_tab[n / 2][i];
+        return kernel;
+    }
+
+    const double sigmaX = sigma > 0 ? sigma : (n / 2 - 1) * 0.3 + 0.8;
+    const double scale2X = -0.5 / (sigmaX * sigmaX);
+    double sum = 1.0;
+    kernel[n / 2] = 1.0;
+
+    for (int i = 1; i <= n / 2; ++i)
+    {
+        double val = std::exp(scale2X * i * i);
+        kernel[n / 2 + i] = kernel[n / 2 - i] = val;
+        sum += val * 2.0;
+    }
+
+    const double invSum = 1.0 / sum;
+    for (int i = 0; i <= n / 2; ++i)
+        kernel[n / 2 + i] = kernel[n / 2 - i] = kernel[n / 2 + i] * invSum;
+
+    return kernel;
+}
+
+static Mat calcGaussianKernel2D(Size ksize, double sigmaX, double sigmaY)
+{
+    if (sigmaY <= 0)
+        sigmaY = sigmaX;
+    std::vector<double> kx = calcGaussianKernel1D(ksize.width, sigmaX);
+    std::vector<double> ky = calcGaussianKernel1D(ksize.height, sigmaY);
+
+    Mat kernel(ksize, CV_64F);
+    for (int i = 0; i < ksize.height; ++i)
+        for (int j = 0; j < ksize.width; ++j)
+            kernel.at<double>(i, j) = kx[j] * ky[i];
+    return kernel;
+}
+
+TEST(Imgproc_GaussianBlur, accuracy)
+{
+    const int types[] = { CV_8UC1, CV_8UC3, CV_16UC1, CV_16SC1, CV_32FC1, CV_32FC3, CV_64FC1 };
+    const int borders[] = { BORDER_CONSTANT, BORDER_REPLICATE, BORDER_REFLECT, BORDER_REFLECT_101 };
+    struct GaussParams { Size ksize; double sigmaX; double sigmaY; };
+    const GaussParams params[] = {
+        { Size(1, 1), 0.0, 0.0 },
+        { Size(3, 3), 0.0, 0.0 },
+        { Size(5, 5), 0.0, 0.0 },
+        { Size(7, 7), 0.0, 0.0 },
+        { Size(9, 9), 0.0, 0.0 },
+        { Size(11, 11), 0.0, 0.0 },
+        { Size(5, 5), 1.0, 0.0 },
+        { Size(3, 5), 0.0, 1.4 },
+        { Size(7, 5), 1.2, 0.0 },
+        { Size(9, 11), 1.5, 2.5 }
+    };
+
+    RNG& rng = theRNG();
+    for (int type : types)
+    {
+        const int depth = CV_MAT_DEPTH(type);
+        const double eps = (depth <= CV_16S) ? 2.0 : (depth == CV_32F ? 1e-5 : 1e-10);
+
+        Mat src(23, 29, type);
+        if (depth == CV_8U)
+            rng.fill(src, RNG::UNIFORM, 0, 256);
+        else if (depth == CV_16U)
+            rng.fill(src, RNG::UNIFORM, 0, 65536);
+        else if (depth == CV_16S)
+            rng.fill(src, RNG::UNIFORM, -32768, 32768);
+        else
+            rng.fill(src, RNG::UNIFORM, -10.0, 10.0);
+
+        for (const GaussParams& p : params)
+        {
+            const Mat kernel = calcGaussianKernel2D(p.ksize, p.sigmaX, p.sigmaY);
+            const Point anchor(p.ksize.width / 2, p.ksize.height / 2);
+
+            for (int border : borders)
+            {
+                SCOPED_TRACE(testing::Message()
+                    << "type=" << typeToString(type)
+                    << " ksize=" << p.ksize
+                    << " sigma=(" << p.sigmaX << ", " << p.sigmaY << ")"
+                    << " border=" << border);
+
+                Mat expected;
+                cvtest::filter2D(src, expected, depth, kernel, anchor, 0, border);
+
+                Mat actual;
+                cv::GaussianBlur(src, actual, p.ksize, p.sigmaX, p.sigmaY, border);
+                EXPECT_MAT_NEAR(expected, actual, eps);
+
+                Mat inplace = src.clone();
+                cv::GaussianBlur(inplace, inplace, p.ksize, p.sigmaX, p.sigmaY, border);
+                EXPECT_MAT_NEAR(expected, inplace, eps);
+            }
+        }
+
+        // Verify auto-computed ksize from sigma (Size(0, 0)).
+        Mat autoDst, explicitDst;
+        const int kx = cvRound(1.5 * (depth == CV_8U ? 3 : 4) * 2 + 1) | 1;
+        const int ky = cvRound(2.0 * (depth == CV_8U ? 3 : 4) * 2 + 1) | 1;
+        cv::GaussianBlur(src, autoDst, Size(0, 0), 1.5, 2.0, BORDER_REFLECT_101);
+        cv::GaussianBlur(src, explicitDst, Size(kx, ky), 1.5, 2.0, BORDER_REFLECT_101);
+        EXPECT_MAT_NEAR(explicitDst, autoDst, 0);
+    }
 }
 
 TEST(Imgproc_Morphology, iterated)
@@ -1069,6 +1248,20 @@ TEST(Imgproc_Pyrdown, issue_12961)
     ASSERT_EQ(0.0, cv::norm(dst));
 }
 
+
+typedef testing::TestWithParam<tuple<perf::MatDepth, int> > Imgproc_Laplacian_KernelType;
+
+// the 3x3 kernel used to be created with the source depth and filled with 9 doubles
+TEST_P(Imgproc_Laplacian_KernelType, unsupported_depth_throws)
+{
+    const int depth = get<0>(GetParam()), ksize = get<1>(GetParam());
+    Mat src(8, 8, CV_MAKETYPE(depth, 1), Scalar(1)), dst;
+    EXPECT_THROW(Laplacian(src, dst, -1, ksize), cv::Exception);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Imgproc_Laplacian_KernelType, testing::Combine(
+    testing::Values(CV_16F, CV_16BF, CV_Bool, CV_32U, CV_8F_E4M3FN, CV_8F_E4M3FNUZ),
+    testing::Values(1, 3)));
 
 // https://github.com/opencv/opencv/issues/16857
 TEST(Imgproc, filter_empty_src_16857)

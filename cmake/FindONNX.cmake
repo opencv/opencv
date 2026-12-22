@@ -144,7 +144,7 @@ if(ORT_LIB AND ORT_INCLUDE)
   # Link target with associated interface headers
   set(ONNX_LIBRARY "onnxruntime" CACHE STRING "ONNX Link Target")
   if(NOT TARGET ${ONNX_LIBRARY})
-    ocv_add_library(${ONNX_LIBRARY} SHARED IMPORTED)
+    add_library(${ONNX_LIBRARY} SHARED IMPORTED)
   endif()
 
   if(WIN32)

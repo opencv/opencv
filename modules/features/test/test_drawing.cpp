@@ -76,4 +76,27 @@ INSTANTIATE_TEST_CASE_P(/**/, Features2D_drawMatches, Combine(
     Values(CV_8UC1, CV_8UC3, CV_8UC4)
 ));
 
+TEST(Features2D_drawMatchesKnn, invalid_input)
+{
+    Mat img(20, 20, CV_8UC3, Scalar::all(0)), outImg;
+    std::vector<KeyPoint> keypoints = { KeyPoint(5.f, 5.f, 1.f), KeyPoint(10.f, 10.f, 1.f) };
+
+    std::vector<std::vector<DMatch> > matches = { { DMatch(0, 1, 0.f), DMatch(1, 0, 0.f) } };
+    EXPECT_NO_THROW(drawMatches(img, keypoints, img, keypoints, matches, outImg));
+
+    std::vector<std::vector<DMatch> > badQuery = { { DMatch(2, 0, 0.f) } };
+    EXPECT_THROW(drawMatches(img, keypoints, img, keypoints, badQuery, outImg), cv::Exception);
+
+    std::vector<std::vector<DMatch> > badTrain = { { DMatch(0, -1, 0.f) } };
+    EXPECT_THROW(drawMatches(img, keypoints, img, keypoints, badTrain, outImg), cv::Exception);
+
+    std::vector<std::vector<char> > shortMask = { { 1 } };
+    EXPECT_THROW(drawMatches(img, keypoints, img, keypoints, matches, outImg,
+                             Scalar::all(-1), Scalar::all(-1), shortMask), cv::Exception);
+
+    std::vector<std::vector<char> > longMask = { { 1, 1, 1 } };
+    EXPECT_NO_THROW(drawMatches(img, keypoints, img, keypoints, matches, outImg,
+                                Scalar::all(-1), Scalar::all(-1), longMask));
+}
+
 }} // namespace

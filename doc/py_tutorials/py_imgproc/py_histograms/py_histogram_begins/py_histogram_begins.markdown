@@ -156,7 +156,7 @@ should be due to the sky)
 ### 2. Using OpenCV
 
 Well, here you adjust the values of histograms along with its bin values to look like x,y
-coordinates so that you can draw it using cv.line() or cv.polyline() function to generate same
+coordinates so that you can draw it using cv.line() or cv.polylines() function to generate same
 image as above. This is already available with OpenCV-Python official samples. Check the
 code at samples/python/hist.py.
 

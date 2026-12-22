@@ -392,4 +392,100 @@ TEST_F(fisheyeTest, stereoRectify)
     }
 }
 
+TEST(StereoGeometry, rectify3CollinearAlignedAndTilted)
+{
+    const Mat K(Matx33d(500.0, 0.0, 320.0,
+                        0.0, 500.0, 240.0,
+                        0.0, 0.0, 1.0));
+    const Mat D = Mat::zeros(5, 1, CV_64F);
+    const Size imageSize(640, 480);
+    const Mat eye33 = Mat::eye(3, 3, CV_64F);
+
+    // 1. Ideal horizontal collinear rig (nw == 0)
+    {
+        const Mat T12(Matx31d(-0.1, 0.0, 0.0));
+        const Mat T13(Matx31d(-0.2, 0.0, 0.0));
+        Mat R1, R2, R3, P1, P2, P3, Q;
+        float ratio = 0.f;
+        ASSERT_NO_THROW(ratio = rectify3Collinear(
+            K, D, K, D, K, D, noArray(), noArray(), imageSize,
+            eye33, T12, eye33, T13, R1, R2, R3, P1, P2, P3, Q,
+            -1.0, Size(), nullptr, nullptr, STEREO_ZERO_DISPARITY));
+
+        EXPECT_MAT_NEAR(R1, eye33, 1e-12);
+        EXPECT_MAT_NEAR(R2, eye33, 1e-12);
+        EXPECT_MAT_NEAR(R3, eye33, 1e-12);
+        EXPECT_NEAR(P3.at<double>(0, 3), 2.0 * P2.at<double>(0, 3), 1e-9);
+        EXPECT_NEAR(ratio, 2.0f, 1e-6f);
+    }
+
+    // 2. Ideal vertical collinear rig (nw == 0, idx == 1)
+    {
+        const Mat T12(Matx31d(0.0, -0.1, 0.0));
+        const Mat T13(Matx31d(0.0, -0.25, 0.0));
+        Mat R1, R2, R3, P1, P2, P3, Q;
+        float ratio = 0.f;
+        ASSERT_NO_THROW(ratio = rectify3Collinear(
+            K, D, K, D, K, D, noArray(), noArray(), imageSize,
+            eye33, T12, eye33, T13, R1, R2, R3, P1, P2, P3, Q,
+            -1.0, Size(), nullptr, nullptr, STEREO_ZERO_DISPARITY));
+
+        EXPECT_MAT_NEAR(R1, eye33, 1e-12);
+        EXPECT_MAT_NEAR(R2, eye33, 1e-12);
+        EXPECT_MAT_NEAR(R3, eye33, 1e-12);
+        EXPECT_NEAR(P3.at<double>(1, 3), 2.5 * P2.at<double>(1, 3), 1e-9);
+        EXPECT_NEAR(ratio, 2.5f, 1e-6f);
+    }
+
+    // 3. Tilted collinear rig (nw > 0)
+    {
+        Mat R12, R13;
+        Rodrigues(Mat(Matx31d(0.01, -0.02, 0.05)), R12);
+        Rodrigues(Mat(Matx31d(0.02, -0.04, 0.10)), R13);
+        const Mat T12(Matx31d(-0.1, 0.01, 0.005));
+        const Mat T13 = 2.0 * (R13 * R12.t() * T12);
+        Mat R1, R2, R3, P1, P2, P3, Q;
+        float ratio = 0.f;
+        ASSERT_NO_THROW(ratio = rectify3Collinear(
+            K, D, K, D, K, D, noArray(), noArray(), imageSize,
+            R12, T12, R13, T13, R1, R2, R3, P1, P2, P3, Q,
+            -1.0, Size(), nullptr, nullptr, STEREO_ZERO_DISPARITY));
+
+        // All three rectified frames must share the same orientation.
+        EXPECT_MAT_NEAR(R2 * R12, R1, 1e-10);
+        EXPECT_MAT_NEAR(R3 * R13, R1, 1e-10);
+
+        // Rectified baselines must be aligned purely along the X axis.
+        const Mat t12Rect = R2 * T12;
+        const Mat t13Rect = R3 * T13;
+        EXPECT_NEAR(std::abs(t12Rect.at<double>(0)), cv::norm(T12), 1e-10);
+        EXPECT_NEAR(t12Rect.at<double>(1), 0.0, 1e-10);
+        EXPECT_NEAR(t12Rect.at<double>(2), 0.0, 1e-10);
+        EXPECT_NEAR(std::abs(t13Rect.at<double>(0)), cv::norm(T13), 1e-10);
+        EXPECT_NEAR(t13Rect.at<double>(1), 0.0, 1e-10);
+        EXPECT_NEAR(t13Rect.at<double>(2), 0.0, 1e-10);
+        EXPECT_NEAR(ratio, 2.0f, 1e-5f);
+
+        // A 3D point projected into all 3 cameras must rectify to the same horizontal epipolar line
+        // with disparity scaling matching the baseline ratio.
+        const Mat X1(Matx31d(0.3, -0.2, 2.0));
+        const Mat X2 = R12 * X1 + T12;
+        const Mat X3 = R13 * X1 + T13;
+        auto projectAndRectify = [&](const Mat& X, const Mat& R, const Mat& P) -> Point2d {
+            const Mat proj = K * X;
+            const std::vector<Point2d> src = {Point2d(proj.at<double>(0) / proj.at<double>(2),
+                                                      proj.at<double>(1) / proj.at<double>(2))};
+            std::vector<Point2d> dst;
+            undistortPoints(src, dst, K, D, R, P);
+            return dst[0];
+        };
+        const Point2d p1 = projectAndRectify(X1, R1, P1);
+        const Point2d p2 = projectAndRectify(X2, R2, P2);
+        const Point2d p3 = projectAndRectify(X3, R3, P3);
+        EXPECT_NEAR(p1.y, p2.y, 1e-6);
+        EXPECT_NEAR(p1.y, p3.y, 1e-6);
+        EXPECT_NEAR((p3.x - p1.x) / (p2.x - p1.x), ratio, 1e-5);
+    }
+}
+
 }}

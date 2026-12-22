@@ -75,6 +75,22 @@ PERF_TEST_P(TestWarpAffine, WarpAffineManyChannels,
     SANITY_CHECK_NOTHING();
 }
 
+PERF_TEST_P(TestWarpPerspective, WarpPerspectiveManyChannels,
+            Combine(Values(Size(256, 256), Size(512, 512), szVGA, Size(1024, 1024), sz1080p),
+                    Values(INTER_LINEAR), BorderMode::all(),
+                    Values(CV_8UC(5), CV_32FC(5))))
+{
+    const Size size = get<0>(GetParam());
+    const int type = get<3>(GetParam());
+    const int border = get<2>(GetParam());
+    Mat src(size, type), dst(size, type);
+    theRNG().fill(src, RNG::UNIFORM, 0, 100);
+    Matx33d matrix(0.877, 0.2025, -1.5, -0.2025, 0.877, 6.2, 1e-4, -5e-5, 1);
+    declare.in(src).out(dst);
+    TEST_CYCLE() warpPerspective(src, dst, matrix, size, INTER_LINEAR, border);
+    SANITY_CHECK_NOTHING();
+}
+
 PERF_TEST_P( TestWarpPerspective, WarpPerspective,
              Combine(
                 Values( szVGA, sz720p, sz1080p ),
@@ -125,6 +141,22 @@ PERF_TEST_P( TestWarpPerspective, WarpPerspective,
     TEST_CYCLE() warpPerspective( src, dst, warpMat, sz, interType, borderMode, borderColor );
 
     SANITY_CHECK(dst, 1);
+}
+
+PERF_TEST_P(TestWarpPerspective, WarpPerspectiveNearestOtherTypes,
+            Combine(Values(szVGA, sz1080p),
+                    Values(INTER_NEAREST), Values(BORDER_CONSTANT, BORDER_REPLICATE),
+                    Values(CV_8SC1, CV_8UC2, CV_16SC1, CV_16SC3, CV_32FC2, CV_64FC1, CV_8UC(5))))
+{
+    const Size size = get<0>(GetParam());
+    const int border = get<2>(GetParam());
+    const int type = get<3>(GetParam());
+    Mat src(size, type), dst(size, type);
+    theRNG().fill(src, RNG::UNIFORM, 0, 100);
+    Matx33d matrix(0.877, 0.2025, -1.5, -0.2025, 0.877, 6.2, 1e-4, -5e-5, 1);
+    declare.in(src).out(dst);
+    TEST_CYCLE() warpPerspective(src, dst, matrix, size, INTER_NEAREST | WARP_INVERSE_MAP, border);
+    SANITY_CHECK_NOTHING();
 }
 
 PERF_TEST_P( TestRemap, map1_32fc1,
