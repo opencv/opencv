@@ -810,8 +810,9 @@ OCL_INSTANTIATE_TEST_CASE_P(Filter, Laplacian3_cols16_rows2, Combine(
 // The tests above use at most 5 taps. With large kernels and 3 or 4 channels the OpenCL kernel can
 // move more rows of its local buffer than one block holds; 23 taps gave wrong values on an NVIDIA GPU,
 // see https://github.com/opencv/opencv/issues/30733
-// BORDER_REPLICATE has no size gate: with the default border the OpenCL path needs more rows than
-// ksize + maxWorkGroupSize/16 and otherwise falls back to the CPU, which would compare CPU with CPU.
+// BORDER_REPLICATE has no minimum image size, so this test always runs the laplacian kernel. With the
+// default border the image needs at least ksize + maxWorkGroupSize/16 rows. A smaller one goes through
+// sepFilter2D() and the sumConvert kernel instead.
 typedef testing::TestWithParam<int> Laplacian_LargeKernel;
 
 OCL_TEST_P(Laplacian_LargeKernel, Mat)
