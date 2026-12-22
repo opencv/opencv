@@ -9,11 +9,31 @@ from __future__ import print_function
 
 import cv2 as cv
 import numpy as np
+import os
 import sys
+import tempfile
 
 from tests_common import NewOpenCVTests
 
 class imread_test(NewOpenCVTests):
+    def test_unicode_filename(self):
+        src = np.zeros((5, 7, 3), np.uint8)
+        with tempfile.TemporaryDirectory() as tmp:
+            for ext in ('.bmp', '.png', '.jpg', '.tif', '.webp', '.hdr'):
+                if not cv.haveImageWriter(ext):
+                    continue
+                path = os.path.join(tmp, '\u00e9' + ext)
+                # A round trip through OpenCV alone can open the same wrong file.
+                with self.subTest(ext=ext, op='imread'):
+                    ok, data = cv.imencode(ext, src)
+                    self.assertTrue(ok)
+                    data.tofile(path)
+                    np.testing.assert_array_equal(cv.imread(path), src)
+                with self.subTest(ext=ext, op='imwrite'):
+                    self.assertTrue(cv.imwrite(path, 255 - src))
+                    data = np.fromfile(path, dtype=np.uint8)
+                    np.testing.assert_array_equal(cv.imdecode(data, cv.IMREAD_COLOR), 255 - src)
+
     def test_imread_to_buffer(self):
         path = self.extraTestDataPath + '/cv/shared/lena.png'
         ref = cv.imread(path)
