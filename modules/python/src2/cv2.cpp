@@ -15,6 +15,7 @@
 #include "opencv2/opencv_modules.hpp"
 #include "opencv2/core.hpp"
 #include "opencv2/core/utils/logger.hpp"
+#include "opencv2/core/utils/filesystem.private.hpp"
 
 #include "pyopencv_generated_include.h"
 
