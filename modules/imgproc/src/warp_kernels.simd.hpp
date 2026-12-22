@@ -175,7 +175,7 @@ static inline float warpSanitizeCoordinate(float v, int size, int border_type)
 ImgWarpFunc getBicubicWarpFunc_(int type);
 ImgWarpFunc getBilinearHalfWarpFunc_();
 RemapBilinearHalfFunc getRemapBilinearHalf_(int cn, bool relative);
-RemapLanczosHalfRGBFunc getRemapLanczosHalfRGB_();
+RemapLanczosHalfFunc getRemapLanczosHalf_(int cn);
 
 void warpAffineNearestInvoker_8UC1(const uint8_t *src_data, size_t src_step, int src_rows, int src_cols,
                                    uint8_t *dst_data, size_t dst_step, int dst_rows, int dst_cols,
@@ -3795,6 +3795,84 @@ void warpAffineLinearInvoker_16UC4(const uint16_t *src_data, size_t src_step, in
     parallel_for_(Range(0, dst_rows), worker);
 }
 
+#if CV_SIMD128 && CV_FP16 && (CV_NEON || CV_AVX2)
+// The two adjacent samples of one row of a one-channel footprint.
+static inline uint32_t loadHalfPair(const hfloat* src)
+{
+    uint32_t pair;
+    std::memcpy(&pair, src, sizeof(pair));
+    return pair;
+}
+
+// Loads one vector of left samples and one of right samples, one pair per destination pixel.
+static inline void loadHalfColumns(const hfloat* src, const int32_t* addr, v_float32& left, v_float32& right)
+{
+#if CV_AVX2
+    const __m256i pairs = _mm256_i32gather_epi32(reinterpret_cast<const int*>(src),
+                                                 _mm256_loadu_si256(reinterpret_cast<const __m256i*>(addr)), 2);
+    const __m256i split = _mm256_shuffle_epi8(pairs, _mm256_setr_epi8(
+        0, 1, 4, 5, 8, 9, 12, 13, 2, 3, 6, 7, 10, 11, 14, 15, 0, 1, 4, 5, 8, 9, 12, 13, 2, 3, 6, 7, 10, 11, 14, 15));
+    const __m256i columns = _mm256_permute4x64_epi64(split, _MM_SHUFFLE(3, 1, 2, 0));
+    left = v_float32(_mm256_cvtph_ps(_mm256_castsi256_si128(columns)));
+    right = v_float32(_mm256_cvtph_ps(_mm256_extracti128_si256(columns, 1)));
+#else
+    uint32x4_t pairs = vdupq_n_u32(loadHalfPair(src + addr[0]));
+    pairs = vsetq_lane_u32(loadHalfPair(src + addr[1]), pairs, 1);
+    pairs = vsetq_lane_u32(loadHalfPair(src + addr[2]), pairs, 2);
+    pairs = vsetq_lane_u32(loadHalfPair(src + addr[3]), pairs, 3);
+    const uint16x8_t samples = vreinterpretq_u16_u32(pairs);
+    const uint16x4x2_t columns = vuzp_u16(vget_low_u16(samples), vget_high_u16(samples));
+    left = v_float32(vcvt_f32_f16(vreinterpret_f16_u16(columns.val[0])));
+    right = v_float32(vcvt_f32_f16(vreinterpret_f16_u16(columns.val[1])));
+#endif
+}
+
+// Fills the four tap planes of a one-channel block whose footprints are all inside the source.
+static inline void warpLinearInteriorTapsC1(const hfloat* src, size_t srcstep, const int32_t* addr,
+                                            float* pixbuf, int count)
+{
+    const int lanes = VTraits<v_float32>::vlanes();
+    for (int i = 0; i < count; i += lanes)
+    {
+        v_float32 topLeft, topRight, bottomLeft, bottomRight;
+        loadHalfColumns(src, addr + i, topLeft, topRight);
+        loadHalfColumns(src + srcstep, addr + i, bottomLeft, bottomRight);
+        vx_store(pixbuf + i, topLeft);
+        vx_store(pixbuf + i + count, topRight);
+        vx_store(pixbuf + i + count*2, bottomLeft);
+        vx_store(pixbuf + i + count*3, bottomRight);
+    }
+}
+
+// Transposes the four samples that one row of each cubic footprint contributes into four tap vectors.
+static inline void loadHalfCubicRow(const uchar* row, const int32_t* offsets, v_float32 (&taps)[4])
+{
+    v_float32 pixels[4];
+    for (int k = 0; k < 4; ++k)
+    {
+#if CV_AVX2
+        pixels[k] = v_float32(_mm256_cvtph_ps(_mm_unpacklo_epi64(
+            _mm_loadl_epi64(reinterpret_cast<const __m128i*>(row + offsets[k])),
+            _mm_loadl_epi64(reinterpret_cast<const __m128i*>(row + offsets[k + 4])))));
+#else
+        pixels[k] = loadBilinearFourHalf(reinterpret_cast<const hfloat*>(row + offsets[k]));
+#endif
+    }
+    v_transpose4x4(pixels[0], pixels[1], pixels[2], pixels[3], taps[0], taps[1], taps[2], taps[3]);
+}
+#endif
+
+#if CV_SIMD128 && CV_FP16 && (CV_NEON || CV_AVX2)
+#define CV_WARP_LINEAR_INTERIOR_C1() \
+    if constexpr (std::is_same_v<T, hfloat>) { \
+        warpLinearInteriorTapsC1(src, srcstep, addr, pixbuf, uf); \
+    } else { \
+        CV_WARP_VECTOR_SHUFFLE_ALLWITHIN_FT(LINEAR, C1); \
+    }
+#else
+#define CV_WARP_LINEAR_INTERIOR_C1() CV_WARP_VECTOR_SHUFFLE_ALLWITHIN_FT(LINEAR, C1)
+#endif
+
 template<typename T>
 static void warpAffineLinearInvokerFT_C1(const T *src_data, size_t src_step, int src_rows, int src_cols,
                                   T *dst_data, size_t dst_step, int dst_rows, int dst_cols,
@@ -3863,7 +3941,7 @@ static void warpAffineLinearInvokerFT_C1(const T *src_data, size_t src_step, int
                 // [TODO] apply halide trick
                 CV_WARPAFFINE_VECTOR_COMPUTE_MAPPED_COORD2(LINEAR, C1);
                 if (v_reduce_min(inner_mask) != 0) {
-                    CV_WARP_VECTOR_SHUFFLE_ALLWITHIN_FT(LINEAR, C1);
+                    CV_WARP_LINEAR_INTERIOR_C1();
                 } else {
                     CV_WARP_VECTOR_SHUFFLE_NOTALLWITHIN(LINEAR, C1, FT);
                 }
@@ -5176,7 +5254,7 @@ static void warpPerspectiveLinearInvokerFT_C1(const T *src_data, size_t src_step
                 // [TODO] apply halide trick
                 CV_WARPPERSPECTIVE_VECTOR_COMPUTE_MAPPED_COORD2(LINEAR, C1);
                 if (v_reduce_min(inner_mask) != 0) {
-                    CV_WARP_VECTOR_SHUFFLE_ALLWITHIN_FT(LINEAR, C1);
+                    CV_WARP_LINEAR_INTERIOR_C1();
                 } else {
                     CV_WARP_VECTOR_SHUFFLE_NOTALLWITHIN(LINEAR, C1, FT);
                 }
@@ -6585,7 +6663,7 @@ static void remapLinearInvokerFT_C1(const T *src_data, size_t src_step, int src_
                 // [TODO] apply halide trick
                 CV_REMAP_VECTOR_COMPUTE_MAPPED_COORD2(LINEAR, C1);
                 if (v_reduce_min(inner_mask) != 0) {
-                    CV_WARP_VECTOR_SHUFFLE_ALLWITHIN_FT(LINEAR, C1);
+                    CV_WARP_LINEAR_INTERIOR_C1();
                 } else {
                     CV_WARP_VECTOR_SHUFFLE_NOTALLWITHIN(LINEAR, C1, FT);
                 }
@@ -8525,10 +8603,19 @@ bicubicVec(const float* srcx, const float* srcy, int len,
                     BICUBIC_C1_PROCESS_ROW(2, FETCH_INLIERS_32FC1);
                     BICUBIC_C1_PROCESS_ROW(3, FETCH_INLIERS_32FC1);
                 } else if constexpr (std::is_same_v<chtype, hfloat>) {
+#if CV_SIMD128 && CV_FP16 && (CV_NEON || CV_AVX2)
+                    const vecfptype wys[] = {wy0, wy1, wy2, wy3};
+                    for (int row = 0; row < 4; ++row) {
+                        v_float32 taps[4];
+                        loadHalfCubicRow(static_cast<const uchar*>(src) + size_t(row)*srcstep, tl_ofs, taps);
+                        BICUBIC_UPDATE_ACC_VEC(acc_r, taps[0], taps[1], taps[2], taps[3], wys[row]);
+                    }
+#else
                     BICUBIC_C1_PROCESS_ROW(0, FETCH_INLIERS_C1_DEFAULT);
                     BICUBIC_C1_PROCESS_ROW(1, FETCH_INLIERS_C1_DEFAULT);
                     BICUBIC_C1_PROCESS_ROW(2, FETCH_INLIERS_C1_DEFAULT);
                     BICUBIC_C1_PROCESS_ROW(3, FETCH_INLIERS_C1_DEFAULT);
+#endif
                 }
             } else if constexpr (NCHANNELS == 3) {
                 vecbuftype R0, R1, R2, R3, G0, G1, G2, G3, B0, B1, B2, B3;
@@ -9163,6 +9250,35 @@ static inline int bicubicInterpolateVectors(const T* const rows[4], const float 
     const int lanes = VTraits<v_float32>::vlanes();
     const v_float32 w0 = vx_setall_f32(wx[0]), w1 = vx_setall_f32(wx[1]);
     const v_float32 w2 = vx_setall_f32(wx[2]), w3 = vx_setall_f32(wx[3]);
+#if CV_NEON && CV_FP16
+    if constexpr (std::is_same_v<T, hfloat>)
+    {
+        // One load feeds two expansions, so half samples cost no more loads than float32 ones.
+        for (; channel <= channels - 8; channel += 8)
+        {
+            v_float32x4 low = v_setzero_f32(), high = v_setzero_f32();
+            for (int row = 0; row < 4; ++row)
+            {
+                const float16_t* ptr = reinterpret_cast<const float16_t*>(rows[row] + channel);
+                v_float32x4 lowRow = v_setzero_f32(), highRow = v_setzero_f32();
+                for (int tap = 0; tap < 4; ++tap)
+                {
+                    const float16x8_t samples = vld1q_f16(ptr + tap*channels);
+                    const v_float32x4 weight = v_setall_f32(wx[tap]);
+                    lowRow = v_fma(v_float32x4(vcvt_f32_f16(vget_low_f16(samples))), weight, lowRow);
+                    highRow = v_fma(v_float32x4(vcvt_f32_f16(vget_high_f16(samples))), weight, highRow);
+                }
+                low = v_fma(lowRow, v_setall_f32(wy[row]), low);
+                high = v_fma(highRow, v_setall_f32(wy[row]), high);
+            }
+            v_pack_store(dst + channel, low);
+            v_pack_store(dst + channel + 4, high);
+        }
+        // The narrower loop below finishes the rest without recomputing a whole wide block.
+        if (channel > 0 && channel < channels)
+            channel = std::min(channel, channels - 4);
+    }
+#endif
     for (; channel <= channels - lanes; channel = bicubicNextChannel(channel, channels, lanes))
     {
         v_float32 sum = vx_setzero_f32();
@@ -9315,13 +9431,6 @@ static void bilinearWarpHalf(const float* x, const float* y, int len,
 
 
 #if CV_FP16 && CV_SIMD && CV_SIMD128 && (CV_AVX2 || CV_NEON)
-static inline void storeThreeWarpHalf(const v_float32x4& rgb, hfloat* dst)
-{
-    hfloat packed[4];
-    v_pack_store(packed, rgb);
-    std::memcpy(dst, packed, 3*sizeof(hfloat));
-}
-
 static constexpr int warpHalfBlock = VTraits<v_float32>::max_nlanes;
 
 // Transposes four weight vectors into one four-weight row per lane.
@@ -9356,13 +9465,87 @@ static inline bool fullWarpFootprints(const v_float32& x, const v_float32& y, co
 static inline void bilinearWarpHalfRGBWide(const hfloat* top, size_t step, const float (&weights)[4][warpHalfBlock],
                                            int lane, hfloat* dst)
 {
-    // Four-half loads only: the generic AVX2 expansion reads eight halves and would run past the last row.
+#if CV_AVX2
+    const __m256i taps = _mm256_setr_epi32(0, 1, 2, 7, 3, 4, 5, 7);
+    const __m256 upper = _mm256_mul_ps(
+        _mm256_permutevar8x32_ps(_mm256_cvtph_ps(_mm_loadu_si128(reinterpret_cast<const __m128i*>(top))), taps),
+        _mm256_set_m128(_mm_broadcast_ss(&weights[1][lane]), _mm_broadcast_ss(&weights[0][lane])));
+    const __m256 lower = _mm256_mul_ps(
+        _mm256_permutevar8x32_ps(_mm256_cvtph_ps(_mm_loadu_si128(reinterpret_cast<const __m128i*>(top + step))), taps),
+        _mm256_set_m128(_mm_broadcast_ss(&weights[3][lane]), _mm_broadcast_ss(&weights[2][lane])));
+    __m128 pixel = _mm_add_ps(_mm256_castps256_ps128(upper), _mm256_extractf128_ps(upper, 1));
+    pixel = _mm_add_ps(pixel, _mm256_castps256_ps128(lower));
+    const v_float32x4 sum(_mm_add_ps(pixel, _mm256_extractf128_ps(lower, 1)));
+#else
     const v_float32x4 tl = loadBilinearFourHalf(top), tr = loadBilinearFourHalf(top + 3);
     const v_float32x4 bl = loadBilinearFourHalf(top + step), br = loadBilinearFourHalf(top + step + 3);
     v_float32x4 sum = v_add(v_mul(tl, v_setall_f32(weights[0][lane])), v_mul(tr, v_setall_f32(weights[1][lane])));
     sum = v_add(sum, v_mul(bl, v_setall_f32(weights[2][lane])));
     sum = v_add(sum, v_mul(br, v_setall_f32(weights[3][lane])));
-    storeThreeWarpHalf(sum, dst);
+#endif
+    // Every lane but the last is followed by a pixel of the same block, which rewrites the fourth sample.
+    if (lane + 1 < VTraits<v_float32>::vlanes())
+        v_pack_store(dst, sum);
+    else
+        storeThreeHalf(sum, dst);
+}
+
+// Exactly three halves, so any pixel of the source can be read.
+static inline v_float32x4 loadThreeWarpHalf(const hfloat* src)
+{
+    // Assembled in a register: a narrow store followed by a wider load would stall.
+    uint32_t first;
+    uint16_t last;
+    std::memcpy(&first, src, sizeof(first));
+    std::memcpy(&last, src + 2, sizeof(last));
+#if CV_AVX2
+    return v_float32x4(_mm_cvtph_ps(_mm_insert_epi16(_mm_cvtsi32_si128(static_cast<int>(first)), last, 2)));
+#else
+    const uint16x4_t halves = vset_lane_u16(last, vreinterpret_u16_u32(vdup_n_u32(first)), 2);
+    return v_float32x4(vcvt_f32_f16(vreinterpret_f16_u16(halves)));
+#endif
+}
+
+// BORDER_REPLICATE for a block that reaches outside the source; coordinates must not be NaN.
+static void bilinearWarpHalfRGBReplicate(const v_float32& x, const v_float32& y, const hfloat* src, size_t step,
+                                         Size size, hfloat* dst)
+{
+    const v_int32 zero = vx_setzero_s32(), one = vx_setall_s32(1);
+    const v_int32 lastColumn = vx_setall_s32(size.width - 1), lastRow = vx_setall_s32(size.height - 1);
+    const auto axis = [&](const v_float32& position, int length, const v_int32& last,
+                          int* first, int* second, v_float32& fraction) {
+        // One pixel past either side already reads the edge twice, and keeps the integer conversion in range.
+        const v_float32 bounded = v_min(v_max(position, vx_setall_f32(-1.f)), vx_setall_f32(float(length)));
+        const v_int32 base = v_floor(bounded);
+        fraction = v_sub(bounded, v_cvt_f32(base));
+        v_store(first, v_min(v_max(base, zero), last));
+        v_store(second, v_min(v_max(v_add(base, one), zero), last));
+    };
+    int left[warpHalfBlock], right[warpHalfBlock], top[warpHalfBlock], bottom[warpHalfBlock];
+    v_float32 alpha, beta;
+    axis(x, size.width, lastColumn, left, right, alpha);
+    axis(y, size.height, lastRow, top, bottom, beta);
+    const v_float32 unit = vx_setall_f32(1.f);
+    const v_float32 nx = v_sub(unit, alpha), ny = v_sub(unit, beta);
+    float weights[4][warpHalfBlock];
+    v_store(weights[0], v_mul(nx, ny));
+    v_store(weights[1], v_mul(alpha, ny));
+    v_store(weights[2], v_mul(nx, beta));
+    v_store(weights[3], v_mul(alpha, beta));
+    for (int lane = 0; lane < VTraits<v_float32>::vlanes(); ++lane)
+    {
+        const hfloat* upper = src + size_t(top[lane])*step;
+        const hfloat* lower = src + size_t(bottom[lane])*step;
+        const size_t l = 3*size_t(left[lane]), r = 3*size_t(right[lane]);
+        v_float32x4 sum = v_add(v_mul(loadThreeWarpHalf(upper + l), v_setall_f32(weights[0][lane])),
+                                v_mul(loadThreeWarpHalf(upper + r), v_setall_f32(weights[1][lane])));
+        sum = v_add(sum, v_mul(loadThreeWarpHalf(lower + l), v_setall_f32(weights[2][lane])));
+        sum = v_add(sum, v_mul(loadThreeWarpHalf(lower + r), v_setall_f32(weights[3][lane])));
+        if (lane + 1 < VTraits<v_float32>::vlanes())
+            v_pack_store(dst + 3*lane, sum);
+        else
+            storeThreeHalf(sum, dst + 3*lane);
+    }
 }
 
 static void bilinearWarpHalfRGBBlocks(const float* x, const float* y, int len,
@@ -9384,6 +9567,11 @@ static void bilinearWarpHalfRGBBlocks(const float* x, const float* y, int len,
         const v_float32 sx = vx_load(x + i), sy = vx_load(y + i);
         if (!fullWarpFootprints(sx, sy, zero, maxX, maxY))
         {
+            if (borderType == BORDER_REPLICATE && v_check_all(v_and(v_eq(sx, sx), v_eq(sy, sy))))
+            {
+                bilinearWarpHalfRGBReplicate(sx, sy, src, halfStep, size, dst);
+                continue;
+            }
             bilinearWarpHalf(x + i, y + i, block, source, step, size, dst, params,
                                    borderType, borderValue, channels);
             continue;
@@ -9423,38 +9611,143 @@ ImgWarpFunc getBilinearHalfWarpFunc_()
 #endif
 }
 
-#if CV_AVX2 && CV_FP16
-template<bool relative, int cn>
-static void remapBilinearHalfFixed(const hfloat* src, size_t step, hfloat* dst,
-                                   const short* xy, const ushort* fractions,
-                                   const float* weights, int length, const Point& offset)
+#if CV_SIMD128 && CV_FP16 && (CV_NEON || CV_AVX2)
+// The two samples that each row of a one-channel footprint contributes.
+static inline v_float32x4 loadHalfPairs(const hfloat* top, const hfloat* bottom)
 {
-    for (int i = 0; i < length; ++i, dst += cn)
-    {
+    const uint32_t upper = loadHalfPair(top), lower = loadHalfPair(bottom);
+#if CV_AVX2
+    return v_float32x4(_mm_cvtph_ps(_mm_unpacklo_epi32(_mm_cvtsi32_si128(int(upper)),
+                                                       _mm_cvtsi32_si128(int(lower)))));
+#else
+    const uint32x2_t pairs = vset_lane_u32(lower, vdup_n_u32(upper), 1);
+    return v_float32x4(vcvt_f32_f16(vreinterpret_f16_u32(pairs)));
+#endif
+}
+
+// Four channels starting at src, for a footprint whose columns are cn samples apart.
+static inline v_float32x4 bilinearHalfFour(const hfloat* src, size_t step, int cn, const v_float32x4* w)
+{
+    v_float32x4 sum = v_add(v_mul(loadBilinearFourHalf(src), w[0]),
+                            v_mul(loadBilinearFourHalf(src + cn), w[1]));
+    sum = v_add(sum, v_mul(loadBilinearFourHalf(src + step), w[2]));
+    return v_add(sum, v_mul(loadBilinearFourHalf(src + step + cn), w[3]));
+}
+
+// The sum of the taps of one two-channel pixel, in the two low lanes.
+static inline v_float32x4 bilinearHalfTwo(const hfloat* src, size_t step, const float* w)
+{
+    const v_float32x4 upper = v_mul(loadBilinearFourHalf(src), v_float32x4(w[0], w[0], w[1], w[1]));
+    const v_float32x4 lower = v_mul(loadBilinearFourHalf(src + step), v_float32x4(w[2], w[2], w[3], w[3]));
+    const v_float32x4 sum = v_add(v_add(upper, v_combine_high(upper, upper)), lower);
+    return v_add(sum, v_combine_high(lower, lower));
+}
+
+// The fixed channel count lets the compiler drop the loops over channels; 0 means any count above four.
+template<bool relative, int fixedChannels>
+static void remapBilinearHalfRun(const hfloat* src, size_t step, hfloat* dst,
+                                 const short* xy, const ushort* fractions,
+                                 const float* weights, int length, const Point& offset, int channels)
+{
+    const int cn = fixedChannels ? fixedChannels : channels;
+    const auto sample = [&](int i) {
         const int x = xy[2*i] + (relative ? offset.x + i : 0);
         const int y = xy[2*i + 1] + (relative ? offset.y : 0);
-        const hfloat* top = src + size_t(y)*step + cn*size_t(x);
-        const float* w = weights + 4*fractions[i];
-        if constexpr (cn == 3)
-            bilinearHalfRGB(top, top + step, w[0], w[1], w[2], w[3], dst);
-        else
+        return src + size_t(y)*step + cn*size_t(x);
+    };
+    int i = 0;
+    if constexpr (fixedChannels == 1)
+    {
+        for (; i <= length - 4; i += 4, dst += 4)
         {
-            v_float32x4 sum = v_add(v_mul(loadBilinearFourHalf(top), v_setall_f32(w[0])),
-                                    v_mul(loadBilinearFourHalf(top + 4), v_setall_f32(w[1])));
-            sum = v_add(sum, v_mul(loadBilinearFourHalf(top + step), v_setall_f32(w[2])));
-            sum = v_add(sum, v_mul(loadBilinearFourHalf(top + step + 4), v_setall_f32(w[3])));
-            v_pack_store(dst, sum);
+            v_float32x4 products[4], taps[4];
+            for (int j = 0; j < 4; ++j)
+            {
+                const hfloat* top = sample(i + j);
+                products[j] = v_mul(loadHalfPairs(top, top + step), v_load(weights + 4*fractions[i + j]));
+            }
+            v_transpose4x4(products[0], products[1], products[2], products[3],
+                           taps[0], taps[1], taps[2], taps[3]);
+            v_pack_store(dst, v_add(v_add(v_add(taps[0], taps[1]), taps[2]), taps[3]));
         }
+        for (; i < length; ++i, ++dst)
+        {
+            const hfloat* top = sample(i);
+            const float* w = weights + 4*fractions[i];
+            *dst = hfloat(float(top[0])*w[0] + float(top[1])*w[1] +
+                          float(top[step])*w[2] + float(top[step + 1])*w[3]);
+        }
+    }
+    else if constexpr (fixedChannels == 2)
+    {
+        for (; i <= length - 2; i += 2, dst += 4)
+            v_pack_store(dst, v_combine_low(bilinearHalfTwo(sample(i), step, weights + 4*fractions[i]),
+                                            bilinearHalfTwo(sample(i + 1), step, weights + 4*fractions[i + 1])));
+        if (i < length)
+        {
+            hfloat pixel[4];
+            v_pack_store(pixel, bilinearHalfTwo(sample(i), step, weights + 4*fractions[i]));
+            std::memcpy(dst, pixel, 2*sizeof(hfloat));
+        }
+    }
+    else
+    {
+        for (; i < length; ++i, dst += cn)
+        {
+            const hfloat* top = sample(i);
+            const float* w = weights + 4*fractions[i];
+            if constexpr (fixedChannels == 3)
+                bilinearHalfRGB(top, top + step, w[0], w[1], w[2], w[3], dst, i + 1 < length);
+            else
+            {
+                const v_float32x4 narrow[] = {v_setall_f32(w[0]), v_setall_f32(w[1]),
+                                              v_setall_f32(w[2]), v_setall_f32(w[3])};
+                if constexpr (fixedChannels == 4)
+                    v_pack_store(dst, bilinearHalfFour(top, step, cn, narrow));
+                else
+                {
+                    const int lanes = VTraits<v_float32>::vlanes();
+                    const v_float32 w0 = vx_setall_f32(w[0]), w1 = vx_setall_f32(w[1]);
+                    const v_float32 w2 = vx_setall_f32(w[2]), w3 = vx_setall_f32(w[3]);
+                    int k = 0;
+                    for (; k <= cn - lanes; k += lanes)
+                    {
+                        v_float32 sum = v_add(v_mul(vx_load_expand(top + k), w0),
+                                              v_mul(vx_load_expand(top + cn + k), w1));
+                        sum = v_add(sum, v_mul(vx_load_expand(top + step + k), w2));
+                        sum = v_add(sum, v_mul(vx_load_expand(top + step + cn + k), w3));
+                        v_pack_store(dst + k, sum);
+                    }
+                    // The last block overlaps the previous one instead of leaving a scalar tail.
+                    for (; k < cn; k += 4)
+                    {
+                        const int first = std::min(k, cn - 4);
+                        v_pack_store(dst + first, bilinearHalfFour(top + first, step, cn, narrow));
+                    }
+                }
+            }
+        }
+        vx_cleanup();
     }
 }
 #endif
 
 RemapBilinearHalfFunc getRemapBilinearHalf_(int cn, bool relative)
 {
-#if CV_AVX2 && CV_FP16
-    if (cn == 3)
-        return relative ? remapBilinearHalfFixed<true, 3> : remapBilinearHalfFixed<false, 3>;
-    return relative ? remapBilinearHalfFixed<true, 4> : remapBilinearHalfFixed<false, 4>;
+#if CV_SIMD128 && CV_FP16 && (CV_NEON || CV_AVX2)
+    switch (cn)
+    {
+    case 1:
+        return relative ? remapBilinearHalfRun<true, 1> : remapBilinearHalfRun<false, 1>;
+    case 2:
+        return relative ? remapBilinearHalfRun<true, 2> : remapBilinearHalfRun<false, 2>;
+    case 3:
+        return relative ? remapBilinearHalfRun<true, 3> : remapBilinearHalfRun<false, 3>;
+    case 4:
+        return relative ? remapBilinearHalfRun<true, 4> : remapBilinearHalfRun<false, 4>;
+    default:
+        return relative ? remapBilinearHalfRun<true, 0> : remapBilinearHalfRun<false, 0>;
+    }
 #else
     CV_UNUSED(cn);
     CV_UNUSED(relative);
@@ -9496,10 +9789,10 @@ static inline void bicubicWarpHalfRGB(const hfloat* src, size_t step,
     expandFourPackedRGBWeights(wx, weights);
     for (int group = 0; group < 3; ++group)
         columns[group] = v_mul(columns[group], weights[group]);
-    storeThreeWarpHalf(sumFourPackedWarpRGB(columns), dst);
+    storeThreeHalf(sumFourPackedWarpRGB(columns), dst);
 }
 
-static void remapLanczosHalfRGB(const hfloat* src, size_t step, const float* weights, hfloat* dst)
+static void remapLanczosHalfRGB(const hfloat* src, size_t step, const float* weights, hfloat* dst, int)
 {
     const v_float32x4 zero = v_setall_f32(0.f);
     v_float32x4 sums[6] = {zero, zero, zero, zero, zero, zero};
@@ -9513,36 +9806,153 @@ static void remapLanczosHalfRGB(const hfloat* src, size_t step, const float* wei
         for (int group = 0; group < 6; ++group)
             sums[group] = v_fma(loadBilinearFourHalf(samples + 4*group), packed[group], sums[group]);
     }
-    storeThreeWarpHalf(v_add(sumFourPackedWarpRGB(sums), sumFourPackedWarpRGB(sums + 3)), dst);
+    storeThreeHalf(v_add(sumFourPackedWarpRGB(sums), sumFourPackedWarpRGB(sums + 3)), dst);
+}
+
+static void remapLanczosHalfOne(const hfloat* src, size_t step, const float* weights, hfloat* dst, int)
+{
+    const int lanes = VTraits<v_float32>::vlanes();
+    v_float32 sum = vx_setzero_f32();
+    for (int row = 0; row < 8; ++row)
+        for (int column = 0; column < 8; column += lanes)
+            sum = v_fma(vx_load_expand(src + size_t(row)*step + column),
+                        vx_load(weights + 8*row + column), sum);
+    dst[0] = hfloat(v_reduce_sum(sum));
+    vx_cleanup();
+}
+
+static void remapLanczosHalfTwo(const hfloat* src, size_t step, const float* weights, hfloat* dst, int)
+{
+    const int lanes = VTraits<v_float32>::vlanes();
+    v_float32 left = vx_setzero_f32(), right = vx_setzero_f32();
+    for (int row = 0; row < 8; ++row)
+        for (int column = 0; column < 8; column += lanes)
+        {
+            const v_float32 weight = vx_load(weights + 8*row + column);
+            v_float32 low, high;
+            v_zip(weight, weight, low, high);
+            const hfloat* samples = src + size_t(row)*step + 2*column;
+            left = v_fma(vx_load_expand(samples), low, left);
+            right = v_fma(vx_load_expand(samples + lanes), high, right);
+        }
+    float interleaved[VTraits<v_float32>::max_nlanes];
+    vx_store(interleaved, v_add(left, right));
+    float sum[2] = {0.f, 0.f};
+    for (int lane = 0; lane < lanes; ++lane)
+        sum[lane & 1] += interleaved[lane];
+    dst[0] = hfloat(sum[0]);
+    dst[1] = hfloat(sum[1]);
+    vx_cleanup();
+}
+
+// Four channels starting at src, for a footprint whose columns are cn samples apart.
+static inline v_float32x4 lanczosHalfFour(const hfloat* src, size_t step, int cn, const float* weights)
+{
+    const v_float32x4 zero = v_setzero_f32();
+    v_float32x4 sums[4] = {zero, zero, zero, zero};
+    for (int row = 0; row < 8; ++row, src += step, weights += 8)
+        for (int column = 0; column < 8; ++column)
+            sums[column & 3] = v_fma(loadBilinearFourHalf(src + size_t(column)*cn),
+                                     v_setall_f32(weights[column]), sums[column & 3]);
+    return v_add(v_add(sums[0], sums[1]), v_add(sums[2], sums[3]));
+}
+
+static void remapLanczosHalfFour(const hfloat* src, size_t step, const float* weights, hfloat* dst, int)
+{
+    v_pack_store(dst, lanczosHalfFour(src, step, 4, weights));
+}
+
+static void remapLanczosHalfAny(const hfloat* src, size_t step, const float* weights, hfloat* dst, int cn)
+{
+    const int lanes = VTraits<v_float32>::vlanes();
+    int k = 0;
+    for (; k <= cn - lanes; k += lanes)
+    {
+        v_float32 sums[4] = {vx_setzero_f32(), vx_setzero_f32(), vx_setzero_f32(), vx_setzero_f32()};
+        for (int row = 0; row < 8; ++row)
+        {
+            const hfloat* samples = src + size_t(row)*step + k;
+            for (int column = 0; column < 8; ++column)
+                sums[column & 3] = v_fma(vx_load_expand(samples + size_t(column)*cn),
+                                         vx_setall_f32(weights[8*row + column]), sums[column & 3]);
+        }
+        v_pack_store(dst + k, v_add(v_add(sums[0], sums[1]), v_add(sums[2], sums[3])));
+    }
+    // The last block overlaps the previous one instead of leaving a scalar tail.
+    for (; k < cn; k += 4)
+    {
+        const int first = std::min(k, cn - 4);
+        v_pack_store(dst + first, lanczosHalfFour(src + first, step, cn, weights));
+    }
+    vx_cleanup();
 }
 #endif
 
-RemapLanczosHalfRGBFunc getRemapLanczosHalfRGB_()
+RemapLanczosHalfFunc getRemapLanczosHalf_(int cn)
 {
 #if CV_FP16 && CV_SIMD128 && (CV_AVX2 || CV_NEON)
-    return remapLanczosHalfRGB;
+    switch (cn)
+    {
+    case 1:
+        return remapLanczosHalfOne;
+    case 2:
+        return remapLanczosHalfTwo;
+    case 3:
+        return remapLanczosHalfRGB;
+    case 4:
+        return remapLanczosHalfFour;
+    default:
+        return remapLanczosHalfAny;
+    }
 #else
+    CV_UNUSED(cn);
     return nullptr;
 #endif
 }
 
-#if CV_SIMD128 && CV_FP16 && (CV_NEON || CV_AVX2)
+#if CV_FP16 && CV_SIMD && CV_SIMD128 && (CV_AVX2 || CV_NEON)
 // A row of the footprint holds its four two-channel taps in eight consecutive samples.
-static inline void bicubicWarpHalfTwo(const hfloat* src, size_t step, const float* wx, const float* wy, hfloat* dst)
+static inline void bicubicWarpHalfTwo(const hfloat* const rows[4], const float* wx, const float* wy, hfloat* dst)
 {
+#if CV_AVX2
+    __m256 columns = _mm256_setzero_ps();
+    for (int row = 0; row < 4; ++row)
+        columns = _mm256_add_ps(_mm256_mul_ps(_mm256_cvtph_ps(_mm_loadu_si128(reinterpret_cast<const __m128i*>(rows[row]))),
+                                              _mm256_set1_ps(wy[row])), columns);
+    const __m128 weights = _mm_loadu_ps(wx);
+    columns = _mm256_mul_ps(columns, _mm256_set_m128(_mm_unpackhi_ps(weights, weights),
+                                                     _mm_unpacklo_ps(weights, weights)));
+    const v_float32x4 sum(_mm_add_ps(_mm256_castps256_ps128(columns), _mm256_extractf128_ps(columns, 1)));
+#else
     v_float32x4 left = v_setzero_f32(), right = v_setzero_f32();
-    for (int row = 0; row < 4; ++row, src += step)
+    for (int row = 0; row < 4; ++row)
     {
         const v_float32x4 weight = v_setall_f32(wy[row]);
-        left = v_fma(loadBilinearFourHalf(src), weight, left);
-        right = v_fma(loadBilinearFourHalf(src + 4), weight, right);
+        left = v_fma(loadBilinearFourHalf(rows[row]), weight, left);
+        right = v_fma(loadBilinearFourHalf(rows[row] + 4), weight, right);
     }
     const v_float32x4 sum = v_fma(left, v_float32x4(wx[0], wx[0], wx[1], wx[1]),
                                   v_mul(right, v_float32x4(wx[2], wx[2], wx[3], wx[3])));
+#endif
     hfloat result[4];
     v_pack_store(result, v_add(sum, v_combine_high(sum, sum)));
     dst[0] = result[0];
     dst[1] = result[1];
+}
+
+// Interpolates one pixel of two or more channels; rows point to the first sample of each row of its 4x4 footprint.
+static inline void bicubicWarpHalfFootprint(const hfloat* const rows[4], size_t step, const float* wx,
+                                            const float* wy, int channels, hfloat* dst)
+{
+    if (channels == 2)
+        bicubicWarpHalfTwo(rows, wx, wy, dst);
+    else if (channels == 3)
+        bicubicWarpHalfRGB(rows[0], step, wx, wy, dst);
+    else
+    {
+        // From four channels on, the overlapping vectors leave no scalar tail.
+        bicubicInterpolateVectors<hfloat, false>(rows, wx, wy, channels, dst);
+    }
 }
 #endif
 
@@ -9560,6 +9970,9 @@ static void bicubicWarpChannels(const float* x, const float* y, int len,
     [[maybe_unused]] const uchar* srcEnd = static_cast<const uchar*>(source) +
         size_t(size.height - 1)*step + size_t(size.width)*channels*sizeof(T);
 #endif
+    [[maybe_unused]] AutoBuffer<T, 64> patch;
+    if constexpr (std::is_same_v<T, hfloat>)
+        patch.allocate(size_t(16)*channels);
     for (int i = 0; i < len; ++i, dst += channels)
     {
         int left, top;
@@ -9574,34 +9987,20 @@ static void bicubicWarpChannels(const float* x, const float* y, int len,
         }
         if (code > 0)
         {
-#if CV_FP16 && (CV_AVX2 || (CV_NEON && CV_SIMD128))
-            if constexpr (std::is_same_v<T, hfloat>)
-            {
-                if (channels == 3)
-                {
-                    const hfloat* row = reinterpret_cast<const hfloat*>(
-                        static_cast<const uchar*>(source) + size_t(top)*step) + 3*size_t(left);
-                    bicubicWarpHalfRGB(row, step/sizeof(hfloat), wx, wy, dst);
-                    continue;
-                }
-            }
-#endif
-#if CV_SIMD128 && CV_FP16 && (CV_NEON || CV_AVX2)
-            if constexpr (std::is_same_v<T, hfloat>)
-            {
-                if (channels == 2)
-                {
-                    const hfloat* row = reinterpret_cast<const hfloat*>(
-                        static_cast<const uchar*>(source) + size_t(top)*step) + 2*size_t(left);
-                    bicubicWarpHalfTwo(row, step/sizeof(hfloat), wx, wy, dst);
-                    continue;
-                }
-            }
-#endif
             const T* rows[4];
             for (int row = 0; row < 4; ++row)
                 rows[row] = reinterpret_cast<const T*>(static_cast<const uchar*>(source) + size_t(top + row)*step)
                             + left*channels;
+#if CV_FP16 && CV_SIMD && CV_SIMD128 && (CV_AVX2 || CV_NEON)
+            if constexpr (std::is_same_v<T, hfloat>)
+            {
+                if (channels > 1)
+                {
+                    bicubicWarpHalfFootprint(rows, step/sizeof(hfloat), wx, wy, channels, dst);
+                    continue;
+                }
+            }
+#endif
             int channel = 0;
 #if (CV_SIMD || CV_SIMD_SCALABLE)
             if constexpr (!std::is_same_v<T, double>)
@@ -9627,10 +10026,15 @@ static void bicubicWarpChannels(const float* x, const float* y, int len,
             continue;
         }
         int columns[4], rows[4];
+        const auto sourceIndex = [sampleBorder](int position, int length) {
+            if (static_cast<unsigned>(position) < static_cast<unsigned>(length))
+                return position;
+            return sampleBorder == BORDER_CONSTANT ? -1 : borderInterpolate_fast(position, length, sampleBorder);
+        };
         for (int tap = 0; tap < 4; ++tap)
         {
-            columns[tap] = borderInterpolate(left + tap, size.width, sampleBorder);
-            rows[tap] = borderInterpolate(top + tap, size.height, sampleBorder);
+            columns[tap] = sourceIndex(left + tap, size.width);
+            rows[tap] = sourceIndex(top + tap, size.height);
         }
         // Taps outside the source read the fill pixel (the untouched destination for BORDER_TRANSPARENT).
         const T* outside = borderType == BORDER_TRANSPARENT ? dst : fill;
@@ -9643,6 +10047,23 @@ static void bicubicWarpChannels(const float* x, const float* y, int len,
             for (int column = 0; column < 4; ++column)
                 pixels[row][column] = rowData && columns[column] >= 0 ? rowData + columns[column]*channels : outside;
         }
+#if CV_FP16 && CV_SIMD && CV_SIMD128 && (CV_AVX2 || CV_NEON)
+        if constexpr (std::is_same_v<T, hfloat>)
+        {
+            if (channels > 1)
+            {
+                // Gathering the taps into one patch lets border pixels use the interior kernel.
+                for (int row = 0; row < 4; ++row)
+                    for (int column = 0; column < 4; ++column)
+                        copyHalfPixel(pixels[row][column], patch.data() + size_t(4*row + column)*channels, channels);
+                const hfloat* patchRows[4];
+                for (int row = 0; row < 4; ++row)
+                    patchRows[row] = patch.data() + size_t(4*row)*channels;
+                bicubicWarpHalfFootprint(patchRows, size_t(4)*channels, wx, wy, channels, dst);
+                continue;
+            }
+        }
+#endif
         for (int channel = 0; channel < channels; ++channel)
         {
             Acc sum = 0;
@@ -9657,16 +10078,16 @@ static void bicubicWarpChannels(const float* x, const float* y, int len,
 }
 
 #if CV_FP16 && CV_SIMD && CV_SIMD128 && (CV_AVX2 || CV_NEON)
-static inline void cubicRGBBlockWeights(const v_float32& fraction, float coefficient, float (&weights)[warpHalfBlock][4])
+static inline void cubicBlockWeights(const v_float32& fraction, float coefficient, float (&weights)[warpHalfBlock][4])
 {
     v_float32 w0, w1, w2, w3;
     bicubicWeights(fraction, coefficient, w0, w1, w2, w3);
     storeWarpWeights(w0, w1, w2, w3, weights);
 }
 
-static void bicubicWarpHalfRGBBlocks(const float* x, const float* y, int len,
-                                     const void* source, size_t step, Size size, void* destination,
-                                     const float* params, int borderType, const void* borderValue, int channels)
+static void bicubicWarpHalfBlocks(const float* x, const float* y, int len,
+                                  const void* source, size_t step, Size size, void* destination,
+                                  const float* params, int borderType, const void* borderValue, int channels)
 {
     const float coefficient = params ? *params : -0.75f;
     const v_float32 minimum = vx_setall_f32(1.f);
@@ -9677,7 +10098,7 @@ static void bicubicWarpHalfRGBBlocks(const float* x, const float* y, int len,
     hfloat* dst = static_cast<hfloat*>(destination);
     constexpr int block = warpHalfBlock;
     int i = 0;
-    for (; i + block <= len; i += block, dst += 3*block)
+    for (; i + block <= len; i += block, dst += size_t(channels)*block)
     {
         const v_float32 sx = vx_load(x + i), sy = vx_load(y + i);
         if (!fullWarpFootprints(sx, sy, minimum, maxX, maxY))
@@ -9693,13 +10114,14 @@ static void bicubicWarpHalfRGBBlocks(const float* x, const float* y, int len,
         v_store(ixValues, ix);
         v_store(iyValues, iy);
         float wx[block][4], wy[block][4];
-        cubicRGBBlockWeights(v_sub(sx, v_cvt_f32(ix)), coefficient, wx);
-        cubicRGBBlockWeights(v_sub(sy, v_cvt_f32(iy)), coefficient, wy);
+        cubicBlockWeights(v_sub(sx, v_cvt_f32(ix)), coefficient, wx);
+        cubicBlockWeights(v_sub(sy, v_cvt_f32(iy)), coefficient, wy);
 
         for (int lane = 0; lane < block; ++lane)
         {
-            const hfloat* top = src + size_t(iyValues[lane] - 1)*halfStep + 3*size_t(ixValues[lane] - 1);
-            bicubicWarpHalfRGB(top, halfStep, wx[lane], wy[lane], dst + 3*lane);
+            const hfloat* top = src + size_t(iyValues[lane] - 1)*halfStep + size_t(channels)*(ixValues[lane] - 1);
+            const hfloat* rows[4] = {top, top + halfStep, top + 2*halfStep, top + 3*halfStep};
+            bicubicWarpHalfFootprint(rows, halfStep, wx[lane], wy[lane], channels, dst + size_t(channels)*lane);
         }
     }
 
@@ -9718,8 +10140,8 @@ static void bicubicWarpWrap(const float* x, const float* y, int len, const void*
 ImgWarpFunc getBicubicWarpFunc_(int type)
 {
 #if CV_FP16 && CV_SIMD && CV_SIMD128 && (CV_AVX2 || CV_NEON)
-    if (type == CV_16FC3)
-        return bicubicWarpHalfRGBBlocks;
+    if (CV_MAT_DEPTH(type) == CV_16F && CV_MAT_CN(type) > 1)
+        return bicubicWarpHalfBlocks;
 #endif
 #if CV_SIMD
     if (type == CV_16FC1)

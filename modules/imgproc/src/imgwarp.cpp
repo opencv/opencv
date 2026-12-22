@@ -782,7 +782,7 @@ struct RemapBilinearVecC1<T, float>
     }
 };
 
-#if CV_TRY_AVX2
+#if CV_TRY_AVX2 || CV_TRY_NEON || CV_TRY_NEON_FP16
 static RemapBilinearHalfFunc getRemapBilinearHalf(int cn, bool relative)
 {
     CV_CPU_DISPATCH(getRemapBilinearHalf_, (cn, relative), CV_CPU_DISPATCH_MODES_ALL);
@@ -842,6 +842,17 @@ static void remapBilinear( const Mat& _src, Mat& _dst, const Mat& _xy,
 
     unsigned width1 = std::max(ssize.width-1, 0), height1 = std::max(ssize.height-1, 0);
     CV_Assert( !ssize.empty() );
+#if CV_TRY_AVX2 || CV_TRY_NEON || CV_TRY_NEON_FP16
+    // A border pixel copies its four taps into a 2x2 patch and runs the interior kernel on it.
+    RemapBilinearHalfFunc patchKernel = nullptr;
+    AutoBuffer<hfloat, 16> patch;
+    if constexpr (std::is_same_v<T, hfloat> && std::is_same_v<AT, float>)
+    {
+        patchKernel = getRemapBilinearHalf(cn, false);
+        patch.allocate(size_t(4)*cn);
+    }
+    const short patchOrigin[2] = {0, 0};
+#endif
 #if CV_SIMD128
     if( _src.type() == CV_8UC3 )
         width1 = std::max(ssize.width-2, 0);
@@ -881,6 +892,18 @@ static void remapBilinear( const Mat& _src, Mat& _dst, const Mat& _xy,
                 D += len*cn;
                 dx += len;
 
+#if CV_TRY_AVX2 || CV_TRY_NEON || CV_TRY_NEON_FP16
+                if constexpr (std::is_same_v<T, hfloat> && std::is_same_v<AT, float>)
+                {
+                    if (const RemapBilinearHalfFunc kernel = getRemapBilinearHalf(cn, isRelative))
+                    {
+                        kernel(S0, sstep, D, XY + 2*dx, FXY + dx, wtab, X1 - dx, subOffset, cn);
+                        D += (X1 - dx)*cn;
+                        dx = X1;
+                    }
+                }
+#endif
+
                 if( cn == 1 )
                 {
                     if( !isRelative )
@@ -908,18 +931,6 @@ static void remapBilinear( const Mat& _src, Mat& _dst, const Mat& _xy,
                     }
                 else if( cn == 3 )
                 {
-#if CV_TRY_AVX2
-                    if constexpr (std::is_same_v<T, hfloat> && std::is_same_v<AT, float>)
-                    {
-                        static const auto kernel = getRemapBilinearHalf(3, isRelative);
-                        if (kernel)
-                        {
-                            kernel(S0, sstep, D, XY + 2*dx, FXY + dx, wtab, X1 - dx, subOffset);
-                            D += (X1 - dx)*3;
-                            dx = X1;
-                        }
-                    }
-#endif
                     for( ; dx < X1; dx++, D += 3 )
                     {
                         int sx = XY[dx*2]+(isRelative ? (_offset.x+dx) : 0), sy = XY[dx*2+1]+off_y;
@@ -938,18 +949,6 @@ static void remapBilinear( const Mat& _src, Mat& _dst, const Mat& _xy,
                 }
                 else if( cn == 4 )
                 {
-#if CV_TRY_AVX2
-                    if constexpr (std::is_same_v<T, hfloat> && std::is_same_v<AT, float>)
-                    {
-                        static const auto kernel = getRemapBilinearHalf(4, isRelative);
-                        if (kernel)
-                        {
-                            kernel(S0, sstep, D, XY + 2*dx, FXY + dx, wtab, X1 - dx, subOffset);
-                            D += (X1 - dx)*4;
-                            dx = X1;
-                        }
-                    }
-#endif
                     for( ; dx < X1; dx++, D += 4 )
                     {
                         int sx = XY[dx*2]+(isRelative ? (_offset.x+dx) : 0), sy = XY[dx*2+1]+off_y;
@@ -1072,6 +1071,18 @@ static void remapBilinear( const Mat& _src, Mat& _dst, const Mat& _xy,
                                 v2 = sx0 >= 0 && sy1 >= 0 ? S0[sy1*sstep + sx0] : cval[0];
                                 v3 = sx1 >= 0 && sy1 >= 0 ? S0[sy1*sstep + sx1] : cval[0];
                             }
+#if CV_TRY_AVX2 || CV_TRY_NEON || CV_TRY_NEON_FP16
+                            if constexpr (std::is_same_v<T, hfloat> && std::is_same_v<AT, float>)
+                            {
+                                if (patchKernel)
+                                {
+                                    hfloat* taps = patch.data();
+                                    taps[0] = v0; taps[1] = v1; taps[2] = v2; taps[3] = v3;
+                                    patchKernel(taps, 2, D, patchOrigin, FXY + dx, wtab, 1, Point(), 1);
+                                    continue;
+                                }
+                            }
+#endif
                             D[0] = castOp(WT(v0*w[0] + v1*w[1] + v2*w[2] + v3*w[3]));
                         }
                     }
@@ -1113,6 +1124,20 @@ static void remapBilinear( const Mat& _src, Mat& _dst, const Mat& _xy,
                                 v2 = sx0 >= 0 && sy1 >= 0 ? S0 + sy1*sstep + sx0*cn : &cval[0];
                                 v3 = sx1 >= 0 && sy1 >= 0 ? S0 + sy1*sstep + sx1*cn : &cval[0];
                             }
+#if CV_TRY_AVX2 || CV_TRY_NEON || CV_TRY_NEON_FP16
+                            if constexpr (std::is_same_v<T, hfloat> && std::is_same_v<AT, float>)
+                            {
+                                if (patchKernel)
+                                {
+                                    hfloat* taps = patch.data();
+                                    const hfloat* pixels[] = {v0, v1, v2, v3};
+                                    for (int tap = 0; tap < 4; ++tap)
+                                        copyHalfPixel(pixels[tap], taps + tap*cn, cn);
+                                    patchKernel(taps, size_t(2)*cn, D, patchOrigin, FXY + dx, wtab, 1, Point(), cn);
+                                    continue;
+                                }
+                            }
+#endif
                             for(int k = 0; k < cn; k++ )
                                 D[k] = castOp(WT(v0[k]*w[0] + v1[k]*w[1] + v2[k]*w[2] + v3[k]*w[3]));
                         }
@@ -1163,9 +1188,9 @@ struct RemapLanczos4VecC1<T, float>
 };
 
 #if CV_TRY_AVX2 || CV_TRY_NEON || CV_TRY_NEON_FP16
-static RemapLanczosHalfRGBFunc getRemapLanczosHalfRGB()
+static RemapLanczosHalfFunc getRemapLanczosHalf(int cn)
 {
-    CV_CPU_DISPATCH(getRemapLanczosHalfRGB_, (), CV_CPU_DISPATCH_MODES_ALL);
+    CV_CPU_DISPATCH(getRemapLanczosHalf_, (cn), CV_CPU_DISPATCH_MODES_ALL);
 }
 #endif
 
@@ -1197,6 +1222,12 @@ static void remapLanczos4( const Mat& _src, Mat& _dst, const Mat& _xy,
         dsize.height = 1;
     }
 
+#if CV_TRY_AVX2 || CV_TRY_NEON || CV_TRY_NEON_FP16
+    RemapLanczosHalfFunc halfKernel = nullptr;
+    if constexpr (std::is_same_v<T, hfloat> && std::is_same_v<AT, float>)
+        halfKernel = getRemapLanczosHalf(cn);
+#endif
+
     for(int dy = 0; dy < dsize.height; dy++ )
     {
         T* D = _dst.ptr<T>(dy);
@@ -1220,14 +1251,10 @@ static void remapLanczos4( const Mat& _src, Mat& _dst, const Mat& _xy,
 #if CV_TRY_AVX2 || CV_TRY_NEON || CV_TRY_NEON_FP16
                 if constexpr (std::is_same_v<T, hfloat> && std::is_same_v<AT, float>)
                 {
-                    if (cn == 3)
+                    if (halfKernel)
                     {
-                        static const auto kernel = getRemapLanczosHalfRGB();
-                        if (kernel)
-                        {
-                            kernel(S, sstep, w, D);
-                            continue;
-                        }
+                        halfKernel(S, sstep, w, D, cn);
+                        continue;
                     }
                 }
 #endif
