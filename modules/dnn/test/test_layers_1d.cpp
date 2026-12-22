@@ -1276,6 +1276,125 @@ INSTANTIATE_TEST_CASE_P(/*nothing*/, Layer_Scatter_Test, Combine(
 /*reduce*/              testing::Values("none", "add", "mul", "max", "min")
 ));
 
+TEST(Layer_Scatter, NegativeAxisAndBounds)
+{
+    // 1. Negative axis (-1 on 2D [2, 4] -> axis 1)
+    {
+        LayerParams lp;
+        lp.type = "Scatter";
+        lp.name = "scatter_neg_axis";
+        lp.set("axis", -1);
+        lp.set("reduction", "none");
+        Ptr<ScatterLayer> layer = ScatterLayer::create(lp);
+
+        Mat data = Mat::zeros(MatShape{2, 4}, CV_32F);
+        int idxData[] = {3, 0, -1, 1};
+        Mat indices(MatShape{2, 2}, CV_32S, idxData);
+        float updData[] = {10.f, 20.f, 30.f, 40.f};
+        Mat updates(MatShape{2, 2}, CV_32F, updData);
+
+        std::vector<Mat> inputs{data, indices, updates}, outputs;
+        runLayer(layer, inputs, outputs);
+
+        float expectedData[] = {20.f, 0.f, 0.f, 10.f,
+                                0.f, 40.f, 0.f, 30.f};
+        Mat expected(MatShape{2, 4}, CV_32F, expectedData);
+        ASSERT_EQ(outputs.size(), (size_t)1);
+        normAssert(expected, outputs[0]);
+    }
+
+    // 2. Out-of-bounds positive/negative indices must throw instead of wrapping modulo dim
+    {
+        LayerParams lp;
+        lp.type = "Scatter";
+        lp.name = "scatter_oob_index";
+        lp.set("axis", -1);
+        lp.set("reduction", "none");
+        Ptr<ScatterLayer> layer = ScatterLayer::create(lp);
+
+        Mat data = Mat::zeros(MatShape{32, 4}, CV_32F);
+        Mat updates = Mat::ones(MatShape{32, 4}, CV_32F);
+        for (int badIdx : {4, -5})
+        {
+            Mat indices = Mat::zeros(MatShape{32, 4}, CV_32S);
+            indices.at<int>(17, 2) = badIdx;
+            std::vector<Mat> inputs{data, indices, updates}, outputs;
+            EXPECT_THROW(runLayer(layer, inputs, outputs), cv::Exception) << "badIdx=" << badIdx;
+        }
+    }
+
+    // 3. Out-of-range axis must throw
+    for (int badAxis : {2, -3})
+    {
+        LayerParams lp;
+        lp.type = "Scatter";
+        lp.name = "scatter_bad_axis";
+        lp.set("axis", badAxis);
+        Ptr<ScatterLayer> layer = ScatterLayer::create(lp);
+
+        Mat data = Mat::zeros(MatShape{2, 4}, CV_32F);
+        Mat indices = Mat::zeros(MatShape{2, 2}, CV_32S);
+        Mat updates = Mat::ones(MatShape{2, 2}, CV_32F);
+        std::vector<Mat> inputs{data, indices, updates}, outputs;
+        EXPECT_THROW(runLayer(layer, inputs, outputs), cv::Exception) << "badAxis=" << badAxis;
+    }
+}
+
+TEST(Layer_Scatter, ReductionDataRace)
+{
+    // Duplicate target indices with reduction="add" must not race across threads.
+    // Use non-negative axes and shapes where flattening splits a single scatter slice across stripes:
+    // - axis=0 on [4096, 2]: every stripe writes to output[0, 0..1]
+    // - axis=1 on [1, 16384]: all stripes split row 0 and write to output[0, 0]
+    {
+        const int M = 4096, N = 2;
+        LayerParams lp;
+        lp.type = "Scatter";
+        lp.name = "scatter_dup_add_axis0";
+        lp.set("axis", 0);
+        lp.set("reduction", "add");
+        Ptr<ScatterLayer> layer = ScatterLayer::create(lp);
+
+        Mat data = Mat::zeros(MatShape{M, N}, CV_32F);
+        Mat indices = Mat::zeros(MatShape{M, N}, CV_32S);
+        Mat updates(MatShape{M, N}, CV_32F, Scalar::all(1.f));
+
+        for (int iter = 0; iter < 5; ++iter)
+        {
+            std::vector<Mat> inputs{data, indices, updates}, outputs;
+            runLayer(layer, inputs, outputs);
+            ASSERT_EQ(outputs.size(), (size_t)1);
+            for (int c = 0; c < N; ++c)
+            {
+                EXPECT_FLOAT_EQ(outputs[0].at<float>(0, c), static_cast<float>(M)) << "iter=" << iter << " c=" << c;
+                EXPECT_FLOAT_EQ(outputs[0].at<float>(1, c), 0.f) << "iter=" << iter << " c=" << c;
+            }
+        }
+    }
+    {
+        const int N = 16384;
+        LayerParams lp;
+        lp.type = "Scatter";
+        lp.name = "scatter_dup_add_axis1";
+        lp.set("axis", 1);
+        lp.set("reduction", "add");
+        Ptr<ScatterLayer> layer = ScatterLayer::create(lp);
+
+        Mat data = Mat::zeros(MatShape{1, N}, CV_32F);
+        Mat indices = Mat::zeros(MatShape{1, N}, CV_32S);
+        Mat updates(MatShape{1, N}, CV_32F, Scalar::all(1.f));
+
+        for (int iter = 0; iter < 5; ++iter)
+        {
+            std::vector<Mat> inputs{data, indices, updates}, outputs;
+            runLayer(layer, inputs, outputs);
+            ASSERT_EQ(outputs.size(), (size_t)1);
+            EXPECT_FLOAT_EQ(outputs[0].at<float>(0, 0), static_cast<float>(N)) << "iter=" << iter;
+            EXPECT_FLOAT_EQ(outputs[0].at<float>(0, 1), 0.f) << "iter=" << iter;
+        }
+    }
+}
+
 
 
 typedef testing::TestWithParam<tuple<std::vector<int>, std::string, int>> Layer_Reduce_Test;
