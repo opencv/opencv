@@ -1463,7 +1463,9 @@ TEST_P(Imgproc_WarpAffineAxisAligned, matchesNearestRemap)
                                     shift.x, shift.y, type));
             Mat src(srcSize, type);
             rng.fill(src, RNG::UNIFORM, 0, 100);
-            Mat expected(dstSize, type, Scalar::all(17)), actual = expected.clone();
+            Mat expected(dstSize, type);
+            expected.reshape(1).setTo(17);
+            Mat actual = expected.clone();
             const Scalar border(13, 57, 91, 101);
             remap(src, expected, map, Mat(), INTER_NEAREST, borderType, border);
             warpAffine(src, actual, Matx23d(a, 0, c, 0, e, f), dstSize, INTER_LINEAR | WARP_INVERSE_MAP,
