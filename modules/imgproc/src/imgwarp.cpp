@@ -459,7 +459,12 @@ static void remapNearest( const Mat& _src, Mat& _dst, const Mat& _xy,
                 const T *S;
                 if( (unsigned)sx < width1 && (unsigned)sy < height1 )
                 {
-                    if( cn == 3 )
+                    if( cn == 2 )
+                    {
+                        S = S0 + sy*sstep + sx*2;
+                        D[0] = S[0], D[1] = S[1];
+                    }
+                    else if( cn == 3 )
                     {
                         S = S0 + sy*sstep + sx*3;
                         D[0] = S[0], D[1] = S[1], D[2] = S[2];

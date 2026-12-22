@@ -127,6 +127,12 @@ int ipp_hal_warpAffine(int src_type, const uchar *src_data, size_t src_step, int
         return CV_HAL_ERROR_NOT_IMPLEMENTED;
     }
 
+    // On integer maps IPP's bilinear single-channel 8U/16U warp returns the nearest-neighbor result,
+    // and it is faster than the nearest one on flips.
+    if (interpolation == cv::INTER_NEAREST && (src_type == CV_8UC1 || src_type == CV_16UC1) &&
+        std::all_of(M, M + 6, [](double v) { return std::abs(v) <= SHRT_MAX && std::abs(v - cvRound(v)) < 1e-10; }))
+        ippInter = ippLinear;
+
     // Acquire data and begin processing
     double coeffs[2][3];
     for( int i = 0; i < 2; i++ )
