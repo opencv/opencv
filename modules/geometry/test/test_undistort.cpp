@@ -1193,6 +1193,12 @@ TEST(Calib3d_initInverseRectificationMap, fixedPointMap16SC2)
         remap(src, dst16s, map1, map2, INTER_LINEAR, BORDER_REPLICATE);
         EXPECT_LE(cv::norm(dst16s, dstRef, NORM_INF), 0.15) << "m1type=" << m1type;
     }
+
+    Mat mapX, mapY, splitRef[2];
+    split(map32fc2, splitRef);
+    initInverseRectificationMap(K, d, R, K, sz, CV_32FC1, mapX, mapY);
+    EXPECT_EQ(cv::norm(mapX, splitRef[0], NORM_INF), 0.0);
+    EXPECT_EQ(cv::norm(mapY, splitRef[1], NORM_INF), 0.0);
 }
 
 TEST(Calib3d_initWideAngleProjMap, issue_30744)
