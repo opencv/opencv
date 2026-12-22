@@ -441,6 +441,23 @@ TEST(Layer_Test_QuantizeLinear, precision_saturation_and_fp32_avx2_path)
     }
 }
 
+TEST(Layer_Test_QuantizeLinear, fp16_quotient_overflow_saturates_uint8)
+{
+    const int one = 1;
+    Mat x(1, &one, CV_32F, Scalar(1.f));
+    Mat scale(1, &one, CV_16F);
+    scale.ptr<ushort>()[0] = 1;  // smallest positive FP16 subnormal; 1 / scale overflows FP16
+    Mat zeroPoint(1, &one, CV_8U, Scalar(128));
+
+    LayerParams lp;
+    std::vector<Mat> inputs{x, scale, zeroPoint};
+    Mat out = runQuantizeLinear(lp, inputs);
+
+    ASSERT_EQ(CV_8U, out.type());
+    ASSERT_EQ(1u, out.total());
+    EXPECT_EQ(255, (int)out.at<uchar>(0, 0));
+}
+
 TEST(Layer_Test_QuantizeLinear, precision_rejects_unknown_value)
 {
     LayerParams lp;

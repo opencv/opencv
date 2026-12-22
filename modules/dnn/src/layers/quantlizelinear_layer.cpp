@@ -102,7 +102,8 @@ template <typename _InpTp, typename _ScaleTp, typename _OutTp>
 static void quantizeLinear(const _InpTp* inp_, const _ScaleTp* scale_,
                            const _OutTp* zp_, _OutTp* out_,
                            int64_t nslices, int sz_a_,
-                           int64_t slice_size_, int block_size_, bool fp16Precision)
+                           int64_t slice_size_, int block_size_, bool fp16Precision,
+                           int outputMin, int outputMax)
 {
     int bsz_ = std::max(block_size_, 1);
     int nblocks_per_axis = (sz_a_ + bsz_ - 1) / bsz_;
@@ -144,6 +145,8 @@ static void quantizeLinear(const _InpTp* inp_, const _ScaleTp* scale_,
 
                     for (int64_t j = 0; j < slice_size; j++) {
                         float q = quantizeLinearDivide((float)inp[j], scval, fp16Precision);
+                        q = q > outputMin - (int)zpval ? q : (float)(outputMin - (int)zpval);
+                        q = q < outputMax - (int)zpval ? q : (float)(outputMax - (int)zpval);
                         out[j] = saturate_cast<_OutTp>(cvRound(q) + (int)zpval);
                     }
                 }
@@ -156,6 +159,8 @@ static void quantizeLinear(const _InpTp* inp_, const _ScaleTp* scale_,
 
                     for (int j = 0; j < bsz; j++) {
                         float q = quantizeLinearDivide((float)inp[j], scval, fp16Precision);
+                        q = q > outputMin - (int)zpval ? q : (float)(outputMin - (int)zpval);
+                        q = q < outputMax - (int)zpval ? q : (float)(outputMax - (int)zpval);
                         out[j] = saturate_cast<_OutTp>(cvRound(q) + (int)zpval);
                     }
                 }
@@ -168,6 +173,8 @@ static void quantizeLinear(const _InpTp* inp_, const _ScaleTp* scale_,
                         float scval = (float)sc[j];
                         _OutTp zpval = zp[j];
                         float q = quantizeLinearDivide((float)inp[j], scval, fp16Precision);
+                        q = q > outputMin - (int)zpval ? q : (float)(outputMin - (int)zpval);
+                        q = q < outputMax - (int)zpval ? q : (float)(outputMax - (int)zpval);
                         out[j] = saturate_cast<_OutTp>(cvRound(q) + (int)zpval);
                     }
                 } else {
@@ -277,6 +284,10 @@ static void quantizeLinear(const Mat& inp, const Mat& scale_, const Mat& zp,
     const bool int4Out = onnx_dtype::isInt4(outputOnnxDtype) || onnx_dtype::isUint4(outputOnnxDtype);
     if (int4Out)
         CV_Assert(outtype == (onnx_dtype::isInt4(outputOnnxDtype) ? CV_8S : CV_8U));
+    const int outputMin = outtype == CV_8U ? 0 : outtype == CV_8S ? (int4Out ? -8 : -128) :
+                          outtype == CV_16U ? 0 : -32768;
+    const int outputMax = outtype == CV_8U ? (int4Out ? 15 : 255) : outtype == CV_8S ? (int4Out ? 7 : 127) :
+                          outtype == CV_16U ? 65535 : 32767;
 
     if (!zp.empty()) {
         CV_Assert(zp.isContinuous());
@@ -359,97 +370,97 @@ static void quantizeLinear(const Mat& inp, const Mat& scale_, const Mat& zp,
                          reinterpret_cast<const float*>(scale.data),
                          reinterpret_cast<const uint8_t*>(zp.data),
                          reinterpret_cast<uint8_t*>(out.data),
-                         nslices, sz_a, slice_size, block_size, fp16Precision);
+                         nslices, sz_a, slice_size, block_size, fp16Precision, outputMin, outputMax);
     else if (outtype == CV_8U && sctype == CV_16F && inptype == CV_32F)
         quantizeLinear(reinterpret_cast<const float*>(inp.data),
                          reinterpret_cast<const hfloat*>(scale.data),
                          reinterpret_cast<const uint8_t*>(zp.data),
                          reinterpret_cast<uint8_t*>(out.data),
-                         nslices, sz_a, slice_size, block_size, fp16Precision);
+                         nslices, sz_a, slice_size, block_size, fp16Precision, outputMin, outputMax);
     else if (outtype == CV_8U && sctype == CV_32F && inptype == CV_16F)
         quantizeLinear(reinterpret_cast<const hfloat*>(inp.data),
                          reinterpret_cast<const float*>(scale.data),
                          reinterpret_cast<const uint8_t*>(zp.data),
                          reinterpret_cast<uint8_t*>(out.data),
-                         nslices, sz_a, slice_size, block_size, fp16Precision);
+                         nslices, sz_a, slice_size, block_size, fp16Precision, outputMin, outputMax);
     else if (outtype == CV_8U && sctype == CV_16F && inptype == CV_16F)
         quantizeLinear(reinterpret_cast<const hfloat*>(inp.data),
                          reinterpret_cast<const hfloat*>(scale.data),
                          reinterpret_cast<const uint8_t*>(zp.data),
                          reinterpret_cast<uint8_t*>(out.data),
-                         nslices, sz_a, slice_size, block_size, fp16Precision);
+                         nslices, sz_a, slice_size, block_size, fp16Precision, outputMin, outputMax);
     else if (outtype == CV_8S && sctype == CV_32F && inptype == CV_32F)
         quantizeLinear(reinterpret_cast<const float*>(inp.data),
                          reinterpret_cast<const float*>(scale.data),
                          reinterpret_cast<const int8_t*>(zp.data),
                          reinterpret_cast<int8_t*>(out.data),
-                         nslices, sz_a, slice_size, block_size, fp16Precision);
+                         nslices, sz_a, slice_size, block_size, fp16Precision, outputMin, outputMax);
     else if (outtype == CV_8S && sctype == CV_16F && inptype == CV_32F)
         quantizeLinear(reinterpret_cast<const float*>(inp.data),
                          reinterpret_cast<const hfloat*>(scale.data),
                          reinterpret_cast<const int8_t*>(zp.data),
                          reinterpret_cast<int8_t*>(out.data),
-                         nslices, sz_a, slice_size, block_size, fp16Precision);
+                         nslices, sz_a, slice_size, block_size, fp16Precision, outputMin, outputMax);
     else if (outtype == CV_8S && sctype == CV_32F && inptype == CV_16F)
         quantizeLinear(reinterpret_cast<const hfloat*>(inp.data),
                          reinterpret_cast<const float*>(scale.data),
                          reinterpret_cast<const int8_t*>(zp.data),
                          reinterpret_cast<int8_t*>(out.data),
-                         nslices, sz_a, slice_size, block_size, fp16Precision);
+                         nslices, sz_a, slice_size, block_size, fp16Precision, outputMin, outputMax);
     else if (outtype == CV_8S && sctype == CV_16F && inptype == CV_16F)
         quantizeLinear(reinterpret_cast<const hfloat*>(inp.data),
                          reinterpret_cast<const hfloat*>(scale.data),
                          reinterpret_cast<const int8_t*>(zp.data),
                          reinterpret_cast<int8_t*>(out.data),
-                         nslices, sz_a, slice_size, block_size, fp16Precision);
+                         nslices, sz_a, slice_size, block_size, fp16Precision, outputMin, outputMax);
     else if (outtype == CV_16U && sctype == CV_32F && inptype == CV_32F)
         quantizeLinear(reinterpret_cast<const float*>(inp.data),
                          reinterpret_cast<const float*>(scale.data),
                          reinterpret_cast<const uint16_t*>(zp.data),
                          reinterpret_cast<uint16_t*>(out.data),
-                         nslices, sz_a, slice_size, block_size, fp16Precision);
+                         nslices, sz_a, slice_size, block_size, fp16Precision, outputMin, outputMax);
     else if (outtype == CV_16U && sctype == CV_32F && inptype == CV_16F)
         quantizeLinear(reinterpret_cast<const hfloat*>(inp.data),
                          reinterpret_cast<const float*>(scale.data),
                          reinterpret_cast<const uint16_t*>(zp.data),
                          reinterpret_cast<uint16_t*>(out.data),
-                         nslices, sz_a, slice_size, block_size, fp16Precision);
+                         nslices, sz_a, slice_size, block_size, fp16Precision, outputMin, outputMax);
     else if (outtype == CV_16U && sctype == CV_16F && inptype == CV_32F)
         quantizeLinear(reinterpret_cast<const float*>(inp.data),
                          reinterpret_cast<const hfloat*>(scale.data),
                          reinterpret_cast<const uint16_t*>(zp.data),
                          reinterpret_cast<uint16_t*>(out.data),
-                         nslices, sz_a, slice_size, block_size, fp16Precision);
+                         nslices, sz_a, slice_size, block_size, fp16Precision, outputMin, outputMax);
     else if (outtype == CV_16U && sctype == CV_16F && inptype == CV_16F)
         quantizeLinear(reinterpret_cast<const hfloat*>(inp.data),
                          reinterpret_cast<const hfloat*>(scale.data),
                          reinterpret_cast<const uint16_t*>(zp.data),
                          reinterpret_cast<uint16_t*>(out.data),
-                         nslices, sz_a, slice_size, block_size, fp16Precision);
+                         nslices, sz_a, slice_size, block_size, fp16Precision, outputMin, outputMax);
     else if (outtype == CV_16S && sctype == CV_32F && inptype == CV_32F)
         quantizeLinear(reinterpret_cast<const float*>(inp.data),
                          reinterpret_cast<const float*>(scale.data),
                          reinterpret_cast<const int16_t*>(zp.data),
                          reinterpret_cast<int16_t*>(out.data),
-                         nslices, sz_a, slice_size, block_size, fp16Precision);
+                         nslices, sz_a, slice_size, block_size, fp16Precision, outputMin, outputMax);
     else if (outtype == CV_16S && sctype == CV_32F && inptype == CV_16F)
         quantizeLinear(reinterpret_cast<const hfloat*>(inp.data),
                          reinterpret_cast<const float*>(scale.data),
                          reinterpret_cast<const int16_t*>(zp.data),
                          reinterpret_cast<int16_t*>(out.data),
-                         nslices, sz_a, slice_size, block_size, fp16Precision);
+                         nslices, sz_a, slice_size, block_size, fp16Precision, outputMin, outputMax);
     else if (outtype == CV_16S && sctype == CV_16F && inptype == CV_32F)
         quantizeLinear(reinterpret_cast<const float*>(inp.data),
                          reinterpret_cast<const hfloat*>(scale.data),
                          reinterpret_cast<const int16_t*>(zp.data),
                          reinterpret_cast<int16_t*>(out.data),
-                         nslices, sz_a, slice_size, block_size, fp16Precision);
+                         nslices, sz_a, slice_size, block_size, fp16Precision, outputMin, outputMax);
     else if (outtype == CV_16S && sctype == CV_16F && inptype == CV_16F)
         quantizeLinear(reinterpret_cast<const hfloat*>(inp.data),
                          reinterpret_cast<const hfloat*>(scale.data),
                          reinterpret_cast<const int16_t*>(zp.data),
                          reinterpret_cast<int16_t*>(out.data),
-                         nslices, sz_a, slice_size, block_size, fp16Precision);
+                         nslices, sz_a, slice_size, block_size, fp16Precision, outputMin, outputMax);
     else if (outtype == CV_8F_E4M3FN || outtype == CV_8F_E4M3FNUZ) {
         const onnx_dtype::Fp8Fmt fmt = onnx_dtype::fp8FmtFor(outtype == CV_8F_E4M3FN ? 17 : 18);
         const uchar* zpdata = zp.empty() ? nullptr : reinterpret_cast<const uchar*>(zp.data);
@@ -536,7 +547,8 @@ public:
         block_size = params.get<int>("block_size", 0);
         saturate = params.get<bool>("saturate", true);
         precision = params.get<int>("precision", 0);
-        CV_Assert(precision == 0 || precision == 1 || precision == 10);
+        CV_Check(precision, precision == 0 || precision == 1 || precision == 10,
+                 "Only FLOAT (1) and FLOAT16 (10) division precision are supported.");
         output_dtype = params.get<int>("output_dtype", -1);
         output_onnx_dtype = params.get<int>("output_onnx_dtype", -1);
         CV_Assert(block_size >= 0);

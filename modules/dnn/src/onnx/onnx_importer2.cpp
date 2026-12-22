@@ -2878,8 +2878,11 @@ void ONNXImporter2::parseQuantizeLinear(LayerParams& layerParams, const opencv_o
         else if (scaleType == opencv_onnx::TensorProto_DataType_FLOAT16)
             precision = 10;
         else
-            CV_Error_(Error::StsNotImplemented,
-                      ("DNN/ONNX/QuantizeLinear: cannot infer precision from scale tensor type %d", scaleType));
+        {
+            CV_LOG_WARNING(NULL, "DNN/ONNX/QuantizeLinear: using FP32 division because scale tensor type "
+                           "could not be inferred (type " << scaleType << ")");
+            precision = 1;
+        }
         layerParams.set<int>("precision", precision);
     }
 
