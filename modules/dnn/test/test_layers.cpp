@@ -2981,6 +2981,142 @@ INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_GlobalPooling_Backend, dnnBackendsAndTa
     /*withCann=*/false
 ));
 
+// Only the graph engine runs Reduce2 on CUDA, so the tests below build a graph with this one layer
+static Mat runReduce2(const Mat& input, const std::string& op, int axis, const tuple<Backend, Target>& backendTarget)
+{
+    const int engine = static_cast<int>(cv::utils::getConfigurationParameterSizeT("OPENCV_FORCE_DNN_ENGINE", ENGINE_AUTO));
+    if (engine != ENGINE_AUTO && engine != ENGINE_OPENCV)
+        throw SkipTestException("Test requires the OpenCV graph engine");
+
+    // Only the input of this model is used, its layers are replaced
+    Net net = readNetFromONNX(findDataFile("dnn/onnx/models/reduce_mean.onnx"), ENGINE_OPENCV);
+    Ptr<Graph> graph = net.getMainGraph();
+    CV_Assert(graph);
+    const Arg x = graph->inputs()[0];
+    const_cast<ArgData&>(net.argData(x)).type = input.type();
+
+    LayerParams lp;
+    lp.name = "reduce";
+    lp.type = "Reduce2";
+    lp.set("reduce", op);
+    lp.set("keepdims", true);
+    lp.set("axes", DictValue::arrayInt(&axis, 1));
+    Ptr<LayerInfo> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    CV_Assert(layer);
+    layer->inputs = {x};
+    layer->netimpl = net.getImpl();
+    graph->setProg({});
+    graph->setOutputs({graph->append(layer, std::string("reduced"))});
+
+    net.setPreferableBackend(get<0>(backendTarget));
+    net.setPreferableTarget(get<1>(backendTarget));
+    net.setInput(input);
+    Mat out = net.forward().clone();
+    EXPECT_EQ(get<0>(backendTarget), graph->opBackend(0));
+    return out;
+}
+
+static testing::internal::ParamGenerator<tuple<Backend, Target> > cpuAndCudaTargets()
+{
+    return dnnBackendsAndTargets(
+        /*withInferenceEngine=*/false,
+        /*obsolete_withHalide=*/false,
+        /*withCpuOCV=*/true,
+        /*withVkCom=*/false,
+        /*withCUDA=*/true,
+        /*withNgraph=*/false,
+        /*withWebnn=*/false,
+        /*withCann=*/false
+    );
+}
+
+// Reduce2 over the last axis. Rows of 49, 196 and 400 elements take the sub-warp, warp and block kernels
+// on CUDA. With 1100 rows, 400 elements take the warp kernel too.
+typedef testing::TestWithParam<tuple<perf::MatDepth, std::string, Size, tuple<Backend, Target> > > Layer_Test_Reduce2_Rows;
+TEST_P(Layer_Test_Reduce2_Rows, accuracy)
+{
+    const int depth = get<0>(GetParam());
+    const std::string op = get<1>(GetParam());
+    const Size size = get<2>(GetParam());
+    const tuple<Backend, Target> backendTarget = get<3>(GetParam());
+    const Backend backend = get<0>(backendTarget);
+    const Target target = get<1>(backendTarget);
+    if (backend == DNN_BACKEND_OPENCV && target != DNN_TARGET_CPU)
+        throw SkipTestException("The graph engine supports CPU and CUDA targets only");
+
+    // The sums stay below 2^24, so CV_32F holds them exactly: the model declares this type for its output
+    Mat values(size, CV_64F), input;
+    const double range = depth == CV_8S || depth == CV_8U ? 3 : depth == CV_32F ? 2 : 1 << 14;
+    randu(values, depth == CV_8U ? 0 : -range, range);
+    values.convertTo(input, depth);
+    if (depth == CV_64S)
+    {
+        // out of the int32 range
+        for (int i = 0; i < size.height; i++)
+            for (int j = 0; j < size.width; j++)
+                input.at<int64_t>(i, j) *= 1 << 20;
+    }
+    input.convertTo(values, CV_64F);
+
+    Mat ref(size.height, 1, CV_64F);
+    for (int i = 0; i < size.height; i++)
+    {
+        double minVal, maxVal;
+        cv::minMaxIdx(values.row(i), &minVal, &maxVal);
+        const double total = sum(values.row(i))[0];
+        ref.at<double>(i) = op == "MIN" ? minVal : op == "MAX" ? maxVal : op == "SUM" ? total : total / size.width;
+    }
+
+    ref.convertTo(ref, depth);  // rounds and saturates integers as the layer does
+    ref.convertTo(ref, CV_32F);
+    const Mat out = runReduce2(input, op, 1, backendTarget);
+    double l1 = 0, lInf = 0;
+    if (depth == CV_32F)
+    {
+        const double scale = op == "SUM" ? 100 : 1;
+        l1 = (target == DNN_TARGET_CUDA_FP16 ? 4e-3 : 1e-5) * scale;
+        lInf = (target == DNN_TARGET_CUDA_FP16 ? 2e-2 : 1e-4) * scale;
+    }
+    normAssert(ref, out, "", l1, lInf);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_Reduce2_Rows, testing::Combine(
+    testing::Values(CV_8S, CV_8U, CV_32S, CV_64S, CV_32F),
+    testing::Values("MIN", "MAX", "SUM", "MEAN"),
+    testing::Values(Size(49, 6), Size(196, 6), Size(400, 6), Size(400, 1100)),
+    cpuAndCudaTargets()));
+
+// The reduced axis is not the last one, so CUDA uses the generic kernel with its 256 threads. NaN must win
+// wherever it is: first, in the middle, as the second element of a thread, and last.
+typedef testing::TestWithParam<tuple<std::string, tuple<Backend, Target> > > Layer_Test_Reduce2_NaN;
+TEST_P(Layer_Test_Reduce2_NaN, middleAxis)
+{
+    const std::string op = get<0>(GetParam());
+    const tuple<Backend, Target> backendTarget = get<1>(GetParam());
+    if (get<0>(backendTarget) != DNN_BACKEND_CUDA)
+        throw SkipTestException("CUDA-only test");
+
+    const int length = 300, columns = 5, nanAt[] = {0, 150, 259, length - 1};
+    Mat input(std::vector<int>{2, length, columns}, CV_32F);
+    randu(input, -2.f, 2.f);
+    for (int i = 0; i < 2; i++)
+        for (int c = 0; c < 4; c++)
+            input.ptr<float>(i, nanAt[c])[c] = std::numeric_limits<float>::quiet_NaN();
+    const float expected = op == "MIN" ? -4.f : 4.f;
+    input.ptr<float>(1, 270)[4] = expected;
+
+    const Mat out = runReduce2(input, op, 1, backendTarget);
+    ASSERT_EQ(MatShape({2, 1, columns}), shape(out));
+    for (int i = 0; i < 2; i++)
+        for (int c = 0; c < 4; c++)
+            EXPECT_TRUE(cvIsNaN(out.ptr<float>(i, 0)[c])) << "NaN at " << nanAt[c] << ", row " << i;
+    EXPECT_FALSE(cvIsNaN(out.ptr<float>(0, 0)[4]));
+    EXPECT_EQ(expected, out.ptr<float>(1, 0)[4]);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_Reduce2_NaN, testing::Combine(
+    testing::Values("MIN", "MAX"), cpuAndCudaTargets()));
+
 // Normalization of rows whose mean is large against their spread. E[x^2] - E[x]^2 in float loses
 // the variance there; each layer is compared with an FP64 computation from the same input.
 static Mat normRowsRef64F(const Mat& x, int rows, int len, double eps, Mat* invStdDev = NULL)

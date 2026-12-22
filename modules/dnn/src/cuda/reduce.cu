@@ -105,15 +105,6 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
                      metadata.output_segment_strides[0] == metadata.reduction_count));
         }
 
-        template <typename T>
-        __device__ __forceinline__ bool is_nan_val(T) { return false; }
-        template <>
-        __device__ __forceinline__ bool is_nan_val<float>(float v) { return isnan(v); }
-        template <>
-        __device__ __forceinline__ bool is_nan_val<double>(double v) { return isnan(v); }
-        template <>
-        __device__ __forceinline__ bool is_nan_val<__half>(__half v) { return isnan(__half2float(v)); }
-
         template <int GroupSize>
         __device__ __forceinline__ unsigned int subwarp_mask() {
             static_assert(GroupSize >= 1 && GroupSize <= csl::device::GPU_WARP_SIZE &&
@@ -123,6 +114,18 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
             const unsigned int lane_base =
                 threadIdx.x & static_cast<unsigned int>(csl::device::GPU_WARP_SIZE - GroupSize);
             return group_bits << lane_base;
+        }
+
+        enum class InnerKernel { SUBWARP, WARP, BLOCK };
+
+        // Picks the kernel of a contiguous reduction of `output_count` rows, `reduction_count` elements each.
+        // The sum and min/max launchers share these cutoffs.
+        static inline InnerKernel select_inner_kernel(std::int64_t output_count, std::int64_t reduction_count) {
+            if (reduction_count <= 64)
+                return InnerKernel::SUBWARP;
+            // With many rows the warps keep the GPU busy; longer rows need the 256 threads of a block
+            const std::int64_t max_warp_row = output_count >= 1024 ? 1024 : 256;
+            return reduction_count <= max_warp_row ? InnerKernel::WARP : InnerKernel::BLOCK;
         }
 
         static inline int contiguous_inner_grid(std::int64_t output_count, int block_size,
@@ -342,8 +345,8 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         };
 #endif
 
-        // Contiguous inner reduction for small/medium R (or high output_count):
-        // one sub-warp or warp (GroupSize lanes) per output plane, zero barriers and zero shared memory.
+        // Contiguous inner reduction of short rows: one sub-warp or warp (GroupSize lanes) per output plane,
+        // zero barriers and zero shared memory.
         template <typename T, int GroupSize, int BlockSize, int VecWidth>
         __global__ void reduce_sum_inner_group_kernel(const T* input, T* output,
                                                       std::int64_t output_count, int reduction_count,
@@ -368,8 +371,8 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
             }
         }
 
-        // Contiguous inner reduction for large R with small output_count:
-        // one block per plane, vectorized loads, 1 barrier via warp shuffle.
+        // Contiguous inner reduction of long rows: one block per output plane, vectorized loads,
+        // 1 barrier via warp shuffle.
         template <typename T, int BlockSize, int VecWidth>
         __global__ void reduce_sum_inner_block_kernel(const T* input, T* output,
                                                       std::int64_t output_count, std::int64_t reduction_count,
@@ -409,15 +412,13 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
                                             bool mean, double inv_norm) {
             constexpr int block_size = 256;
             constexpr int max_blocks = 65535;
-            constexpr std::int64_t max_group_reduction =
-                static_cast<std::int64_t>(std::numeric_limits<int>::max() - csl::device::GPU_WARP_SIZE);
-            if (reduction_count <= 64) {
+            const InnerKernel kernel = select_inner_kernel(output_count, reduction_count);
+            if (kernel == InnerKernel::SUBWARP) {
                 constexpr int group_size = 8;
                 const int grid_size = contiguous_inner_grid(output_count, block_size, group_size, max_blocks);
                 reduce_sum_inner_group_kernel<T, group_size, block_size, VecWidth><<<grid_size, block_size, 0, stream.get()>>>(
                     input.data().get(), output.data().get(), output_count, static_cast<int>(reduction_count), mean, inv_norm);
-            } else if (reduction_count <= 256 ||
-                       (output_count >= 1024 && reduction_count <= max_group_reduction)) {
+            } else if (kernel == InnerKernel::WARP) {
                 constexpr int group_size = csl::device::GPU_WARP_SIZE;
                 const int grid_size = contiguous_inner_grid(output_count, block_size, group_size, max_blocks);
                 reduce_sum_inner_group_kernel<T, group_size, block_size, VecWidth><<<grid_size, block_size, 0, stream.get()>>>(
@@ -507,12 +508,11 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
     }
 
     namespace detail {
-        // NaN-propagating min/max combine for two valid values.
-        // For IEEE floating point, an ordered comparison with a NaN accumulator is always false,
-        // so checking only `isnan(v)` preserves NaN in either operand.
+        // The larger or the smaller of two values. float and __half have their own versions below, which propagate NaN.
         template <typename T, bool IsMax>
         __device__ __forceinline__ T minmax_combine(T acc, T v) {
-            return (is_nan_val(v) || (IsMax ? (v > acc) : (v < acc))) ? v : acc;
+            static_assert(std::is_integral<T>::value, "a floating-point type needs a version that propagates NaN");
+            return (IsMax ? (v > acc) : (v < acc)) ? v : acc;
         }
 
         template <bool IsMax>
@@ -839,15 +839,13 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
                                                std::int64_t output_count, std::int64_t reduction_count) {
             constexpr int block_size = 256;
             constexpr int max_blocks = 65535;
-            constexpr std::int64_t max_group_reduction =
-                static_cast<std::int64_t>(std::numeric_limits<int>::max() - csl::device::GPU_WARP_SIZE);
-            if (reduction_count <= 64) {
+            const InnerKernel kernel = select_inner_kernel(output_count, reduction_count);
+            if (kernel == InnerKernel::SUBWARP) {
                 constexpr int group_size = 8;
                 const int grid_size = contiguous_inner_grid(output_count, block_size, group_size, max_blocks);
                 reduce_minmax_inner_group_kernel<T, IsMax, group_size, block_size, VecWidth><<<grid_size, block_size, 0, stream.get()>>>(
                     input.data().get(), output.data().get(), output_count, static_cast<int>(reduction_count));
-            } else if (reduction_count <= 256 ||
-                       (output_count >= 1024 && reduction_count <= max_group_reduction)) {
+            } else if (kernel == InnerKernel::WARP) {
                 constexpr int group_size = csl::device::GPU_WARP_SIZE;
                 const int grid_size = contiguous_inner_grid(output_count, block_size, group_size, max_blocks);
                 reduce_minmax_inner_group_kernel<T, IsMax, group_size, block_size, VecWidth><<<grid_size, block_size, 0, stream.get()>>>(
