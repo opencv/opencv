@@ -377,7 +377,7 @@ cv::Point2d cv::phaseCorrelate(InputArray _src1, InputArray _src2, InputArray _w
     }
 
     // execute phase correlation equation
-    // Reference: http://en.wikipedia.org/wiki/Phase_correlation
+    // Reference: https://en.wikipedia.org/wiki/Phase_correlation
     dft(padded1, FFT1, DFT_REAL_OUTPUT);
     dft(padded2, FFT2, DFT_REAL_OUTPUT);
 
