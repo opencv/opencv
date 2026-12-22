@@ -2468,7 +2468,7 @@ static void fillPixels(uchar* dst, const uchar* pixel, int count, size_t esz)
     if (count <= 0)
         return;
     const size_t total = count * esz;
-    if (std::count(pixel, pixel + esz, *pixel) == (std::ptrdiff_t)esz)
+    if (esz == 1)
     {
         memset(dst, *pixel, total);
         return;
@@ -2499,10 +2499,15 @@ static void warpAxisAligned(const Mat& src, Mat& dst, int a, int c, int e, int f
     }
     x0 = std::min(x0, x1);
 
-    double borderPixel[CV_CN_MAX];
+    Mat borderRow;
     if (borderType == BORDER_CONSTANT)
-        scalarToRawData(borderValue, borderPixel, CV_MAKETYPE(src.depth(), 4), src.channels());
-    const uchar* outside = reinterpret_cast<const uchar*>(borderPixel);
+    {
+        double value[CV_CN_MAX];
+        scalarToRawData(borderValue, value, CV_MAKETYPE(src.depth(), 4), src.channels());
+        borderRow.create(1, dst.cols, src.type());
+        fillPixels(borderRow.ptr(), reinterpret_cast<const uchar*>(value), dst.cols, esz);
+    }
+    const uchar* outside = borderRow.empty() ? nullptr : borderRow.ptr();
 
     // The columns [from, to) have no source column.
     auto fillOutside = [&](const uchar* in, uchar* out, int from, int to)
@@ -2510,8 +2515,9 @@ static void warpAxisAligned(const Mat& src, Mat& dst, int a, int c, int e, int f
         if (from >= to || borderType == BORDER_TRANSPARENT)
             return;
         if (borderType == BORDER_CONSTANT)
-            fillPixels(out + from * esz, outside, to - from, esz);
-        else if (borderType == BORDER_REPLICATE)
+            memcpy(out + from * esz, outside + from * esz, (to - from) * esz);
+        // Filling a run pays off only for long runs.
+        else if (borderType == BORDER_REPLICATE && to - from > 64)
             fillPixels(out + from * esz, in + xofs[from] * esz, to - from, esz);
         else
             gather(in, out, xofs.data(), from, to, esz);
@@ -2554,7 +2560,7 @@ static void warpAxisAligned(const Mat& src, Mat& dst, int a, int c, int e, int f
                 if (sy < 0)
                 {
                     if (borderType == BORDER_CONSTANT)
-                        fillPixels(out, outside, dst.cols, esz);
+                        memcpy(out, outside, dst.cols * esz);
                     continue;
                 }
                 const uchar* in = src.ptr(sy);
