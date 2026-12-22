@@ -117,4 +117,33 @@ TEST(Imgproc_Subdiv2D, rect2f_edge_cases)
     subdiv_float.getTriangleList(triangles);
     EXPECT_GT(triangles.size(), 0u);
 }
+
+// See https://github.com/opencv/opencv/issues/22902
+TEST(Imgproc_Subdiv2D, insert_near_duplicate_22902)
+{
+    const std::vector<Point2f> points = {
+        {-1.18061450447522f,   2.22044604925031e-16f},
+        { 0.199999999989984f,  1.38061450446519f},
+        { 1.58061450445518f,  -2.22044604925031e-16f},
+        {-1.08061450447519f,   1.11022302462516e-16f},
+        { 0.199999999989984f, -1.28061450446519f},
+        { 0.199999999989984f,  1.28061450446519f},
+        { 1.48061450445516f,  -1.11022302462516e-16f},
+        {-1.18061450447522f,   0.f},  // duplicates points[0]
+        { 1.48061450445516f,   0.f},  // duplicates points[6]
+        {-0.440307252242633f,  1.10904469332167f}
+    };
+
+    Subdiv2D subdiv(Rect(-5, -5, 10, 10));
+    std::vector<int> ids;
+    for (size_t i = 0; i < points.size(); i++)
+    {
+        int id = 0;
+        ASSERT_NO_THROW(id = subdiv.insert(points[i])) << "point " << i;
+        ids.push_back(id);
+    }
+
+    EXPECT_EQ(ids[0], ids[7]);
+    EXPECT_EQ(ids[6], ids[8]);
+}
 }}

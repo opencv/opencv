@@ -362,9 +362,11 @@ int Subdiv2D::locate(Point2f pt, int& _edge, int& _vertex)
 
     if( location == PTLOC_INSIDE )
     {
-        Point2f org_pt, dst_pt;
+        // pt is inside the triangle formed by the edge and the apex
+        Point2f org_pt, dst_pt, apex_pt;
         edgeOrg(edge, &org_pt);
         edgeDst(edge, &dst_pt);
+        int apex = edgeDst(nextEdge(edge), &apex_pt);
 
         double t1 = fabs( pt.x - org_pt.x );
         t1 += fabs( pt.y - org_pt.y );
@@ -372,6 +374,8 @@ int Subdiv2D::locate(Point2f pt, int& _edge, int& _vertex)
         t2 += fabs( pt.y - dst_pt.y );
         double t3 = fabs( org_pt.x - dst_pt.x );
         t3 += fabs( org_pt.y - dst_pt.y );
+        double t4 = fabs( pt.x - apex_pt.x );
+        t4 += fabs( pt.y - apex_pt.y );
 
         if( t1 < FLT_EPSILON )
         {
@@ -383,6 +387,12 @@ int Subdiv2D::locate(Point2f pt, int& _edge, int& _vertex)
         {
             location = PTLOC_VERTEX;
             vertex = edgeDst( edge );
+            edge = 0;
+        }
+        else if( t4 < FLT_EPSILON )
+        {
+            location = PTLOC_VERTEX;
+            vertex = apex;
             edge = 0;
         }
         else if( (t1 < t3 || t2 < t3) &&
