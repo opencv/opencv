@@ -1152,6 +1152,55 @@ TEST(Calib3d_initInverseRectificationMap, regression_20165)
     EXPECT_LE(cvtest::norm(dst, mapxy, NORM_INF), 2e-1);
 }
 
+TEST(Calib3d_initInverseRectificationMap, fixedPointMap16SC2)
+{
+    const Size sz(64, 48);
+    const Mat K(Matx33d(
+        80.0, 0.0, 32.0,
+        0.0, 80.0, 24.0,
+        0.0, 0.0, 1.0));
+    double dData[5] = {-0.15, 0.05, 0.002, -0.001, 0.0};
+    const Mat d(1, 5, CV_64F, dData);
+    Mat R;
+    Rodrigues(Vec3d(0.05, -0.08, 0.03), R);
+
+    Mat map32fc2;
+    initInverseRectificationMap(K, d, R, K, sz, CV_32FC2, map32fc2, noArray());
+
+    Mat refMap1, refMap2;
+    convertMaps(map32fc2, noArray(), refMap1, refMap2, CV_16SC2);
+
+    Mat src(sz, CV_32FC1);
+    for (int y = 0; y < sz.height; ++y)
+        for (int x = 0; x < sz.width; ++x)
+            src.at<float>(y, x) = static_cast<float>(x * 3 + y * 5);
+
+    Mat dstRef;
+    remap(src, dstRef, map32fc2, noArray(), INTER_LINEAR, BORDER_REPLICATE);
+
+    for (int m1type : {CV_16SC2, -1})
+    {
+        Mat map1(sz, CV_16SC2, Scalar::all(777));
+        Mat map2(sz, CV_16UC1, Scalar::all(12345));
+        initInverseRectificationMap(K, d, R, K, sz, m1type, map1, map2);
+
+        ASSERT_EQ(map1.type(), CV_16SC2);
+        ASSERT_EQ(map2.type(), CV_16UC1);
+        EXPECT_EQ(cv::norm(map1, refMap1, NORM_INF), 0.0) << "m1type=" << m1type;
+        EXPECT_EQ(cv::norm(map2, refMap2, NORM_INF), 0.0) << "m1type=" << m1type;
+
+        Mat dst16s;
+        remap(src, dst16s, map1, map2, INTER_LINEAR, BORDER_REPLICATE);
+        EXPECT_LE(cv::norm(dst16s, dstRef, NORM_INF), 0.15) << "m1type=" << m1type;
+    }
+
+    Mat mapX, mapY, splitRef[2];
+    split(map32fc2, splitRef);
+    initInverseRectificationMap(K, d, R, K, sz, CV_32FC1, mapX, mapY);
+    EXPECT_EQ(cv::norm(mapX, splitRef[0], NORM_INF), 0.0);
+    EXPECT_EQ(cv::norm(mapY, splitRef[1], NORM_INF), 0.0);
+}
+
 TEST(Calib3d_initWideAngleProjMap, issue_30744)
 {
     // initWideAngleProjMap must read distCoeffs in the standard
