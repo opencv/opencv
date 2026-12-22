@@ -22,10 +22,14 @@ void matMulInt8Int32(const uchar* A, size_t lda, const int8_t* packedB, const in
 #if !defined(CV_CPU_OPTIMIZATION_DECLARATIONS_ONLY)
 
 // scale and bias round apart, as the unfused Mul and Add do: a DynamicQuantizeLinear downstream
-// turns a one-ulp difference into a different integer, so GCC must not fuse them into an FMA
+// turns a one-ulp difference into a different integer, so they must not be fused into an FMA.
+// MSVC fuses them even under /fp:precise, so it needs both pragmas.
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC push_options
 #pragma GCC optimize("fp-contract=off")
+#elif defined(_MSC_VER) && !defined(__clang__)
+#pragma float_control(precise, on, push)
+#pragma fp_contract(off)
 #endif
 
 static constexpr int MMI8_NR = MATMUL_INT8_NR, MMI8_KR = MATMUL_INT8_KR;
@@ -292,7 +296,6 @@ static void gemmTile(const uchar* A, size_t lda, int r, int mr, const int8_t* bp
             if constexpr (CORR)
                 s += corr[j] * rt[i];
             if constexpr (FLT) {
-                // two statements: clang's default -ffp-contract=on only fuses within one
                 float p = (float)s * scale[j];
                 yrow[j] = p + fbias[j];
             } else {
@@ -423,6 +426,8 @@ void matMulInt8Int32(const uchar* A, size_t lda, const int8_t* packedB, const in
 
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC pop_options
+#elif defined(_MSC_VER) && !defined(__clang__)
+#pragma float_control(pop)
 #endif
 
 #endif // !CV_CPU_OPTIMIZATION_DECLARATIONS_ONLY
