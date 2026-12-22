@@ -241,18 +241,17 @@ bilateralFilter_32f( const Mat& src, Mat& dst, int d,
 
     radius = bilateralRadius(d, sigma_space);
     d = radius*2 + 1;
-    // compute the min/max range for the input image (even if multichannel)
+    // temporary copy of the image with borders for easy processing
+    Mat temp;
+    copyMakeBorder( src, temp, radius, radius, radius, radius, borderType );
 
-    minMaxLoc( src.reshape(1), &minValSrc, &maxValSrc );
+    // compute the min/max range including border pixels (even if multichannel)
+    minMaxLoc( temp.reshape(1), &minValSrc, &maxValSrc );
     if(std::abs(minValSrc - maxValSrc) < FLT_EPSILON)
     {
         src.copyTo(dst);
         return;
     }
-
-    // temporary copy of the image with borders for easy processing
-    Mat temp;
-    copyMakeBorder( src, temp, radius, radius, radius, radius, borderType );
 
     // allocate lookup tables
     AutoBuffer<float> _space_weight(d*d);
