@@ -2598,6 +2598,17 @@ static void warpAffine(int src_type,
 {
     CALL_HAL(warpAffine, cv_hal_warpAffine, src_type, src_data, src_step, src_width, src_height, dst_data, dst_step, dst_width, dst_height, M, interpolation, borderType, borderValue);
 
+    // An integer translation that no HAL took is a copy.
+    if (interpolation == INTER_NEAREST && isIntegerAffineMap(M, Size(dst_width, dst_height)) &&
+        cvRound(M[0]) == 1 && cvRound(M[1]) == 0 && cvRound(M[3]) == 0 && cvRound(M[4]) == 1)
+    {
+        const Mat from(Size(src_width, src_height), src_type, const_cast<uchar*>(src_data), src_step);
+        Mat to(Size(dst_width, dst_height), src_type, dst_data, dst_step);
+        warpAxisAligned(from, to, 1, cvRound(M[2]), 1, cvRound(M[5]), borderType,
+                        Scalar(borderValue[0], borderValue[1], borderValue[2], borderValue[3]));
+        return;
+    }
+
     Mat src(Size(src_width, src_height), src_type, const_cast<uchar*>(src_data), src_step);
     Mat dst(Size(dst_width, dst_height), src_type, dst_data, dst_step);
 
@@ -2875,7 +2886,9 @@ void cv::warpAffine( InputArray _src, OutputArray _dst,
     if (dst.data == src.data)
         src = src.clone();
 
-    if (integerMap && cvRound(M[1]) == 0 && cvRound(M[3]) == 0)
+    // Integer translations go to hal::warpAffine, so that a HAL can take them first.
+    if (integerMap && cvRound(M[1]) == 0 && cvRound(M[3]) == 0 &&
+        !(cvRound(M[0]) == 1 && cvRound(M[4]) == 1))
     {
         warpAxisAligned(src, dst, cvRound(M[0]), cvRound(M[2]), cvRound(M[4]), cvRound(M[5]),
                         borderType, borderValue);
