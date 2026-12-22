@@ -1356,9 +1356,9 @@ TEST_P(Imgproc_WarpAffineIntegerMap, nearestForIntegerMaps)
 
     const Scalar border(13, 57, 131, 231);
     RNG& rng = theRNG();
-    for (int type : {CV_8UC3, CV_32FC4})
+    for (int type : {CV_8UC1, CV_16UC1, CV_8UC3, CV_32FC4})
     {
-        const Scalar sentinel = type == CV_8UC3 ? Scalar::all(17) : Scalar::all(-37);
+        const Scalar sentinel = type == CV_32FC4 ? Scalar::all(-37) : Scalar::all(17);
         Mat srcStorage(srcSize.height + 3, srcSize.width + 5, type);
         rng.fill(srcStorage, RNG::UNIFORM, 0, 256);
         Mat src = srcStorage(Rect(2, 1, srcSize.width, srcSize.height));
