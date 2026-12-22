@@ -2119,6 +2119,14 @@ TEST_P(Imgproc_WarpLinear_ChannelParity, matches_3_channels)
     merge(planes, src);
     merge(backgrounds, dst);
 
+    // these HALs take over some warps and round integer types differently by one
+    const std::string info = getBuildInformation();
+    const size_t hal = info.find("Custom HAL:");
+    const std::string hals = hal == std::string::npos ? "" : info.substr(hal, info.find('\n', hal) - hal);
+    const bool warpHAL = hals.find("KleidiCV") != std::string::npos || hals.find("fastcv") != std::string::npos ||
+                         hals.find("ndsrvp") != std::string::npos;
+    const double tolerance = warpHAL && depth != CV_32F ? 1 : 0;
+
     const bool useIPP = cv::ipp::useIPP();
     cv::ipp::setUseIPP(false);
 
@@ -2133,18 +2141,14 @@ TEST_P(Imgproc_WarpLinear_ChannelParity, matches_3_channels)
         warp(src3, expected3, Scalar::all(borderValue[c & 3]));
         extractChannel(expected3, expected, 0);
         extractChannel(dst, actual, c);
-        // Arm HALs round integer types differently by one
-        if (depth == CV_32F)
-            EXPECT_EQ(0, cvtest::norm(actual, expected, NORM_INF)) << "channel " << c;
-        else
-            EXPECT_LE(cvtest::norm(actual, expected, NORM_INF), 1) << "channel " << c;
+        EXPECT_LE(cvtest::norm(actual, expected, NORM_INF), tolerance) << "channel " << c;
     }
     cv::ipp::setUseIPP(useIPP);
 }
 
 INSTANTIATE_TEST_CASE_P(/**/, Imgproc_WarpLinear_ChannelParity, testing::Combine(
     testing::Values(CV_8U, CV_16U, CV_32F),
-    testing::Values(2, 4, 5, 9, 12, 17, 27, 40),
+    testing::Values(2, 4, 5, 9, 12, 17, 27, 33, 40),
     testing::Values((int)PARITY_AFFINE, (int)PARITY_PERSPECTIVE, (int)PARITY_REMAP,
                     (int)PARITY_REMAP_INTERLEAVED, (int)PARITY_REMAP_RELATIVE),
     testing::Values((int)BORDER_CONSTANT, (int)BORDER_REPLICATE, (int)BORDER_REFLECT,
