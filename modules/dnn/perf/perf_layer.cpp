@@ -259,63 +259,60 @@ PERF_TEST_P_(Layer_Slice, FastNeuralStyle_eccv16)
 }
 
 #ifdef HAVE_CUDA
-typedef tuple<int, int, tuple<Backend, Target> > CudaConcatPerfParams;
-typedef TestBaseWithParam<CudaConcatPerfParams> Layer_CUDA_Concat;
-
-PERF_TEST_P_(Layer_CUDA_Concat, concat)
+// Concat along axis 1 of inputs with the given shapes
+struct CudaConcatPerfTest : public TestBase
 {
-    const int numInputs = get<0>(GetParam());
-    const int batch = get<1>(GetParam());
-    const int backendId = get<0>(get<2>(GetParam()));
-    const int targetId = get<1>(get<2>(GetParam()));
-    if (backendId != DNN_BACKEND_CUDA)
-        throw SkipTestException("CUDA-only perf test");
-
-    const std::vector<int> inShape = { batch, 16, 7, 7 };
-    std::vector<Mat> inputs(static_cast<size_t>(numInputs));
-    std::vector<String> names(static_cast<size_t>(numInputs));
-    for (int i = 0; i < numInputs; ++i)
+    void testConcat(const std::vector<std::vector<int> >& inShapes, const tuple<Backend, Target>& backendTarget)
     {
-        inputs[i].create(inShape, CV_32F);
-        randu(inputs[i], -1.f, 1.f);
-        names[i] = cv::format("in_%d", i);
+        const int backendId = get<0>(backendTarget);
+        const int targetId = get<1>(backendTarget);
+        if (backendId != DNN_BACKEND_CUDA)
+            throw SkipTestException("CUDA-only perf test");
+
+        Net net;
+        LayerParams lp;
+        lp.type = "Concat";
+        lp.name = "concat";
+        lp.set("axis", 1);
+
+        const int id = net.addLayerToPrev(lp.name, lp.type, lp);
+        const int numInputs = static_cast<int>(inShapes.size());
+        std::vector<String> names(inShapes.size());
+        for (int i = 0; i < numInputs; ++i)
+        {
+            names[i] = cv::format("in_%d", i);
+            if (i > 0)
+                net.connect(0, i, id, i);
+        }
+        net.setInputsNames(names);
+        for (int i = 0; i < numInputs; ++i)
+        {
+            Mat input(inShapes[i], CV_32F);
+            randu(input, -1.f, 1.f);
+            net.setInput(input, names[i]);
+        }
+
+        net.enableFusion(false);
+        net.setPreferableBackend(backendId);
+        net.setPreferableTarget(targetId);
+
+        {
+            Mat out = net.forward();
+            ASSERT_FALSE(out.empty());
+        }
+
+        TEST_CYCLE()
+        {
+            Mat out = net.forward();
+        }
+
+        SANITY_CHECK_NOTHING();
     }
+};
 
-    Net net;
-    LayerParams lp;
-    lp.type = "Concat";
-    lp.name = "concat";
-    lp.set("axis", 1);
-
-    const int id = net.addLayerToPrev(lp.name, lp.type, lp);
-    for (int i = 1; i < numInputs; ++i)
-        net.connect(0, i, id, i);
-
-    net.setInputsNames(names);
-    for (int i = 0; i < numInputs; ++i)
-        net.setInput(inputs[i], names[i]);
-
-    net.enableFusion(false);
-    net.setPreferableBackend(backendId);
-    net.setPreferableTarget(targetId);
-
-    {
-        Mat out = net.forward();
-        ASSERT_FALSE(out.empty());
-    }
-
-    TEST_CYCLE()
-    {
-        Mat out = net.forward();
-    }
-
-    SANITY_CHECK_NOTHING();
-}
-
-INSTANTIATE_TEST_CASE_P(/**/, Layer_CUDA_Concat, testing::Combine(
-    testing::Values(1, 2, 8, 32, 64, 96),
-    testing::Values(1, 4),
-    dnnBackendsAndTargets(
+static testing::internal::ParamGenerator<tuple<Backend, Target> > cudaBackendsAndTargets()
+{
+    return dnnBackendsAndTargets(
         /*withInferenceEngine=*/false,
         /*obsolete_withHalide=*/false,
         /*withCpuOCV=*/false,
@@ -323,66 +320,52 @@ INSTANTIATE_TEST_CASE_P(/**/, Layer_CUDA_Concat, testing::Combine(
         /*withCUDA=*/true,
         /*withNgraph=*/false,
         /*withWebnn=*/false,
-        /*withCann=*/false)
-));
-
-typedef tuple<std::vector<int>, tuple<Backend, Target> > CudaConcatLargePerfParams;
-typedef TestBaseWithParam<CudaConcatLargePerfParams> Layer_CUDA_ConcatLarge;
-
-PERF_TEST_P_(Layer_CUDA_ConcatLarge, concat_2in)
-{
-    const std::vector<int> inShape = get<0>(GetParam());
-    const int backendId = get<0>(get<1>(GetParam()));
-    const int targetId = get<1>(get<1>(GetParam()));
-    if (backendId != DNN_BACKEND_CUDA)
-        throw SkipTestException("CUDA-only perf test");
-
-    Mat in0(inShape, CV_32F), in1(inShape, CV_32F);
-    randu(in0, -1.f, 1.f);
-    randu(in1, -1.f, 1.f);
-
-    Net net;
-    LayerParams lp;
-    lp.type = "Concat";
-    lp.name = "concat";
-    lp.set("axis", 1);
-    const int id = net.addLayerToPrev(lp.name, lp.type, lp);
-    net.connect(0, 1, id, 1);
-
-    net.setInputsNames(std::vector<String>{"in_0", "in_1"});
-    net.setInput(in0, "in_0");
-    net.setInput(in1, "in_1");
-    net.enableFusion(false);
-    net.setPreferableBackend(backendId);
-    net.setPreferableTarget(targetId);
-
-    {
-        Mat out = net.forward();
-        ASSERT_FALSE(out.empty());
-    }
-
-    TEST_CYCLE()
-    {
-        Mat out = net.forward();
-    }
-
-    SANITY_CHECK_NOTHING();
+        /*withCann=*/false);
 }
 
+struct Layer_CUDA_Concat : public CudaConcatPerfTest,
+                           public testing::WithParamInterface<tuple<int, int, tuple<Backend, Target> > > {};
+PERF_TEST_P_(Layer_CUDA_Concat, concat)
+{
+    const int numInputs = get<0>(GetParam());
+    const int batch = get<1>(GetParam());
+    testConcat(std::vector<std::vector<int> >(numInputs, {batch, 16, 7, 7}), get<2>(GetParam()));
+}
+INSTANTIATE_TEST_CASE_P(/**/, Layer_CUDA_Concat, testing::Combine(
+    testing::Values(1, 2, 8, 32, 64, 96),
+    testing::Values(1, 4),
+    cudaBackendsAndTargets()
+));
+
+struct Layer_CUDA_ConcatLarge : public CudaConcatPerfTest,
+                                public testing::WithParamInterface<tuple<std::vector<int>, tuple<Backend, Target> > > {};
+PERF_TEST_P_(Layer_CUDA_ConcatLarge, concat_2in)
+{
+    testConcat(std::vector<std::vector<int> >(2, get<0>(GetParam())), get<1>(GetParam()));
+}
 INSTANTIATE_TEST_CASE_P(/**/, Layer_CUDA_ConcatLarge, testing::Combine(
     testing::Values(
         std::vector<int>{1, 64, 128, 128},
         std::vector<int>{4, 33, 64, 65}
     ),
-    dnnBackendsAndTargets(
-        /*withInferenceEngine=*/false,
-        /*obsolete_withHalide=*/false,
-        /*withCpuOCV=*/false,
-        /*withVkCom=*/false,
-        /*withCUDA=*/true,
-        /*withNgraph=*/false,
-        /*withWebnn=*/false,
-        /*withCann=*/false)
+    cudaBackendsAndTargets()
+));
+
+// One large input and many small ones
+struct Layer_CUDA_ConcatUneven : public CudaConcatPerfTest,
+                                 public testing::WithParamInterface<tuple<int, int, tuple<Backend, Target> > > {};
+PERF_TEST_P_(Layer_CUDA_ConcatUneven, concat)
+{
+    const int numInputs = get<0>(GetParam());
+    const int batch = get<1>(GetParam());
+    std::vector<std::vector<int> > inShapes(numInputs, {batch, 1, 56, 56});
+    inShapes[0][1] = 256;
+    testConcat(inShapes, get<2>(GetParam()));
+}
+INSTANTIATE_TEST_CASE_P(/**/, Layer_CUDA_ConcatUneven, testing::Combine(
+    testing::Values(8, 64),
+    testing::Values(1, 4),
+    cudaBackendsAndTargets()
 ));
 #endif // HAVE_CUDA
 

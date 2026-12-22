@@ -222,10 +222,14 @@ TEST_P(Layer_Test_CUDA_Concat, VectorizationAlignments)
         int h, w;
         std::vector<int> channels;
     };
-    std::vector<int> batchBoundaryOddTail(65, 4);
-    batchBoundaryOddTail[64] = 1;
-    std::vector<int> batchBoundaryOddHead(65, 4);
+    // A launch takes 64 inputs. The 1 and the 3 are always in the same launch, so the total stays a
+    // multiple of 4 and the other launch keeps 4-element vectors.
+    std::vector<int> batchBoundaryOddTail(67, 4);
+    batchBoundaryOddTail[65] = 1;
+    batchBoundaryOddTail[66] = 3;
+    std::vector<int> batchBoundaryOddHead(66, 4);
     batchBoundaryOddHead[0] = 1;
+    batchBoundaryOddHead[1] = 3;
 
     const std::vector<AlignCase> cases = {
         { "v4_aligned", 2, 4, { 4, 8, 4, 12 } },
@@ -233,7 +237,7 @@ TEST_P(Layer_Test_CUDA_Concat, VectorizationAlignments)
         { "v1_odd_inner1", 1, 1, { 1, 3, 2, 5, 7 } },
         { "v1_odd_inner3", 1, 3, { 1, 2, 4, 3 } },
         { "v4_to_v1_boundary", 1, 1, batchBoundaryOddTail },
-        { "v1_head_shifted_boundary", 1, 1, batchBoundaryOddHead },
+        { "v1_to_v4_boundary", 1, 1, batchBoundaryOddHead },
     };
 
     for (int batch : { 1, 4 })
@@ -249,6 +253,28 @@ TEST_P(Layer_Test_CUDA_Concat, VectorizationAlignments)
             const Mat out = runConcatNet(inputs, 1, backend, target);
             expectExactOrClose(ref, out, CV_32F, default_l1, default_lInf,
                                cv::format("%s batch=%d", tc.name, batch));
+        }
+    }
+}
+
+// Inputs of one launch get different numbers of blocks: 1 for a small input and up to 1024 for a large one
+TEST_P(Layer_Test_CUDA_Concat, UnevenInputs)
+{
+    const std::vector<std::vector<int>> cases = {
+        { 1, 1, 64, 1, 3, 17, 1 },
+        { 33, 1, 1, 2, 1 },
+    };
+    for (int batch : { 1, 3 })
+    {
+        for (const std::vector<int>& channels : cases)
+        {
+            SCOPED_TRACE(cv::format("batch=%d n=%d", batch, static_cast<int>(channels.size())));
+            std::vector<Mat> inputs;
+            for (int c : channels)
+                inputs.push_back(makeRandomTensor({ batch, c, 128, 130 }, CV_32F));
+            const Mat ref = referenceConcat(inputs, 1);
+            const Mat out = runConcatNet(inputs, 1, backend, target);
+            expectExactOrClose(ref, out, CV_32F, default_l1, default_lInf, "uneven inputs");
         }
     }
 }
@@ -296,34 +322,142 @@ TEST_P(Layer_Test_CUDA_Concat, ZeroPaddingRegression)
     expectExactOrClose(ref, out, CV_32F, default_l1, default_lInf, "zero_padding");
 }
 
+static void skipIfOtherEngineForced()
+{
+    const int engine = static_cast<int>(cv::utils::getConfigurationParameterSizeT("OPENCV_FORCE_DNN_ENGINE", ENGINE_AUTO));
+    if (engine != ENGINE_AUTO && engine != ENGINE_OPENCV)
+        throw SkipTestException("Test requires the OpenCV graph engine");
+}
+
+// expectNoFallbacks*() returns early on 5.x new-engine graphs; inspect Graph::opBackend directly
+static void verifyConcatOnCuda(const Net& net)
+{
+    Ptr<Graph> mainGraph = net.getMainGraph();
+    ASSERT_TRUE(mainGraph);
+    const auto& prog = mainGraph->prog();
+    int concatOps = 0;
+    for (int i = 0; i < static_cast<int>(prog.size()); ++i)
+    {
+        if (prog[i] && (prog[i]->type == "Concat2" || prog[i]->type == "Concat"))
+        {
+            EXPECT_EQ(DNN_BACKEND_CUDA, mainGraph->opBackend(i))
+                << prog[i]->type << " op " << i << " fell back from CUDA";
+            ++concatOps;
+        }
+    }
+    EXPECT_GT(concatOps, 0) << "Expected at least one Concat2 op in main graph";
+}
+
+// Drops all layers of a model with one input, so that a test can add its own with addGraphOp()
+static Net emptyGraphNet()
+{
+    Net net = readNetFromONNX(findDataFile("dnn/onnx/models/split_block_layout.onnx"), ENGINE_OPENCV);
+    CV_Assert(net.getMainGraph());
+    net.getMainGraph()->setProg({});
+    return net;
+}
+
+static Arg addGraphOp(Net& net, const std::string& type, LayerParams lp, const std::vector<Arg>& inputs)
+{
+    Ptr<Graph> graph = net.getMainGraph();
+    lp.type = type;
+    lp.name = cv::format("%s%d", type.c_str(), static_cast<int>(graph->prog().size()));
+    Ptr<LayerInfo> op = LayerFactory::createLayerInstance(type, lp);
+    CV_Assert(op);
+    op->inputs = inputs;
+    op->netimpl = net.getImpl();
+    return graph->append(op, "out_" + lp.name);
+}
+
+// Slices of lengths 1, 0 and 7, then Concat2: the output is the input again. The empty input in the
+// middle must be skipped without moving the next one.
+TEST_P(Layer_Test_CUDA_Concat, Concat2EmptyMiddleInput)
+{
+    if (backend == DNN_BACKEND_OPENCV && target != DNN_TARGET_CPU)
+        throw SkipTestException("New graph engine supports CPU and CUDA targets only");
+    skipIfOtherEngineForced();
+
+    Net net = emptyGraphNet();
+    Ptr<Graph> graph = net.getMainGraph();
+    const int axis = 1, bounds[] = { 0, 1, 1, 8 };
+    std::vector<Arg> pieces;
+    for (int i = 0; i < 3; ++i)
+    {
+        LayerParams lp;
+        lp.set("axes", DictValue::arrayInt(&axis, 1));
+        lp.set("starts", DictValue::arrayInt(&bounds[i], 1));
+        lp.set("ends", DictValue::arrayInt(&bounds[i + 1], 1));
+        pieces.push_back(addGraphOp(net, "Slice2", lp, { graph->inputs()[0] }));
+    }
+    LayerParams lp;
+    lp.set("axis", axis);
+    graph->setOutputs({ addGraphOp(net, "Concat2", lp, pieces) });
+
+    net.setPreferableBackend(backend);
+    net.setPreferableTarget(target);
+    const Mat x = makeRandomTensor({ 2, 8, 10, 12 }, CV_32F);
+    net.setInput(x);
+    const Mat out = net.forward();
+    if (backend == DNN_BACKEND_CUDA)
+        verifyConcatOnCuda(net);
+    ASSERT_EQ(x.shape(), out.shape());
+    normAssert(x, out, "", default_l1, default_lInf);
+}
+
+// The joined tensor has 2^32 elements, more than the index type of the kernels can address. Each of its
+// 16 channels holds one value, which Reduce2 reads back on the device.
+TEST_P(Layer_Test_CUDA_Concat, Concat2Over2GElements)
+{
+    applyTestTag(CV_TEST_TAG_MEMORY_14GB);
+    if (target != DNN_TARGET_CUDA)
+        throw SkipTestException("CUDA-only test");
+    skipIfOtherEngineForced();
+
+    const int channels = 4, side = 1 << 14, copies = 4;
+    Mat x(std::vector<int>{ 1, channels, side, side }, CV_8S);
+    for (int c = 0; c < channels; ++c)
+        Mat(side, side, CV_8S, x.ptr<schar>(0, c)).setTo(Scalar(c + 1));
+
+    for (const char* reduce : { "MIN", "MAX" })
+    {
+        SCOPED_TRACE(reduce);
+        Net net = emptyGraphNet();
+        Ptr<Graph> graph = net.getMainGraph();
+        const Arg input = graph->inputs()[0];
+        const_cast<ArgData&>(net.argData(input)).type = CV_8S;
+        LayerParams concat;
+        concat.set("axis", 1);
+        const Arg joined = addGraphOp(net, "Concat2", concat, std::vector<Arg>(copies, input));
+        LayerParams reduction;
+        const int axes[] = { 2, 3 };
+        reduction.set("reduce", reduce);
+        reduction.set("keepdims", false);
+        reduction.set("axes", DictValue::arrayInt(axes, 2));
+        graph->setOutputs({ addGraphOp(net, "Reduce2", reduction, { joined }) });
+
+        net.setPreferableBackend(backend);
+        net.setPreferableTarget(target);
+        net.setInput(x);
+        Mat out;
+        net.forward().convertTo(out, CV_32S);
+        verifyConcatOnCuda(net);
+        ASSERT_EQ(static_cast<size_t>(copies * channels), out.total());
+        for (int i = 0; i < copies * channels; ++i)
+            EXPECT_EQ(i % channels + 1, out.ptr<int>()[i]) << "channel " << i;
+    }
+}
+
 TEST_P(Layer_Test_CUDA_Concat, Concat2GraphEngineAndZeroBatch)
 {
     if (backend == DNN_BACKEND_OPENCV && target != DNN_TARGET_CPU)
         throw SkipTestException("New graph engine supports CPU and CUDA targets only");
+    skipIfOtherEngineForced();
 
     const std::string modelPath = findDataFile("dnn/onnx/models/split_block_layout.onnx", false);
     if (modelPath.empty())
         throw SkipTestException("split_block_layout.onnx test data not available");
 
     const std::vector<String> outNames = { "Y_aligned", "Y_unaligned", "Y_height", "Y_default" };
-
-    // expectNoFallbacks*() returns early on 5.x new-engine graphs; inspect Graph::opBackend directly
-    auto verifyConcatOnCuda = [](const Net& net) {
-        Ptr<Graph> mainGraph = net.getMainGraph();
-        ASSERT_TRUE(mainGraph);
-        const auto& prog = mainGraph->prog();
-        int concatOps = 0;
-        for (int i = 0; i < static_cast<int>(prog.size()); ++i)
-        {
-            if (prog[i] && (prog[i]->type == "Concat2" || prog[i]->type == "Concat"))
-            {
-                EXPECT_EQ(DNN_BACKEND_CUDA, mainGraph->opBackend(i))
-                    << prog[i]->type << " op " << i << " fell back from CUDA";
-                ++concatOps;
-            }
-        }
-        EXPECT_GT(concatOps, 0) << "Expected at least one Concat2 op in main graph";
-    };
 
     // Non-empty batch exercises Concat2 -> ConcatOp::forward(vector<UMat>&) across 3 forwards
     // (eager, CUDA Graph record, and CUDA Graph replay with updated input).

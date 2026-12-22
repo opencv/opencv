@@ -61,6 +61,30 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
             }
         }
 
+        /* All pieces of a launch share one grid. Piece p owns the blocks [first[p], first[p + 1]), as many
+         * as its own size needs, so a small piece next to a large one leaves no block idle. */
+        template <std::size_t MaxPieces>
+        struct concat_piece_blocks {
+            std::uint32_t first[MaxPieces + 1];
+
+            /* the piece which the current block belongs to */
+            __device__ std::uint32_t piece() const {
+                std::uint32_t begin = 0, end = MaxPieces;
+                while (end - begin > 1) {
+                    const std::uint32_t mid = (begin + end) / 2;
+                    if (first[mid] <= blockIdx.x)
+                        begin = mid;
+                    else
+                        end = mid;
+                }
+                return begin;
+            }
+
+            /* the first index of the current thread in piece p, and its distance to the next one */
+            __device__ std::uint32_t start(std::uint32_t p) const { return (blockIdx.x - first[p]) * blockDim.x + threadIdx.x; }
+            __device__ std::uint32_t stride(std::uint32_t p) const { return (first[p + 1] - first[p]) * blockDim.x; }
+        };
+
         /* outer == 1: contiguous copy per piece with no division */
         template <class T, std::size_t MaxPieces>
         struct concat_pieces_outer1_t {
@@ -69,20 +93,21 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
             std::uint32_t size[MaxPieces];
         };
 
-        /* blockIdx.y picks the piece; sizes and offsets are expressed in V-element vectors */
+        /* sizes and offsets are expressed in V-element vectors */
         template <class T, std::size_t V, std::size_t MaxPieces>
         __global__ void concat_pieces_outer1(
             DevicePtr<T> output,
-            concat_pieces_outer1_t<T, MaxPieces> pieces)
+            concat_pieces_outer1_t<T, MaxPieces> pieces, concat_piece_blocks<MaxPieces> blocks)
         {
             using vector_type = get_vector_type_t<T, V>;
-            const std::uint32_t p = blockIdx.y;
+            const std::uint32_t p = blocks.piece();
+            const std::uint32_t stride = blocks.stride(p);
             const std::uint32_t size_v = pieces.size[p];
             const std::uint32_t offset_v = pieces.offset[p];
             const auto* src = vector_type::get_pointer(pieces.src[p]);
             auto* dst = vector_type::get_pointer(output);
 
-            for (auto i : grid_stride_range_generic<0, std::uint32_t, std::uint32_t>(size_v))
+            for (std::uint32_t i = blocks.start(p); i < size_v; i += stride)
             {
                 vector_type vec;
                 v_load(vec, src[i]);
@@ -102,10 +127,11 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         template <class T, std::size_t V, std::size_t MaxPieces>
         __global__ void concat_pieces_general(
             DevicePtr<T> output, std::uint32_t outer, std::uint32_t block_stride_v,
-            concat_pieces_general_t<T, MaxPieces> pieces)
+            concat_pieces_general_t<T, MaxPieces> pieces, concat_piece_blocks<MaxPieces> blocks)
         {
             using vector_type = get_vector_type_t<T, V>;
-            const std::uint32_t p = blockIdx.y;
+            const std::uint32_t p = blocks.piece();
+            const std::uint32_t stride = blocks.stride(p);
             const fast_divmod size_dm = pieces.size_dm[p];
             const std::uint32_t size_v = size_dm.d_;
             const std::uint32_t offset_v = pieces.offset[p];
@@ -113,7 +139,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
             auto* dst = vector_type::get_pointer(output);
 
             const std::uint32_t total = outer * size_v;
-            for (auto i : grid_stride_range_generic<0, std::uint32_t, std::uint32_t>(total))
+            for (std::uint32_t i = blocks.start(p); i < total; i += stride)
             {
                 int b = 0, rem = 0;
                 size_dm.divmod(static_cast<int>(i), b, rem);
@@ -363,22 +389,24 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         const DevicePtr<const T>* srcs,
         const std::size_t* elem_sizes,
         const std::size_t* elem_offsets,
-        int npieces,
-        std::size_t max_size)
+        int npieces)
     {
-        static_assert(sizeof(raw::concat_pieces_outer1_t<T, CONCAT_MAX_PIECES>) <= 1024,
-                      "concat_pieces_outer1_t must fit well within the 4096-byte CUDA kernel parameter limit");
-        static_assert(sizeof(raw::concat_pieces_general_t<T, CONCAT_MAX_PIECES>) <= 1792,
-                      "concat_pieces_general_t must fit well within the 4096-byte CUDA kernel parameter limit");
+        using piece_blocks = raw::concat_piece_blocks<CONCAT_MAX_PIECES>;
+        static_assert(sizeof(raw::concat_pieces_outer1_t<T, CONCAT_MAX_PIECES>) + sizeof(piece_blocks) <= 2048 &&
+                      sizeof(raw::concat_pieces_general_t<T, CONCAT_MAX_PIECES>) + sizeof(piece_blocks) <= 2560,
+                      "the pieces must fit well within the 4096-byte CUDA kernel parameter limit");
 
-        constexpr std::size_t block = 256;
-        const std::size_t max_vecs = outer * (max_size / V);
-        const unsigned int grid_x = static_cast<unsigned int>(
-            std::max<std::size_t>(1, std::min<std::size_t>((max_vecs + block - 1) / block, 1024)));
-        auto policy = execution_policy(
-            dim3(grid_x, static_cast<unsigned int>(npieces)),
-            dim3(static_cast<unsigned int>(block)),
-            stream);
+        constexpr std::size_t block_size = 256, max_blocks_per_piece = 1024;
+        piece_blocks blocks;
+        std::uint32_t total_blocks = 0;
+        for (int k = 0; k < npieces; k++)
+        {
+            const std::size_t vecs = outer * (elem_sizes[k] / V);
+            blocks.first[k] = total_blocks;
+            total_blocks += static_cast<std::uint32_t>(std::min((vecs + block_size - 1) / block_size, max_blocks_per_piece));
+        }
+        std::fill(blocks.first + npieces, blocks.first + CONCAT_MAX_PIECES + 1, total_blocks);
+        auto policy = execution_policy(dim3(total_blocks), dim3(static_cast<unsigned int>(block_size)), stream);
 
         if (outer == 1)
         {
@@ -392,7 +420,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
                 pieces.size[k] = static_cast<std::uint32_t>(size_v);
             }
             auto kernel = raw::concat_pieces_outer1<T, V, CONCAT_MAX_PIECES>;
-            launch_kernel(kernel, policy, output, pieces);
+            launch_kernel(kernel, policy, output, pieces, blocks);
             return;
         }
 
@@ -415,19 +443,23 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         launch_kernel(kernel, policy, output,
                       static_cast<std::uint32_t>(outer),
                       static_cast<std::uint32_t>(block_stride / V),
-                      pieces);
+                      pieces, blocks);
     }
 
     template <class T>
     void concat_all(const Stream& stream, TensorSpan<T> output, std::size_t axis, const std::vector<TensorView<T>>& inputs)
     {
         CV_Assert(axis < output.rank());
-        if (output.size() == 0)
-            return;
-        CV_Assert(output.size() < static_cast<std::size_t>(std::numeric_limits<index_type>::max()));
 
-        const std::size_t outer = output.size_range(0, axis);
-        const std::size_t inner = output.size_range(axis + 1, output.rank());
+        // The output may have more than INT_MAX elements
+        std::size_t outer = 1, inner = 1;
+        for (std::size_t d = 0; d < output.rank(); d++)
+        {
+            if (d < axis)
+                outer *= output.get_axis_size(static_cast<int>(d));
+            else if (d > axis)
+                inner *= output.get_axis_size(static_cast<int>(d));
+        }
         const std::size_t output_axis_size = output.get_axis_size(static_cast<int>(axis));
         const std::size_t block_stride = output_axis_size * inner;
 
@@ -448,6 +480,23 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         }
         CV_Assert(total_axis_size == output_axis_size);
 
+        // The kernels index the whole output with index_type. When it does not fit, copy the inputs one by one.
+        const std::size_t max_index = static_cast<std::size_t>(std::numeric_limits<index_type>::max());
+        if (outer * block_stride > max_index)
+        {
+            CV_Assert(outer == 1);
+            std::size_t offset = 0;
+            for (const TensorView<T>& input : inputs)
+            {
+                const std::size_t input_axis_size = input.get_axis_size(static_cast<int>(axis));
+                CV_Assert(input_axis_size * inner <= max_index);
+                if (input_axis_size > 0)
+                    concat<T>(stream, output, offset, input, axis);
+                offset += input_axis_size;
+            }
+            return;
+        }
+
         const bool out_v4 = block_stride % 4 == 0 && is_fully_aligned<T>(output, 4);
         const bool out_v2 = block_stride % 2 == 0 && is_fully_aligned<T>(output, 2);
 
@@ -460,7 +509,6 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         while (i < inputs.size())
         {
             int n = 0;
-            std::size_t max_size = 0;
             bool v4 = out_v4;
             bool v2 = out_v2;
             for (; i < inputs.size() && n < static_cast<int>(CONCAT_MAX_PIECES); i++)
@@ -476,7 +524,6 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
                 elem_offsets[n] = piece_offset;
                 v4 = v4 && piece_size % 4 == 0 && piece_offset % 4 == 0 && is_fully_aligned<T>(input, 4);
                 v2 = v2 && piece_size % 2 == 0 && piece_offset % 2 == 0 && is_fully_aligned<T>(input, 2);
-                max_size = std::max(max_size, piece_size);
                 axis_offset += input_axis_size;
                 n++;
             }
@@ -484,11 +531,11 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
                 continue;
 
             if (v4)
-                launch_concat_pieces<T, 4>(stream, output.get(), outer, block_stride, srcs, elem_sizes, elem_offsets, n, max_size);
+                launch_concat_pieces<T, 4>(stream, output.get(), outer, block_stride, srcs, elem_sizes, elem_offsets, n);
             else if (v2)
-                launch_concat_pieces<T, 2>(stream, output.get(), outer, block_stride, srcs, elem_sizes, elem_offsets, n, max_size);
+                launch_concat_pieces<T, 2>(stream, output.get(), outer, block_stride, srcs, elem_sizes, elem_offsets, n);
             else
-                launch_concat_pieces<T, 1>(stream, output.get(), outer, block_stride, srcs, elem_sizes, elem_offsets, n, max_size);
+                launch_concat_pieces<T, 1>(stream, output.get(), outer, block_stride, srcs, elem_sizes, elem_offsets, n);
         }
     }
 
