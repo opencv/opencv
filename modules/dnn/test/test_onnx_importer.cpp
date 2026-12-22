@@ -4485,6 +4485,11 @@ TEST_P(Test_ONNX_layers, QuantizeLinear_opset23_computed_fp32_scale_abs)
     testONNXModels("quantizelinear_opset23_computed_fp32_scale_abs", npy, 0, 0, false, true, 2);
 }
 
+TEST_P(Test_ONNX_layers, QuantizeLinear_opset23_computed_fp16_scale_abs)
+{
+    testONNXModels("quantizelinear_opset23_computed_fp16_scale_abs", npy, 0, 0, false, true, 2);
+}
+
 TEST(Test_ONNX_importer, parse_bool_tensor_int32)
 {
     Mat m = readTensorFromONNX(_tf("models/bool_tensor_int32.pb"));

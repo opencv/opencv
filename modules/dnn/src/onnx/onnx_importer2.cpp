@@ -1784,6 +1784,8 @@ void ONNXImporter2::parseTanh(LayerParams& layerParams, const opencv_onnx::NodeP
 void ONNXImporter2::parseAbs(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
 {
     layerParams.type = "AbsVal";
+    // Abs preserves the input element type; retain it for downstream type inference.
+    rememberProducedOnnxType(node_proto, findGraphTensorOnnxType(node_proto.input(0)));
     addLayer(layerParams, node_proto);
 }
 
