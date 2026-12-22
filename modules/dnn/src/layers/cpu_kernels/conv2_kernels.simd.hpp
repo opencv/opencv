@@ -2588,6 +2588,8 @@ static void conv32fC8(const void* inp__, const void* residual__, void* out__,
 // Activations, weights, residual and output are half. The 8 lanes of a float16x8_t are the 8 output
 // channels. Products of up to FLUSH_BLOCKS input-channel blocks (32 channels) are summed in half, and
 // those partial sums are accumulated in float, so the rest of the reduction over Cin runs in FP32.
+// A half product or partial sum can overflow although the FP32 result is finite. Inf and NaN survive the
+// accumulation, so a tile with a non-finite sum is summed again in FP32.
 // Scale, bias, residual, the fast activation and the activation function run in FP32 as in conv32fC8_1x1.
 // FMA of 8 half lanes by one lane of x. GCC 13 and 14 compile vfmaq_laneq_f16 to a dup and a plain FMA
 // for every lane but 0, which doubles the vector ops of this kernel, so the by-element form is spelled out
@@ -2641,6 +2643,44 @@ struct Conv16fTask
         }
     }
 
+    // Sums of finite halves cannot overflow float, so their total is finite only if every one is.
+    template<int NP> static bool allFinite(const float32x4_t (&acc)[NP][2])
+    {
+        float32x4_t total = vdupq_n_f32(0.f);
+        for (int j = 0; j < NP; j++)
+            total = vaddq_f32(total, vaddq_f32(acc[j][0], acc[j][1]));
+        const uint32x4_t expmask = vdupq_n_u32(0x7f800000);
+        return vmaxvq_u32(vceqq_u32(vandq_u32(vreinterpretq_u32_f32(total), expmask), expmask)) == 0;
+    }
+
+    // The same reduction over Cin with products and sums in FP32, for the tiles where half overflows.
+    template<int NP> void sumFloat(int p, float32x4_t (&acc)[NP][2]) const
+    {
+        for (int j = 0; j < NP; j++)
+            acc[j][0] = acc[j][1] = vdupq_n_f32(0.f);
+        for (int c1 = 0; c1 < cblocks; c1++) {
+            const float16_t* wp = wbase + (size_t)c1*64;
+            const float16_t* ip = inpbase + (size_t)c1*iplanesize + (size_t)p*8;
+            float32x4_t x0[NP], x1[NP];
+            for (int j = 0; j < NP; j++) {
+                const float16x8_t x = vld1q_f16(ip + j*8);
+                x0[j] = vcvt_f32_f16(vget_low_f16(x));
+                x1[j] = vcvt_high_f32_f16(x);
+            }
+#define CONV32F_STEP(c0, x, lane) { \
+                const float16x8_t w = vld1q_f16(wp + c0*8); \
+                const float32x4_t w0 = vcvt_f32_f16(vget_low_f16(w)), w1 = vcvt_high_f32_f16(w); \
+                for (int j = 0; j < NP; j++) { \
+                    acc[j][0] = vfmaq_laneq_f32(acc[j][0], w0, x[j], lane); \
+                    acc[j][1] = vfmaq_laneq_f32(acc[j][1], w1, x[j], lane); \
+                } \
+            }
+            CONV32F_STEP(0, x0, 0) CONV32F_STEP(1, x0, 1) CONV32F_STEP(2, x0, 2) CONV32F_STEP(3, x0, 3)
+            CONV32F_STEP(4, x1, 0) CONV32F_STEP(5, x1, 1) CONV32F_STEP(6, x1, 2) CONV32F_STEP(7, x1, 3)
+#undef CONV32F_STEP
+        }
+    }
+
     // NP consecutive pixels starting at pixel p.
     template<int NP> void tile(int p) const
     {
@@ -2675,6 +2715,9 @@ struct Conv16fTask
                 acc[j][1] = vaddq_f32(acc[j][1], vcvt_high_f32_f16(t[j]));
             }
         }
+
+        if (!allFinite(acc))
+            sumFloat(p, acc);
 
         float buf[NP*8];
         const float32x4_t zero = vdupq_n_f32(0.f);

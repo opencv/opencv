@@ -145,4 +145,38 @@ INSTANTIATE_TEST_CASE_P(Grouped, Test_Conv2_Half, Values(
     make_tuple(24, 24, 2, 1),
     make_tuple(16, 16, 2, 3)));
 
+// Large values that cancel: the FP32 result is small, but half products or partial sums overflow.
+typedef testing::TestWithParam<float> Test_Conv2_Half_Overflow;
+TEST_P(Test_Conv2_Half_Overflow, CancellingSums)
+{
+    const float value = GetParam();
+    const int C = 40, K = 8, H = 5, W = 13, C0 = 8;
+
+    LayerParams lp;
+    Ptr<cv::dnn::Conv2Layer> layer = cv::dnn::Conv2Layer::create(lp);
+    Net net;
+    layer->netimpl = net.getImpl();
+
+    // Per output channel: 16 products of value^2, 16 of -value^2, then 8 of 1.
+    Mat weights({K, C, 1, 1}, CV_32F, Scalar(1.f / value)), bias({K}, CV_32F, Scalar(0));
+    for (int k = 0; k < K; k++)
+        for (int c = 0; c < 32; c++)
+            weights.ptr<float>(k)[c] = c < 16 ? value : -value;
+    Mat inp(MatShape({1, C / C0, H, W, C0}, DATA_LAYOUT_BLOCK, C), CV_32F, Scalar(value));
+    Mat inpHalf;
+    inpHalf.fit(inp.shape(), CV_16F);
+    inp.convertTo(inpHalf, CV_16F);
+    layer->setWeights(weights, bias, C0, CV_32F);
+
+    std::vector<Mat> inputs(1, inpHalf), outputs, internals;
+    layer->forward(inputs, outputs, internals);
+    ASSERT_EQ(outputs.size(), 1u);
+    ASSERT_EQ(outputs[0].type(), CV_16F);
+    Mat out32;
+    outputs[0].convertTo(out32, CV_32F);
+    EXPECT_EQ(0, cvtest::norm(out32, Mat(out32.dims, out32.size.p, CV_32F, Scalar(8)), NORM_INF));
+}
+// 64: each product fits in half, the sum of 16 does not. 512: one product does not.
+INSTANTIATE_TEST_CASE_P(/**/, Test_Conv2_Half_Overflow, Values(64.f, 512.f));
+
 }}  // namespace
