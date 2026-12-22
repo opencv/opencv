@@ -260,11 +260,10 @@ public:
                     norm += epsilon;
                 else if (epsMode == EPS_MAX_NORM)
                     cv::max(norm, epsilon, norm);
-                norm.setTo(1, norm == 0);
-                cv::divide(1.0, norm, norm);
 
+                // a zero denominator gives Inf/NaN, as in the ONNX graph
                 repeat(norm, numPlanes, 1, buffer);
-                multiply(src, buffer, dst);
+                divide(src, buffer, dst);
             }
             else if (planeSize == 1)
             {
