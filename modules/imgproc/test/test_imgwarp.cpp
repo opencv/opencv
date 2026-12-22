@@ -1432,6 +1432,53 @@ INSTANTIATE_TEST_CASE_P(ImgProc, Imgproc_WarpAffineIntegerMapShortcut, testing::
     testing::Values((int)INTER_LINEAR, (int)INTER_CUBIC, (int)INTER_AREA, (int)INTER_LANCZOS4),
     testing::Values(false, true)));
 
+// Axis-aligned integer maps are copied directly. The sizes make most of the destination lie inside
+// the source, partly outside it, or far outside it, and the large one is split into parallel stripes.
+typedef testing::TestWithParam<tuple<int, int, int>> Imgproc_WarpAffineAxisAligned;
+
+TEST_P(Imgproc_WarpAffineAxisAligned, matchesNearestRemap)
+{
+    const int a = get<0>(GetParam());
+    const int e = get<1>(GetParam());
+    const int borderType = get<2>(GetParam());
+    const Size sizes[][2] = {{Size(1, 1), Size(7, 5)}, {Size(9, 1), Size(8, 6)}, {Size(13, 11), Size(5, 4)},
+                             {Size(32, 24), Size(32, 24)}, {Size(517, 389), Size(600, 450)}};
+    const Point shifts[] = {Point(), Point(3, -2), Point(-40, 1), Point(2, 700)};
+    RNG& rng = theRNG();
+    for (const auto& size : sizes)
+    for (const Point& shift : shifts)
+    {
+        const Size srcSize = size[0], dstSize = size[1];
+        // The unshifted map covers the source from its first to its last pixel.
+        const int c = shift.x + (a < 0 ? srcSize.width - 1 : 0);
+        const int f = shift.y + (e < 0 ? srcSize.height - 1 : 0);
+        Mat map(dstSize, CV_32FC2);
+        for (int y = 0; y < dstSize.height; ++y)
+            for (int x = 0; x < dstSize.width; ++x)
+                map.at<Vec2f>(y, x) = Vec2f(static_cast<float>(a * x + c), static_cast<float>(e * y + f));
+
+        for (int type : {CV_8UC1, CV_8UC3, CV_16SC2, CV_32FC3, CV_64FC4, CV_8UC(5)})
+        {
+            SCOPED_TRACE(cv::format("src=%dx%d shift=(%d,%d) type=%d", srcSize.width, srcSize.height,
+                                    shift.x, shift.y, type));
+            Mat src(srcSize, type);
+            rng.fill(src, RNG::UNIFORM, 0, 100);
+            Mat expected(dstSize, type, Scalar::all(17)), actual = expected.clone();
+            const Scalar border(13, 57, 91, 101);
+            remap(src, expected, map, Mat(), INTER_NEAREST, borderType, border);
+            warpAffine(src, actual, Matx23d(a, 0, c, 0, e, f), dstSize, INTER_LINEAR | WARP_INVERSE_MAP,
+                       borderType, border);
+            ASSERT_EQ(0., cvtest::norm(expected, actual, NORM_INF));
+        }
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(ImgProc, Imgproc_WarpAffineAxisAligned, testing::Combine(
+    testing::Values(-2, -1, 0, 1, 2),
+    testing::Values(-1, 1, 3),
+    testing::Values((int)BORDER_CONSTANT, (int)BORDER_REPLICATE, (int)BORDER_REFLECT,
+                    (int)BORDER_REFLECT_101, (int)BORDER_WRAP, (int)BORDER_TRANSPARENT)));
+
 TEST(Imgproc_WarpAffine, CoordinatesBeyondInt16KeepRequestedInterpolation)
 {
     const Mat src(8, 8, CV_32FC1, Scalar(std::numeric_limits<float>::infinity()));
