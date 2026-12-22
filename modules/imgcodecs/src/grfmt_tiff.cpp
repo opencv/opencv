@@ -139,12 +139,23 @@ static TIFFOpenOptions* cv_tiffCreateOptions()
 
 static TIFF* cv_tiffOpen(const char* filename, const char* mode)
 {
+#if defined(_WIN32) && OPENCV_HAVE_FILESYSTEM_SUPPORT
+    const wchar_t* path = utils::fs::Utf8PathScope::lookup(filename);
+#endif
 #ifdef OCV_HAVE_TIFF_OPEN_OPTIONS
     auto opts = cv_tiffCreateOptions();
+#if defined(_WIN32) && OPENCV_HAVE_FILESYSTEM_SUPPORT
+    auto tiff = path ? TIFFOpenWExt(path, mode, opts) : TIFFOpenExt(filename, mode, opts);
+#else
     auto tiff = TIFFOpenExt(filename, mode, opts);
+#endif
     TIFFOpenOptionsFree(opts);
     return tiff;
 #else
+#if defined(_WIN32) && OPENCV_HAVE_FILESYSTEM_SUPPORT
+    if (path)
+        return TIFFOpenW(path, mode);
+#endif
     return TIFFOpen(filename, mode);
 #endif
 }
