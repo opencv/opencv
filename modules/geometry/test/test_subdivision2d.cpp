@@ -117,4 +117,53 @@ TEST(Imgproc_Subdiv2D, rect2f_edge_cases)
     subdiv_float.getTriangleList(triangles);
     EXPECT_GT(triangles.size(), 0u);
 }
+
+// #16763: the outer triangle must not cut off triangles on the convex hull.
+// 0: uniform points, 1: points by the right edge, 2: points at the top, far from the queries.
+typedef testing::TestWithParam<int> Imgproc_Subdiv2D_Hull;
+TEST_P(Imgproc_Subdiv2D_Hull, triangles_and_nearest)
+{
+    const int mode = GetParam();
+    RNG rng(16763 + mode);
+    for (int iter = 0; iter < 100; iter++)
+    {
+        const int w = rng.uniform(100, 1000), h = rng.uniform(100, 1000);
+        std::vector<Point2f> pts;
+        for (int i = rng.uniform(3, 15); i > 0; i--)
+        {
+            const int x = mode == 1 ? w - 1 - rng.uniform(0, 3) : rng.uniform(0, w);
+            const int y = mode == 2 ? rng.uniform(0, h / 4) : rng.uniform(0, h);
+            pts.push_back(Point2f((float)x, (float)y));
+        }
+        Subdiv2D subdiv(Rect(0, 0, w, h));
+        subdiv.insert(pts);
+
+        std::vector<Vec6f> triangles;
+        subdiv.getTriangleList(triangles);
+        double area = 0;
+        for (const Vec6f& t : triangles)
+            area += std::abs(((double)t[2] - t[0]) * ((double)t[5] - t[1]) - ((double)t[3] - t[1]) * ((double)t[4] - t[0])) / 2;
+        std::vector<Point2f> hull;
+        convexHull(pts, hull);
+        ASSERT_EQ(contourArea(hull), area) << "iter " << iter;
+
+        for (int q = 0; q < 10; q++)
+        {
+            const Point2f query((float)rng.uniform(0, w), (float)rng.uniform(h / 2, h));
+            const Point2f nearest = subdiv.getVertex(subdiv.findNearest(query));
+            double best = DBL_MAX;
+            for (const Point2f& p : pts)
+                best = std::min(best, cv::norm(p - query));
+            ASSERT_NEAR(best, cv::norm(nearest - query), 1e-3) << "iter " << iter << ", query " << query;
+        }
+    }
+}
+INSTANTIATE_TEST_CASE_P(/**/, Imgproc_Subdiv2D_Hull, testing::Values(0, 1, 2));
+
+TEST(Imgproc_Subdiv2D, findNearest_outside_hull)
+{
+    Subdiv2D subdiv(Rect(0, 0, 482, 263));
+    subdiv.insert(std::vector<Point2f>{ {264, 15}, {190, 9}, {474, 47} });
+    EXPECT_EQ(Point2f(264, 15), subdiv.getVertex(subdiv.findNearest(Point2f(213, 225))));
+}
 }}
