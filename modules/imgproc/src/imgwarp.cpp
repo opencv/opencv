@@ -2541,7 +2541,7 @@ static void warpAxisAligned(const Mat& src, Mat& dst, int a, int c, int e, int f
                     }
                     // Extend the block while the source rows stay consecutive.
                     int rows = 1;
-                    while (std::abs(e) == 1 && y + rows < end &&
+                    while (std::abs(e) == 1 && y + rows < end && sy + e * rows >= 0 &&
                            warpSourceIndex(e * (y + rows) + f, src.rows, borderType) == sy + e * rows)
                         rows++;
                     const Mat from = src(Rect(c - x1 + 1, e < 0 ? sy - rows + 1 : sy, x1 - x0, rows));
