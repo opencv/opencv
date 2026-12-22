@@ -852,6 +852,82 @@ TEST(Resize, Area_fractional_shared_rows)
     EXPECT_EQ(0.0, cv::norm(dst, expected, NORM_INF));
 }
 
+TEST(Resize, Area_2x2)
+{
+    const int depths[] = {CV_8U, CV_16U, CV_16S, CV_32F};
+    const int widths[] = {1, 7, 33, 67, 131};
+    RNG& rng = theRNG();
+    for (int depth : depths)
+        for (int cn : {1, 3, 4})
+            for (int dw : widths)
+            {
+                SCOPED_TRACE(cv::format("depth=%d cn=%d dw=%d", depth, cn, dw));
+                const int dh = 3, type = CV_MAKETYPE(depth, cn);
+                Mat storage(dh*2 + 2, dw*2 + 5, type);
+                Mat src = storage(Rect(1, 1, dw*2, dh*2));
+                if (depth == CV_32F)
+                    rng.fill(src, RNG::UNIFORM, -1000, 1000);
+                else
+                    rng.fill(src, RNG::UNIFORM, depth == CV_16S ? -32768 : 0, depth == CV_8U ? 256 : 65536);
+
+                Mat src64, expected(dh, dw, CV_64FC(cn));
+                src.convertTo(src64, CV_64F);
+                for (int y = 0; y < dh; y++)
+                    for (int x = 0; x < dw*cn; x++)
+                    {
+                        const int x0 = (x/cn*2)*cn + x%cn;
+                        const double* S0 = src64.ptr<double>(y*2);
+                        const double* S1 = src64.ptr<double>(y*2 + 1);
+                        const double sum = S0[x0] + S0[x0 + cn] + S1[x0] + S1[x0 + cn];
+                        expected.ptr<double>(y)[x] = depth == CV_32F ? sum*0.25 : std::floor((sum + 2)/4);
+                    }
+
+                Mat dst, dst64;
+                resize(src, dst, Size(dw, dh), 0, 0, INTER_AREA);
+                dst.convertTo(dst64, CV_64F);
+                EXPECT_LE(cvtest::norm(dst64, expected, NORM_INF), depth == CV_32F ? 1e-3 : 0);
+            }
+}
+
+TEST(Resize, Area_fractional)
+{
+    const int depths[] = {CV_8U, CV_16U, CV_16S, CV_32F};
+    const Size sizes[][2] = {{Size(101, 37), Size(61, 23)}, {Size(640, 9), Size(213, 4)},
+                             {Size(97, 31), Size(13, 5)}, {Size(19, 7), Size(18, 6)}};
+    RNG& rng = theRNG();
+    struct UseOptimizedGuard
+    {
+        const bool saved = cv::useOptimized();
+        ~UseOptimizedGuard() { cv::setUseOptimized(saved); }
+    } guard;
+    for (int depth : depths)
+        for (int cn = 1; cn <= 5; cn++)
+            for (const auto& sz : sizes)
+            {
+                SCOPED_TRACE(cv::format("depth=%d cn=%d %dx%d -> %dx%d", depth, cn,
+                                        sz[0].width, sz[0].height, sz[1].width, sz[1].height));
+                Mat storage(sz[0].height + 2, sz[0].width + 3, CV_MAKETYPE(depth, cn));
+                Mat src = storage(Rect(1, 1, sz[0].width, sz[0].height));
+                if (depth == CV_32F)
+                    rng.fill(src, RNG::UNIFORM, -1000, 1000);
+                else
+                    rng.fill(src, RNG::UNIFORM, depth == CV_16S ? -32768 : 0, depth == CV_8U ? 256 : 65536);
+
+                Mat dst, dstRef, src64, dst64;
+                cv::setUseOptimized(false);
+                resize(src, dstRef, sz[1], 0, 0, INTER_AREA);
+                cv::setUseOptimized(guard.saved);
+                resize(src, dst, sz[1], 0, 0, INTER_AREA);
+                // the compiler may contract the scalar loop into FMA; 2.5e-4 is about 4 ulps at 1000
+                EXPECT_LE(cvtest::norm(dst, dstRef, NORM_INF), depth == CV_32F ? 2.5e-4 : 1);
+
+                src.convertTo(src64, CV_64F);
+                resize(src64, dst64, sz[1], 0, 0, INTER_AREA);
+                dst.convertTo(dst, CV_64F);
+                EXPECT_LE(cvtest::norm(dst, dst64, NORM_INF), depth == CV_32F ? 1e-3 : 1);
+            }
+}
+
 TEST(Resize, Area_half)
 {
     const Size size(258, 130);
@@ -1495,6 +1571,49 @@ TEST_P(Imgproc_Warp_NearestNewDepths, accuracy)
 INSTANTIATE_TEST_CASE_P(/**/, Imgproc_Warp_NearestNewDepths,
     testing::Values(CV_16F, CV_16BF, CV_Bool, CV_64U, CV_64S, CV_32U, CV_8F_E4M3FN, CV_8F_E4M3FNUZ));
 
+typedef testing::TestWithParam<testing::tuple<MatDepth, int, BorderTypes>> Imgproc_WarpPerspective_Nearest;
+
+TEST_P(Imgproc_WarpPerspective_Nearest, same_pixels_for_every_type)
+{
+    const int depth = testing::get<0>(GetParam());
+    const int cn = testing::get<1>(GetParam());
+    const int borderType = testing::get<2>(GetParam());
+
+    // The first matrix puts every source x on a rounding tie, the second one next to it,
+    // where float and double coordinates round to different pixels
+    const Matx33d matrices[] = {
+        Matx33d(1, 0, 0.5, 0, 1, 0, 0, 0, 1),
+        Matx33d(1, 0, 0.5 + 1e-9, 0, 1, 0, 0, 0, 1),
+        Matx33d(0.877, 0.2025, -1.5, -0.2025, 0.877, 6.2, 1e-3, -5e-4, 1)
+    };
+    const Size srcSize(67, 45), dstSize(83, 51);
+
+    // small non-negative integers are stored exactly by every depth
+    Mat plane(srcSize, CV_8UC1), src, srcTyped;
+    theRNG().fill(plane, RNG::UNIFORM, 0, 100);
+    merge(std::vector<Mat>(cn, plane), src);
+    src.convertTo(srcTyped, depth);
+
+    for (const Matx33d& M : matrices)
+    {
+        // BORDER_TRANSPARENT keeps the initial value
+        Mat ref(dstSize, CV_8UC1, Scalar(101)), dst(dstSize, srcTyped.type());
+        dst.reshape(1).setTo(101);
+        warpPerspective(plane, ref, M, dstSize, INTER_NEAREST | WARP_INVERSE_MAP, borderType, Scalar::all(102));
+        warpPerspective(srcTyped, dst, M, dstSize, INTER_NEAREST | WARP_INVERSE_MAP, borderType, Scalar::all(102));
+
+        Mat expected, expectedTyped;
+        merge(std::vector<Mat>(cn, ref), expected);
+        expected.convertTo(expectedTyped, depth);
+        EXPECT_EQ(0, cvtest::norm(expectedTyped, dst, NORM_INF));
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Imgproc_WarpPerspective_Nearest, testing::Combine(
+    testing::Values(CV_8U, CV_8S, CV_16U, CV_16S, CV_32S, CV_32F, CV_64F, CV_16F),
+    testing::Values(1, 2, 3, 4, 5, 9),
+    testing::Values(BORDER_CONSTANT, BORDER_REPLICATE, BORDER_REFLECT_101, BORDER_WRAP, BORDER_TRANSPARENT)));
+
 // https://github.com/opencv/opencv/issues/29589
 TEST(Imgproc_Warp, reject_nd_input)
 {
@@ -1877,6 +1996,72 @@ INSTANTIATE_TEST_CASE_P(/**/, Imgproc_Remap_Cubic8U, testing::Combine(
     testing::Values(1, 3, 4),
     testing::Values((int)BORDER_CONSTANT, (int)BORDER_REPLICATE, (int)BORDER_TRANSPARENT)));
 
+typedef testing::TestWithParam<tuple<perf::MatType, int, bool>> Imgproc_RemapSharedMaps;
+
+TEST_P(Imgproc_RemapSharedMaps, regression_31532)
+{
+    const int type = get<0>(GetParam()), interpolation = get<1>(GetParam());
+    const int flags = interpolation | (get<2>(GetParam()) ? (int)WARP_RELATIVE_MAP : 0);
+    RNG& rng = theRNG();
+    Mat src(67, 83, type), map(41, 79, CV_32FC1), expected, dst;
+    rng.fill(src, RNG::UNIFORM, 0, 256);
+    rng.fill(map, RNG::UNIFORM, -10.f, 90.f);
+
+    remap(src, expected, map, map.clone(), flags, BORDER_REFLECT);
+    remap(src, dst, map, map, flags, BORDER_REFLECT);
+
+    EXPECT_EQ(0, cvtest::norm(dst, expected, NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Imgproc_RemapSharedMaps, testing::Combine(
+    testing::Values(CV_8UC1, CV_8UC3, CV_8UC4, CV_16UC1, CV_16UC3, CV_16UC4, CV_32FC1, CV_32FC3, CV_32FC4),
+    testing::Values((int)INTER_NEAREST, (int)INTER_LINEAR),
+    testing::Bool()));
+
+// The generic kernels split rows into tasks by channel-weighted work: the result must not depend
+// on the number of threads, from images below one task per thread to images above it.
+enum WarpOp { WARP_OP_REMAP, WARP_OP_AFFINE, WARP_OP_PERSPECTIVE };
+typedef testing::TestWithParam<tuple<int, int, int, int>> Imgproc_WarpThreadCount;
+
+TEST_P(Imgproc_WarpThreadCount, same_result_for_any_number_of_threads)
+{
+    const int type = get<0>(GetParam()), side = get<1>(GetParam()), op = get<2>(GetParam()), interpolation = get<3>(GetParam());
+    const Size size(side, side + 3);
+    struct ThreadsGuard
+    {
+        const int saved = getNumThreads();
+        ~ThreadsGuard() { setNumThreads(saved); }
+    } threadsGuard;
+    Mat src(size, type), mapx(size, CV_32FC1), mapy(size, CV_32FC1);
+    theRNG().fill(src, RNG::UNIFORM, 0, 256);
+    theRNG().fill(mapx, RNG::UNIFORM, -5.f, (float)size.width + 5.f);
+    theRNG().fill(mapy, RNG::UNIFORM, -5.f, (float)size.height + 5.f);
+    const Mat affine = getRotationMatrix2D(Point2f(side * 0.5f, side * 0.4f), 17., 0.9);
+    const Matx33d perspective(0.9, 0.1, 3., -0.1, 0.95, 2., 1e-4, -5e-5, 1.);
+
+    Mat expected;
+    for (int threads : {1, 2, 3, 8, 16})
+    {
+        setNumThreads(threads);
+        Mat dst;
+        if (op == WARP_OP_REMAP)
+            remap(src, dst, mapx, mapy, interpolation, BORDER_REFLECT_101);
+        else if (op == WARP_OP_AFFINE)
+            warpAffine(src, dst, affine, size, interpolation, BORDER_CONSTANT, Scalar(1, 2, 3, 4));
+        else
+            warpPerspective(src, dst, perspective, size, interpolation, BORDER_REPLICATE);
+        if (expected.empty())
+            expected = dst;
+        else
+            EXPECT_EQ(0, cvtest::norm(dst, expected, NORM_INF)) << "threads=" << threads;
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Imgproc_WarpThreadCount, testing::Combine(
+    testing::Values(CV_8UC(5), CV_16UC(7), CV_32FC(5), CV_8UC2),
+    testing::Values(13, 64, 256, 600),
+    testing::Values((int)WARP_OP_REMAP, (int)WARP_OP_AFFINE, (int)WARP_OP_PERSPECTIVE),
+    testing::Values((int)INTER_NEAREST, (int)INTER_LINEAR)));
 
 }} // namespace
 /* End of file. */

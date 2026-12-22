@@ -777,17 +777,26 @@ void cv::randn(InputOutputArray dst, InputArray mean, InputArray stddev)
 namespace cv
 {
 
+// Performs round(total*iterFactor) swaps in passes over the array; each swap exchanges element i with a random one.
 template<typename T> static void
-randShuffle_( Mat& _arr, RNG& rng, double )
+randShuffle_( Mat& _arr, RNG& rng, double iterFactor )
 {
     unsigned sz = (unsigned)_arr.total();
+    // iterFactor <= 0 means no swaps; the factor is validated by the caller.
+    double swapsD = std::min(std::floor(iterFactor*(double)sz + 0.5), 9.0e18);
+    uint64 swaps = swapsD > 0 ? (uint64)swapsD : 0;
     if( _arr.isContinuous() )
     {
         T* arr = _arr.ptr<T>();
-        for( unsigned i = 0; i < sz; i++ )
+        while( swaps > 0 )
         {
-            unsigned j = (unsigned)rng % sz;
-            std::swap( arr[j], arr[i] );
+            unsigned n = swaps < sz ? (unsigned)swaps : sz;
+            for( unsigned i = 0; i < n; i++ )
+            {
+                unsigned j = (unsigned)rng % sz;
+                std::swap( arr[j], arr[i] );
+            }
+            swaps -= n;
         }
     }
     else
@@ -797,15 +806,22 @@ randShuffle_( Mat& _arr, RNG& rng, double )
         size_t step = _arr.step;
         int rows = _arr.rows;
         int cols = _arr.cols;
-        for( int i0 = 0; i0 < rows; i0++ )
+        while( swaps > 0 )
         {
-            T* p = _arr.ptr<T>(i0);
-            for( int j0 = 0; j0 < cols; j0++ )
+            uint64 left = swaps < sz ? swaps : sz;
+            swaps -= left;
+            for( int i0 = 0; i0 < rows && left > 0; i0++ )
             {
-                unsigned k1 = (unsigned)rng % sz;
-                int i1 = (int)(k1 / cols);
-                int j1 = (int)(k1 - (unsigned)i1*(unsigned)cols);
-                std::swap( p[j0], ((T*)(data + step*i1))[j1] );
+                T* p = _arr.ptr<T>(i0);
+                int n = left < (uint64)cols ? (int)left : cols;
+                left -= n;
+                for( int j0 = 0; j0 < n; j0++ )
+                {
+                    unsigned k1 = (unsigned)rng % sz;
+                    int i1 = (int)(k1 / cols);
+                    int j1 = (int)(k1 - (unsigned)i1*(unsigned)cols);
+                    std::swap( p[j0], ((T*)(data + step*i1))[j1] );
+                }
             }
         }
     }
@@ -843,6 +859,7 @@ void cv::randShuffle( InputOutputArray _dst, double iterFactor, RNG* _rng )
     Mat dst = _dst.getMat();
     RNG& rng = _rng ? *_rng : theRNG();
     CV_Assert( dst.elemSize() <= 32 );
+    CV_Check(iterFactor, cvIsNaN(iterFactor) == 0 && cvIsInf(iterFactor) == 0, "iterFactor must be a finite number");
     RandShuffleFunc func = tab[dst.elemSize()];
     CV_Assert( func != 0 );
     func( dst, rng, iterFactor );

@@ -1222,6 +1222,19 @@ typedef void (*RemapFunc)(const Mat& _src, Mat& _dst, const Mat& _xy,
                           const Mat& _fxy, const void* _wtab,
                           int borderType, const Scalar& _borderValue, const Point& _offset);
 
+// Number of tasks for the row-parallel loop of the warp kernels. Counting pixels only (one task per
+// 65536) leaves a 256x256 image with 5 or more channels on one thread, although a pixel of such an
+// image costs several times as much. An image that already has a task per thread keeps that count;
+// a smaller one with more than 4 channels is split by samples (pixels times channels) into up to two
+// tasks per thread, never below 32768 samples a task. Images with 1 to 4 channels keep the pixel count.
+static double warpStripes(const Mat& dst)
+{
+    const double tasks = dst.total()/(double)(1<<16), threads = getNumThreads();
+    if (tasks >= threads || dst.channels() <= 4)
+        return tasks;
+    return std::max(tasks, std::min(2.*threads, (double)dst.total() * dst.channels() / (double)(1<<15)));
+}
+
 class RemapInvoker :
     public ParallelLoopBody
 {
@@ -1810,7 +1823,7 @@ void cv::remap( InputArray _src, OutputArray _dst,
     RemapInvoker invoker(src, dst, m1, m2,
                          borderType, borderValue, planar_input, nnfunc, ifunc,
                          ctab);
-    parallel_for_(Range(0, dst.rows), invoker, dst.total()/(double)(1<<16));
+    parallel_for_(Range(0, dst.rows), invoker, warpStripes(dst));
 }
 
 
@@ -2511,7 +2524,7 @@ static void warpAffine(int src_type,
     WarpAffineInvoker invoker(src, dst, interpolation, borderType,
                               Scalar(borderValue[0], borderValue[1], borderValue[2], borderValue[3]),
                               adelta, bdelta, M);
-    parallel_for_(range, invoker, dst.total()/(double)(1<<16));
+    parallel_for_(range, invoker, warpStripes(dst));
 }
 
 CV_DISABLE_UBSAN
@@ -2622,22 +2635,17 @@ void cv::warpAffine( InputArray _src, OutputArray _dst,
     if (borderType < 0 || borderType > BORDER_TRANSPARENT)
       CV_Error(Error::StsBadArg, "Unknown/unsupported border type");
 
-    CV_OCL_RUN(_src.dims() <= 2 && _dst.isUMat() &&
-               _src.cols() <= SHRT_MAX && _src.rows() <= SHRT_MAX,
+    const bool useAccel = _src.isUMat() && _dst.isUMat() && !accel::getDevice(_src.getUMat()).empty();
+    CV_OCL_RUN(!useAccel && _dst.isUMat() && _src.cols() <= SHRT_MAX && _src.rows() <= SHRT_MAX,
                ocl_warpTransform_cols4(_src, _dst, _M0, dsize, flags, borderType,
                                        borderValue, OCL_OP_AFFINE))
 
-    CV_OCL_RUN(_src.dims() <= 2 && _dst.isUMat(),
+    CV_OCL_RUN(!useAccel && _dst.isUMat(),
                ocl_warpTransform(_src, _dst, _M0, dsize, flags, borderType,
                                  borderValue, OCL_OP_AFFINE))
 
-    Mat src = _src.getMat(), M0 = _M0.getMat();
-    _dst.create( dsize.empty() ? src.size() : dsize, src.type() );
-    Mat dst = _dst.getMat();
-    CV_Assert( src.cols > 0 && src.rows > 0 );
-    if( dst.data == src.data )
-        src = src.clone();
-
+    CV_Assert(!_src.empty());
+    const Mat M0 = _M0.getMat();
     double M[6] = {0};
     Mat matM(2, 3, CV_64F, M);
     if( interpolation == INTER_AREA )
@@ -2657,6 +2665,17 @@ void cv::warpAffine( InputArray _src, OutputArray _dst,
         double b2 = -M[3]*M[2] - M[4]*M[5];
         M[2] = b1; M[5] = b2;
     }
+
+    const Size dstSize = dsize.empty() ? _src.size() : dsize;
+    CV_ACCEL_RUN(useAccel && borderType != BORDER_TRANSPARENT,
+                 accel::run(&accel::ImgprocOps::warpAffine, "imgproc", _src, _dst, dstSize,
+                            _src.type(), M, interpolation, borderType, borderValue))
+
+    Mat src = _src.getMat();
+    _dst.create(dstSize, src.type());
+    Mat dst = _dst.getMat();
+    if (dst.data == src.data)
+        src = src.clone();
 
     if (genericWarp(src, matM, Mat(), Mat(), dst, interpolation, borderType, borderValue, false)) {
         return;
@@ -2959,19 +2978,11 @@ public:
                     double Y0 = M[3]*x + M[4]*(y + y1) + M[5];
                     double W0 = M[6]*x + M[7]*(y + y1) + M[8];
 
-                    if( interpolation == INTER_NEAREST )
-                        hal::warpPerspectiveBlocklineNN(M, xy, X0, Y0, W0, bw);
-                    else
-                        hal::warpPerspectiveBlockline(M, xy, A + y1*bw, X0, Y0, W0, bw);
+                    hal::warpPerspectiveBlockline(M, xy, A + y1*bw, X0, Y0, W0, bw);
                 }
 
-                if( interpolation == INTER_NEAREST )
-                    remap( src, dpart, _XY, Mat(), interpolation, borderType, borderValue );
-                else
-                {
-                    Mat _matA(bh, bw, CV_16U, A);
-                    remap( src, dpart, _XY, _matA, interpolation, borderType, borderValue );
-                }
+                Mat _matA(bh, bw, CV_16U, A);
+                remap( src, dpart, _XY, _matA, interpolation, borderType, borderValue );
             }
         }
     }
@@ -3029,6 +3040,16 @@ static void warpPerspective(int src_type,
             }
             case CV_32FC4: {
                 CV_CPU_DISPATCH(warpPerspectiveNearestInvoker_32FC4, ((const float*)src_data, src_step, src_height, src_width, (float*)dst_data, dst_step, dst_height, dst_width, M, borderType, borderValue), CV_CPU_DISPATCH_MODES_ALL);
+                break;
+            }
+            default: {
+                // Other types must pick the same pixels as the kernels above
+                const int cn = CV_MAT_CN(src_type);
+                Mat border64f(1, cn, CV_64F), border;
+                for (int k = 0; k < cn; k++)
+                    border64f.at<double>(k) = borderValue[k & 3];
+                border64f.convertTo(border, CV_MAT_DEPTH(src_type));
+                CV_CPU_DISPATCH(warpPerspectiveNearestInvoker_generic, (src_data, src_step, src_height, src_width, dst_data, dst_step, dst_height, dst_width, M, borderType, border.data, CV_ELEM_SIZE(src_type)), CV_CPU_DISPATCH_MODES_ALL);
                 break;
             }
         }
@@ -3096,7 +3117,7 @@ static void warpPerspective(int src_type,
 
     Range range(0, dst.rows);
     WarpPerspectiveInvoker invoker(src, dst, M, interpolation, borderType, Scalar(borderValue[0], borderValue[1], borderValue[2], borderValue[3]));
-    parallel_for_(range, invoker, dst.total()/(double)(1<<16));
+    parallel_for_(range, invoker, warpStripes(dst));
 }
 
 void warpPerspectiveBlocklineNN(const double *M, short* xy, double X0, double Y0, double W0, int bw)

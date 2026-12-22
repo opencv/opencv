@@ -1516,6 +1516,32 @@ template<typename R> struct TheTest
         return *this;
     }
 
+    TheTest & test_float_floor_ceil()
+    {
+        typedef typename V_RegTraits<R>::round_reg Ri;
+        // Exact integers and values close to them: floor/ceil must not be emulated
+        // by rounding with an offset, which fails e.g. for odd integers >= 257 in float32
+        const double values[] = { 257., 259., -257., 1001., 65535., 4194303., 256.75, -256.75,
+                                  0.999999, -0.999999, 2.5, -2.5, 3., -3., 0.25, -0.25 };
+        const int n = (int)(sizeof(values) / sizeof(values[0]));
+        for (int start = 0; start < n; start += VTraits<R>::vlanes())
+        {
+            Data<R> data;
+            for (int i = 0; i < VTraits<R>::vlanes(); ++i)
+                data[i] = (LaneType)values[(start + i) % n];
+            R a = data;
+            Data<Ri> resFloor = v_floor(a), resCeil = v_ceil(a);
+            for (int i = 0; i < VTraits<R>::vlanes(); ++i)
+            {
+                SCOPED_TRACE(cv::format("value=%f", (double)data[i]));
+                EXPECT_EQ(cvFloor(data[i]), resFloor[i]);
+                EXPECT_EQ(cvCeil(data[i]), resCeil[i]);
+            }
+        }
+
+        return *this;
+    }
+
     TheTest & test_float_math()
     {
         typedef typename V_RegTraits<R>::round_reg Ri;
@@ -1605,6 +1631,25 @@ template<typename R> struct TheTest
                         EXPECT_EQ(INT_MIN, (int)floorO[i]);
                         EXPECT_EQ(INT_MIN, (int)ceilO[i]);
                     }
+                }
+            }
+        }
+
+        // ties and large values: rounding half to even has to agree with cvRound over the whole int range
+        if (std::is_same<LaneType, float>::value)
+        {
+            const float rvals[] = { 4194305.5f, -4194305.5f, 6291457.f, -6291457.f, 8388609.f, -8388609.f, 16777215.f, -16777215.f };
+            for (int k = 0; k < 8; k++)
+            {
+                Data<R> dataL;
+                for (int i = 0; i < VTraits<R>::vlanes(); ++i)
+                    dataL[i] = (LaneType)rvals[(k + i) % 8];
+                R aL = dataL;
+                Data<Ri> roundL = v_round(aL);
+                for (int i = 0; i < VTraits<R>::vlanes(); ++i)
+                {
+                    SCOPED_TRACE(cv::format("large: k=%d, i=%d", k, i));
+                    EXPECT_EQ(cvRound((double)dataL[i]), (int)roundL[i]);
                 }
             }
         }
@@ -2743,6 +2788,7 @@ void test_hal_intrin_float32()
         .test_mask()
         .test_unpack()
         .test_float_math()
+        .test_float_floor_ceil()
         .test_float_cvt64()
         .test_matmul()
         .test_transpose()
@@ -2783,6 +2829,7 @@ void test_hal_intrin_float64()
         .test_mask()
         .test_unpack()
         .test_float_math()
+        .test_float_floor_ceil()
         .test_round_pair_f64()
         .test_float_cvt32()
         .test_reverse()

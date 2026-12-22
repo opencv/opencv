@@ -1358,7 +1358,7 @@ static double calibrateCameraInternalSchur( const Mat& objectPoints,
 
     if (flags & CALIB_USE_INTRINSIC_GUESS)
     {
-        CV_Assert(nparams == NINTRINSIC + nimages * 6);
+        CV_Assert(nparams == NINTRINSIC + nimages * 6 + (releaseObject ? maxPoints * 3 : 0));
     }
 
     if (flags & CALIB_FIX_ASPECT_RATIO)

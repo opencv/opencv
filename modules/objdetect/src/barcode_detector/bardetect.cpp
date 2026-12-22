@@ -258,8 +258,8 @@ void Detect::preprocess(double detectorGradientMagnitudeThresh)
 
     for (int y = 0; y < height; y++)
     {
-        auto *const x_row = scharr_x.ptr<float_t>(y);
-        auto *const y_row = scharr_y.ptr<float_t>(y);
+        auto *const x_row = scharr_x.ptr<float>(y);
+        auto *const y_row = scharr_y.ptr<float>(y);
         auto *const magnitude_row = gradient_magnitude.ptr<uint8_t>(y);
         for (int pos = 0; pos < width; pos++)
         {
@@ -295,12 +295,12 @@ void Detect::calCoherence(int window_size)
 
     float top_left, top_right, bottom_left, bottom_right;
     int integral_cols = width + 1;
-    const auto *edges_ptr = integral_edges.ptr<float_t>(), *x_sq_ptr = integral_x_sq.ptr<float_t>(), *y_sq_ptr = integral_y_sq.ptr<float_t>(), *xy_ptr = integral_xy.ptr<float_t>();
+    const auto *edges_ptr = integral_edges.ptr<float>(), *x_sq_ptr = integral_x_sq.ptr<float>(), *y_sq_ptr = integral_y_sq.ptr<float>(), *xy_ptr = integral_xy.ptr<float>();
     for (int y = 0; y < new_size.height; y++)
     {
         auto *coherence_row = coherence.ptr<uint8_t>(y);
-        auto *orientation_row = orientation.ptr<float_t>(y);
-        auto *edge_nums_row = edge_nums.ptr<float_t>(y);
+        auto *orientation_row = orientation.ptr<float>(y);
+        auto *edge_nums_row = edge_nums.ptr<float>(y);
         if (y * window_size >= height)
         {
             continue;
@@ -393,18 +393,18 @@ void Detect::regionGrowing(int window_size)
             growingImgPoints.clear();
 
             pt = Point(x, y);
-            cur_value = orientation.at<float_t>(pt);
+            cur_value = orientation.at<float>(pt);
             sin_sum = sin(2 * cur_value);
             cos_sum = cos(2 * cur_value);
             counter = 1;
-            edge_num = edge_nums.at<float_t>(pt);
+            edge_num = edge_nums.at<float>(pt);
             growingPoints.push_back(pt);
             growingImgPoints.push_back(Point(pt));
             while (!growingPoints.empty())
             {
                 pt = growingPoints.back();
                 growingPoints.pop_back();
-                src_value = orientation.at<float_t>(pt);
+                src_value = orientation.at<float>(pt);
 
                 //growing in eight directions
                 for (auto i : DIR)
@@ -421,7 +421,7 @@ void Detect::regionGrowing(int window_size)
                     {
                         continue;
                     }
-                    cur_value = orientation.at<float_t>(pt_to_grow);
+                    cur_value = orientation.at<float>(pt_to_grow);
                     if (abs(cur_value - src_value) < THRESHOLD_RADIAN ||
                         abs(cur_value - src_value) > PI - THRESHOLD_RADIAN)
                     {
@@ -429,7 +429,7 @@ void Detect::regionGrowing(int window_size)
                         sin_sum += sin(2 * cur_value);
                         cos_sum += cos(2 * cur_value);
                         counter += 1;
-                        edge_num += edge_nums.at<float_t>(pt_to_grow);
+                        edge_num += edge_nums.at<float>(pt_to_grow);
                         growingPoints.push_back(pt_to_grow);                 //push next point to grow back to stack
                         growingImgPoints.push_back(pt_to_grow);
                     }

@@ -38,8 +38,7 @@ def  perspectiveCorrection(img1Path, img2Path ,patternSize ):
     img_draw_warp = cv.hconcat([img2, img1_warp])
     cv.imshow("Desired chessboard view / Warped source chessboard view", img_draw_warp )
 
-    corners1 = corners1.tolist()
-    corners1 = [a[0] for a in corners1]
+    corners1 = corners1.reshape(-1, 2).tolist()
 
     # [compute-transformed-corners]
     img_draw_matches = cv.hconcat([img1, img2])
@@ -48,7 +47,7 @@ def  perspectiveCorrection(img1Path, img2Path ,patternSize ):
         pt1 = pt1.reshape(3, 1)
         pt2 = np.dot(H, pt1)
         pt2 = pt2/pt2[2]
-        end = (int(img1.shape[1] + pt2[0]), int(pt2[1]))
+        end = (int(img1.shape[1] + pt2[0, 0]), int(pt2[1, 0]))
         cv.line(img_draw_matches, tuple([int(j) for j in corners1[i]]), end, randomColor(), 2)
 
     cv.imshow("Draw matches", img_draw_matches)
