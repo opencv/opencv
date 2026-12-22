@@ -14,14 +14,16 @@ namespace cv { namespace accel { namespace CV_GPU_NS {
 
 namespace {
 
-//! the longest image side the kernels take, so their positions and border arithmetic stay within int
+//! the longest image side the kernels take, so their positions and border arithmetic stay within int; a row also
+//! holds at most this many elements, as the kernels compute x * cn in int
 const int MAX_IMAGE_SIDE = 1 << 30;
 
-//! a 2-D image of up to 4 channels, sides up to MAX_IMAGE_SIDE, and no Mat view alive (UMat::handle() needs that)
+//! a 2-D image of up to 4 channels within MAX_IMAGE_SIDE, and no Mat view alive (UMat::handle() needs that)
 bool usableImage(const UMat& m)
 {
-    return m.dims == 2 && m.channels() <= 4 && m.rows <= MAX_IMAGE_SIDE && m.cols <= MAX_IMAGE_SIDE &&
-           m.u->refcount == 0;
+    const int channels = m.channels();
+    return m.dims == 2 && channels <= 4 && m.rows <= MAX_IMAGE_SIDE &&
+           m.cols <= MAX_IMAGE_SIDE / channels && m.u->refcount == 0;
 }
 
 } // namespace
@@ -30,13 +32,15 @@ bool usableImage(const UMat& m)
 
 #include "smooth.ops.hpp"
 #include "warp.ops.hpp"
+#include "box.ops.hpp"
+#include "bilateral.ops.hpp"
 
 namespace cv { namespace accel { namespace CV_GPU_NS {
 
 namespace {
 
 //! the imgproc operations: one mixin per family
-class GpuImgprocOps CV_FINAL : public GpuWarpOps<GpuSmoothOps<ImgprocOps> > {};
+class GpuImgprocOps CV_FINAL : public GpuBilateralOps<GpuBoxOps<GpuWarpOps<GpuSmoothOps<ImgprocOps> > > > {};
 
 } // namespace
 
