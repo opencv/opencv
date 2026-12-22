@@ -2144,7 +2144,7 @@ TEST_P(Imgproc_WarpLinear_ChannelParity, matches_3_channels)
 
 INSTANTIATE_TEST_CASE_P(/**/, Imgproc_WarpLinear_ChannelParity, testing::Combine(
     testing::Values(CV_8U, CV_16U, CV_32F),
-    testing::Values(2, 4, 5, 9, 12),
+    testing::Values(2, 4, 5, 9, 12, 17, 27, 40),
     testing::Values((int)PARITY_AFFINE, (int)PARITY_PERSPECTIVE, (int)PARITY_REMAP,
                     (int)PARITY_REMAP_INTERLEAVED, (int)PARITY_REMAP_RELATIVE),
     testing::Values((int)BORDER_CONSTANT, (int)BORDER_REPLICATE, (int)BORDER_REFLECT,
