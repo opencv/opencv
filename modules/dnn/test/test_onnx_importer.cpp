@@ -29,6 +29,8 @@ static std::string _tf(TString filename, bool required = true)
     return findDataFile(std::string("dnn/onnx/") + filename, required);
 }
 
+static bool externalEngineForced();
+
 TEST(Test_ONNX_importer, lpNormalizationSmallAndZeroSlices)
 {
     const MatShape dims({2, 2, 3});
@@ -318,7 +320,7 @@ public:
                 net.setInput(i < 3 ? Q : Q2, "0");
                 net.setInput(i < 3 ? V : V2, "2");
                 Mat out = net.forward("").clone();
-                if (i == 1 && backend == DNN_BACKEND_CUDA) {
+                if (i == 1 && backend == DNN_BACKEND_CUDA && !externalEngineForced()) {
                     Ptr<Graph> mainGraph = net.getMainGraph();
                     ASSERT_TRUE(mainGraph);
                     const int numOps = static_cast<int>(mainGraph->prog().size());
