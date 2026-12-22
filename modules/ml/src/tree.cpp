@@ -132,6 +132,7 @@ void DTreesImpl::clear()
     splits.clear();
     subsets.clear();
     classLabels.clear();
+    missingSubst.clear();
 
     w.release();
     _isClassifier = false;
@@ -1382,13 +1383,16 @@ float DTreesImpl::predictTrees( const Range& range, const Mat& sample, int flags
     AutoBuffer<int> buf(nclasses + catbufsize + 1);
     int* votes = buf.data();
     int* catbuf = votes + nclasses;
-    const int* cvidx = (flags & (COMPRESSED_INPUT|PREPROCESSED_INPUT)) == 0 && !varIdx.empty() ? &compVarIdx[0] : 0;
+    const bool rawMode = (flags & (COMPRESSED_INPUT|PREPROCESSED_INPUT)) == 0;
+    CV_Assert( varIdx.empty() || compVarIdx.size() == varType.size() );
+    const int* cvidx = !varIdx.empty() ? compVarIdx.data() : 0;
     const uchar* vtype = &varType[0];
     const Vec2i* cofs = !catOfs.empty() ? &catOfs[0] : 0;
     const int* cmap = !catMap.empty() ? &catMap[0] : 0;
     const float* psample = sample.ptr<float>();
     const float* missingSubstPtr = !missingSubst.empty() ? &missingSubst[0] : 0;
     size_t sstep = sample.isContinuous() ? 1 : sample.step/sizeof(float);
+    const size_t sampleWidth = sample.total();
     double sum = 0.;
     int lastClassIdx = -1;
     const float MISSED_VAL = TrainData::missingValue();
@@ -1421,7 +1425,13 @@ float DTreesImpl::predictTrees( const Range& range, const Mat& sample, int flags
             const Split& split = splits[node.split];
             int vi = split.varIdx;
             int ci = cvidx ? cvidx[vi] : vi;
-            float val = psample[ci*sstep];
+            // vi is a column of the full sample; compressed and preprocessed samples
+            // hold only the var_idx columns, so they are addressed by position in var_idx
+            int sampleIdx = rawMode ? vi : ci;
+            // checked per split, not once per call: a sample that lacks trailing columns
+            // is accepted as long as the visited splits do not use them
+            CV_Assert( (size_t)sampleIdx < sampleWidth );
+            float val = psample[sampleIdx*sstep];
             if( val == MISSED_VAL )
             {
                 if( !missingSubstPtr )
@@ -1730,6 +1740,11 @@ void DTreesImpl::readParams( const FileNode& fn )
 
     readVectorOrMat(fn["var_idx"], varIdx);
     fn["var_type"] >> varType;
+    // checkRange() accepts an empty vector, so reject missing or empty var_type
+    // before readTree() can accept a leaf model and predictTrees() forms &varType[0]
+    CV_CheckFalse( varType.empty(), "ML/DTrees: 'var_type' is missing or empty" );
+    // predictTrees() treats every type other than VAR_ORDERED as categorical
+    CV_Assert( checkRange(varType, true, 0, VAR_ORDERED, VAR_CATEGORICAL+1) );
 
     bool isLegacy = false;
     if (fn["format"].empty())  // Export bug until OpenCV 3.2: https://github.com/opencv/opencv/pull/6314
@@ -1771,9 +1786,11 @@ void DTreesImpl::readParams( const FileNode& fn )
         if (!varIdx.empty())
         {
             n = (int)varIdx.size();
+            CV_CheckLE(n, (int)varType.size(), "ML/DTrees: 'var_idx' has more entries than 'var_type'");
             for (; i < n; ++i)
             {
                 int var = varIdx[i];
+                CV_Assert(0 <= var && var < varAll);
                 extendedTypes[var] = varType[i];
             }
         }
@@ -1804,6 +1821,7 @@ void DTreesImpl::readParams( const FileNode& fn )
             Vec2i newOffsets(0, 0);
             if (varType[i] == VAR_CATEGORICAL) // only categorical vars are represented in catMap
             {
+                CV_Assert(j < counts.size());
                 newOffsets[0] = curShift;
                 curShift += counts[j];
                 newOffsets[1] = curShift;
@@ -1825,6 +1843,20 @@ void DTreesImpl::readParams( const FileNode& fn )
         fn["class_labels"] >> classLabels;
     }
 
+    // predictTrees() replaces a missing value of this variable with missing_subst[vi],
+    // so a non-empty list must hold one substitution per var_type entry; legacy models
+    // never store missing_subst and keep the cleared (empty) list
+    CV_Assert( missingSubst.empty() || missingSubst.size() == varType.size() );
+
+    // predict() looks categorical values up in catMap through these offsets
+    for (size_t vi = 0; vi < catOfs.size(); ++vi)
+    {
+        const Vec2i& ofs = catOfs[vi];
+        CV_Assert(0 <= ofs[0] && ofs[0] <= ofs[1] && ofs[1] <= (int)catMap.size());
+        // a categorical variable has at least one category value; an empty range is only valid for an ordered one
+        CV_Assert(vi >= varType.size() || varType[vi] != VAR_CATEGORICAL || ofs[0] < ofs[1]);
+    }
+
     // init var mapping for node reading (var indexes or varIdx indexes)
     bool globalVarIdx = false;
     fn["global_var_idx"] >> globalVarIdx;
@@ -1844,7 +1876,16 @@ int DTreesImpl::readSplit( const FileNode& fn )
     int vi = (int)fn["var"];
     CV_Assert( 0 <= vi && vi < (int)varMapping.size() );
     vi = varMapping[vi]; // convert to varIdx if needed
-    CV_Assert( 0 <= vi && vi < (int)varType.size() );
+    // var_type ends with the response type, so the last valid split variable is var_count - 1
+    CV_Assert( 0 <= vi && (size_t)vi + 1 < varType.size() );
+    if( !varIdx.empty() )
+    {
+        // splits use global variable indices; a variable outside var_idx has no
+        // active position in compVarIdx and cannot be addressed in a compressed sample
+        CV_Assert( (size_t)vi < compVarIdx.size() );
+        int ci = compVarIdx[vi];
+        CV_Assert( 0 <= ci && ci < (int)varIdx.size() );
+    }
     split.varIdx = vi;
 
     if( varType[vi] == VAR_CATEGORICAL ) // split on categorical var
@@ -1912,7 +1953,10 @@ int DTreesImpl::readNode( const FileNode& fn )
     node.value = (double)fn["value"];
 
     if( _isClassifier )
+    {
         node.classIdx = (int)fn["norm_class_idx"];
+        CV_Assert( 0 <= node.classIdx && node.classIdx < (int)classLabels.size() );
+    }
 
     FileNode sfn = fn["splits"];
     if( !sfn.empty() )
@@ -1939,10 +1983,14 @@ int DTreesImpl::readNode( const FileNode& fn )
 int DTreesImpl::readTree( const FileNode& fn )
 {
     int i, n = (int)fn.size(), root = -1, pidx = -1;
+    const size_t firstNode = nodes.size();
     FileNodeIterator it = fn.begin();
 
     for( i = 0; i < n; i++, ++it )
     {
+        // the nodes are stored depth first: once every split has both children the tree is
+        // complete, and a further node would silently replace the root
+        CV_Assert( i == 0 || pidx >= 0 );
         int nidx = readNode(*it);
         if( nidx < 0 )
             break;
@@ -1966,6 +2014,19 @@ int DTreesImpl::readTree( const FileNode& fn )
                 pidx = nodes[pidx].parent;
         }
     }
+
+    // predictTrees() follows left/right of every split node, so each of them needs both children
+    // (a list that ends early leaves the open splits with -1)
+    CV_Assert( root >= 0 );
+    for( size_t k = firstNode; k < nodes.size(); k++ )
+    {
+        const Node& nd = nodes[k];
+        if( nd.split < 0 )
+            continue;
+        CV_Assert( 0 <= nd.left && (size_t)nd.left < nodes.size() );
+        CV_Assert( 0 <= nd.right && (size_t)nd.right < nodes.size() );
+    }
+
     roots.push_back(root);
     return root;
 }
