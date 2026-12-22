@@ -1498,6 +1498,12 @@ TEST_P(Layer_Test_RotaryEmbedding_Modes, Accuracy)
         ASSERT_TRUE(cv::checkRange(out));
         normAssert(curRef, out, cv::format("forward #%d", iter).c_str(), l1, lInf);
     }
+
+    // The graph falls back to the CPU as a whole, where the results above are right as well
+    Ptr<Graph> graph = net.getMainGraph();
+    ASSERT_TRUE(graph);
+    ASSERT_EQ(1u, graph->prog().size());
+    EXPECT_EQ(DNN_BACKEND_CUDA, graph->opBackend(0));
 }
 INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_RotaryEmbedding_Modes, testing::Combine(
     testing::Bool(), testing::Bool(), rotaryEmbeddingBackendsAndTargets()));
