@@ -2405,34 +2405,63 @@ double cv::compareHist( const SparseMat& H1, const SparseMat& H2, int method )
     }
     else if( method == CV_COMP_CORREL )
     {
-        double s1 = 0, s2 = 0, s11 = 0, s12 = 0, s22 = 0;
+        // A SparseMat can be fully populated, and its bins are then as ill-conditioned
+        // as a dense histogram's, so these are centred on the means as well. The bins
+        // that neither histogram stores are counted rather than visited.
+        size_t total = 1;
+        for( i = 0; i < H1.dims(); i++ )
+            total *= H1.size(i);
 
+        double s1 = 0, s2 = 0;
         for( i = 0; i < N1; i++, ++it )
         {
             CV_Assert(it.ptr != NULL);
-            double v1 = it.value<float>();
-            const SparseMat::Node* node = it.node();
-            s12 += v1*PH2->value<float>(node->idx, (size_t*)&node->hashval);
-            s1 += v1;
-            s11 += v1*v1;
+            s1 += it.value<float>();
         }
-
         it = PH2->begin();
         for( i = 0; i < N2; i++, ++it )
         {
             CV_Assert(it.ptr != NULL);
-            double v2 = it.value<float>();
-            s2 += v2;
-            s22 += v2*v2;
+            s2 += it.value<float>();
         }
 
-        size_t total = 1;
-        for( i = 0; i < H1.dims(); i++ )
-            total *= H1.size(i);
-        double scale = 1./total;
-        double num = s12 - s1*s2*scale;
-        double denom2 = (s11 - s1*s1*scale)*(s22 - s2*s2*scale);
-        result = std::abs(denom2) > DBL_EPSILON ? num/std::sqrt(denom2) : 1.;
+        const double m1 = s1/total, m2 = s2/total;
+        double cov = 0, var1 = 0, var2 = 0;
+
+        // Bins PH1 stores, against PH2's value there - zero where PH2 stores none.
+        it = PH1->begin();
+        for( i = 0; i < N1; i++, ++it )
+        {
+            CV_Assert(it.ptr != NULL);
+            const SparseMat::Node* node = it.node();
+            const double d1 = it.value<float>() - m1;
+            const double d2 = PH2->value<float>(node->idx, (size_t*)&node->hashval) - m2;
+            cov  += d1*d2;
+            var1 += d1*d1;
+        }
+
+        // Bins PH2 stores; those absent from PH1 pair with its implicit zero.
+        size_t n2Only = 0;
+        it = PH2->begin();
+        for( i = 0; i < N2; i++, ++it )
+        {
+            CV_Assert(it.ptr != NULL);
+            const SparseMat::Node* node = it.node();
+            const double d2 = it.value<float>() - m2;
+            var2 += d2*d2;
+            if( !PH1->find<float>(node->idx, (size_t*)&node->hashval) )
+            {
+                cov -= m1*d2;
+                n2Only++;
+            }
+        }
+
+        // The bins left implicit: by each histogram, and by both at once.
+        var1 += (double)(total - (size_t)N1)*(m1*m1);
+        var2 += (double)(total - (size_t)N2)*(m2*m2);
+        cov  += (double)(total - (size_t)N1 - n2Only)*(m1*m2);
+
+        result = finalizeCorrel(cov, var1, var2);
     }
     else if( method == CV_COMP_INTERSECT )
     {
@@ -2794,7 +2823,7 @@ cvCompareHist( const CvHistogram* hist1,
                int method )
 {
     int i;
-    int size1[CV_MAX_DIM], size2[CV_MAX_DIM], total = 1;
+    int size1[CV_MAX_DIM], size2[CV_MAX_DIM];
 
     if( !CV_IS_HIST(hist1) || !CV_IS_HIST(hist2) )
         CV_Error( cv::Error::StsBadArg, "Invalid histogram header[s]" );
@@ -2820,7 +2849,6 @@ cvCompareHist( const CvHistogram* hist1,
     {
         if( size1[i] != size2[i] )
             CV_Error( cv::Error::StsUnmatchedSizes, "The histograms have different sizes" );
-        total *= size1[i];
     }
 
     double result = 0;
@@ -2864,37 +2892,12 @@ cvCompareHist( const CvHistogram* hist1,
     }
     else if( method == CV_COMP_CORREL )
     {
-        double s1 = 0, s11 = 0;
-        double s2 = 0, s22 = 0;
-        double s12 = 0;
-        double num, denom2, scale = 1./total;
-
-        for( node1 = cvInitSparseMatIterator( mat1, &iterator );
-             node1 != 0; node1 = cvGetNextSparseNode( &iterator ))
-        {
-            double v1 = *(float*)CV_NODE_VAL(mat1,node1);
-            uchar* node2_data = cvPtrND( mat2, CV_NODE_IDX(mat1,node1),
-                                        0, 0, &node1->hashval );
-            if( node2_data )
-            {
-                double v2 = *(float*)node2_data;
-                s12 += v1*v2;
-            }
-            s1 += v1;
-            s11 += v1*v1;
-        }
-
-        for( node2 = cvInitSparseMatIterator( mat2, &iterator );
-             node2 != 0; node2 = cvGetNextSparseNode( &iterator ))
-        {
-            double v2 = *(float*)CV_NODE_VAL(mat2,node2);
-            s2 += v2;
-            s22 += v2*v2;
-        }
-
-        num = s12 - s1*s2*scale;
-        denom2 = (s11 - s1*s1*scale)*(s22 - s2*s2*scale);
-        result = fabs(denom2) > DBL_EPSILON ? num/sqrt(denom2) : 1;
+        // Same centred accumulation as the SparseMat overload, rather than a second
+        // copy of it in the C interface.
+        cv::SparseMat sH1, sH2;
+        ((const CvSparseMat*)hist1->bins)->copyToSparseMat(sH1);
+        ((const CvSparseMat*)hist2->bins)->copyToSparseMat(sH2);
+        result = cv::compareHist( sH1, sH2, CV_COMP_CORREL );
     }
     else if( method == CV_COMP_INTERSECT )
     {
