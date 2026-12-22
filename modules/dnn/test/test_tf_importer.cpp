@@ -1936,4 +1936,347 @@ TEST(Test_TensorFlow_Importer, tf_graph_simplifier_buffer_overflow_21947)
     EXPECT_ANY_THROW(readNetFromTensorflow(reinterpret_cast<const char*>(payload), sizeof(payload) / sizeof(payload[0])));
 }
 
+
+struct BadTfGraphCase
+{
+    std::string graph;
+    const char* msg;
+};
+
+static Mat makeTfFloatMat(std::initializer_list<float> vals, const std::vector<int>& shape = {})
+{
+    Mat m(1, (int)vals.size(), CV_32F);
+    std::copy(vals.begin(), vals.end(), m.ptr<float>());
+    return shape.empty() ? m : m.reshape(1, shape);
+}
+
+static Mat runTfNet(Net& net, const Mat& inp, const char* inName = "")
+{
+    net.setPreferableBackend(DNN_BACKEND_OPENCV);
+    net.setPreferableTarget(DNN_TARGET_CPU);
+    net.setInput(inp, inName);
+    return net.forward();
+}
+
+static Mat runTfGraph(const std::string& data, const Mat& inp, bool isText = true,
+                      const char* inName = "")
+{
+    Net net = isText ? readNetFromTensorflow(0, 0, data.c_str(), data.size())
+                     : readNetFromTensorflow(data.data(), data.size());
+    return runTfNet(net, inp, inName);
+}
+
+template <typename T>
+static std::string tfRawBytes(std::initializer_list<T> vals)
+{
+    std::vector<T> buf(vals);
+    return std::string(reinterpret_cast<const char*>(buf.data()), buf.size() * sizeof(T));
+}
+
+static std::string tfPbtxtConst(const std::string& name, const char* dt,
+                                const std::string& raw, int dim = 0)
+{
+    std::string esc;
+    for (unsigned char c : raw)
+    {
+        esc += format("\\%03o", c);
+    }
+    const std::string shp = dim > 0 ? format(" tensor_shape { dim { size: %d } }", dim) : "";
+    return "node { name: \"" + name + "\" op: \"Const\" attr { key: \"value\" value { "
+           "tensor { dtype: " + std::string(dt) + shp + " tensor_content: \"" + esc +
+           "\" } } } }\n";
+}
+
+TEST(Test_TensorFlow_Importer, tf_graph_simplifier_sort_control_inputs)
+{
+    struct DiagGuard
+    {
+        DiagGuard()
+        {
+            enableModelDiagnostics(true);
+            skipModelImport(true);
+        }
+        ~DiagGuard()
+        {
+            enableModelDiagnostics(false);
+            skipModelImport(false);
+        }
+    } guard;
+
+    // Merge with both data and multiple control dependencies: listed before producers
+    // so combined data+control counting would release "m" before "d".
+    const std::string mergePbtxt =
+        "node { name: \"x\" op: \"Placeholder\" attr { key: \"dtype\" value { type: DT_FLOAT } } }\n"
+        "node { name: \"m\" op: \"Merge\" input: \"a\" input: \"b:0\" input: \"^c\" input: \"^d\" }\n"
+        "node { name: \"d\" op: \"Relu\" input: \"x\" }\n"
+        "node { name: \"c\" op: \"Relu\" input: \"x\" }\n"
+        "node { name: \"b\" op: \"Relu\" input: \"x\" }\n"
+        "node { name: \"a\" op: \"Relu\" input: \"x\" }\n";
+    Net mergeNet = readNetFromTensorflow(0, 0, mergePbtxt.c_str(), mergePbtxt.size());
+    const int mId = mergeNet.getLayerId("m");
+    EXPECT_GT(mId, 0);
+    EXPECT_LT(mergeNet.getLayerId("c"), mId);
+    EXPECT_LT(mergeNet.getLayerId("d"), mId);
+    EXPECT_TRUE(mergeNet.getLayerId("a") < mId || mergeNet.getLayerId("b") < mId);
+
+    // Control-only NoOp plus a text-config Merge referencing a dropped Const and empty input.
+    const std::string noopPbtxt =
+        "node { name: \"x\" op: \"Placeholder\" attr { key: \"dtype\" value { type: DT_FLOAT } } }\n"
+        "node { name: \"nop\" op: \"NoOp\" input: \"^a\" }\n"
+        "node { name: \"m\" op: \"Merge\" input: \"\" input: \"a\" input: \"^dropped_const\" }\n"
+        "node { name: \"a\" op: \"Relu\" input: \"x\" }\n";
+    Net noopNet = readNetFromTensorflow(0, 0, noopPbtxt.c_str(), noopPbtxt.size());
+    EXPECT_LT(noopNet.getLayerId("a"), noopNet.getLayerId("nop"));
+    EXPECT_LT(noopNet.getLayerId("a"), noopNet.getLayerId("m"));
+}
+
+TEST(Test_TensorFlow_Importer, tf_graph_simplifier_identity_and_tensor_content)
+{
+    const std::string ph =
+        "node { name: \"x\" op: \"Placeholder\" attr { key: \"dtype\" value { type: DT_FLOAT } } }\n";
+
+    // Chained Identity port resolution (id2 <- id1:0) and control input on Relu.
+    const std::string chainPbtxt = ph +
+        "node { name: \"id1\" op: \"Identity\" input: \"x\" }\n"
+        "node { name: \"id2\" op: \"Identity\" input: \"id1:0\" }\n"
+        "node { name: \"y\" op: \"Relu\" input: \"id2:0\" input: \"^id2:0\" }\n";
+    normAssert(makeTfFloatMat({0, 0, 3}), runTfGraph(chainPbtxt, makeTfFloatMat({-2, 0, 3})));
+
+    // Control-edge preservation across Identity removal (with and without :0 port suffix).
+    const Mat inp2 = makeTfFloatMat({-2, 3});
+    for (const char* sfx : {"", ":0"})
+    {
+        SCOPED_TRACE(std::string("Identity") + sfx);
+        const std::string pre = ph + "node { name: \"id\" op: \"Identity\" input: \"x\" }\n";
+        const std::string ok = pre +
+            "node { name: \"sum\" op: \"Add\" input: \"x\" input: \"id" + std::string(sfx) + "\" }\n";
+        normAssert(inp2 * 2.f, runTfGraph(ok, inp2, true, "x"));
+
+        const std::string bad = pre +
+            "node { name: \"sum\" op: \"Add\" input: \"x\" input: \"^id" + std::string(sfx) + "\" }\n";
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(
+            readNetFromTensorflow(0, 0, bad.c_str(), bad.size()), "Input layer not found: ^x");
+    }
+
+    // Per-dtype tensor_content decoding and alignment checks in getTensorContentRef_.
+    auto biasG = [&](const char* dt, const std::string& raw) {
+        return ph + tfPbtxtConst("b", dt, raw, 1) +
+               "node { name: \"y\" op: \"BiasAdd\" input: \"x\" input: \"b\" }\n";
+    };
+    auto reshapeG = [&](const std::string& raw) {
+        return ph + tfPbtxtConst("s", "DT_INT32", raw, 2) +
+               "node { name: \"y\" op: \"Reshape\" input: \"x\" input: \"s\" }\n";
+    };
+    auto resizeG = [&](const std::string& raw) {
+        return ph + tfPbtxtConst("f0", "DT_DOUBLE", raw) + tfPbtxtConst("f1", "DT_DOUBLE", raw) +
+               "node { name: \"y\" op: \"ResizeBilinear\" input: \"x\" input: \"f0\" input: \"f1\" }\n";
+    };
+
+    const std::string f1 = tfRawBytes<float>({1.f});
+    const std::string h1("\x00\x3c", 2);
+    const std::string shp22 = tfRawBytes<int32_t>({2, 2});
+    const std::string dHalf = tfRawBytes<double>({0.5});
+    const Mat inp4 = makeTfFloatMat({-2, 0, 3, 7});
+    normAssert(inp4 + 1.f, runTfGraph(biasG("DT_FLOAT", f1), inp4));
+    normAssert(inp4 + 1.f, runTfGraph(biasG("DT_HALF", h1), inp4));
+    normAssert(inp4.reshape(1, 2), runTfGraph(reshapeG(shp22), inp4));
+    normAssert(makeTfFloatMat({1}, {1, 1, 1, 1}),
+               runTfGraph(resizeG(dHalf), makeTfFloatMat({1, 2, 3, 4}, {1, 1, 2, 2})));
+
+    const BadTfGraphCase badContent[] = {
+        {biasG("DT_FLOAT", f1 + f1.substr(0, 2)), "content.size() % sizeof(float) == 0"},
+        {biasG("DT_HALF", h1 + h1.substr(0, 1)), "content.size() % kHalfSize == 0"},
+        {reshapeG(shp22.substr(0, 7)), "content.size() % sizeof(int32_t) == 0"},
+        {resizeG(dHalf + dHalf.substr(0, 4)), "content.size() % sizeof(double) == 0"},
+    };
+    for (const auto& c : badContent)
+    {
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(
+            readNetFromTensorflow(0, 0, c.graph.c_str(), c.graph.size()), c.msg);
+    }
+}
+
+// Minimal binary GraphDef helpers: TFImporter::populateNet() runs removePhaseSwitches()
+// and simplifySubgraphs() only on binary .pb inputs (netTxtSize == 0).
+static std::string tfPbVarint(uint64_t v)
+{
+    std::string out;
+    do
+    {
+        out.push_back((char)((v & 0x7fu) | (v >= 0x80u ? 0x80u : 0u)));
+        v >>= 7;
+    }
+    while (v);
+    return out;
+}
+
+static std::string tfPbBytes(int field, const std::string& data)
+{
+    return tfPbVarint(((uint64_t)field << 3) | 2u) + tfPbVarint(data.size()) + data;
+}
+
+static std::string tfPbAttrT(const std::string& key, int dt)
+{
+    return tfPbBytes(5, tfPbBytes(1, key) + tfPbBytes(2, tfPbVarint(6u << 3) + tfPbVarint((uint64_t)dt)));
+}
+
+static std::string tfPbVal(int dt, const std::vector<int>& dims, const std::string& raw)
+{
+    std::string shape;
+    for (int d : dims)
+    {
+        shape += tfPbBytes(2, tfPbVarint(1u << 3) + tfPbVarint((uint64_t)d));
+    }
+    const std::string tensor = tfPbVarint(1u << 3) + tfPbVarint((uint64_t)dt) +
+                               tfPbBytes(2, shape) +
+                               (raw.empty() ? std::string() : tfPbBytes(4, raw));
+    return tfPbBytes(5, tfPbBytes(1, "value") + tfPbBytes(2, tfPbBytes(8, tensor)));
+}
+
+static std::string tfPbNode(const std::string& name, const std::string& op,
+                            const std::vector<std::string>& inputs = {},
+                            const std::string& attrs = "")
+{
+    std::string body = tfPbBytes(1, name) + tfPbBytes(2, op);
+    for (const auto& in : inputs)
+    {
+        body += tfPbBytes(3, in);
+    }
+    return tfPbBytes(1, body + attrs);
+}
+
+TEST(Test_TensorFlow_Importer, tf_graph_simplifier_subgraphs_and_switches)
+{
+    const std::string tF = tfPbAttrT("T", 1);
+    const std::string tI = tfPbAttrT("T", 3);
+    const std::string phX = tfPbNode("x", "Placeholder", {}, tfPbAttrT("dtype", 1));
+    auto pbConst = [](const std::string& n, int dt, const std::vector<int>& dims,
+                      const std::string& raw) {
+        return tfPbNode(n, "Const", {}, tfPbVal(dt, dims, raw));
+    };
+    auto pbSlice = [&](const std::string& p, int b, int e) {
+        const std::string idx = tI + tfPbAttrT("Index", 3);
+        return pbConst(p + "b", 3, {1}, tfRawBytes<int32_t>({b})) +
+               pbConst(p + "e", 3, {1}, tfRawBytes<int32_t>({e})) +
+               pbConst(p + "s", 3, {1}, tfRawBytes<int32_t>({1})) +
+               tfPbNode(p, "StridedSlice", {"shape", p + "b", p + "e", p + "s"}, idx);
+    };
+
+    // removePhaseSwitches: Switch port/control rewiring and NoOp(^x:0) BFS lookup.
+    const Mat inp2 = makeTfFloatMat({-2, 3});
+    for (const char* sfx : {"", ":0"})
+    {
+        SCOPED_TRACE(std::string("Switch") + sfx);
+        const std::string pre = phX +
+            tfPbNode("p", "Placeholder", {}, tfPbAttrT("dtype", 10)) +
+            tfPbNode("s", "Switch", {"x", "p"}, tF) +
+            tfPbNode("nop", "NoOp", {"^x:0"});
+        const std::string ok = pre + tfPbNode("sum", "Add", {"x", std::string("s") + sfx}, tF);
+        normAssert(inp2 * 2.f, runTfGraph(ok, inp2, false, "x"));
+        const std::string bad = pre + tfPbNode("sum", "Add", {"x", std::string("^s") + sfx}, tF);
+        EXPECT_THROW(readNetFromTensorflow(bad.data(), bad.size()), cv::Exception);
+    }
+
+    // TFNodeWrapper::getNumInputs() + ReshapeKerasSubgraph and ResizeBilinearSubgraphDown.
+    auto kerasReshape = [&](const std::string& in, const std::string& d0Attr) {
+        return tfPbNode("shape", "Shape", {in}, tF) +
+               pbSlice("ss", 0, 1) +
+               tfPbNode("d0", "Const", {}, d0Attr) +
+               pbConst("d1", 3, {}, tfRawBytes<int32_t>({2})) +
+               pbConst("d2", 3, {}, tfRawBytes<int32_t>({3})) +
+               tfPbNode("pack", "Pack", {"ss", "d0", "d1", "d2"}, tI) +
+               tfPbNode("reshape", "Reshape", {in, "pack"}, tF);
+    };
+    auto resizeDown = [&](const std::string& fAttr) {
+        std::string g = phX + tfPbNode("shape", "Shape", {"x"}, tF);
+        for (int i = 0; i < 2; ++i)
+        {
+            const std::string s = i ? "1" : "0";
+            g += pbSlice("ss" + s, 1 + i, 2 + i) +
+                 tfPbNode("f" + s, "Const", {}, fAttr) +
+                 tfPbNode("c" + s, "Cast", {"ss" + s}) +
+                 tfPbNode("d" + s, "RealDiv", {"c" + s, "f" + s}, tfPbAttrT("T", 2)) +
+                 tfPbNode("r" + s, "Cast", {"d" + s});
+        }
+        return g + tfPbNode("sz", "Pack", {"r0", "r1"}, tI) +
+               tfPbNode("rz", "ResizeBilinear", {"x", "sz"}, tF);
+    };
+
+    const std::string okR = phX +
+        tfPbNode("id", "Identity", {"x"}, tF) +
+        tfPbNode("relu", "Relu", {"x", "^id"}, tF) +
+        kerasReshape("relu", tfPbVal(3, {}, tfRawBytes<int32_t>({1})));
+    Net rnet = readNetFromTensorflow(okR.data(), okR.size());
+    EXPECT_EQ(rnet.getLayerId("pack"), -1);
+    EXPECT_GT(rnet.getLayerId("reshape"), 0);
+    normAssert(makeTfFloatMat({0, 3, 3, 3, 3, 3}, {1, 3, 1, 2}),
+               runTfNet(rnet, makeTfFloatMat({-2, 3, 3, 3, 3, 3}, {1, 1, 2, 3})));
+
+    const std::string d22 = tfRawBytes<double>({2.0, 2.0});
+    normAssert(makeTfFloatMat({1}, {1, 1, 1, 1}),
+               runTfGraph(resizeDown(tfPbVal(2, {}, d22.substr(0, 8))),
+                          makeTfFloatMat({1, 2, 3, 4}, {1, 1, 2, 2}), false));
+
+    const BadTfGraphCase badSub[] = {
+        {phX + kerasReshape("x", tfPbAttrT("dtype", 3)), "find(\"value\")"},
+        {phX + kerasReshape("x", tfPbVal(3, {2}, tfRawBytes<int32_t>({2, 2}))), "'dimMat.total()' is 2"},
+        {phX + kerasReshape("x", tfPbVal(1, {}, tfRawBytes<float>({1.f}))), "CV_32SC1"},
+        {resizeDown(tfPbAttrT("dtype", 2)), "find(\"value\")"},
+        {resizeDown(tfPbVal(2, {2}, d22)), "'factorMat.total()' is 2"},
+        {resizeDown(tfPbVal(1, {}, tfRawBytes<float>({2.f}))), "CV_64FC1"},
+    };
+    for (const auto& c : badSub)
+    {
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(readNetFromTensorflow(c.graph.data(), c.graph.size()), c.msg);
+    }
+}
+
+TEST(Test_TensorFlow_Importer, tf_graph_simplifier_relu6_bounds)
+{
+    const std::string tF = tfPbAttrT("T", 1);
+    auto fAttr = [](float v) {
+        return tfPbVal(1, {}, tfRawBytes<float>({v}));
+    };
+    auto mk = [&](const std::string& maxA, const std::string& clipA) {
+        return tfPbNode("x", "Placeholder", {}, tfPbAttrT("dtype", 1)) +
+               tfPbNode("relu", "Relu", {"x"}, tF) +
+               tfPbNode("max_v", "Const", {}, maxA) +
+               tfPbNode("clip_v", "Const", {}, clipA) +
+               tfPbNode("min", "Minimum", {"relu", "max_v"}, tF) +
+               tfPbNode("max", "Maximum", {"min", "clip_v"}, tF);
+    };
+    const Mat inp = makeTfFloatMat({-2, 0, 3, 7});
+    struct BoundCase
+    {
+        float maxV;
+        float clipV;
+        bool fused;
+        Mat exp;
+    };
+    const BoundCase cases[] = {
+        {6.f, 0.f, true, makeTfFloatMat({0, 0, 3, 6})},
+        {6.f, 1.f, false, makeTfFloatMat({1, 1, 3, 6})},
+        {6.f, -1.f, false, makeTfFloatMat({0, 0, 3, 6})},
+        {5.f, 0.f, false, makeTfFloatMat({0, 0, 3, 5})},
+    };
+    for (const auto& c : cases)
+    {
+        const std::string g = mk(fAttr(c.maxV), fAttr(c.clipV));
+        Net n = readNetFromTensorflow(g.data(), g.size());
+        EXPECT_EQ(n.getLayerId("relu") == -1, c.fused);
+        normAssert(c.exp, runTfNet(n, inp));
+    }
+
+    const BadTfGraphCase bad[] = {
+        {mk(fAttr(6.f), tfPbAttrT("dtype", 1)), "Input [clip_v]"},
+        {mk(tfPbAttrT("dtype", 1), fAttr(0.f)), "Input [max_v]"},
+        {mk(tfPbVal(2, {}, tfRawBytes<double>({6.0})), fAttr(0.f)), "CV_32FC1"},
+        {mk(tfPbVal(1, {2}, tfRawBytes<float>({6.f, 5.f})), fAttr(0.f)), "'maxValue.total()' is 2"},
+    };
+    for (const auto& c : bad)
+    {
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(readNetFromTensorflow(c.graph.data(), c.graph.size()), c.msg);
+    }
+}
+
 }
