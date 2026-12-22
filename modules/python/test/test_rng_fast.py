@@ -14,6 +14,9 @@ class rng_fast_test(NewOpenCVTests):
         self.assertEqual([a.next() for _ in range(40)], [b.next() for _ in range(40)])
         self.assertNotEqual(cv.RNGFast(11).next(), cv.RNGFast(12).next())
 
+    def test_64bit_seed(self):
+        self.assertNotEqual(cv.RNGFast(2**64 - 1).next(), cv.RNGFast(2**32 - 1).next())
+
     def test_fill_in_place_and_reseed(self):
         rng = cv.RNGFast(3)
         first = np.empty((37, 29, 3), np.float32)

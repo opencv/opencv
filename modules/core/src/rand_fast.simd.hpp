@@ -26,6 +26,10 @@ FillFastFunc getFillFastFunc();
 #if defined(__clang__)
 #pragma clang fp contract(off)
 #endif
+// MSVC before 2022 contracts under the default /fp:precise, intrinsics included.
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma fp_contract(off)
+#endif
 
 using namespace rngfast;
 
