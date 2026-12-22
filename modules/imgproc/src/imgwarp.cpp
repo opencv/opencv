@@ -783,9 +783,9 @@ struct RemapBilinearVecC1<T, float>
 };
 
 #if CV_TRY_AVX2
-static RemapBilinearHalfRGBFunc getRemapBilinearHalfRGB(bool relative)
+static RemapBilinearHalfFunc getRemapBilinearHalf(int cn, bool relative)
 {
-    CV_CPU_DISPATCH(getRemapBilinearHalfRGB_, (relative), CV_CPU_DISPATCH_MODES_ALL);
+    CV_CPU_DISPATCH(getRemapBilinearHalf_, (cn, relative), CV_CPU_DISPATCH_MODES_ALL);
 }
 #endif
 
@@ -911,7 +911,7 @@ static void remapBilinear( const Mat& _src, Mat& _dst, const Mat& _xy,
 #if CV_TRY_AVX2
                     if constexpr (std::is_same_v<T, hfloat> && std::is_same_v<AT, float>)
                     {
-                        static const auto kernel = getRemapBilinearHalfRGB(isRelative);
+                        static const auto kernel = getRemapBilinearHalf(3, isRelative);
                         if (kernel)
                         {
                             kernel(S0, sstep, D, XY + 2*dx, FXY + dx, wtab, X1 - dx, subOffset);
@@ -937,6 +937,19 @@ static void remapBilinear( const Mat& _src, Mat& _dst, const Mat& _xy,
                     }
                 }
                 else if( cn == 4 )
+                {
+#if CV_TRY_AVX2
+                    if constexpr (std::is_same_v<T, hfloat> && std::is_same_v<AT, float>)
+                    {
+                        static const auto kernel = getRemapBilinearHalf(4, isRelative);
+                        if (kernel)
+                        {
+                            kernel(S0, sstep, D, XY + 2*dx, FXY + dx, wtab, X1 - dx, subOffset);
+                            D += (X1 - dx)*4;
+                            dx = X1;
+                        }
+                    }
+#endif
                     for( ; dx < X1; dx++, D += 4 )
                     {
                         int sx = XY[dx*2]+(isRelative ? (_offset.x+dx) : 0), sy = XY[dx*2+1]+off_y;
@@ -949,6 +962,7 @@ static void remapBilinear( const Mat& _src, Mat& _dst, const Mat& _xy,
                         t1 = S[3]*w[0] + S[7]*w[1] + S[sstep+3]*w[2] + S[sstep+7]*w[3];
                         D[2] = castOp(t0); D[3] = castOp(t1);
                     }
+                }
                 else
                     for( ; dx < X1; dx++, D += cn )
                     {

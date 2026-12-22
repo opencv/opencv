@@ -21,9 +21,9 @@ typedef void (*ImgWarpFunc)(const float* x, const float* y, int len,
 
 ImgWarpFunc getImgWarpFunc(int type, int interpolation);
 
-using RemapBilinearHalfRGBFunc = void (*)(const hfloat* src, size_t step, hfloat* dst,
-                                          const short* xy, const ushort* fractions,
-                                          const float* weights, int length, const Point& offset);
+using RemapBilinearHalfFunc = void (*)(const hfloat* src, size_t step, hfloat* dst,
+                                       const short* xy, const ushort* fractions,
+                                       const float* weights, int length, const Point& offset);
 
 using RemapLanczosHalfRGBFunc = void (*)(const hfloat* src, size_t step, const float* weights, hfloat* dst);
 
