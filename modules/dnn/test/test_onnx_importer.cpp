@@ -3577,7 +3577,7 @@ namespace onnx_fixture {
 
 // A minimal protobuf encoder for the ONNX messages these models need. Field numbers follow
 // ONNX's ModelProto, GraphProto, NodeProto, TensorProto, ValueInfoProto and OperatorSetIdProto.
-enum { FLOAT = 1, INT8 = 3, INT64 = 7 };
+enum { FLOAT = 1, UINT8 = 2, INT8 = 3, INT32 = 6, INT64 = 7, FLOAT16 = 10, DOUBLE = 11 };
 
 static std::string varint(uint64_t value)
 {
@@ -3802,6 +3802,107 @@ static void expectONNXScaleImportRejected(const onnx_fixture::Model& model, cons
     catch (const cv::Exception& e)
     {
         EXPECT_NE(std::string(e.what()).find(reason), std::string::npos) << e.what();
+    }
+}
+
+static std::string makeCumSumModel(const std::vector<std::string>& inputs,
+                                   const std::string& axisInit = std::string(),
+                                   const std::string& constAxis = std::string())
+{
+    using namespace onnx_fixture;
+    Model m;
+    m.opType = "CumSum"; m.graphName = "cumsum";
+    m.nodeInputs = inputs;
+    if (!axisInit.empty())
+        m.initializers.emplace_back("axis", axisInit);
+    m.inputName = "x"; m.outputName = "y";
+    m.inputType = m.outputType = FLOAT;
+    m.inputDims = m.outputDims = {2, 3};
+    if (constAxis.empty())
+        return serialize(m);
+    const std::string attr = bytesField(1, "value") + bytesField(5, constAxis) + varintField(20, 4);
+    return serialize(m, {
+        node("Constant", {}, "axis", "const_axis") + bytesField(5, attr),
+        node("CumSum", inputs, "y", "cumsum"),
+    });
+}
+
+TEST(Test_ONNX_Importer, CumSumInputAndAxisBounds)
+{
+    using namespace onnx_fixture;
+    const struct {
+        const char* name;
+        std::vector<std::string> inputs;
+        std::string axisInit, constAxis;
+        const char* reason;
+    } cases[] = {
+        {"one_input", {"x"}, "", "", "CumSum requires 2 inputs"},
+        {"zero_inputs", {}, "", "", "CumSum requires 2 inputs"},
+        {"three_inputs", {"x", "axis", "axis"},
+            tensor("axis", {}, INT32, "") + varintField(5, 1), "",
+            "CumSum requires 2 inputs"},
+        {"axis_int8", {"x", "axis"}, tensor("axis", {1}, INT8, bytes({0})), "",
+            "CumSum axis must have CV_32S type"},
+        {"axis_uint8", {"x", "axis"}, tensor("axis", {1}, UINT8, bytes({0})), "",
+            "CumSum axis must have CV_32S type"},
+        {"axis_float", {"x", "axis"}, tensor("axis", {1}, FLOAT, floats({0.f})), "",
+            "CumSum axis must have CV_32S type"},
+        {"axis_float16", {"x", "axis"}, tensor("axis", {1}, FLOAT16, bytes({0, 0})), "",
+            "CumSum axis must have CV_32S type"},
+        {"axis_double", {"x", "axis"}, tensor("axis", {1}, DOUBLE, bytes({0, 0, 0, 0, 0, 0, 0, 0})), "",
+            "CumSum axis must have CV_32S type"},
+        {"axis_const_node_int8", {"x", "axis"}, "", tensor("", {1}, INT8, bytes({0})),
+            "CumSum axis must have CV_32S type"},
+    };
+    for (const auto& tc : cases)
+    {
+        SCOPED_TRACE(tc.name);
+        const std::string model = makeCumSumModel(tc.inputs, tc.axisInit, tc.constAxis);
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(readNetFromONNX(model.data(), model.size()), tc.reason);
+    }
+}
+
+TEST(Test_ONNX_Importer, CumSumValidControls)
+{
+    using namespace onnx_fixture;
+    const Mat inp = (Mat_<float>(2, 3) << 1.f, 2.f, 3.f, 4.f, 5.f, 6.f);
+    const Mat expectedAxis0 = (Mat_<float>(2, 3) << 1.f, 2.f, 3.f, 5.f, 7.f, 9.f);
+    const Mat expectedAxis1 = (Mat_<float>(2, 3) << 1.f, 3.f, 6.f, 4.f, 9.f, 15.f);
+
+    const struct {
+        const char* name;
+        std::string model;
+        const Mat* expected;
+    } cases[] = {
+        {"int32_scalar_axis1",
+            makeCumSumModel({"x", "axis"}, tensor("axis", {}, INT32, "") + varintField(5, 1)),
+            &expectedAxis1},
+        {"int64_scalar_axis1",
+            makeCumSumModel({"x", "axis"}, tensor("axis", {}, INT64, "") + varintField(7, 1)),
+            &expectedAxis1},
+        {"int32_1d_axis0",
+            makeCumSumModel({"x", "axis"}, tensor("axis", {1}, INT32, "") + varintField(5, 0)),
+            &expectedAxis0},
+        {"int64_1d_neg_axis",
+            makeCumSumModel({"x", "axis"}, tensor("axis", {1}, INT64, "") + varintField(7, -1)),
+            &expectedAxis1},
+        {"int64_3d_shape_axis1",
+            makeCumSumModel({"x", "axis"}, tensor("axis", {1, 1, 1}, INT64, "") + varintField(7, 1)),
+            &expectedAxis1},
+        {"const_node_int64_axis1",
+            makeCumSumModel({"x", "axis"}, "", tensor("", {}, INT64, "") + varintField(7, 1)),
+            &expectedAxis1},
+    };
+    for (const auto& tc : cases)
+    {
+        SCOPED_TRACE(tc.name);
+        Net net = readNetFromONNX(tc.model.data(), tc.model.size());
+        net.setPreferableBackend(DNN_BACKEND_OPENCV);
+        net.setPreferableTarget(DNN_TARGET_CPU);
+        net.setInput(inp);
+        const Mat out = net.forward();
+        ASSERT_EQ(shape(*tc.expected), shape(out));
+        normAssert(*tc.expected, out, "", 0.0, 0.0);
     }
 }
 
