@@ -997,6 +997,15 @@ void Subdiv2D::getVoronoiFacetList(const std::vector<int>& idx,
     facetCenters.clear();
 
     std::vector<Point2f> buf;
+    std::vector<Point2d> poly, clipped;
+
+    // box around the outer vertices, in the orientation of the other facets
+    Point2d boxMin = vtx[1].pt, boxMax = vtx[1].pt;
+    for( int j = 2; j <= 3; j++ )
+    {
+        boxMin.x = std::min(boxMin.x, (double)vtx[j].pt.x); boxMin.y = std::min(boxMin.y, (double)vtx[j].pt.y);
+        boxMax.x = std::max(boxMax.x, (double)vtx[j].pt.x); boxMax.y = std::max(boxMax.y, (double)vtx[j].pt.y);
+    }
 
     size_t i, total;
     if( idx.empty() )
@@ -1010,16 +1019,61 @@ void Subdiv2D::getVoronoiFacetList(const std::vector<int>& idx,
 
         if( vtx[k].isfree() || vtx[k].isvirtual() )
             continue;
-        int edge = rotateEdge(vtx[k].firstEdge, 1), t = edge;
 
-        // gather points
-        buf.clear();
-        do
+        bool onHull = false;
+        int e = vtx[k].firstEdge;
+        if( k > 3 )
         {
-            buf.push_back(vtx[edgeOrg(t)].pt);
-            t = getEdge( t, NEXT_AROUND_LEFT );
+            do
+            {
+                onHull = onHull || edgeDst(e) <= 3;
+                e = getEdge( e, NEXT_AROUND_ORG );
+            }
+            while( e != vtx[k].firstEdge );
         }
-        while( t != edge );
+
+        buf.clear();
+        if( onHull )
+        {
+            // The facet is unbounded, and the outer vertices are at infinity in the triangulation,
+            // so cut the box by the bisector with each real neighbour instead.
+            const Point2d c = vtx[k].pt;
+            poly.assign({ boxMin, Point2d(boxMax.x, boxMin.y), boxMax, Point2d(boxMin.x, boxMax.y) });
+            do
+            {
+                const int w = edgeDst(e);
+                e = getEdge( e, NEXT_AROUND_ORG );
+                if( w <= 3 )
+                    continue;
+                const Point2d d = Point2d(vtx[w].pt) - c;
+                const double lim = 0.5 * d.dot(d);
+                clipped.clear();
+                for( size_t j = 0; j < poly.size(); j++ )
+                {
+                    const Point2d& p = poly[j];
+                    const Point2d& q = poly[(j + 1) % poly.size()];
+                    const double fp = d.dot(p - c) - lim, fq = d.dot(q - c) - lim;
+                    if( fp <= 0 )
+                        clipped.push_back(p);
+                    if( (fp < 0 && fq > 0) || (fp > 0 && fq < 0) )
+                        clipped.push_back(p + (q - p) * (fp / (fp - fq)));
+                }
+                poly.swap(clipped);
+            }
+            while( e != vtx[k].firstEdge );
+            for( const Point2d& p : poly )
+                buf.push_back(Point2f((float)p.x, (float)p.y));
+        }
+        else
+        {
+            int edge = rotateEdge(vtx[k].firstEdge, 1), t = edge;
+            do
+            {
+                buf.push_back(vtx[edgeOrg(t)].pt);
+                t = getEdge( t, NEXT_AROUND_LEFT );
+            }
+            while( t != edge );
+        }
 
         facetList.push_back(buf);
         facetCenters.push_back(vtx[k].pt);

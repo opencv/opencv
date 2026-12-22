@@ -121,10 +121,10 @@ TEST(Imgproc_Subdiv2D, rect2f_edge_cases)
 // #16763: the outer triangle must not cut off triangles on the convex hull.
 // 0: uniform points, 1: points by the right edge, 2: points at the top, far from the queries.
 typedef testing::TestWithParam<int> Imgproc_Subdiv2D_Hull;
-TEST_P(Imgproc_Subdiv2D_Hull, triangles_and_nearest)
+TEST_P(Imgproc_Subdiv2D_Hull, triangles_nearest_facets)
 {
     const int mode = GetParam();
-    RNG rng(16763 + mode);
+    RNG& rng = theRNG();
     for (int iter = 0; iter < 100; iter++)
     {
         const int w = rng.uniform(100, 1000), h = rng.uniform(100, 1000);
@@ -155,6 +155,25 @@ TEST_P(Imgproc_Subdiv2D_Hull, triangles_and_nearest)
             for (const Point2f& p : pts)
                 best = std::min(best, cv::norm(p - query));
             ASSERT_NEAR(best, cv::norm(nearest - query), 1e-3) << "iter " << iter << ", query " << query;
+        }
+
+        // a facet vertex is not closer to another site, and the facet of the nearest site contains the query
+        std::vector<std::vector<Point2f> > facets;
+        std::vector<Point2f> centers;
+        subdiv.getVoronoiFacetList(std::vector<int>(), facets, centers);
+        for (size_t i = 0; i < facets.size(); i++)
+            for (const Point2f& v : facets[i])
+                for (const Point2f& c : centers)
+                    ASSERT_LE(cv::norm(v - centers[i]), cv::norm(v - c) * (1 + 1e-3))
+                        << "iter " << iter << ", facet of " << centers[i] << ", vertex " << v;
+        for (int q = 0; q < 10; q++)
+        {
+            const Point2f query((float)rng.uniform(-w, 2 * w), (float)rng.uniform(-h, 2 * h));
+            size_t best = 0;
+            for (size_t i = 1; i < centers.size(); i++)
+                if (cv::norm(centers[i] - query) < cv::norm(centers[best] - query))
+                    best = i;
+            ASSERT_GE(pointPolygonTest(facets[best], query, true), -1e-2) << "iter " << iter << ", query " << query;
         }
     }
 }
