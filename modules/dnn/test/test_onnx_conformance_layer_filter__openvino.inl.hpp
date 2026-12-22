@@ -125,6 +125,10 @@ CASE(test_affine_grid_2d_align_corners)
     SKIP;
 CASE(test_affine_grid_2d_align_corners_expanded)
     SKIP;
+CASE(test_ai_onnx_ml_array_feature_extractor)
+    SKIP;
+CASE(test_ai_onnx_ml_binarizer)
+    SKIP;
 CASE(test_and2d)
     // no filter
 CASE(test_and3d)
@@ -3734,6 +3738,8 @@ CASE(test_causal_conv_with_state_kernel_size_one_expanded)
 CASE(test_causal_conv_with_state_short_input_no_past_state_expanded)
     SKIP;
 CASE(test_causal_conv_with_state_silu_expanded)
+    SKIP;
+CASE(test_causal_conv_with_state_silu_fp16_expanded)
     SKIP;
 CASE(test_causal_conv_with_state_silu_with_past_state_expanded)
     SKIP;

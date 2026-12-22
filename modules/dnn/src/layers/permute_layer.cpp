@@ -238,79 +238,6 @@ public:
 #endif
     }
 
-    template <class T>
-    class PermuteInvoker : public ParallelLoopBody
-    {
-    public:
-        const Mat* inp;
-        Mat* out;
-        const std::vector<size_t>* order;
-        int nstripes;
-
-        static void run(const Mat& inp, Mat& out, const std::vector<size_t>& order, int nstripes)
-        {
-            PermuteInvoker p;
-            p.inp = &inp;
-            p.out = &out;
-            p.order = &order;
-            p.nstripes = nstripes;
-
-            CV_Assert( out.size[0] == inp.size[order[0]] &&
-                      out.size[1] == inp.size[order[1]] &&
-                      out.size[2] == inp.size[order[2]] &&
-                      out.size[3] == inp.size[order[3]]);
-
-            parallel_for_(Range(0, nstripes), p, nstripes);
-        }
-
-        PermuteInvoker() : inp(0), out(0), order(0), nstripes(0) {}
-
-        void operator()(const Range& r) const CV_OVERRIDE
-        {
-            int n0 = out->size[0], n1 = out->size[1], n2 = out->size[2], n3 = out->size[3];
-
-            size_t orows = (size_t)n0*n1*n2;
-            size_t stripeSize = (orows + nstripes - 1)/nstripes;
-            size_t stripeStart = r.start*stripeSize;
-            size_t stripeEnd = std::min(r.end*stripeSize, orows);
-
-            const size_t esz = sizeof(T);
-            size_t ostep0 = out->step[0]/esz, ostep1 = out->step[1]/esz, ostep2 = out->step[2]/esz;
-            const size_t* ord = &order->at(0);
-            size_t istep0 = inp->step[ord[0]]/esz, istep1 = inp->step[ord[1]]/esz,
-            istep2 = inp->step[ord[2]]/esz, istep3 = inp->step[ord[3]]/esz;
-
-            size_t val = stripeStart;
-            int i2 = (int)(val % n2);
-            val /= n2;
-            int i1 = (int)(val % n1);
-            int i0 = (int)(val / n1);
-
-            const T* inptr_orig = inp->ptr<T>();
-            T* outptr_orig = out->ptr<T>();
-
-            for( size_t ofs = stripeStart; ofs < stripeEnd; ofs++ )
-            {
-                const T* inptr = inptr_orig + i0*istep0 + i1*istep1 + i2*istep2;
-                T* outptr = outptr_orig + i0*ostep0 + i1*ostep1 + i2*ostep2;
-
-                for( int i3 = 0; i3 < n3; i3++ )
-                    outptr[i3] = inptr[i3*istep3];
-
-                if( ++i2 >= n2 )
-                {
-                    i2 = 0;
-                    if( ++i1 >= n1 )
-                    {
-                        i1 = 0;
-                        if( ++i0 >= n0 )
-                            break;
-                    }
-                }
-            }
-        }
-    };
-
 #ifdef HAVE_OPENCL
     bool forward_ocl(InputArrayOfArrays inps, OutputArrayOfArrays outs, OutputArrayOfArrays internals)
     {
@@ -387,71 +314,13 @@ public:
         }
         else
         {
+            const std::vector<int> order(_order.begin(), _order.end());
             for (k = 0; k < ninputs; k++)
             {
                 CV_Assert(inputs[k].dims == _numAxes && inputs[k].size == inputs[0].size);
                 CV_Assert(outputs[k].dims == _numAxes && outputs[k].size == outputs[0].size);
 
-                switch (inputs[k].depth())
-                {
-                case CV_32F:
-                    forward_impl<float>(inputs[k], outputs[k]);
-                    break;
-                case CV_16F:
-                    forward_impl<int16_t>(inputs[k], outputs[k]);
-                    break;
-                case CV_32S:
-                    forward_impl<int32_t>(inputs[k], outputs[k]);
-                    break;
-                case CV_64S:
-                    forward_impl<int64_t>(inputs[k], outputs[k]);
-                    break;
-                case CV_8S:
-                    forward_impl<int8_t>(inputs[k], outputs[k]);
-                    break;
-                case CV_8U:
-                    forward_impl<uint8_t>(inputs[k], outputs[k]);
-                    break;
-                case CV_Bool:
-                    forward_impl<bool>(inputs[k], outputs[k]);
-                    break;
-                default:
-                    CV_Error(Error::BadDepth, "unsupported mat type");
-                }
-            }
-        }
-    }
-
-    template <class T>
-    void forward_impl(const Mat& inp, Mat& out)
-    {
-        const size_t* newStride = &_newStride[0];
-        const size_t* oldStride = &_oldStride[0];
-        const size_t* order = &_order[0];
-
-        CV_Assert(inp.isContinuous() && out.isContinuous());
-
-        if( _numAxes == 4 )
-        {
-            int nstripes = getNumThreads();
-            PermuteInvoker<T>::run(inp, out, _order, nstripes);
-        }
-        else
-        {
-            const T *srcData = inp.ptr<T>();
-            T *dstData = out.ptr<T>();
-
-            for (size_t i = 0; i < _count; ++i)
-            {
-                size_t oldPosition = 0;
-                size_t newPosition = i;
-
-                for (size_t j = 0; j < _numAxes; ++j)
-                {
-                    oldPosition += (newPosition / newStride[j]) * oldStride[order[j]];
-                    newPosition %= newStride[j];
-                }
-                dstData[i] = srcData[oldPosition];
+                cv::transpose(inputs[k], order, outputs[k]);
             }
         }
     }

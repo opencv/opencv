@@ -1206,6 +1206,10 @@ void setParameters (int flag, Ptr<Model> &params, EstimationMethod estimator, do
             params->setLocalOptimization(LocalOptimMethod ::LOCAL_OPTIM_INNER_LO);
             break;
         case USAC_FM_8PTS:
+            if (estimator != EstimationMethod::FUNDAMENTAL &&
+                estimator != EstimationMethod::FUNDAMENTAL8)
+                CV_Error(cv::Error::StsBadFlag,
+                         "USAC_FM_8PTS is valid only for the fundamental matrix!");
             params = Model::create(thr, EstimationMethod::FUNDAMENTAL8,SamplingMethod::SAMPLING_UNIFORM,
                     conf, max_iters,ScoreMethod::SCORE_METHOD_MSAC);
             params->setLocalOptimization(LocalOptimMethod ::LOCAL_OPTIM_INNER_LO);

@@ -246,7 +246,12 @@ struct CV_EXPORTS_W_SIMPLE DetectorParameters {
     /// range [0,1], eq (2) from paper. The parameter tau_i has a direct influence on the processing speed.
     CV_PROP_RW float minMarkerLengthRatioOriginalImg;
 
-    /// range [0,1], define the acceptable threshold when comparing the detected marker to the dictionary during marker identification.
+    /** @brief Maximum allowed difference between the observed and expected fractions of white pixels
+     * in a cell during marker identification (range [0,1], default 0.49).
+     *
+     * In a binary dictionary, a cell with exactly half its pixels white counts as an error for
+     * either bit at the default threshold. At 0.5 it matches either bit, which can increase false positives.
+     */
     CV_PROP_RW float validBitIdThreshold;
 };
 

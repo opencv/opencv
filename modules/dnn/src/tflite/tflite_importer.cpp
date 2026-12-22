@@ -426,7 +426,8 @@ void TFLiteImporter::populateNet()
     }
     if (newEngine)
     {
-        Ptr<Graph> curr_graph = netImpl->newGraph(subgraph->name()->str(), modelInputs, true);
+
+        Ptr<Graph> curr_graph = netImpl->newGraph(flatbuffers::GetString(subgraph->name()), modelInputs, true);
         curr_graph->setOutputs(modelOutputs);
         curr_graph->setProg(curProg);
 

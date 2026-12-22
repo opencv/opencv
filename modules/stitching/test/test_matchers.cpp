@@ -140,4 +140,50 @@ TEST(RangeMatcher, MatchesRangeOnly)
     EXPECT_DOUBLE_EQ(pairwise_matches[2].confidence, .0);
 }
 
+TEST(RangeMatcher, ClearsStalePairwiseMatches)
+{
+    std::vector<detail::ImageFeatures> features(3);
+    for (int i = 0; i < 3; ++i)
+    {
+        features[i].img_idx = i;
+        features[i].img_size = Size(64, 64);
+    }
+
+    std::vector<detail::MatchesInfo> pairwise_matches(9);
+    for (size_t i = 0; i < pairwise_matches.size(); ++i)
+    {
+        pairwise_matches[i].src_img_idx = static_cast<int>(i / 3);
+        pairwise_matches[i].dst_img_idx = static_cast<int>(i % 3);
+        pairwise_matches[i].confidence = 42.0;
+        pairwise_matches[i].num_inliers = 10;
+        pairwise_matches[i].H = Mat::eye(3, 3, CV_64F);
+    }
+
+    detail::BestOf2NearestRangeMatcher matcher(1);
+    matcher(features, pairwise_matches);
+
+    ASSERT_EQ(pairwise_matches.size(), size_t(9));
+    for (size_t i = 0; i < pairwise_matches.size(); ++i)
+    {
+        EXPECT_EQ(pairwise_matches[i].src_img_idx, -1) << "idx=" << i;
+        EXPECT_EQ(pairwise_matches[i].dst_img_idx, -1) << "idx=" << i;
+        EXPECT_DOUBLE_EQ(pairwise_matches[i].confidence, 0.0) << "idx=" << i;
+        EXPECT_EQ(pairwise_matches[i].num_inliers, 0) << "idx=" << i;
+        EXPECT_TRUE(pairwise_matches[i].H.empty()) << "idx=" << i;
+    }
+}
+
+TEST(FeaturesMatcher, RejectsNonSquareMask)
+{
+    std::vector<detail::ImageFeatures> features(3);
+    Mat bad_mask = Mat::ones(1, 3, CV_8U);
+
+    detail::BestOf2NearestMatcher full_matcher;
+    std::vector<detail::MatchesInfo> matches;
+    EXPECT_THROW(full_matcher(features, matches, bad_mask.getUMat(ACCESS_READ)), cv::Exception);
+
+    detail::BestOf2NearestRangeMatcher range_matcher(1);
+    EXPECT_THROW(range_matcher(features, matches, bad_mask.getUMat(ACCESS_READ)), cv::Exception);
+}
+
 }} // namespace
