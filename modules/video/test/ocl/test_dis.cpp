@@ -173,6 +173,31 @@ OCL_TEST(DenseOpticalFlow_DIS, small_frame_preserves_finest_scale_and_patch_size
     EXPECT_EQ(0.0, cvtest::norm(uLargeReused, uLargeFresh, NORM_INF));
 }
 
+// The OpenCL kernels always use mean normalization, so calc() must take the CPU path without it.
+// The brightness change between the frames makes the two results differ.
+OCL_TEST_F(DenseOpticalFlow_DIS_OCL, mean_normalization_off)
+{
+    Mat frame1(240, 320, CV_8UC1), frame2;
+    theRNG().fill(frame1, RNG::UNIFORM, 0, 200);
+    GaussianBlur(frame1, frame1, Size(7, 7), 1.5);
+    Mat warp(Matx23d(1.0, 0.0, 3.0, 0.0, 1.0, -2.0));
+    warpAffine(frame1, frame2, warp, frame1.size(), INTER_LINEAR, BORDER_REFLECT);
+    frame2 += Scalar(30);
+
+    Ptr<DISOpticalFlow> dis = DISOpticalFlow::create(DISOpticalFlow::PRESET_FAST);
+    dis->setUseMeanNormalization(false);
+    Mat cpuFlow;
+    OCL_OFF(dis->calc(frame1, frame2, cpuFlow));
+
+    UMat uFrame1, uFrame2, uFlow;
+    OCL_ON(
+        frame1.copyTo(uFrame1);
+        frame2.copyTo(uFrame2);
+        dis->calc(uFrame1, uFrame2, uFlow);
+    );
+    EXPECT_EQ(0.0, cvtest::norm(cpuFlow, uFlow, NORM_INF));
+}
+
 OCL_TEST_F(DenseOpticalFlow_DIS_OCL, uses_initial_flow)
 {
     Mat canvas(400, 480, CV_8UC1);

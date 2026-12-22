@@ -1886,7 +1886,7 @@ void DISOpticalFlowImpl::calc(InputArray I0, InputArray I1, InputOutputArray flo
     CV_Assert(I1.isContinuous());
 
     CV_OCL_RUN(flow.isUMat() &&
-               (patch_size == 8) && (use_spatial_propagation == true),
+               (patch_size == 8) && (use_spatial_propagation == true) && use_mean_normalization,
                ocl_calc(I0, I1, flow));
 
     Mat I0Mat = I0.getMat();
