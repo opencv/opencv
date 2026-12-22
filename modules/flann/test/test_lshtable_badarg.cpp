@@ -246,8 +246,6 @@ TEST(Flann_LshTable, narrow_features_1_to_7_bytes)
             EXPECT_EQ(0, gDists.at<int>(0, 0)) << "bytes=" << bytes << " keySize=" << keySize;
             EXPECT_EQ(0, memcmp(owned.ptr<unsigned char>(gIndices.at<int>(0, 0)), exactQuery.data(), static_cast<size_t>(bytes)));
 
-#if !CV_NEON
-            // On NEON, cvflann::Hamming<uchar> (used by flann::Index) loads 16-byte vectors directly.
             flann::Index index(features, flann::LshIndexParams(6, keySize, 1), cvflann::FLANN_DIST_HAMMING);
             Mat indices, dists;
             index.knnSearch(query, indices, dists, 1, flann::SearchParams());
@@ -255,7 +253,6 @@ TEST(Flann_LshTable, narrow_features_1_to_7_bytes)
             ASSERT_LT(indices.at<int>(0, 0), rows);
             EXPECT_EQ(0, dists.at<int>(0, 0)) << "bytes=" << bytes << " keySize=" << keySize;
             EXPECT_EQ(0, memcmp(owned.ptr<unsigned char>(indices.at<int>(0, 0)), exactQuery.data(), static_cast<size_t>(bytes)));
-#endif
         }
     }
 
