@@ -134,8 +134,8 @@ __kernel void warpPerspective(__global const uchar * srcptr, int src_step, int s
 
         int sx = convert_short_sat_rtn(X0);
         int sy = convert_short_sat_rtn(Y0);
-        float ay = Y0 - (CT)sy;
-        float ax = X0 - (CT)sx;
+        float ay = Y0 - floor(Y0);
+        float ax = X0 - floor(X0);
 
         WT v0 = (sx >= 0 && sx < src_cols && sy >= 0 && sy < src_rows) ?
             CONVERT_TO_WT(loadpix(srcptr + mad24(sy, src_step, src_offset + sx * pixsize))) : scalar;
@@ -182,8 +182,8 @@ __kernel void warpPerspective(__global const uchar * srcptr, int src_step, int s
 
         int sx = convert_short_sat_rtn(X0);
         int sy = convert_short_sat_rtn(Y0);
-        float ax = X0 - (float)sx;
-        float ay = Y0 - (float)sy;
+        float ax = X0 - floor(X0);
+        float ay = Y0 - floor(Y0);
 
         sx--;
         sy--;
