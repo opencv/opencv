@@ -76,6 +76,7 @@ endif()
 unset(__ort_hint_roots)
 
 macro(detect_onxxrt_ep filename dir have_ep_var)
+    unset(${have_ep_var}_INCLUDE CACHE)
     find_path(${have_ep_var}_INCLUDE ${filename} ${dir} CMAKE_FIND_ROOT_PATH_BOTH)
     if(${have_ep_var}_INCLUDE)
        set(${have_ep_var} TRUE)
