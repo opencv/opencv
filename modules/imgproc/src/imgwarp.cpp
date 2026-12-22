@@ -2499,15 +2499,15 @@ static void warpAxisAligned(const Mat& src, Mat& dst, int a, int c, int e, int f
     }
     x0 = std::min(x0, x1);
 
-    Mat borderRow;
+    // A short row stays on the stack.
+    AutoBuffer<uchar> borderRow(borderType == BORDER_CONSTANT ? dst.cols * esz : 0);
+    const uchar* outside = borderRow.data();
     if (borderType == BORDER_CONSTANT)
     {
         double value[CV_CN_MAX];
         scalarToRawData(borderValue, value, CV_MAKETYPE(src.depth(), 4), src.channels());
-        borderRow.create(1, dst.cols, src.type());
-        fillPixels(borderRow.ptr(), reinterpret_cast<const uchar*>(value), dst.cols, esz);
+        fillPixels(borderRow.data(), reinterpret_cast<const uchar*>(value), dst.cols, esz);
     }
-    const uchar* outside = borderRow.empty() ? nullptr : borderRow.ptr();
 
     // The columns [from, to) have no source column.
     auto fillOutside = [&](const uchar* in, uchar* out, int from, int to)
@@ -2523,7 +2523,7 @@ static void warpAxisAligned(const Mat& src, Mat& dst, int a, int c, int e, int f
             gather(in, out, xofs.data(), from, to, esz);
     };
 
-    parallel_for_(Range(0, dst.rows), [&](const Range& range)
+    auto warpRows = [&](const Range& range)
     {
         // Rows are handled in small bands, so that the flip below and the borders
         // touch the same rows while they are in the cache.
@@ -2583,10 +2583,17 @@ static void warpAxisAligned(const Mat& src, Mat& dst, int a, int c, int e, int f
                     gather(in, out, xofs.data(), x0, x1, esz);
             }
         }
+    };
+
     // Copying rows is bound by memory bandwidth: one stripe per thread, of at least 64 KiB.
     // Gathering pixels is bound by computation and profits from more stripes.
-    }, std::abs(a) == 1 ? std::min(dst.total() * esz / (double)(1 << 16), (double)getNumThreads())
-                        : dst.total() / (double)(1 << 14));
+    const double stripes = std::abs(a) == 1
+        ? std::min(dst.total() * esz / (double)(1 << 16), (double)getNumThreads())
+        : dst.total() / (double)(1 << 14);
+    if (stripes < 1.5)
+        warpRows(Range(0, dst.rows));
+    else
+        parallel_for_(Range(0, dst.rows), warpRows, stripes);
 }
 
 namespace hal {
