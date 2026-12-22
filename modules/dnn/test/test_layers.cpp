@@ -6996,6 +6996,223 @@ TEST(Test_TensorScatter, InplaceNewEngineGraph)
     EXPECT_EQ(pastBuf, outBuf);
 }
 
+static Ptr<GridSampleLayer> makeGridSampleLayer(bool alignCorners = false)
+{
+    LayerParams lp;
+    lp.type = "GridSample";
+    lp.set("mode", "bilinear");
+    lp.set("padding_mode", "zeros");
+    lp.set("align_corners", alignCorners ? 1 : 0);
+    Ptr<GridSampleLayer> layer = GridSampleLayer::create(lp);
+    CV_Assert(!layer.empty());
+    return layer;
+}
+
+TEST(Layer_Test_GridSample, OnnxBatchAndChannelBounds)
+{
+    const struct { const char* name; std::vector<int> x1, g1, x2, g2; } cases[] = {
+        {"test_gridsample_zeros_padding",
+         {1, 3, 4, 5}, {1, 2, 4, 2}, {2, 3, 4, 5}, {2, 2, 4, 2}},
+        {"test_gridsample_volumetric_bilinear_align_corners_0",
+         {1, 1, 2, 2, 2}, {1, 2, 2, 2, 3}, {2, 1, 2, 2, 2}, {2, 2, 2, 2, 3}},
+    };
+    for (const auto& c : cases)
+    {
+        SCOPED_TRACE(c.name);
+        const std::string model = std::string("dnn/onnx/conformance/node/") + c.name + "/model.onnx";
+        Net net = readNetFromONNX(findDataFile(model, true), ENGINE_OPENCV);
+        ASSERT_FALSE(net.empty());
+
+        const struct { const char* tag; const std::vector<int>& x; const std::vector<int>& g; } mismatches[] = {
+            {"grid_batch_lt_input", c.x2, c.g1},
+            {"grid_batch_gt_input", c.x1, c.g2},
+        };
+        for (const auto& m : mismatches)
+        {
+            SCOPED_TRACE(m.tag);
+            net.setInput(Mat(m.x, CV_32F, Scalar(1.f)), "X");
+            net.setInput(Mat(m.g, CV_32F, Scalar(0.f)), "Grid");
+            CV_TEST_EXPECT_EXCEPTION_MESSAGE(net.forward(), "grid batch dimension must match input batch");
+        }
+
+        net.setInput(Mat(c.x1, CV_32FC2, Scalar(1.f, 2.f)), "X");
+        net.setInput(Mat(c.g1, CV_32F, Scalar(0.f)), "Grid");
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(net.forward(), "input must be single-channel");
+
+        net.setInput(Mat(c.x1, CV_32F, Scalar(1.f)), "X");
+        net.setInput(Mat(c.g1, CV_32FC2, Scalar(0.f, 0.f)), "Grid");
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(net.forward(), "grid must be single-channel");
+    }
+}
+
+TEST(Layer_Test_GridSample, GetMemoryShapesBatchBounds)
+{
+    Ptr<GridSampleLayer> layer = makeGridSampleLayer();
+    std::vector<MatShape> outShapes, internals;
+
+    const struct { const char* name; MatShape x, g, expected; } validCases[] = {
+        {"4D_matched", MatShape({2, 3, 4, 5}), MatShape({2, 2, 4, 2}), MatShape({2, 3, 2, 4})},
+        {"5D_matched", MatShape({2, 1, 2, 2, 2}), MatShape({2, 2, 2, 2, 3}), MatShape({2, 1, 2, 2, 2})},
+    };
+    for (const auto& c : validCases)
+    {
+        SCOPED_TRACE(c.name);
+        outShapes.clear();
+        layer->getMemoryShapes({c.x, c.g}, 1, outShapes, internals);
+        ASSERT_EQ(1u, outShapes.size());
+        EXPECT_EQ(c.expected, outShapes[0]);
+    }
+
+    const struct { const char* name; MatShape x, g; } batchMismatches[] = {
+        {"4D_grid_batch_lt_input", MatShape({2, 3, 4, 5}), MatShape({1, 2, 4, 2})},
+        {"4D_grid_batch_gt_input", MatShape({1, 3, 4, 5}), MatShape({2, 2, 4, 2})},
+        {"5D_grid_batch_lt_input", MatShape({2, 1, 2, 2, 2}), MatShape({1, 2, 2, 2, 3})},
+        {"5D_grid_batch_gt_input", MatShape({1, 1, 2, 2, 2}), MatShape({2, 2, 2, 2, 3})},
+    };
+    for (const auto& c : batchMismatches)
+    {
+        SCOPED_TRACE(c.name);
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(
+            layer->getMemoryShapes({c.x, c.g}, 1, outShapes, internals),
+            "grid batch dimension must match input batch");
+    }
+}
+
+TEST(Layer_Test_GridSample, ForwardBoundsAndStorageInvariants)
+{
+    Ptr<GridSampleLayer> layer = makeGridSampleLayer(true);
+    std::vector<Mat> internals;
+    const Mat x4(std::vector<int>{1, 1, 2, 2}, CV_32F, Scalar(1.f));
+    const Mat g4(std::vector<int>{1, 2, 2, 2}, CV_32F, Scalar(0.f));
+
+    for (const auto& ins : std::vector<std::vector<Mat>>{{}, {x4}, {x4, g4, x4}})
+    {
+        SCOPED_TRACE(ins.size());
+        std::vector<Mat> outs = {Mat(std::vector<int>{1, 1, 2, 2}, CV_32F)};
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(layer->forward(ins, outs, internals), "exactly two inputs are required");
+    }
+
+    const struct { const char* name; std::vector<int> x, g, out; } batchCases[] = {
+        {"4D_grid_batch_lt_input", {2, 3, 4, 5}, {1, 2, 4, 2}, {2, 3, 2, 4}},
+        {"4D_grid_batch_gt_input", {1, 3, 4, 5}, {2, 2, 4, 2}, {1, 3, 2, 4}},
+        {"5D_grid_batch_lt_input", {2, 1, 2, 2, 2}, {1, 2, 2, 2, 3}, {2, 1, 2, 2, 2}},
+        {"5D_grid_batch_gt_input", {1, 1, 2, 2, 2}, {2, 2, 2, 2, 3}, {1, 1, 2, 2, 2}},
+    };
+    for (const auto& c : batchCases)
+    {
+        SCOPED_TRACE(c.name);
+        std::vector<Mat> ins = {Mat(c.x, CV_32F, Scalar(1.f)), Mat(c.g, CV_32F, Scalar(0.f))};
+        std::vector<Mat> outs = {Mat(c.out, CV_32F)};
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(layer->forward(ins, outs, internals), "grid batch dimension must match input batch");
+    }
+
+    const struct { const char* name; int xType, gType, outType; const char* err; } channelCases[] = {
+        {"multichannel_input", CV_32FC2, CV_32F, CV_32FC2, "input must be single-channel"},
+        {"multichannel_grid", CV_32F, CV_32FC2, CV_32F, "grid must be single-channel"},
+    };
+    for (const auto& c : channelCases)
+    {
+        SCOPED_TRACE(c.name);
+        std::vector<Mat> ins = {Mat(std::vector<int>{1, 1, 2, 2}, c.xType, Scalar(1)),
+                                Mat(std::vector<int>{1, 2, 2, 2}, c.gType, Scalar(0))};
+        std::vector<Mat> outs = {Mat(std::vector<int>{1, 1, 2, 2}, c.outType)};
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(layer->forward(ins, outs, internals), c.err);
+    }
+
+    const struct { const char* name; Mat out; } badOutShapes[] = {
+        {"empty_output", Mat()},
+        {"wrong_shape", Mat(std::vector<int>{1, 1, 1, 1}, CV_32F)},
+    };
+    for (const auto& c : badOutShapes)
+    {
+        SCOPED_TRACE(c.name);
+        std::vector<Mat> ins = {x4, g4}, outs = {c.out.clone()};
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(layer->forward(ins, outs, internals), "output shape must match expected shape");
+    }
+
+    const struct { const char* name; int outType; } badOutTypes[] = {
+        {"narrower_depth", CV_8U},
+        {"mismatched_channels", CV_32FC2},
+    };
+    for (const auto& c : badOutTypes)
+    {
+        SCOPED_TRACE(c.name);
+        std::vector<Mat> ins = {x4, g4}, outs = {Mat(std::vector<int>{1, 1, 2, 2}, c.outType)};
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(layer->forward(ins, outs, internals), "output type must match input type");
+    }
+}
+
+TEST(Layer_Test_GridSample, NonContiguousAliasedAndEmptyOutput)
+{
+    Ptr<GridSampleLayer> layer = makeGridSampleLayer(true);
+    std::vector<Mat> internals;
+    const int s1122[] = {1, 1, 2, 2}, s1222[] = {1, 2, 2, 2}, s1124[] = {1, 1, 2, 4};
+    float idVals[] = {-1.f, -1.f, 1.f, -1.f, -1.f, 1.f, 1.f, 1.f};
+    float revVals[] = {1.f, 1.f, -1.f, 1.f, 1.f, -1.f, -1.f, -1.f};
+    float xVals[] = {1.f, 2.f, 3.f, 4.f};
+    float xParentVals[] = {1.f, 2.f, 3.f, 4.f, 5.f, 6.f, 7.f, 8.f};
+    float xRoiExpVals[] = {1.f, 2.f, 5.f, 6.f};
+    float revExpVals[] = {4.f, 3.f, 2.f, 1.f};
+    float rev2cExpVals[] = {4.f, 3.f, 2.f, 1.f, 8.f, 7.f, 6.f, 5.f};
+    const Mat idGrid(4, s1222, CV_32F, idVals), revGrid(4, s1222, CV_32F, revVals);
+    const Mat xSmall(4, s1122, CV_32F, xVals);
+    const std::vector<Range> roiLeft = {Range::all(), Range::all(), Range::all(), Range(0, 2)};
+    const std::vector<Range> roiRight = {Range::all(), Range::all(), Range::all(), Range(2, 4)};
+
+    // Non-continuous X ROI [1, 1, 2, 2] sliced from [1, 1, 2, 4].
+    Mat xRoi = Mat(4, s1124, CV_32F, xParentVals)(roiLeft);
+    ASSERT_FALSE(xRoi.isContinuous());
+    std::vector<Mat> outs = {Mat(4, s1122, CV_32F)};
+    layer->forward(std::vector<Mat>{xRoi, idGrid}, outs, internals);
+    normAssert(Mat(4, s1122, CV_32F, xRoiExpVals), outs[0], "non-continuous X ROI", 1e-6, 1e-6);
+
+    // Non-continuous G ROI [1, 2, 2, 2] sliced from [1, 2, 4, 2].
+    Mat gParent(std::vector<int>{1, 2, 4, 2}, CV_32F, Scalar(1.f));
+    Mat gRoi = gParent({Range::all(), Range::all(), Range(0, 2), Range::all()});
+    gRoi.setTo(Scalar(-1.f));
+    ASSERT_FALSE(gRoi.isContinuous());
+    outs = {Mat(4, s1122, CV_32F)};
+    layer->forward(std::vector<Mat>{xSmall, gRoi}, outs, internals);
+    normAssert(Mat(4, s1122, CV_32F, Scalar(1.f)), outs[0], "non-continuous G ROI", 1e-6, 1e-6);
+
+    // Contiguous outputs[0] writes in place without reallocation.
+    Mat directOut(4, s1122, CV_32F, Scalar(-1.f));
+    const uchar* directData = directOut.data;
+    outs = {directOut};
+    layer->forward(std::vector<Mat>{xSmall, idGrid}, outs, internals);
+    EXPECT_EQ(directData, outs[0].data);
+    normAssert(xSmall, outs[0], "contiguous direct output", 1e-6, 1e-6);
+
+    // Non-continuous outputs[0] ROI uses a temporary contiguous buffer and preserves sibling elements.
+    Mat yParent(4, s1124, CV_32F, Scalar(99.f));
+    Mat yRoi = yParent(roiLeft);
+    ASSERT_FALSE(yRoi.isContinuous());
+    outs = {yRoi};
+    layer->forward(std::vector<Mat>{xSmall, idGrid}, outs, internals);
+    normAssert(xSmall, yRoi.clone(), "non-continuous Y ROI", 1e-6, 1e-6);
+    normAssert(Mat(4, s1122, CV_32F, Scalar(99.f)), yParent(roiRight).clone(), "non-continuous Y tail", 1e-6, 1e-6);
+
+    // Output aliasing X or G falls back to a temporary buffer so reads are not clobbered.
+    Mat xAlias = xSmall.clone();
+    outs = {xAlias};
+    layer->forward(std::vector<Mat>{xAlias, revGrid}, outs, internals);
+    normAssert(Mat(4, s1122, CV_32F, revExpVals), xAlias, "output aliasing X", 1e-6, 1e-6);
+
+    Mat x2c(4, s1222, CV_32F, xParentVals);
+    Mat gAlias = revGrid.clone();
+    outs = {gAlias};
+    layer->forward(std::vector<Mat>{x2c, gAlias}, outs, internals);
+    normAssert(Mat(4, s1222, CV_32F, rev2cExpVals), gAlias, "output aliasing G", 1e-6, 1e-6);
+
+    // Zero-sized output returns cleanly without entering kernels (Wout == 0 with N * Hout > INT_MAX).
+    outs = {Mat(std::vector<int>{65537, 1, 65536, 0}, CV_32F)};
+    EXPECT_NO_THROW(layer->forward(
+        std::vector<Mat>{Mat(std::vector<int>{65537, 1, 1, 1}, CV_32F, Scalar(1.f)),
+                         Mat(std::vector<int>{65537, 65536, 0, 2}, CV_32F, Scalar(0.f))},
+        outs, internals));
+    EXPECT_EQ(MatShape({65537, 1, 65536, 0}), shape(outs[0]));
+}
+
 TEST(Layer_Test_Hardmax_Axis, coercedTail)
 {
     LayerParams lp;
