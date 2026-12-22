@@ -2569,9 +2569,9 @@ static void warpAxisAligned(const Mat& src, Mat& dst, int a, int c, int e, int f
                     gather(in, out, xofs.data(), x0, x1, esz);
             }
         }
-    // Copying rows is bound by memory bandwidth and gathering pixels by computation,
-    // which profits from more stripes.
-    }, dst.total() / (double)(std::abs(a) == 1 ? 1 << 16 : 1 << 14));
+    // Copying rows is bound by memory bandwidth, so a few stripes are enough.
+    // Gathering pixels is bound by computation and profits from more of them.
+    }, std::abs(a) == 1 ? std::min(dst.total() / (double)(1 << 16), 8.) : dst.total() / (double)(1 << 14));
 }
 
 namespace hal {
