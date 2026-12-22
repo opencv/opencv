@@ -1069,6 +1069,40 @@ struct RemapLanczos4VecC1
                    int, int, unsigned, unsigned, int) const { return 0; }
 };
 
+#if CV_RVV
+// The 8u kernel uses the quantized 8x8 table and one final rounding step.
+template<> struct RemapLanczos4VecC1<uchar, short>
+{
+    int operator()(const uchar* S0, size_t sstep, uchar* D, const short* XY,
+                   const ushort* FXY, const short* wtab, int dx, int dwidth,
+                   unsigned width1, unsigned height1, int off_y) const
+    {
+        const int dx0 = dx;
+        FixedPtCast<int, uchar, INTER_REMAP_COEF_BITS> castOp;
+        for (; dx < dwidth; ++dx)
+        {
+            const unsigned sx = (unsigned)(XY[dx*2] - 3);
+            const unsigned sy = (unsigned)(XY[dx*2 + 1] - 3 + off_y);
+            if (sx >= width1 || sy >= height1)
+                break;
+            const uchar* S = S0 + sy*sstep + sx;
+            const short* w = wtab + FXY[dx]*64;
+            const size_t vl = 8;
+            vint32m2_t acc = __riscv_vmv_v_x_i32m2(0, vl);
+            for (int r = 0; r < 8; ++r)
+            {
+                auto pixels = __riscv_vle8_v_u8mf2(S + r*sstep, vl);
+                auto weights = __riscv_vle16_v_i16m1(w + r*8, vl);
+                acc = __riscv_vwmaccsu(acc, weights, __riscv_vzext_vf2(pixels, vl), vl);
+            }
+            int sum = __riscv_vmv_x(__riscv_vredsum(acc, __riscv_vmv_v_x_i32m1(0, 1), vl));
+            D[dx - dx0] = castOp(sum);
+        }
+        return dx - dx0;
+    }
+};
+#endif
+
 // 32F stays on the scalar loop: the vectorized 8x8 sum misses the float tolerance.
 // A null function means the dispatched TU was built without CV_SIMD128, so the
 // scalar loop runs. The check is not #if CV_SIMD128 here: this file is the

@@ -1374,6 +1374,20 @@ TEST_P(Imgproc_warpPolar_Inverse, submatrix)
 INSTANTIATE_TEST_CASE_P(/**/, Imgproc_warpPolar_Inverse,
                         testing::Values((int)INTER_NEAREST, (int)INTER_LINEAR, (int)INTER_CUBIC, (int)INTER_LANCZOS4));
 
+TEST(Imgproc_Remap, lanczos4_fixed_point_8u)
+{
+    Mat src(8, 8, CV_8UC1, Scalar::all(255));
+    src.row(3).setTo(0);
+    src.col(3).setTo(0);
+
+    // Sample at (3 + 22/32, 3 + 11/32). The quantized 2D weights round to 32.
+    Mat xy(1, 1, CV_16SC2, Scalar(3, 3));
+    Mat phase(1, 1, CV_16UC1, Scalar(11 * INTER_TAB_SIZE + 22));
+    Mat dst;
+    remap(src, dst, xy, phase, INTER_LANCZOS4, BORDER_REPLICATE);
+    EXPECT_EQ(32, dst.at<uchar>(0, 0));
+}
+
 TEST(Imgproc_Remap, issue_23562)
 {
     cv::RNG rng(17);
