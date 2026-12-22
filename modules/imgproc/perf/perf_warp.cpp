@@ -113,7 +113,7 @@ PERF_TEST_P(TestWarpCubicLanczos, WarpAffine,
 }
 
 PERF_TEST_P(TestWarpHalf, WarpAffine,
-            Combine(Values(Size(256, 256), Size(512, 512)), HalfInterType::all(), Values(1, 3, 5, 20)))
+            Combine(Values(Size(256, 256), Size(512, 512)), HalfInterType::all(), Values(1, 2, 3, 4, 5, 20)))
 {
     const Size size = get<0>(GetParam());
     const int interpolation = get<1>(GetParam());
