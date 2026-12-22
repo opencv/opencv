@@ -127,7 +127,7 @@ bool SPngDecoder::readHeader()
         spng_set_png_stream((struct spng_ctx *)m_ctx, (spng_rw_fn *)readDataFromBuf, this);
     else
     {
-        m_f = fopen(m_filename.c_str(), "rb");
+        m_f = utils::fs::openFile(m_filename.c_str(), "rb");
         if (m_f)
         {
             spng_set_png_file(ctx, m_f);
@@ -608,7 +608,7 @@ bool SPngEncoder::write(const Mat &img, const std::vector<int> &params)
         }
         else
         {
-            f = fopen(m_filename.c_str(), "wb");
+            f = utils::fs::openFile(m_filename.c_str(), "wb");
             if (f)
                 spng_set_png_file(ctx, f);
         }
