@@ -97,7 +97,7 @@ bool JpegXLDecoder::readHeader()
     if (m_buf.empty()) {
         // Open file
         if (!m_f) {
-            m_f.reset(fopen(m_filename.c_str(), "rb"));
+            m_f.reset(utils::fs::openFile(m_filename.c_str(), "rb"));
             if (!m_f) {
                 return false;
             }
