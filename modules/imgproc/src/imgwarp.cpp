@@ -2557,6 +2557,14 @@ static void warpAxisAligned(const Mat& src, Mat& dst, int a, int c, int e, int f
             {
                 uchar* out = dst.ptr(y);
                 const int sy = warpSourceIndex(e * y + f, src.rows, borderType);
+                // Rows that repeat a source row are equal, unless some pixels keep the destination.
+                const bool repeated = y > band && borderType != BORDER_TRANSPARENT &&
+                                      sy == warpSourceIndex(e * (y - 1) + f, src.rows, borderType);
+                if (repeated && a != -1)
+                {
+                    memcpy(out, dst.ptr(y - 1), dst.cols * esz);
+                    continue;
+                }
                 if (sy < 0)
                 {
                     if (borderType == BORDER_CONSTANT)
@@ -2575,9 +2583,10 @@ static void warpAxisAligned(const Mat& src, Mat& dst, int a, int c, int e, int f
                     gather(in, out, xofs.data(), x0, x1, esz);
             }
         }
-    // Copying rows is bound by memory bandwidth, so a few stripes are enough.
-    // Gathering pixels is bound by computation and profits from more of them.
-    }, std::abs(a) == 1 ? std::min(dst.total() / (double)(1 << 16), 8.) : dst.total() / (double)(1 << 14));
+    // Copying rows is bound by memory bandwidth: one stripe per thread, of at least 64 KiB.
+    // Gathering pixels is bound by computation and profits from more stripes.
+    }, std::abs(a) == 1 ? std::min(dst.total() * esz / (double)(1 << 16), (double)getNumThreads())
+                        : dst.total() / (double)(1 << 14));
 }
 
 namespace hal {
