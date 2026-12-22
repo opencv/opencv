@@ -2757,38 +2757,87 @@ TEST(Core_SVD, flt)
     EXPECT_LE(cvtest::norm(B1, B, NORM_L2 + NORM_RELATIVE), FLT_EPSILON*10);
 }
 
-typedef testing::TestWithParam<std::tuple<cvtest::MatDepth, bool, int> > Core_SVBkSb;
+enum class SVBkSbFactors
+{
+    TallCompact,
+    TallCompactDiagonal,
+    TallFull,
+    WideCompact,
+    WideFull,
+    Symmetric
+};
+
+typedef testing::TestWithParam<std::tuple<cvtest::MatDepth, bool, int, SVBkSbFactors> > Core_SVBkSb;
 
 TEST_P(Core_SVBkSb, accuracy)
 {
     const int depth = std::get<0>(GetParam());
     const bool rankDeficient = std::get<1>(GetParam());
     const int rhsColumns = std::get<2>(GetParam());
+    const SVBkSbFactors factors = std::get<3>(GetParam());
 
-    // Compact SVD of a 3-by-2 matrix with two orthonormal columns in U.
-    const Mat w64 = Mat_<double>({2, 1}, {4., rankDeficient ? 0. : 2.});
-    const Mat u64 = Mat_<double>({3, 2}, {0.6, 0., 0.8, 0., 0., 1.});
-    const Mat vt64 = Mat_<double>({2, 2}, {0., 1., -1., 0.});
+    // The wide system is the transpose of the tall system, as is its pseudoinverse.
+    const bool wide = factors == SVBkSbFactors::WideCompact || factors == SVBkSbFactors::WideFull;
+    const bool full = factors == SVBkSbFactors::TallFull || factors == SVBkSbFactors::WideFull;
+    const Mat tallU = Mat_<double>({3, 3}, {0.6, 0., -0.8, 0.8, 0., 0.6, 0., 1., 0.});
+    Mat u64 = full ? tallU : tallU.colRange(0, 2);
+    Mat vt64 = Mat_<double>({2, 2}, {0., 1., -1., 0.});
+    // Hand-calculated V * diag(w)^+ * U^T.
+    Mat pinv = Mat_<double>({2, 3}, {0., 0., rankDeficient ? 0. : -0.5, 0.15, 0.2, 0.});
+    if (wide)
+    {
+        Mat wideVt = u64.t();
+        u64 = vt64.t();
+        vt64 = wideVt;
+        pinv = pinv.t();
+    }
+    else if (factors == SVBkSbFactors::Symmetric)
+    {
+        u64 = Mat_<double>({2, 2}, {0.6, -0.8, 0.8, 0.6});
+        vt64 = u64.t();
+        pinv = rankDeficient ? Mat_<double>({2, 2}, {0.09, 0.12, 0.12, 0.16})
+                             : Mat_<double>({2, 2}, {0.41, -0.12, -0.12, 0.34});
+    }
+
+    const double secondSingularValue = rankDeficient ? 0. : 2.;
+    Mat w64;
+    if (full || factors == SVBkSbFactors::TallCompactDiagonal)
+    {
+        w64 = Mat::zeros(u64.cols, vt64.rows, CV_64F);
+        w64.at<double>(0, 0) = 4.;
+        w64.at<double>(1, 1) = secondSingularValue;
+    }
+    else if (factors == SVBkSbFactors::WideCompact)
+        w64 = Mat_<double>({1, 2}, {4., secondSingularValue});
+    else
+        w64 = Mat_<double>({2, 1}, {4., secondSingularValue});
+
     Mat w, u, vt;
     w64.convertTo(w, depth);
     u64.convertTo(u, depth);
     vt64.convertTo(vt, depth);
 
-    // Evaluate V * diag(w)^+ * U^T by hand, then apply it to the RHS when supplied.
     Mat rhs, expected64;
-    if (rhsColumns == 0)
+    if (rhsColumns != 0)
     {
-        expected64 = Mat_<double>({2, 3}, {0., 0., -0.5, 0.15, 0.2, 0.});
+        Mat_<double> rhs64(u.rows, rhsColumns);
+        for (int row = 0; row < rhs64.rows; ++row)
+            for (int col = 0; col < rhs64.cols; ++col)
+                rhs64(row, col) = (row + 1) * (col + 2) % 11 - 4;
+
+        // Exercise a non-contiguous right-hand side in the wider case.
+        if (rhsColumns == 17)
+        {
+            Mat parent(u.rows, rhsColumns + 2, depth, Scalar::all(100));
+            rhs = parent.colRange(1, 1 + rhsColumns);
+        }
+        rhs64.convertTo(rhs, depth);
+        ASSERT_EQ(rhsColumns != 17, rhs.isContinuous());
+
+        cvtest::gemm(pinv, rhs64, 1., Mat(), 0., expected64, 0);
     }
     else
-    {
-        const Mat rhs64 = Mat_<double>({3, 2}, {4., -8., 2., 6., 6., -2.});
-        rhs64.colRange(0, rhsColumns).convertTo(rhs, depth);
-        expected64 = Mat_<double>({2, 2}, {-3., 1., 1., 0.});
-        expected64 = expected64.colRange(0, rhsColumns);
-    }
-    if (rankDeficient)
-        expected64.row(0).setTo(0);
+        expected64 = pinv;
 
     Mat expected, actual;
     expected64.convertTo(expected, depth);
@@ -2800,8 +2849,29 @@ TEST_P(Core_SVBkSb, accuracy)
     EXPECT_LE(cvtest::norm(actual, expected, NORM_INF), depth == CV_32F ? 1e-6 : 1e-12);
 }
 
-INSTANTIATE_TEST_CASE_P(/*nothing*/, Core_SVBkSb, testing::Combine(
-    testing::Values(CV_32F, CV_64F), testing::Bool(), testing::Values(0, 1, 2)));
+INSTANTIATE_TEST_CASE_P(TallCompact, Core_SVBkSb, testing::Combine(
+    testing::Values(CV_32F, CV_64F), testing::Bool(), testing::Values(0, 1, 2),
+    testing::Values(SVBkSbFactors::TallCompact)));
+
+INSTANTIATE_TEST_CASE_P(TallCompactDiagonal, Core_SVBkSb, testing::Combine(
+    testing::Values(CV_32F, CV_64F), testing::Values(false), testing::Values(1),
+    testing::Values(SVBkSbFactors::TallCompactDiagonal)));
+
+INSTANTIATE_TEST_CASE_P(TallFull, Core_SVBkSb, testing::Combine(
+    testing::Values(CV_32F, CV_64F), testing::Values(false), testing::Values(0, 2),
+    testing::Values(SVBkSbFactors::TallFull)));
+
+INSTANTIATE_TEST_CASE_P(WideCompact, Core_SVBkSb, testing::Combine(
+    testing::Values(CV_32F, CV_64F), testing::Values(false), testing::Values(0, 2),
+    testing::Values(SVBkSbFactors::WideCompact)));
+
+INSTANTIATE_TEST_CASE_P(WideFull, Core_SVBkSb, testing::Combine(
+    testing::Values(CV_32F, CV_64F), testing::Values(false), testing::Values(0, 17),
+    testing::Values(SVBkSbFactors::WideFull)));
+
+INSTANTIATE_TEST_CASE_P(Symmetric, Core_SVBkSb, testing::Combine(
+    testing::Values(CV_32F, CV_64F), testing::Bool(), testing::Values(2),
+    testing::Values(SVBkSbFactors::Symmetric)));
 
 
 // TODO: eigenvv, invsqrt, cbrt, fastarctan, (round, floor, ceil(?)),
