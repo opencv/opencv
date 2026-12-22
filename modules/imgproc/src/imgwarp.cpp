@@ -2468,7 +2468,7 @@ static void fillPixels(uchar* dst, const uchar* pixel, int count, size_t esz)
     if (count <= 0)
         return;
     const size_t total = count * esz;
-    if (esz == 1)
+    if (std::count(pixel, pixel + esz, *pixel) == (std::ptrdiff_t)esz)
     {
         memset(dst, *pixel, total);
         return;
@@ -2499,14 +2499,10 @@ static void warpAxisAligned(const Mat& src, Mat& dst, int a, int c, int e, int f
     }
     x0 = std::min(x0, x1);
 
-    Mat borderRow;
+    double borderPixel[CV_CN_MAX];
     if (borderType == BORDER_CONSTANT)
-    {
-        double value[CV_CN_MAX];
-        scalarToRawData(borderValue, value, CV_MAKETYPE(src.depth(), 4), src.channels());
-        borderRow.create(1, dst.cols, src.type());
-        fillPixels(borderRow.ptr(), reinterpret_cast<const uchar*>(value), dst.cols, esz);
-    }
+        scalarToRawData(borderValue, borderPixel, CV_MAKETYPE(src.depth(), 4), src.channels());
+    const uchar* outside = reinterpret_cast<const uchar*>(borderPixel);
 
     // The columns [from, to) have no source column.
     auto fillOutside = [&](const uchar* in, uchar* out, int from, int to)
@@ -2514,7 +2510,7 @@ static void warpAxisAligned(const Mat& src, Mat& dst, int a, int c, int e, int f
         if (from >= to || borderType == BORDER_TRANSPARENT)
             return;
         if (borderType == BORDER_CONSTANT)
-            memcpy(out + from * esz, borderRow.ptr() + from * esz, (to - from) * esz);
+            fillPixels(out + from * esz, outside, to - from, esz);
         else if (borderType == BORDER_REPLICATE)
             fillPixels(out + from * esz, in + xofs[from] * esz, to - from, esz);
         else
@@ -2558,7 +2554,7 @@ static void warpAxisAligned(const Mat& src, Mat& dst, int a, int c, int e, int f
                 if (sy < 0)
                 {
                     if (borderType == BORDER_CONSTANT)
-                        memcpy(out, borderRow.ptr(), dst.cols * esz);
+                        fillPixels(out, outside, dst.cols, esz);
                     continue;
                 }
                 const uchar* in = src.ptr(sy);
@@ -2573,7 +2569,9 @@ static void warpAxisAligned(const Mat& src, Mat& dst, int a, int c, int e, int f
                     gather(in, out, xofs.data(), x0, x1, esz);
             }
         }
-    }, dst.total() / (double)(1 << 14));
+    // Copying rows is bound by memory bandwidth and gathering pixels by computation,
+    // which profits from more stripes.
+    }, dst.total() / (double)(std::abs(a) == 1 ? 1 << 16 : 1 << 14));
 }
 
 namespace hal {
