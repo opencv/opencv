@@ -93,12 +93,12 @@ ocv_module_include_directories()
 ocv_create_module(${link_deps})
 
 if(saved_enable_pch
+    AND PCHSupport_FOUND
     AND CMAKE_CXX_COMPILER_ID STREQUAL "MSVC"
     AND NOT CMAKE_VERSION VERSION_LESS "3.16"
     AND NOT OPENCV_SKIP_CMAKE_BUILTIN_PCH)
-  # Exclude sources with individual compiler settings (and dispatched sources
-  # that carry per-file definitions/flags on Ninja/Makefiles; Visual Studio
-  # already isolates dispatched sources in separate OBJECT targets).
+  # Exclude sources with individual compiler settings. Visual Studio
+  # already isolates dispatched sources in separate OBJECT targets.
   get_target_property(world_sources ${the_module} SOURCES)
   foreach(src ${world_sources})
     if(src MATCHES "^\\$<")
@@ -114,7 +114,6 @@ if(saved_enable_pch
   # Use the same native CMake PCH mechanism as OpenCVPCHSupport.cmake, but
   # only for C++: world may also contain C, CUDA and other language sources.
   target_precompile_headers(${the_module} PRIVATE
-    "$<$<COMPILE_LANGUAGE:CXX>:${CMAKE_CURRENT_SOURCE_DIR}/src/stl_pch.hpp>"
     "$<$<COMPILE_LANGUAGE:CXX>:${OpenCV_SOURCE_DIR}/modules/core/include/opencv2/core.hpp>")
 endif()
 
