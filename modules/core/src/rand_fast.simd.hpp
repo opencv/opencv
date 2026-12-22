@@ -38,6 +38,8 @@ using namespace rngfast;
 #else
 #define CV_RNGFAST_SIMD 0
 #endif
+// Scalable vectors cannot be array elements, so RVV has its own kernels.
+#define CV_RNGFAST_RVV (CV_RVV && CV_SIMD_SCALABLE)
 
 // ---------------------------------------------------------------------------------------------
 // Scalar reference of the element transforms. The vector kernels compute the same values.
@@ -192,6 +194,105 @@ static inline v_float32 logVec(const v_float32& x)
     return v_add(v_mul(e, vx_setall_f32(LN2)), y);
 }
 
+#elif CV_RNGFAST_RVV
+
+// A register group of LMUL=4 holds all 16 lanes for every VLEN >= 128, so the kernels run with
+// vl = LANES and keep the lane layout of the fixed-width targets.
+static inline vuint32m4_t rvvStep(vuint32m4_t& a, vuint32m4_t& b, vuint32m4_t& c, unsigned& cnt)
+{
+    const size_t vl = LANES;
+    const vuint32m4_t t = __riscv_vadd_vx_u32m4(__riscv_vadd_vv_u32m4(a, b, vl), cnt++, vl);
+    a = __riscv_vxor_vv_u32m4(b, __riscv_vsrl_vx_u32m4(b, 9, vl), vl);
+    b = __riscv_vadd_vv_u32m4(c, __riscv_vsll_vx_u32m4(c, 3, vl), vl);
+    c = __riscv_vor_vv_u32m4(__riscv_vsll_vx_u32m4(c, 21, vl), __riscv_vsrl_vx_u32m4(c, 11, vl), vl);
+    c = __riscv_vadd_vv_u32m4(c, t, vl);
+    return t;
+}
+
+// The functions that keep vectors in registers are not inlined: a frame with scalable spill slots
+// must not be one that an exception unwinds through.
+// Passes the words of `steps` consecutive steps to sink, one step at a time.
+template<class Sink> __attribute__((noinline)) static void rvvSteps(unsigned* st, size_t steps, Sink sink)
+{
+    vuint32m4_t a = __riscv_vle32_v_u32m4(st + OFF_A, LANES);
+    vuint32m4_t b = __riscv_vle32_v_u32m4(st + OFF_B, LANES);
+    vuint32m4_t c = __riscv_vle32_v_u32m4(st + OFF_C, LANES);
+    unsigned cnt = st[OFF_CNT];
+    for (size_t s = 0; s < steps; s++)
+        sink(rvvStep(a, b, c, cnt));
+    __riscv_vse32_v_u32m4(st + OFF_A, a, LANES);
+    __riscv_vse32_v_u32m4(st + OFF_B, b, LANES);
+    __riscv_vse32_v_u32m4(st + OFF_C, c, LANES);
+    st[OFF_CNT] = cnt;
+}
+
+// Vector twin of logScalar.
+static inline vfloat32m4_t logRvv(const vfloat32m4_t& x)
+{
+    const size_t vl = LANES;
+    const vint32m4_t i = __riscv_vsub_vx_i32m4(__riscv_vreinterpret_v_f32m4_i32m4(x), (int)LOG_BIAS_E, vl);
+    const vfloat32m4_t e = __riscv_vfcvt_f_x_v_f32m4(__riscv_vsra_vx_i32m4(i, 23, vl), vl);
+    const vint32m4_t m = __riscv_vadd_vx_i32m4(__riscv_vand_vx_i32m4(i, 0x007FFFFF, vl), (int)LOG_BIAS, vl);
+    const vfloat32m4_t t = __riscv_vfsub_vf_f32m4(__riscv_vreinterpret_v_i32m4_f32m4(m), 1.f, vl);
+    vfloat32m4_t p = __riscv_vfadd_vf_f32m4(__riscv_vfmul_vf_f32m4(t, -1.0224164155583605E-1f, vl), 1.6141166690071112E-1f, vl);
+    p = __riscv_vfadd_vf_f32m4(__riscv_vfmul_vv_f32m4(p, t, vl), -1.7166913146024226E-1f, vl);
+    p = __riscv_vfadd_vf_f32m4(__riscv_vfmul_vv_f32m4(p, t, vl), 1.9910239593369033E-1f, vl);
+    p = __riscv_vfadd_vf_f32m4(__riscv_vfmul_vv_f32m4(p, t, vl), -2.4980573693407318E-1f, vl);
+    p = __riscv_vfadd_vf_f32m4(__riscv_vfmul_vv_f32m4(p, t, vl), 3.3334690974340320E-1f, vl);
+    const vfloat32m4_t z = __riscv_vfmul_vv_f32m4(t, t, vl);
+    vfloat32m4_t y = __riscv_vfmul_vv_f32m4(__riscv_vfmul_vv_f32m4(t, z, vl), p, vl);
+    y = __riscv_vfadd_vv_f32m4(__riscv_vfmul_vf_f32m4(z, -0.5f, vl), y, vl);
+    y = __riscv_vfadd_vv_f32m4(t, y, vl);
+    return __riscv_vfadd_vv_f32m4(__riscv_vfmul_vf_f32m4(e, LN2, vl), y, vl);
+}
+
+
+// Vector twin of normalPairScalar over `blocks` pairs of steps.
+__attribute__((noinline)) static void rvvNormal(unsigned* st, float* dst, size_t blocks, float sigma, float mean, float post)
+{
+    const size_t vl = LANES;
+    vuint32m4_t a = __riscv_vle32_v_u32m4(st + OFF_A, vl);
+    vuint32m4_t b = __riscv_vle32_v_u32m4(st + OFF_B, vl);
+    vuint32m4_t c = __riscv_vle32_v_u32m4(st + OFF_C, vl);
+    unsigned cnt = st[OFF_CNT];
+    for (size_t blk = 0; blk < blocks; blk++, dst += 2 * LANES)
+    {
+        const vuint32m4_t wu = rvvStep(a, b, c, cnt);
+        const vint32m4_t iu = __riscv_vreinterpret_v_u32m4_i32m4(__riscv_vsrl_vx_u32m4(wu, 8, vl));
+        const vfloat32m4_t k1 = __riscv_vfcvt_f_x_v_f32m4(__riscv_vadd_vx_i32m4(iu, 1, vl), vl);
+        const vfloat32m4_t r = __riscv_vfsqrt_v_f32m4(__riscv_vfmul_vf_f32m4(logRvv(k1), -2.f, vl), vl);
+
+        const vuint32m4_t v = __riscv_vadd_vx_u32m4(rvvStep(a, b, c, cnt), 0x20000000u, vl);
+        const vuint32m4_t v1 = __riscv_vsll_vx_u32m4(v, 1, vl);
+        const vuint32m4_t iy = __riscv_vxor_vx_u32m4(__riscv_vsll_vx_u32m4(v, 2, vl), 0x80000000u, vl);
+        const vfloat32m4_t y = __riscv_vfmul_vf_f32m4(
+            __riscv_vfcvt_f_x_v_f32m4(__riscv_vreinterpret_v_u32m4_i32m4(iy), vl), HALF_PI_2M32, vl);
+        const vfloat32m4_t z = __riscv_vfmul_vv_f32m4(y, y, vl);
+        vfloat32m4_t sp = __riscv_vfadd_vf_f32m4(__riscv_vfmul_vf_f32m4(z, -1.9515295891E-4f, vl), 8.3321608736E-3f, vl);
+        sp = __riscv_vfadd_vf_f32m4(__riscv_vfmul_vv_f32m4(sp, z, vl), -1.6666654611E-1f, vl);
+        const vfloat32m4_t sv = __riscv_vfadd_vv_f32m4(__riscv_vfmul_vv_f32m4(__riscv_vfmul_vv_f32m4(y, z, vl), sp, vl), y, vl);
+        const vfloat32m4_t cp = __riscv_vfadd_vf_f32m4(__riscv_vfmul_vf_f32m4(z, -1.3652449768105442E-3f, vl), 4.1661278600789275E-2f, vl);
+        const vfloat32m4_t h = __riscv_vfadd_vf_f32m4(__riscv_vfmul_vf_f32m4(z, -0.5f, vl), 1.f, vl);
+        const vfloat32m4_t cs = __riscv_vfadd_vv_f32m4(__riscv_vfmul_vv_f32m4(__riscv_vfmul_vv_f32m4(z, z, vl), cp, vl), h, vl);
+
+        const vbool8_t swap = __riscv_vmslt_vx_i32m4_b8(__riscv_vreinterpret_v_u32m4_i32m4(v1), 0, vl);
+        const vuint32m4_t cbase = __riscv_vreinterpret_v_f32m4_u32m4(__riscv_vmerge_vvm_f32m4(cs, sv, swap, vl));
+        const vuint32m4_t sbase = __riscv_vreinterpret_v_f32m4_u32m4(__riscv_vmerge_vvm_f32m4(sv, cs, swap, vl));
+        const vuint32m4_t csign = __riscv_vand_vx_u32m4(__riscv_vxor_vv_u32m4(v, v1, vl), 0x80000000u, vl);
+        vfloat32m4_t nc = __riscv_vreinterpret_v_u32m4_f32m4(__riscv_vxor_vv_u32m4(cbase, csign, vl));
+        vfloat32m4_t ns = __riscv_vreinterpret_v_u32m4_f32m4(
+            __riscv_vxor_vv_u32m4(sbase, __riscv_vand_vx_u32m4(v, 0x80000000u, vl), vl));
+        nc = __riscv_vfmul_vf_f32m4(__riscv_vfmul_vv_f32m4(nc, r, vl), sigma, vl);
+        ns = __riscv_vfmul_vf_f32m4(__riscv_vfmul_vv_f32m4(ns, r, vl), sigma, vl);
+        __riscv_vse32_v_f32m4(dst, __riscv_vfmul_vf_f32m4(__riscv_vfadd_vf_f32m4(nc, mean, vl), post, vl), vl);
+        __riscv_vse32_v_f32m4(dst + LANES, __riscv_vfmul_vf_f32m4(__riscv_vfadd_vf_f32m4(ns, mean, vl), post, vl), vl);
+    }
+    __riscv_vse32_v_u32m4(st + OFF_A, a, vl);
+    __riscv_vse32_v_u32m4(st + OFF_B, b, vl);
+    __riscv_vse32_v_u32m4(st + OFF_C, c, vl);
+    st[OFF_CNT] = cnt;
+}
+
 #endif // CV_RNGFAST_SIMD
 
 // Writes `steps` consecutive steps (16 words each) of the stream to out.
@@ -208,6 +309,12 @@ static void genSteps(unsigned* st, unsigned* out, int steps)
     }
     gen.save(st);
     vx_cleanup();
+#elif CV_RNGFAST_RVV
+    rvvSteps(st, (size_t)steps, [&out](vuint32m4_t w)
+    {
+        __riscv_vse32_v_u32m4(out, w, LANES);
+        out += LANES;
+    });
 #else
     for (int s = 0; s < steps; s++)
         stepScalar(st, out + s * LANES);
@@ -282,6 +389,16 @@ struct UniformF32
         }
         gen.save(st);
         vx_cleanup();
+#elif CV_RNGFAST_RVV
+        rvvSteps(st, steps, [this, &dst](vuint32m4_t w)
+        {
+            const size_t vl = LANES;
+            const vint32m4_t i = __riscv_vreinterpret_v_u32m4_i32m4(__riscv_vsrl_vx_u32m4(w, 8, vl));
+            vfloat32m4_t x = __riscv_vfmul_vf_f32m4(__riscv_vfcvt_f_x_v_f32m4(i, vl), scale, vl);
+            x = __riscv_vfmin_vf_f32m4(__riscv_vfadd_vf_f32m4(x, lo, vl), hiPrev, vl);
+            __riscv_vse32_v_f32m4(dst, x, vl);
+            dst += LANES;
+        });
 #else
         bulkViaBuffer(st, dst, steps, *this);
 #endif
@@ -358,6 +475,8 @@ struct NormalF32
         }
         gen.save(st);
         vx_cleanup();
+#elif CV_RNGFAST_RVV
+        rvvNormal(st, dst, blocks, sigma, mean, post);
 #else
         bulkViaBuffer(st, dst, blocks, *this);
 #endif
@@ -404,6 +523,15 @@ template<typename Tp> struct UniformInt8
         }
         gen.save(st);
         vx_cleanup();
+#elif CV_RNGFAST_RVV
+        rvvSteps(st, steps, [this, &dst](vuint32m4_t w)
+        {
+            const size_t vl = 2 * LANES;
+            vuint16m4_t x = __riscv_vmulhu_vx_u16m4(__riscv_vreinterpret_v_u32m4_u16m4(w), (ushort)range, vl);
+            x = __riscv_vadd_vx_u16m4(x, (ushort)lo, vl);
+            __riscv_vse8_v_u8m2((uchar*)dst, __riscv_vncvt_x_x_w_u8m2(x, vl), vl);
+            dst += 2 * LANES;
+        });
 #else
         bulkViaBuffer(st, dst, steps, *this);
 #endif
@@ -433,6 +561,12 @@ template<typename Tp> struct RawBytes
         }
         gen.save(st);
         vx_cleanup();
+#elif CV_RNGFAST_RVV
+        rvvSteps(st, steps, [&dst](vuint32m4_t w)
+        {
+            __riscv_vse8_v_u8m4((uchar*)dst, __riscv_vreinterpret_v_u32m4_u8m4(w), 4 * LANES);
+            dst += 4 * LANES;
+        });
 #else
         bulkViaBuffer(st, dst, steps, *this);
 #endif

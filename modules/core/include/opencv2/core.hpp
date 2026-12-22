@@ -3187,7 +3187,7 @@ thread, against cv::randu and cv::randn:
   `CV_32S` uniform, and 8x for `CV_8U` uniform.
 
 The generator is 16 interleaved SFC32 lanes that share one counter. The lane count is fixed, so the stream
-is the same on every CPU (scalar, SSE, AVX2, AVX-512, NEON): word `16*t + l` is the output of lane `l` at
+is the same on every CPU (scalar, SSE, AVX2, AVX-512, NEON, RVV): word `16*t + l` is the output of lane `l` at
 step `t`. The float formulas use separate multiplies and adds, never fused multiply-add, so they round
 identically everywhere. Seeding expands the 64-bit seed with SplitMix64 and discards 16 steps of every lane. Every fill
 takes words from the stream in order and converts them without rejection:

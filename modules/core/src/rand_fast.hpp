@@ -7,7 +7,7 @@
 //
 // Generator: 16 interleaved SFC32 lanes (Chris Doty-Humphrey's "small fast counting" generator)
 // that share one 32-bit counter. The logical lane count is fixed at 16 whatever the SIMD
-// width, so every CPU target (scalar, SSE2, NEON, AVX2, AVX-512) produces the same stream:
+// width, so every CPU target (scalar, SSE2, NEON, AVX2, AVX-512, RVV) produces the same stream:
 //   word 16*t + l = output of lane l at step t.
 // State layout (unsigned words): a[16], b[16], c[16], counter, pad[15], buf[32], pos.
 
