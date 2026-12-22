@@ -1325,6 +1325,30 @@ static Matx23d getIntegerAffineTransform(int transform, const Size& srcSize, Siz
     return matrix;
 }
 
+// The pixel-by-pixel definition of a nearest-neighbor warp with integer source coordinates.
+// It does not depend on remap(), which a HAL can replace.
+static void referenceNearestRemap(const Mat& src, Mat& dst, const Mat& map, int borderType,
+                                  const Scalar& borderValue)
+{
+    const size_t esz = src.elemSize();
+    double border[CV_CN_MAX];
+    scalarToRawData(borderValue, border, CV_MAKETYPE(src.depth(), 4), src.channels());
+
+    for (int y = 0; y < dst.rows; ++y)
+        for (int x = 0; x < dst.cols; ++x)
+        {
+            int sx = cvRound(map.at<Vec2f>(y, x)[0]), sy = cvRound(map.at<Vec2f>(y, x)[1]);
+            const bool inside = (unsigned)sx < (unsigned)src.cols && (unsigned)sy < (unsigned)src.rows;
+            if (!inside && borderType == BORDER_TRANSPARENT)
+                continue;
+            const uchar* pixel = reinterpret_cast<const uchar*>(border);
+            if (inside || borderType != BORDER_CONSTANT)
+                pixel = src.ptr(borderInterpolate(sy, src.rows, borderType)) +
+                        borderInterpolate(sx, src.cols, borderType) * esz;
+            memcpy(dst.ptr(y) + x * esz, pixel, esz);
+        }
+}
+
 typedef testing::tuple<int, int, int, int, bool> WarpAffineIntegerMapParam;
 typedef testing::TestWithParam<WarpAffineIntegerMapParam> Imgproc_WarpAffineIntegerMap;
 
@@ -1381,7 +1405,7 @@ TEST_P(Imgproc_WarpAffineIntegerMap, nearestForIntegerMaps)
 
         SCOPED_TRACE(cv::format("transform=%d interpolation=%d border=%d matrixDepth=%d inverse=%d type=%d",
                                 transform, interpolation, borderType, matrixDepth, inverse, type));
-        remap(src, expected, map, Mat(), INTER_NEAREST, borderType, border);
+        referenceNearestRemap(src, expected, map, borderType, border);
         warpAffine(src, actual, warpMatrix, dstSize,
                    interpolation | (inverse ? WARP_INVERSE_MAP : 0), borderType, border, ALGO_HINT_ACCURATE);
         EXPECT_EQ(0., cvtest::norm(expectedStorage, actualStorage, NORM_INF));
@@ -1436,7 +1460,7 @@ INSTANTIATE_TEST_CASE_P(ImgProc, Imgproc_WarpAffineIntegerMapShortcut, testing::
 // the source, partly outside it, or far outside it, and the large one is split into parallel stripes.
 typedef testing::TestWithParam<tuple<int, int, int>> Imgproc_WarpAffineAxisAligned;
 
-TEST_P(Imgproc_WarpAffineAxisAligned, matchesNearestRemap)
+TEST_P(Imgproc_WarpAffineAxisAligned, matchesNearestPixels)
 {
     const int a = get<0>(GetParam());
     const int e = get<1>(GetParam());
@@ -1467,7 +1491,7 @@ TEST_P(Imgproc_WarpAffineAxisAligned, matchesNearestRemap)
             expected.reshape(1).setTo(17);
             Mat actual = expected.clone();
             const Scalar border(13, 57, 91, 101);
-            remap(src, expected, map, Mat(), INTER_NEAREST, borderType, border);
+            referenceNearestRemap(src, expected, map, borderType, border);
             warpAffine(src, actual, Matx23d(a, 0, c, 0, e, f), dstSize, INTER_LINEAR | WARP_INVERSE_MAP,
                        borderType, border);
             ASSERT_EQ(0., cvtest::norm(expected, actual, NORM_INF));
