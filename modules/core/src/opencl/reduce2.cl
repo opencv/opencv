@@ -220,7 +220,7 @@ __kernel void reduce(__global const uchar * srcptr, int src_step, int src_offset
         int dst_index = mad24(y, dst_step, dst_offset);
 
         __global const srcT * src = (__global const srcT *)(srcptr + src_index);
-        __global dstT * dst = (__global dstT *)(dstptr + dst_index);
+        __global dstT0 * dst = (__global dstT0 *)(dstptr + dst_index);
         dstT tmp[cn];
         #pragma unroll
         for (int c = 0; c < cn; ++c)

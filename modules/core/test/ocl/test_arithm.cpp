@@ -2092,7 +2092,11 @@ OCL_INSTANTIATE_TEST_CASE_P(Arithm, ReduceAvg, Combine(testing::Values(std::make
                                                                        std::make_pair<MatDepth, MatDepth>(CV_16S, CV_64F),
                                                                        std::make_pair<MatDepth, MatDepth>(CV_32F, CV_32F),
                                                                        std::make_pair<MatDepth, MatDepth>(CV_32F, CV_64F),
-                                                                       std::make_pair<MatDepth, MatDepth>(CV_64F, CV_64F)),
+                                                                       std::make_pair<MatDepth, MatDepth>(CV_64F, CV_64F),
+                                                                       std::make_pair<MatDepth, MatDepth>(CV_8U, CV_8U),
+                                                                       std::make_pair<MatDepth, MatDepth>(CV_16U, CV_16U),
+                                                                       std::make_pair<MatDepth, MatDepth>(CV_16S, CV_16S),
+                                                                       std::make_pair<MatDepth, MatDepth>(CV_32F, CV_8U)),
                                                        OCL_ALL_CHANNELS, testing::Values(0, 1), Bool()));
 OCL_INSTANTIATE_TEST_CASE_P(Arithm, ReduceMax, Combine(testing::Values(std::make_pair<MatDepth, MatDepth>(CV_8U, CV_8U),
                                                                        std::make_pair<MatDepth, MatDepth>(CV_16U, CV_16U),
