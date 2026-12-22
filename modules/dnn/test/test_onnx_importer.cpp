@@ -298,7 +298,7 @@ public:
                              target == DNN_TARGET_OPENCL_FP16 ||
                              target == DNN_TARGET_CPU_FP16 ||
                              target == DNN_TARGET_MYRIAD);
-        // FP16 input/score quantization; measured <= 1.0e-4 L1 / 5.7e-4 LInf over 100 runs across all 7 SDPA cases.
+        // FP16 input/score quantization; measured <= 1.0e-4 L1 / 5.7e-4 LInf over 100 runs of the SDPA tests.
         const double effL1 = isFP16 ? std::max(l1, 1e-3) : l1;
         const double effLInf = isFP16 ? std::max(lInf, 5e-3) : lInf;
 
