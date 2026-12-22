@@ -52,6 +52,40 @@ static const char native_separator = '\\';
 static const char native_separator = '/';
 #endif
 
+#if defined(_WIN32) && OPENCV_HAVE_FILESYSTEM_SUPPORT
+static thread_local Utf8PathScope* currentPath = nullptr;
+
+Utf8PathScope::Utf8PathScope(const std::string& path)
+    : path_(path), previous_(currentPath)
+{
+    currentPath = this;
+}
+
+Utf8PathScope::~Utf8PathScope()
+{
+    currentPath = previous_;
+}
+
+const wchar_t* Utf8PathScope::lookup(const char* path)
+{
+    for (Utf8PathScope* p = currentPath; p; p = p->previous_)
+    {
+        if (p->path_ != path || p->path_.empty())
+            continue;
+        if (p->wide_.empty())
+        {
+            const int size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, nullptr, 0);
+            CV_Assert(size > 0);
+            p->wide_.resize(size);
+            const int written = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, p->wide_.data(), size);
+            CV_Assert(written == size);
+        }
+        return p->wide_.c_str();
+    }
+    return nullptr;
+}
+#endif
+
 static inline
 bool isPathSeparator(char c)
 {
