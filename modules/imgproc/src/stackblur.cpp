@@ -613,13 +613,10 @@ public:
                 // tails
                 srcPtr0 = src.ptr<T>(row) + index;
                 const T* srcPtr1 = src.ptr<T>(row) + (width - 1) * CN;
-                for (int r = 0; r < radius; r++, diff0 += CN)
+                for (int r = 0; r < radius; r++, diff0 += CN, srcPtr0 += CN)
                 {
                     for (int ci = 0; ci < CN; ci++)
                         diff0[ci] = (TBuf)(srcPtr1[ci]) - (TBuf)(srcPtr0[ci]);
-
-                    if (srcPtr0 < srcPtr1)
-                        srcPtr0 += CN;
                 }
 
                 srcPtr = src.ptr<T>(row);

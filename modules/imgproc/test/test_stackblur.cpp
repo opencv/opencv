@@ -356,8 +356,7 @@ TEST_P(StackBlur_FullRange, regression)
     sepFilter2D(noise, ref, CV_64F, tri, tri, Point(-1, -1), 0, BORDER_REPLICATE);
     stackBlur(noise, dst, ksize);
     dst.convertTo(dst64, CV_64F);
-    const Rect inner(radius, radius, noise.cols - 2 * radius, noise.rows - 2 * radius);
-    EXPECT_LE(cvtest::norm(ref(inner), dst64(inner), NORM_INF), 2.);
+    EXPECT_LE(cvtest::norm(ref, dst64, NORM_INF), 2.);
 }
 
 INSTANTIATE_TEST_CASE_P(Imgproc, StackBlur_FullRange,
@@ -399,8 +398,7 @@ TEST_P(StackBlur_LargeKernel, regression)
     sepFilter2D(noise, ref, CV_64F, tri, tri, Point(-1, -1), 0, BORDER_REPLICATE);
     stackBlur(noise, dst, Size(kernel, kernel));
     dst.convertTo(dst64, CV_64F);
-    const Rect inner(radius, radius, noise.cols - 2 * radius, noise.rows - 2 * radius);
-    EXPECT_LE(cvtest::norm(ref(inner), dst64(inner), NORM_INF), 2.);
+    EXPECT_LE(cvtest::norm(ref, dst64, NORM_INF), 2.);
 }
 
 INSTANTIATE_TEST_CASE_P(Imgproc, StackBlur_LargeKernel,
@@ -434,8 +432,7 @@ TEST(Imgproc_StackBlur, large_kernel_8u)
         sepFilter2D(noise, ref, CV_64F, tri, one, Point(-1, -1), 0, BORDER_REPLICATE);
         stackBlur(noise, dst, Size(kernel, 1));
         dst.convertTo(dst64, CV_64F);
-        const Rect inner(radius, 0, noise.cols - 2 * radius, noise.rows);
-        EXPECT_LE(cvtest::norm(ref(inner), dst64(inner), NORM_INF), 1.) << "kernel=" << kernel;
+        EXPECT_LE(cvtest::norm(ref, dst64, NORM_INF), 1.) << "kernel=" << kernel;
     }
 }
 
@@ -461,8 +458,7 @@ TEST(Imgproc_StackBlur, large_kernel_8u_column)
         sepFilter2D(noise, ref, CV_64F, one, tri, Point(-1, -1), 0, BORDER_REPLICATE);
         stackBlur(noise, dst, Size(1, kernel));
         dst.convertTo(dst64, CV_64F);
-        const Rect inner(0, radius, noise.cols, noise.rows - 2 * radius);
-        EXPECT_LE(cvtest::norm(ref(inner), dst64(inner), NORM_INF), 1.) << "kernel=" << kernel;
+        EXPECT_LE(cvtest::norm(ref, dst64, NORM_INF), 1.) << "kernel=" << kernel;
     }
 }
 
