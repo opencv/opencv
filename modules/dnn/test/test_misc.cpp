@@ -10,6 +10,8 @@
 #include <opencv2/core/ocl.hpp>
 #include <opencv2/core/opencl/ocl_defs.hpp>
 #include <opencv2/dnn/layer.details.hpp>  // CV_DNN_REGISTER_LAYER_CLASS
+#include <opencv2/dnn/shape_utils.hpp>
+#include <climits>
 
 namespace opencv_test { namespace {
 
@@ -1098,6 +1100,61 @@ TEST(Net, cpu_fp16_target_requires_fp16_arithmetic)
     const std::vector<Target> targets = getAvailableTargets(DNN_BACKEND_OPENCV);
     const bool listed = std::find(targets.begin(), targets.end(), DNN_TARGET_CPU_FP16) != targets.end();
     EXPECT_EQ(checkHardwareSupport(CV_CPU_NEON_FP16), listed);
+}
+
+// Callers size allocations from cv::dnn::total(), so a product that does not fit into
+// int must raise an error instead of wrapping to a value they would accept.
+TEST(ShapeUtils, total_rejects_int32_overflow)
+{
+    const char* const overflowMsg = "element count does not fit into int";
+
+    const struct { MatShape shape; int start, end, expected; } valid[] = {
+        {{2, 3, 4}, -1, -1, 24},
+        {{2, 3, 4}, 1, 2, 3},
+        {{0, 100000, 100000}, -1, -1, 0},
+        {{100000, 100000, 0}, -1, -1, 0},       // zero after an overflowing prefix
+        {{100000, 100000, 0}, 0, 1, 100000},    // zero outside the selected range
+        {{INT_MAX}, -1, -1, INT_MAX},
+        {{32768, 65536, -1}, -1, -1, INT_MIN},  // INT_MAX + 1 only as a partial product
+    };
+    for (const auto& c : valid)
+    {
+        SCOPED_TRACE(cv::dnn::toString(c.shape));
+        EXPECT_EQ(cv::dnn::total(c.shape, c.start, c.end), c.expected);
+    }
+
+    const MatShape overflowing[] = {
+        {32768, 65536},              // INT_MAX + 1
+        {-32769, 65536},             // INT_MIN - 65536
+        {48912491, 736597059, 512},  // 2^64 + 512
+    };
+    for (const auto& shape : overflowing)
+    {
+        SCOPED_TRACE(cv::dnn::toString(shape));
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(cv::dnn::total(shape), overflowMsg);
+    }
+
+    EXPECT_EQ(cv::dnn::total(Mat(2, 3, CV_32F)), 6);
+    // CV_8U keeps the byte count of the header within a 32-bit size_t.
+    uchar data = 0;
+    const int bigDims[] = {32768, 65536};
+    const Mat big(2, bigDims, CV_8U, &data);
+    EXPECT_EQ(cv::dnn::total(big, 1), 65536);
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(cv::dnn::total(big), overflowMsg);
+}
+
+// Reshape compares the element counts of the mask and the input before the output is
+// allocated, so a mask whose count wraps to that of the input must not pass.
+TEST(Layer_Test_Reshape, WrappedMaskTotalRejected)
+{
+    const int mask[] = {48912491, 736597059, 512};  // 2^64 + 512 elements
+    LayerParams params;
+    params.set("dim", DictValue::arrayInt(mask, 3));
+    Ptr<Layer> reshape = LayerFactory::createLayerInstance("Reshape", params);
+    std::vector<MatShape> outputs, internals;
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(
+        reshape->getMemoryShapes({MatShape{512}}, 1, outputs, internals),
+        "element count does not fit into int");
 }
 
 }} // namespace
