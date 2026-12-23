@@ -149,9 +149,14 @@ static inline void v_sqsum_prefix(const v_uint16& px, v_int32& carry,
 
 static inline bool can_vectorize_sqsum_row(int width, int cn)
 {
+#if CV_NEON
+    // Keep the single- and three-channel cases on the scalar path on NEON.
+    if (cn == 1 || cn == 3)
+        return false;
+#endif
     // The per-channel horizontal sum of squares must fit in int32.
     return width <= INT_MAX / (255 * 255) &&
-           (cn <= 3 || (cn == 4 && CV_SIMD_WIDTH == 16));
+           (cn <= 3 || (cn == 4 && (CV_SIMD_WIDTH == 16 || (CV_AVX2 && CV_SIMD_WIDTH == 32))));
 }
 
 template <typename QT>
@@ -287,21 +292,36 @@ static inline void integral_sqsum_row(const uchar* src, QT* sqsum, size_t step, 
         carry[0] = v_get0(sum1);
         carry[1] = v_get0(sum2);
     }
-#if CV_SIMD_WIDTH == 16
+#if CV_SIMD_WIDTH == 16 || (CV_AVX2 && CV_SIMD_WIDTH == 32)
     else
     {
-        // Each int32 vector holds the four channels of one pixel.
+        // As in the four-channel sum, scan in strides of one pixel and
+        // carry the final four channel prefixes to the next vector.
         v_int32 sum = vx_setzero_s32();
         for (; j <= width - 2 * vl; j += 2 * vl)
         {
             const v_uint16 pixels = vx_load_expand(src + j);
             v_uint32 lo_u, hi_u;
             v_mul_expand(pixels, pixels, lo_u, hi_u);
-            const v_int32 lo = v_add(sum, v_reinterpret_as_s32(lo_u));
-            sum = v_add(lo, v_reinterpret_as_s32(hi_u));
-            v_store_sqsum_block(dst + j, prev + j, lo, sum);
+            v_int32 lo = v_reinterpret_as_s32(lo_u), hi = v_reinterpret_as_s32(hi_u);
+#if CV_SIMD_WIDTH == 32
+            lo = v_add(lo, v_rotate_left<4>(lo));
+            hi = v_add(hi, v_rotate_left<4>(hi));
+            lo = v_add(lo, sum);
+            hi = v_add(hi, v_combine_high(lo, lo));
+            sum = v_combine_high(hi, hi);
+#else
+            lo = v_add(lo, sum);
+            hi = v_add(hi, lo);
+            sum = hi;
+#endif
+            v_store_sqsum_block(dst + j, prev + j, lo, hi);
         }
+#if CV_SIMD_WIDTH == 32
+        v_store_low(carry, sum);
+#else
         v_store(carry, sum);
+#endif
     }
 #endif
 

@@ -619,6 +619,44 @@ TEST(Imgproc_Laplace, accuracy) { CV_LaplaceTest test; test.safe_run(); }
 
 TEST(Imgproc_PreCornerDetect, accuracy) { CV_PreCornerDetectTest test; test.safe_run(); }
 
+TEST(Imgproc_Integral, sqsum_8u_accuracy)
+{
+    struct IPPStateGuard
+    {
+        const bool previous = cv::ipp::useIPP();
+        IPPStateGuard() { cv::ipp::setUseIPP(false); }
+        ~IPPStateGuard() { cv::ipp::setUseIPP(previous); }
+    } ippState;
+
+    const int depthPairs[][2] = {{CV_32S, CV_32S}, {CV_32S, CV_32F}, {CV_32S, CV_64F},
+                                 {CV_32F, CV_32F}, {CV_32F, CV_64F}, {CV_64F, CV_64F}};
+    RNG rng(0x17c32905);
+    for (int cn = 1; cn <= 4; ++cn)
+    {
+        // Three rows keep every result exactly representable in all six depth pairs.
+        Mat pixels(3, 72, CV_8UC(cn));
+        rng.fill(pixels, RNG::UNIFORM, 0, 256);
+        for (int width = 1; width <= 70; ++width)
+        {
+            const Mat src = pixels.colRange(1, width + 1);
+            Mat src64f, refSum, refSqsum;
+            src.convertTo(src64f, CV_64F);
+            integral(src64f, refSum, refSqsum, CV_64F, CV_64F);
+            for (const auto& depths : depthPairs)
+            {
+                SCOPED_TRACE(cv::format("cn=%d width=%d sum depth=%d sqsum depth=%d",
+                                        cn, width, depths[0], depths[1]));
+                Mat sum, sqsum, expectedSum, expectedSqsum;
+                refSum.convertTo(expectedSum, depths[0]);
+                refSqsum.convertTo(expectedSqsum, depths[1]);
+                integral(src, sum, sqsum, depths[0], depths[1]);
+                EXPECT_EQ(0, cv::norm(sum, expectedSum, NORM_INF));
+                EXPECT_EQ(0, cv::norm(sqsum, expectedSqsum, NORM_INF));
+            }
+        }
+    }
+}
+
 TEST(Imgproc_Integral, sqsum_int32_boundary)
 {
     // 33025 is the largest width for which 255^2 * width fits in int32.
