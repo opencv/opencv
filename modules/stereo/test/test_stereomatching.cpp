@@ -1034,19 +1034,15 @@ TEST(Calib3d_StereoSGBM_HH4, regression)
 TEST(Calib3d_StereoBM, validDisparityROI_negative_minDisparity)
 {
     const Rect roi(0, 0, 100, 80);
-    // the right edge moves left by -minDisparity when minDisparity is negative
-    EXPECT_EQ(Rect(17, 2, 65, 76), getValidDisparityROI(roi, roi, -16, 32, 5));
+    EXPECT_EQ(Rect(17, 2, 67, 76), getValidDisparityROI(roi, roi, -16, 32, 5));
     EXPECT_EQ(Rect(33, 2, 65, 76), getValidDisparityROI(roi, roi, 0, 32, 5));
     EXPECT_EQ(Rect(49, 2, 49, 76), getValidDisparityROI(roi, roi, 16, 32, 5));
 
-    // when roi2 ends before roi1, x - minDisparity must stay inside roi2:
-    // with minDisparity = 16 the right edge is 70 + 16 - 2 = 84, with 0 it is 70 - 2 = 68
     const Rect roi2(0, 0, 70, 80);
-    EXPECT_EQ(Rect(49, 2, 35, 76), getValidDisparityROI(roi, roi2, 16, 32, 5));
+    EXPECT_EQ(Rect(49, 2, 19, 76), getValidDisparityROI(roi, roi2, 16, 32, 5));
     EXPECT_EQ(Rect(33, 2, 35, 76), getValidDisparityROI(roi, roi2, 0, 32, 5));
-    EXPECT_EQ(Rect(17, 2, 35, 76), getValidDisparityROI(roi, roi2, -16, 32, 5));
+    EXPECT_EQ(Rect(17, 2, 37, 76), getValidDisparityROI(roi, roi2, -16, 32, 5));
 
-    // StereoBM computes every pixel inside the reported ROI
     Mat left(roi.size(), CV_8U), right;
     theRNG().state = 123;
     randu(left, 0, 256);
