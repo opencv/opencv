@@ -931,7 +931,7 @@ public:
     }
 
     // Half input. Only the 1x1 stride-1 unpadded convolution has a half kernel (CPUs with NEON FP16);
-    // anything else, or a CPU without it, runs the FP32 kernel on widened input and narrows the result.
+    // anything else, weights that are not finite in half, or a CPU without it, runs the FP32 kernel on widened input and narrows the result.
     void forwardHalf(const Mat& inp, const Mat& residual, Mat& out,
                      const float* scale_data, const float* bias_data)
     {
@@ -939,9 +939,12 @@ public:
         const bool plain1x1 = !cs.depthwise && cs.wshape[2] == 1 && !cs.hasPadding() &&
                               cs.strides[0]*cs.strides[1]*cs.strides[2] == 1;
         ConvFunc half = plain1x1 ? getConvFunc(CV_16F, C0) : nullptr;
-        if (half) {
-            if (weights16_.empty())
-                weights.convertTo(weights16_, CV_16F);
+        if (half && weights16_.empty()) {
+            weights.convertTo(weights16_, CV_16F);
+            // Magnitudes of 65520 and more round to Inf in half: such weights stay in FP32.
+            weights16Finite_ = norm(weights, NORM_INF) < 65520.;
+        }
+        if (half && weights16Finite_) {
             half(inp.data, residual.data, out.data, cs, weights16_.data, scale_data, bias_data);
             return;
         }
@@ -1393,6 +1396,7 @@ public:
     Ptr<Layer> activ, batchNorm;
     Mat weights, bias, fusedScale, fusedBias;
     Mat weights16_;   // half copy of the packed weights for the half kernel, made on first use
+    bool weights16Finite_ = false;   // set together with weights16_
     Mat half_inp32_, half_res32_, half_out32_;   // FP32 copies for half convolutions without a half kernel
     Mat origWeights;  // original NCHW filter (FP32), kept for the CUDA path
     MatShape wshape0, prevInpshape;
