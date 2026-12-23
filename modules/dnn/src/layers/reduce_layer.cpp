@@ -258,16 +258,30 @@ public:
         }
     };
 
-    // FIXME: overflow caution
     template <typename T>
     class ReduceLogSumExp : public ReduceBase<T> {
+        double value_;
     public:
-        ReduceLogSumExp(size_t n, const T& init) : ReduceBase<T>(n, 0) {}
+        ReduceLogSumExp(size_t n, const T& init)
+            : ReduceBase<T>(n, 0),
+              value_(-std::numeric_limits<double>::infinity()) {}
+
         void update(const T& a) override {
-            this->accumulator_ += static_cast<T>(std::exp(a));
+            const double x = static_cast<double>(a);
+
+            if (std::isnan(x) || std::isnan(value_)) {
+                value_ = std::numeric_limits<double>::quiet_NaN();
+            } else if (value_ == x && std::isinf(x)) {
+                return;
+            } else {
+                const double hi = std::max(value_, x);
+                const double lo = std::min(value_, x);
+                value_ = hi + std::log1p(std::exp(lo - hi));
+            }
         }
+
         T get_value() override {
-            return static_cast<T>(std::log(this->accumulator_));
+            return static_cast<T>(value_);
         }
     };
 
