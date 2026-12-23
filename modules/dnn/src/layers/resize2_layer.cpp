@@ -1092,8 +1092,23 @@ public:
 
     virtual bool supportBackend(int backendId) CV_OVERRIDE
     {
+#ifdef HAVE_CUDA
         if (backendId == DNN_BACKEND_CUDA)
-            return interpolation == "nearest" || interpolation == "bilinear" || interpolation == "opencv_linear";
+        {
+            // Only nearest upsampling by a power of two, as in YOLO models. The kernel steps by in/out, which
+            // equals 1/scale and is exact in float only then, so that it reads the same pixels as the CPU.
+            auto isPowerOfTwo = [](float scale) { int e; return scale >= 1.f && std::frexp(scale, &e) == 0.5f; };
+            Net::Impl* netimpl_ = getNetImpl(this);
+            // One input means that the importer has folded constant scales into the parameters.
+            if (!netimpl_ || inputs.size() != 1 || cropAndResize)
+                return false;
+            // an intermediate arg has no type until the first forward; refuse only a known unsupported one
+            const int t = netimpl_->argData(inputs[0]).type;
+            return (t < 0 || isCudaNodeType(t, false)) && interpolation == "nearest" &&
+                   coordTransModeE == ResizeCoord::ASYMMETRIC && nearestModeE == ResizeNearest::FLOOR &&
+                   isPowerOfTwo(zoomFactorHeight) && isPowerOfTwo(zoomFactorWidth);
+        }
+#endif
 
         if (backendId == DNN_BACKEND_CANN)
             return interpolation == "nearest" || interpolation == "bilinear" || interpolation == "opencv_linear";
@@ -1515,36 +1530,19 @@ public:
 
 
 #ifdef HAVE_CUDA
-    Ptr<BackendNode> initCUDA(
-        void *context_,
-        const std::vector<Ptr<BackendWrapper>>& inputs,
-        const std::vector<Ptr<BackendWrapper>>& outputs
-    ) override
+    Ptr<BackendNode> initCUDA(void *context_,
+                              InputArrayOfArrays inputs_arr,
+                              InputArrayOfArrays) CV_OVERRIDE
     {
         auto context = reinterpret_cast<csl::CSLContext*>(context_);
 
         cuda4dnn::ResizeConfiguration config;
-        if (interpolation == "nearest")
-        {
-            config.type = InterpolationType::NEAREST_NEIGHBOUR;
-            config.align_corners = alignCorners;
-            config.half_pixel_centers = halfPixelCenters;
-        }
-        else if (interpolation == "bilinear")
-        {
-            config.type = InterpolationType::BILINEAR;
-            config.align_corners = alignCorners;
-            config.half_pixel_centers = halfPixelCenters;
-        }
-        else if (interpolation == "opencv_linear")
-        {
-            config.type = InterpolationType::BILINEAR;
-            config.align_corners = false;
-            config.half_pixel_centers = true;
-        }
-        else
-            CV_Error(Error::StsNotImplemented, "Requested interpolation mode is not available in resize layer.");
-        return make_cuda_node<cuda4dnn::ResizeOp>(preferableTarget, std::move(context->stream), config);
+        // the only mode supportBackend() accepts
+        config.type = InterpolationType::NEAREST_NEIGHBOUR;
+        config.align_corners = false;
+        config.half_pixel_centers = false;
+        return make_cuda_node_with_type<cuda4dnn::ResizeOp>(preferableTarget, inputs_arr.type(0),
+                                                            std::move(context->stream), config);
     }
 #endif
 
