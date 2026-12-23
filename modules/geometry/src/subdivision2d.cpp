@@ -999,9 +999,9 @@ void Subdiv2D::getVoronoiFacetList(const std::vector<int>& idx,
     std::vector<Point2f> buf;
     std::vector<Point2d> poly, clipped;
 
-    // box around the outer vertices, in the orientation of the other facets
-    Point2d boxMin = vtx[1].pt, boxMax = vtx[1].pt;
-    for( int j = 2; j <= 3; j++ )
+    // box around the outer vertices (none before initDelaunay()), in the orientation of the other facets
+    Point2d boxMin(DBL_MAX, DBL_MAX), boxMax(-DBL_MAX, -DBL_MAX);
+    for( int j = 1; j <= 3 && j < (int)vtx.size(); j++ )
     {
         boxMin.x = std::min(boxMin.x, (double)vtx[j].pt.x); boxMin.y = std::min(boxMin.y, (double)vtx[j].pt.y);
         boxMax.x = std::max(boxMax.x, (double)vtx[j].pt.x); boxMax.y = std::max(boxMax.y, (double)vtx[j].pt.y);

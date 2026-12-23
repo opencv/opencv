@@ -179,6 +179,16 @@ TEST_P(Imgproc_Subdiv2D_Hull, triangles_nearest_facets)
 }
 INSTANTIATE_TEST_CASE_P(/**/, Imgproc_Subdiv2D_Hull, testing::Values(0, 1, 2));
 
+TEST(Imgproc_Subdiv2D, voronoi_empty)
+{
+    Subdiv2D subdiv;
+    std::vector<std::vector<Point2f> > facets;
+    std::vector<Point2f> centers;
+    subdiv.getVoronoiFacetList(std::vector<int>(), facets, centers);
+    EXPECT_TRUE(facets.empty());
+    EXPECT_TRUE(centers.empty());
+}
+
 TEST(Imgproc_Subdiv2D, findNearest_outside_hull)
 {
     Subdiv2D subdiv(Rect(0, 0, 482, 263));
