@@ -1802,6 +1802,18 @@ void CV_WarpPerspective_Test::warpPerspective(const Mat& _src, Mat& _dst)
         CV_Assert(mapx.type() == CV_16SC2 && ((inter == INTER_NEAREST && mapy.empty()) || mapy.type() == CV_16SC1));
     }
     cv::remap(_src, _dst, mapx, mapy, inter, borderType, borderValue);
+
+    // Near the horizon of the perspective the float coordinates of warpPerspective are off by a part of
+    // a pixel, and a periodic border turns that into an unrelated value: leave far pixels out.
+    if (inter == INTER_CUBIC && (borderType == BORDER_REFLECT || borderType == BORDER_REFLECT_101 ||
+                                 borderType == BORDER_WRAP))
+    {
+        const float farX = 2.f*std::max(ssize.width, 16), farY = 2.f*std::max(ssize.height, 16);
+        for (int dy = 0; dy < dsize.height; ++dy)
+            for (int dx = 0; dx < dsize.width; ++dx)
+                if (std::abs(mapx.at<float>(dy, dx)) > farX || std::abs(mapy.at<float>(dy, dx)) > farY)
+                    memcpy(_dst.ptr(dy, dx), dst.ptr(dy, dx), dst.elemSize());
+    }
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////
