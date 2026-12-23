@@ -19,9 +19,7 @@ function(include_one_module m)
 endfunction()
 
 if(NOT OPENCV_INITIAL_PASS)
-  # Keep the user's PCH preference across reconfiguration. Module-specific
-  # precomp.hpp files cannot be shared by world; leave their PCH disabled,
-  # including for targets created after world in the parent directory.
+  # Skip OpenCV's automatic PCH setup when configuring opencv_world.
   set(saved_enable_pch "${ENABLE_PRECOMPILED_HEADERS}")
   set(ENABLE_PRECOMPILED_HEADERS OFF)
   set(ENABLE_PRECOMPILED_HEADERS OFF PARENT_SCOPE)
@@ -97,8 +95,7 @@ if(saved_enable_pch
     AND CMAKE_CXX_COMPILER_ID STREQUAL "MSVC"
     AND NOT CMAKE_VERSION VERSION_LESS "3.16"
     AND NOT OPENCV_SKIP_CMAKE_BUILTIN_PCH)
-  # Exclude sources with individual compiler settings. Visual Studio
-  # already isolates dispatched sources in separate OBJECT targets.
+  # Skip the shared PCH for files with their own compiler settings.
   get_target_property(world_sources ${the_module} SOURCES)
   foreach(src ${world_sources})
     if(src MATCHES "^\\$<")
@@ -111,8 +108,6 @@ if(saved_enable_pch
       set_source_files_properties("${src}" PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
     endif()
   endforeach()
-  # Use the same native CMake PCH mechanism as OpenCVPCHSupport.cmake, but
-  # only for C++: world may also contain C, CUDA and other language sources.
   target_precompile_headers(${the_module} PRIVATE
     "$<$<COMPILE_LANGUAGE:CXX>:${OpenCV_SOURCE_DIR}/modules/core/include/opencv2/core.hpp>")
 endif()
