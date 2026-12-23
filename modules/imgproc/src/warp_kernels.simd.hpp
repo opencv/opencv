@@ -7065,24 +7065,19 @@ CV_ALWAYS_INLINE v_float32 warpLerp(const v_float32 &p00, const v_float32 &d0, c
     const v_float32 v0 = v_fma(alpha, d0, p00), v1 = v_fma(alpha, d1, p10);
     return v_fma(beta, v_sub(v1, v0), v0);
 }
-// Two registers of 8-bit values widened to 16 bits, and the differences along x, which are
-// exact in int16 and therefore taken before the conversion to float.
-CV_ALWAYS_INLINE void warpLerpWide(const v_uint16 &p00, const v_int16 &d0, const v_uint16 &p10, const v_int16 &d1,
-                                   const v_float32 &alpha, const v_float32 &beta, v_float32 &r0, v_float32 &r1)
+// Two registers of 8-bit values widened to 16 bits. The differences along x are exact in
+// int16 and therefore taken before the conversion to float.
+CV_ALWAYS_INLINE void warpLerpU8(const v_uint16 &p00, const v_uint16 &p01, const v_uint16 &p10, const v_uint16 &p11,
+                                 const v_float32 &alpha, const v_float32 &beta, v_float32 &r0, v_float32 &r1)
 {
     v_uint32 a0, a1, c0, c1;
     v_expand(p00, a0, a1);
     v_expand(p10, c0, c1);
     v_int32 b0, b1, e0, e1;
-    v_expand(d0, b0, b1);
-    v_expand(d1, e0, e1);
+    v_expand(v_reinterpret_as_s16(v_sub_wrap(p01, p00)), b0, b1);
+    v_expand(v_reinterpret_as_s16(v_sub_wrap(p11, p10)), e0, e1);
     r0 = warpLerp(v_cvt_f32(v_reinterpret_as_s32(a0)), v_cvt_f32(b0), v_cvt_f32(v_reinterpret_as_s32(c0)), v_cvt_f32(e0), alpha, beta);
     r1 = warpLerp(v_cvt_f32(v_reinterpret_as_s32(a1)), v_cvt_f32(b1), v_cvt_f32(v_reinterpret_as_s32(c1)), v_cvt_f32(e1), alpha, beta);
-}
-CV_ALWAYS_INLINE void warpLerpU8(const v_uint16 &p00, const v_uint16 &p01, const v_uint16 &p10, const v_uint16 &p11,
-                                 const v_float32 &alpha, const v_float32 &beta, v_float32 &r0, v_float32 &r1)
-{
-    warpLerpWide(p00, v_reinterpret_as_s16(v_sub_wrap(p01, p00)), p10, v_reinterpret_as_s16(v_sub_wrap(p11, p10)), alpha, beta, r0, r1);
 }
 // two registers of float32 channels, starting at channel c
 CV_ALWAYS_INLINE void warpInterpPair(const uint8_t *const *taps, int c, const v_float32 &alpha, const v_float32 &beta, v_float32 &r0, v_float32 &r1)
@@ -7161,11 +7156,18 @@ CV_ALWAYS_INLINE v_float32 warpInterpOne(const T *const *taps, int c, const v_fl
 template<typename T>
 CV_ALWAYS_INLINE T warpInterpChannel(const T *const *taps, int c, float alpha, float beta)
 {
+#if CV_NEON_AARCH64
+    // the vector blocks fuse here, so the scalar fmaf rounds as they do and costs less
+    const float t00 = float(taps[0][c]), t10 = float(taps[2][c]);
+    const float s0 = std::fma(alpha, float(taps[1][c]) - t00, t00), s1 = std::fma(alpha, float(taps[3][c]) - t10, t10);
+    return saturate_cast<T>(std::fma(beta, s1 - s0, s0));
+#else
     const v_float32x4 p00 = v_setall_f32(float(taps[0][c])), p10 = v_setall_f32(float(taps[2][c])),
                       valpha = v_setall_f32(alpha);
     const v_float32x4 v0 = v_fma(valpha, v_sub(v_setall_f32(float(taps[1][c])), p00), p00),
                       v1 = v_fma(valpha, v_sub(v_setall_f32(float(taps[3][c])), p10), p10);
     return saturate_cast<T>(v_get0(v_fma(v_setall_f32(beta), v_sub(v1, v0), v0)));
+#endif
 }
 #endif
 // Pixels of at least one register of channels, two registers at a time. The rest takes one
@@ -7209,16 +7211,33 @@ CV_ALWAYS_INLINE void warpLinearPairs(const T *const *taps, T *dst, int cn, floa
 CV_ALWAYS_INLINE void warpInterpQuad(const uint8_t *const *taps, int c, const v_float32 &alpha, const v_float32 &beta,
                                      v_float32 &r0, v_float32 &r1, v_float32 &r2, v_float32 &r3)
 {
-#if CV_NEON
-    // usubl subtracts while widening, so the second tap of each row is never widened on its own
-    const uint8x16_t p00 = vld1q_u8(taps[0] + c), p01 = vld1q_u8(taps[1] + c),
-                     p10 = vld1q_u8(taps[2] + c), p11 = vld1q_u8(taps[3] + c);
-    warpLerpWide(v_uint16x8(vmovl_u8(vget_low_u8(p00))), v_int16x8(vreinterpretq_s16_u16(vsubl_u8(vget_low_u8(p01), vget_low_u8(p00)))),
-                 v_uint16x8(vmovl_u8(vget_low_u8(p10))), v_int16x8(vreinterpretq_s16_u16(vsubl_u8(vget_low_u8(p11), vget_low_u8(p10)))),
-                 alpha, beta, r0, r1);
-    warpLerpWide(v_uint16x8(vmovl_u8(vget_high_u8(p00))), v_int16x8(vreinterpretq_s16_u16(vsubl_u8(vget_high_u8(p01), vget_high_u8(p00)))),
-                 v_uint16x8(vmovl_u8(vget_high_u8(p10))), v_int16x8(vreinterpretq_s16_u16(vsubl_u8(vget_high_u8(p11), vget_high_u8(p10)))),
-                 alpha, beta, r2, r3);
+#if CV_NEON_AARCH64
+    // Interleaving a byte with 0x4B00 makes the float 2^23 + byte, in fewer instructions than
+    // widening and converting. The bias cancels exactly in the differences.
+    const uint8x16_t zero = vdupq_n_u8(0);
+    const uint16x8_t exponent = vdupq_n_u16(0x4B00);
+    auto widen = [&](const uint8_t *p, float32x4_t f[4]) {
+        const uint8x16_t v = vld1q_u8(p);
+        const uint16x8_t lo = vreinterpretq_u16_u8(vzip1q_u8(v, zero)), hi = vreinterpretq_u16_u8(vzip2q_u8(v, zero));
+        f[0] = vreinterpretq_f32_u16(vzip1q_u16(lo, exponent));
+        f[1] = vreinterpretq_f32_u16(vzip2q_u16(lo, exponent));
+        f[2] = vreinterpretq_f32_u16(vzip1q_u16(hi, exponent));
+        f[3] = vreinterpretq_f32_u16(vzip2q_u16(hi, exponent));
+    };
+    float32x4_t p00[4], p01[4], p10[4], p11[4];
+    widen(taps[0] + c, p00);
+    widen(taps[1] + c, p01);
+    widen(taps[2] + c, p10);
+    widen(taps[3] + c, p11);
+    const float32x4_t bias = vdupq_n_f32(8388608.f);
+    auto lerp = [&](int k) {
+        return warpLerp(v_float32(vsubq_f32(p00[k], bias)), v_float32(vsubq_f32(p01[k], p00[k])),
+                        v_float32(vsubq_f32(p10[k], bias)), v_float32(vsubq_f32(p11[k], p10[k])), alpha, beta);
+    };
+    r0 = lerp(0);
+    r1 = lerp(1);
+    r2 = lerp(2);
+    r3 = lerp(3);
 #else
     v_uint16 p00, q00, p01, q01, p10, q10, p11, q11;
     v_expand(vx_load(taps[0] + c), p00, q00);
@@ -7231,7 +7250,14 @@ CV_ALWAYS_INLINE void warpInterpQuad(const uint8_t *const *taps, int c, const v_
 }
 CV_ALWAYS_INLINE void warpStoreQuad(uint8_t *p, const v_float32 &r0, const v_float32 &r1, const v_float32 &r2, const v_float32 &r3)
 {
+#if CV_NEON_AARCH64
+    // the results are within [0, 255]: keep the low bytes, there is nothing to saturate
+    const uint16x8_t lo = vuzp1q_u16(vreinterpretq_u16_s32(v_round(r0).val), vreinterpretq_u16_s32(v_round(r1).val)),
+                     hi = vuzp1q_u16(vreinterpretq_u16_s32(v_round(r2).val), vreinterpretq_u16_s32(v_round(r3).val));
+    vst1q_u8(p, vuzp1q_u8(vreinterpretq_u8_u16(lo), vreinterpretq_u8_u16(hi)));
+#else
     v_store(p, v_pack_u(v_pack(v_round(r0), v_round(r1)), v_pack(v_round(r2), v_round(r3))));
+#endif
 }
 // 8-bit pixels of at least one register: a register of channels per load
 CV_ALWAYS_INLINE void warpLinearQuads(const uint8_t *const *taps, uint8_t *dst, int cn, float alpha_, float beta_)
