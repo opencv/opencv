@@ -617,6 +617,74 @@ INSTANTIATE_TEST_CASE_P(
                                      CHAIN_APPROX_TC89_L1,
                                      CHAIN_APPROX_TC89_KCOS)));
 
+TEST(Imgproc_FindContours, tc89_l1_duplicate_start_vertex)
+{
+    const Mat image = (Mat_<uchar>(9, 9) <<
+        0,   0,   0,   0,   0,   0,   0,   0, 0,
+        0,   0, 255,   0, 255, 255,   0,   0, 0,
+        0, 255, 255, 255, 255, 255, 255,   0, 0,
+        0, 255, 255, 255, 255,   0, 255, 255, 0,
+        0, 255, 255,   0, 255, 255,   0, 255, 0,
+        0, 255,   0,   0, 255, 255, 255,   0, 0,
+        0, 255, 255, 255, 255,   0, 255, 255, 0,
+        0, 255, 255, 255, 255,   0, 255,   0, 0,
+        0,   0,   0,   0,   0,   0,   0,   0, 0);
+    const vector<Point> expected = {{1, 7}, {4, 7}, {5, 5}, {6, 7}, {6, 5}, {7, 3}, {5, 1}, {2, 1}};
+
+    vector<vector<Point>> contours;
+    findContours(image, contours, RETR_EXTERNAL, CHAIN_APPROX_TC89_L1);
+    ASSERT_EQ(1u, contours.size());
+    EXPECT_EQ(expected, contours[0]);
+}
+
+TEST(Imgproc_FindContours, tc89_l1_first_run)
+{
+    const Mat image = (Mat_<uchar>(12, 12) <<
+        0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0, 0,
+        0,   0,   0,   0, 255, 255, 255, 255, 255, 255, 255, 0,
+        0,   0, 255, 255,   0, 255,   0, 255, 255, 255, 255, 0,
+        0, 255,   0, 255, 255, 255,   0,   0, 255, 255,   0, 0,
+        0, 255,   0, 255, 255,   0, 255,   0, 255, 255,   0, 0,
+        0,   0, 255,   0,   0,   0,   0, 255, 255,   0,   0, 0,
+        0, 255, 255, 255,   0,   0, 255,   0,   0, 255, 255, 0,
+        0,   0, 255,   0,   0, 255,   0, 255, 255, 255,   0, 0,
+        0, 255,   0, 255,   0,   0,   0, 255,   0,   0, 255, 0,
+        0, 255, 255, 255, 255, 255, 255, 255, 255,   0, 255, 0,
+        0, 255, 255, 255, 255,   0, 255, 255, 255, 255, 255, 0,
+        0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0, 0);
+    const vector<Point> expected = {
+        {4, 1}, {2, 2}, {2, 5}, {2, 7}, {1, 10}, {5, 9}, {10, 10}, {10, 6}, {8, 5}, {10, 1}
+    };
+
+    vector<vector<Point>> contours;
+    findContours(image, contours, RETR_EXTERNAL, CHAIN_APPROX_TC89_L1);
+    ASSERT_EQ(1u, contours.size());
+    EXPECT_EQ(expected, contours[0]);
+}
+
+TEST(Imgproc_FindContours, tc89_l1_wraparound_run)
+{
+    const Mat image = (Mat_<uchar>(11, 13) <<
+        0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0, 0,
+        0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0,
+        0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0,
+        0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0,
+        0, 255, 255, 255, 255, 255,   0,   0,   0, 255, 255, 255, 0,
+        0, 255, 255, 255,   0,   0,   0,   0, 255, 255, 255, 255, 0,
+        0, 255, 255, 255,   0, 255,   0,   0, 255, 255, 255, 255, 0,
+        0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0,
+        0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0,
+        0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0,
+        0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0, 0);
+    const vector<Point> expectedHole = {{6, 3}, {9, 4}, {8, 6}, {4, 7}, {4, 4}};
+
+    vector<vector<Point>> contours;
+    vector<Vec4i> hierarchy;
+    findContours(image, contours, hierarchy, RETR_LIST, CHAIN_APPROX_TC89_L1);
+    ASSERT_EQ(2u, contours.size());
+    EXPECT_EQ(expectedHole, contours[0]);
+}
+
 TEST(Imgproc_FindContours, link_runs)
 {
     const Size sz {500, 500};
