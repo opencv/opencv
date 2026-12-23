@@ -286,11 +286,11 @@ vector<Point2f> QRDetect::separateVerticalLines(const vector<Vec3d> &list_lines)
 // surrounded by a light ring. Random data modules may accidentally match the
 // 1:1:3:1:1 profile both horizontally and vertically (see issue #29540), so the
 // ratio test alone is not enough to tell a real finder pattern from a
-// coincidence. Sampling a ring of radius 0.75 module around the estimated center
+// coincidence. Sampling a ring of radius 1 module around the estimated center
 // stays inside the dark core of a real finder pattern for any code rotation.
 static bool hasSolidFinderCore(const Mat& bin, float cx, float cy, double module_size)
 {
-    const double radius = 0.75 * module_size;
+    const double radius = module_size;
     static const float dirs[8][2] = {
         { 1.0f,  0.0f}, {-1.0f,  0.0f}, { 0.0f,  1.0f}, { 0.0f, -1.0f},
         { 0.70710678f,  0.70710678f}, { 0.70710678f, -0.70710678f},
