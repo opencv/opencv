@@ -463,6 +463,38 @@ reduceC_( const Mat& srcmat, Mat& dstmat)
 
 typedef void (*ReduceFunc)( const Mat& src, Mat& dst );
 
+// REDUCE_AVG without a temporary: each stripe is summed into a local buffer and scaled into dst.
+// A stripe has at least 16 values, so convertTo() vector code is used as for the whole output.
+static void reduceAvg_( const Mat& src, Mat& dst, int dim, ReduceFunc sumFunc, int sumDepth )
+{
+    const int cn = src.channels(), n = dim == 0 ? src.rows : src.cols, len = dim == 0 ? src.cols : src.rows;
+    const int minLen = std::max(16 / cn, 1), sumType = CV_MAKETYPE(sumDepth, cn);
+    // dim 0 uses the stripes of reduceR_()
+    const int nstripes = std::min(len / minLen, dim == 0 ? len*(int)src.elemSize1()/64 : len);
+    double scale[] = { 1./n, 0 };
+    BinaryFunc cvt = n == 1 ? getConvertFunc(sumDepth, dst.depth()) : getConvertScaleFunc(sumDepth, dst.depth());
+    parallel_for_(Range(0, len), [&](const Range& range)
+    {
+        // the row sums are converted a few rows at a time
+        const int blockLen = dim == 0 ? range.size() : 16*minLen;
+        AutoBuffer<double, 1024> buf;
+        for( int j = range.start; j < range.end; )
+        {
+            const Range r(j, range.end - j < 2*blockLen ? range.end : j + blockLen);
+            const bool whole = r.size() == len;
+            buf.allocate((size_t)r.size()*cn + CV_MALLOC_ALIGN/sizeof(double));
+            Mat d = whole ? dst : dim == 0 ? dst.colRange(r) : dst.rowRange(r);
+            Mat sum(d.size(), sumType, alignPtr(buf.data(), CV_MALLOC_ALIGN));
+            sumFunc( whole ? src : dim == 0 ? src.colRange(r) : src.rowRange(r), sum );
+            if( d.isContinuous() )
+                cvt(sum.ptr(), 0, 0, 0, d.ptr(), 0, Size(r.size()*cn, 1), scale);
+            else
+                cvt(sum.ptr(), sum.step, 0, 0, d.ptr(), d.step, Size(cn, r.size()), scale);
+            j = r.end;
+        }
+    }, std::max(nstripes, 1));
+}
+
 }
 
 #define reduceSumR8u32s  reduceR_<uchar, int,   OpAdd<int>, OpNop<int> >
@@ -857,7 +889,7 @@ void cv::reduce(InputArray _src, OutputArray _dst, int dim, int op, int dtype)
     }
 
     _dst.create(dim == 0 ? 1 : src.rows, dim == 0 ? src.cols : 1, dtype);
-    Mat dst = _dst.getMat(), temp = dst;
+    Mat dst = _dst.getMat();
 
     const bool wideSum = (op == REDUCE_SUM || op == REDUCE_AVG) &&
         (ddepth == CV_32F || ddepth == CV_64F) && (sdepth == CV_8U || sdepth == CV_8S) &&
@@ -874,8 +906,6 @@ void cv::reduce(InputArray _src, OutputArray _dst, int dim, int op, int dtype)
             ddepth = (sdepth == CV_8U || sdepth == CV_8S) ? CV_32S : CV_64F;
         else if( wideSum )
             ddepth = CV_64F; // Scale the sum before rounding to the output depth.
-        if( ddepth != dst.depth() )
-            temp.create(dst.size(), CV_MAKETYPE(ddepth, cn));
     }
 
     ReduceFunc func = 0;
@@ -1106,10 +1136,14 @@ void cv::reduce(InputArray _src, OutputArray _dst, int dim, int op, int dtype)
         CV_Error( cv::Error::StsUnsupportedFormat,
                   "Unsupported combination of input and output array formats" );
 
-    func( src, temp );
-
-    if( op0 == REDUCE_AVG )
-        temp.convertTo(dst, dst.type(), 1./(dim == 0 ? src.rows : src.cols));
+    if( op0 == REDUCE_AVG && ddepth != dst.depth() )
+        reduceAvg_( src, dst, dim, func, ddepth );
+    else
+    {
+        func( src, dst );
+        if( op0 == REDUCE_AVG )
+            dst.convertTo(dst, dst.type(), 1./(dim == 0 ? src.rows : src.cols));
+    }
 }
 
 

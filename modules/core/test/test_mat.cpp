@@ -1523,6 +1523,40 @@ TEST_P(Core_ReduceAvgWide, accumulator_does_not_wrap)
 INSTANTIATE_TEST_CASE_P(/**/, Core_ReduceAvgWide,
     testing::Combine(testing::Values(0, 1), testing::Values(CV_16U, CV_16S)));
 
+// The average is scaled into dst stripe by stripe: cover many outputs, several channels and a ROI.
+typedef testing::TestWithParam<std::tuple<int, int, int> > Core_ReduceAvgStripes;
+
+TEST_P(Core_ReduceAvgStripes, matches_double_average)
+{
+    const int dim = std::get<0>(GetParam());
+    const int type = std::get<1>(GetParam());
+    const int len = std::get<2>(GetParam());
+    const int n = 5, cn = CV_MAT_CN(type);
+    Mat big = dim == 0 ? Mat(n + 2, len + 2, type) : Mat(len + 2, n + 2, type);
+    randu(big, Scalar::all(-100), Scalar::all(300));
+    const Mat src = big(dim == 0 ? Rect(1, 1, len, n) : Rect(1, 1, n, len));
+
+    Mat res, src64;
+    cv::reduce(src, res, dim, cv::REDUCE_AVG, -1);
+    ASSERT_EQ(dim == 0 ? Size(len, 1) : Size(1, len), res.size());
+    ASSERT_EQ(type, res.type());
+    src.convertTo(src64, CV_64F);
+    res.convertTo(res, CV_64F);
+    for( int i = 0; i < len; i++ )
+        for( int c = 0; c < cn; c++ )
+        {
+            double sum = 0;
+            for( int k = 0; k < n; k++ )
+                sum += dim == 0 ? src64.ptr<double>(k)[i*cn + c] : src64.ptr<double>(i)[k*cn + c];
+            ASSERT_NEAR(sum / n, res.ptr<double>()[i*cn + c], 1) << "i=" << i << " c=" << c;
+        }
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_ReduceAvgStripes,
+    testing::Combine(testing::Values(0, 1),
+                     testing::Values(CV_8UC1, CV_8UC3, CV_16UC1, CV_16SC3, CV_32SC1),
+                     testing::Values(1024, 1025, 3001)));
+
 TEST(Core_Array, basic_operations) { Core_ArrayOpTest test; test.safe_run(); }
 
 TEST(Core_Merge, shape_operations) { Core_MergeTest test; test.safe_run(); }
