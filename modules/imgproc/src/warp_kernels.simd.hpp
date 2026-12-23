@@ -7156,7 +7156,7 @@ CV_ALWAYS_INLINE v_float32 warpInterpOne(const T *const *taps, int c, const v_fl
 template<typename T>
 CV_ALWAYS_INLINE T warpInterpChannel(const T *const *taps, int c, float alpha, float beta)
 {
-#if CV_NEON_AARCH64
+#if defined(CV_NEON_AARCH64) && CV_NEON_AARCH64
     // the vector blocks fuse here, so the scalar fmaf rounds as they do and costs less
     const float t00 = float(taps[0][c]), t10 = float(taps[2][c]);
     const float s0 = std::fma(alpha, float(taps[1][c]) - t00, t00), s1 = std::fma(alpha, float(taps[3][c]) - t10, t10);
@@ -7212,7 +7212,7 @@ CV_ALWAYS_INLINE void warpLinearPairs(const T *const *taps, T *dst, int cn, floa
 CV_ALWAYS_INLINE void warpInterpQuad(const uint8_t *const *taps, int c, const v_float32 &alpha, const v_float32 &beta,
                                      v_float32 &r0, v_float32 &r1, v_float32 &r2, v_float32 &r3)
 {
-#if CV_NEON_AARCH64
+#if defined(CV_NEON_AARCH64) && CV_NEON_AARCH64
     // Interleaving a byte with 0x4B00 makes the float 2^23 + byte, in fewer instructions than
     // widening and converting. The bias cancels exactly in the differences.
     const uint8x16_t zero = vdupq_n_u8(0);
@@ -7251,7 +7251,7 @@ CV_ALWAYS_INLINE void warpInterpQuad(const uint8_t *const *taps, int c, const v_
 }
 CV_ALWAYS_INLINE void warpStoreQuad(uint8_t *p, const v_float32 &r0, const v_float32 &r1, const v_float32 &r2, const v_float32 &r3)
 {
-#if CV_NEON_AARCH64
+#if defined(CV_NEON_AARCH64) && CV_NEON_AARCH64
     // the results are within [0, 255]: keep the low bytes, there is nothing to saturate
     const uint16x8_t lo = vuzp1q_u16(vreinterpretq_u16_s32(v_round(r0).val), vreinterpretq_u16_s32(v_round(r1).val)),
                      hi = vuzp1q_u16(vreinterpretq_u16_s32(v_round(r2).val), vreinterpretq_u16_s32(v_round(r3).val));
