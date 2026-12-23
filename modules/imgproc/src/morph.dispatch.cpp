@@ -588,6 +588,7 @@ static bool ocl_morph3x3_8UC1( InputArray _src, OutputArray _dst, InputArray _ke
         actual_op = op;
 
     if (type != CV_8UC1 ||
+        _src.isSubmatrix() ||
         !((_src.offset() == 0) && (_src.step() % 4 == 0)) ||
         !((_src.cols() % 16 == 0) && (_src.rows() % 2 == 0)) ||
         !(anchor.x == 1 && anchor.y == 1) ||
@@ -617,6 +618,11 @@ static bool ocl_morph3x3_8UC1( InputArray _src, OutputArray _dst, InputArray _ke
         return false;
     UMat dst = _dst.getUMat();
     UMat extraMat = _extraMat.getUMat();
+
+    if (src.u == dst.u)
+        src = src.clone();
+    if (haveExtraMat && extraMat.u == dst.u)
+        extraMat = extraMat.clone();
 
     int idxArg = k.set(0, ocl::KernelArg::PtrReadOnly(src));
     idxArg = k.set(idxArg, (int)src.step);
