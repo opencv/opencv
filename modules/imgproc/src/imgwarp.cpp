@@ -1309,13 +1309,14 @@ static void fixFarCoords(const float* sX, const float* sY, int step, short* XY, 
         return;
     for( int x = 0; x < n; x++ )
     {
-        const float fx = reduceCoord(sX[x*step], periodX), fy = reduceCoord(sY[x*step], periodY);
         if( !A )
         {
-            XY[x*2] = saturate_cast<short>(fx);
-            XY[x*2+1] = saturate_cast<short>(fy);
+            // round first: a half-integer may round the other way after a shift by an odd period
+            XY[x*2] = saturate_cast<short>(reduceCoord(std::rint(sX[x*step]), periodX));
+            XY[x*2+1] = saturate_cast<short>(reduceCoord(std::rint(sY[x*step]), periodY));
             continue;
         }
+        const float fx = reduceCoord(sX[x*step], periodX), fy = reduceCoord(sY[x*step], periodY);
         const int sx = cvRound(fx*static_cast<float>(INTER_TAB_SIZE));
         const int sy = cvRound(fy*static_cast<float>(INTER_TAB_SIZE));
         XY[x*2] = saturate_cast<short>(sx >> INTER_BITS);

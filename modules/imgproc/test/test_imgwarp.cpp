@@ -1667,6 +1667,30 @@ INSTANTIATE_TEST_CASE_P(/**/, Imgproc_Warp_FarPeriodic, testing::Combine(
     testing::Values((int)INTER_NEAREST, (int)INTER_LINEAR, (int)INTER_LANCZOS4),
     testing::Values((int)BORDER_REFLECT, (int)BORDER_REFLECT_101, (int)BORDER_WRAP)));
 
+// Far half-integer coordinates round before the border is applied. The width is odd, so reducing them by
+// the wrap period first would round half of them to the other neighbor.
+TEST(Imgproc_Warp, far_wrap_nearest_half_integer)
+{
+    Mat src(1, 11, CV_8UC2);
+    for (int x = 0; x < src.cols; x++)
+        src.at<Vec2b>(x) = Vec2b((uchar)x, (uchar)(x + 100));
+
+    const std::vector<float> coords = {40011.5f, -40011.5f, 40012.5f, -40012.5f, 1000003.5f, -1000003.5f};
+    const Mat mapx = Mat(coords, true).reshape(1, 1), mapy = Mat::zeros(mapx.size(), CV_32F);
+    Mat mapxy;
+    merge(std::vector<Mat>{mapx, mapy}, mapxy);
+
+    Mat expected(mapx.size(), src.type());
+    for (int x = 0; x < expected.cols; x++)
+        expected.at<Vec2b>(x) = src.at<Vec2b>(borderInterpolate(cvRound(coords[x]), src.cols, BORDER_WRAP));
+
+    Mat dst;
+    remap(src, dst, mapx, mapy, INTER_NEAREST, BORDER_WRAP);
+    EXPECT_EQ(0, cvtest::norm(dst, expected, NORM_INF)) << "planar";
+    remap(src, dst, mapxy, noArray(), INTER_NEAREST, BORDER_WRAP);
+    EXPECT_EQ(0, cvtest::norm(dst, expected, NORM_INF)) << "interleaved";
+}
+
 TEST(Imgproc_Warp, reject_nd_input)
 {
     const int sz[] = {4, 3, 5, 3};
