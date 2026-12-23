@@ -28,12 +28,7 @@ int main( int argc, char** argv )
     //! [setup]
     /// Load source image
     CommandLineParser parser( argc, argv, "{@input | stuff.jpg | input image}" );
-    const String filename = samples::findFile( parser.get<String>( "@input" ), false );
-    Mat src;
-    if( !filename.empty() )
-    {
-        src = imread( filename );
-    }
+    Mat src = imread( samples::findFile( parser.get<String>( "@input" ), false ) );
 
     if( src.empty() )
     {
