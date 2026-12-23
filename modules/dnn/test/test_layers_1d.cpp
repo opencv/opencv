@@ -2197,4 +2197,125 @@ TEST(Layer_Det, EmptyMatrices)
     normAssert(expected, outputs[0]);
 }
 
+typedef testing::TestWithParam<tuple<std::string, tuple<int, int>>> Layer_Pad2_NegativePads;
+
+TEST_P(Layer_Pad2_NegativePads, Accuracy)
+{
+    const std::string mode = get<0>(GetParam());
+    const int p0 = get<0>(get<1>(GetParam()));
+    const int p1 = get<1>(get<1>(GetParam()));
+    const int inW = 4;
+    const int outW = inW + p0 + p1;
+    const float padVal = 7.5f;
+
+    Mat input(MatShape{2, inW}, CV_32F);
+    float inpData[] = {1.f, 2.f, 3.f, 4.f,
+                       10.f, 20.f, 30.f, 40.f};
+    std::memcpy(input.data, inpData, sizeof(inpData));
+
+    int64_t padsData[] = {0, p0, 0, p1};
+    Mat padsMat(MatShape{4}, CV_64S, padsData);
+
+    LayerParams lp;
+    lp.type = "Pad2";
+    lp.name = "pad2_neg";
+    lp.set("mode", mode);
+    lp.set("value", padVal);
+    Ptr<Layer> layer = Pad2Layer::create(lp);
+
+    const float canary = -999.f;
+    std::vector<float> outBuf(static_cast<size_t>(2 * outW + 16), canary);
+    std::vector<Mat> inputs{input, padsMat};
+    std::vector<Mat> outputs{Mat(MatShape{2, outW}, CV_32F, outBuf.data())};
+    std::vector<Mat> internals;
+    layer->forward(inputs, outputs, internals);
+
+    ASSERT_EQ(outputs.size(), (size_t)1);
+    ASSERT_EQ(shape(outputs[0]), MatShape({2, outW}));
+    for (size_t k = static_cast<size_t>(2 * outW); k < outBuf.size(); ++k)
+        EXPECT_FLOAT_EQ(outBuf[k], canary) << "buffer overflow at offset " << k;
+
+    int borderType = BORDER_CONSTANT;
+    if (mode == "edge")
+        borderType = BORDER_REPLICATE;
+    else if (mode == "reflect")
+        borderType = BORDER_REFLECT101;
+    else if (mode == "wrap")
+        borderType = BORDER_WRAP;
+
+    Mat expected(MatShape{2, outW}, CV_32F);
+    for (int r = 0; r < 2; ++r)
+    {
+        for (int c = 0; c < outW; ++c)
+        {
+            int idx = cv::borderInterpolate(c - p0, inW, borderType);
+            expected.at<float>(r, c) = (idx < 0) ? padVal : input.at<float>(r, idx);
+        }
+    }
+    normAssert(expected, outputs[0]);
+}
+
+INSTANTIATE_TEST_CASE_P(/*nothing*/, Layer_Pad2_NegativePads, Combine(
+    testing::Values(std::string("constant"), std::string("edge"), std::string("reflect"), std::string("wrap")),
+    testing::Values(std::make_tuple(6, -5), std::make_tuple(-5, 6), std::make_tuple(3, -2), std::make_tuple(-1, -1))
+));
+
+TEST(Layer_Pad2, EmptyOutputAndEmptyInput)
+{
+    // Negative padding producing empty output [2, 0] must not assert
+    {
+        Mat input(MatShape{2, 4}, CV_32F, Scalar(1.f));
+        int64_t padsData[] = {0, -2, 0, -2};
+        Mat padsMat(MatShape{4}, CV_64S, padsData);
+
+        LayerParams lp;
+        lp.type = "Pad2";
+        lp.name = "pad2_empty_out";
+        lp.set("mode", "constant");
+        Ptr<Layer> layer = Pad2Layer::create(lp);
+
+        std::vector<Mat> inputs{input, padsMat}, outputs, internals;
+        layer->forward(inputs, outputs, internals);
+        ASSERT_EQ(outputs.size(), (size_t)1);
+        EXPECT_EQ(shape(outputs[0]), MatShape({2, 0}));
+    }
+
+    // Constant padding on empty input [2, 0] -> [2, 3] filled with pad value
+    {
+        Mat input(MatShape{2, 0}, CV_32F);
+        int64_t padsData[] = {0, 2, 0, 1};
+        Mat padsMat(MatShape{4}, CV_64S, padsData);
+
+        LayerParams lp;
+        lp.type = "Pad2";
+        lp.name = "pad2_empty_in_const";
+        lp.set("mode", "constant");
+        lp.set("value", 7.5f);
+        Ptr<Layer> layer = Pad2Layer::create(lp);
+
+        std::vector<Mat> inputs{input, padsMat}, outputs, internals;
+        layer->forward(inputs, outputs, internals);
+        ASSERT_EQ(outputs.size(), (size_t)1);
+        EXPECT_EQ(shape(outputs[0]), MatShape({2, 3}));
+        Mat expected(MatShape{2, 3}, CV_32F, Scalar(7.5f));
+        normAssert(expected, outputs[0]);
+    }
+
+    // Non-constant padding on empty input must throw instead of reading OOB
+    {
+        Mat input(MatShape{2, 0}, CV_32F);
+        int64_t padsData[] = {0, 2, 0, 1};
+        Mat padsMat(MatShape{4}, CV_64S, padsData);
+
+        LayerParams lp;
+        lp.type = "Pad2";
+        lp.name = "pad2_empty_in_edge";
+        lp.set("mode", "edge");
+        Ptr<Layer> layer = Pad2Layer::create(lp);
+
+        std::vector<Mat> inputs{input, padsMat}, outputs, internals;
+        EXPECT_THROW(layer->forward(inputs, outputs, internals), cv::Exception);
+    }
+}
+
 }}
