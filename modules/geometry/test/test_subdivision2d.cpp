@@ -145,5 +145,21 @@ TEST(Imgproc_Subdiv2D, insert_near_duplicate_22902)
 
     EXPECT_EQ(ids[0], ids[7]);
     EXPECT_EQ(ids[6], ids[8]);
+
+    for (size_t i = 0; i < points.size(); i++)
+    {
+        int edge = 0, vertex = 0;
+        EXPECT_EQ(Subdiv2D::PTLOC_VERTEX, subdiv.locate(points[i], edge, vertex)) << "point " << i;
+        EXPECT_EQ(ids[i], vertex) << "point " << i;
+    }
+
+    std::vector<Vec6f> triangles;
+    subdiv.getTriangleList(triangles);
+    EXPECT_FALSE(triangles.empty());
+    for (const Vec6f& t : triangles)
+    {
+        const std::vector<Point2f> triangle = { {t[0], t[1]}, {t[2], t[3]}, {t[4], t[5]} };
+        EXPECT_GT(contourArea(triangle), FLT_EPSILON) << t;
+    }
 }
 }}
