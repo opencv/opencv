@@ -16,5 +16,6 @@
 #include "warp.hpp"
 #include "box.hpp"
 #include "bilateral.hpp"
+#include "resize.hpp"
 
 #endif // OPENCV_NON_CPU_HAL_GPU_IMGPROC_COMMON_HPP

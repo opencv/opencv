@@ -258,7 +258,7 @@ if(HAVE_ACCEL_CUDA_JIT OR (HAVE_HIP AND HAVE_ACCEL_HIP_JIT))
   # families with HIP kernels only, after the others: their generated entries are behind CV_ACCEL_GPU_HIP
   set(_accel_hip_families "")
   if(HAVE_opencv_imgproc)
-    list(APPEND _accel_hip_families imgproc/smooth imgproc/warp imgproc/box imgproc/bilateral)
+    list(APPEND _accel_hip_families imgproc/smooth imgproc/warp imgproc/box imgproc/bilateral imgproc/resize)
   endif()
   set(_accel_headers constants.hpp primitives.hpp)
   set(_accel_hip_headers "")

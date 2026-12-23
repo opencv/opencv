@@ -11,11 +11,13 @@ namespace opencv_test { namespace {
 using namespace perf;
 
 CV_ENUM(AccelInter, INTER_NEAREST, INTER_LINEAR)
+CV_ENUM(AccelResizeInter, INTER_NEAREST, INTER_LINEAR, INTER_CUBIC, INTER_AREA)
 
 typedef perf::TestBaseWithParam<tuple<Size, MatType, int> > Accel_GaussianBlur;
 typedef perf::TestBaseWithParam<tuple<Size, MatType, AccelInter> > Accel_WarpAffine;
 typedef perf::TestBaseWithParam<tuple<Size, MatType, int> > Accel_BoxFilter;
 typedef perf::TestBaseWithParam<tuple<Size, MatType, int> > Accel_BilateralFilter;
+typedef perf::TestBaseWithParam<tuple<Size, Size, MatType, AccelResizeInter> > Accel_Resize;
 typedef perf::TestBaseWithParam<Size> Accel_Size_Pipeline;
 
 // the first accelerator device whose backend has imgproc operations (hip:0); the tests are skipped without one
@@ -233,6 +235,71 @@ PERF_TEST_P(Accel_Size_Pipeline, box_bilateral_box, testing::Values(sz1080p, sz2
         cv::boxFilter(src, a, -1, Size(3, 3));
         cv::bilateralFilter(a, b, 5, 50, 50);
         cv::boxFilter(b, c, -1, Size(3, 3));
+        accel::synchronize(d);
+    }
+
+    SANITY_CHECK_NOTHING();
+}
+
+// shrinking by 1.5, 2 and 3, and enlarging twice
+PERF_TEST_P(Accel_Resize, resize,
+            testing::Combine(testing::Values(sz1080p, sz2160p), testing::Values(Size(1280, 720), sz1080p, sz2160p),
+                             testing::Values(CV_8UC1, CV_8UC3, CV_32FC1), AccelResizeInter::all()))
+{
+    const accel::Device d = firstDevice();
+    const Size ssize = get<0>(GetParam()), dsize = get<1>(GetParam());
+    const int inter = get<3>(GetParam());
+    if (ssize == dsize)
+        throw SkipTestException("the same size is a copy");
+    if (inter == INTER_AREA && ssize == sz1080p && dsize.width < ssize.width)
+        throw SkipTestException("INTER_AREA shrinking by 1.5 runs on the CPU");
+    UMat src = onDevice(d, ssize, get<2>(GetParam())), dst;
+    cv::resize(src, dst, dsize, 0, 0, inter);
+    accel::synchronize(d);
+    ASSERT_TRUE(writtenByDevice(dst)) << "the CPU ran it, not the device";
+
+    TEST_CYCLE()
+    {
+        cv::resize(src, dst, dsize, 0, 0, inter);
+        accel::synchronize(d);
+    }
+
+    SANITY_CHECK_NOTHING();
+}
+
+// the host's cost of one call: a tiny image, so dispatch, selection and launch dominate
+PERF_TEST(Accel_Dispatch, resize_16x16)
+{
+    const accel::Device d = firstDevice();
+    UMat src = onDevice(d, Size(16, 16), CV_8UC1), dst;
+    cv::resize(src, dst, Size(24, 24));
+    accel::synchronize(d);
+    ASSERT_TRUE(writtenByDevice(dst)) << "the CPU ran it, not the device";
+
+    TEST_CYCLE()
+    {
+        cv::resize(src, dst, Size(24, 24));
+        accel::synchronize(d);
+    }
+
+    SANITY_CHECK_NOTHING();
+}
+
+// operations in a row on the device, waited for once: queueing overlaps the work before it
+PERF_TEST_P(Accel_Size_Pipeline, resize_down_up, testing::Values(sz1080p, sz2160p))
+{
+    const accel::Device d = firstDevice();
+    const Size sz = GetParam(), half(sz.width / 2, sz.height / 2);
+    UMat src = onDevice(d, sz, CV_8UC3), a, b;
+    cv::resize(src, a, half, 0, 0, INTER_AREA);
+    cv::resize(a, b, sz, 0, 0, INTER_LINEAR);
+    accel::synchronize(d);
+    ASSERT_TRUE(writtenByDevice(b)) << "the CPU ran it, not the device";
+
+    TEST_CYCLE()
+    {
+        cv::resize(src, a, half, 0, 0, INTER_AREA);
+        cv::resize(a, b, sz, 0, 0, INTER_LINEAR);
         accel::synchronize(d);
     }
 
