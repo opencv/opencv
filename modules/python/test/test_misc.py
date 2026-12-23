@@ -169,6 +169,56 @@ class Bindings(NewOpenCVTests):
         except cv.error as _e:
             pass
 
+    def test_redirectError_lifecycle_and_threads(self):
+        import threading
+
+        class ChildTrigger:
+            def __del__(self):
+                try:
+                    cv.resize(np.zeros((2, 2), dtype=np.uint8), (0, 0))
+                except cv.error:
+                    pass
+
+        class Handler:
+            def __init__(self):
+                self.child = ChildTrigger()
+
+            def __call__(self, *args):
+                return 0
+
+        cv.redirectError(Handler())
+        cv.redirectError(None)
+
+        stop = threading.Event()
+        barrier = threading.Barrier(3)
+
+        def trigger_errors():
+            barrier.wait()
+            arr = np.zeros((2, 2), dtype=np.uint8)
+            for _ in range(300):
+                try:
+                    cv.resize(arr, (0, 0))
+                except cv.error:
+                    pass
+            stop.set()
+
+        def swap_handler():
+            barrier.wait()
+            while not stop.is_set():
+                cv.redirectError(lambda *args: 0)
+                cv.redirectError(None)
+
+        threads = [
+            threading.Thread(target=trigger_errors),
+            threading.Thread(target=swap_handler),
+            threading.Thread(target=trigger_errors),
+        ]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        cv.redirectError(None)
+
     def test_overload_resolution_can_choose_correct_overload(self):
         val = 123
         point = (51, 165)
