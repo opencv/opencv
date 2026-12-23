@@ -473,9 +473,6 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl { namespace cu
 
         bool tryBuild(const Handle& handle, const SDPAGraphParams& p) {
             reset();
-            if (!std::is_same<T, half>::value || !handle)
-                return false;
-
             const std::size_t runtime_ver = cudnnGetVersion();
             // cuDNN 9.10.0 / 9.10.1 had Fused Flash Attention fprop hang/deadlock issues fixed in 9.10.2:
             // https://docs.nvidia.com/deeplearning/cudnn/backend/latest/release-notes.html#cudnn-9-10-2
@@ -494,8 +491,6 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl { namespace cu
             if (p.B <= 0 || p.H <= 0 || p.S_q <= 1 || p.S_kv <= 1 || p.D_qk <= 0 || p.D_v <= 0)
                 return false;
             if ((p.D_qk % 8) != 0 || (p.D_v % 8) != 0)
-                return false;
-            if (p.q_stride[3] != 1 || p.k_stride[3] != 1 || p.v_stride[3] != 1 || p.o_stride[3] != 1)
                 return false;
 
             try {

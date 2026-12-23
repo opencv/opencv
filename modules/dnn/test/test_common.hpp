@@ -104,6 +104,14 @@ static inline const std::string &getOpenCVExtraDir()
     return cvtest::TS::ptr()->get_data_path();
 }
 
+// ENGINE_ORT and ENGINE_OPENVINO hand the model file to their runtime without parsing it,
+// so the net has no graph of its own
+static inline bool externalEngineForced()
+{
+    const int engine = (int)cv::utils::getConfigurationParameterSizeT("OPENCV_FORCE_DNN_ENGINE", cv::dnn::ENGINE_AUTO);
+    return engine == cv::dnn::ENGINE_ORT || engine == cv::dnn::ENGINE_OPENVINO;
+}
+
 void normAssert(
         cv::InputArray ref, cv::InputArray test, const char *comment = "",
         double l1 = 0.00001, double lInf = 0.0001);
