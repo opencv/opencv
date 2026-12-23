@@ -387,7 +387,7 @@ elseif(ARM OR AARCH64)
     ocv_update(CPU_NEON_BF16_IMPLIES "NEON")
     if(MSVC)
       ocv_update(CPU_SVE_FLAGS_ON "")
-      if(CV_CLANG)
+      if(CV_CLANG_CL)
         # clang-cl needs the features enabled one by one
         ocv_update(CPU_NEON_DOTPROD_FLAGS_ON "/clang:-march=armv8.2-a+dotprod")
         ocv_update(CPU_NEON_FP16_FLAGS_ON "/clang:-march=armv8.2-a+fp16")
