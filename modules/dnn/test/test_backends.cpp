@@ -737,17 +737,17 @@ INSTANTIATE_TEST_CASE_P(Layer_Test_Backends, AvePooling, testing::Combine(
 #ifdef HAVE_CUDA
 static void testMaxPoolUnpoolEdgeCases(Net& net)
 {
-    const int inputShape[] = {1, 5, 2, 2};
+    const int inputShape[] = {1, 5, 4, 2};
     Mat input(4, inputShape, CV_32F);
     const float inf = std::numeric_limits<float>::infinity();
     const float lowest = std::numeric_limits<float>::lowest();
     const float nan = std::numeric_limits<float>::quiet_NaN();
     const std::vector<float> inputData{
-        0.0f, 0.0f, 0.0f, 0.0f,
-        lowest, lowest, lowest, lowest,
-        -inf, -inf, -inf, -inf,
-        nan, 3.0f, 3.0f, 1.0f,
-        1.0f, 3.0f, 3.0f, 1.0f
+        1.0f, 2.0f, 3.0f, 4.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+        1.0f, 2.0f, 3.0f, 4.0f, lowest, lowest, lowest, lowest,
+        1.0f, 2.0f, 3.0f, 4.0f, -inf, -inf, -inf, -inf,
+        1.0f, 2.0f, 3.0f, 4.0f, nan, 3.0f, 3.0f, 1.0f,
+        1.0f, 2.0f, 3.0f, 4.0f, 1.0f, 3.0f, 3.0f, 1.0f
     };
     std::copy(inputData.begin(), inputData.end(), input.ptr<float>());
     net.setInput(input);
@@ -761,24 +761,37 @@ static void testMaxPoolUnpoolEdgeCases(Net& net)
     const Mat& pooled = outputs[0][0];
     const Mat& indices = outputs[0][1];
     const Mat& unpooled = outputs[1][0];
-    ASSERT_EQ((size_t)5, pooled.total());
-    ASSERT_EQ((size_t)5, indices.total());
-    ASSERT_EQ((size_t)20, unpooled.total());
+    ASSERT_EQ((size_t)10, pooled.total());
+    ASSERT_EQ((size_t)10, indices.total());
+    ASSERT_EQ((size_t)40, unpooled.total());
 
-    const float expectedPooled[] = {0.0f, lowest, -inf, 3.0f, 3.0f};
-    const int64_t expectedIndices[] = {0, 0, 0, 1, 1};
+    const float expectedPooled[] = {
+        4.0f, 0.0f,
+        4.0f, lowest,
+        4.0f, -inf,
+        4.0f, 3.0f,
+        4.0f, 3.0f
+    };
+    const int64_t expectedIndices[] = {
+        3, 4,
+        3, 4,
+        3, 4,
+        3, 5,
+        3, 5
+    };
     const float* pooledData = pooled.ptr<float>();
     const int64_t* indicesData = indices.ptr<int64_t>();
-    for (int c = 0; c < 5; ++c) {
-        EXPECT_EQ(expectedPooled[c], pooledData[c]) << "channel " << c;
-        EXPECT_EQ(expectedIndices[c], indicesData[c]) << "channel " << c;
+    for (int i = 0; i < 10; ++i) {
+        EXPECT_EQ(expectedPooled[i], pooledData[i]) << "index " << i;
+        EXPECT_EQ(expectedIndices[i], indicesData[i]) << "index " << i;
     }
 
-    std::vector<float> expectedUnpooled(20, 0.0f);
+    std::vector<float> expectedUnpooled(40, 0.0f);
     for (int c = 0; c < 5; ++c)
-        expectedUnpooled[c * 4 + expectedIndices[c]] = expectedPooled[c];
+        for (int window = 0; window < 2; ++window)
+            expectedUnpooled[c * 8 + expectedIndices[c * 2 + window]] = expectedPooled[c * 2 + window];
     const float* unpooledData = unpooled.ptr<float>();
-    for (int i = 0; i < 20; ++i)
+    for (int i = 0; i < 40; ++i)
         EXPECT_EQ(expectedUnpooled[i], unpooledData[i]) << "index " << i;
 }
 #endif
@@ -986,7 +999,7 @@ TEST_P(Test_layers_backends, MaxPoolUnpool)
     net.connect(poolId, 0, unpoolId, 0);
     net.connect(poolId, 1, unpoolId, 1);
 
-    int sz[] = {1, 5, 2, 2};
+    int sz[] = {1, 1, 4, 4};
     Mat input(4, &sz[0], CV_32F);
     testLayer(input, net, backend, target);
 #ifdef HAVE_CUDA
