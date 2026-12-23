@@ -1466,8 +1466,9 @@ TEST_P(Imgproc_WarpAffineAxisAligned, matchesNearestPixels)
     const int e = get<1>(GetParam());
     const int borderType = get<2>(GetParam());
     const Size sizes[][2] = {{Size(1, 1), Size(7, 5)}, {Size(9, 1), Size(8, 6)}, {Size(13, 11), Size(5, 4)},
-                             {Size(32, 24), Size(32, 24)}, {Size(517, 389), Size(600, 450)}};
-    const Point shifts[] = {Point(), Point(3, -2), Point(-40, 1), Point(2, 700)};
+                             {Size(32, 24), Size(32, 24)}, {Size(2, 3), Size(131, 5)},
+                             {Size(517, 389), Size(600, 450)}};
+    const Point shifts[] = {Point(), Point(1, 0), Point(-1, 0), Point(3, -2), Point(-40, 1), Point(2, 700)};
     RNG& rng = theRNG();
     for (const auto& size : sizes)
     for (const Point& shift : shifts)
@@ -1500,7 +1501,7 @@ TEST_P(Imgproc_WarpAffineAxisAligned, matchesNearestPixels)
 }
 
 INSTANTIATE_TEST_CASE_P(ImgProc, Imgproc_WarpAffineAxisAligned, testing::Combine(
-    testing::Values(-2, -1, 0, 1, 2),
+    testing::Values(-4, -2, -1, 0, 1, 2, 4),
     testing::Values(-1, 1, 3),
     testing::Values((int)BORDER_CONSTANT, (int)BORDER_REPLICATE, (int)BORDER_REFLECT,
                     (int)BORDER_REFLECT_101, (int)BORDER_WRAP, (int)BORDER_TRANSPARENT)));

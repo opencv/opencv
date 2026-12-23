@@ -2485,19 +2485,20 @@ static void warpAxisAligned(const Mat& src, Mat& dst, int a, int c, int e, int f
     const size_t esz = src.elemSize();
     const GatherPixelsFunc gather = getGatherPixelsFunc(esz);
 
-    // The map is monotonic, so the columns [x0, x1) that have a source column are contiguous.
+    // The map is monotonic: the columns [0, x0) map before the source, [x0, x1) into it and
+    // [x1, dst.cols) past it. A step larger than the source can leave [x0, x1) empty.
     AutoBuffer<int> xofs(dst.cols);
-    int x0 = dst.cols, x1 = 0;
+    int x0 = 0, inside = 0;
     for (int x = 0; x < dst.cols; x++)
     {
-        xofs[x] = warpSourceIndex(a * x + c, src.cols, borderType);
-        if ((unsigned)(a * x + c) < (unsigned)src.cols)
-        {
-            x0 = std::min(x0, x);
-            x1 = x + 1;
-        }
+        const int sx = a * x + c;
+        xofs[x] = warpSourceIndex(sx, src.cols, borderType);
+        if ((unsigned)sx < (unsigned)src.cols)
+            inside++;
+        else if (a < 0 ? sx >= src.cols : sx < 0)
+            x0++;
     }
-    x0 = std::min(x0, x1);
+    const int x1 = x0 + inside;
 
     // A short row stays on the stack.
     AutoBuffer<uchar> borderRow(borderType == BORDER_CONSTANT ? dst.cols * esz : 0);
