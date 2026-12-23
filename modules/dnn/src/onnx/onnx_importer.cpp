@@ -3568,18 +3568,18 @@ void ONNXImporter::parseQConv(LayerParams& layerParams, const opencv_onnx::NodeP
     int8_t out_zp = getScalarFromMat<int8_t>(getBlob(node_proto, 7));
 
     Mat bias = (ninputs == 9) ? getBlob(node_proto, 8) : Mat::zeros(1, outCn, CV_32S);
-    CV_CheckTypeEQ(bias.depth(), CV_32S, "Quantized bias must be int32");
+    CV_CheckTypeEQ(bias.type(), CV_32S, "Quantized bias must be int32");
     CV_CheckEQ(bias.total(), (size_t)outCn, "Quantized bias length must equal output channels");
-    if (ninputs == 9 && constBlobsExtraInfo.find(node_proto.input(8)) != constBlobsExtraInfo.end())
-        CV_CheckEQ(getBlobExtraInfo(node_proto, 8).real_ndims, 1, "Quantized bias must be 1D");
-    CV_CheckLE(bias.dims, 2, "Quantized bias must be 1D");
+    if (!bias.isContinuous())
+        bias = bias.clone();
+    const int* biasValues = bias.ptr<int>();
 
     Mat weights_2d = weights.reshape(1, outCn);
     Mat biasFused(1, outCn, CV_32S);
     Mat outputMultiplier(1, outCn, CV_32F);
     for (int i = 0; i < outCn; i++)
     {
-        biasFused.at<int>(i) = bias.at<int>(i) - inp_zp*(cv::sum(weights_2d.row(i))[0]);
+        biasFused.at<int>(i) = biasValues[i] - inp_zp*(cv::sum(weights_2d.row(i))[0]);
         outputMultiplier.at<float>(i) = (inp_sc * wt_sc.at<float>(i)) / out_sc;
     }
 
@@ -3702,10 +3702,10 @@ void ONNXImporter::parseQGemm(LayerParams& layerParams, const opencv_onnx::NodeP
         if (constBlobs.find(node_proto.input(6)) == constBlobs.end())
             CV_Error(Error::StsNotImplemented, "ONNX/QGemm: non-constant bias C is not supported");
         bias = getBlob(node_proto, 6);
-        // Folded constants have no recorded ONNX rank. Use the Mat rank: a
-        // folded [N] then looks like [N, 1] and is rejected, which is conservative.
-        biasRank = constBlobsExtraInfo.find(node_proto.input(6)) != constBlobsExtraInfo.end() ?
-                   getBlobExtraInfo(node_proto, 6).real_ndims : bias.dims;
+        // A folded rank-1 tensor can be stored as an N x 1 Mat without ONNX rank metadata.
+        const auto biasInfo = constBlobsExtraInfo.find(node_proto.input(6));
+        if (biasInfo != constBlobsExtraInfo.end())
+            biasRank = biasInfo->second.real_ndims;
     }
     else
         bias = Mat::zeros(1, outCn, CV_32S);

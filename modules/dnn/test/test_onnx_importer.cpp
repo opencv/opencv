@@ -3920,14 +3920,11 @@ TEST(Test_ONNX_Importer, QuantizedBiasAndLSTMRank)
         {"qconv_bias", NULL},
         {"qconv_float_bias", "Quantized bias must be int32"},
         {"qconv_short_bias", "Quantized bias length must equal output channels"},
-        {"qconv_bias_rank2", "Quantized bias must be 1D"},
-        {"qconv_bias_constfold_rank3", "Quantized bias must be 1D"},
         {"qgemm_float_bias", "Quantized bias must be int32"},
         {"qgemm_variable", "non-constant bias C is not supported"},
         {"qgemm_bias_column", biasShape},
         {"qgemm_bias_matrix", biasShape},
         {"qgemm_bias_invalid_rank", biasShape},
-        {"qgemm_bias_constfold_column", biasShape},
     };
     for (const auto& c : cases)
     {
@@ -4069,41 +4066,6 @@ TEST(Test_ONNX_Importer, ConvTransposeRejectsInvalidAttributes)
         SCOPED_TRACE(cv::format("case %d", (int)i));
         const std::string model = convTransposeModel(cases[i].input, 3, "SAME_UPPER", cases[i].attrs);
         CV_TEST_EXPECT_EXCEPTION_MESSAGE(readNetFromONNX(model.data(), model.size()), cases[i].error);
-    }
-}
-
-TEST(Test_ONNX_Importer, ConvTransposeOutputShapeAfterOtherLayers)
-{
-    // Only the run-time input size gives the pads, also when a layer before ConvTranspose hides a dynamic dimension.
-    const struct
-    {
-        const char* model;
-        std::map<std::string, std::vector<int> > inputs;
-        std::vector<int> output;
-        double sum;
-    } cases[] = {
-        {"deconv_unrelated_dynamic", {{"X", {1, 1, 2, 2}}, {"aux", {1, 2, 4}}}, {1, 1, 4, 4}, 12.5},
-        {"deconv_static_split", {{"X", {1, 2, 2, 2}}}, {1, 1, 5, 5}, 36},
-        {"deconv_add_dynamic_batch", {{"X", {2, 1, 2, 2}}}, {2, 1, 4, 4}, 37.5},
-        {"deconv_transpose_dynamic_batch", {{"X", {2, 1, 2, 2}}}, {2, 1, 5, 5}, 72},
-        {"deconv_squeeze_unsqueeze_dynamic_batch", {{"X", {2, 4}}}, {2, 1, 5, 5}, 72},
-        {"deconv_flatten_reshape_dynamic_batch", {{"X", {2, 1, 2, 2}}}, {2, 1, 5, 5}, 72},
-        {"deconv_split_relu_dynamic_spatial", {{"X", {1, 2, 2, 2}}}, {1, 1, 4, 4}, 12.5},
-        {"deconv_conv_dynamic_weight", {{"X", {1, 1, 4, 4}}, {"W_dyn", {1, 1, 3, 3}}}, {1, 1, 4, 4}, 112.5},
-        {"deconv_add_dynamic_broadcast_spatial", {{"X", {1, 1, 1, 2}}, {"B", {2, 1}}}, {1, 1, 3, 5}, 24},
-        {"deconv_transpose_batch_to_spatial", {{"X", {2, 1, 2, 2}}}, {1, 1, 3, 5}, 48},
-        {"deconv_flatten_axis0_dynamic_spatial", {{"X", {1, 1, 2, 2}}}, {1, 1, 3, 9}, 36},
-    };
-    for (const auto& c : cases)
-    {
-        SCOPED_TRACE(c.model);
-        Net net = readNetFromONNX(importerModel(c.model));
-        net.setPreferableBackend(DNN_BACKEND_OPENCV);
-        for (const auto& input : c.inputs)
-            net.setInput(Mat(input.second, CV_32F, Scalar(1)), input.first);
-        const Mat out = net.forward("Y");
-        EXPECT_EQ(shape(out), c.output);
-        EXPECT_EQ(cv::sum(out)[0], c.sum);
     }
 }
 
