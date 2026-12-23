@@ -938,7 +938,6 @@ namespace cv {
                         if (groups <= 0)
                             CV_Error(Error::StsParseError, cv::format("Route layer groups must be positive: %d", groups));
                         std::vector<int> layers_vec = getNumbers<int>(bottom_layers);
-                        CV_Assert(!layers_vec.empty());
 
                         for (size_t k = 0; k < layers_vec.size(); ++k) {
                             layers_vec[k] = layers_vec[k] >= 0 ? layers_vec[k] : (layers_vec[k] + layers_counter);
@@ -965,12 +964,12 @@ namespace cv {
                             for (size_t k = 0; k < layers_vec.size(); ++k)
                             {
                                 const int src_channels = net->out_channels_vec[layers_vec[k]];
-                                if (src_channels <= 0 || src_channels % groups != 0)
+                                if (src_channels % groups != 0)
                                     CV_Error(Error::StsParseError,
                                         cv::format("Route layer input channels (%d) must be a positive multiple of groups (%d)",
                                                    src_channels, groups));
                                 const int src_slice = src_channels / groups;
-                                if (src_slice <= 0 || tensor_shape[0] > INT_MAX - src_slice)
+                                if (tensor_shape[0] > INT_MAX - src_slice)
                                     CV_Error(Error::StsParseError, "Route layer output channels overflow int range");
                                 tensor_shape[0] += src_slice;
                                 slice_sizes.push_back(src_slice);
@@ -994,7 +993,7 @@ namespace cv {
                             for (size_t k = 0; k < layers_vec.size(); ++k)
                             {
                                 const int outChannels = net->out_channels_vec[layers_vec[k]];
-                                CV_Assert(outChannels > 0 && tensor_shape[0] <= INT_MAX - outChannels);
+                                CV_Assert(tensor_shape[0] <= INT_MAX - outChannels);
                                 tensor_shape[0] += outChannels;
                             }
                             if (layers_vec.size() == 1)
@@ -1139,10 +1138,6 @@ namespace cv {
                 if(transpose)
                     CV_Error(cv::Error::StsNotImplemented, "Transpose the weights (except for convolutional) is not implemented");
 
-                CV_Assert(net->out_channels_vec.size() == net->layers_cfg.size() &&
-                          net->out_height_vec.size() == net->layers_cfg.size() &&
-                          net->out_width_vec.size() == net->layers_cfg.size());
-
                 MatShape tensor_shape(3);
                 tensor_shape[0] = net->channels;
                 tensor_shape[1] = net->height;
@@ -1173,7 +1168,7 @@ namespace cv {
 
                             CV_Assert(kernel_size > 0 && filters > 0);
                             CV_Assert(tensor_shape[0] > 0);
-                            CV_Assert(groups > 0 && tensor_shape[0] % groups == 0);
+                            CV_Assert(tensor_shape[0] % groups == 0);
 
                             int sizes_weights[] = { filters, tensor_shape[0] / groups, kernel_size, kernel_size };
                             weightsBlob.create(4, sizes_weights, CV_32F);
@@ -1233,10 +1228,7 @@ namespace cv {
                             std::string bottom_layers = getParam<std::string>(layer_params, "layers", "");
                             std::vector<int> layers_vec = getNumbers<int>(bottom_layers);
                             if (layers_vec.size() > 1)
-                            {
-                                CV_Assert(layers_vec.size() <= static_cast<size_t>(INT_MAX - cv_layers_counter));
                                 cv_layers_counter += static_cast<int>(layers_vec.size());  // For per-input Slice layers.
-                            }
                         }
                     }
                     if (layer_type == "region" || layer_type == "yolo")

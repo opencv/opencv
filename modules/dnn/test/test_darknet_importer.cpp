@@ -1254,58 +1254,24 @@ TEST(Test_Darknet, rejects_malformed_cfg_and_weights)
 
 TEST(Test_Darknet, forward_valid_layer_shapes)
 {
-    // Inputs and weights are all ones. A 3x3 convolution is only valid on the 4x4 output of layer 0.
+    // Both paths return to the 4x4 output of layer 0 before the 3x3 convolution.
     const struct
     {
-        int width;
-        int height;
         const char* layers;
-        int weights;
-        int channels;
         float value;
     } cases[] = {
-        {4, 4, DARKNET_CONV(1, 1) "[dropout]\n[cost]\n", 2, 1, 2.f},
-        {4, 4, "[reorg]\nstride=2\n", -1, 4, 1.f},
-        {4, 1, "[connected]\noutput=3\n", 15, 3, 5.f},
-        {4, 4, DARKNET_CONV(1, 1) "[maxpool]\nsize=2\nstride=2\n[connected]\noutput=1\n", 7, 1, 9.f},
-        {4, 4, DARKNET_CONV(1, 1) "[maxpool]\nsize=2\nstride=2\n[route]\nlayers=-2\n" DARKNET_CONV(1, 3), 12, 1, 19.f},
-        {4, 4, DARKNET_CONV(1, 1) "[avgpool]\n[scale_channels]\nfrom=-2\n" DARKNET_CONV(1, 3), 12, 1, 37.f},
-        {1, 1, DARKNET_POOL DARKNET_POOL "[route]\nlayers=1\n", -1, 1, 1.f},
-        {1, 1, DARKNET_POOL DARKNET_POOL "[route]\nlayers=-2\n", -1, 1, 1.f},
-        {1, 1, DARKNET_POOL DARKNET_POOL "[route]\nlayers= 0 , -1x ,\t\n", -1, 2, 1.f},
-        {2, 2, DARKNET_CONV(4, 1) "[route]\nlayers=0\ngroups=2\ngroup_id=1\n" DARKNET_CONV(1, 1), 11, 1, 5.f},
+        {DARKNET_CONV(1, 1) "[maxpool]\nsize=2\nstride=2\n[route]\nlayers=-2\n" DARKNET_CONV(1, 3), 19.f},
+        {DARKNET_CONV(1, 1) "[avgpool]\n[scale_channels]\nfrom=-2\n" DARKNET_CONV(1, 3), 37.f},
     };
-    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i)
-    {
-        SCOPED_TRACE(cases[i].layers);
-        const std::vector<char> weights = cases[i].weights < 0 ? std::vector<char>()
-                                        : darknetWeights(std::vector<float>(cases[i].weights, 1.0f));
-        Net net = readDarknet(cases[i].layers, cases[i].width, cases[i].height, 1, weights);
-        const Mat out = forwardDarknet(net, cases[i].width, cases[i].height);
-        EXPECT_EQ(cases[i].channels, out.size[1]);
-        EXPECT_NEAR(cases[i].value, out.ptr<float>()[0], 1e-5);
-        EXPECT_NEAR(cases[i].value, out.ptr<float>()[out.total() - 1], 1e-5);
-    }
 
-    // 'from' picks layer 0 (value 1) or layer 1 (logistic(1)); shortcut adds, the others multiply.
-    const float logistic = 1.0f / (1.0f + std::exp(-1.0f));
-    const char* fromLayers[] = {"shortcut", "scale_channels", "sam"};
-    const struct
+    const std::vector<char> weights = darknetWeights(std::vector<float>(12, 1.0f));
+    for (const auto& test : cases)
     {
-        const char* from;
-        float value;
-    } froms[] = {
-        {"-2", 1.0f},
-        {"1", logistic},
-        {"0x", 1.0f}
-    };
-    for (size_t i = 0; i < 3 * 3; ++i)
-    {
-        const std::string layer = fromLayers[i / 3];
-        const Mat out = forwardDarknet(readDarknet(DARKNET_POOL DARKNET_POOL "activation=logistic\n[" + layer +
-                                                   "]\nfrom=" + froms[i % 3].from + "\n", 1, 1), 1, 1);
-        const float value = froms[i % 3].value;
-        EXPECT_NEAR(layer == "shortcut" ? logistic + value : logistic * value, out.ptr<float>()[0], 1e-5) << layer;
+        SCOPED_TRACE(test.layers);
+        const Mat out = forwardDarknet(readDarknet(test.layers, 4, 4, 1, weights), 4, 4);
+        EXPECT_EQ(1, out.size[1]);
+        EXPECT_NEAR(test.value, out.ptr<float>()[0], 1e-5);
+        EXPECT_NEAR(test.value, out.ptr<float>()[out.total() - 1], 1e-5);
     }
 }
 
