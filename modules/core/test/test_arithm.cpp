@@ -4001,6 +4001,25 @@ TEST(Core_MeanStdDev, regression_multichannel)
     }
 }
 
+TEST(Core_MeanStdDev, four_channels_without_mean)
+{
+    uchar pixels[] = { 1, 2, 3, 4, 3, 6, 9, 12 };
+    Mat src(1, 2, CV_8UC4, pixels);
+    Scalar sd;
+    meanStdDev(src, noArray(), sd);
+    EXPECT_EQ(Scalar(1, 2, 3, 4), sd);
+}
+
+TEST(Core_MeanStdDev, four_channels_zero_mask)
+{
+    Mat src(1, 2, CV_8UC4, Scalar::all(42));
+    Mat mask = Mat::zeros(src.size(), CV_8U);
+    Scalar m = Scalar::all(-1), sd = Scalar::all(-1);
+    meanStdDev(src, m, sd, mask);
+    EXPECT_EQ(Scalar::all(0), m);
+    EXPECT_EQ(Scalar::all(0), sd);
+}
+
 TEST(Core_MeanStdDev, bool_input)
 {
     uchar src_buf[] = { 0, 1, 0, 255, 1, 0 };   // any non-zero byte means true
@@ -5343,6 +5362,34 @@ TEST_P(Core_MaskTypeTest, MeanStdDev)
 
 INSTANTIATE_TEST_CASE_P(/**/, Core_MaskTypeTest, MaskType::all());
 
+typedef testing::TestWithParam<Size> Core_LUT_8UC1;
+
+TEST_P(Core_LUT_8UC1, accuracy_inplace)
+{
+    const Size sz = GetParam();
+
+    Mat input(sz, CV_8UC1);
+    randu(input, 0, 256);
+    Mat table(1, 256, CV_8UC1);
+    randu(table, 0, 256);
+
+    Mat gt(sz, CV_8UC1);
+    for (int i = 0; i < sz.height; i++)
+        for (int j = 0; j < sz.width; j++)
+            gt.at<uchar>(i, j) = table.at<uchar>(input.at<uchar>(i, j));
+
+    Mat output;
+    cv::LUT(input, table, output);
+    EXPECT_EQ(0, cv::norm(output, gt, cv::NORM_INF));
+
+    const uchar* data = input.data;
+    cv::LUT(input, table, input);
+    ASSERT_EQ(data, input.data);
+    EXPECT_EQ(0, cv::norm(input, gt, cv::NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_LUT_8UC1, testing::Values(Size(117, 113), Size(499, 33)));
+
 // https://github.com/opencv/opencv/issues/28557
 TEST(Core_Arithm, mul_overflow_28557)
 {
@@ -6002,5 +6049,22 @@ TEST(Core_BoolReductionsRaw, non_canonical_bytes_count_as_one)
                     << "sum must agree with norm on the same bytes";
             }
 }
+
+typedef testing::TestWithParam<int> Core_Rotate_invalidCode;
+
+TEST_P(Core_Rotate_invalidCode, throws)
+{
+    const int code = GetParam();
+    Mat src(2, 3, CV_8UC1, Scalar(1));
+    Mat dst(2, 3, CV_8UC1, Scalar(7));
+    EXPECT_THROW(cv::rotate(src, dst, code), cv::Exception);
+    EXPECT_THROW(cv::rotate(Mat(), dst, code), cv::Exception);
+    EXPECT_EQ(0, cvtest::norm(dst, Mat(2, 3, CV_8UC1, Scalar(7)), NORM_INF));
+
+    UMat usrc = src.getUMat(ACCESS_READ), udst;
+    EXPECT_THROW(cv::rotate(usrc, udst, code), cv::Exception);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_Rotate_invalidCode, testing::Values(-1, 3, 100));
 
 }} // namespace

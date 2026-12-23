@@ -4,8 +4,6 @@
 "test_adagrad_multiple",  // ---- same as above ---
 "test_adam",  // Issues::Layer::Can't create layer "onnx_node_output_0!X1_new" of type "ai.onnx.preview.training.Adam" in function 'getLayerInstance'
 "test_adam_multiple",  // ---- same as above ---
-"test_ai_onnx_ml_array_feature_extractor",
-"test_ai_onnx_ml_binarizer",
 "test_ai_onnx_ml_label_encoder_string_int",
 "test_ai_onnx_ml_label_encoder_string_int_no_default",
 "test_ai_onnx_ml_label_encoder_tensor_mapping",

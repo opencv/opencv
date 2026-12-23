@@ -2018,5 +2018,50 @@ INSTANTIATE_TEST_CASE_P(/**/, Imgproc_RemapSharedMaps, testing::Combine(
     testing::Values((int)INTER_NEAREST, (int)INTER_LINEAR),
     testing::Bool()));
 
+// The generic kernels split rows into tasks by channel-weighted work: the result must not depend
+// on the number of threads, from images below one task per thread to images above it.
+enum WarpOp { WARP_OP_REMAP, WARP_OP_AFFINE, WARP_OP_PERSPECTIVE };
+typedef testing::TestWithParam<tuple<int, int, int, int>> Imgproc_WarpThreadCount;
+
+TEST_P(Imgproc_WarpThreadCount, same_result_for_any_number_of_threads)
+{
+    const int type = get<0>(GetParam()), side = get<1>(GetParam()), op = get<2>(GetParam()), interpolation = get<3>(GetParam());
+    const Size size(side, side + 3);
+    struct ThreadsGuard
+    {
+        const int saved = getNumThreads();
+        ~ThreadsGuard() { setNumThreads(saved); }
+    } threadsGuard;
+    Mat src(size, type), mapx(size, CV_32FC1), mapy(size, CV_32FC1);
+    theRNG().fill(src, RNG::UNIFORM, 0, 256);
+    theRNG().fill(mapx, RNG::UNIFORM, -5.f, (float)size.width + 5.f);
+    theRNG().fill(mapy, RNG::UNIFORM, -5.f, (float)size.height + 5.f);
+    const Mat affine = getRotationMatrix2D(Point2f(side * 0.5f, side * 0.4f), 17., 0.9);
+    const Matx33d perspective(0.9, 0.1, 3., -0.1, 0.95, 2., 1e-4, -5e-5, 1.);
+
+    Mat expected;
+    for (int threads : {1, 2, 3, 8, 16})
+    {
+        setNumThreads(threads);
+        Mat dst;
+        if (op == WARP_OP_REMAP)
+            remap(src, dst, mapx, mapy, interpolation, BORDER_REFLECT_101);
+        else if (op == WARP_OP_AFFINE)
+            warpAffine(src, dst, affine, size, interpolation, BORDER_CONSTANT, Scalar(1, 2, 3, 4));
+        else
+            warpPerspective(src, dst, perspective, size, interpolation, BORDER_REPLICATE);
+        if (expected.empty())
+            expected = dst;
+        else
+            EXPECT_EQ(0, cvtest::norm(dst, expected, NORM_INF)) << "threads=" << threads;
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Imgproc_WarpThreadCount, testing::Combine(
+    testing::Values(CV_8UC(5), CV_16UC(7), CV_32FC(5), CV_8UC2),
+    testing::Values(13, 64, 256, 600),
+    testing::Values((int)WARP_OP_REMAP, (int)WARP_OP_AFFINE, (int)WARP_OP_PERSPECTIVE),
+    testing::Values((int)INTER_NEAREST, (int)INTER_LINEAR)));
+
 }} // namespace
 /* End of file. */

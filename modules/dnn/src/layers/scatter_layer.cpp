@@ -8,6 +8,7 @@
 #include "layers_common.hpp"
 
 #include <algorithm> // for std::max & std::min
+#include <atomic>
 
 namespace cv { namespace dnn {
 
@@ -57,6 +58,8 @@ public:
         CV_CheckEQ(inputs.size(), 3ull, "Scatter: require three inputs.");
         CV_CheckEQ(inputs[0].size(), inputs[1].size(), "Scatter: input data should have the same ndim with indices.");
         CV_CheckEQ(inputs[0].size(), inputs[2].size(), "Scatter: input data should have the same ndim with updates.");
+        const int ndims = static_cast<int>(inputs[0].size());
+        CV_Check(axis, axis >= -ndims && axis < ndims, "Scatter: axis is out of range.");
         for (size_t i = 0; i < inputs[0].size(); i++)
         {
             CV_CheckGE(inputs[0][i], inputs[1][i], "Scatter: each dim of input data should be greater than (or equal to) indices'.");
@@ -106,59 +109,95 @@ public:
     void forward_impl(const Functor &reduce_operation, const Mat &input_mat, const Mat &indices_mat, const Mat &updates_mat, Mat &output_mat) {
         input_mat.copyTo(output_mat);
 
+        const size_t total = indices_mat.total();
+        if (total == 0)
+            return;
+
         const int ndims = input_mat.dims;
+        CV_Check(axis, axis >= -ndims && axis < ndims, "Scatter: axis is out of range.");
+        const int norm_axis = axis < 0 ? axis + ndims : axis;
 
         const auto &input_mat_shape = shape(input_mat);
-        std::vector<size_t> input_mat_step(ndims);
-
         const auto &indices_mat_shape = shape(indices_mat);
+
+        std::vector<size_t> output_mat_step(ndims);
         std::vector<size_t> indices_mat_step(ndims);
+        std::vector<size_t> updates_mat_step(ndims);
 
         for (int i = 0; i < ndims; i++) {
-            input_mat_step[i] = static_cast<size_t>(input_mat.step.p[i] / sizeof(T));
+            output_mat_step[i] = static_cast<size_t>(output_mat.step.p[i] / sizeof(T));
             indices_mat_step[i] = static_cast<size_t>(indices_mat.step.p[i] / sizeof(T_INDEX));
+            updates_mat_step[i] = static_cast<size_t>(updates_mat.step.p[i] / sizeof(T));
         }
 
+        std::vector<int> outer_dims;
+        outer_dims.reserve(ndims > 0 ? ndims - 1 : 0);
+        size_t outer_total = 1;
+        for (int j = 0; j < ndims; j++) {
+            if (j != norm_axis) {
+                outer_dims.push_back(j);
+                outer_total *= static_cast<size_t>(indices_mat_shape[j]);
+            }
+        }
+
+        const int axis_dim = input_mat_shape[norm_axis];
+        const int indices_axis_len = indices_mat_shape[norm_axis];
+        const size_t output_axis_step = output_mat_step[norm_axis];
+        const size_t indices_axis_step = indices_mat_step[norm_axis];
+        const size_t updates_axis_step = updates_mat_step[norm_axis];
+
+        const T_INDEX* indices_base = indices_mat.ptr<const T_INDEX>();
+        const T* updates_base = updates_mat.ptr<const T>();
+        T* output_base = output_mat.ptr<T>();
+
+        // Parallelize only over outer dimensions (j != norm_axis) so updates along
+        // norm_axis execute sequentially per slice and never race on duplicate indices.
+        std::atomic<bool> outOfRange(false);
         auto fn = [&](const Range &r) {
-            size_t input_offset = 0, indices_offset = 0;
-
-            int indices_index, index;
-            size_t axis_offset, tmp_index, j_index;
-            for (int i = r.start; i < r.end; i++) {
-                const T_INDEX* indices = indices_mat.ptr<const T_INDEX>();
-                const T* updates = updates_mat.ptr<const T>();
-                T* output = output_mat.ptr<T>();
-
-                input_offset = 0;
-                indices_offset = 0;
-                indices_index = i;
-                axis_offset = 0;
-                for (int j = ndims - 1; j >= 0; j--) {
-                    tmp_index = indices_index / indices_mat_shape[j];
-                    j_index = (size_t)(indices_index - tmp_index * indices_mat_shape[j]);
-                    input_offset += j_index * input_mat_step[j];
-                    indices_offset += j_index * indices_mat_step[j];
-                    indices_index = tmp_index;
-                    if (j == axis) {
-                        axis_offset = j_index * input_mat_step[j];
-                    }
+            if (outOfRange.load(std::memory_order_relaxed))
+                return;
+            bool localOutOfRange = false;
+            for (int slice = r.start; slice < r.end && !localOutOfRange; slice++) {
+                size_t out_offset = 0;
+                size_t idx_offset = 0;
+                size_t upd_offset = 0;
+                size_t rem = static_cast<size_t>(slice);
+                for (int d = static_cast<int>(outer_dims.size()) - 1; d >= 0; d--) {
+                    const int dim_idx = outer_dims[d];
+                    const size_t dim_len = static_cast<size_t>(indices_mat_shape[dim_idx]);
+                    const size_t coord = rem % dim_len;
+                    rem /= dim_len;
+                    out_offset += coord * output_mat_step[dim_idx];
+                    idx_offset += coord * indices_mat_step[dim_idx];
+                    upd_offset += coord * updates_mat_step[dim_idx];
                 }
 
-                // get index and overwrite current indices
-                index = *(indices + indices_offset);
-                index = (index + input_mat_shape[axis]) % input_mat_shape[axis];
-                CV_Assert(index < input_mat_shape[axis] && index >= 0);
-                input_offset = input_offset - axis_offset + index * input_mat_step[axis];
+                T* out_slice = output_base + out_offset;
+                const T_INDEX* idx_slice = indices_base + idx_offset;
+                const T* upd_slice = updates_base + upd_offset;
 
-                updates += indices_offset;
-                output += input_offset;
-                *output = reduce_operation(*output, *updates);
+                for (int k = 0; k < indices_axis_len; k++) {
+                    int64_t index = static_cast<int64_t>(idx_slice[static_cast<size_t>(k) * indices_axis_step]);
+                    if (index < 0)
+                        index += axis_dim;
+                    if (index < 0 || index >= axis_dim) {
+                        localOutOfRange = true;
+                        break;
+                    }
+                    T& dst_val = out_slice[static_cast<size_t>(index) * output_axis_step];
+                    dst_val = reduce_operation(dst_val, upd_slice[static_cast<size_t>(k) * updates_axis_step]);
+                }
             }
+            if (localOutOfRange)
+                outOfRange.store(true, std::memory_order_relaxed);
         };
 
-        size_t total = indices_mat.total();
-        double nstripes = (size_t)total * ndims * (1 / 1024.0);
-        parallel_for_(Range(0, total), fn, nstripes);
+        CV_Assert(outer_total <= static_cast<size_t>(INT_MAX));
+        double nstripes = static_cast<double>(total) * ndims * (1.0 / 1024.0);
+        parallel_for_(Range(0, static_cast<int>(outer_total)), fn, nstripes);
+
+        if (outOfRange.load(std::memory_order_relaxed))
+            CV_Error(Error::StsOutOfRange, "Scatter: index out of range");
     }
 
     template<typename... Args>
@@ -265,7 +304,11 @@ public:
     virtual Ptr<BackendNode> initNgraph(const std::vector<Ptr<BackendWrapper> >& inputs,
                                         const std::vector<Ptr<BackendNode> >& nodes) CV_OVERRIDE
     {
-        int64_t indicesBoundInt64 = nodes[0].dynamicCast<InfEngineNgraphNode>()->node.get_shape()[axis];
+        const auto& input_shape = nodes[0].dynamicCast<InfEngineNgraphNode>()->node.get_shape();
+        const int ndims = static_cast<int>(input_shape.size());
+        CV_Check(axis, axis >= -ndims && axis < ndims, "Scatter: axis is out of range.");
+        const int32_t norm_axis = static_cast<int32_t>(axis < 0 ? axis + ndims : axis);
+        int64_t indicesBoundInt64 = input_shape[norm_axis];
         int32_t indicesBoundInt32 = indicesBoundInt64;
         std::shared_ptr<ov::op::v0::Constant> indicesBound;
 
@@ -280,7 +323,7 @@ public:
             std::make_shared<ov::op::v1::Add>(nodes[1].dynamicCast<InfEngineNgraphNode>()->node, indicesBound),
             indicesBound);
 
-        auto axis_node = std::make_shared<ov::op::v0::Constant>(ov::element::i32, ov::Shape{}, &axis);
+        auto axis_node = std::make_shared<ov::op::v0::Constant>(ov::element::i32, ov::Shape{}, &norm_axis);
         auto scatterElements = std::make_shared<ov::op::v3::ScatterElementsUpdate>(
             nodes[0].dynamicCast<InfEngineNgraphNode>()->node,
             indicesNonNegative,

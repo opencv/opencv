@@ -143,8 +143,8 @@ inline int meanStdDev_8UC4(const uchar* src_data, size_t src_step, int width, in
         nz = height * width;
     }
     if (nz == 0) {
-        if (mean_val) *mean_val = 0.0;
-        if (stddev_val) *stddev_val = 0.0;
+        if (mean_val) std::fill_n(mean_val, 4, 0.0);
+        if (stddev_val) std::fill_n(stddev_val, 4, 0.0);
         return CV_HAL_ERROR_OK;
     }
     uint64_t s[256], sq[256], sum[4] = {0}, sqsum[4] = {0};
@@ -155,17 +155,12 @@ inline int meanStdDev_8UC4(const uchar* src_data, size_t src_step, int width, in
         sum[i % 4] += s[i];
         sqsum[i % 4] += sq[i];
     }
-    if (mean_val) {
-        mean_val[0] = (double)sum[0] / nz;
-        mean_val[1] = (double)sum[1] / nz;
-        mean_val[2] = (double)sum[2] / nz;
-        mean_val[3] = (double)sum[3] / nz;
-    }
-    if (stddev_val) {
-        stddev_val[0] = std::sqrt(std::max(((double)sqsum[0] / nz) - (mean_val[0] * mean_val[0]), 0.0));
-        stddev_val[1] = std::sqrt(std::max(((double)sqsum[1] / nz) - (mean_val[1] * mean_val[1]), 0.0));
-        stddev_val[2] = std::sqrt(std::max(((double)sqsum[2] / nz) - (mean_val[2] * mean_val[2]), 0.0));
-        stddev_val[3] = std::sqrt(std::max(((double)sqsum[3] / nz) - (mean_val[3] * mean_val[3]), 0.0));
+    for (int c = 0; c < 4; ++c) {
+        const double mean = (double)sum[c] / nz;
+        if (mean_val)
+            mean_val[c] = mean;
+        if (stddev_val)
+            stddev_val[c] = std::sqrt(std::max((double)sqsum[c] / nz - mean * mean, 0.0));
     }
     return CV_HAL_ERROR_OK;
 }
