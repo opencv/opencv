@@ -14,38 +14,6 @@ enum
 namespace cv
 {
 
-static inline int parseHexDigit(char c)
-{
-    if ('0' <= c && c <= '9') return c - '0';
-    if ('a' <= c && c <= 'f') return c - 'a' + 10;
-    if ('A' <= c && c <= 'F') return c - 'A' + 10;
-    return -1;
-}
-
-static inline void appendUtf8(char* buf, int& len, uint32_t cp)
-{
-    if( cp <= 0x7Fu )
-        buf[len++] = (char)cp;
-    else if( cp <= 0x7FFu )
-    {
-        buf[len++] = (char)(0xC0u | (cp >> 6));
-        buf[len++] = (char)(0x80u | (cp & 0x3Fu));
-    }
-    else if( cp <= 0xFFFFu )
-    {
-        buf[len++] = (char)(0xE0u | (cp >> 12));
-        buf[len++] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
-        buf[len++] = (char)(0x80u | (cp & 0x3Fu));
-    }
-    else
-    {
-        buf[len++] = (char)(0xF0u | (cp >> 18));
-        buf[len++] = (char)(0x80u | ((cp >> 12) & 0x3Fu));
-        buf[len++] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
-        buf[len++] = (char)(0x80u | (cp & 0x3Fu));
-    }
-}
-
 class YAMLEmitter : public FileStorageEmitter
 {
 public:
@@ -671,50 +639,20 @@ public:
                         else if( d == 'e' )
                             buf[len++] = (char)0x1b;
                         else if( d == 'N' )
-                            appendUtf8(buf, len, 0x85u);
+                            len += fs::encodeUtf8(0x85u, buf + len);
                         else if( d == '_' )
-                            appendUtf8(buf, len, 0xA0u);
+                            len += fs::encodeUtf8(0xA0u, buf + len);
                         else if( d == 'L' )
-                            appendUtf8(buf, len, 0x2028u);
+                            len += fs::encodeUtf8(0x2028u, buf + len);
                         else if( d == 'P' )
-                            appendUtf8(buf, len, 0x2029u);
+                            len += fs::encodeUtf8(0x2029u, buf + len);
                         // \xNN, \uNNNN and \UNNNNNNNN name a code point, stored UTF-8 encoded
                         else if( d == 'x' || d == 'u' || d == 'U' )
                         {
-                            uint32_t cp = 0;
-                            int ndigits = d == 'x' ? 2 : d == 'u' ? 4 : 8;
-                            for( int k = 0; k < ndigits; k++ )
-                            {
-                                int digit = parseHexDigit(ptr[1]);
-                                if( digit < 0 )
-                                    CV_PARSE_ERROR_CPP( "Invalid Unicode escape sequence" );
-                                cp = (cp << 4) | (uint32_t)digit;
-                                ++ptr;
-                            }
-                            if( d == 'u' && 0xD800u <= cp && cp <= 0xDBFFu )
-                            {
-                                if( ptr[1] != '\\' || ptr[2] != 'u' )
-                                    CV_PARSE_ERROR_CPP( "Invalid Unicode surrogate pair" );
-                                ptr += 2;
-                                uint32_t low = 0;
-                                for( int k = 0; k < 4; k++ )
-                                {
-                                    int digit = parseHexDigit(ptr[1]);
-                                    if( digit < 0 )
-                                        CV_PARSE_ERROR_CPP( "Invalid Unicode escape sequence" );
-                                    low = (low << 4) | (uint32_t)digit;
-                                    ++ptr;
-                                }
-                                if( low < 0xDC00u || low > 0xDFFFu )
-                                    CV_PARSE_ERROR_CPP( "Invalid Unicode surrogate pair" );
-                                cp = 0x10000u + (((cp - 0xD800u) << 10) | (low - 0xDC00u));
-                            }
-                            else if( (0xD800u <= cp && cp <= 0xDFFFu) || cp > 0x10FFFFu )
-                            {
-                                CV_PARSE_ERROR_CPP( "Invalid Unicode code point" );
-                            }
-
-                            appendUtf8(buf, len, cp);
+                            const int digitCount = d == 'x' ? 2 : d == 'u' ? 4 : 8;
+                            char* digits = ptr + 1;
+                            len += fs::parseUnicodeEscape(fs, digits, digitCount, buf + len);
+                            ptr = digits - 1; // The string loop advances ptr before reading.
                         }
                         else
                         {

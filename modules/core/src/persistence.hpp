@@ -81,6 +81,8 @@ inline char* cv_skip_BOM(char* ptr)
 
 namespace cv
 {
+class FileStorage_API;
+
 namespace fs
 {
 int strcasecmp(const char* str1, const char* str2);
@@ -95,6 +97,11 @@ CV_DEPRECATED char* encodeFormat( int elem_type, char* dt );
 char* encodeFormat( int elem_type, char* dt, size_t dt_len );
 int decodeFormat( const char* dt, int* fmt_pairs, int max_len );
 int decodeSimpleFormat( const char* dt );
+
+// Both functions write up to four UTF-8 bytes and return the number written.
+int encodeUtf8(uint32_t codepoint, char* out);
+// ptr starts at the first hex digit and advances past the escape, including any surrogate pair.
+int parseUnicodeEscape(FileStorage_API* fs, char*& ptr, int digitCount, char* out);
 }
 
 
