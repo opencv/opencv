@@ -3953,8 +3953,9 @@ TEST(Test_ONNX_Importer, QuantizedBiasAndLSTMRank)
 }
 
 // ConvTranspose(x, w) with the kernel size taken from the weight. A 0 input dimension is dynamic.
+// With relu, x passes through a Relu first.
 static std::string convTransposeModel(const std::vector<int>& input, int kernel, const char* autoPad,
-                                      const std::map<std::string, std::vector<int> >& attrs)
+                                      const std::map<std::string, std::vector<int> >& attrs, bool relu = false)
 {
     using namespace onnx_fixture;
     Model m;
@@ -3968,7 +3969,7 @@ static std::string convTransposeModel(const std::vector<int>& input, int kernel,
         weight[i] = i + 1.f;
     m.initializers.emplace_back("w", tensor("w", {1, 1, kernel, kernel}, FLOAT, floats(weight)));
     // NodeProto.attribute = 5; AttributeProto: name = 1, s = 4, ints = 8.
-    std::string deconv = node("ConvTranspose", {"x", "w"}, "y", "deconv") +
+    std::string deconv = node("ConvTranspose", {relu ? "relu_x" : "x", "w"}, "y", "deconv") +
                          bytesField(5, bytesField(1, "auto_pad") + bytesField(4, autoPad));
     for (const auto& attr : attrs)
     {
@@ -3977,6 +3978,8 @@ static std::string convTransposeModel(const std::vector<int>& input, int kernel,
             value += varintField(8, v);
         deconv += bytesField(5, value);
     }
+    if (relu)
+        return serialize(m, {node("Relu", {"x"}, "relu_x", "relu"), deconv});
     return serialize(m, {deconv});
 }
 
@@ -3995,6 +3998,17 @@ static Mat forwardONNX(const std::string& model, const Mat& input, bool reshape 
 
 TEST(Test_ONNX_Importer, ConvTransposeOutputShape)
 {
+    // The dynamic height and width reach ConvTranspose through Relu. The full outputs are 9 x 9 and 11 x 13.
+    const std::string afterRelu = convTransposeModel({1, 1, 0, 0}, 3, "NOTSET",
+                                                     {{"strides", {2, 2}}, {"output_shape", {5, 5}}}, true);
+    const struct { int height, width; double sum; } reluCases[] = {{4, 4, 320}, {5, 6, 280}};
+    for (const auto& c : reluCases)
+    {
+        const Mat out = forwardONNX(afterRelu, Mat(std::vector<int>{1, 1, c.height, c.width}, CV_32F, Scalar(1)));
+        EXPECT_EQ(shape(out), shape(1, 1, 5, 5));
+        EXPECT_EQ(cv::sum(out)[0], c.sum);
+    }
+
     // output_shape selects the part of the full output that starts at (top, left), padded with zeros at the end.
     const struct
     {
