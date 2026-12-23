@@ -124,8 +124,9 @@ int integral(int depth, int sdepth, int sqdepth,
              uchar* sqsum_data, size_t sqsum_step,
              uchar* tilted_data, [[maybe_unused]] size_t tilted_step,
              int width, int height, int cn) {
-    // tilted sum and cn == 3 cases are not supported
-    if (tilted_data || cn == 3) {
+    // Tilted sum is not supported. The running sum is carried between vectors per channel,
+    // so every vector must hold whole pixels: only cn = 1, 2 and 4 always divide vl.
+    if (tilted_data || (cn != 1 && cn != 2 && cn != 4)) {
         return CV_HAL_ERROR_NOT_IMPLEMENTED;
     }
 
