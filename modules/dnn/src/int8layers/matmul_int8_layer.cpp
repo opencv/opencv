@@ -91,6 +91,14 @@ public:
 
     static MatShape swapHeads(const MatShape& t) { return MatShape({t[0], t[2], t[1], t[3]}); }
 
+    // a split of the R rows into [B,S] and the N columns into heads [H,D] is stored straight
+    // into [B,H,S,D]; any other Reshape computes the product into a buffer and transposes it
+    static bool directHeadSplit(const MatShape& target, int R, int N)
+    {
+        return target[0] * target[1] == R && target[2] * target[3] == N &&
+               target[3] % MATMUL_INT8_NR == 0;
+    }
+
     bool dynamicOutputShapes() const CV_OVERRIDE
     {
         return head_split && head_split_shape.dims < 0;
@@ -105,7 +113,8 @@ public:
             CV_CheckGE(inputs.size(), (size_t)2, "DNN/MatMulInteger: A and B are required");
             MatShape ap, bp, full, out;
             matmulShapes(inputs[0], inputs[1], false, false, ap, bp, full, out);
-            outputs.assign(1, head_split ? swapHeads(headSplitTarget(out)) : out);
+            const MatShape target = head_split ? headSplitTarget(out) : MatShape();
+            outputs.assign(1, head_split ? swapHeads(target) : out);
             int rows = 1;
             for (size_t i = 0; i + 1 < ap.size(); i++)
                 rows *= ap[i];
@@ -114,6 +123,9 @@ public:
             // A quantized to uint8 here
             if (quantize_input)
                 internals.push_back(MatShape({std::max((int)total(inputs[0]), 1)}));
+            // the product before it is transposed into the heads
+            if (head_split && !directHeadSplit(target, rows, out[out.dims - 1]))
+                internals.push_back(MatShape({std::max((int)total(out), 1)}));
             return false;
         }
         CV_CheckEQ(inputs.size(), (size_t)1, "");
@@ -151,6 +163,9 @@ public:
             internals.assign(requiredInternals, CV_32S);
             if (quantize_input && requiredInternals > 1)
                 internals[1] = CV_8U;
+            const int transposed = quantize_input ? 2 : 1;
+            if (head_split && requiredInternals > transposed)
+                internals[transposed] = CV_32F;
             return;
         }
         outputs.assign(requiredOutputs, output_type);
@@ -419,13 +434,15 @@ private:
             MatMulInt8OutLayout lay(N);
             Mat dst = Y;
             if (head_split) {
-                // a split of the rows into [B,S] and the columns into heads [H,D] is stored
-                // straight into [B,H,S,D]; any other Reshape goes through a transpose
-                if (target[0] * target[1] == R && target[2] * target[3] == N &&
-                    target[3] % MATMUL_INT8_NR == 0)
+                if (directHeadSplit(target, R, N)) {
                     lay = MatMulInt8OutLayout(target[1], target[2], target[3]);
-                else
-                    dst = Mat(out, CV_32F);
+                } else {
+                    // getMemoryShapes() requests this buffer after the quantized A
+                    const size_t idx = quantize_input ? 2 : 1;
+                    internals.resize(std::max(internals.size(), idx + 1));
+                    internals[idx].fit(out, CV_32F);
+                    dst = internals[idx];
+                }
             }
             matMulInt8Int32(a, K, pb, cs, hasCorr ? cr : nullptr, rowterm, dst.data, lay, R, N,
                             K, za, isU8, esc, ebias);
