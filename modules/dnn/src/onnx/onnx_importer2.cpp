@@ -1421,7 +1421,7 @@ void ONNXImporter2::parseCustomLayer(LayerParams& layerParams, const opencv_onnx
                 << "'). Register a handler via CV_DNN_REGISTER_LAYER_CLASS() or LayerFactory::registerLayer().");
     }
 
-    parseSimpleLayers(layerParams, node_proto);
+    addLayer(layerParams, node_proto);
 }
 
 void ONNXImporter2::parseArgMinMax(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
@@ -1728,6 +1728,7 @@ void ONNXImporter2::parseClip(LayerParams& layerParams, const opencv_onnx::NodeP
     float min_value = -FLT_MAX, max_value = FLT_MAX;
     int input_size = node_proto.input_size();
     CV_Check(input_size, 1 <= input_size && input_size <= 3, "");
+    rememberProducedOnnxType(node_proto, findGraphTensorOnnxType(node_proto.input(0)));
 
     if (input_size >= 2 && !node_proto.input(1).empty())
     {
@@ -1784,9 +1785,7 @@ void ONNXImporter2::parseTanh(LayerParams& layerParams, const opencv_onnx::NodeP
 void ONNXImporter2::parseAbs(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
 {
     layerParams.type = "AbsVal";
-    // Abs preserves the input element type; retain it for downstream type inference.
-    rememberProducedOnnxType(node_proto, findGraphTensorOnnxType(node_proto.input(0)));
-    addLayer(layerParams, node_proto);
+    parseSimpleLayers(layerParams, node_proto);
 }
 
 // True when the fused per-channel PReLU layer is the right reading of a slope.
@@ -1989,6 +1988,7 @@ void ONNXImporter2::parseConvTranspose(LayerParams& layerParams, const opencv_on
 void ONNXImporter2::parseTranspose(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
 {
     CV_Assert(node_proto.input_size() == 1);
+    rememberProducedOnnxType(node_proto, findGraphTensorOnnxType(node_proto.input(0)));
     addLayer(layerParams, node_proto);
 }
 
@@ -2010,6 +2010,7 @@ void ONNXImporter2::parseUnsqueeze(LayerParams& layerParams, const opencv_onnx::
 {
     CV_Assert((node_proto.input_size() == 1 && layerParams.has("axes")) ||
               node_proto.input_size() == 2);
+    rememberProducedOnnxType(node_proto, findGraphTensorOnnxType(node_proto.input(0)));
     addLayer(layerParams, node_proto);
 }
 
@@ -2025,6 +2026,7 @@ void ONNXImporter2::parseReshape(LayerParams& layerParams, const opencv_onnx::No
     CV_Assert((node_proto.input_size() == 2 && !have_shape_attr) ||
               (node_proto.input_size() == 1 && have_shape_attr));
     layerParams.type = "Reshape2";
+    rememberProducedOnnxType(node_proto, findGraphTensorOnnxType(node_proto.input(0)));
     addLayer(layerParams, node_proto);
 }
 
@@ -2057,21 +2059,26 @@ void ONNXImporter2::rememberProducedOnnxType(const opencv_onnx::NodeProto& node_
 // Returns a graph tensor's ONNX data_type by name, or -1 if unknown.
 int ONNXImporter2::findGraphTensorOnnxType(const std::string& name) const
 {
-    if (!curr_graph_proto)
-        return -1;
-    const opencv_onnx::GraphProto& g = *curr_graph_proto;
-    for (int i = 0; i < g.input_size(); i++)
-        if (g.input(i).name() == name && g.input(i).has_type() && g.input(i).type().has_tensor_type())
-            return g.input(i).type().tensor_type().elem_type();
-    for (int i = 0; i < g.value_info_size(); i++)
-        if (g.value_info(i).name() == name && g.value_info(i).has_type() && g.value_info(i).type().has_tensor_type())
-            return g.value_info(i).type().tensor_type().elem_type();
-    for (int i = 0; i < g.output_size(); i++)
-        if (g.output(i).name() == name && g.output(i).has_type() && g.output(i).type().has_tensor_type())
-            return g.output(i).type().tensor_type().elem_type();
-    for (int i = 0; i < g.initializer_size(); i++)
-        if (g.initializer(i).name() == name)
-            return g.initializer(i).data_type();
+    if (curr_graph_proto)
+    {
+        const opencv_onnx::GraphProto& g = *curr_graph_proto;
+        for (int i = 0; i < g.input_size(); i++)
+            if (g.input(i).name() == name && g.input(i).has_type() && g.input(i).type().has_tensor_type())
+                return g.input(i).type().tensor_type().elem_type();
+        for (int i = 0; i < g.value_info_size(); i++)
+            if (g.value_info(i).name() == name && g.value_info(i).has_type() && g.value_info(i).type().has_tensor_type())
+                return g.value_info(i).type().tensor_type().elem_type();
+        for (int i = 0; i < g.output_size(); i++)
+            if (g.output(i).name() == name && g.output(i).has_type() && g.output(i).type().has_tensor_type())
+                return g.output(i).type().tensor_type().elem_type();
+        for (int i = 0; i < g.initializer_size(); i++)
+            if (g.initializer(i).name() == name)
+                return g.initializer(i).data_type();
+    }
+    if (main_graph_proto)
+        for (int i = 0; i < main_graph_proto->initializer_size(); i++)
+            if (main_graph_proto->initializer(i).name() == name)
+                return main_graph_proto->initializer(i).data_type();
     auto it = produced_onnx_type.find(remap(name));
     return it != produced_onnx_type.end() ? it->second : -1;
 }
@@ -2815,6 +2822,8 @@ void ONNXImporter2::parseGelu(LayerParams& layerParams, const opencv_onnx::NodeP
 
 void ONNXImporter2::parseSimpleLayers(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
 {
+    CV_Assert(node_proto.input_size() >= 1);
+    rememberProducedOnnxType(node_proto, findGraphTensorOnnxType(node_proto.input(0)));
     addLayer(layerParams, node_proto);
 }
 

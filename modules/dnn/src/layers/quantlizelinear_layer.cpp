@@ -98,6 +98,14 @@ static inline float quantizeLinearDivide(float inp, float scale, bool fp16Precis
     return (float)hfloat((float)inp16 / (float)scale16);
 }
 
+template <typename _OutTp>
+static inline _OutTp quantizeLinearRoundAndClamp(float q, int zp, int outputMin, int outputMax)
+{
+    q = q > outputMin - zp ? q : (float)(outputMin - zp);
+    q = q < outputMax - zp ? q : (float)(outputMax - zp);
+    return saturate_cast<_OutTp>(cvRound(q) + zp);
+}
+
 template <typename _InpTp, typename _ScaleTp, typename _OutTp>
 static void quantizeLinear(const _InpTp* inp_, const _ScaleTp* scale_,
                            const _OutTp* zp_, _OutTp* out_,
@@ -145,9 +153,7 @@ static void quantizeLinear(const _InpTp* inp_, const _ScaleTp* scale_,
 
                     for (int64_t j = 0; j < slice_size; j++) {
                         float q = quantizeLinearDivide((float)inp[j], scval, fp16Precision);
-                        q = q > outputMin - (int)zpval ? q : (float)(outputMin - (int)zpval);
-                        q = q < outputMax - (int)zpval ? q : (float)(outputMax - (int)zpval);
-                        out[j] = saturate_cast<_OutTp>(cvRound(q) + (int)zpval);
+                        out[j] = quantizeLinearRoundAndClamp<_OutTp>(q, (int)zpval, outputMin, outputMax);
                     }
                 }
             } else if (block_size > 0 ) {
@@ -159,9 +165,7 @@ static void quantizeLinear(const _InpTp* inp_, const _ScaleTp* scale_,
 
                     for (int j = 0; j < bsz; j++) {
                         float q = quantizeLinearDivide((float)inp[j], scval, fp16Precision);
-                        q = q > outputMin - (int)zpval ? q : (float)(outputMin - (int)zpval);
-                        q = q < outputMax - (int)zpval ? q : (float)(outputMax - (int)zpval);
-                        out[j] = saturate_cast<_OutTp>(cvRound(q) + (int)zpval);
+                        out[j] = quantizeLinearRoundAndClamp<_OutTp>(q, (int)zpval, outputMin, outputMax);
                     }
                 }
                 sc += delta;
@@ -173,15 +177,13 @@ static void quantizeLinear(const _InpTp* inp_, const _ScaleTp* scale_,
                         float scval = (float)sc[j];
                         _OutTp zpval = zp[j];
                         float q = quantizeLinearDivide((float)inp[j], scval, fp16Precision);
-                        q = q > outputMin - (int)zpval ? q : (float)(outputMin - (int)zpval);
-                        q = q < outputMax - (int)zpval ? q : (float)(outputMax - (int)zpval);
-                        out[j] = saturate_cast<_OutTp>(cvRound(q) + (int)zpval);
+                        out[j] = quantizeLinearRoundAndClamp<_OutTp>(q, (int)zpval, outputMin, outputMax);
                     }
                 } else {
                     for (int j = 0; j < delta; j++) {
                         float scval = (float)sc[j];
                         float q = quantizeLinearDivide((float)inp[j], scval, fp16Precision);
-                        out[j] = saturate_cast<_OutTp>(q);
+                        out[j] = quantizeLinearRoundAndClamp<_OutTp>(q, 0, outputMin, outputMax);
                     }
                 }
                 inp += delta;
@@ -522,18 +524,6 @@ static void quantizeLinear(const Mat& inp, const Mat& scale_, const Mat& zp,
                    outputOnnxDtype));
     }
 
-    if (int4Out) {
-        const int64_t total = (int64_t)out.total();
-        if (outtype == CV_8S) {
-            int8_t* d = out.ptr<int8_t>();
-            for (int64_t j = 0; j < total; j++)
-                d[j] = (int8_t)std::min(std::max((int)d[j], -8), 7);
-        } else {
-            uint8_t* d = out.ptr<uint8_t>();
-            for (int64_t j = 0; j < total; j++)
-                d[j] = (uint8_t)std::min((int)d[j], 15);
-        }
-    }
 }
 
 class QuantizeLinearLayerImpl CV_FINAL : public QuantizeLinearLayer
@@ -662,9 +652,6 @@ public:
             CV_Error(Error::StsNotImplemented, "");
         }
     }
-
-private:
-    int precision;
 };
 
 Ptr<QuantizeLinearLayer> QuantizeLinearLayer::create(const LayerParams& params)

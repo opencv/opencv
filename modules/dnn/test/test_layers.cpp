@@ -297,6 +297,42 @@ TEST(Layer_Test_QuantizeLinear, int4_per_tensor_saturates)
     }
 }
 
+typedef testing::TestWithParam<int> Layer_Test_QuantizeLinearNoZeroPoint4;
+
+TEST_P(Layer_Test_QuantizeLinearNoZeroPoint4, clamps_to_4bit_range)
+{
+    const int onnxDtype = GetParam();
+    const int outputType = onnxDtype == 22 ? CV_8S : CV_8U;
+    const int xShape[] = {1, 2};
+    Mat x(2, xShape, CV_32F);
+    x.at<float>(0, 0) = onnxDtype == 22 ? -8.75f : -0.75f;
+    x.at<float>(0, 1) = onnxDtype == 22 ? 7.75f : 15.75f;
+    const int scaleShape[] = {2};
+    Mat scale(1, scaleShape, CV_16F);
+    scale.ptr<cv::hfloat>()[0] = cv::hfloat(1.f);
+    scale.ptr<cv::hfloat>()[1] = cv::hfloat(1.f);
+
+    LayerParams lp;
+    lp.set("axis", 1);
+    lp.set("output_onnx_dtype", onnxDtype);
+    lp.set("output_dtype", outputType);
+    std::vector<Mat> inputs{x, scale};
+    Mat out = runQuantizeLinear(lp, inputs);
+
+    ASSERT_EQ(outputType, out.type());
+    ASSERT_EQ(MatShape({1, 2}), shape(out));
+    if (onnxDtype == 22) {
+        EXPECT_EQ(-8, (int)out.at<schar>(0, 0));
+        EXPECT_EQ(7, (int)out.at<schar>(0, 1));
+    } else {
+        EXPECT_EQ(0, (int)out.at<uchar>(0, 0));
+        EXPECT_EQ(15, (int)out.at<uchar>(0, 1));
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_QuantizeLinearNoZeroPoint4,
+    testing::Values(22, 21));
+
 TEST(Layer_Test_QuantizeLinear, precision_rounding_and_zero_point)
 {
     const int two = 2, one = 1;
@@ -399,27 +435,48 @@ TEST(Layer_Test_QuantizeLinear, precision_per_axis_and_blocked_partial_block)
     for (int i = 3; i < 5; i++) EXPECT_EQ(3, (int)blockedOut.at<schar>(0, i));
 }
 
-TEST(Layer_Test_QuantizeLinear, precision_saturation_and_fp32_avx2_path)
+typedef testing::TestWithParam<std::pair<int, int>> Layer_Test_QuantizeLinearFP16Clamp;
+
+TEST_P(Layer_Test_QuantizeLinearFP16Clamp, precision_saturation)
 {
-    const int four = 4, one = 1;
-    Mat x(1, four, CV_32F);
-    const float values[] = {-200.f, -129.f, 126.f, 200.f};
-    for (int i = 0; i < four; i++) x.at<float>(0, i) = values[i];
-    Mat scale(1, &one, CV_16F);
-    scale.ptr<cv::hfloat>()[0] = cv::hfloat(1.f);
-    Mat zp8s(1, &one, CV_8S, Scalar(1));
-    Mat zp8u(1, &one, CV_8U, Scalar(129));
+    const int length = GetParam().first;
+    const int blockSize = GetParam().second;
+    const int xDims[] = {1, length};
+    Mat x(2, xDims, CV_32F, Scalar(1.f));
+    Mat scale, zp8s, zp8u;
+    if (blockSize == 0) {
+        const int one = 1;
+        scale = Mat(1, &one, CV_16F);
+        scale.ptr<cv::hfloat>()[0] = cv::hfloat(1e-5f);
+        zp8s = Mat(1, &one, CV_8S, Scalar(1));
+        zp8u = Mat(1, &one, CV_8U, Scalar(128));
+    } else {
+        const int scaleDims[] = {1, (length + blockSize - 1) / blockSize};
+        scale.create(2, scaleDims, CV_16F);
+        for (size_t i = 0; i < scale.total(); i++)
+            scale.ptr<cv::hfloat>()[i] = cv::hfloat(1e-5f);
+        zp8s = Mat(2, scaleDims, CV_8S, Scalar(1));
+        zp8u = Mat(2, scaleDims, CV_8U, Scalar(128));
+    }
     LayerParams fp16Params;
+    fp16Params.set("axis", 1);
+    fp16Params.set("block_size", blockSize);
+    fp16Params.set("precision", 10);
     std::vector<Mat> signedInputs{x, scale, zp8s}, unsignedInputs{x, scale, zp8u};
     Mat signedOut = runQuantizeLinear(fp16Params, signedInputs);
     Mat unsignedOut = runQuantizeLinear(fp16Params, unsignedInputs);
-    const int expectedSigned[] = {-128, -128, 127, 127};
-    const int expectedUnsigned[] = {0, 0, 255, 255};
-    for (int i = 0; i < four; i++) {
-        EXPECT_EQ(expectedSigned[i], (int)signedOut.at<schar>(0, i));
-        EXPECT_EQ(expectedUnsigned[i], (int)unsignedOut.at<uchar>(0, i));
+    for (int i = 0; i < length; i++) {
+        EXPECT_EQ(127, signedOut.ptr<schar>()[i]);
+        EXPECT_EQ(255, unsignedOut.ptr<uchar>()[i]);
     }
+}
 
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_QuantizeLinearFP16Clamp,
+    testing::Values(std::make_pair(1, 0), std::make_pair(4, 0), std::make_pair(4, 2)));
+
+TEST(Layer_Test_QuantizeLinear, precision_fp32_avx2_path)
+{
+    const int one = 1;
     // 35 elements enter the AVX2 kernel on supported x86 CPUs. Explicit FP16
     // must bypass it; explicit FP32 must retain its existing result.
     const int n = 35;
