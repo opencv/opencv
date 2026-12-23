@@ -2971,6 +2971,98 @@ TEST_P(Core_KMeans_BadInput, bad_input)
 
 INSTANTIATE_TEST_CASE_P(AllFlags, Core_KMeans_BadInput, KMeansFlags::all());
 
+enum class CovarInput
+{
+    Matrix,
+    StridedMatrix,
+    SampleArray
+};
+
+typedef std::pair<cvtest::MatDepth, cvtest::MatDepth> CovarDepths;
+typedef testing::TestWithParam<std::tuple<int, int, bool, CovarDepths, CovarInput>> Core_CovarMatrix;
+
+TEST_P(Core_CovarMatrix, accuracy)
+{
+    const int layout = std::get<0>(GetParam());
+    const int mode = std::get<1>(GetParam());
+    const bool useMean = std::get<2>(GetParam());
+    const int sampleDepth = std::get<3>(GetParam()).first;
+    const int covarDepth = std::get<3>(GetParam()).second;
+    const CovarInput input = std::get<4>(GetParam());
+
+    const Mat rowSamples = Mat_<double>({3, 2}, {1, 4, 3, 0, 8, 5});
+    const Mat rowMean = useMean ? Mat_<double>({1, 2}, {2, -1})
+                               : Mat_<double>({1, 2}, {4, 3});
+    const bool samplesInRows = layout == COVAR_ROWS;
+    Mat samples, expectedMean;
+    (samplesInRows ? rowSamples : Mat(rowSamples.t())).convertTo(samples, sampleDepth);
+    (samplesInRows ? rowMean : Mat(rowMean.t())).convertTo(expectedMean, covarDepth);
+    if (input == CovarInput::StridedMatrix)
+    {
+        Mat parent(samples.rows + 2, samples.cols + 2, samples.type(), Scalar::all(100));
+        Mat roi = parent(Rect(1, 1, samples.cols, samples.rows));
+        samples.copyTo(roi);
+        ASSERT_FALSE(roi.isContinuous());
+        samples = roi;
+    }
+
+    // With centered samples as rows of X, normal covariance is X^T * X and scrambled is X * X^T.
+    Mat expected;
+    if ((mode & COVAR_NORMAL) == 0)
+    {
+        expected = useMean ? Mat_<double>({3, 3}, {26, 4, 24, 4, 2, 12, 24, 12, 72})
+                           : Mat_<double>({3, 3}, {10, 0, -10, 0, 10, -10, -10, -10, 20});
+    }
+    else
+    {
+        expected = useMean ? Mat_<double>({2, 2}, {38, 32, 32, 62})
+                           : Mat_<double>({2, 2}, {26, 8, 8, 14});
+    }
+    if (mode & COVAR_SCALE)
+        expected /= rowSamples.rows;
+    expected.convertTo(expected, covarDepth);
+
+    Mat mean = useMean ? expectedMean.clone() : Mat();
+    Mat actual;
+    const int flags = layout | mode | (useMean ? COVAR_USE_AVG : 0);
+    if (input == CovarInput::SampleArray)
+    {
+        const std::vector<Mat> sampleArray = {samples.row(0), samples.row(1), samples.row(2)};
+        calcCovarMatrix(sampleArray, actual, mean, flags, covarDepth);
+    }
+    else
+    {
+        calcCovarMatrix(samples, actual, mean, flags, covarDepth);
+    }
+
+    ASSERT_EQ(expectedMean.size(), mean.size());
+    ASSERT_EQ(covarDepth, mean.type());
+    EXPECT_EQ(0.0, cvtest::norm(expectedMean, mean, NORM_INF));
+    ASSERT_EQ(expected.size(), actual.size());
+    ASSERT_EQ(covarDepth, actual.type());
+    EXPECT_LE(cvtest::norm(expected, actual, NORM_INF), covarDepth == CV_32F ? 1e-5 : 1e-12);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_CovarMatrix, testing::Combine(
+    testing::Values(COVAR_ROWS, COVAR_COLS),
+    testing::Values(COVAR_SCRAMBLED, COVAR_SCRAMBLED | COVAR_SCALE,
+                    COVAR_NORMAL, COVAR_NORMAL | COVAR_SCALE),
+    testing::Bool(),
+    testing::Values(CovarDepths(CV_8U, CV_32F), CovarDepths(CV_8U, CV_64F),
+                    CovarDepths(CV_16U, CV_32F), CovarDepths(CV_16U, CV_64F),
+                    CovarDepths(CV_16S, CV_32F), CovarDepths(CV_16S, CV_64F),
+                    CovarDepths(CV_32F, CV_32F), CovarDepths(CV_32F, CV_64F),
+                    CovarDepths(CV_64F, CV_64F)),
+    testing::Values(CovarInput::Matrix)));
+
+INSTANTIATE_TEST_CASE_P(StridedSamples, Core_CovarMatrix,
+    testing::Values(std::make_tuple(COVAR_COLS, COVAR_NORMAL | COVAR_SCALE, false,
+                                   CovarDepths(CV_32F, CV_64F), CovarInput::StridedMatrix)));
+
+INSTANTIATE_TEST_CASE_P(SampleArray, Core_CovarMatrix,
+    testing::Values(std::make_tuple(COVAR_ROWS, COVAR_NORMAL, false,
+                                   CovarDepths(CV_32F, CV_64F), CovarInput::SampleArray)));
+
 TEST(CovariationMatrixVectorOfMat, accuracy)
 {
     unsigned int col_problem_size = 8, row_problem_size = 8, vector_size = 16;
