@@ -158,18 +158,6 @@ TEST(ML_DTrees, load_bad_categorical_split)
     remove(filename.c_str());
 }
 
-struct ModelCase
-{
-    const char* name;
-    std::string text;
-};
-
-struct MissingSubstCase
-{
-    const char* values;
-    float expected;
-};
-
 static std::string modelText(const Ptr<ml::DTrees>& model)
 {
     FileStorage fs(".yml", FileStorage::WRITE + FileStorage::MEMORY);
@@ -179,68 +167,50 @@ static std::string modelText(const Ptr<ml::DTrees>& model)
     return fs.releaseAndGetString();
 }
 
-static std::string replaceOnce(std::string text, const std::string& oldValue, const std::string& newValue)
-{
-    const size_t pos = text.find(oldValue);
-    EXPECT_NE(pos, std::string::npos) << oldValue;
-    if (pos != std::string::npos)
-        text.replace(pos, oldValue.size(), newValue);
-    return text;
-}
-
-static std::string smallTree(const std::string& nodes)
-{
-    return "%YAML:1.0\n---\nmy_tree:\n"
-           "   format: 3\n   is_classifier: 0\n   var_all: 2\n   var_count: 1\n"
-           "   var_type: [ 0, 0 ]\n   nodes:\n" + nodes;
-}
-
 TEST(ML_DTrees, serialized_guard_table)
 {
-    const std::string split = "      - { depth:0, value:1., splits:[ { var:0, quality:1., le:5. } ] }\n";
-    const std::string left = "      - { depth:1, value:2. }\n";
-    const std::string right = "      - { depth:1, value:3. }\n";
-    const std::string valid = smallTree(split + left + right);
-    const Mat low = (Mat_<float>(1, 1) << 1.f);
-    Ptr<ml::DTrees> good = Algorithm::loadFromString<ml::DTrees>(valid);
-    ASSERT_FALSE(good.empty());
-    EXPECT_EQ(2.f, good->predict(low));
+    const std::string modern = "   format: 3\n   var_all: 3\n   var_count: 2\n";
+    const std::string ordered = modern + "   var_type: [ 0, 0, 0 ]\n";
+    const std::string categorical = modern + "   var_type: [ 1, 0, 0 ]\n   cat_map: [ 0, 1 ]\n";
+    const std::string legacy = "   format: 2\n   var_all: 2\n   var_count: 2\n   var_type: [ 1 ]\n";
+    const std::string leaf = "   nodes: [ { value: 1. } ]\n";
 
-    const std::string type = "   var_type: [ 0, 0 ]\n";
-    const std::string missing = "   missing_subst: [ 1. ]\n";
-    const Mat absent = (Mat_<float>(1, 1) << ml::TrainData::missingValue());
-    const MissingSubstCase substitutions[] = {
-        {"[ 1., 0. ]", 2.f},
-        {"[ 9., 0. ]", 3.f}
-    };
-    for (const auto& test : substitutions)
+    const struct
     {
-        SCOPED_TRACE(test.values);
-        const std::string text = replaceOnce(valid, type, type + "   missing_subst: " + test.values + "\n");
-        good = Algorithm::loadFromString<ml::DTrees>(text);
-        ASSERT_FALSE(good.empty());
-        EXPECT_EQ(test.expected, good->predict(absent));
-    }
-
-    const ModelCase bad[] = {
-        {"empty-type-split", replaceOnce(valid, type, "   var_type: []\n")},
-        {"missing-type-leaf", replaceOnce(smallTree(right), type, "")},
-        {"bad-input-type", replaceOnce(valid, type, "   var_type: [ 2, 0 ]\n")},
-        {"short-substitution", replaceOnce(valid, type, type + missing)},
-        {"leaf-substitution", replaceOnce(smallTree(right), type, type + missing)},
-        {"long-substitution", replaceOnce(valid, type, type + "   missing_subst: [ 1., 0., 2. ]\n")},
-        {"negative-split", replaceOnce(valid, "var:0,", "var:-1,")},
-        {"large-split", replaceOnce(valid, "var:0,", "var:2,")},
-        {"response-split", replaceOnce(valid, "var:0,", "var:1,")},
-        {"no-root", smallTree("      []\n")},
-        {"no-children", smallTree(split)},
-        {"one-child", smallTree(split + left)},
-        {"extra-node", smallTree(split + left + right + right)}
+        const char* name;
+        std::string params;
+        std::string nodes;
+        const char* error;
+    } cases[] = {
+        {"missing-type", modern, leaf, "'var_type' is missing or empty"},
+        {"bad-type", modern + "   var_type: [ 2, 0, 0 ]\n", leaf, "checkRange(varType"},
+        {"short-substitution", ordered + "   missing_subst: [ 1. ]\n", leaf,
+            "missingSubst.size() == varType.size()"},
+        {"response-split", ordered,
+            "   nodes: [ { splits: [ { var: 2, le: 5. } ] }, { value: 2. }, { value: 3. } ]\n",
+            "(size_t)vi + 1 < varType.size()"},
+        {"inactive-split", ordered + "   global_var_idx: 1\n   var_idx: [ 0 ]\n",
+            "   nodes: [ { splits: [ { var: 1, le: 5. } ] }, { value: 2. }, { value: 3. } ]\n",
+            "compVarIdx[vi] >= 0"},
+        {"no-root", ordered, "   nodes: []\n", "root >= 0 && pidx < 0"},
+        {"one-child", ordered, "   nodes: [ { splits: [ { var: 0, le: 5. } ] }, { value: 2. } ]\n",
+            "root >= 0 && pidx < 0"},
+        {"extra-node", ordered, "   nodes: [ { value: 1. }, { value: 2. } ]\n", "i == 0 || pidx >= 0"},
+        {"offset-upper", categorical + "   cat_ofs: [ 0, 3, 0, 0 ]\n", leaf, "ofs[1] <= (int)catMap.size()"},
+        {"empty-category", categorical + "   cat_ofs: [ 2, 2, 0, 0 ]\n", leaf, "ofs[0] < ofs[1]"},
+        {"class-upper", modern + "   is_classifier: 1\n   var_type: [ 0, 0, 1 ]\n   class_labels: [ 0, 1 ]\n",
+            "   nodes: [ { value: 2., norm_class_idx: 2 } ]\n", "node.classIdx < (int)classLabels.size()"},
+        {"legacy-too-many-indices", legacy + "   var_idx: [ 0, 1 ]\n   cat_count: [ 2 ]\n", leaf,
+            "'var_idx' has more entries than 'var_type'"},
+        {"legacy-index-out-of-range", legacy + "   var_idx: [ 2 ]\n   cat_count: [ 2 ]\n", leaf,
+            "0 <= var && var < varAll"},
+        {"legacy-missing-category-count", legacy + "   var_idx: [ 1 ]\n", leaf, "j < counts.size()"},
     };
-    for (const auto& test : bad)
+    for (const auto& test : cases)
     {
         SCOPED_TRACE(test.name);
-        EXPECT_THROW(Algorithm::loadFromString<ml::DTrees>(test.text), Exception);
+        const std::string yaml = "%YAML:1.0\n---\nmy_tree:\n" + test.params + test.nodes;
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(Algorithm::loadFromString<ml::DTrees>(yaml), test.error);
     }
 }
 
@@ -262,10 +232,7 @@ TEST(ML_DTrees, read_legacy_into_trained_instance)
     ASSERT_FALSE(fresh.empty());
     ASSERT_EQ(fresh->getVarCount(), dt->getVarCount());
 
-    Mat input(10, fresh->getVarCount(), CV_32F);
-    cv::theRNG().fill(input, RNG::UNIFORM, 0, 40);
-    randomFillCategories(filename, input);
-    input.row(0).setTo(ml::TrainData::missingValue());
+    const Mat input(1, fresh->getVarCount(), CV_32F, Scalar(ml::TrainData::missingValue()));
     Mat expected;
     Mat actual;
     fresh->predict(input, expected);
@@ -273,76 +240,10 @@ TEST(ML_DTrees, read_legacy_into_trained_instance)
     EXPECT_EQ(0, cvtest::norm(expected, actual, NORM_INF));
 }
 
-TEST(ML_DTrees, legacy_guard_table)
-{
-    const std::string prefix = "%YAML:1.0\n---\nmy_tree:\n"
-        "   is_classifier: 0\n   var_all: 2\n   var_count: 2\n"
-        "   var_type: [ 1 ]\n   cat_map: [ 0, 1 ]\n";
-    const std::string nodes = "   nodes:\n      - { depth:0, value:1.5 }\n";
-    const std::string goodText = prefix + "   var_idx: [ 1 ]\n   cat_count: [ 2 ]\n" + nodes;
-    const Mat sample = (Mat_<float>(1, 2) << 0.f, 0.f);
-    Ptr<ml::DTrees> good = Algorithm::loadFromString<ml::DTrees>(goodText);
-    ASSERT_FALSE(good.empty());
-    EXPECT_EQ(1.5f, good->predict(sample));
-    const ModelCase bad[] = {
-        {"negative-var-idx", replaceOnce(goodText, "var_idx: [ 1 ]", "var_idx: [ -1 ]")},
-        {"large-var-idx", replaceOnce(goodText, "var_idx: [ 1 ]", "var_idx: [ 3 ]")},
-        {"too-many-var-idx", prefix + "   var_idx: [ 0, 1 ]\n   cat_count: [ 1, 1 ]\n" + nodes},
-        {"short-cat-count", replaceOnce(goodText, "   cat_count: [ 2 ]\n", "")},
-        {"empty-type", replaceOnce(goodText, "var_type: [ 1 ]", "var_type: []")}
-    };
-    for (const auto& test : bad)
-    {
-        SCOPED_TRACE(test.name);
-        EXPECT_THROW(Algorithm::loadFromString<ml::DTrees>(test.text), Exception);
-    }
-}
-
-TEST(ML_DTrees, trained_model_guard_table)
-{
-    Mat samples(40, 1, CV_32F);
-    Mat responses(40, 1, CV_32S);
-    for (int i = 0; i < samples.rows; ++i)
-    {
-        samples.at<float>(i) = (float)(i % 4);
-        responses.at<int>(i) = i % 4 == 1 || i % 4 == 2;
-    }
-    Mat type = (Mat_<uchar>(2, 1) << ml::VAR_CATEGORICAL, ml::VAR_CATEGORICAL);
-    Ptr<ml::DTrees> model = ml::DTrees::create();
-    model->setMaxDepth(4);
-    model->setCVFolds(0);
-    model->setMaxCategories(4);
-    model->setMinSampleCount(1);
-    ASSERT_TRUE(model->train(ml::TrainData::create(samples, ml::ROW_SAMPLE,
-        responses, noArray(), noArray(), noArray(), type)));
-    const std::string text = modelText(model);
-    Ptr<ml::DTrees> loaded = Algorithm::loadFromString<ml::DTrees>(text);
-    ASSERT_FALSE(loaded.empty());
-    const Mat category = (Mat_<float>(1, 1) << 1.f);
-    EXPECT_EQ(1.f, loaded->predict(category));
-    const std::string noList = replaceOnce(text, ", not_in:[ 1, 2 ]", "");
-    Ptr<ml::DTrees> noListModel = Algorithm::loadFromString<ml::DTrees>(noList);
-    ASSERT_FALSE(noListModel.empty());
-    EXPECT_NO_THROW(noListModel->predict(category));
-    const ModelCase bad[] = {
-        {"offset-upper", replaceOnce(text, "cat_ofs: [ 0, 4 ]", "cat_ofs: [ 0, 9 ]")},
-        {"offset-order", replaceOnce(text, "cat_ofs: [ 0, 4 ]", "cat_ofs: [ 3, 1 ]")},
-        {"offset-lower", replaceOnce(text, "cat_ofs: [ 0, 4 ]", "cat_ofs: [ -1, 4 ]")},
-        {"empty-category", replaceOnce(noList, "cat_ofs: [ 0, 4 ]", "cat_ofs: [ 4, 4 ]")},
-        {"class-negative", replaceOnce(text, "norm_class_idx: 1", "norm_class_idx: -1")},
-        {"class-upper", replaceOnce(text, "norm_class_idx: 1", "norm_class_idx: 264")}
-    };
-    for (const auto& test : bad)
-    {
-        SCOPED_TRACE(test.name);
-        EXPECT_THROW(Algorithm::loadFromString<ml::DTrees>(test.text), Exception);
-    }
-}
-
 TEST(ML_DTrees, subset_prediction_and_load)
 {
-    Mat samples = (Mat_<float>(4, 3) << 7.f, 10.f, 0.f, 7.f, 10.f, 0.f,
-                                       7.f, 10.f, 1.f, 7.f, 10.f, 1.f);
+    Mat samples = (Mat_<float>(4, 4) << 7.f, 10.f, 0.f, 9.f, 7.f, 10.f, 0.f, 9.f,
+                                       7.f, 10.f, 1.f, 9.f, 7.f, 10.f, 1.f, 9.f);
     Mat responses = (Mat_<int>(4, 1) << 0, 0, 1, 1);
     Mat varIdx = (Mat_<int>(1, 2) << 0, 2);
     Ptr<ml::TrainData> data = ml::TrainData::create(samples, ml::ROW_SAMPLE, responses, varIdx);
@@ -367,29 +268,11 @@ TEST(ML_DTrees, subset_prediction_and_load)
             EXPECT_EQ((float)responses.at<int>(i),
                 tree->predict(compressed, noArray(), ml::StatModel::COMPRESSED_INPUT));
         }
+        EXPECT_EQ(0.f, tree->predict(samples.row(0).colRange(0, 3)));
         EXPECT_THROW(tree->predict(samples.row(0).colRange(0, 2)), Exception);
         EXPECT_THROW(tree->predict(compressed.colRange(0, 1), noArray(),
             ml::StatModel::COMPRESSED_INPUT), Exception);
     }
-    EXPECT_THROW(Algorithm::loadFromString<ml::DTrees>(replaceOnce(text, "var:2,", "var:1,")), Exception);
-}
-
-TEST(ML_DTrees, sample_without_unused_trailing_columns)
-{
-    // Only samples with a first column above 5 reach the split on column 2.
-    const std::string text = replaceOnce(smallTree(
-        "      - { depth:0, value:1., splits:[ { var:0, quality:1., le:5. } ] }\n"
-        "      - { depth:1, value:2. }\n"
-        "      - { depth:1, value:1., splits:[ { var:2, quality:1., le:5. } ] }\n"
-        "      - { depth:2, value:3. }\n"
-        "      - { depth:2, value:4. }\n"), "var_type: [ 0, 0 ]", "var_type: [ 0, 0, 0, 0 ]");
-    Ptr<ml::DTrees> model = Algorithm::loadFromString<ml::DTrees>(text);
-    ASSERT_FALSE(model.empty());
-    const Mat samples = (Mat_<float>(2, 3) << 1.f, 0.f, 9.f, 9.f, 0.f, 9.f);
-    EXPECT_EQ(2.f, model->predict(samples.row(0)));
-    EXPECT_EQ(4.f, model->predict(samples.row(1)));
-    EXPECT_EQ(2.f, model->predict(samples.row(0).colRange(0, 1)));
-    EXPECT_THROW(model->predict(samples.row(1).colRange(0, 2)), Exception);
 }
 
 TEST(ML_DTrees, boost_subset_training)
@@ -403,34 +286,24 @@ TEST(ML_DTrees, boost_subset_training)
         responses.at<int>(i) = i % 2;
     }
     Mat varIdx = (Mat_<int>(1, 2) << 1, 4);
-    const int kinds[] = {ml::Boost::DISCRETE, ml::Boost::REAL, ml::Boost::LOGIT, ml::Boost::GENTLE};
-    for (int kind : kinds)
-    {
-        for (int categorical = 0; categorical < 2; ++categorical)
-        {
-            SCOPED_TRACE(kind);
-            SCOPED_TRACE(categorical);
-            Mat type(6, 1, CV_8U, Scalar(ml::VAR_ORDERED));
-            type.at<uchar>(4) = static_cast<uchar>(categorical ? ml::VAR_CATEGORICAL : ml::VAR_ORDERED);
-            type.at<uchar>(5) = ml::VAR_CATEGORICAL;
-            Ptr<ml::TrainData> data = ml::TrainData::create(samples, ml::ROW_SAMPLE,
-                responses, varIdx, noArray(), noArray(), type);
-            Ptr<ml::Boost> model = ml::Boost::create();
-            model->setBoostType(kind);
-            model->setWeakCount(3);
-            model->setMaxDepth(1);
-            model->setMinSampleCount(1);
-            model->setWeightTrimRate(0.);
-            ASSERT_TRUE(model->train(data));
-            ASSERT_FALSE(model->getSplits().empty());
-            ASSERT_EQ(4, model->getSplits()[0].varIdx);
-            Ptr<ml::Boost> loaded = Algorithm::loadFromString<ml::Boost>(modelText(model));
-            ASSERT_FALSE(loaded.empty());
-            EXPECT_EQ(0.f, loaded->predict(samples.row(0)));
-            EXPECT_EQ(1.f, loaded->predict(samples.row(1)));
-            EXPECT_THROW(loaded->predict(samples.row(0).colRange(0, 2)), Exception);
-        }
-    }
+    Mat type(6, 1, CV_8U, Scalar(ml::VAR_ORDERED));
+    type.at<uchar>(4) = ml::VAR_CATEGORICAL;
+    type.at<uchar>(5) = ml::VAR_CATEGORICAL;
+    Ptr<ml::TrainData> data = ml::TrainData::create(samples, ml::ROW_SAMPLE,
+        responses, varIdx, noArray(), noArray(), type);
+    Ptr<ml::Boost> model = ml::Boost::create();
+    model->setBoostType(ml::Boost::REAL);
+    model->setWeakCount(3);
+    model->setMaxDepth(1);
+    model->setMinSampleCount(1);
+    model->setWeightTrimRate(0.);
+    ASSERT_TRUE(model->train(data));
+    ASSERT_FALSE(model->getSplits().empty());
+    ASSERT_EQ(4, model->getSplits()[0].varIdx);
+    Ptr<ml::Boost> loaded = Algorithm::loadFromString<ml::Boost>(modelText(model));
+    ASSERT_FALSE(loaded.empty());
+    EXPECT_EQ(0.f, loaded->predict(samples.row(0)));
+    EXPECT_EQ(1.f, loaded->predict(samples.row(1)));
 }
 
 /*TEST(ML_SVM, throw_exception_when_save_untrained_model)

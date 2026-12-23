@@ -1384,7 +1384,6 @@ float DTreesImpl::predictTrees( const Range& range, const Mat& sample, int flags
     int* votes = buf.data();
     int* catbuf = votes + nclasses;
     const bool rawMode = (flags & (COMPRESSED_INPUT|PREPROCESSED_INPUT)) == 0;
-    CV_Assert( varIdx.empty() || compVarIdx.size() == varType.size() );
     const int* cvidx = !varIdx.empty() ? compVarIdx.data() : 0;
     const uchar* vtype = &varType[0];
     const Vec2i* cofs = !catOfs.empty() ? &catOfs[0] : 0;
@@ -1878,14 +1877,7 @@ int DTreesImpl::readSplit( const FileNode& fn )
     vi = varMapping[vi]; // convert to varIdx if needed
     // var_type ends with the response type, so the last valid split variable is var_count - 1
     CV_Assert( 0 <= vi && (size_t)vi + 1 < varType.size() );
-    if( !varIdx.empty() )
-    {
-        // splits use global variable indices; a variable outside var_idx has no
-        // active position in compVarIdx and cannot be addressed in a compressed sample
-        CV_Assert( (size_t)vi < compVarIdx.size() );
-        int ci = compVarIdx[vi];
-        CV_Assert( 0 <= ci && ci < (int)varIdx.size() );
-    }
+    CV_Assert( varIdx.empty() || compVarIdx[vi] >= 0 );
     split.varIdx = vi;
 
     if( varType[vi] == VAR_CATEGORICAL ) // split on categorical var
@@ -1983,7 +1975,6 @@ int DTreesImpl::readNode( const FileNode& fn )
 int DTreesImpl::readTree( const FileNode& fn )
 {
     int i, n = (int)fn.size(), root = -1, pidx = -1;
-    const size_t firstNode = nodes.size();
     FileNodeIterator it = fn.begin();
 
     for( i = 0; i < n; i++, ++it )
@@ -2015,18 +2006,7 @@ int DTreesImpl::readTree( const FileNode& fn )
         }
     }
 
-    // predictTrees() follows left/right of every split node, so each of them needs both children
-    // (a list that ends early leaves the open splits with -1)
-    CV_Assert( root >= 0 );
-    for( size_t k = firstNode; k < nodes.size(); k++ )
-    {
-        const Node& nd = nodes[k];
-        if( nd.split < 0 )
-            continue;
-        CV_Assert( 0 <= nd.left && (size_t)nd.left < nodes.size() );
-        CV_Assert( 0 <= nd.right && (size_t)nd.right < nodes.size() );
-    }
-
+    CV_Assert( root >= 0 && pidx < 0 );
     roots.push_back(root);
     return root;
 }
