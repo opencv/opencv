@@ -13,16 +13,19 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <vector>
 
 namespace opencv_test { namespace {
 
 using cv::dnn::cuda4dnn::csl::DevicePtr;
+using cv::dnn::cuda4dnn::csl::ManagedPtr;
 using cv::dnn::cuda4dnn::csl::Tensor;
 using cv::dnn::cuda4dnn::csl::TensorSpan;
 using cv::dnn::cuda4dnn::csl::TensorView;
 using cv::dnn::cuda4dnn::csl::Workspace;
 using cv::dnn::cuda4dnn::csl::WorkspaceAllocator;
+using cv::dnn::cuda4dnn::csl::WorkspaceBuilder;
 using cv::dnn::cuda4dnn::csl::WorkspaceInstance;
 
 template <class Fn>
@@ -317,6 +320,29 @@ TEST(CUDA4DNN_Tensor, TensorResizeOverflow)
     EXPECT_TRUE(tensor.empty());
 }
 
+// This many floats take 2^64 + 4 bytes, which wrap to 4 in size_t
+static const std::size_t tooManyFloats = std::numeric_limits<std::size_t>::max() / sizeof(float) + 2;
+
+TEST(CUDA4DNN_Tensor, ManagedPtrOverflow)
+{
+    expectErrorCode(cv::Error::StsNoMem, [&]() { ManagedPtr<float> ptr(tooManyFloats); });
+}
+
+TEST(CUDA4DNN_Tensor, WorkspaceBuilderOverflow)
+{
+    WorkspaceBuilder builder;
+    expectErrorCode(cv::Error::StsNoMem, [&]() { builder.require<float>(tooManyFloats); });
+    EXPECT_EQ(std::size_t(0), builder.required_workspace_size());
+
+    // Each request fits, but not all of them together
+    const std::size_t half = std::numeric_limits<std::size_t>::max() / 2 - 255;
+    builder.require(half);
+    builder.require(half);
+    builder.require(256);
+    expectErrorCode(cv::Error::StsNoMem, [&]() { builder.require(1); });
+    EXPECT_EQ(2 * half + 256, builder.required_workspace_size());
+}
+
 TEST(CUDA4DNN_Tensor, WorkspaceTensorSpan)
 {
     if (cv::cuda::getCudaEnabledDeviceCount() <= 0)
@@ -332,11 +358,18 @@ TEST(CUDA4DNN_Tensor, WorkspaceTensorSpan)
     EXPECT_EQ(std::size_t(256), allocator.get_tensor_span<float>(fits.begin(), fits.end()).size());
     for (const std::vector<int>& shape : tooLarge)
         expectErrorCode(cv::Error::StsNoMem, [&]() { allocator.get_tensor_span<float>(shape.begin(), shape.end()); });
+    expectErrorCode(cv::Error::StsNoMem, [&]() { allocator.get_span<float>(tooManyFloats); });
 
     WorkspaceInstance instance = allocator.get_instance(1 << 19);
     EXPECT_EQ(std::size_t(256), instance.get_tensor_span<float>(fits.begin(), fits.end()).size());
     for (const std::vector<int>& shape : tooLarge)
         expectErrorCode(cv::Error::StsNoMem, [&]() { instance.get_tensor_span<float>(shape.begin(), shape.end()); });
+    expectErrorCode(cv::Error::StsNoMem, [&]() { instance.get_span<float>(tooManyFloats); });
+
+    // An empty shape is one element, and one byte is too small for a float
+    const std::vector<int> scalar;
+    WorkspaceInstance oneByte = allocator.get_instance(1);
+    expectErrorCode(cv::Error::StsNoMem, [&]() { oneByte.get_tensor_span<float>(scalar.begin(), scalar.end()); });
 }
 
 }} // namespace opencv_test

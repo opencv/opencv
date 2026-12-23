@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <limits>
 
 namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
 
@@ -51,7 +52,11 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
 
         /** request memory for \p count number of elements of the type \tparam T */
         template <class T = std::int8_t>
-        void require(std::size_t count) noexcept {
+        void require(std::size_t count) {
+            /* the largest multiple of 256 that fits into size_t */
+            const std::size_t max_size = std::numeric_limits<std::size_t>::max() - 255;
+            if (count > (max_size - max_size_in_bytes) / sizeof(T))
+                CV_Error(Error::StsNoMem, "workspace size overflows size_t");
             auto blocks256 = (count * sizeof(T) + 255) / 256;
             max_size_in_bytes += blocks256 * 256;
         }
@@ -84,7 +89,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
             if (count == 0)
                 count = size_in_bytes_ / sizeof(T);
 
-            if (count * sizeof(T) > size_in_bytes_)
+            if (count > size_in_bytes_ / sizeof(T))
                 CV_Error(Error::StsNoMem, "memory not sufficient");
 
             return Span<T>(static_cast<DevicePtr<T>>(ptr), count);
@@ -148,10 +153,11 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
             if (count == 0)
                 count = bytes_remaining / sizeof(T);
 
-            auto blocks256 = (count * sizeof(T) + 255) / 256;
-            if (bytes_remaining < blocks256 * 256)
+            /* bytes_remaining is a multiple of 256, so a request that fits still does after rounding up */
+            if (count > bytes_remaining / sizeof(T))
                 CV_Error(Error::StsNoMem, "out of workspace memory");
 
+            auto blocks256 = (count * sizeof(T) + 255) / 256;
             bytes_remaining -= blocks256 * 256;
             current = static_cast<DevicePtr<std::int8_t>>(current) + blocks256 * 256;
             return Span<T>(static_cast<DevicePtr<T>>(ptr), count);

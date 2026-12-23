@@ -65,6 +65,11 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
             ForwardItr start, ForwardItr end, std::size_t max_elems,
             Error::Code overflow_code, const char* overflow_msg)
         {
+            /* an empty shape has one element too */
+            if (max_elems == 0) {
+                CV_Error(overflow_code, overflow_msg);
+            }
+
             std::size_t total = 1;
             for (auto it = start; it != end; ++it) {
                 if (!(*it > 0)) {
