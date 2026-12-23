@@ -3784,6 +3784,52 @@ static Model qMatrix(bool gemm, int weightScaleType, const std::string& weightSc
 
 }  // namespace onnx_fixture
 
+TEST(Test_ONNX_Importer, SplitRejectsInvalidLengths)
+{
+    using namespace onnx_fixture;
+    const auto fields = [](int number, const std::vector<int>& values) {
+        std::string out;
+        for (int value : values)
+            out += varintField(number, value);
+        return out;
+    };
+    // AttributeProto: name=1, ints=8, type=20.
+    const auto attribute = [&](const std::vector<int>& lengths) {
+        return bytesField(5, bytesField(1, "split") + fields(8, lengths) + varintField(20, 7));
+    };
+    // TensorProto: int64_data=7.
+    const auto initializer = [&](const std::vector<int>& lengths) {
+        return tensor("split", {(int)lengths.size()}, INT64, "") + fields(7, lengths);
+    };
+    const struct {
+        const char* name;
+        std::vector<std::string> inputs;
+        std::string splitAttr, splitInit;
+        const char* reason;
+    } cases[] = {
+        {"empty_tensor", {"x", "split"}, "", initializer({}), "tensor must not be empty"},
+        {"int8_tensor", {"x", "split"}, "", tensor("split", {2}, INT8, bytes({5, 5})), "tensor must be CV_32SC1"},
+        {"negative_attribute", {"x"}, attribute({-2, 12}), "", "lengths must be non-negative"},
+        {"negative_tensor", {"x", "split"}, "", initializer({-2, 12}), "lengths must be non-negative"},
+        {"overflow_attribute", {"x"}, attribute({INT_MAX, 1, 1}), "", "lengths overflows int"},
+        {"overflow_tensor", {"x", "split"}, "", initializer({INT_MAX, 1, 1}), "lengths overflows int"},
+        {"no_input", {}, "", "", "must have at least 1 input"},
+    };
+    for (const auto& tc : cases)
+    {
+        SCOPED_TRACE(tc.name);
+        Model m;
+        m.graphName = "split";
+        if (!tc.splitInit.empty())
+            m.initializers.emplace_back("split", tc.splitInit);
+        m.inputName = "x"; m.outputName = "y";
+        m.inputType = m.outputType = FLOAT;
+        m.inputDims = m.outputDims = {10};
+        const std::string model = serialize(m, {node("Split", tc.inputs, "y", "split") + tc.splitAttr});
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(readNetFromONNX(model.data(), model.size()), tc.reason);
+    }
+}
+
 static void expectONNXAccepted(const onnx_fixture::Model& model)
 {
     const std::string data = onnx_fixture::serialize(model);
