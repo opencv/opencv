@@ -46,6 +46,10 @@ public:
     virtual void removeNode(int idx) = 0;
 
     virtual bool isCommutativeOp(const std::string& type) const = 0;
+
+    // Names of tensors that are used by something other than the nodes of this graph:
+    // outputs of the graph and tensors read by nested graphs (If branches, Loop bodies).
+    virtual std::vector<std::string> getExternallyUsedTensors() const { return {}; }
 };
 
 class Subgraph  // Interface to match and replace subgraphs.

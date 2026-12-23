@@ -430,6 +430,40 @@ TEST_P(Test_ONNX_layers, Conv_Pool_const_input)
     testONNXModels("lppool_const_input");
 }
 
+TEST_P(Test_ONNX_layers, Fusion_different_inputs)
+{
+    testONNXModels("hardswish_different_inputs");
+    testONNXModels("gelu_different_inputs");
+    testONNXModels("gelu_approximation_different_inputs");
+    testONNXModels("mish_different_inputs");
+    testONNXModels("layer_norm_duplicated_sub");
+}
+
+TEST_P(Test_ONNX_layers, Fusion_shared_nodes)
+{
+    testONNXModels("softplus_constant_in_if_branch");
+
+    // y = Softplus(x), but Exp(x) and the constant 1 of the pattern are graph outputs too.
+    const std::string name = "softplus_nodes_are_outputs";
+    Mat inp = blobFromNPY(_tf("data/input_" + name + ".npy"));
+    Mat ref = blobFromNPY(_tf("data/output_" + name + ".npy"));
+    Mat expRef, oneRef(1, 1, CV_32F, Scalar(1));
+    exp(inp, expRef);
+    checkBackend(&inp, &ref);
+
+    Net net = readNetFromONNX(_tf("models/" + name + ".onnx"));
+    net.setPreferableBackend(backend);
+    net.setPreferableTarget(target);
+    net.setInput(inp);
+    std::vector<Mat> outs;
+    net.forward(outs, std::vector<String>{"y", "exp", "one"});
+    ASSERT_EQ(outs.size(), 3u);
+    normAssert(ref, outs[0], "y", default_l1, default_lInf);
+    normAssert(expRef, outs[1], "exp", default_l1, default_lInf);
+    ASSERT_EQ(outs[2].total(), 1u);
+    normAssert(oneRef, outs[2].reshape(1, 1), "one", default_l1, default_lInf);
+}
+
 TEST_P(Test_ONNX_layers, Convolution_variable_weight_bias)
 {
 #if defined(INF_ENGINE_RELEASE) && INF_ENGINE_VER_MAJOR_EQ(2022010000)

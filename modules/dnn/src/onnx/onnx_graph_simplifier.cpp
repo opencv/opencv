@@ -268,7 +268,33 @@ public:
         return type == "Add" || type == "Mul" || type == "Equal" || type == "Max";
     }
 
+    virtual std::vector<std::string> getExternallyUsedTensors() const CV_OVERRIDE
+    {
+        std::vector<std::string> names;
+        for (const auto& output : net.output())
+            names.push_back(output.name());
+        for (const auto& node : net.node())
+            collectNestedGraphsInputs(node, names);
+        return names;
+    }
+
 private:
+    static void collectNestedGraphsInputs(const opencv_onnx::NodeProto& node, std::vector<std::string>& names)
+    {
+        for (const auto& attr : node.attribute())
+        {
+            if (!attr.has_g())
+                continue;
+            for (const auto& nestedNode : attr.g().node())
+            {
+                names.insert(names.end(), nestedNode.input().begin(), nestedNode.input().end());
+                collectNestedGraphsInputs(nestedNode, names);
+            }
+            for (const auto& output : attr.g().output())
+                names.push_back(output.name());
+        }
+    }
+
     int numInputs, numInitializers;
     opencv_onnx::GraphProto& net;
 
@@ -1172,34 +1198,10 @@ public:
     SwishSubgraph()
     {
         int input = addNodeToMatch("");
-        sigmoidId = addNodeToMatch("Sigmoid", input);
-        mulId = addNodeToMatch("Mul", input, sigmoidId);
+        int sigmoid = addNodeToMatch("Sigmoid", input);
+        addNodeToMatch("Mul", input, sigmoid);
         setFusedNode("Swish", input);
     }
-
-    virtual bool match(const Ptr<ImportGraphWrapper>& net, int nodeId,
-                       std::vector<int>& matchedNodesIds) CV_OVERRIDE
-    {
-        if (Subgraph::match(net, nodeId, matchedNodesIds))
-        {
-            // Verify both Mul inputs trace to the same tensor as Sigmoid's input.
-            Ptr<ImportNodeWrapper> mulNode = net->getNode(matchedNodesIds[mulId]);
-            Ptr<ImportNodeWrapper> sigmoidNode = net->getNode(matchedNodesIds[sigmoidId]);
-            std::string sigmoidInput = sigmoidNode->getInputName(0);
-            std::string sigmoidOutput = net->getOutputName(matchedNodesIds[sigmoidId], 0);
-
-            for (int i = 0; i < mulNode->getNumInputs(); i++)
-            {
-                std::string mulInput = mulNode->getInputName(i);
-                if (mulInput != sigmoidOutput)
-                    return mulInput == sigmoidInput;
-            }
-        }
-        return false;
-    }
-
-private:
-    int sigmoidId, mulId;
 };
 
 class CeluSubgraph : public Subgraph

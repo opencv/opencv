@@ -9,7 +9,7 @@
 
 #include "graph_simplifier.hpp"
 
-#include <queue>
+#include <algorithm>
 
 namespace cv { namespace dnn {
 
@@ -57,23 +57,42 @@ void Subgraph::setFusedNode(const std::string& op, const std::vector<int>& input
     fusedNodeOp = op;
 }
 
-int Subgraph::getInputNodeId(const Ptr<ImportGraphWrapper>& net,
-                             const Ptr<ImportNodeWrapper>& node,
-                             int inpId)
+// Returns id of a node that produces the tensor or -1 if there is no such node in the graph.
+static int getProducerId(const Ptr<ImportGraphWrapper>& net, const std::string& tensorName)
 {
-    CV_Assert(inpId < node->getNumInputs());
-    std::string name = node->getInputName(inpId);
     const int numNodes = net->getNumNodes();
     for (int i = 0; i < numNodes; ++i)
     {
         const int numOutputs = net->getNumOutputs(i);
         for (int j = 0; j < numOutputs; j++)
         {
-            if (net->getOutputName(i, j) == name)
+            if (net->getOutputName(i, j) == tensorName)
                 return i;
         }
     }
     return -1;  // not found in this graph — input comes from outer scope (valid for subgraphs)
+}
+
+int Subgraph::getInputNodeId(const Ptr<ImportGraphWrapper>& net,
+                             const Ptr<ImportNodeWrapper>& node,
+                             int inpId)
+{
+    CV_Assert(inpId < node->getNumInputs());
+    return getProducerId(net, node->getInputName(inpId));
+}
+
+// Two nodes of the same type with the same inputs, e.g. "x - mean(x)" exported twice.
+// Attributes are not compared: "Resize" patterns use one node for two different constants.
+static bool isDuplicatedNode(const Ptr<ImportNodeWrapper>& a, const Ptr<ImportNodeWrapper>& b)
+{
+    if (a->getType() != b->getType() || a->getNumInputs() != b->getNumInputs())
+        return false;
+    for (int i = 0; i < a->getNumInputs(); ++i)
+    {
+        if (a->getInputName(i) != b->getInputName(i))
+            return false;
+    }
+    return true;
 }
 
 bool Subgraph::match(const Ptr<ImportGraphWrapper>& net, int nodeId,
@@ -81,106 +100,94 @@ bool Subgraph::match(const Ptr<ImportGraphWrapper>& net, int nodeId,
 {
     matchedNodesIds.clear();
 
-    // Collection of all matchings states across branching.
-    // If there is no commutative ops in the subgraph - there would be just a single map.
-    std::vector<std::shared_ptr<std::map<int, int>>> matchCandidates;
-    matchCandidates.push_back(makePtr<std::map<int, int>>());
-
-    struct State
+    // A pattern node to be matched with a producer of the tensor.
+    struct Edge
     {
-        int nodeToMatch;
         int targetNodeId;
-        // Every state refers to current matchings pairs as well as
-        // matchings from parent branches produced by commutative ops.
-        std::vector<std::shared_ptr<std::map<int, int>>> matchings;
-
-        // When we register a matching pair we should register it in every parent branch.
-        // This is actual for branching in case of commutative ops only.
-        void addMatch(std::pair<int, int> match)
-        {
-            for (auto& m : matchings)
-                m->insert(match);
-        }
+        std::string tensorName;
     };
 
-    std::queue<State> states;
-    states.push({nodeId, (int)nodes.size() - 1, matchCandidates});
-
-    while (!states.empty())
+    // One way to match the subgraph. Every order of commutative op's inputs has its own candidate.
+    struct Candidate
     {
-        auto state = states.front();
-        states.pop();
-        int nodeToMatch = state.nodeToMatch;
-        int targetNodeId = state.targetNodeId;
-        auto matchings = state.matchings.back();
+        std::vector<int> nodesIds;             // Matched graph node for every pattern node, -1 if not matched yet.
+        std::vector<std::string> tensorsNames; // Tensors that connect the matched nodes with their consumers.
+        std::vector<Edge> edges;               // What is left to match.
+    };
 
-        if (matchings->find(targetNodeId) != matchings->end())
-            continue;
+    // Matches the pattern node and adds its inputs to the list of edges.
+    // The second order of inputs of a commutative op goes to a new candidate.
+    std::vector<Candidate> candidates;
+    auto matchNode = [&](Candidate& candidate, int targetNodeId, int nodeToMatch) -> bool
+    {
+        candidate.nodesIds[targetNodeId] = nodeToMatch;
 
         // Empty placeholder matches with any input type
-        if (nodes[targetNodeId].empty()) {
-            state.addMatch({targetNodeId, nodeToMatch});
-            continue;
-        }
+        if (nodes[targetNodeId].empty())
+            return true;
 
         const Ptr<ImportNodeWrapper> node = net->getNode(nodeToMatch);
         if (node->getType() != nodes[targetNodeId])
-            continue;
+            return false;
 
-        std::vector<int>& inputNodes = inputs[targetNodeId];
-        if (inputNodes.size() != node->getNumInputs())
-            continue;
+        const std::vector<int>& inputNodes = inputs[targetNodeId];
+        const int numInputs = (int)inputNodes.size();
+        if (numInputs != node->getNumInputs())
+            return false;
 
-        state.addMatch({targetNodeId, nodeToMatch});
-
-        bool isCommutative = net->isCommutativeOp(node->getType());
-        if (isCommutative)
+        if (net->isCommutativeOp(node->getType()))
         {
-            if (inputNodes.size() != 2)
+            if (numInputs != 2)
                 CV_Error(Error::StsNotImplemented, "Commutative op fusion with more than 2 inputs");
 
-            int inp0 = getInputNodeId(net, node, 0);
-            int inp1 = getInputNodeId(net, node, 1);
-            auto newMatchings = makePtr<std::map<int, int>>(*matchings);
-            matchCandidates.push_back(newMatchings);
-            state.matchings.push_back(newMatchings);
-            if (inp0 >= 0)
-                states.push({inp0, inputNodes[0], state.matchings});
-            if (inp1 >= 0)
-                states.push({inp1, inputNodes[1], state.matchings});
-            state.matchings.pop_back();
-
-            newMatchings = makePtr<std::map<int, int>>(*matchings);
-            matchCandidates.push_back(newMatchings);
-            state.matchings.push_back(newMatchings);
-            if (inp0 >= 0)
-                states.push({inp0, inputNodes[1], state.matchings});
-            if (inp1 >= 0)
-                states.push({inp1, inputNodes[0], state.matchings});
-            state.matchings.pop_back();
+            candidates.push_back(candidate);
+            candidates.back().edges.push_back({inputNodes[0], node->getInputName(1)});
+            candidates.back().edges.push_back({inputNodes[1], node->getInputName(0)});
         }
-        else
+        for (int i = 0; i < numInputs; ++i)
+            candidate.edges.push_back({inputNodes[i], node->getInputName(i)});
+        return true;
+    };
+
+    Candidate root;
+    root.nodesIds.resize(nodes.size(), -1);
+    root.tensorsNames.resize(nodes.size());
+    if (!matchNode(root, (int)nodes.size() - 1, nodeId))
+        return false;
+    candidates.push_back(root);
+
+    while (!candidates.empty())
+    {
+        Candidate candidate = std::move(candidates.back());
+        candidates.pop_back();
+
+        bool matched = true;
+        while (matched && !candidate.edges.empty())
         {
-            for (int j = 0; j < inputNodes.size(); ++j)
+            const Edge edge = candidate.edges.back();
+            candidate.edges.pop_back();
+
+            const int matchedId = candidate.nodesIds[edge.targetNodeId];
+            if (matchedId == -1)
             {
-                nodeId = getInputNodeId(net, node, j);
-                if (nodeId < 0)
-                    continue;
-                states.push({nodeId, inputNodes[j], state.matchings});
+                const int inputId = getProducerId(net, edge.tensorName);
+                candidate.tensorsNames[edge.targetNodeId] = edge.tensorName;
+                matched = inputId != -1 && matchNode(candidate, edge.targetNodeId, inputId);
+            }
+            else if (candidate.tensorsNames[edge.targetNodeId] != edge.tensorName)
+            {
+                // A pattern node with several consumers must be the same tensor for all of them.
+                const int inputId = getProducerId(net, edge.tensorName);
+                matched = !nodes[edge.targetNodeId].empty() && inputId != -1 && inputId != matchedId &&
+                          isDuplicatedNode(net->getNode(inputId), net->getNode(matchedId));
             }
         }
-    }
-    for (auto& matchings : matchCandidates)
-    {
-        if (matchings->size() != nodes.size())
-            continue;
-        matchedNodesIds.resize(matchings->size());
-        for (int i = 0; i < matchings->size(); ++i)
+
+        if (matched && std::find(candidate.nodesIds.begin(), candidate.nodesIds.end(), -1) == candidate.nodesIds.end())
         {
-            CV_Assert(matchings->find(i) != matchings->end());
-            matchedNodesIds[i] = matchings->at(i);
+            matchedNodesIds = candidate.nodesIds;
+            return true;
         }
-        return true;
     }
     return false;
 }
@@ -277,6 +284,12 @@ void simplifySubgraphs(const Ptr<ImportGraphWrapper>& net,
                 continue;
             refcounts[it->second] += 1;
         }
+    }
+
+    for (const std::string& name : net->getExternallyUsedTensors()) {
+        auto it = nodeIds.find(name);
+        if (it != nodeIds.end())
+            refcounts[it->second] += 1;
     }
 
     // Remove all fused nodes. Indices expected to be in descending order.

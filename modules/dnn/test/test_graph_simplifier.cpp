@@ -54,6 +54,25 @@ TEST_F(Test_Graph_Simplifier, LayerNormSubGraph) {
     test("layer_norm_expanded_with_initializers", "LayerNormalization");
 }
 
+TEST_F(Test_Graph_Simplifier, LayerNormDuplicatedSub) {
+    // "x - mean(x)" is computed by two equal nodes. The second one stays in the graph.
+    test("layer_norm_duplicated_sub", std::vector<std::string>{"LayerNormalization", "NaryEltwise", "Reduce"});
+}
+
+// The patterns use their input several times. If these are different tensors, there is nothing to fuse.
+TEST_F(Test_Graph_Simplifier, NoFusionOfDifferentInputs) {
+    test("hardswish_different_inputs", std::vector<std::string>{"HardSigmoid", "NaryEltwise", "Reduce"});
+    test("gelu_different_inputs", std::vector<std::string>{"Erf", "NaryEltwise", "Split"});
+    test("gelu_approximation_different_inputs", std::vector<std::string>{"NaryEltwise", "Split", "TanH"});
+    test("mish_different_inputs", std::vector<std::string>{"NaryEltwise", "Softplus", "Split", "TanH"});
+}
+
+// Nodes of the fused subgraph are used by other parts of the model as well.
+TEST_F(Test_Graph_Simplifier, SoftplusWithSharedNodes) {
+    test("softplus_constant_in_if_branch", std::vector<std::string>{"If", "NaryEltwise", "Reduce", "Softplus"});
+    test("softplus_nodes_are_outputs", std::vector<std::string>{"Exp", "Softplus"});
+}
+
 TEST_F(Test_Graph_Simplifier, LayerNormNoFusionSubGraph) {
     test("layer_norm_no_fusion", std::vector<std::string>{"NaryEltwise", "Reduce", "Sqrt"});
 }
