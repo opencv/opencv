@@ -76,35 +76,6 @@ ImgWarpFunc getImgWarpFunc(int type, int interpolation)
     return (ImgWarpFunc)nullptr;
 }
 
-// The warp kernels clamp coordinates far outside the source, which keeps the result of a constant,
-// replicated or transparent border. Under a periodic border such a coordinate is first moved by whole
-// periods, which keeps the pixels it maps to. Returns src if nothing is far, otherwise buf.
-static const float* reducePeriodicCoords(const float* src, int n, int len, int borderType, float* buf)
-{
-    const float lo = -static_cast<float>(len), hi = 2.f*len;  // within the limits of the kernels
-    int i = 0;
-    while (i < n && src[i] >= lo && src[i] <= hi)
-        i++;
-    if (i == n)
-        return src;
-
-    const int period = borderType == BORDER_WRAP ? len : 2*(len - (borderType == BORDER_REFLECT_101));
-    for (i = 0; i < n; i++) {
-        float v = src[i];
-        if (!(v >= lo && v <= hi) && std::isfinite(v)) {
-            if (period == 0) {  // one pixel, reflect-101: only the fraction reaches the weights
-                v -= std::floor(v);
-            } else {
-                v = std::fmod(v, static_cast<float>(period));
-                if (v < 0)
-                    v += period;
-            }
-        }
-        buf[i] = v;
-    }
-    return buf;
-}
-
 static bool genericWarp(const Mat& src, const Mat& M_, const Mat& mapx, const Mat& mapy, Mat& dst,
                         int interpolation, int borderType_, const Scalar& borderValue, bool relativeMap_)
 {
@@ -174,9 +145,7 @@ static bool genericWarp(const Mat& src, const Mat& M_, const Mat& mapx, const Ma
         Matx33f M = Mdata;
         const uint8_t* borderValBuf = (const uint8_t*)borderValBuf_;
         float M_xx = M(0, 0), M_yx = M(1, 0), M_zx = M(2, 0);
-        const int border = borderType & ~BORDER_ISOLATED;
-        const bool periodic = border == BORDER_REFLECT || border == BORDER_REFLECT_101 || border == BORDER_WRAP;
-        float xbuf[BLOCK_SIZE], ybuf[BLOCK_SIZE], xreduced[BLOCK_SIZE], yreduced[BLOCK_SIZE];
+        float xbuf[BLOCK_SIZE], ybuf[BLOCK_SIZE];
         const float* xbufptr = xbuf;
         const float* ybufptr = ybuf;
 
@@ -237,14 +206,7 @@ static bool genericWarp(const Mat& src, const Mat& M_, const Mat& mapx, const Ma
                     ybufptr = yfptr + x;
                 }
 
-                const float* xs = xbufptr;
-                const float* ys = ybufptr;
-                if (periodic) {
-                    xs = reducePeriodicCoords(xs, blocksize, srcsize.width, border, xreduced);
-                    ys = reducePeriodicCoords(ys, blocksize, srcsize.height, border, yreduced);
-                }
-
-                func(xs, ys, blocksize, srcdata, srcstep, srcsize,
+                func(xbufptr, ybufptr, blocksize, srcdata, srcstep, srcsize,
                      dstptr + x*bpp, fparams, borderType, borderValBuf);
             }
         }
