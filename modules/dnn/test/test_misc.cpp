@@ -1428,4 +1428,48 @@ TEST(Net, BufferReplanKeepsResults)
     }
 }
 
+// On ARM64 DNN_TARGET_CPU_FP16 disables Winograd, so it must give the same output as with Winograd disabled
+// explicitly. Elsewhere it falls back to DNN_TARGET_CPU and must give the output of that target.
+TEST(Net, CPU_FP16_disables_winograd_by_default)
+{
+    int weightsShape[] = {16, 16, 3, 3};
+    Mat weights(4, weightsShape, CV_32F), inp({1, 16, 32, 32}, CV_32F);
+    theRNG().fill(weights, RNG::UNIFORM, -1, 1);
+    theRNG().fill(inp, RNG::UNIFORM, -1, 1);
+
+    LayerParams lp;
+    lp.type = "Convolution";
+    lp.name = "conv";
+    lp.set("kernel_size", 3);
+    lp.set("num_output", 16);
+    lp.set("bias_term", false);
+    lp.blobs.push_back(weights);
+
+    Mat outputs[2];
+    for (int i = 0; i < 2; i++)
+    {
+        Net net;
+        net.addLayerToPrev(lp.name, lp.type, lp);
+        net.setPreferableBackend(DNN_BACKEND_OPENCV);
+#if defined(__arm64__) || defined(__aarch64__)
+        net.setPreferableTarget(DNN_TARGET_CPU_FP16);
+        if (i == 1)
+            net.enableWinograd(false);
+#else
+        net.setPreferableTarget(i == 0 ? DNN_TARGET_CPU_FP16 : DNN_TARGET_CPU);
+#endif
+        net.setInput(inp);
+        outputs[i] = net.forward().clone();
+    }
+    EXPECT_EQ(0, cvtest::norm(outputs[0], outputs[1], NORM_INF));
+}
+
+#if defined(__arm64__) || defined(__aarch64__)
+TEST(Net, CPU_FP16_is_available_on_arm64)
+{
+    const std::vector<Target> targets = getAvailableTargets(DNN_BACKEND_OPENCV);
+    EXPECT_NE(std::find(targets.begin(), targets.end(), DNN_TARGET_CPU_FP16), targets.end());
+}
+#endif
+
 }} // namespace
