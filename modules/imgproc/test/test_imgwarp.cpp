@@ -1640,6 +1640,57 @@ TEST(Imgproc_Resize, issue_26497)
     EXPECT_LE(maxv, 3.);
 }
 
+// A source pixel with zero weight must not reach the output: 0 * Inf and Inf - Inf are NaN.
+typedef testing::TestWithParam<tuple<perf::MatType, Size> > Imgproc_Resize_Infinity;
+TEST_P(Imgproc_Resize_Infinity, constant_region)
+{
+    const int type = get<0>(GetParam()), depth = CV_MAT_DEPTH(type), cn = CV_MAT_CN(type);
+    const Size dsize = get<1>(GetParam()), ssize(9, 4);
+    const double inf = std::numeric_limits<double>::infinity();
+
+    // IPP itself returns NaN for a constant Inf image
+    struct IppOff
+    {
+        const bool used = cv::ipp::useIPP();
+        IppOff() { cv::ipp::setUseIPP(false); }
+        ~IppOff() { cv::ipp::setUseIPP(used); }
+    } ippOff;
+
+    Mat src(ssize, type), dst, values;
+    src.reshape(1).setTo(inf);
+    resize(src, dst, dsize, 0, 0, INTER_LINEAR);
+    dst.reshape(1).convertTo(values, CV_64F);
+    EXPECT_EQ(0, countNonZero(values != inf));
+
+    // ones with an Inf column or row: a destination pixel is 1 where its source coordinate
+    // is clear of it, and Inf elsewhere
+    for (bool column : {true, false})
+    {
+        src.reshape(1).setTo(1);
+        Mat line = column ? src.col(1) : src.row(1);
+        line.reshape(1).setTo(inf);
+        resize(src, dst, dsize, 0, 0, INTER_LINEAR);
+        ASSERT_EQ(depth, dst.depth());
+        dst.reshape(1).convertTo(values, CV_64F);
+        for (int y = 0; y < values.rows; y++)
+            for (int x = 0; x < values.cols; x++)
+            {
+                const double pos = column ? (x / cn + 0.5) * ssize.width / dsize.width - 0.5
+                                          : (y + 0.5) * ssize.height / dsize.height - 0.5;
+                const double v = values.at<double>(y, x);
+                if (pos > 0 && pos < 2)
+                    ASSERT_EQ(inf, v) << "column=" << column << " x=" << x << " y=" << y;
+                else
+                    ASSERT_NEAR(1, v, 1e-6) << "column=" << column << " x=" << x << " y=" << y;
+            }
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Imgproc_Resize_Infinity, testing::Combine(
+    testing::Values(CV_32FC1, CV_32FC3, CV_32FC4, CV_32FC(5), CV_64FC1, CV_64FC3),
+    testing::Values(Size(3, 4), Size(7, 7), Size(8, 8), Size(18, 8), Size(31, 13))
+));
+
 TEST(Imgproc_getPerspectiveTransform, issue_26916)
 {
     double src_data[] = {320, 512, 960, 512, 0, 1024, 1280, 1024};

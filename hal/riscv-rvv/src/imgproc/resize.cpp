@@ -205,6 +205,26 @@ template<> struct rvv<RVV_F32M2>
     static inline void vsseg4e(float* a, size_t b, vfloat32m2_t x, vfloat32m2_t y, vfloat32m2_t z, vfloat32m2_t w) { vfloat32m2x4_t dst{}; dst = __riscv_vset_v_f32m2_f32m2x4(dst, 0, x); dst = __riscv_vset_v_f32m2_f32m2x4(dst, 1, y); dst = __riscv_vset_v_f32m2_f32m2x4(dst, 2, z); dst = __riscv_vset_v_f32m2_f32m2x4(dst, 3, w); __riscv_vsseg4e32(a, dst, b); }
 };
 
+// a + (b - a) * t. A floating-point source takes a * (1 - t) + b * t without the second term at t == 0:
+// b - a is NaN for two equal infinities, and 0 * Inf is NaN.
+template<typename T, typename V>
+static inline V resizeLerp(V a, V b, V t, size_t vl)
+{
+    if constexpr (std::is_same<T, float>::value)
+        return __riscv_vfmacc_mu(__riscv_vmfne(t, 0.f, vl), __riscv_vfmul(a, __riscv_vfrsub(t, 1.f, vl), vl), t, b, vl);
+    else
+        return __riscv_vfmadd(__riscv_vfsub(b, a, vl), t, a, vl);
+}
+
+template<typename T, typename V>
+static inline V resizeLerp(V a, V b, float t, size_t vl)
+{
+    if constexpr (std::is_same<T, float>::value)
+        return t == 0 ? a : __riscv_vfmacc(__riscv_vfmul(a, 1.f - t, vl), t, b, vl);
+    else
+        return __riscv_vfmadd(__riscv_vfsub(b, a, vl), t, a, vl);
+}
+
 template<typename helper, int cn>
 static inline int resizeLinear(int start, int end, const uchar *src_data, size_t src_step, int src_height, uchar *dst_data, size_t dst_step, int dst_width, double scale_y, const ushort* x_ofs0, const ushort* x_ofs1, const float* x_val)
 {
@@ -235,9 +255,9 @@ static inline int resizeLinear(int start, int end, const uchar *src_data, size_t
                 auto v3 = rvv<helper>::vcvt0(rvv<helper>::vloxei(reinterpret_cast<const T*>(src_data + y_ofs1 * src_step), ptr1, vl), vl);
 
                 auto mx = RVV_SameLen<float, helper>::vload(x_val + j, vl);
-                v0 = __riscv_vfmadd(__riscv_vfsub(v1, v0, vl), mx, v0, vl);
-                v2 = __riscv_vfmadd(__riscv_vfsub(v3, v2, vl), mx, v2, vl);
-                v0 = __riscv_vfmadd(__riscv_vfsub(v2, v0, vl), my, v0, vl);
+                v0 = resizeLerp<T>(v0, v1, mx, vl);
+                v2 = resizeLerp<T>(v2, v3, mx, vl);
+                v0 = resizeLerp<T>(v0, v2, my, vl);
                 helper::vstore(reinterpret_cast<T*>(dst_data + i * dst_step) + j, rvv<helper>::vcvt1(v0, vl), vl);
             }
             break;
@@ -259,12 +279,12 @@ static inline int resizeLinear(int start, int end, const uchar *src_data, size_t
                 auto v03 = rvv<helper>::vcvt0(s0, vl), v13 = rvv<helper>::vcvt0(s1, vl);
 
                 auto mx = RVV_SameLen<float, helper>::vload(x_val + j, vl);
-                v00 = __riscv_vfmadd(__riscv_vfsub(v01, v00, vl), mx, v00, vl);
-                v02 = __riscv_vfmadd(__riscv_vfsub(v03, v02, vl), mx, v02, vl);
-                v00 = __riscv_vfmadd(__riscv_vfsub(v02, v00, vl), my, v00, vl);
-                v10 = __riscv_vfmadd(__riscv_vfsub(v11, v10, vl), mx, v10, vl);
-                v12 = __riscv_vfmadd(__riscv_vfsub(v13, v12, vl), mx, v12, vl);
-                v10 = __riscv_vfmadd(__riscv_vfsub(v12, v10, vl), my, v10, vl);
+                v00 = resizeLerp<T>(v00, v01, mx, vl);
+                v02 = resizeLerp<T>(v02, v03, mx, vl);
+                v00 = resizeLerp<T>(v00, v02, my, vl);
+                v10 = resizeLerp<T>(v10, v11, mx, vl);
+                v12 = resizeLerp<T>(v12, v13, mx, vl);
+                v10 = resizeLerp<T>(v10, v12, my, vl);
                 rvv<helper>::vsseg2e(reinterpret_cast<T*>(dst_data + i * dst_step) + j * 2, vl, rvv<helper>::vcvt1(v00, vl), rvv<helper>::vcvt1(v10, vl));
             }
             break;
@@ -286,15 +306,15 @@ static inline int resizeLinear(int start, int end, const uchar *src_data, size_t
                 auto v03 = rvv<helper>::vcvt0(s0, vl), v13 = rvv<helper>::vcvt0(s1, vl), v23 = rvv<helper>::vcvt0(s2, vl);
 
                 auto mx = RVV_SameLen<float, helper>::vload(x_val + j, vl);
-                v00 = __riscv_vfmadd(__riscv_vfsub(v01, v00, vl), mx, v00, vl);
-                v02 = __riscv_vfmadd(__riscv_vfsub(v03, v02, vl), mx, v02, vl);
-                v00 = __riscv_vfmadd(__riscv_vfsub(v02, v00, vl), my, v00, vl);
-                v10 = __riscv_vfmadd(__riscv_vfsub(v11, v10, vl), mx, v10, vl);
-                v12 = __riscv_vfmadd(__riscv_vfsub(v13, v12, vl), mx, v12, vl);
-                v10 = __riscv_vfmadd(__riscv_vfsub(v12, v10, vl), my, v10, vl);
-                v20 = __riscv_vfmadd(__riscv_vfsub(v21, v20, vl), mx, v20, vl);
-                v22 = __riscv_vfmadd(__riscv_vfsub(v23, v22, vl), mx, v22, vl);
-                v20 = __riscv_vfmadd(__riscv_vfsub(v22, v20, vl), my, v20, vl);
+                v00 = resizeLerp<T>(v00, v01, mx, vl);
+                v02 = resizeLerp<T>(v02, v03, mx, vl);
+                v00 = resizeLerp<T>(v00, v02, my, vl);
+                v10 = resizeLerp<T>(v10, v11, mx, vl);
+                v12 = resizeLerp<T>(v12, v13, mx, vl);
+                v10 = resizeLerp<T>(v10, v12, my, vl);
+                v20 = resizeLerp<T>(v20, v21, mx, vl);
+                v22 = resizeLerp<T>(v22, v23, mx, vl);
+                v20 = resizeLerp<T>(v20, v22, my, vl);
                 rvv<helper>::vsseg3e(reinterpret_cast<T*>(dst_data + i * dst_step) + j * 3, vl, rvv<helper>::vcvt1(v00, vl), rvv<helper>::vcvt1(v10, vl), rvv<helper>::vcvt1(v20, vl));
             }
             break;
@@ -316,18 +336,18 @@ static inline int resizeLinear(int start, int end, const uchar *src_data, size_t
                 auto v03 = rvv<helper>::vcvt0(s0, vl), v13 = rvv<helper>::vcvt0(s1, vl), v23 = rvv<helper>::vcvt0(s2, vl), v33 = rvv<helper>::vcvt0(s3, vl);
 
                 auto mx = RVV_SameLen<float, helper>::vload(x_val + j, vl);
-                v00 = __riscv_vfmadd(__riscv_vfsub(v01, v00, vl), mx, v00, vl);
-                v02 = __riscv_vfmadd(__riscv_vfsub(v03, v02, vl), mx, v02, vl);
-                v00 = __riscv_vfmadd(__riscv_vfsub(v02, v00, vl), my, v00, vl);
-                v10 = __riscv_vfmadd(__riscv_vfsub(v11, v10, vl), mx, v10, vl);
-                v12 = __riscv_vfmadd(__riscv_vfsub(v13, v12, vl), mx, v12, vl);
-                v10 = __riscv_vfmadd(__riscv_vfsub(v12, v10, vl), my, v10, vl);
-                v20 = __riscv_vfmadd(__riscv_vfsub(v21, v20, vl), mx, v20, vl);
-                v22 = __riscv_vfmadd(__riscv_vfsub(v23, v22, vl), mx, v22, vl);
-                v20 = __riscv_vfmadd(__riscv_vfsub(v22, v20, vl), my, v20, vl);
-                v30 = __riscv_vfmadd(__riscv_vfsub(v31, v30, vl), mx, v30, vl);
-                v32 = __riscv_vfmadd(__riscv_vfsub(v33, v32, vl), mx, v32, vl);
-                v30 = __riscv_vfmadd(__riscv_vfsub(v32, v30, vl), my, v30, vl);
+                v00 = resizeLerp<T>(v00, v01, mx, vl);
+                v02 = resizeLerp<T>(v02, v03, mx, vl);
+                v00 = resizeLerp<T>(v00, v02, my, vl);
+                v10 = resizeLerp<T>(v10, v11, mx, vl);
+                v12 = resizeLerp<T>(v12, v13, mx, vl);
+                v10 = resizeLerp<T>(v10, v12, my, vl);
+                v20 = resizeLerp<T>(v20, v21, mx, vl);
+                v22 = resizeLerp<T>(v22, v23, mx, vl);
+                v20 = resizeLerp<T>(v20, v22, my, vl);
+                v30 = resizeLerp<T>(v30, v31, mx, vl);
+                v32 = resizeLerp<T>(v32, v33, mx, vl);
+                v30 = resizeLerp<T>(v30, v32, my, vl);
                 rvv<helper>::vsseg4e(reinterpret_cast<T*>(dst_data + i * dst_step) + j * 4, vl, rvv<helper>::vcvt1(v00, vl), rvv<helper>::vcvt1(v10, vl), rvv<helper>::vcvt1(v20, vl), rvv<helper>::vcvt1(v30, vl));
             }
             break;
