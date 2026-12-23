@@ -100,25 +100,30 @@ void ObjDecoder::readData(std::vector<Point3f>& points, std::vector<Point3f>& no
                 // slash-separated fields instead of writing past idx
                 for (int j = 0; j < (int)vertexinfo.size() && j < (int)idx.size(); j++)
                 {
-                    std::string sj = vertexinfo[j];
-                    // trimming spaces; as a result s can become empty - this is not an error
-                    auto si = std::find_if(sj.begin(),  sj.end(),  [](char c) { return (c >= '0' && c <= '9'); });
-                    auto ei = std::find_if(sj.rbegin(), sj.rend(), [](char c) { return (c >= '0' && c <= '9'); });
-                    if (si != sj.end() && ei != sj.rend())
+                    // an empty field (as in "1//3") is not an error
+                    std::string sj = trimSpaces(vertexinfo[j]);
+                    if (sj.empty())
+                        continue;
+                    try
                     {
-                        auto first = std::distance(si, sj.begin());
-                        auto last  = std::distance(ei, sj.rend());
-                        sj = sj.substr(first, last - first + 1);
-                        try
-                        {
-                            idx[j] = std::stoi(sj);
-                        }
-                        // std::invalid_exception, std::out_of_range
-                        catch(const std::exception&)
-                        {
-                            CV_LOG_ERROR(NULL, "Failed to parse face index: " + sj);
-                            return;
-                        }
+                        idx[j] = std::stoi(sj);
+                    }
+                    // std::invalid_exception, std::out_of_range
+                    catch(const std::exception&)
+                    {
+                        CV_LOG_ERROR(NULL, "Failed to parse face index: " + sj);
+                        return;
+                    }
+                    // a negative index counts back from the last element read so far
+                    if (idx[j] < 0)
+                    {
+                        const size_t count = j == 0 ? ptsList.size() : (j == 1 ? texCoordList.size() : nrmList.size());
+                        idx[j] += (int)count + 1;
+                    }
+                    if (idx[j] <= 0)
+                    {
+                        CV_LOG_ERROR(NULL, "Face index is out of range: " + sj);
+                        return;
                     }
                 }
                 int vertexIndex   = idx[0];

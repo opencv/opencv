@@ -1635,6 +1635,25 @@ template<typename R> struct TheTest
             }
         }
 
+        // ties and large values: rounding half to even has to agree with cvRound over the whole int range
+        if (std::is_same<LaneType, float>::value)
+        {
+            const float rvals[] = { 4194305.5f, -4194305.5f, 6291457.f, -6291457.f, 8388609.f, -8388609.f, 16777215.f, -16777215.f };
+            for (int k = 0; k < 8; k++)
+            {
+                Data<R> dataL;
+                for (int i = 0; i < VTraits<R>::vlanes(); ++i)
+                    dataL[i] = (LaneType)rvals[(k + i) % 8];
+                R aL = dataL;
+                Data<Ri> roundL = v_round(aL);
+                for (int i = 0; i < VTraits<R>::vlanes(); ++i)
+                {
+                    SCOPED_TRACE(cv::format("large: k=%d, i=%d", k, i));
+                    EXPECT_EQ(cvRound((double)dataL[i]), (int)roundL[i]);
+                }
+            }
+        }
+
         return *this;
     }
 #if (CV_SIMD_64F || CV_SIMD_SCALABLE_64F)

@@ -12,6 +12,7 @@
 #endif
 
 #include "opencv2/core/accel.hpp"
+#include <utility>
 
 /*
 Interface of the accelerator backends built into OpenCV (CUDA, ...). It is not installed: backends
@@ -108,6 +109,50 @@ public:
     virtual bool transpose(const UMat& src, UMat& dst, Stream& stream);
 };
 
+/** @brief Operations of the imgproc module, under the rules of CoreOps. */
+class CV_EXPORTS ImgprocOps : public Ops
+{
+public:
+    /** @brief cv::GaussianBlur with its prepared taps. For CV_8U they are CV_16U with 8 fractional
+    bits. For CV_16U they are CV_32U with 16 fractional bits. For other supported depths they are
+    CV_32F. The taps are valid for the duration of the call. @p borderType may carry BORDER_ISOLATED. */
+    virtual bool gaussianBlur(const UMat& src, UMat& dst, const Mat& kernelX, const Mat& kernelY,
+                              int borderType, Stream& stream);
+    /** @brief cv::warpAffine with the destination-to-source 2-by-3 matrix in row-major order and
+    the resolved interpolation mode. @p M is valid for the duration of the call. */
+    virtual bool warpAffine(const UMat& src, UMat& dst, const double M[6], int interpolation,
+                            int borderType, const Scalar& borderValue, Stream& stream);
+    /** @brief cv::boxFilter into @p dst of the depth the caller created it with, with its arguments as given.
+    A negative @p anchor coordinate means the window's center. @p borderType may carry BORDER_ISOLATED; with it
+    and @p normalize, an input of one row or column takes a window of 1 along it, as cv::boxFilter does. */
+    virtual bool boxFilter(const UMat& src, UMat& dst, Size ksize, Point anchor, bool normalize, int borderType,
+                           Stream& stream);
+    /** @brief cv::bilateralFilter with its arguments as given: the radius is @p d / 2, or
+    cvRound(1.5 * @p sigmaSpace) when @p d <= 0, and at least 1. The operation declines unless @p sigmaColor and
+    @p sigmaSpace are both above 1e-6; the CPU handles the identity copy for small sigmas. @p borderType may carry
+    BORDER_ISOLATED. */
+    virtual bool bilateralFilter(const UMat& src, UMat& dst, int d, double sigmaColor, double sigmaSpace,
+                                 int borderType, Stream& stream);
+    /** @brief cv::resize with the classic parameters to the size of @p dst, with the scales and interpolation
+    cv::resize resolved from its own: @p inv_scale_x is dst/src along x, INTER_LINEAR_EXACT stays only for
+    integer depths. As on the CPU, INTER_LINEAR at an exact 2x decimation whose blocks stay inside the image
+    averages 2x2 blocks as INTER_AREA does, INTER_AREA that enlarges along either axis is bilinear with
+    INTER_AREA's source coordinates, and an equal size is a copy. */
+    virtual bool resize(const UMat& src, UMat& dst, double inv_scale_x, double inv_scale_y, int interpolation,
+                        Stream& stream);
+};
+
+/** @brief For the hooks of cv:: functions: whether the output @p dst of size @p size and type
+@p type may be created on @p device. A region or fixed-size array elsewhere stays where it is and
+the CPU writes it; one of the wrong size or type is left to the CPU code, which reports it. */
+inline bool outputUsable(OutputArray dst, const Device& device, Size size, int type)
+{
+    const UMat& u = dst.getUMatRef();
+    if ((dst.fixedSize() && u.size() != size) || (dst.fixedType() && u.type() != type))
+        return false;
+    return getDevice(u) == device || !(dst.fixedSize() || u.isSubmatrix());
+}
+
 /** @brief An accelerator runtime: its devices, their memory, streams and operations.
 
 OpenCV calls a backend from any thread, so its methods must be thread-safe. */
@@ -154,6 +199,52 @@ public:
 The built-in CUDA and HIP backends register themselves. Backends stay registered for the life of the process. */
 CV_EXPORTS void registerBackend(const Ptr<Backend>& backend);
 
+namespace detail {
+template<typename F> struct OpsOf;
+template<typename O, typename... A> struct OpsOf<bool (O::*)(A...)> { typedef O type; };
+}
+
+/** @brief What a hook (CV_ACCEL_RUN) does: when @p src is a 2-D UMat on a device, creates the output
+@p dst there as @p size x @p type and calls @p op of the device's @p module operations with the input,
+the output, @p args and the stream of this thread. False, for the CPU to run the function, when the
+device has no such operation or it declines; the output then stays on the device. An output that is the
+input itself and changes shape gets a new buffer only when the operation runs, so the CPU still finds
+the input there when it declines. */
+template<typename F, typename... Args>
+bool run(F op, const char* module, InputArray src, OutputArray dst, Size size, int type, Args&&... args)
+{
+    typedef typename detail::OpsOf<F>::type ModuleOps;
+    if (!src.isUMat() || !dst.isUMat() || src.empty() || src.dims() > 2)
+        return false;
+    const UMat usrc = src.getUMat();
+    const Device device = getDevice(usrc);
+    if (device.empty() || !outputUsable(dst, device, size, type))
+        return false;
+    UMat& udst = dst.getUMatRef();
+    ModuleOps* ops = device.ops<ModuleOps>(module);
+    if (src.getObj() == dst.getObj() && (usrc.size() != size || usrc.type() != type))
+    {
+        if (!ops)
+            return false;
+        UMat out;
+        out.createOn(device, size, type);
+        if (!(ops->*op)(usrc, out, std::forward<Args>(args)..., device.threadStream()))
+            return false;
+        udst = out;
+        return true;
+    }
+    udst.createOn(device, size, type);
+    return ops && (ops->*op)(usrc, udst, std::forward<Args>(args)..., device.threadStream());
+}
+
 }} // namespace cv::accel
+
+/** @brief The hook of a cv:: function, as CV_OCL_RUN: returns from the function when @p condition
+holds and @p func, usually cv::accel::run(), ran it on a device. */
+#define CV_ACCEL_RUN(condition, func) \
+    { \
+        if ((condition) && (func)) \
+            return; \
+    }
 
 #endif // OPENCV_CORE_PRIVATE_ACCEL_BACKEND_HPP

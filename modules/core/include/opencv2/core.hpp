@@ -2569,10 +2569,11 @@ CV_EXPORTS_W void randn(InputOutputArray dst, InputArray mean, InputArray stddev
 /** @brief Shuffles the array elements randomly.
 
 The function cv::randShuffle shuffles the specified 1D array by randomly choosing pairs of elements and
-swapping them. The number of such swap operations will be dst.rows\*dst.cols\*iterFactor .
+swapping them. The number of such swap operations is round(dst.total()\*iterFactor); the default
+iterFactor = 1 performs one swap per element. iterFactor <= 0 performs no swaps and leaves dst unchanged.
 @param dst input/output numerical 1D array.
 @param iterFactor scale factor that determines the number of random swap operations (see the details
-below).
+above). Must be finite; a non-integer product dst.total()\*iterFactor is rounded to the nearest integer.
 @param rng optional random number generator used for shuffling; if it is zero, theRNG () is used
 instead.
 @sa RNG, sort

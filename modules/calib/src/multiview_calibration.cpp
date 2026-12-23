@@ -765,7 +765,12 @@ double calibrateMultiview(
             for (int k = 0; k < NUM_CAMERAS; k++) {
                 if (!detection_mask_mat[k][i]) continue;
                 Vec3d rvec, tvec;
-                solvePnP(objPoints_norm[i], imagePoints[k][i], Ks.getMat(k), distortions.getMat(k), rvec, tvec, false, SOLVEPNP_ITERATIVE);
+                if (models_mat.at<uchar>(k) == cv::CALIB_MODEL_FISHEYE) {
+                    const Mat img_pts = imagePoints[k][i].channels() != 2 ? imagePoints[k][i].reshape(2) : imagePoints[k][i];
+                    fisheye::solvePnP(objPoints_norm[i], img_pts, Ks.getMat(k), distortions.getMat(k), rvec, tvec, false, SOLVEPNP_ITERATIVE);
+                } else {
+                    solvePnP(objPoints_norm[i], imagePoints[k][i], Ks.getMat(k), distortions.getMat(k), rvec, tvec, false, SOLVEPNP_ITERATIVE);
+                }
                 rvecs_all[k][i] = rvec;
                 tvecs_all[k][i] = tvec;
                 const double err2 = multiview::computeReprojectionMSE(objPoints_norm[i], imagePoints[k][i], Ks.getMat(k), distortions.getMat(k), Mat(rvec), Mat(tvec), noArray(), noArray(), models_mat.at<uchar>(k));

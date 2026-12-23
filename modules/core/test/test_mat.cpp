@@ -1255,6 +1255,38 @@ TEST(Core_Reduce, int32_accumulator_does_not_overflow)
     }
 }
 
+TEST(Core_Mat, adjustRoiOverflow)
+{
+    struct AdjustCase
+    {
+        Rect roi;
+        int top, bottom, left, right;
+        Rect expected;
+    };
+    const AdjustCase cases[] = {
+        { Rect(1, 1, 2, 2), 0, INT_MAX, 0, 0, Rect(1, 1, 2, 3) },
+        { Rect(1, 1, 2, 2), 0, 0, 0, INT_MAX, Rect(1, 1, 3, 2) },
+        { Rect(1, 1, 2, 2), INT_MIN, 0, 0, 0, Rect(1, 3, 2, 1) },
+        { Rect(1, 1, 2, 2), 0, 0, INT_MIN, 0, Rect(3, 1, 1, 2) },
+        { Rect(1, 1, 2, 2), 1, -1, -1, 1, Rect(2, 0, 2, 2) },
+        { Rect(0, 0, 2, 2), INT_MAX, INT_MAX, INT_MAX, INT_MAX, Rect(0, 0, 4, 4) }
+    };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i)
+    {
+        Mat parent(4, 4, CV_8U);
+        Mat roi = parent(cases[i].roi);
+        roi.adjustROI(cases[i].top, cases[i].bottom, cases[i].left, cases[i].right);
+
+        EXPECT_EQ(Size(cases[i].expected.width, cases[i].expected.height), roi.size()) << "case " << i;
+        Size wholeSize;
+        Point offset;
+        roi.locateROI(wholeSize, offset);
+        EXPECT_EQ(Size(4, 4), wholeSize) << "case " << i;
+        EXPECT_EQ(cases[i].expected.tl(), offset) << "case " << i;
+    }
+}
+
 TEST(Core_Reduce, wide_sum_of_8bit_input)
 {
     for (int value : {255, -128})

@@ -161,18 +161,6 @@ void initInverseRectificationMap( InputArray _cameraMatrix, InputArray _distCoef
         m1type = CV_16SC2;
     CV_Assert( m1type == CV_16SC2 || m1type == CV_32FC1 || m1type == CV_32FC2 );
 
-    // Init Maps
-    _map1.create( size, m1type );
-    Mat map1 = _map1.getMat(), map2;
-    if( m1type != CV_32FC2 )
-    {
-        _map2.create( size, m1type == CV_16SC2 ? CV_16UC1 : CV_32FC1 );
-        map2 = _map2.getMat();
-    }
-    else {
-        _map2.release();
-    }
-
     // Init camera intrinsics
     Mat_<double> A = Mat_<double>(cameraMatrix), Ar;
     if( !newCameraMatrix.empty() )
@@ -210,13 +198,12 @@ void initInverseRectificationMap( InputArray _cameraMatrix, InputArray _distCoef
                 distCoeffs.size() == Size(1, 14) || distCoeffs.size() == Size(14, 1));
 
     // Create objectPoints
-    std::vector<cv::Point2i> p2i_objPoints;
     std::vector<cv::Point2f> p2f_objPoints;
+    p2f_objPoints.reserve(static_cast<size_t>(size.height) * static_cast<size_t>(size.width));
     for (int r = 0; r < size.height; r++)
     {
         for (int c = 0; c < size.width; c++)
         {
-            p2i_objPoints.push_back(cv::Point2i(c, r));
             p2f_objPoints.push_back(cv::Point2f(static_cast<float>(c), static_cast<float>(r)));
         }
     }
@@ -252,20 +239,8 @@ void initInverseRectificationMap( InputArray _cameraMatrix, InputArray _distCoef
     );
 
     // Copy to map
-    if (m1type == CV_16SC2) {
-        for (size_t i=0; i < p2i_objPoints.size(); i++) {
-            map1.at<Vec2s>(p2i_objPoints[i].y, p2i_objPoints[i].x) = Vec2s(saturate_cast<short>(p2f_sourcePoints[i].x), saturate_cast<short>(p2f_sourcePoints[i].y));
-        }
-    } else if (m1type == CV_32FC2) {
-        for (size_t i=0; i < p2i_objPoints.size(); i++) {
-            map1.at<Vec2f>(p2i_objPoints[i].y, p2i_objPoints[i].x) = Vec2f(p2f_sourcePoints[i]);
-        }
-    } else { // m1type == CV_32FC1
-        for (size_t i=0; i < p2i_objPoints.size(); i++) {
-            map1.at<float>(p2i_objPoints[i].y, p2i_objPoints[i].x) = p2f_sourcePoints[i].x;
-            map2.at<float>(p2i_objPoints[i].y, p2i_objPoints[i].x) = p2f_sourcePoints[i].y;
-        }
-    }
+    Mat mapxy(size, CV_32FC2, p2f_sourcePoints.data());
+    convertMaps(mapxy, noArray(), _map1, _map2, m1type, false);
 }
 
 void undistort( InputArray _src, OutputArray _dst, InputArray _cameraMatrix,

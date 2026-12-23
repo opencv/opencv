@@ -753,6 +753,18 @@ CV__DNN_INLINE_NS_BEGIN
         static Ptr<IsInfLayer> create(const LayerParams& params);
     };
 
+    class CV_EXPORTS BinarizerLayer : public Layer
+    {
+    public:
+        static Ptr<BinarizerLayer> create(const LayerParams& params);
+    };
+
+    class CV_EXPORTS ArrayFeatureExtractorLayer : public Layer
+    {
+    public:
+        static Ptr<ArrayFeatureExtractorLayer> create(const LayerParams& params);
+    };
+
     class CV_EXPORTS GridSampleLayer : public Layer
     {
     public:
