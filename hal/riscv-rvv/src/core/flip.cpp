@@ -38,7 +38,8 @@ inline void flip_##name(const uchar* src_data, size_t src_step, uchar* dst_data,
         } \
     } \
 }
-CV_HAL_RVV_FLIP_C1(8UC1, uchar, RVV_U8M8)
+// 8-bit indices can address only 256 elements, LMUL=1 stays within that up to VLEN=2048
+CV_HAL_RVV_FLIP_C1(8UC1, uchar, RVV_U8M1)
 CV_HAL_RVV_FLIP_C1(16UC1, ushort, RVV_U16M8)
 CV_HAL_RVV_FLIP_C1(32UC1, unsigned, RVV_U32M8)
 CV_HAL_RVV_FLIP_C1(64UC1, uint64_t, RVV_U64M8)
@@ -76,7 +77,7 @@ inline void flip_inplace_##name(uchar* data, size_t step, int width, int height,
         } \
     } \
 }
-CV_HAL_RVV_FLIP_INPLACE_C1(8UC1, uchar, RVV_U8M8)
+CV_HAL_RVV_FLIP_INPLACE_C1(8UC1, uchar, RVV_U8M1)
 CV_HAL_RVV_FLIP_INPLACE_C1(16UC1, ushort, RVV_U16M8)
 CV_HAL_RVV_FLIP_INPLACE_C1(32UC1, unsigned, RVV_U32M8)
 CV_HAL_RVV_FLIP_INPLACE_C1(64UC1, uint64_t, RVV_U64M8)
