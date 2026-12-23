@@ -246,7 +246,9 @@ static inline Point2f getOfs(float eps)
     return Point2f(rng.uniform(-eps, eps), rng.uniform(-eps, eps));
 }
 
-static RotatedRect fitEllipseNoDirect( InputArray _points )
+// The fitted conic is not constrained to be an ellipse.
+// *isEllipse is set to false if it is a hyperbola or a parabola, the returned box is meaningless then.
+static RotatedRect fitEllipseNoDirect( InputArray _points, bool* isEllipse = nullptr )
 {
     CV_INSTRUMENT_REGION();
 
@@ -316,7 +318,8 @@ static RotatedRect fitEllipseNoDirect( InputArray _points )
     }
 
     SVDecomp(A, w, u, vt);
-    if(wd[0]*FLT_EPSILON > wd[4]) {
+    const bool isSingular = wd[0]*FLT_EPSILON > wd[4];
+    if( isSingular ) {
         float eps = (float)(s/(n*2)*1e-3);
         for( i = 0; i < n; i++ )
         {
@@ -376,10 +379,17 @@ static RotatedRect fitEllipseNoDirect( InputArray _points )
         t = gfp[2]/std::sin(-2.0 * rp[4]);
     else // ellipse is rotated by an integer multiple of pi/2
         t = gfp[1] - gfp[0];
-    rp[2] = fabs(gfp[0] + gfp[1] - t);
+    rp[2] = gfp[0] + gfp[1] - t;
+    rp[3] = gfp[0] + gfp[1] + t;
+    // both terms are positive for an ellipse, but one of them is negative for a hyperbola and zero for a parabola
+    const bool isOtherConic = rp[2] <= min_eps || rp[3] <= min_eps;
+    if( isEllipse )
+        *isEllipse = isSingular || !isOtherConic; // singular points don't define a conic, its type is random
+
+    rp[2] = fabs(rp[2]);
     if( rp[2] > min_eps )
         rp[2] = std::sqrt(2.0 / rp[2]);
-    rp[3] = fabs(gfp[0] + gfp[1] + t);
+    rp[3] = fabs(rp[3]);
     if( rp[3] > min_eps )
         rp[3] = std::sqrt(2.0 / rp[3]);
 
@@ -408,7 +418,12 @@ cv::RotatedRect cv::fitEllipse( InputArray _points )
 
     Mat points = _points.getMat();
     int n = points.checkVector(2);
-    return n == 5 ? fitEllipseDirect(points) : fitEllipseNoDirect(points);
+    if( n == 5 )
+        return fitEllipseDirect(points);
+
+    bool isEllipse = false;
+    const RotatedRect box = fitEllipseNoDirect(points, &isEllipse);
+    return isEllipse ? box : fitEllipseDirect(points);
 }
 
 cv::RotatedRect cv::fitEllipseAMS( InputArray _points )

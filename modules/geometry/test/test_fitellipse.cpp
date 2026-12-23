@@ -43,6 +43,7 @@ TEST(Imgproc_FitEllipse_Issue_4515, accuracy) {
 
     const RotatedRect ellipse = fitEllipseDirect(pts); // fitEllipseAMS() also works fine
     EXPECT_LT(rms_algebraic_dist(pts, ellipse), 1e-1);
+    EXPECT_LT(rms_algebraic_dist(pts, fitEllipse(pts)), 1e-1);
 }
 
 TEST(Imgproc_FitEllipse_Issue_6544, accuracy) {
@@ -60,6 +61,7 @@ TEST(Imgproc_FitEllipse_Issue_6544, accuracy) {
 
     const RotatedRect ellipse = fitEllipseDirect(pts); // fitEllipseAMS() also works fine
     EXPECT_LT(rms_algebraic_dist(pts, ellipse), 5e-2);
+    EXPECT_LT(rms_algebraic_dist(pts, fitEllipse(pts)), 5e-2);
 }
 
 TEST(Imgproc_FitEllipse_Issue_10270, accuracy) {
@@ -103,6 +105,65 @@ TEST(Imgproc_FitEllipse_HorizontalLine, accuracy) {
     EXPECT_NEAR(el.size.width, 1, 1);
     EXPECT_GE(el.size.height, 150);
     EXPECT_NEAR(el.angle, 90, 0.1);
+}
+
+// The conic that fits the points best is not an ellipse in the next three tests
+TEST(Imgproc_FitEllipse_Issue_26078, accuracy) {
+    const vector<Point> pts({
+        {1434, 308}, {1434, 309}, {1433, 310}, {1427, 310}, {1427, 312}, {1426, 313}, {1422, 313}, {1422, 314},
+        {1421, 315}, {1415, 315}, {1415, 316}, {1414, 317}, {1408, 317}, {1408, 319}, {1407, 320}, {1403, 320},
+        {1403, 321}, {1402, 322}, {1396, 322}, {1396, 323}, {1395, 324}, {1389, 324}, {1389, 326}, {1388, 327},
+        {1382, 327}, {1382, 328}, {1381, 329}, {1376, 329}, {1376, 330}, {1375, 331}, {1369, 331}, {1369, 333},
+        {1368, 334}, {1362, 334}, {1362, 335}, {1361, 336}, {1359, 336}, {1359, 1016}, {1365, 1016}, {1366, 1017},
+        {1366, 1019}, {1430, 1019}, {1430, 1017}, {1431, 1016}, {1440, 1016}, {1440, 308},
+    });
+    const vector<Point2f> ptsf(pts.begin(), pts.end());
+
+    EXPECT_LT(rms_algebraic_dist(ptsf, fitEllipse(pts)), 5e-2);
+    EXPECT_LT(rms_algebraic_dist(ptsf, fitEllipse(ptsf)), 5e-2);
+}
+
+TEST(Imgproc_FitEllipse_Issue_26360, accuracy) {
+    const vector<vector<Point2f>> pts_sets({
+        {
+            {37, 111}, {37, 112}, {36, 113}, {37, 114}, {37, 115}, {37, 116}, {37, 117}, {37, 118},
+            {36, 119}, {35, 120}, {34, 120}, {33, 121}, {32, 121}, {31, 121}, {30, 122}, {29, 123},
+            {28, 123}, {27, 124}, {26, 124}, {25, 125}, {25, 126}, {25, 127}, {25, 128}, {25, 129},
+            {254, 121}, {255, 120}, {255, 119}, {256, 118}, {256, 117}, {256, 116}, {256, 115}, {256, 114},
+            {256, 113}, {256, 112}, {256, 111}, {256, 110}, {256, 109}, {256, 108}, {256, 107}, {257, 106},
+            {257, 105}, {256, 104}, {257, 103}, {257, 102}, {257, 101},
+        },
+        {
+            {37, 105}, {38, 106}, {38, 107}, {25, 129}, {254, 121}, {257, 103}, {257, 102}, {257, 101},
+        },
+        {
+            {37, 105}, {38, 106}, {38, 107}, {257, 103}, {257, 102}, {257, 101},
+        },
+    });
+
+    for (size_t i = 0; i < pts_sets.size(); i++) {
+        SCOPED_TRACE(cv::format("points set %d", static_cast<int>(i)));
+        EXPECT_LT(rms_algebraic_dist(pts_sets[i], fitEllipse(pts_sets[i])), 1e-1);
+    }
+}
+
+TEST(Imgproc_FitEllipse_ParallelLines, accuracy) {
+    vector<Point2f> pts;
+    for (int i = -10; i <= 10; i++) {
+        pts.push_back(Point2f(0.f, static_cast<float>(i)));
+        pts.push_back(Point2f(30.f, static_cast<float>(i)));
+    }
+
+    EXPECT_LT(rms_algebraic_dist(pts, fitEllipse(pts)), 5e-2);
+}
+
+// None of the methods can fit an ellipse here, they must not call each other endlessly
+TEST(Imgproc_FitEllipse_IdenticalPoints, accuracy) {
+    const vector<Point2f> pts(10, Point2f(3, 4));
+    const RotatedRect ellipse = fitEllipse(pts);
+
+    EXPECT_EQ(Point2f(3, 4), ellipse.center);
+    EXPECT_EQ(Size2f(0, 0), ellipse.size);
 }
 
 template<typename T>
