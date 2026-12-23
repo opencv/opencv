@@ -39,7 +39,7 @@ while(1):
 
         # Draw it on image
         pts = cv.boxPoints(ret)
-        pts = np.int0(pts)
+        pts = np.int32(pts)
         img2 = cv.polylines(frame,[pts],True, 255,2)
         cv.imshow('img2',img2)
 
