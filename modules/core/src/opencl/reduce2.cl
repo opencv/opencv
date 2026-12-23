@@ -97,7 +97,7 @@
 __kernel void reduce_horz_opt(__global const uchar * srcptr, int src_step, int src_offset, int rows, int cols,
                      __global uchar * dstptr, int dst_step, int dst_offset
 #ifdef OCL_CV_REDUCE_AVG
-                     , float fscale
+                     , scaleT fscale
 #endif
                      )
 {
@@ -176,7 +176,7 @@ __kernel void reduce_horz_opt(__global const uchar * srcptr, int src_step, int s
 __kernel void reduce(__global const uchar * srcptr, int src_step, int src_offset, int rows, int cols,
                      __global uchar * dstptr, int dst_step, int dst_offset
 #ifdef OCL_CV_REDUCE_AVG
-                     , float fscale
+                     , scaleT fscale
 #endif
                      )
 {

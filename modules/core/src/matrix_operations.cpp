@@ -715,6 +715,9 @@ static bool ocl_reduce(InputArray _src, OutputArray _dst,
                                   "OCL_CV_REDUCE_MAX", "OCL_CV_REDUCE_MIN",
                                   "OCL_CV_REDUCE_SUM2"};
     int wdepth = std::max(ddepth, CV_32F);
+    // a CV_64F accumulator needs a double scale, as on the CPU
+    const bool doubleScale = wdepth == CV_64F;
+    const char* scaleOpt = doubleScale ? " -D scaleT=double" : " -D scaleT=float";
     if (useOptimized)
     {
         size_t tileHeight = (size_t)(wgs / buf_cols);
@@ -736,7 +739,7 @@ static bool ocl_reduce(InputArray _src, OutputArray _dst,
                                             ocl::convertTypeStr(sdepth, ddepth, 1, cvt[1], sizeof(cvt[1])),
                                             ocl::convertTypeStr(wdepth, ddepth0, 1, cvt[2], sizeof(cvt[2])),
                                             doubleSupport ? " -D DOUBLE_SUPPORT" : "");
-        ocl::Kernel k("reduce_horz_opt", ocl::core::reduce2_oclsrc, build_opt);
+        ocl::Kernel k("reduce_horz_opt", ocl::core::reduce2_oclsrc, build_opt + scaleOpt);
         if (k.empty())
             return false;
         UMat src = _src.getUMat();
@@ -744,7 +747,10 @@ static bool ocl_reduce(InputArray _src, OutputArray _dst,
         _dst.create(dsize, dtype);
         UMat dst = _dst.getUMat();
 
-        if (op0 == REDUCE_AVG)
+        if (op0 == REDUCE_AVG && doubleScale)
+            k.args(ocl::KernelArg::ReadOnly(src),
+                      ocl::KernelArg::WriteOnlyNoSize(dst), 1.0 / src.cols);
+        else if (op0 == REDUCE_AVG)
             k.args(ocl::KernelArg::ReadOnly(src),
                       ocl::KernelArg::WriteOnlyNoSize(dst), 1.0f / src.cols);
         else
@@ -768,7 +774,7 @@ static bool ocl_reduce(InputArray _src, OutputArray _dst,
                                       ocl::convertTypeStr(wdepth, ddepth0, 1, cvt[1], sizeof(cvt[1])),
                                       doubleSupport ? " -D DOUBLE_SUPPORT" : "");
 
-        ocl::Kernel k("reduce", ocl::core::reduce2_oclsrc, build_opt);
+        ocl::Kernel k("reduce", ocl::core::reduce2_oclsrc, build_opt + scaleOpt);
         if (k.empty())
             return false;
 
@@ -780,8 +786,11 @@ static bool ocl_reduce(InputArray _src, OutputArray _dst,
         ocl::KernelArg srcarg = ocl::KernelArg::ReadOnly(src),
                 temparg = ocl::KernelArg::WriteOnlyNoSize(dst);
 
-        if (op0 == REDUCE_AVG)
-            k.args(srcarg, temparg, 1.0f / (dim == 0 ? src.rows : src.cols));
+        const int n = dim == 0 ? src.rows : src.cols;
+        if (op0 == REDUCE_AVG && doubleScale)
+            k.args(srcarg, temparg, 1.0 / n);
+        else if (op0 == REDUCE_AVG)
+            k.args(srcarg, temparg, 1.0f / n);
         else
             k.args(srcarg, temparg);
 
