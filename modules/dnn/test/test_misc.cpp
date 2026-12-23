@@ -966,6 +966,8 @@ TEST_P(Net_ReshapeViews, replan_after_forward)
 {
     Mat inp, ref;
     Net net = readReshapeViewsNet(GetParam(), inp, ref);
+    // the first run must plan views, whatever OPENCV_DNN_BACKEND_DEFAULT says
+    net.setPreferableBackend(DNN_BACKEND_OPENCV);
     net.setInput(inp);
     normAssert(ref, net.forward(), "cpu", 1e-4, 5e-4);
 

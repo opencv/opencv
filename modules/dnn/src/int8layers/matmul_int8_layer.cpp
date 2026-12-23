@@ -101,7 +101,11 @@ public:
 
     bool dynamicOutputShapes() const CV_OVERRIDE
     {
-        return head_split && head_split_shape.dims < 0;
+        if (!head_split || head_split_shape.dims >= 0)
+            return false;
+        // as in Reshape2: setInputShape() can fold a Shape(A) feeding the folded Reshape
+        Net::Impl* netimpl_ = getNetImpl(this);
+        return !(netimpl_ && inputs.size() > 6 && netimpl_->isConstArg(inputs[6]));
     }
 
     bool getMemoryShapes(const std::vector<MatShape> &inputs,
@@ -430,6 +434,9 @@ private:
                                "DNN/MatMulInteger: the bias must be float");
                 CV_CheckEQ(input[5].total(), (size_t)N, "DNN/MatMulInteger: one bias per column");
                 memcpy(ebias, input[5].ptr<float>(), N * sizeof(float));
+            } else {
+                // x + (-0) is x for every x, so a zero product keeps its sign, as without the Add
+                std::fill(ebias, ebias + N, -0.f);
             }
             MatMulInt8OutLayout lay(N);
             Mat dst = Y;

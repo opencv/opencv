@@ -85,6 +85,7 @@ struct BufferAllocator
     vector<int> buf_usecounts;
     vector<int> bufidxs;
     vector<int> viewSources;
+    vector<bool> pinned;
     bool allowViews = false;
     int nbufs = 0;
     // Size-aware mode: bytes per argument and capacity per buffer.
@@ -241,6 +242,10 @@ struct BufferAllocator
         size_t nargs = usecounts.size();
         bufidxs.assign(nargs, -1);
         viewSources.assign(nargs, -1);
+        pinned.assign(nargs, false);
+        for (const Arg& a : netimpl->pinnedArgs)
+            if (a.idx > 0 && a.idx < (int)nargs)
+                pinned[a.idx] = true;
         allowViews = netimpl->preferableBackend == DNN_BACKEND_OPENCV &&
                      netimpl->preferableTarget == DNN_TARGET_CPU;
         nbufs = 0;
@@ -330,12 +335,14 @@ struct BufferAllocator
             /*
              A Reshape of a model input or output, whose memory stays put for the whole run, can
              view that memory instead of copying it into a buffer; so can a Reshape of such a view.
-             Their other users still read them, so this is not the in-place case above.
+             Their other users still read them, so this is not the in-place case above. A pinned
+             tensor is read after the run, when KV-cache feedback may have overwritten its input.
              */
             bool isView = false;
             if (allowViews && !isSubGraph && ninputs >= 1 && noutputs == 1 &&
                 dynamic_cast<Reshape2Layer*>(layer.get()) &&
-                netimpl->argKind(outputs[0]) == DNN_ARG_TEMP && bufidxs[outputs[0].idx] < 0) {
+                netimpl->argKind(outputs[0]) == DNN_ARG_TEMP && bufidxs[outputs[0].idx] < 0 &&
+                !pinned[outputs[0].idx]) {
                 Arg inp0 = inputs[0];
                 ArgKind k = netimpl->argKind(inp0);
                 if (k == DNN_ARG_INPUT || k == DNN_ARG_OUTPUT ||

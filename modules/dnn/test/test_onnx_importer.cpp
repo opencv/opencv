@@ -2705,10 +2705,16 @@ TEST(Test_ONNX_layers_MatMulInteger, repacks_B_after_setUseOptimized)
     ASSERT_FALSE(net.empty());
     Mat inp = blobFromNPY(_tf("data/input_matmulinteger_u8_per_column.npy"));
     Mat ref = blobFromNPY(_tf("data/output_matmulinteger_u8_per_column.npy"));
+    // setUseOptimized() also switches IPP and OpenCL, which may have been set apart from it
     struct RestoreUseOptimized
     {
-        bool flag = useOptimized();
-        ~RestoreUseOptimized() { setUseOptimized(flag); }
+        bool flag = useOptimized(), ipp = cv::ipp::useIPP(), ocl = cv::ocl::useOpenCL();
+        ~RestoreUseOptimized()
+        {
+            setUseOptimized(flag);
+            cv::ipp::setUseIPP(ipp);
+            cv::ocl::setUseOpenCL(ocl);
+        }
     } restore;
     for (bool flag : {restore.flag, !restore.flag, restore.flag})
     {
