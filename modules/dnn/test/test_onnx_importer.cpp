@@ -440,6 +440,18 @@ TEST_P(Test_ONNX_layers, Fusion_different_inputs)
     testONNXModels("layer_norm_duplicated_sub");
 }
 
+TEST_P(Test_ONNX_layers, Fusion_constants)
+{
+    testONNXModels("gelu_vector_constant");
+    testONNXModels("gelu_no_constant");
+    testONNXModels("gelu_constant_first");
+    testONNXModels("gelu_fp16", npy, 1e-3, 2e-3);
+    testONNXModels("gelu_approximation_vector_constant");
+    testONNXModels("gelu_approximation_smaller_constant");
+    testONNXModels("expand_shared_equal");
+    testONNXModels("expand_computed_rank");
+}
+
 TEST_P(Test_ONNX_layers, Fusion_shared_nodes)
 {
     testONNXModels("softplus_constant_in_if_branch");

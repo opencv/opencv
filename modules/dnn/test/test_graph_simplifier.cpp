@@ -43,6 +43,7 @@ class Test_Graph_Simplifier : public ::testing::Test {
 TEST_F(Test_Graph_Simplifier, GeluSubGraph) {
     test("gelu", "Gelu");
     test("bias_gelu", std::vector<std::string>{"Gelu", "NaryEltwise"});
+    test("gelu_fp16", std::vector<std::string>{"Cast", "Gelu"});
 }
 
 TEST_F(Test_Graph_Simplifier, GeluApproximationSubGraph) {
@@ -65,6 +66,14 @@ TEST_F(Test_Graph_Simplifier, NoFusionOfDifferentInputs) {
     test("gelu_different_inputs", std::vector<std::string>{"Erf", "NaryEltwise", "Split"});
     test("gelu_approximation_different_inputs", std::vector<std::string>{"NaryEltwise", "Split", "TanH"});
     test("mish_different_inputs", std::vector<std::string>{"NaryEltwise", "Softplus", "Split", "TanH"});
+}
+
+// Gelu patterns with another value in place of a constant.
+TEST_F(Test_Graph_Simplifier, NoFusionOfOtherConstants) {
+    test("gelu_vector_constant", std::vector<std::string>{"Erf", "NaryEltwise"});
+    test("gelu_no_constant", std::vector<std::string>{"Erf", "NaryEltwise"});
+    test("gelu_approximation_vector_constant", std::vector<std::string>{"NaryEltwise", "TanH"});
+    test("gelu_approximation_smaller_constant", std::vector<std::string>{"NaryEltwise", "TanH"});
 }
 
 // Nodes of the fused subgraph are used by other parts of the model as well.

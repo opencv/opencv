@@ -336,6 +336,37 @@ static Mat extractConstant(const Ptr<ImportGraphWrapper>& net, int node_id, int 
     }
 }
 
+// Checks that extractConstant() can read this input.
+static bool isConstantInput(const Ptr<ImportGraphWrapper>& net, int node_id, int input_id)
+{
+    if (net.dynamicCast<ONNXGraphWrapper>()->getInputInitializerId(node_id, input_id) != -1)
+        return true;
+    const int constant_id = Subgraph::getInputNodeId(net, net->getNode(node_id), input_id);
+    if (constant_id == -1)
+        return false;
+    const opencv_onnx::NodeProto* constant_node = net->getNode(constant_id).dynamicCast<ONNXNodeWrapper>()->node;
+    return constant_node && constant_node->op_type() == "Constant" &&
+           constant_node->attribute_size() == 1 && constant_node->attribute(0).has_t();
+}
+
+// Checks that the input is a scalar constant with the expected value.
+static bool isScalarInput(const Ptr<ImportGraphWrapper>& net, int node_id, int input_id, double expected, double eps)
+{
+    if (!isConstantInput(net, node_id, input_id))
+        return false;
+    Mat constant = extractConstant(net, node_id, input_id);
+    if (constant.total() != 1 || constant.dims > 1)  // more dimensions may change the shape of the output
+        return false;
+    if (constant.depth() == CV_64F)  // fused layers compute in FP32
+        return false;
+    // FP16 constants are less accurate than eps, so round the expected value in the same way.
+    Mat rounded(1, 1, CV_64F, Scalar(expected));
+    rounded.convertTo(rounded, constant.type());
+    rounded.convertTo(rounded, CV_64F);
+    constant.convertTo(constant, CV_64F);
+    return std::fabs(constant.at<double>(0) - rounded.at<double>(0)) <= eps;
+}
+
 static std::string getInputName(const Ptr<ImportGraphWrapper>& net, int node_id, int input_id) {
     auto onnx_net = net.dynamicCast<ONNXGraphWrapper>();
     int initializer_id = onnx_net->getInputInitializerId(node_id, input_id);
@@ -820,22 +851,10 @@ public:
     {
         if (Subgraph::match(net, nodeId, matchedNodesIds))
         {
-            // Check Div[B=sqrt(2)]
-            float divisor = extractConstant(net, matchedNodesIds[div], 1).at<float>(0);
-            if (std::fabs(divisor - M_SQRT2) >= std::numeric_limits<float>::epsilon())
-                return false;
-
-            // Check Add[B=1]
-            float add_const = extractConstant(net, matchedNodesIds[add], 1).at<float>(0);
-            if (std::fabs(add_const - 1.f) >= std::numeric_limits<float>::epsilon())
-                return false;
-
-            // Check Mul[B=0.5]
-            float mul_const = extractConstant(net, matchedNodesIds[mul2], 1).at<float>(0);
-            if (std::fabs(mul_const - 0.5f) >= std::numeric_limits<float>::epsilon())
-                return false;
-
-            return true;
+            const double eps = std::numeric_limits<float>::epsilon();
+            return isScalarInput(net, matchedNodesIds[div], 1, M_SQRT2, eps) &&
+                   isScalarInput(net, matchedNodesIds[add], 1, 1, eps) &&
+                   isScalarInput(net, matchedNodesIds[mul2], 1, 0.5, eps);
         }
         return false;
     }
@@ -881,27 +900,11 @@ public:
     {
         if (Subgraph::match(net, nodeId, matchedNodesIds))
         {
-            // Check Mul[A=0.044714998453855515]
-            float coef = extractConstant(net, matchedNodesIds[mul2], 0).at<float>(0);
-            if (coef - 0.044714998453855515 >= 1e-6)
-                return false;
-
-            // Check Mul[A=sqrt(2/pie)]
-            float sqrt_2_pie = extractConstant(net, matchedNodesIds[mul3], 0).at<float>(0);
-            if (sqrt_2_pie - 0.7978845834732056 >= 1e-6)
-                return false;
-
-            // Check Add[A=1]
-            float add_const = extractConstant(net, matchedNodesIds[add1], 0).at<float>(0);
-            if (add_const - 1.f >= 1e-6)
-                return false;
-
-            // Check Mul[A=0.5]
-            float mul_const = extractConstant(net, matchedNodesIds[mul5], 0).at<float>(0);
-            if (mul_const - 0.5f >= 1e-6)
-                return false;
-
-            return true;
+            const double eps = 1e-6;
+            return isScalarInput(net, matchedNodesIds[mul2], 0, 0.044714998453855515, eps) &&
+                   isScalarInput(net, matchedNodesIds[mul3], 0, 0.7978845834732056 /* sqrt(2/pi) */, eps) &&
+                   isScalarInput(net, matchedNodesIds[add1], 0, 1, eps) &&
+                   isScalarInput(net, matchedNodesIds[mul5], 0, 0.5, eps);
         }
         return false;
     }
@@ -1453,7 +1456,7 @@ public:
         condition = addNodeToMatch("Equal", shape, mul);
         where = addNodeToMatch("Where", condition, init, addNodeToMatch("Constant"));
         addNodeToMatch("Expand", input, where);
-        setFusedNode("Expand", input, shape);
+        setFusedNode("Expand", input, where);
     }
 
     static int extractValue(const Ptr<ImportGraphWrapper>& net, int node_id, int64_t &val) {
@@ -1486,6 +1489,10 @@ public:
     virtual bool match(const Ptr<ImportGraphWrapper>& net, int nodeId,
                        std::vector<int>& matchedNodesIds) CV_OVERRIDE {
         if (Subgraph::match(net, nodeId, matchedNodesIds)) {
+            if (!isConstantInput(net, matchedNodesIds[init], 0) || !isConstantInput(net, matchedNodesIds[mul], 1) ||
+                !isConstantInput(net, matchedNodesIds[condition], 0) || !isConstantInput(net, matchedNodesIds[where], 2)) {
+                return false;
+            }
             int64_t value_ConstantOfShape;
             if (!extractValue(net, matchedNodesIds[init], value_ConstantOfShape)) {
                 return false;
@@ -1545,11 +1552,17 @@ public:
     virtual void finalize(const Ptr<ImportGraphWrapper>& graph,
                           const Ptr<ImportNodeWrapper>& fusedNode,
                           std::vector<Ptr<ImportNodeWrapper> >& inputs) CV_OVERRIDE {
-        // replace values
-        opencv_onnx::NodeProto* node_shape = inputs[1].dynamicCast<ONNXNodeWrapper>()->node;
-        auto attr = node_shape->mutable_attribute()->Mutable(0);
-        auto tensor = attr->mutable_t();
-        tensor->clear_raw_data();
+        // Where becomes a constant. Its inputs stay as they are, other nodes may use them.
+        opencv_onnx::NodeProto* node = inputs[1].dynamicCast<ONNXNodeWrapper>()->node;
+        node->set_op_type("Constant");
+        node->clear_input();
+        node->clear_attribute();
+        opencv_onnx::AttributeProto* attr = node->add_attribute();
+        attr->set_name("value");
+        attr->set_type(opencv_onnx::AttributeProto::TENSOR);
+        opencv_onnx::TensorProto* tensor = attr->mutable_t();
+        tensor->set_data_type(opencv_onnx::TensorProto::INT64);
+        tensor->add_dims(shape.size());
         tensor->set_raw_data(std::string((const char*)(shape.data()), shape.size() * sizeof(int64_t)));
     }
 
