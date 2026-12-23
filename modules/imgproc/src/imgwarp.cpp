@@ -1235,6 +1235,95 @@ static double warpStripes(const Mat& dst)
     return std::max(tasks, std::min(2.*threads, (double)dst.total() * dst.channels() / (double)(1<<15)));
 }
 
+// The warps below pack source coordinates into int16. Saturation keeps the pixel a constant, replicated or
+// transparent border takes, but not the one of a periodic border: those coordinates are first moved by
+// whole periods. Returns 0 for a non-periodic border.
+static int borderPeriod(int len, int borderType)
+{
+    switch( borderType & ~BORDER_ISOLATED )
+    {
+    case BORDER_WRAP: return len;
+    case BORDER_REFLECT: return 2*len;
+    case BORDER_REFLECT_101: return std::max(2*len - 2, 1);
+    default: return 0;
+    }
+}
+
+static inline short reduceToShort(int x, int period)
+{
+    if( x < SHRT_MIN || x > SHRT_MAX )
+    {
+        x %= period;
+        // centered, as a period can be longer than the int16 range is on one side
+        if( x > period/2 )
+            x -= period;
+        else if( x < -(period/2) )
+            x += period;
+    }
+    return saturate_cast<short>(x);
+}
+
+// True if packing into int16 saturated any of the values (or one of them is exactly at the limit).
+static inline bool hasSaturated(const short* xy, int n)
+{
+    int i = 0;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+    {
+        // As unsigned, v - SHRT_MAX (modulo 65536) is at most 1 only for SHRT_MAX and SHRT_MIN.
+        const int lanes = VTraits<v_int16>::vlanes();
+        const v_int16 vmax = vx_setall_s16(SHRT_MAX);
+        v_uint16 found0 = vx_setall_u16(USHRT_MAX), found1 = found0;
+        for( ; i <= n - lanes*2; i += lanes*2 )
+        {
+            found0 = v_min(found0, v_reinterpret_as_u16(v_sub_wrap(vx_load(xy + i), vmax)));
+            found1 = v_min(found1, v_reinterpret_as_u16(v_sub_wrap(vx_load(xy + i + lanes), vmax)));
+        }
+        if( v_check_any(v_le(v_min(found0, found1), vx_setall_u16(1))) )
+            return true;
+    }
+#endif
+    for( ; i < n; i++ )
+        if( xy[i] == SHRT_MIN || xy[i] == SHRT_MAX )
+            return true;
+    return false;
+}
+
+static inline float reduceCoord(float v, int period)
+{
+    if( std::abs(v) <= SHRT_MAX || cvIsInf(v) || cvIsNaN(v) )
+        return v;
+    v = std::fmod(v, (float)period);
+    if( v > period*0.5f )
+        v -= period;
+    else if( v < -period*0.5f )
+        v += period;
+    return v;
+}
+
+// Recomputes the pixels of a row of packed float maps whose coordinates saturated. sX and sY advance by step;
+// A is the row of interpolation table indices, or null for the nearest neighbor.
+static void fixFarCoords(const float* sX, const float* sY, int step, short* XY, ushort* A, int n,
+                         int periodX, int periodY)
+{
+    if( !periodX || !hasSaturated(XY, n*2) )
+        return;
+    for( int x = 0; x < n; x++ )
+    {
+        const float fx = reduceCoord(sX[x*step], periodX), fy = reduceCoord(sY[x*step], periodY);
+        if( !A )
+        {
+            XY[x*2] = saturate_cast<short>(fx);
+            XY[x*2+1] = saturate_cast<short>(fy);
+            continue;
+        }
+        const int sx = cvRound(fx*static_cast<float>(INTER_TAB_SIZE));
+        const int sy = cvRound(fy*static_cast<float>(INTER_TAB_SIZE));
+        XY[x*2] = saturate_cast<short>(sx >> INTER_BITS);
+        XY[x*2+1] = saturate_cast<short>(sy >> INTER_BITS);
+        A[x] = (ushort)((sy & (INTER_TAB_SIZE-1))*INTER_TAB_SIZE + (sx & (INTER_TAB_SIZE-1)));
+    }
+}
+
 class RemapInvoker :
     public ParallelLoopBody
 {
@@ -1259,6 +1348,8 @@ public:
         Mat _bufxy(brows0, bcols0, CV_16SC2), _bufa;
         if( !nnfunc )
             _bufa.create(brows0, bcols0, CV_16UC1);
+
+        const int periodX = borderPeriod(src->cols, borderType), periodY = borderPeriod(src->rows, borderType);
 
         for( y = range.start; y < range.end; y += brows0 )
         {
@@ -1290,7 +1381,14 @@ public:
                         }
                     }
                     else if( !planar_input )
+                    {
                         (*m1)(Rect(x, y, bcols, brows)).convertTo(bufxy, bufxy.depth());
+                        for( y1 = 0; y1 < brows; y1++ )
+                        {
+                            const float* sXY = m1->ptr<float>(y+y1) + x*2;
+                            fixFarCoords(sXY, sXY + 1, 2, bufxy.ptr<short>(y1), nullptr, bcols, periodX, periodY);
+                        }
+                    }
                     else
                     {
                         for( y1 = 0; y1 < brows; y1++ )
@@ -1322,6 +1420,7 @@ public:
                                 XY[x1*2] = saturate_cast<short>(sX[x1]);
                                 XY[x1*2+1] = saturate_cast<short>(sY[x1]);
                             }
+                            fixFarCoords(sX, sY, 1, XY, nullptr, bcols, periodX, periodY);
                         }
                     }
                     nnfunc( *src, dpart, bufxy, borderType, borderValue, Point(x, y) );
@@ -1391,6 +1490,7 @@ public:
                             XY[x1*2+1] = saturate_cast<short>(sy >> INTER_BITS);
                             A[x1] = (ushort)v;
                         }
+                        fixFarCoords(sX, sY, 1, XY, A, bcols, periodX, periodY);
                     }
                     else
                     {
@@ -1432,6 +1532,7 @@ public:
                             XY[x1*2+1] = saturate_cast<short>(sy >> INTER_BITS);
                             A[x1] = (ushort)v;
                         }
+                        fixFarCoords(sXY, sXY + 1, 2, XY, A, bcols, periodX, periodY);
                     }
                 }
                 ifunc(*src, dpart, bufxy, bufa, ctab, borderType, borderValue, Point(x, y));
@@ -2169,6 +2270,8 @@ public:
         int bw0 = std::min(BLOCK_SZ*BLOCK_SZ/bh0, dst.cols);
         bh0 = std::min(BLOCK_SZ*BLOCK_SZ/bw0, dst.rows);
 
+        const int periodX = borderPeriod(src.cols, borderType), periodY = borderPeriod(src.rows, borderType);
+
         for( y = range.start; y < range.end; y += bh0 )
         {
             for( x = 0; x < dst.cols; x += bw0 )
@@ -2189,6 +2292,18 @@ public:
                         hal::warpAffineBlocklineNN(adelta + x, bdelta + x, xy, X0, Y0, bw);
                     else
                         hal::warpAffineBlockline(adelta + x, bdelta + x, xy, A + y1*bw, X0, Y0, bw);
+
+                    // the coordinates are monotonic along the row, so its ends bound them
+                    const auto fits = [](int v) { return v >= SHRT_MIN && v <= SHRT_MAX; };
+                    if( periodX && !(fits((X0 + adelta[x]) >> AB_BITS) && fits((X0 + adelta[x + bw - 1]) >> AB_BITS) &&
+                                     fits((Y0 + bdelta[x]) >> AB_BITS) && fits((Y0 + bdelta[x + bw - 1]) >> AB_BITS)) )
+                    {
+                        for( int x1 = 0; x1 < bw; x1++ )
+                        {
+                            xy[x1*2] = reduceToShort((X0 + adelta[x + x1]) >> AB_BITS, periodX);
+                            xy[x1*2+1] = reduceToShort((Y0 + bdelta[x + x1]) >> AB_BITS, periodY);
+                        }
+                    }
                 }
 
                 if( interpolation == INTER_NEAREST )
@@ -2961,6 +3076,8 @@ public:
         int bw0 = std::min(BLOCK_SZ*BLOCK_SZ/bh0, width);
         bh0 = std::min(BLOCK_SZ*BLOCK_SZ/bw0, height);
 
+        const int periodX = borderPeriod(src.cols, borderType), periodY = borderPeriod(src.rows, borderType);
+
         for( y = range.start; y < range.end; y += bh0 )
         {
             for( x = 0; x < width; x += bw0 )
@@ -2979,6 +3096,19 @@ public:
                     double W0 = M[6]*x + M[7]*(y + y1) + M[8];
 
                     hal::warpPerspectiveBlockline(M, xy, A + y1*bw, X0, Y0, W0, bw);
+
+                    if( periodX && hasSaturated(xy, bw*2) )
+                    {
+                        for( int x1 = 0; x1 < bw; x1++ )
+                        {
+                            double W = W0 + M[6]*x1;
+                            W = W ? INTER_TAB_SIZE/W : 0;
+                            const double fX = std::max((double)INT_MIN, std::min((double)INT_MAX, (X0 + M[0]*x1)*W));
+                            const double fY = std::max((double)INT_MIN, std::min((double)INT_MAX, (Y0 + M[3]*x1)*W));
+                            xy[x1*2] = reduceToShort(saturate_cast<int>(fX) >> INTER_BITS, periodX);
+                            xy[x1*2+1] = reduceToShort(saturate_cast<int>(fY) >> INTER_BITS, periodY);
+                        }
+                    }
                 }
 
                 Mat _matA(bh, bw, CV_16U, A);
