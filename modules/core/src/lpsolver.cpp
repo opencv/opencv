@@ -39,9 +39,11 @@
 //
 //M*/
 #include "precomp.hpp"
+#include <cfloat>
 #include <climits>
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 #define dprintf(x)
 #define print_matrix(x)
@@ -82,12 +84,15 @@ static void print_simplex_state(const Mat& c,const Mat& b,double v,const std::ve
  * @return SOLVELP_UNFEASIBLE if problem is unfeasible, SOLVELP_LOST if the auxiliary variable of Phase I
  cannot be pivoted out of the basis, 0 if feasible.
 */
-static int initialize_simplex(Mat_<double>& c, Mat_<double>& b,double& v,vector<int>& N,vector<int>& B,vector<unsigned int>& indexToRow);
-static inline void pivot(Mat_<double>& c,Mat_<double>& b,double& v,vector<int>& N,vector<int>& B,int leaving_index,
-        int entering_index,vector<unsigned int>& indexToRow);
+static int initialize_simplex(Mat_<double>& c, Mat_<double>& b, Mat_<double>& errC, Mat_<double>& errB,
+        double& v, vector<int>& N, vector<int>& B, vector<unsigned int>& indexToRow);
+static inline void pivot(Mat_<double>& c, Mat_<double>& b, Mat_<double>& errC, Mat_<double>& errB,
+        double& v, vector<int>& N, vector<int>& B, int leaving_index,
+        int entering_index, vector<unsigned int>& indexToRow);
 /**@return SOLVELP_UNBOUNDED means the problem is unbdd, SOLVELP_MULTI means multiple solutions, SOLVELP_SINGLE means one solution.
  */
-static int inner_simplex(Mat_<double>& c, Mat_<double>& b,double& v,vector<int>& N,vector<int>& B,vector<unsigned int>& indexToRow);
+static int inner_simplex(Mat_<double>& c, Mat_<double>& b, Mat_<double>& errC, Mat_<double>& errB,
+        double& v, vector<int>& N, vector<int>& B, vector<unsigned int>& indexToRow);
 static void swap_columns(Mat_<double>& A,int col1,int col2);
 #define SWAP(type,a,b) {type tmp=(a);(a)=(b);(b)=tmp;}
 
@@ -109,7 +114,9 @@ int solveLP(InputArray Func_, InputArray Constr_, OutputArray z_, double constr_
 
     //copy arguments for we will shall modify them
     Mat_<double> bigC=Mat_<double>(1,(Func.rows==1?Func.cols:Func.rows)+1),
-        bigB=Mat_<double>(Constr.rows,Constr.cols+1);
+        bigB=Mat_<double>(Constr.rows,Constr.cols+1),
+        bigErrC(bigC.size(), 0.0),
+        bigErrB(bigB.size(), 0.0);
     if(Func.rows==1){
         Func.convertTo(bigC.colRange(1,bigC.cols),CV_64FC1);
     }else{
@@ -121,14 +128,16 @@ int solveLP(InputArray Func_, InputArray Constr_, OutputArray z_, double constr_
     vector<int> N,B;
     vector<unsigned int> indexToRow;
 
-    int res=initialize_simplex(bigC,bigB,v,N,B,indexToRow);
+    int res=initialize_simplex(bigC,bigB,bigErrC,bigErrB,v,N,B,indexToRow);
     if(res!=0){
         return res;
     }
     Mat_<double> c=bigC.colRange(1,bigC.cols),
-        b=bigB.colRange(1,bigB.cols);
+        b=bigB.colRange(1,bigB.cols),
+        errC=bigErrC.colRange(1,bigErrC.cols),
+        errB=bigErrB.colRange(1,bigErrB.cols);
 
-    if((res=inner_simplex(c,b,v,N,B,indexToRow))==SOLVELP_UNBOUNDED){
+    if((res=inner_simplex(c,b,errC,errB,v,N,B,indexToRow))==SOLVELP_UNBOUNDED){
         return SOLVELP_UNBOUNDED;
     }
 
@@ -164,21 +173,111 @@ int solveLP(InputArray Func, InputArray Constr, OutputArray z)
     return solveLP(Func, Constr, z, 1e-12);
 }
 
-// Returns x, or exactly 0 when x is only rounding noise: |x| < 16*DBL_EPSILON*scale, where scale is
-// the magnitude of the terms x was computed from. The simplex logic compares tableau entries with
-// exactly 0, so the noise that a cancellation leaves behind would be taken as a real value.
-// The threshold is a few ulps, so a small but real difference is kept. The comparison is strict, so
-// an infinite right-hand side stays infinite.
-static inline double snap_zero(double x,double scale){
-    return std::abs(x)<16*DBL_EPSILON*scale?0.0:x;
+// Error-free-transformation helpers tracking an upper bound on accumulated rounding error per
+// tableau entry. Operations that are exact in IEEE-754 leave err == 0.
+static inline double inflate_err(double e){
+    if(e <= 0.0)
+        return 0.0;
+    return std::max(e * (1.0 + 4.0 * DBL_EPSILON), e + 4.0 * std::numeric_limits<double>::denorm_min());
 }
 
-// Returns a-b, snapped to 0 relative to the operands.
-static inline double sub_snap_zero(double a,double b){
-    return snap_zero(a-b,std::max(std::abs(a),std::abs(b)));
+// Returns |x*y + z|, guarding against std::fma underflowing a nonzero residual to 0 below 2^-969.
+static inline double fma_residual_abs(double x, double y, double z){
+    double r = std::abs(std::fma(x, y, z));
+    if(r == 0.0 && x != 0.0 && y != 0.0 && std::abs(z) < 2.0 * (DBL_MIN / DBL_EPSILON)){
+        if(z == 0.0)
+            return std::numeric_limits<double>::denorm_min();
+        // |x*y| ~= |z| < 2^-969 implies min(|x|, |y|) < 2^-484, so scaling by 2^120 cannot
+        // overflow while lifting any nonzero product residual well above denorm_min().
+        double sx = x, sy = y;
+        if(std::abs(sx) <= std::abs(sy))
+            sx = std::ldexp(sx, 120);
+        else
+            sy = std::ldexp(sy, 120);
+        if(std::fma(sx, sy, std::ldexp(z, 120)) != 0.0)
+            return std::numeric_limits<double>::denorm_min();
+    }
+    return r;
 }
 
-static int initialize_simplex(Mat_<double>& c, Mat_<double>& b,double& v,vector<int>& N,vector<int>& B,vector<unsigned int>& indexToRow){
+static inline double add_with_err(double a, double ea, double b, double eb, double& err){
+    double s = a + b;
+    if(!std::isfinite(s)){
+        err = 0.0;
+        return s;
+    }
+    if(!std::isfinite(ea) || !std::isfinite(eb)){
+        err = std::numeric_limits<double>::infinity();
+        return s;
+    }
+    double u = s - a;
+    double r = (std::isfinite(u) && std::isfinite(s - u))
+        ? std::abs((a - (s - u)) + (b - u))
+        : 0.5 * DBL_EPSILON * std::abs(s);
+    err = inflate_err(ea + eb + r);
+    return s;
+}
+
+static inline double mul_with_err(double a, double ea, double b, double eb, double& err){
+    double p = a * b;
+    if(!std::isfinite(p) || (a == 0.0 && ea == 0.0) || (b == 0.0 && eb == 0.0)){
+        err = 0.0;
+        return p;
+    }
+    if(!std::isfinite(ea) || !std::isfinite(eb)){
+        err = std::numeric_limits<double>::infinity();
+        return p;
+    }
+    double r = fma_residual_abs(a, b, -p);
+    bool inexact = (r > 0.0) || (ea > 0.0 && b != 0.0) || (eb > 0.0 && a != 0.0) || (ea > 0.0 && eb > 0.0);
+    err = inflate_err(std::abs(a) * eb + std::abs(b) * ea + ea * eb + r);
+    if(inexact && err == 0.0)
+        err = std::numeric_limits<double>::denorm_min();
+    return p;
+}
+
+static inline double div_with_err(double a, double ea, double b, double eb, double& err){
+    double q = a / b;
+    if(!std::isfinite(q) || !std::isfinite(a) || !std::isfinite(b)){
+        err = 0.0;
+        return q;
+    }
+    double ay = std::abs(b);
+    if(!std::isfinite(ea) || !std::isfinite(eb) || eb >= ay){
+        err = std::numeric_limits<double>::infinity();
+        return q;
+    }
+    double r = fma_residual_abs(-q, b, a);
+    bool inexact = (ea > 0.0) || (eb > 0.0 && q != 0.0) || (r > 0.0);
+    err = inflate_err((ea + std::abs(q) * eb + r) / (ay - eb));
+    if(inexact && err == 0.0)
+        err = std::numeric_limits<double>::denorm_min();
+    return q;
+}
+
+// Returns x, or exactly 0 when |x| lies within its tracked rounding-error bound (capped at
+// 16*DBL_EPSILON*scale so ill-conditioned pivots cannot erase large entries). Entries obtained
+// solely by exact arithmetic have err == 0 and are never snapped, keeping genuine tiny residuals
+// such as 2^-49 or 2^-52 intact. When scale > 0 and x is snapped (including cancellation landing
+// on 0.0), err is reset to 0 relative to the snapped structural zero.
+static inline double snap_zero(double x, double& err, double scale){
+    if(std::isfinite(x) && err > 0.0 && scale > 0.0 && (std::isfinite(err) || std::isfinite(scale))){
+        double lim = std::min(err, 16.0 * DBL_EPSILON * scale);
+        if(std::abs(x) <= lim){
+            err = 0.0;
+            return 0.0;
+        }
+    }
+    return x;
+}
+
+static inline double sub_snap_zero(double a, double ea, double b, double eb, double& err){
+    double diff = add_with_err(a, ea, -b, eb, err);
+    return snap_zero(diff, err, std::max(std::abs(a), std::abs(b)));
+}
+
+static int initialize_simplex(Mat_<double>& c, Mat_<double>& b, Mat_<double>& errC, Mat_<double>& errB,
+        double& v, vector<int>& N, vector<int>& B, vector<unsigned int>& indexToRow){
     N.resize(c.cols);
     N[0]=0;
     for (std::vector<int>::iterator it = N.begin()+1 ; it != N.end(); ++it){
@@ -225,11 +324,11 @@ static int initialize_simplex(Mat_<double>& c, Mat_<double>& b,double& v,vector<
     print_simplex_state(c,b,v,N,B);
 
     dprintf(("\tWE MAKE PIVOT\n"));
-    pivot(c,b,v,N,B,k,0,indexToRow);
+    pivot(c,b,errC,errB,v,N,B,k,0,indexToRow);
 
     print_simplex_state(c,b,v,N,B);
 
-    inner_simplex(c,b,v,N,B,indexToRow);
+    inner_simplex(c,b,errC,errB,v,N,B,indexToRow);
 
     dprintf(("\tAFTER INNER_SIMPLEX\n"));
     print_simplex_state(c,b,v,N,B);
@@ -247,10 +346,10 @@ static int initialize_simplex(Mat_<double>& c, Mat_<double>& b,double& v,vector<
                 entering_index=j;
             }
         }
-        if(b(iterator_offset,entering_index)==0){
+        if(!(std::abs(b(iterator_offset,entering_index))>0)){
             return SOLVELP_LOST;
         }
-        pivot(c,b,v,N,B,iterator_offset,entering_index,indexToRow);
+        pivot(c,b,errC,errB,v,N,B,iterator_offset,entering_index,indexToRow);
     }
 
     vector<int>::iterator iterator;
@@ -261,29 +360,37 @@ static int initialize_simplex(Mat_<double>& c, Mat_<double>& b,double& v,vector<
         SWAP(int,indexToRow[*iterator],indexToRow[0]);
         swap_columns(c,iterator_offset,0);
         swap_columns(b,iterator_offset,0);
+        swap_columns(errC,iterator_offset,0);
+        swap_columns(errB,iterator_offset,0);
     }
 
     dprintf(("after swaps\n"));
     print_simplex_state(c,b,v,N,B);
 
     //start from 1, because we ignore x_0
-    //each coefficient is a sum of terms: snap it once, relative to the sum of their absolute values
+    //each coefficient is a sum of terms: snap it once against its tracked error and term magnitudes
     c=0;
+    errC=0;
     v=0;
     Mat_<double> abs_sum(1,c.cols,0.0);
     for(int I=1;I<old_c.cols;I++){
         if(indexToRow[I]<nsize){
             dprintf(("I=%d from nonbasic\n",I));
             int iterator_offset=indexToRow[I];
-            c(0,iterator_offset)+=old_c(0,I);
+            double outErr=0.0;
+            c(0,iterator_offset)=add_with_err(c(0,iterator_offset),errC(0,iterator_offset),old_c(0,I),0.0,outErr);
+            errC(0,iterator_offset)=outErr;
             abs_sum(0,iterator_offset)+=std::abs(old_c(0,I));
             print_matrix(c);
         }else{
             dprintf(("I=%d from basic\n",I));
             int iterator_offset=indexToRow[I]-nsize;
             for(int j=0;j<c.cols;j++){
-                double term=old_c(0,I)*b(iterator_offset,j);
-                c(0,j)-=term;
+                double termErr=0.0;
+                double term=mul_with_err(old_c(0,I),0.0,b(iterator_offset,j),errB(iterator_offset,j),termErr);
+                double outErr=0.0;
+                c(0,j)=add_with_err(c(0,j),errC(0,j),-term,termErr,outErr);
+                errC(0,j)=outErr;
                 abs_sum(0,j)+=std::abs(term);
             }
             v+=old_c(0,I)*b(iterator_offset,b.cols-1);
@@ -291,7 +398,7 @@ static int initialize_simplex(Mat_<double>& c, Mat_<double>& b,double& v,vector<
         }
     }
     for(int j=0;j<c.cols;j++){
-        c(0,j)=snap_zero(c(0,j),abs_sum(0,j));
+        c(0,j)=snap_zero(c(0,j),errC(0,j),abs_sum(0,j));
     }
 
     dprintf(("after restore\n"));
@@ -304,7 +411,8 @@ static int initialize_simplex(Mat_<double>& c, Mat_<double>& b,double& v,vector<
     return 0;
 }
 
-static int inner_simplex(Mat_<double>& c, Mat_<double>& b,double& v,vector<int>& N,vector<int>& B,vector<unsigned int>& indexToRow){
+static int inner_simplex(Mat_<double>& c, Mat_<double>& b, Mat_<double>& errC, Mat_<double>& errB,
+        double& v, vector<int>& N, vector<int>& B, vector<unsigned int>& indexToRow){
 
     for(;;){
         MatIterator_<double> pos_ptr;
@@ -354,7 +462,7 @@ static int inner_simplex(Mat_<double>& c, Mat_<double>& b,double& v,vector<int>&
         }
         dprintf(("the tightest constraint is in row %d with %g\n",l,min));
 
-        pivot(c,b,v,N,B,l,e,indexToRow);
+        pivot(c,b,errC,errB,v,N,B,l,e,indexToRow);
 
         dprintf(("objective, v=%g\n",v));
         print_matrix(c);
@@ -367,38 +475,52 @@ static int inner_simplex(Mat_<double>& c, Mat_<double>& b,double& v,vector<int>&
     }
 }
 
-static inline void pivot(Mat_<double>& c,Mat_<double>& b,double& v,vector<int>& N,vector<int>& B,
-        int leaving_index,int entering_index,vector<unsigned int>& indexToRow){
+static inline void pivot(Mat_<double>& c, Mat_<double>& b, Mat_<double>& errC, Mat_<double>& errB,
+        double& v, vector<int>& N, vector<int>& B,
+        int leaving_index, int entering_index, vector<unsigned int>& indexToRow){
     double Coef=b(leaving_index,entering_index);
+    double CoefErr=errB(leaving_index,entering_index);
     for(int i=0;i<b.cols;i++){
+        double outErr=0.0;
         if(i==entering_index){
-            b(leaving_index,i)=1/Coef;
+            b(leaving_index,i)=div_with_err(1.0,0.0,Coef,CoefErr,outErr);
         }else{
-            b(leaving_index,i)/=Coef;
+            b(leaving_index,i)=div_with_err(b(leaving_index,i),errB(leaving_index,i),Coef,CoefErr,outErr);
         }
+        errB(leaving_index,i)=outErr;
     }
 
     for(int i=0;i<b.rows;i++){
         if(i!=leaving_index){
             double coef=b(i,entering_index);
+            double coefErr=errB(i,entering_index);
             for(int j=0;j<b.cols;j++){
+                double outErr=0.0;
                 if(j==entering_index){
-                    b(i,j)=-coef*b(leaving_index,j);
+                    b(i,j)=mul_with_err(-coef,coefErr,b(leaving_index,j),errB(leaving_index,j),outErr);
                 }else{
-                    b(i,j)=sub_snap_zero(b(i,j),coef*b(leaving_index,j));
+                    double prodErr=0.0;
+                    double prod=mul_with_err(coef,coefErr,b(leaving_index,j),errB(leaving_index,j),prodErr);
+                    b(i,j)=sub_snap_zero(b(i,j),errB(i,j),prod,prodErr,outErr);
                 }
+                errB(i,j)=outErr;
             }
         }
     }
 
     //objective function
     Coef=c(0,entering_index);
+    CoefErr=errC(0,entering_index);
     for(int i=0;i<(b.cols-1);i++){
+        double outErr=0.0;
         if(i==entering_index){
-            c(0,i)=-Coef*b(leaving_index,i);
+            c(0,i)=mul_with_err(-Coef,CoefErr,b(leaving_index,i),errB(leaving_index,i),outErr);
         }else{
-            c(0,i)=sub_snap_zero(c(0,i),Coef*b(leaving_index,i));
+            double prodErr=0.0;
+            double prod=mul_with_err(Coef,CoefErr,b(leaving_index,i),errB(leaving_index,i),prodErr);
+            c(0,i)=sub_snap_zero(c(0,i),errC(0,i),prod,prodErr,outErr);
         }
+        errC(0,i)=outErr;
     }
     dprintf(("v was %g\n",v));
     v+=Coef*b(leaving_index,b.cols-1);

@@ -257,9 +257,11 @@ TEST(Core_LPSolver, near_parallel_constraints_large_coefficients)
     ASSERT_LT(cvtest::norm(z, etalon_z, cv::NORM_L1), 1e-6);
 }
 
-TEST(Core_LPSolver, near_parallel_constraints_unit_coefficients)
+typedef testing::TestWithParam<int> Core_LPSolver_NearParallelUnit;
+
+TEST_P(Core_LPSolver_NearParallelUnit, exact_bound_preserved)
 {
-    const double K = std::ldexp(1., 42);
+    const double K = std::ldexp(1., GetParam());
     Mat A = cv::Mat_<double>({2, 1}, {1., 1.});
     Mat B = cv::Mat_<double>({2, 3}, {
          1.,       -1., 1.,
@@ -269,6 +271,78 @@ TEST(Core_LPSolver, near_parallel_constraints_unit_coefficients)
     ASSERT_EQ(SOLVELP_SINGLE, cv::solveLP(A, B, z));
     Mat etalon_z = cv::Mat_<double>({2, 1}, {K + 1, K});
     ASSERT_LT(cvtest::norm(z, etalon_z, cv::NORM_L1), 1.);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_LPSolver_NearParallelUnit, testing::Values(42, 49, 51, 52));
+
+// Even after an inexact division (-1/3), the accumulated rounding error is ~0.5*DBL_EPSILON,
+// strictly smaller than the genuine 2^-49 bound, and the optimum (2^49 + 1, 3*2^49) is exact.
+// Allow 5% relative error in case a compiler contracts b(i,j) - coef*b(l,j) with FMA: the
+// 2^-54 / 3 rounding of -1/3 (2^-54 after multiplying by -3) shifts the 2^-49 residual by 1/32
+// (~3.03% change in z), while a fixed 16*DBL_EPSILON threshold returns SOLVELP_UNBOUNDED.
+TEST(Core_LPSolver, near_parallel_constraints_inexact_pivot)
+{
+    const double K = std::ldexp(1., 49);
+    Mat A = cv::Mat_<double>({2, 1}, {1., 1.});
+    Mat B = cv::Mat_<double>({2, 3}, {
+         3.,       -1., 3.,
+        -3., 1 + 1 / K, 0.
+    });
+    Mat z;
+    ASSERT_EQ(SOLVELP_SINGLE, cv::solveLP(A, B, z));
+    Mat etalon_z = cv::Mat_<double>({2, 1}, {K + 1, 3 * K});
+    ASSERT_LT(cvtest::norm(z, etalon_z, cv::NORM_L1), 0.05 * cvtest::norm(etalon_z, cv::NORM_L1));
+}
+
+// Exact operations scaled down to DBL_MIN stay exact (err == 0) and keep a 2^-52 bound intact.
+TEST(Core_LPSolver, near_parallel_constraints_dbl_min_scaled)
+{
+    const double K = std::ldexp(1., 52);
+    Mat A = cv::Mat_<double>({2, 1}, {1., 1.});
+    Mat B = cv::Mat_<double>({2, 3}, {
+        DBL_MIN, -DBL_MIN, DBL_MIN,
+            -1., 1 + 1 / K, 0.
+    });
+    Mat z;
+    ASSERT_EQ(SOLVELP_SINGLE, cv::solveLP(A, B, z));
+    Mat etalon_z = cv::Mat_<double>({2, 1}, {K + 1, K});
+    ASSERT_LT(cvtest::norm(z, etalon_z, cv::NORM_L1), 1.);
+}
+
+// A cancellation landing on exact 0.0 resets its error bound just like 0 < |x| <= lim, so a
+// later large pivot does not inflate stale error into the exact 2^-49 bound of another row.
+TEST(Core_LPSolver, exact_bound_after_exact_zero_cancellation)
+{
+    const double K = std::ldexp(1., 49);
+    const double S = std::ldexp(1., 50);
+    Mat A = cv::Mat_<double>({4, 1}, {1., 1., 1., 1.});
+    Mat B = cv::Mat_<double>({4, 5}, {
+         3.,  0.,       -1.,        0., 0.,
+        -3.,  1.,        1.,        0., 0.,
+         0., -S,         1.,       -1., 1.,
+         0.,  0.,       -1., 1 + 1 / K, 0.
+    });
+    Mat z;
+    ASSERT_EQ(SOLVELP_SINGLE, cv::solveLP(A, B, z));
+    EXPECT_NEAR(K + 1, z.at<double>(2), 1.);
+    EXPECT_NEAR(K, z.at<double>(3), 1.);
+}
+
+// When an ill-conditioned pivot saturates err to +inf, snapping clamps smoothly to 16*DBL_EPSILON*scale
+// instead of disabling snapping and turning a bounded SOLVELP_MULTI problem into SOLVELP_UNBOUNDED.
+// The auxiliary column t separates 0 - (-3)*fl(-1/3) so the rounding path is FMA-invariant.
+TEST(Core_LPSolver, bounded_multi_after_saturated_err)
+{
+    const double eps47 = std::ldexp(1., -47);
+    Mat A = cv::Mat_<double>({5, 1}, {3., 3., 2997., -2976., -14336.});
+    Mat B = cv::Mat_<double>({4, 6}, {
+         3.,  0.,       -1.,             0.,  0., 0.,
+        -3.,  1.,        0.,             0.,  0., 0.,
+         0., -1., 1 + eps47,         -eps47,  0., 0.,
+         0.,  0.,        1., -(1 - 25. / 2048), -7., 1.
+    });
+    Mat z;
+    ASSERT_EQ(SOLVELP_MULTI, cv::solveLP(A, B, z));
 }
 
 }} // namespace
