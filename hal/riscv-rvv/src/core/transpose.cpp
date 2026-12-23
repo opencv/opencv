@@ -283,16 +283,16 @@ static void transpose2d_32sC2(const uchar *src_data, size_t src_step, uchar *dst
 using Transpose2dFunc = void (*)(const uchar*, size_t, uchar*, size_t, int, int);
 int transpose2d(const uchar* src_data, size_t src_step, uchar* dst_data, size_t dst_step,
                 int src_width, int src_height, int element_size) {
-    if (src_data == dst_data) {
+    if (src_data == dst_data || element_size <= 0) {
         return CV_HAL_ERROR_NOT_IMPLEMENTED;
     }
 
-    if (element_size == 6 || element_size == 12) {
-        size_t alignment_mask = element_size == 6 ? 1 : 3;
-        if ((reinterpret_cast<std::uintptr_t>(src_data) | reinterpret_cast<std::uintptr_t>(dst_data) |
-             src_step | dst_step) & alignment_mask) {
-            return CV_HAL_ERROR_NOT_IMPLEMENTED;
-        }
+    // Three-channel kernels access individual channels, the others access whole pixels.
+    const size_t alignment = element_size % 3 == 0 ? element_size / 3 : element_size;
+    if (src_step % alignment != 0 || dst_step % alignment != 0 ||
+        reinterpret_cast<std::uintptr_t>(src_data) % alignment != 0 ||
+        reinterpret_cast<std::uintptr_t>(dst_data) % alignment != 0) {
+        return CV_HAL_ERROR_NOT_IMPLEMENTED;
     }
 
     static Transpose2dFunc tab[] = {
