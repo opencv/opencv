@@ -7180,12 +7180,10 @@ CV_ALWAYS_INLINE void warpLinearPairs(const T *const *taps, T *dst, int cn, floa
     const v_float32 alpha = vx_setall_f32(alpha_), beta = vx_setall_f32(beta_);
     const int rest = cn % step;
     bool rest_scalar = false;
-    T tail = T();
 #if CV_SIMD128
     // an overlapping store of a whole register for one channel costs more than the channel
     if (rest == 1) {
         rest_scalar = true;
-        tail = warpInterpChannel(taps, cn - 1, alpha_, beta_);
     }
 #endif
     const bool rest_one = !rest_scalar && rest != 0 && rest <= vlanes;
@@ -7200,7 +7198,10 @@ CV_ALWAYS_INLINE void warpLinearPairs(const T *const *taps, T *dst, int cn, floa
         warpStorePair(dst + c, r0, r1);
     }
     if (rest_scalar) {
-        dst[cn - 1] = tail;
+#if CV_SIMD128
+        // read after the stores: they stop short of the last channel
+        dst[cn - 1] = warpInterpChannel(taps, cn - 1, alpha_, beta_);
+#endif
     } else if (rest_one) {
         warpStoreOne(dst + cn - vlanes, last0);
     } else if (rest != 0) {
@@ -7374,6 +7375,14 @@ CV_ALWAYS_INLINE void warpLinearPixel(const T *const *taps, T *dst, int cn, floa
 }
 #endif
 
+// a lambda the compiler must inline: called out of line it reloads what it captures after
+// every store of an 8-bit pixel
+#if defined __GNUC__
+#define CV_WARP_INLINE_LAMBDA __attribute__((always_inline))
+#else
+#define CV_WARP_INLINE_LAMBDA
+#endif
+
 // 2 channels or more than 4. Computes the source coordinates and interpolates with the
 // same operations as the C1/C3/C4 kernels above, so that a channel gets the same value
 // in every layout. BORDER_REPLICATE has its own instantiation: clamping the coordinates in the
@@ -7401,8 +7410,13 @@ void warpLinearGeneric(const T *src, size_t srcstep, int srcrows, int srccols,
     const int border_type_y = !skip_outside && srcrows <= 1 ? BORDER_REPLICATE : border_type;
 
     // The destination is traversed in tiles: with many channels the source rows that a
-    // whole destination row crosses under a rotation do not stay in the cache.
-    const Size tile_size(64, 32);
+    // whole destination row crosses under a rotation do not stay in the cache. With more
+    // than 2 channels the coordinates of a tile are computed before its pixels: computing
+    // them between the source reads costs time and makes the CPU read more of the source.
+    // 2 channels read little per pixel, and interpolate a batch as soon as its
+    // coordinates are known.
+    const bool interleave = cn == 2;
+    const Size tile_size(64, interleave ? 32 : 128);
     auto worker = [&](const Range &r) {
         CV_INSTRUMENT_REGION();
         // Local copies: a store of an 8-bit pixel may alias anything, so the compiler would
@@ -7475,189 +7489,254 @@ void warpLinearGeneric(const T *src, size_t srcstep, int srcrows, int srccols,
                  inner_rows = vx_setall_u32(std::max(from_rows - 1, 0));
 #endif
 
+        const int tile_area = tile_width*tile_size.height;
+        AutoBuffer<int> int_buf(2*tile_area);
+        AutoBuffer<float> float_buf(2*tile_area);
+        int *const tile_ix = int_buf.data(), *const tile_iy = tile_ix + tile_area;
+        float *const tile_alpha = float_buf.data(), *const tile_beta = tile_alpha + tile_area;
+
+        // The pixels of a batch, from the top-left taps and the weights, and a single pixel.
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+        auto pixelBatch = [&](int x, const v_int32 &src_ix0, const v_int32 &src_iy0, const v_int32 &src_ix1,
+                              const v_int32 &src_iy1, const v_float32 &src_x0, const v_float32 &src_y0,
+                              const v_float32 &src_x1, const v_float32 &src_y1, T *dstptr) CV_WARP_INLINE_LAMBDA {
+            int src_ix[max_uf], src_iy[max_uf];
+            vx_store(src_ix, src_ix0);
+            vx_store(src_iy, src_iy0);
+            vx_store(src_ix + vlanes_32, src_ix1);
+            vx_store(src_iy + vlanes_32, src_iy1);
+
+            if (skip_outside) {
+                int i = 0;
+                while (i < uf && outside(src_ix[i], src_iy[i])) {
+                    i++;
+                }
+                if (i == uf) {
+                    if (border_type == BORDER_CONSTANT) {
+                        for (i = 0; i < uf; i++) {
+                            std::copy_n(border, channels, dstptr + (x + i)*(size_t)channels);
+                        }
+                    }
+                    return;
+                }
+            }
+
+            const bool inner = v_check_all(v_and(
+                v_and(v_lt(v_reinterpret_as_u32(src_ix0), inner_cols), v_lt(v_reinterpret_as_u32(src_iy0), inner_rows)),
+                v_and(v_lt(v_reinterpret_as_u32(src_ix1), inner_cols), v_lt(v_reinterpret_as_u32(src_iy1), inner_rows))));
+
+            const T *taps[4];
+            if (channels == 2) {
+                // load the taps, then interpolate all pixels of the batch at once
+                v_float32 a00, b00, c00, d00, a01, b01, c01, d01, a10, b10, c10, d10, a11, b11, c11, d11;
+                if (inner && int_offsets) {
+                    const v_int32 vstep = vx_setall_s32(static_cast<int>(from_step));
+                    int ofs[max_uf];
+                    vx_store(ofs, v_add(v_mul(src_iy0, vstep), v_add(src_ix0, src_ix0)));
+                    vx_store(ofs + vlanes_32, v_add(v_mul(src_iy1, vstep), v_add(src_ix1, src_ix1)));
+                    warpLoadPairs(from, ofs, a00, b00, c00, d00);
+                    warpLoadPairs(from + 2, ofs, a01, b01, c01, d01);
+                    warpLoadPairs(from + from_step, ofs, a10, b10, c10, d10);
+                    warpLoadPairs(from + from_step + 2, ofs, a11, b11, c11, d11);
+                } else {
+                    T pixels[4][max_uf*2];
+                    for (int i = 0; i < uf; i++) {
+                        fetch(src_ix[i], src_iy[i], dstptr + (x + i)*2, taps);
+                        for (int k = 0; k < 4; k++) {
+                            memcpy(pixels[k] + i*2, taps[k], 2*sizeof(T));
+                        }
+                    }
+                    auto load = [&](const T *p, v_float32 &a, v_float32 &b, v_float32 &c, v_float32 &d) {
+                        a = warpLoadF32(p);
+                        b = warpLoadF32(p + vlanes_32);
+                        c = warpLoadF32(p + 2*vlanes_32);
+                        d = warpLoadF32(p + 3*vlanes_32);
+                    };
+                    load(pixels[0], a00, b00, c00, d00);
+                    load(pixels[1], a01, b01, c01, d01);
+                    load(pixels[2], a10, b10, c10, d10);
+                    load(pixels[3], a11, b11, c11, d11);
+                }
+                // both channels of a pixel take its alpha and beta
+                v_float32 alpha0, alpha1, alpha2, alpha3, beta0, beta1, beta2, beta3;
+                v_zip(src_x0, src_x0, alpha0, alpha1);
+                v_zip(src_x1, src_x1, alpha2, alpha3);
+                v_zip(src_y0, src_y0, beta0, beta1);
+                v_zip(src_y1, src_y1, beta2, beta3);
+                warpStorePair(dstptr + x*2,
+                              warpLerp(a00, v_sub(a01, a00), a10, v_sub(a11, a10), alpha0, beta0),
+                              warpLerp(b00, v_sub(b01, b00), b10, v_sub(b11, b10), alpha1, beta1));
+                warpStorePair(dstptr + x*2 + uf,
+                              warpLerp(c00, v_sub(c01, c00), c10, v_sub(c11, c10), alpha2, beta2),
+                              warpLerp(d00, v_sub(d01, d00), d10, v_sub(d11, d10), alpha3, beta3));
+            } else {
+                float alpha[max_uf], beta[max_uf];
+                vx_store(alpha, src_x0);
+                vx_store(alpha + vlanes_32, src_x1);
+                vx_store(beta, src_y0);
+                vx_store(beta + vlanes_32, src_y1);
+                for (int i = 0; i < uf; i++) {
+                    T *dstpix = dstptr + (x + i)*(size_t)channels;
+                    if (inner) {
+                        fetchInner(src_ix[i], src_iy[i], taps);
+                    } else {
+                        fetch(src_ix[i], src_iy[i], dstpix, taps);
+                    }
+                    warpLinearPixel(taps, dstpix, channels, alpha[i], beta[i]);
+                }
+            }
+        };
+#endif
+        auto pixelSingle = [&](int x, int at, T *dstptr) CV_WARP_INLINE_LAMBDA {
+            const int ix = tile_ix[at], iy = tile_iy[at];
+            const float sx = tile_alpha[at], sy = tile_beta[at];
+
+            T *dstpix = dstptr + x*(size_t)channels;
+            if (skip_outside && outside(ix, iy)) {
+                if (border_type == BORDER_CONSTANT) {
+                    std::copy_n(border, channels, dstpix);
+                }
+                return;
+            }
+            const T *taps[4];
+            fetch(ix, iy, dstpix, taps);
+            for (int c = 0; c < channels; c++) {
+                WT p00 = taps[0][c], p01 = taps[1][c], p10 = taps[2][c], p11 = taps[3][c];
+                float v0 = p00 + sx*(p01 - p00);
+                float v1 = p10 + sx*(p11 - p10);
+                v0 += sy*(v1 - v0);
+                dstpix[c] = saturate_cast<T>(v0);
+            }
+        };
+
         for (int band = r.start; band < r.end; band += tile_size.height)
-        for (int x_begin = 0; x_begin < dstcols; x_begin += tile_width)
-        for (int y = band, y_end = std::min(band + tile_size.height, r.end),
-                 x_end = std::min(x_begin + tile_width, dstcols); y < y_end; y++) {
-            T *dstptr = dst + y*dststep;
-            const float *sx_data = M_rows == 0 ? map1 + y*map1step : nullptr;
-            const float *sy_data = M_rows == 0 && !interleaved ? map2 + y*map2step : nullptr;
-            int x = x_begin;
+        for (int x_begin = 0; x_begin < dstcols; x_begin += tile_width) {
+            const int y_end = std::min(band + tile_size.height, r.end),
+                      x_end = std::min(x_begin + tile_width, dstcols);
+            for (int y = band; y < y_end; y++) {
+                // the buffers are indexed by the destination column
+                const int row = (y - band)*tile_width - x_begin;
+                T *dstptr = dst + y*dststep;
+                const float *sx_data = M_rows == 0 ? map1 + y*map1step : nullptr;
+                const float *sy_data = M_rows == 0 && !interleaved ? map2 + y*map2step : nullptr;
+                int x = x_begin;
 
 #if (CV_SIMD || CV_SIMD_SCALABLE)
-            CV_WARPPERSPECTIVE_VECTOR_COMPUTE_MAPPED_COORD1();
-            dst_x0 = v_add(dst_x0, vx_setall_f32(float(x_begin)));
-            dst_x1 = v_add(dst_x1, vx_setall_f32(float(x_begin)));
-            v_float32 dst_y = vx_setall_f32(float(y));
+                CV_WARPPERSPECTIVE_VECTOR_COMPUTE_MAPPED_COORD1();
+                dst_x0 = v_add(dst_x0, vx_setall_f32(float(x_begin)));
+                dst_x1 = v_add(dst_x1, vx_setall_f32(float(x_begin)));
+                v_float32 dst_y = vx_setall_f32(float(y));
 
-            for (; x <= x_end - uf; x += uf) {
-                v_float32 src_x0, src_y0, src_x1, src_y1;
-                if (M_rows != 0) {
-                    src_x0 = v_fma(M0, dst_x0, M_x);
-                    src_y0 = v_fma(M3, dst_x0, M_y);
-                    src_x1 = v_fma(M0, dst_x1, M_x);
-                    src_y1 = v_fma(M3, dst_x1, M_y);
-                    if (M_rows == 3) {
-                        v_float32 src_w0 = v_fma(M6, dst_x0, M_w),
-                                  src_w1 = v_fma(M6, dst_x1, M_w);
-                        src_x0 = v_div(src_x0, src_w0);
-                        src_y0 = v_div(src_y0, src_w0);
-                        src_x1 = v_div(src_x1, src_w1);
-                        src_y1 = v_div(src_y1, src_w1);
-                    }
-                } else {
-                    if (interleaved) {
-                        v_load_deinterleave(sx_data + 2*x, src_x0, src_y0);
-                        v_load_deinterleave(sx_data + 2*(x + vlanes_32), src_x1, src_y1);
-                    } else {
-                        src_x0 = vx_load(sx_data + x);
-                        src_y0 = vx_load(sy_data + x);
-                        src_x1 = vx_load(sx_data + x + vlanes_32);
-                        src_y1 = vx_load(sy_data + x + vlanes_32);
-                    }
-                    if (relative) {
-                        src_x0 = v_add(src_x0, dst_x0);
-                        src_y0 = v_add(src_y0, dst_y);
-                        src_x1 = v_add(src_x1, dst_x1);
-                        src_y1 = v_add(src_y1, dst_y);
-                    }
-                }
-                dst_x0 = v_add(dst_x0, delta);
-                dst_x1 = v_add(dst_x1, delta);
-                CV_WARP_VECTOR_LINEAR_COMPUTE_COORD()
-
-                int src_ix[max_uf], src_iy[max_uf];
-                vx_store(src_ix, src_ix0);
-                vx_store(src_iy, src_iy0);
-                vx_store(src_ix + vlanes_32, src_ix1);
-                vx_store(src_iy + vlanes_32, src_iy1);
-
-                if (skip_outside) {
-                    int i = 0;
-                    while (i < uf && outside(src_ix[i], src_iy[i])) {
-                        i++;
-                    }
-                    if (i == uf) {
-                        if (border_type == BORDER_CONSTANT) {
-                            for (i = 0; i < uf; i++) {
-                                std::copy_n(border, channels, dstptr + (x + i)*(size_t)channels);
-                            }
+                for (; x <= x_end - uf; x += uf) {
+                    v_float32 src_x0, src_y0, src_x1, src_y1;
+                    if (M_rows != 0) {
+                        src_x0 = v_fma(M0, dst_x0, M_x);
+                        src_y0 = v_fma(M3, dst_x0, M_y);
+                        src_x1 = v_fma(M0, dst_x1, M_x);
+                        src_y1 = v_fma(M3, dst_x1, M_y);
+                        if (M_rows == 3) {
+                            v_float32 src_w0 = v_fma(M6, dst_x0, M_w),
+                                      src_w1 = v_fma(M6, dst_x1, M_w);
+                            src_x0 = v_div(src_x0, src_w0);
+                            src_y0 = v_div(src_y0, src_w0);
+                            src_x1 = v_div(src_x1, src_w1);
+                            src_y1 = v_div(src_y1, src_w1);
                         }
+                    } else {
+                        if (interleaved) {
+                            v_load_deinterleave(sx_data + 2*x, src_x0, src_y0);
+                            v_load_deinterleave(sx_data + 2*(x + vlanes_32), src_x1, src_y1);
+                        } else {
+                            src_x0 = vx_load(sx_data + x);
+                            src_y0 = vx_load(sy_data + x);
+                            src_x1 = vx_load(sx_data + x + vlanes_32);
+                            src_y1 = vx_load(sy_data + x + vlanes_32);
+                        }
+                        if (relative) {
+                            src_x0 = v_add(src_x0, dst_x0);
+                            src_y0 = v_add(src_y0, dst_y);
+                            src_x1 = v_add(src_x1, dst_x1);
+                            src_y1 = v_add(src_y1, dst_y);
+                        }
+                    }
+                    dst_x0 = v_add(dst_x0, delta);
+                    dst_x1 = v_add(dst_x1, delta);
+                    CV_WARP_VECTOR_LINEAR_COMPUTE_COORD()
+
+                    if (interleave) {
+                        pixelBatch(x, src_ix0, src_iy0, src_ix1, src_iy1, src_x0, src_y0, src_x1, src_y1, dstptr);
                         continue;
                     }
+                    const int at = row + x;
+                    vx_store(tile_ix + at, src_ix0);
+                    vx_store(tile_iy + at, src_iy0);
+                    vx_store(tile_ix + at + vlanes_32, src_ix1);
+                    vx_store(tile_iy + at + vlanes_32, src_iy1);
+                    vx_store(tile_alpha + at, src_x0);
+                    vx_store(tile_alpha + at + vlanes_32, src_x1);
+                    vx_store(tile_beta + at, src_y0);
+                    vx_store(tile_beta + at + vlanes_32, src_y1);
                 }
+#endif // (CV_SIMD || CV_SIMD_SCALABLE)
 
-                const bool inner = v_check_all(v_and(
-                    v_and(v_lt(v_reinterpret_as_u32(src_ix0), inner_cols), v_lt(v_reinterpret_as_u32(src_iy0), inner_rows)),
-                    v_and(v_lt(v_reinterpret_as_u32(src_ix1), inner_cols), v_lt(v_reinterpret_as_u32(src_iy1), inner_rows))));
-
-                const T *taps[4];
-                if (channels == 2) {
-                    // load the taps, then interpolate all pixels of the batch at once
-                    v_float32 a00, b00, c00, d00, a01, b01, c01, d01, a10, b10, c10, d10, a11, b11, c11, d11;
-                    if (inner && int_offsets) {
-                        const v_int32 vstep = vx_setall_s32(static_cast<int>(from_step));
-                        int ofs[max_uf];
-                        vx_store(ofs, v_add(v_mul(src_iy0, vstep), v_add(src_ix0, src_ix0)));
-                        vx_store(ofs + vlanes_32, v_add(v_mul(src_iy1, vstep), v_add(src_ix1, src_ix1)));
-                        warpLoadPairs(from, ofs, a00, b00, c00, d00);
-                        warpLoadPairs(from + 2, ofs, a01, b01, c01, d01);
-                        warpLoadPairs(from + from_step, ofs, a10, b10, c10, d10);
-                        warpLoadPairs(from + from_step + 2, ofs, a11, b11, c11, d11);
+                for (; x < x_end; x++) {
+                    float sx, sy;
+                    if (M_rows == 3) {
+                        float w = x*M[6] + y*M[7] + M[8];
+                        sx = (x*M[0] + y*M[1] + M[2]) / w;
+                        sy = (x*M[3] + y*M[4] + M[5]) / w;
+                    } else if (M_rows == 2) {
+                        sx = x*M[0] + y*M[1] + M[2];
+                        sy = x*M[3] + y*M[4] + M[5];
                     } else {
-                        T pixels[4][max_uf*2];
-                        for (int i = 0; i < uf; i++) {
-                            fetch(src_ix[i], src_iy[i], dstptr + (x + i)*2, taps);
-                            for (int k = 0; k < 4; k++) {
-                                memcpy(pixels[k] + i*2, taps[k], 2*sizeof(T));
-                            }
-                        }
-                        auto load = [&](const T *p, v_float32 &a, v_float32 &b, v_float32 &c, v_float32 &d) {
-                            a = warpLoadF32(p);
-                            b = warpLoadF32(p + vlanes_32);
-                            c = warpLoadF32(p + 2*vlanes_32);
-                            d = warpLoadF32(p + 3*vlanes_32);
-                        };
-                        load(pixels[0], a00, b00, c00, d00);
-                        load(pixels[1], a01, b01, c01, d01);
-                        load(pixels[2], a10, b10, c10, d10);
-                        load(pixels[3], a11, b11, c11, d11);
-                    }
-                    // both channels of a pixel take its alpha and beta
-                    v_float32 alpha0, alpha1, alpha2, alpha3, beta0, beta1, beta2, beta3;
-                    v_zip(src_x0, src_x0, alpha0, alpha1);
-                    v_zip(src_x1, src_x1, alpha2, alpha3);
-                    v_zip(src_y0, src_y0, beta0, beta1);
-                    v_zip(src_y1, src_y1, beta2, beta3);
-                    warpStorePair(dstptr + x*2,
-                                  warpLerp(a00, v_sub(a01, a00), a10, v_sub(a11, a10), alpha0, beta0),
-                                  warpLerp(b00, v_sub(b01, b00), b10, v_sub(b11, b10), alpha1, beta1));
-                    warpStorePair(dstptr + x*2 + uf,
-                                  warpLerp(c00, v_sub(c01, c00), c10, v_sub(c11, c10), alpha2, beta2),
-                                  warpLerp(d00, v_sub(d01, d00), d10, v_sub(d11, d10), alpha3, beta3));
-                } else {
-                    float alpha[max_uf], beta[max_uf];
-                    vx_store(alpha, src_x0);
-                    vx_store(alpha + vlanes_32, src_x1);
-                    vx_store(beta, src_y0);
-                    vx_store(beta + vlanes_32, src_y1);
-                    for (int i = 0; i < uf; i++) {
-                        T *dstpix = dstptr + (x + i)*(size_t)channels;
-                        if (inner) {
-                            fetchInner(src_ix[i], src_iy[i], taps);
+                        if (interleaved) {
+                            sx = sx_data[2*x];
+                            sy = sx_data[2*x+1];
                         } else {
-                            fetch(src_ix[i], src_iy[i], dstpix, taps);
+                            sx = sx_data[x];
+                            sy = sy_data[x];
                         }
-                        warpLinearPixel(taps, dstpix, channels, alpha[i], beta[i]);
+                        if (relative) {
+                            sx += x;
+                            sy += y;
+                        }
+                    }
+                    CV_WARP_SCALAR_LINEAR_COMPUTE_COORD()
+
+                    const int at = interleave ? 0 : row + x;
+                    tile_ix[at] = ix;
+                    tile_iy[at] = iy;
+                    tile_alpha[at] = sx;
+                    tile_beta[at] = sy;
+                    if (interleave) {
+                        pixelSingle(x, at, dstptr);
                     }
                 }
             }
-#endif // (CV_SIMD || CV_SIMD_SCALABLE)
-
-            for (; x < x_end; x++) {
-                float sx, sy;
-                if (M_rows == 3) {
-                    float w = x*M[6] + y*M[7] + M[8];
-                    sx = (x*M[0] + y*M[1] + M[2]) / w;
-                    sy = (x*M[3] + y*M[4] + M[5]) / w;
-                } else if (M_rows == 2) {
-                    sx = x*M[0] + y*M[1] + M[2];
-                    sy = x*M[3] + y*M[4] + M[5];
-                } else {
-                    if (interleaved) {
-                        sx = sx_data[2*x];
-                        sy = sx_data[2*x+1];
-                    } else {
-                        sx = sx_data[x];
-                        sy = sy_data[x];
-                    }
-                    if (relative) {
-                        sx += x;
-                        sy += y;
-                    }
+            if (interleave) {
+                continue;
+            }
+            for (int y = band; y < y_end; y++) {
+                const int row = (y - band)*tile_width - x_begin;
+                T *dstptr = dst + y*dststep;
+                int x = x_begin;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+                for (; x <= x_end - uf; x += uf) {
+                    const int at = row + x;
+                    pixelBatch(x, vx_load(tile_ix + at), vx_load(tile_iy + at),
+                               vx_load(tile_ix + at + vlanes_32), vx_load(tile_iy + at + vlanes_32),
+                               vx_load(tile_alpha + at), vx_load(tile_beta + at),
+                               vx_load(tile_alpha + at + vlanes_32), vx_load(tile_beta + at + vlanes_32), dstptr);
                 }
-                CV_WARP_SCALAR_LINEAR_COMPUTE_COORD()
-
-                T *dstpix = dstptr + x*(size_t)channels;
-                if (skip_outside && outside(ix, iy)) {
-                    if (border_type == BORDER_CONSTANT) {
-                        std::copy_n(border, channels, dstpix);
-                    }
-                    continue;
-                }
-                const T *taps[4];
-                fetch(ix, iy, dstpix, taps);
-                for (int c = 0; c < channels; c++) {
-                    WT p00 = taps[0][c], p01 = taps[1][c], p10 = taps[2][c], p11 = taps[3][c];
-                    float v0 = p00 + sx*(p01 - p00);
-                    float v1 = p10 + sx*(p11 - p10);
-                    v0 += sy*(v1 - v0);
-                    dstpix[c] = saturate_cast<T>(v0);
+#endif
+                for (; x < x_end; x++) {
+                    pixelSingle(x, row + x, dstptr);
                 }
             }
         }
     };
-    parallel_for_(Range(0, dstrows), worker, std::max(dstrows/8., dstrows*(double)dstcols/(1 << 16)));
+    // stripes of 32 to 64 rows for wide images, so that they do not cut the tiles to slivers
+    parallel_for_(Range(0, dstrows), worker, dstrows*(double)dstcols/(1 << 16));
 }
 
 } // namespace
