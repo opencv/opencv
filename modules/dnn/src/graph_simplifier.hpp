@@ -28,6 +28,8 @@ public:
     virtual void setType(const std::string& type) = 0;
 
     virtual void setInputNames(const std::vector<std::string>& inputs) = 0;
+
+    virtual bool hasSameAttributes(const Ptr<ImportNodeWrapper>& other) const = 0;
 };
 
 class ImportGraphWrapper

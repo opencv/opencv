@@ -124,6 +124,21 @@ public:
             node->add_input(inputs[i]);
     }
 
+    virtual bool hasSameAttributes(const Ptr<ImportNodeWrapper>& other) const CV_OVERRIDE
+    {
+        const opencv_onnx::NodeProto* otherNode = other.dynamicCast<ONNXNodeWrapper>()->node;
+        if (!node || !otherNode)
+            return node == otherNode;
+        if (node->attribute_size() != otherNode->attribute_size())
+            return false;
+        for (int i = 0; i < node->attribute_size(); ++i)
+        {
+            if (node->attribute(i).SerializeAsString() != otherNode->attribute(i).SerializeAsString())
+                return false;
+        }
+        return true;
+    }
+
     opencv_onnx::NodeProto* node;
 };
 

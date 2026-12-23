@@ -81,8 +81,8 @@ int Subgraph::getInputNodeId(const Ptr<ImportGraphWrapper>& net,
     return getProducerId(net, node->getInputName(inpId));
 }
 
-// Two nodes of the same type with the same inputs, e.g. "x - mean(x)" exported twice.
-// Attributes are not compared: "Resize" patterns use one node for two different constants.
+// Two nodes that compute the same, e.g. "x - mean(x)" exported twice.
+// Values of constants are not compared: "Resize" patterns use one node for two different constants.
 static bool isDuplicatedNode(const Ptr<ImportNodeWrapper>& a, const Ptr<ImportNodeWrapper>& b)
 {
     if (a->getType() != b->getType() || a->getNumInputs() != b->getNumInputs())
@@ -92,7 +92,7 @@ static bool isDuplicatedNode(const Ptr<ImportNodeWrapper>& a, const Ptr<ImportNo
         if (a->getInputName(i) != b->getInputName(i))
             return false;
     }
-    return true;
+    return a->getType() == "Constant" || a->hasSameAttributes(b);
 }
 
 bool Subgraph::match(const Ptr<ImportGraphWrapper>& net, int nodeId,

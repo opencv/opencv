@@ -436,12 +436,15 @@ TEST_P(Test_ONNX_layers, Fusion_different_inputs)
     testONNXModels("gelu_different_inputs");
     testONNXModels("gelu_approximation_different_inputs");
     testONNXModels("mish_different_inputs");
+    testONNXModels("expand_different_constants_of_shape");
     testONNXModels("layer_norm_duplicated_sub");
 }
 
 TEST_P(Test_ONNX_layers, Fusion_shared_nodes)
 {
     testONNXModels("softplus_constant_in_if_branch");
+    testONNXModels("softplus_nodes_in_loop");
+    testONNXModels("softplus_nodes_in_scan");
 
     // y = Softplus(x), but Exp(x) and the constant 1 of the pattern are graph outputs too.
     const std::string name = "softplus_nodes_are_outputs";
