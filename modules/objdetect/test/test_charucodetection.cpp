@@ -811,13 +811,7 @@ TEST_P(CharucoBoard, testWrongSizeDetection)
 }
 
 
-// Regression test for issue #25850: CharucoDetector::detectBoard() must not drop a valid board
-// seen under strong perspective. The regression is triggered specifically when a cameraMatrix and
-// distortion coefficients are supplied (the reporter's case): pose-based corner refinement then
-// shifts corners enough that the nearest-marker heuristic in checkBoard() false-rejects the board
-// and detectBoard() returns no charuco corners. The homography-consistency rescue keeps it.
-// (Mirrors the issue's exact reproducer: large image, low-focal camera matrix, small distortion,
-// and the same 4-point homography warp; without the camera matrix the bug does NOT reproduce.)
+// Regression test for #25850: the supplied camera does not fit the reporter's perspective warp.
 TEST(CharucoDetection, toughPerspectiveIssue25850)
 {
     aruco::CharucoBoard board(Size(17, 11), 8.f, 4.f, aruco::getPredefinedDictionary(aruco::DICT_5X5_100));
@@ -832,6 +826,14 @@ TEST(CharucoDetection, toughPerspectiveIssue25850)
     vector<Point2f> newPts = { oldPts[0] + Point2f(-2.f, -2.f), oldPts[1] + Point2f(0.f, -1.f),
                                oldPts[2] + Point2f(3.f, -0.4f), oldPts[3] };
     Mat H = findHomography(newPts, oldPts);
+
+    vector<Point2f> expectedCorners;
+    vector<int> expectedIds;
+    aruco::CharucoDetector(board).detectBoard(boardImage, expectedCorners, expectedIds);
+    ASSERT_GT(expectedCorners.size(), 4u);
+    ASSERT_EQ(expectedCorners.size(), expectedIds.size());
+    perspectiveTransform(expectedCorners, expectedCorners, H);
+
     Mat warped;
     warpPerspective(boardImage, warped, H, imgSize, INTER_LINEAR, BORDER_CONSTANT, Scalar::all(255));
 
@@ -849,15 +851,17 @@ TEST(CharucoDetection, toughPerspectiveIssue25850)
     vector<Point2f> charucoCorners;
     detector.detectBoard(warped, charucoCorners, charucoIds);
 
-    EXPECT_GT(charucoCorners.size(), 4u);
-    EXPECT_EQ(charucoCorners.size(), charucoIds.size());
+    ASSERT_GT(charucoCorners.size(), 4u);
+    ASSERT_EQ(charucoCorners.size(), charucoIds.size());
+    for (size_t i = 0; i < charucoIds.size(); ++i) {
+        const auto expectedId = std::find(expectedIds.begin(), expectedIds.end(), charucoIds[i]);
+        ASSERT_NE(expectedId, expectedIds.end()) << "ChArUco id " << charucoIds[i];
+        const Point2f& expected = expectedCorners[expectedId - expectedIds.begin()];
+        EXPECT_LE(cv::norm(charucoCorners[i] - expected), 1.0) << "ChArUco id " << charucoIds[i];
+    }
 }
 
-// The marker-based rescue (issue #25850) must NOT resurrect genuinely wrong boards. On the
-// cameraMatrix path the interpolated charuco corners are a single-pose plane projection, so a
-// check built from them is near-tautological; checkBoardWithMarkers() instead verifies the
-// detected markers (their ids and image positions). A wrong-size board leaves markers whose ids
-// are outside its layout, and/or its markers do not fit one homography, so it is still rejected.
+// A camera matrix must not make an incorrectly configured board pass validation.
 TEST(CharucoDetection, markerCheckRejectsWrongBoard)
 {
     aruco::Dictionary dict = aruco::getPredefinedDictionary(aruco::DICT_7X7_250);
