@@ -14,12 +14,6 @@
 namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
 
     template <class T>
-    void concat(
-        const csl::Stream& stream,
-        csl::TensorSpan<T> output, std::size_t output_axis_offset,
-        csl::TensorView<T> input, std::size_t axis);
-
-    template <class T>
     void concat_with_offsets(const csl::Stream& stream, csl::TensorSpan<T> output, csl::TensorView<T> input, std::vector<std::size_t> axis_offsets);
 
     /* concatenates all `inputs` along `axis` with one launch per 64 inputs */

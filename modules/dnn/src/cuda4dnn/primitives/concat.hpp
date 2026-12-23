@@ -78,14 +78,10 @@ namespace cv { namespace dnn { namespace cuda4dnn {
                 for (std::size_t i = 0; i < inputs.size(); i++)
                 {
                     auto input_wrapper = inputs[i].dynamicCast<wrapper_type>();
-                    if (input_wrapper->getShape().total() == 0)
-                        continue;
-
-                    auto input = input_wrapper->getView();
-                    if (!input.empty() && input.size() != 0)
-                        views.push_back(input);
+                    if (input_wrapper->getShape().total() != 0)
+                        views.push_back(input_wrapper->getView());
                 }
-                forwardUnpadded(output, views);
+                kernels::concat_all<T>(stream, output, concat_axis, views);
             }
         }
 
@@ -97,9 +93,6 @@ namespace cv { namespace dnn { namespace cuda4dnn {
             CV_UNUSED(workspace);
             CV_Assert(outputs.size() == 1);
 
-            if (outputs[0].empty() || outputs[0].total() == 0)
-                return;
-
             auto output = csl::spanOf<T>(outputs[0]);
 
             if (!zero_padding)
@@ -109,10 +102,10 @@ namespace cv { namespace dnn { namespace cuda4dnn {
                 views.reserve(inputs.size());
                 for (const UMat& input : inputs)
                 {
-                    if (!input.empty() && input.total() != 0)
+                    if (!input.empty())
                         views.push_back(csl::viewOf<T>(input));
                 }
-                forwardUnpadded(output, views);
+                kernels::concat_all<T>(stream, output, concat_axis, views);
                 return;
             }
 
@@ -138,14 +131,6 @@ namespace cv { namespace dnn { namespace cuda4dnn {
         }
 
     private:
-        void forwardUnpadded(csl::TensorSpan<T> output, const std::vector<csl::TensorView<T>>& views)
-        {
-            if (views.size() == 1)
-                kernels::concat(stream, output, 0, views[0], concat_axis);
-            else if (!views.empty())
-                kernels::concat_all<T>(stream, output, concat_axis, views);
-        }
-
         csl::Stream stream;
         std::size_t concat_axis;
         bool zero_padding;

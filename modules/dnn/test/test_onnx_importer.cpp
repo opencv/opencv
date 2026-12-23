@@ -2745,14 +2745,6 @@ TEST_P(Test_ONNX_layers, LayerNorm_External_Data)
     testONNXModels("layer_norm_external_data", npy);
 }
 
-// ENGINE_ORT and ENGINE_OPENVINO hand the file to their runtime without parsing it, so neither
-// the mapping nor the bounds check below is reached.
-static bool externalEngineForced()
-{
-    const int engine = (int)cv::utils::getConfigurationParameterSizeT("OPENCV_FORCE_DNN_ENGINE", cv::dnn::ENGINE_AUTO);
-    return engine == cv::dnn::ENGINE_ORT || engine == cv::dnn::ENGINE_OPENVINO;
-}
-
 TEST_P(Test_ONNX_layers, LayerNorm_External_Data_Unaligned)
 {
     if (externalEngineForced())

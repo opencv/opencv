@@ -5,7 +5,6 @@
 #include "test_precomp.hpp"
 #include <opencv2/dnn/all_layers.hpp>
 
-#include <cstdint>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -15,100 +14,10 @@ namespace opencv_test { namespace {
 static Mat makeRandomTensor(const std::vector<int>& dims, int matType)
 {
     Mat m(dims, matType);
-    const size_t total = m.total();
-    if (total == 0)
-        return m;
-
-    if (matType == CV_32F)
-    {
-        randu(m, -16.f, 16.f);
-    }
-    else if (matType == CV_8S)
-    {
-        randu(m, -100, 100);
-    }
-    else if (matType == CV_8U)
-    {
-        randu(m, 0, 250);
-    }
-    else if (matType == CV_32S)
-    {
-        randu(m, -5000, 5000);
-    }
-    else if (matType == CV_64S)
-    {
-        RNG& rng = theRNG();
-        int64_t* ptr = m.ptr<int64_t>();
-        for (size_t i = 0; i < total; ++i)
-            ptr[i] = static_cast<int64_t>(rng.uniform(-5000, 5000)) * 1000003LL + static_cast<int64_t>(i);
-    }
-    else if (matType == CV_Bool)
-    {
-        RNG& rng = theRNG();
-        bool* ptr = m.ptr<bool>();
-        for (size_t i = 0; i < total; ++i)
-            ptr[i] = (rng.uniform(0, 2) != 0);
-    }
-    else
-    {
-        CV_Error(cv::Error::StsBadArg, "Unsupported test tensor depth");
-    }
+    // The limits are clipped to the range of an integer type
+    const double limit = matType == CV_32F ? 16 : 1e15;
+    theRNG().fill(m, RNG::UNIFORM, -limit, limit, /*saturateRange=*/true);
     return m;
-}
-
-static Mat referenceConcat(const std::vector<Mat>& inputs, int axis)
-{
-    CV_Assert(!inputs.empty());
-    const int dims = inputs[0].dims;
-    const int matType = inputs[0].type();
-    CV_Assert(axis >= 0 && axis < dims);
-
-    std::vector<int> outDims(dims);
-    for (int d = 0; d < dims; ++d)
-        outDims[d] = inputs[0].size[d];
-    outDims[axis] = 0;
-    for (const Mat& inp : inputs)
-    {
-        CV_Assert(inp.dims == dims && inp.type() == matType);
-        for (int d = 0; d < dims; ++d)
-            if (d != axis)
-                CV_Assert(inp.size[d] == outDims[d]);
-        outDims[axis] += inp.size[axis];
-    }
-
-    Mat out(outDims, matType);
-    if (out.total() == 0)
-        return out;
-
-    size_t outer = 1;
-    for (int d = 0; d < axis; ++d)
-        outer *= static_cast<size_t>(outDims[d]);
-    size_t inner = 1;
-    for (int d = axis + 1; d < dims; ++d)
-        inner *= static_cast<size_t>(outDims[d]);
-
-    const size_t elemBytes = out.elemSize();
-    const size_t outBlockElems = static_cast<size_t>(outDims[axis]) * inner;
-    uchar* dstBase = out.data;
-
-    size_t axisOffset = 0;
-    for (const Mat& inp : inputs)
-    {
-        const size_t inAxis = static_cast<size_t>(inp.size[axis]);
-        const size_t pieceElems = inAxis * inner;
-        if (pieceElems == 0)
-            continue;
-        const uchar* srcBase = inp.data;
-        const size_t pieceOffsetElems = axisOffset * inner;
-        for (size_t b = 0; b < outer; ++b)
-        {
-            std::memcpy(dstBase + (b * outBlockElems + pieceOffsetElems) * elemBytes,
-                        srcBase + (b * pieceElems) * elemBytes,
-                        pieceElems * elemBytes);
-        }
-        axisOffset += inAxis;
-    }
-    return out;
 }
 
 static void expectExactOrClose(const Mat& ref, const Mat& out, int matType,
@@ -183,7 +92,8 @@ TEST_P(Layer_Test_CUDA_Concat, InputCountsAndBatchSizes)
                 const int c = (i % 4) + 1;
                 inputs.push_back(makeRandomTensor({ batch, c, 2, 4 }, CV_32F));
             }
-            const Mat ref = referenceConcat(inputs, 1);
+            Mat ref;
+            cv::concat(inputs, 1, ref);
             const Mat out = runConcatNet(inputs, 1, backend, target);
             expectExactOrClose(ref, out, CV_32F, default_l1, default_lInf,
                                cv::format("batch=%d n=%d", batch, n));
@@ -207,7 +117,8 @@ TEST_P(Layer_Test_CUDA_Concat, AllAxes)
                 dims[axis] = (i % 3) + 1;
                 inputs.push_back(makeRandomTensor(dims, CV_32F));
             }
-            const Mat ref = referenceConcat(inputs, axis);
+            Mat ref;
+            cv::concat(inputs, axis, ref);
             const Mat out = runConcatNet(inputs, axis, backend, target);
             expectExactOrClose(ref, out, CV_32F, default_l1, default_lInf,
                                cv::format("axis=%d n=%d", axis, n));
@@ -249,7 +160,8 @@ TEST_P(Layer_Test_CUDA_Concat, VectorizationAlignments)
             inputs.reserve(tc.channels.size());
             for (size_t i = 0; i < tc.channels.size(); ++i)
                 inputs.push_back(makeRandomTensor({ batch, tc.channels[i], tc.h, tc.w }, CV_32F));
-            const Mat ref = referenceConcat(inputs, 1);
+            Mat ref;
+            cv::concat(inputs, 1, ref);
             const Mat out = runConcatNet(inputs, 1, backend, target);
             expectExactOrClose(ref, out, CV_32F, default_l1, default_lInf,
                                cv::format("%s batch=%d", tc.name, batch));
@@ -272,7 +184,8 @@ TEST_P(Layer_Test_CUDA_Concat, UnevenInputs)
             std::vector<Mat> inputs;
             for (int c : channels)
                 inputs.push_back(makeRandomTensor({ batch, c, 128, 130 }, CV_32F));
-            const Mat ref = referenceConcat(inputs, 1);
+            Mat ref;
+            cv::concat(inputs, 1, ref);
             const Mat out = runConcatNet(inputs, 1, backend, target);
             expectExactOrClose(ref, out, CV_32F, default_l1, default_lInf, "uneven inputs");
         }
@@ -305,7 +218,8 @@ TEST_P(Layer_Test_CUDA_Concat, DataTypes)
                 const int c = (i % 3) + 1;
                 inputs.push_back(makeRandomTensor({ 2, c, 2, 3 }, matType));
             }
-            const Mat ref = referenceConcat(inputs, 1);
+            Mat ref;
+            cv::concat(inputs, 1, ref);
             const Mat out = runConcatNet(inputs, 1, backend, target);
             expectExactOrClose(ref, out, matType, default_l1, default_lInf,
                                cv::format("type=%d n=%d", matType, n));
@@ -320,13 +234,6 @@ TEST_P(Layer_Test_CUDA_Concat, ZeroPaddingRegression)
     const Mat ref = runConcatNet({ a, b }, 1, DNN_BACKEND_OPENCV, DNN_TARGET_CPU, true);
     const Mat out = runConcatNet({ a, b }, 1, backend, target, true);
     expectExactOrClose(ref, out, CV_32F, default_l1, default_lInf, "zero_padding");
-}
-
-static void skipIfOtherEngineForced()
-{
-    const int engine = static_cast<int>(cv::utils::getConfigurationParameterSizeT("OPENCV_FORCE_DNN_ENGINE", ENGINE_AUTO));
-    if (engine != ENGINE_AUTO && engine != ENGINE_OPENCV)
-        throw SkipTestException("Test requires the OpenCV graph engine");
 }
 
 // expectNoFallbacks*() returns early on 5.x new-engine graphs; inspect Graph::opBackend directly
@@ -375,7 +282,8 @@ TEST_P(Layer_Test_CUDA_Concat, Concat2EmptyMiddleInput)
 {
     if (backend == DNN_BACKEND_OPENCV && target != DNN_TARGET_CPU)
         throw SkipTestException("New graph engine supports CPU and CUDA targets only");
-    skipIfOtherEngineForced();
+    if (externalEngineForced())
+        applyTestTag(CV_TEST_TAG_DNN_SKIP_PARSER);
 
     Net net = emptyGraphNet();
     Ptr<Graph> graph = net.getMainGraph();
@@ -404,46 +312,52 @@ TEST_P(Layer_Test_CUDA_Concat, Concat2EmptyMiddleInput)
     normAssert(x, out, "", default_l1, default_lInf);
 }
 
-// The joined tensor has 2^32 elements, more than the index type of the kernels can address. Each of its
-// 16 channels holds one value, which Reduce2 reads back on the device.
+// The joined tensor has 3 * 2^30 or 2^32 elements, more than the index type of the kernels can address: as int
+// these are a negative number and 0. A second Concat2 takes the tensor as its only input. Each of its channels
+// holds one value, which Reduce2 reads back on the device.
 TEST_P(Layer_Test_CUDA_Concat, Concat2Over2GElements)
 {
     applyTestTag(CV_TEST_TAG_MEMORY_14GB);
     if (target != DNN_TARGET_CUDA)
         throw SkipTestException("CUDA-only test");
-    skipIfOtherEngineForced();
+    if (externalEngineForced())
+        applyTestTag(CV_TEST_TAG_DNN_SKIP_PARSER);
 
-    const int channels = 4, side = 1 << 14, copies = 4;
+    const int channels = 4, side = 1 << 14;
     Mat x(std::vector<int>{ 1, channels, side, side }, CV_8S);
     for (int c = 0; c < channels; ++c)
         Mat(side, side, CV_8S, x.ptr<schar>(0, c)).setTo(Scalar(c + 1));
 
-    for (const char* reduce : { "MIN", "MAX" })
+    for (int copies : { 3, 4 })
     {
-        SCOPED_TRACE(reduce);
-        Net net = emptyGraphNet();
-        Ptr<Graph> graph = net.getMainGraph();
-        const Arg input = graph->inputs()[0];
-        const_cast<ArgData&>(net.argData(input)).type = CV_8S;
-        LayerParams concat;
-        concat.set("axis", 1);
-        const Arg joined = addGraphOp(net, "Concat2", concat, std::vector<Arg>(copies, input));
-        LayerParams reduction;
-        const int axes[] = { 2, 3 };
-        reduction.set("reduce", reduce);
-        reduction.set("keepdims", false);
-        reduction.set("axes", DictValue::arrayInt(axes, 2));
-        graph->setOutputs({ addGraphOp(net, "Reduce2", reduction, { joined }) });
+        for (const char* reduce : { "MIN", "MAX" })
+        {
+            SCOPED_TRACE(cv::format("copies=%d %s", copies, reduce));
+            Net net = emptyGraphNet();
+            Ptr<Graph> graph = net.getMainGraph();
+            const Arg input = graph->inputs()[0];
+            const_cast<ArgData&>(net.argData(input)).type = CV_8S;
+            LayerParams concat;
+            concat.set("axis", 1);
+            const Arg joined = addGraphOp(net, "Concat2", concat, std::vector<Arg>(copies, input));
+            const Arg joinedAgain = addGraphOp(net, "Concat2", concat, { joined });
+            LayerParams reduction;
+            const int axes[] = { 2, 3 };
+            reduction.set("reduce", reduce);
+            reduction.set("keepdims", false);
+            reduction.set("axes", DictValue::arrayInt(axes, 2));
+            graph->setOutputs({ addGraphOp(net, "Reduce2", reduction, { joinedAgain }) });
 
-        net.setPreferableBackend(backend);
-        net.setPreferableTarget(target);
-        net.setInput(x);
-        Mat out;
-        net.forward().convertTo(out, CV_32S);
-        verifyConcatOnCuda(net);
-        ASSERT_EQ(static_cast<size_t>(copies * channels), out.total());
-        for (int i = 0; i < copies * channels; ++i)
-            EXPECT_EQ(i % channels + 1, out.ptr<int>()[i]) << "channel " << i;
+            net.setPreferableBackend(backend);
+            net.setPreferableTarget(target);
+            net.setInput(x);
+            Mat out;
+            net.forward().convertTo(out, CV_32S);
+            verifyConcatOnCuda(net);
+            ASSERT_EQ(static_cast<size_t>(copies * channels), out.total());
+            for (int i = 0; i < copies * channels; ++i)
+                EXPECT_EQ(i % channels + 1, out.ptr<int>()[i]) << "channel " << i;
+        }
     }
 }
 
@@ -451,7 +365,8 @@ TEST_P(Layer_Test_CUDA_Concat, Concat2GraphEngineAndZeroBatch)
 {
     if (backend == DNN_BACKEND_OPENCV && target != DNN_TARGET_CPU)
         throw SkipTestException("New graph engine supports CPU and CUDA targets only");
-    skipIfOtherEngineForced();
+    if (externalEngineForced())
+        applyTestTag(CV_TEST_TAG_DNN_SKIP_PARSER);
 
     const std::string modelPath = findDataFile("dnn/onnx/models/split_block_layout.onnx", false);
     if (modelPath.empty())
@@ -499,7 +414,7 @@ TEST_P(Layer_Test_CUDA_Concat, Concat2GraphEngineAndZeroBatch)
         }
     }
 
-    // Zero batch exercises empty-tensor handling in ConcatOp::forward(vector<UMat>&)
+    // With a zero batch all outputs are empty: the engine skips the layers, but the shapes must be right
     {
         Net net = readNetFromONNX(modelPath, ENGINE_OPENCV);
         ASSERT_TRUE(net.getMainGraph());
