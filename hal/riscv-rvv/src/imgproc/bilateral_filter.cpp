@@ -247,7 +247,10 @@ int bilateralFilter(const uchar* src_data, size_t src_step, uchar* dst_data, siz
         return CV_HAL_ERROR_NOT_IMPLEMENTED;
     if (type == CV_32FC1 && width * height > 1 << 20)
         return CV_HAL_ERROR_NOT_IMPLEMENTED;
-    if (src_data == dst_data || border_type & BORDER_ISOLATED)
+    if (src_data == dst_data || (border_type & BORDER_ISOLATED))
+        return CV_HAL_ERROR_NOT_IMPLEMENTED;
+    if (depth == CV_32F && border_type != BORDER_REPLICATE && border_type != BORDER_REFLECT &&
+        border_type != BORDER_REFLECT_101 && border_type != BORDER_WRAP)
         return CV_HAL_ERROR_NOT_IMPLEMENTED;
 
     sigma_color = sigma_color <= 0 ? 1 : sigma_color;
@@ -327,7 +330,7 @@ int bilateralFilter(const uchar* src_data, size_t src_step, uchar* dst_data, siz
         cv::rvv_hal::core::minMaxIdx(src_data, src_step, width * cn, height, CV_32F, &minValSrc, &maxValSrc, nullptr, nullptr, nullptr);
         if(std::abs(minValSrc - maxValSrc) < FLT_EPSILON)
         {
-            for (int i = 0; i < width; i++)
+            for (int i = 0; i < height; i++)
                 memcpy(dst_data + i * dst_step, src_data + i * src_step, width * size);
             return CV_HAL_ERROR_OK;
         }
