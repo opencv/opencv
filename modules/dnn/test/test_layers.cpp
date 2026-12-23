@@ -2703,7 +2703,7 @@ typedef DNNTestLayer Layer_Test_GlobalPooling_Backend;
 TEST_P(Layer_Test_GlobalPooling_Backend, GlobalAvgAndMax)
 {
     // Covers 1D/2D/3D, sub-warp (R <= 64, incl. output_count % 4 != 0, R < 8, and vec_count < GroupSize),
-    // warp (64 < R <= 256, and R <= 16384 with O >= 1024), block (larger R), and vectorized FP32/FP16 paths
+    // warp (64 < R <= 256, or O >= 1024), block (larger R), and vectorized FP32/FP16 paths
     const std::vector<MatShape> shapes = {
         MatShape{1, 1, 7, 7},
         MatShape{1, 3, 1, 3},
@@ -2714,6 +2714,7 @@ TEST_P(Layer_Test_GlobalPooling_Backend, GlobalAvgAndMax)
         MatShape{2, 16, 7, 7},
         MatShape{1, 16, 14, 14},
         MatShape{1, 8, 16, 16},
+        MatShape{1, 8, 17, 17},
         MatShape{1, 8, 28, 28},
         MatShape{3, 5, 9, 15},
         MatShape{2, 16, 17},
@@ -2862,13 +2863,15 @@ TEST_P(Layer_Test_GlobalPooling_Backend, GlobalMaxNanPropagation)
         throw SkipTestException("CUDA NaN propagation parity check (matches CUDNN_PROPAGATE_NAN)");
 
     // Exercise sub-warp (1x3 = 3 < 8, 7x7 = 49, 8x8 = 64 vec8),
-    // warp (14x14 = 196 vec4, 16x16 = 256 vec8), and block (20x20 = 400 vec8, 28x28 = 784 vec8 with valid_threads < 256) paths
+    // warp (14x14 = 196 vec4, 16x16 = 256 vec8), and block (17x17 = 289 scalar, 20x20 = 400 vec8,
+    // 28x28 = 784 vec8 with valid_threads < 256) paths
     const std::vector<MatShape> shapes = {
         MatShape{1, 5, 1, 3},
         MatShape{1, 5, 7, 7},
         MatShape{1, 10, 8, 8},
         MatShape{1, 10, 14, 14},
         MatShape{1, 10, 16, 16},
+        MatShape{1, 10, 17, 17},
         MatShape{1, 10, 20, 20},
         MatShape{1, 10, 28, 28},
     };
@@ -2986,9 +2989,8 @@ INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_GlobalPooling_Backend, dnnBackendsAndTa
 // Only the graph engine runs Reduce2 on CUDA, so the tests below build a graph with this one layer
 static Mat runReduce2(const Mat& input, const std::string& op, int axis, const tuple<Backend, Target>& backendTarget)
 {
-    const int engine = static_cast<int>(cv::utils::getConfigurationParameterSizeT("OPENCV_FORCE_DNN_ENGINE", ENGINE_AUTO));
-    if (engine != ENGINE_AUTO && engine != ENGINE_OPENCV)
-        throw SkipTestException("Test requires the OpenCV graph engine");
+    if (externalEngineForced())
+        applyTestTag(CV_TEST_TAG_DNN_SKIP_PARSER);
 
     // Only the input of this model is used, its layers are replaced
     Net net = readNetFromONNX(findDataFile("dnn/onnx/models/reduce_mean.onnx"), ENGINE_OPENCV);
@@ -3087,6 +3089,29 @@ INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_Reduce2_Rows, testing::Combine(
     testing::Values("MIN", "MAX", "SUM", "MEAN"),
     testing::Values(Size(49, 6), Size(196, 6), Size(400, 6), Size(400, 1100)),
     cpuAndCudaTargets()));
+
+// 2^53 + 1 is not a double, so the sum is exact only if 2^53 and -2^53 are added before the small values
+typedef testing::TestWithParam<tuple<std::string, tuple<Backend, Target> > > Layer_Test_Reduce2_Int64;
+TEST_P(Layer_Test_Reduce2_Int64, largeValuesCancel)
+{
+    const std::string op = get<0>(GetParam());
+    const tuple<Backend, Target> backendTarget = get<1>(GetParam());
+    if (get<0>(backendTarget) == DNN_BACKEND_OPENCV && get<1>(backendTarget) != DNN_TARGET_CPU)
+        throw SkipTestException("The graph engine supports CPU and CUDA targets only");
+
+    const int64_t large = int64_t(1) << 53;
+    Mat input(1, 17, CV_64S, Scalar(0));
+    input.at<int64_t>(0) = large;
+    input.at<int64_t>(4) = -9;
+    input.at<int64_t>(8) = 1;
+    input.at<int64_t>(16) = -large;
+    const Mat out = runReduce2(input, op, 1, backendTarget);
+    ASSERT_EQ(1u, out.total());
+    EXPECT_EQ(op == "SUM" ? -8 : 0, out.at<float>(0));
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_Reduce2_Int64, testing::Combine(
+    testing::Values("SUM", "MEAN"), cpuAndCudaTargets()));
 
 // The reduced axis is not the last one, so CUDA uses the generic kernel with its 256 threads. NaN must win
 // wherever it is: first, in the middle, as the second element of a thread, and last.

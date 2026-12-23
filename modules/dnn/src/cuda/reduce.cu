@@ -123,9 +123,9 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         static inline InnerKernel select_inner_kernel(std::int64_t output_count, std::int64_t reduction_count) {
             if (reduction_count <= 64)
                 return InnerKernel::SUBWARP;
-            // With many rows the warps keep the GPU busy, and only very long rows need the 256 threads of a block
-            const std::int64_t max_warp_row = output_count >= 1024 ? 16384 : 256;
-            return reduction_count <= max_warp_row ? InnerKernel::WARP : InnerKernel::BLOCK;
+            // With few rows, a long one needs the 256 threads of a block. With many rows, a block per row is slower
+            // on GPUs that cannot run all of these blocks at once.
+            return output_count >= 1024 || reduction_count <= 256 ? InnerKernel::WARP : InnerKernel::BLOCK;
         }
 
         static inline int contiguous_inner_grid(std::int64_t output_count, int block_size,
@@ -430,30 +430,43 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
             }
         }
 
+        // Returns false if the type has no kernel for contiguous rows
         template <class T>
         struct ContiguousSumDispatcher {
-            static void run(const Stream& stream, Span<T> output, View<T> input,
+            static bool run(const Stream& stream, Span<T> output, View<T> input,
                             std::int64_t output_count, std::int64_t reduction_count, bool mean, double inv_norm) {
                 launch_reduce_sum_inner<T, 1>(stream, output, input, output_count, reduction_count, mean, inv_norm);
+                return true;
+            }
+        };
+
+        // INT64 is added up as double, so with values above 2^53 the result depends on the order of the additions.
+        // Keep the order of reduce_sum_nd_kernel.
+        template <>
+        struct ContiguousSumDispatcher<std::int64_t> {
+            static bool run(const Stream&, Span<std::int64_t>, View<std::int64_t>,
+                            std::int64_t, std::int64_t, bool, double) {
+                return false;
             }
         };
 
         template <>
         struct ContiguousSumDispatcher<float> {
-            static void run(const Stream& stream, Span<float> output, View<float> input,
+            static bool run(const Stream& stream, Span<float> output, View<float> input,
                             std::int64_t output_count, std::int64_t reduction_count, bool mean, double inv_norm) {
                 const std::uintptr_t addr = reinterpret_cast<std::uintptr_t>(input.data().get());
                 if ((addr & 15u) == 0u && (reduction_count & 3) == 0)
                     launch_reduce_sum_inner<float, 4>(stream, output, input, output_count, reduction_count, mean, inv_norm);
                 else
                     launch_reduce_sum_inner<float, 1>(stream, output, input, output_count, reduction_count, mean, inv_norm);
+                return true;
             }
         };
 
 #if !defined(__CUDA_ARCH__) || (__CUDA_ARCH__ >= 530)
         template <>
         struct ContiguousSumDispatcher<__half> {
-            static void run(const Stream& stream, Span<__half> output, View<__half> input,
+            static bool run(const Stream& stream, Span<__half> output, View<__half> input,
                             std::int64_t output_count, std::int64_t reduction_count, bool mean, double inv_norm) {
                 const std::uintptr_t addr = reinterpret_cast<std::uintptr_t>(input.data().get());
                 if ((addr & 15u) == 0u && (reduction_count & 7) == 0)
@@ -462,6 +475,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
                     launch_reduce_sum_inner<__half, 4>(stream, output, input, output_count, reduction_count, mean, inv_norm);
                 else
                     launch_reduce_sum_inner<__half, 1>(stream, output, input, output_count, reduction_count, mean, inv_norm);
+                return true;
             }
         };
 #endif
@@ -482,10 +496,9 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
             // Precompute reciprocal once on host to avoid per-plane FP64 division on GPU.
             const double inv_norm = mean ? (1.0 / static_cast<double>(reduction_count)) : 1.0;
 
-            if (is_contiguous_inner(metadata)) {
-                ContiguousSumDispatcher<T>::run(stream, output, input, output_count, reduction_count, mean, inv_norm);
+            if (is_contiguous_inner(metadata) &&
+                ContiguousSumDispatcher<T>::run(stream, output, input, output_count, reduction_count, mean, inv_norm))
                 return;
-            }
 
             constexpr int block_size = 256;
             constexpr int max_blocks = 65535;

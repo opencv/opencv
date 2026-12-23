@@ -543,6 +543,7 @@ INSTANTIATE_TEST_CASE_P(/**/, Layer_CUDA_GlobalPooling, testing::Combine(
         std::vector<int>{4, 256, 20, 20},
         std::vector<int>{16, 256, 28, 28},
         std::vector<int>{4, 256, 112, 112},
+        std::vector<int>{4, 256, 129, 129},
         std::vector<int>{4, 256, 160, 160}
     ),
     testing::Values(std::string("ave"), std::string("max")),
