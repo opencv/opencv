@@ -177,6 +177,9 @@ struct ModelFusionRMSNorm
 
 void Net::Impl::fuseRMSNorm()
 {
+    // With CUDA as the default backend the layers stay separate, so forward() can still return their outputs.
+    if (preferableBackend != DNN_BACKEND_OPENCV || preferableTarget != DNN_TARGET_CPU)
+        return;
     ModelFusionRMSNorm pass(this);
     pass.fuse();
 }

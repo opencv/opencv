@@ -8,9 +8,8 @@
 
 #include "test_precomp.hpp"
 #include "npy_blob.hpp"
-#include <opencv2/dnn/shape_utils.hpp>
-#include "../src/dnn_common.hpp"
 #include "../src/mapped_file.hpp"
+#include <opencv2/dnn/shape_utils.hpp>
 #include <numeric>
 namespace opencv_test { namespace {
 
@@ -4265,10 +4264,14 @@ TEST_P(Test_ONNX_RMSNormalization_Fusion_NonFP32, Fallback)
         const_cast<ArgData&>(net.argData(scaleArg)).type = CV_64F;
     }
 
-    net.setPreferableBackend(backend);
-    net.setPreferableTarget(target);
+    // Fuse the layers on the CPU, as the importer does, and only then select the backend
+    net.setPreferableBackend(DNN_BACKEND_OPENCV);
+    net.setPreferableTarget(DNN_TARGET_CPU);
     net.setInputShape(net.argName(xArg), shape);  // the next forward() runs the fusion passes again
     net.setInput(inp);
+    net.forward();
+    net.setPreferableBackend(backend);
+    net.setPreferableTarget(target);
     Mat out = net.forward().clone();
     ASSERT_EQ(1u, g->prog().size());
     EXPECT_EQ("RMSNormalization", g->prog()[0]->type);
@@ -4456,7 +4459,7 @@ TEST_P(Test_ONNX_layers, RMSNormalization_Fusion_CUDA)
     EXPECT_EQ("RMSNormalization", mainGraph->prog()[0]->type);
     EXPECT_EQ(DNN_BACKEND_CUDA, mainGraph->opBackend(0));
 
-    // The layers are fused also when CUDA was selected before the fusion passes run
+    // With CUDA selected before the fusion passes run, the layers stay separate and forward() returns their outputs
     Net pre = readNetFromONNX(modelPath, ENGINE_OPENCV);
     ASSERT_NO_FATAL_FAILURE(rebuildExpandedRMSNorm(pre));
     pre.setPreferableBackend(backend);
@@ -4464,11 +4467,63 @@ TEST_P(Test_ONNX_layers, RMSNormalization_Fusion_CUDA)
     Ptr<Graph> g = pre.getMainGraph();
     pre.setInputShape(pre.argName(g->inputs()[0]), inp1.shape());  // forward() runs the passes again
     pre.setInput(inp1);
-    Mat out = pre.forward().clone();
+    normAssert(ref1, pre.forward(), "CUDA selected before fusion", l1, lInf);
+    normAssert(inp1.mul(inp1), pre.forward("pw"), "output of Pow", l1, lInf);
+    ASSERT_EQ(7u, g->prog().size());
+    for (int i = 0; i < 7; ++i)
+        EXPECT_EQ(DNN_BACKEND_CUDA, g->opBackend(i)) << "op=" << i;
+}
+
+// Both inputs are cast to DOUBLE inside the model. CUDA has no such cast, so the graph has to run on the CPU,
+// also in the first forward(), when the types of the inner tensors are not known yet.
+TEST_P(Test_ONNX_layers, RMSNormalization_CastToDouble_CUDA)
+{
+    if (backend != DNN_BACKEND_CUDA)
+        throw SkipTestException("CUDA-only test of the CPU fallback");
+    if (externalEngineForced())
+        applyTestTag(CV_TEST_TAG_DNN_SKIP_PARSER);
+
+    const std::string modelPath = findDataFile("dnn/onnx/models/rms_norm_3d_last_axis.onnx");
+    Mat X(MatShape{2, 3, 8}, CV_32F), S(MatShape{8}, CV_32F);
+    theRNG().fill(X, RNG::UNIFORM, -2.f, 2.f);
+    theRNG().fill(S, RNG::UNIFORM, 0.5f, 1.5f);
+
+    Net cpu = readNetFromONNX(modelPath, ENGINE_OPENCV);
+    cpu.setPreferableBackend(DNN_BACKEND_OPENCV);
+    cpu.setPreferableTarget(DNN_TARGET_CPU);
+    cpu.setInput(X, "X");
+    cpu.setInput(S, "S");
+    const Mat ref = cpu.forward().clone();
+
+    Net net = readNetFromONNX(modelPath, ENGINE_OPENCV);
+    Ptr<Graph> g = net.getMainGraph();
+    ASSERT_TRUE(g);
     ASSERT_EQ(1u, g->prog().size());
-    EXPECT_EQ("RMSNormalization", g->prog()[0]->type);
-    EXPECT_EQ(DNN_BACKEND_CUDA, g->opBackend(0));
-    normAssert(ref1, out, "CUDA selected before fusion", l1, lInf);
+    Ptr<LayerInfo> norm = g->prog()[0];
+    const std::string outName = net.argName(g->outputs()[0]);
+    g->setProg({});
+    for (Arg& inp : norm->inputs)
+    {
+        LayerParams lp;
+        lp.type = "Cast2";
+        lp.name = net.argName(inp) + "/Cast";
+        lp.set("outputType", CV_64F);
+        Ptr<LayerInfo> cast = LayerFactory::createLayerInstance(lp.type, lp);
+        ASSERT_TRUE(cast);
+        cast->inputs = {inp};
+        cast->netimpl = net.getImpl();
+        inp = g->append(cast, lp.name);
+    }
+    g->setOutputs({g->append(norm, outName)});
+
+    net.setPreferableBackend(backend);
+    net.setPreferableTarget(target);
+    net.setInput(X, "X");
+    net.setInput(S, "S");
+    const Mat out = net.forward().clone();
+    for (int i = 0; i < 3; ++i)
+        EXPECT_EQ(DNN_BACKEND_OPENCV, g->opBackend(i)) << "op=" << i;
+    normAssert(ref, out, "", 1e-5, 1e-5);
 }
 #endif
 
