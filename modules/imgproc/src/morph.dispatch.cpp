@@ -621,8 +621,6 @@ static bool ocl_morph3x3_8UC1( InputArray _src, OutputArray _dst, InputArray _ke
 
     if (src.u == dst.u)
         src = src.clone();
-    if (haveExtraMat && extraMat.u == dst.u)
-        extraMat = extraMat.clone();
 
     int idxArg = k.set(0, ocl::KernelArg::PtrReadOnly(src));
     idxArg = k.set(idxArg, (int)src.step);
