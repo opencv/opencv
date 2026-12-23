@@ -6067,4 +6067,37 @@ TEST_P(Core_Rotate_invalidCode, throws)
 
 INSTANTIATE_TEST_CASE_P(/**/, Core_Rotate_invalidCode, testing::Values(-1, 3, 100));
 
+TEST(Core_Flip, submatrix_dst)
+{
+    RNG& rng = theRNG();
+    const int types[] = { CV_8UC1, CV_8UC3, CV_16UC1, CV_16UC3, CV_32FC1, CV_32FC3, CV_64FC1, CV_64FC3 };
+    for (int type : types)
+        for (int width : { 1, 7, 40, 300, 1027 })
+            for (int code : { -1, 0, 1 })
+            {
+                SCOPED_TRACE(cv::format("%s width=%d code=%d", typeToString(type).c_str(), width, code));
+                const int height = 5, pad = 9;
+                const size_t esz = CV_ELEM_SIZE(type);
+                Mat src(height, width, type), parent(height + 2, width + 2 * pad, type);
+                rng.fill(src, RNG::UNIFORM, 0, 256);
+                rng.fill(parent, RNG::UNIFORM, 0, 256);
+
+                Mat expected = parent.clone(), inplace = parent.clone();
+                const Rect roi(pad, 1, width, height);
+                for (int y = 0; y < height; y++)
+                    for (int x = 0; x < width; x++)
+                        memcpy(expected.ptr(y + 1) + (x + pad) * esz,
+                               src.ptr(code <= 0 ? height - 1 - y : y) + (code != 0 ? width - 1 - x : x) * esz, esz);
+
+                Mat dst = parent(roi);
+                cv::flip(src, dst, code);
+                EXPECT_EQ(0, cvtest::norm(parent, expected, NORM_INF));
+
+                Mat part = inplace(roi);
+                src.copyTo(part);
+                cv::flip(part, part, code);
+                EXPECT_EQ(0, cvtest::norm(inplace, expected, NORM_INF));
+            }
+}
+
 }} // namespace

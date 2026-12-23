@@ -70,14 +70,15 @@ inline int integral_inner(const uchar* src_data, size_t src_step,
 
 template <typename data_vec_t, typename acc_vec_t, typename sq_acc_vec_t>
 inline int integral(const uchar* src_data, size_t src_step, uchar* sum_data, size_t sum_step, uchar* sqsum_data, size_t sqsum_step, int width, int height, int cn) {
-    memset(sum_data, 0, (sum_step) * sizeof(uchar));
+    // clear the first row only up to its end, the output can be a submatrix
+    memset(sum_data, 0, (width + cn) * sizeof(typename acc_vec_t::ElemType));
 
     int result = CV_HAL_ERROR_NOT_IMPLEMENTED;
     if (sqsum_data == nullptr) {
         result = integral_inner<data_vec_t, acc_vec_t, false>(src_data, src_step, sum_data, sum_step, width, height, cn);
     } else {
         result = integral_inner<data_vec_t, acc_vec_t, false>(src_data, src_step, sum_data, sum_step, width, height, cn);
-        memset(sqsum_data, 0, (sqsum_step) * sizeof(uchar));
+        memset(sqsum_data, 0, (width + cn) * sizeof(typename sq_acc_vec_t::ElemType));
         if (result != CV_HAL_ERROR_OK) return result;
         result = integral_inner<data_vec_t, sq_acc_vec_t, true>(src_data, src_step, sqsum_data, sqsum_step, width, height, cn);
     }
