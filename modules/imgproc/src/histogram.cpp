@@ -1961,6 +1961,13 @@ struct CompareHistAccum
 {
     double result, s1, s2;
     CompareHistAccum() : result(0.), s1(0.), s2(0.) {}
+    CompareHistAccum& operator += ( const CompareHistAccum& other )
+    {
+        result += other.result;
+        s1 += other.s1;
+        s2 += other.s2;
+        return *this;
+    }
 };
 
 static CV_ALWAYS_INLINE CompareHistAccum compareHistPlaneRange( const float* h1, const float* h2,
@@ -2214,10 +2221,10 @@ static CV_ALWAYS_INLINE CorrelMoments correlMomentRange( const float* h1, const 
     return acc;
 }
 
-// Both correlation passes walk the two histograms the same way: plane by plane,
-// each plane split into stripes that are reduced in parallel.
+// Traverse dense histograms plane by plane, processing stripes in parallel
+// and reducing them in order.
 template<typename Accum, typename RangeFn>
-static Accum correlAccumulate( const Mat& H1, const Mat& H2, RangeFn rangeFn )
+static Accum compareHistAccumulate( const Mat& H1, const Mat& H2, RangeFn rangeFn )
 {
     const Mat* arrays[] = {&H1, &H2, 0};
     Mat planes[2];
@@ -2225,6 +2232,8 @@ static Accum correlAccumulate( const Mat& H1, const Mat& H2, RangeFn rangeFn )
     Accum result;
 
     NAryMatIterator it(arrays, planes);
+    CV_Assert( it.planes[0].isContinuous() && it.planes[1].isContinuous() );
+
     for( size_t i = 0; i < it.nplanes; i++, ++it )
     {
         const float* h1 = it.planes[0].ptr<float>();
@@ -2270,13 +2279,13 @@ static double compareHistCorrel( const Mat& H1, const Mat& H2 )
     const double total = (double)H1.total()*H1.channels();
     CV_Assert( total > 0 );
 
-    const CorrelSums sums = correlAccumulate<CorrelSums>(H1, H2,
+    const CorrelSums sums = compareHistAccumulate<CorrelSums>(H1, H2,
         []( const float* h1, const float* h2, int start, int end )
         { return correlSumRange(h1, h2, start, end); });
 
     const double m1 = sums.s1/total, m2 = sums.s2/total;
 
-    const CorrelMoments mom = correlAccumulate<CorrelMoments>(H1, H2,
+    const CorrelMoments mom = compareHistAccumulate<CorrelMoments>(H1, H2,
         [m1, m2]( const float* h1, const float* h2, int start, int end )
         { return correlMomentRange(h1, h2, start, end, m1, m2); });
 
@@ -2290,10 +2299,6 @@ double cv::compareHist( InputArray _H1, InputArray _H2, int method )
     CV_INSTRUMENT_REGION();
 
     Mat H1 = _H1.getMat(), H2 = _H2.getMat();
-    const Mat* arrays[] = {&H1, &H2, 0};
-    Mat planes[2];
-    NAryMatIterator it(arrays, planes);
-    double result = 0;
 
     CV_Assert( H1.type() == H2.type() && H1.depth() == CV_32F );
 
@@ -2302,56 +2307,23 @@ double cv::compareHist( InputArray _H1, InputArray _H2, int method )
         method != CV_COMP_CHISQR_ALT && method != CV_COMP_KL_DIV )
         CV_Error( cv::Error::StsBadArg, "Unknown comparison method" );
 
-    double s1 = 0, s2 = 0;
-
-    CV_Assert( it.planes[0].isContinuous() && it.planes[1].isContinuous() );
-
     if( method == CV_COMP_CORREL )
         return compareHistCorrel(H1, H2);
 
-    const int stripe = 1 << 16;
-
-    for( size_t i = 0; i < it.nplanes; i++, ++it )
-    {
-        const float* h1 = it.planes[0].ptr<float>();
-        const float* h2 = it.planes[1].ptr<float>();
-        const int len = it.planes[0].rows*it.planes[0].cols*H1.channels();
-
-        const int nstripes = len / stripe + (len % stripe != 0);
-        AutoBuffer<CompareHistAccum, 1> parts(nstripes);
-
-        auto body = [&](const Range& range)
-        {
-            for (int k = range.start; k < range.end; k++)
-            {
-                int jstart = k * stripe;
-                int jend = jstart + std::min(stripe, len - jstart);
-                parts[k] = compareHistPlaneRange(h1, h2, jstart, jend, method);
-            }
-        };
-        if( nstripes > 1 )
-            parallel_for_(Range(0, nstripes), body);
-        else
-            body(Range(0, nstripes));
-
-        for (int k = 0; k < nstripes; k++)
-        {
-            result += parts[k].result;
-            s1 += parts[k].s1;
-            s2 += parts[k].s2;
-        }
-    }
+    const CompareHistAccum accum = compareHistAccumulate<CompareHistAccum>(H1, H2,
+        [method]( const float* h1, const float* h2, int start, int end )
+        { return compareHistPlaneRange(h1, h2, start, end, method); });
 
     if( method == CV_COMP_CHISQR_ALT )
-        result *= 2;
-    else if( method == CV_COMP_BHATTACHARYYA )
+        return 2*accum.result;
+    if( method == CV_COMP_BHATTACHARYYA )
     {
-        s1 *= s2;
-        s1 = fabs(s1) > FLT_EPSILON ? 1./std::sqrt(s1) : 1.;
-        result = std::sqrt(std::max(1. - result*s1, 0.));
+        const double sumProduct = accum.s1*accum.s2;
+        const double scale = fabs(sumProduct) > FLT_EPSILON ? 1./std::sqrt(sumProduct) : 1.;
+        return std::sqrt(std::max(1. - accum.result*scale, 0.));
     }
 
-    return result;
+    return accum.result;
 }
 
 
