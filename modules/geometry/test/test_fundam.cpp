@@ -401,6 +401,46 @@ void CV_ComputeEpilinesTest::prepare_to_validation( int /*test_case_idx*/ )
 }
 
 TEST(Calib3d_ConvertHomogeneoous, accuracy) { CV_ConvertHomogeneousTest test; test.safe_run(); }
+
+// https://github.com/opencv/opencv/issues/9973
+TEST(Calib3d_ConvertHomogeneoous, points_at_infinity)
+{
+    const int depths[] = { CV_32S, CV_32F, CV_64F };
+    for (int depth : depths)
+    {
+        SCOPED_TRACE(cv::typeToString(depth));
+        Mat src3, src4, dst;
+
+        // the first point is finite, the second one is at infinity
+        Mat(Matx23d(2, 4, 2,
+                    1, 2, 0)).convertTo(src3, depth);
+        convertPointsFromHomogeneous(src3, dst, CV_64F);
+        EXPECT_EQ(0, cvtest::norm(dst.reshape(1), Mat(Matx22d(1, 2, 1, 2)), NORM_INF));
+
+        Mat(Matx<double, 2, 4>(2, 4, 6, 2,
+                               1, 2, 3, 0)).convertTo(src4, depth);
+        convertPointsFromHomogeneous(src4, dst, CV_64F);
+        EXPECT_EQ(0, cvtest::norm(dst.reshape(1), Mat(Matx23d(1, 2, 3, 1, 2, 3)), NORM_INF));
+    }
+}
+
+TEST(Calib3d_ConvertHomogeneoous, nearly_zero_scale)
+{
+    // the scale is ignored up to FLT_EPSILON inclusive and applied above it
+    const double eps = std::numeric_limits<float>::epsilon();
+    const int depths[] = { CV_32F, CV_64F };
+    for (int depth : depths)
+    {
+        SCOPED_TRACE(cv::typeToString(depth));
+        Mat src, dst;
+        Mat(Matx23d(1, 2, eps,
+                    1, 2, 2*eps)).convertTo(src, depth);
+        convertPointsFromHomogeneous(src, dst, CV_64F);
+        EXPECT_EQ(Point2d(1, 2), dst.at<Point2d>(0));
+        EXPECT_EQ(Point2d(1/(2*eps), 2/(2*eps)), dst.at<Point2d>(1));
+    }
+}
+
 TEST(Calib3d_ComputeEpilines, accuracy) { CV_ComputeEpilinesTest test; test.safe_run(); }
 
 // Regression test for https://github.com/opencv/opencv/issues/4330, fixed by 85149f8686. Both
