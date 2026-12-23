@@ -207,29 +207,6 @@ OCL_TEST_P(WarpAffine, inplace_25853) // when src and dst are the same variable,
 
 typedef WarpTest_cols4_Base WarpAffine_cols4;
 
-// Coordinates outside the int and short ranges must saturate, not index the source.
-OCL_TEST(WarpAffine, huge_translation)
-{
-    const Mat src(1, 1, CV_8UC1, Scalar(7));
-    const UMat usrc = src.getUMat(ACCESS_READ);
-    const Size dsize(5, 5);
-    const Mat expected(dsize, CV_8UC1, Scalar(13));
-    const double shift = 2147483648.;
-    const Matx23d affine(1, 0, shift, 0, 1, shift);
-    const Matx33d perspective(1, 0, shift, 0, 1, shift, 0, 0, 1);
-
-    for (int interpolation : {INTER_NEAREST, INTER_LINEAR, INTER_CUBIC})
-    {
-        SCOPED_TRACE(interpolation);
-        const int flags = interpolation | WARP_INVERSE_MAP;
-        UMat dst;
-        OCL_ON(warpAffine(usrc, dst, affine, dsize, flags, BORDER_CONSTANT, Scalar(13)));
-        EXPECT_EQ(0., cvtest::norm(expected, dst, NORM_INF));
-        OCL_ON(warpPerspective(usrc, dst, perspective, dsize, flags, BORDER_CONSTANT, Scalar(13)));
-        EXPECT_EQ(0., cvtest::norm(expected, dst, NORM_INF));
-    }
-}
-
 OCL_TEST_P(WarpAffine_cols4, Mat)
 {
     for (int j = 0; j < test_loop_times; j++)
@@ -245,6 +222,38 @@ OCL_TEST_P(WarpAffine_cols4, Mat)
 
         Near(eps);
     }
+}
+
+// Coordinates outside the int and short ranges must saturate, not index the source.
+// Widths divisible by 4 take a separate kernel on Intel devices.
+PARAM_TEST_CASE(WarpHugeTranslation, Interpolation, int)
+{
+    int interpolation, width;
+
+    virtual void SetUp()
+    {
+        interpolation = GET_PARAM(0);
+        width = GET_PARAM(1);
+    }
+};
+
+OCL_TEST_P(WarpHugeTranslation, returns_border)
+{
+    const Mat src(1, 1, CV_8UC1, Scalar(7));
+    const UMat usrc = src.getUMat(ACCESS_READ);
+    const Size dsize(width, width);
+    const Mat expected(dsize, CV_8UC1, Scalar(13));
+    const double shift = 2147483648.;
+    const Matx23d affine(1, 0, shift, 0, 1, shift);
+    const Matx33d perspective(1, 0, shift, 0, 1, shift, 0, 0, 1);
+    const int flags = interpolation | WARP_INVERSE_MAP;
+
+    // Each warp allocates its destination, as the choice of kernel depends on it.
+    UMat affineDst, perspectiveDst;
+    OCL_ON(warpAffine(usrc, affineDst, affine, dsize, flags, BORDER_CONSTANT, Scalar(13)));
+    EXPECT_EQ(0., cvtest::norm(expected, affineDst, NORM_INF));
+    OCL_ON(warpPerspective(usrc, perspectiveDst, perspective, dsize, flags, BORDER_CONSTANT, Scalar(13)));
+    EXPECT_EQ(0., cvtest::norm(expected, perspectiveDst, NORM_INF));
 }
 
 //// warpPerspective
@@ -577,6 +586,10 @@ OCL_TEST_P(RemapRelative, Mat)
 }
 
 /////////////////////////////////////////////////////////////////////////////////////
+
+OCL_INSTANTIATE_TEST_CASE_P(ImgprocWarp, WarpHugeTranslation, Combine(
+                            Values(Interpolation(INTER_NEAREST), Interpolation(INTER_LINEAR), Interpolation(INTER_CUBIC)),
+                            Values(5, 8)));
 
 OCL_INSTANTIATE_TEST_CASE_P(ImgprocWarp, WarpAffine, Combine(
                             Values(CV_8UC1, CV_8UC3, CV_8UC4, CV_32FC1, CV_32FC3, CV_32FC4),

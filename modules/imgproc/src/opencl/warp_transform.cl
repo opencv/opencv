@@ -178,8 +178,9 @@ __kernel void warpAffine_cubic_8u(__global const uchar * src, int src_step, int 
     delta_x = select((int4)1, (int4)0, ((nx - floor(nx))) * 64 > 63);
     delta_y = select((int4)1, (int4)0, ((ny - floor(ny))) * 64 > 63);
 
-    tx = convert_int4_sat_rtn(nx) - delta_x;
-    ty = convert_int4_sat_rtn(ny) - delta_y;
+    // Saturated to short, so that the four taps cannot overflow the int indices.
+    tx = convert_int4(convert_short4_sat_rtn(nx)) - delta_x;
+    ty = convert_int4(convert_short4_sat_rtn(ny)) - delta_y;
 
     __constant float * coeffs_x, * coeffs_y;
     float4 sum = (float4)0.0f;
@@ -359,8 +360,9 @@ __kernel void warpPerspective_cubic_8u(__global const uchar * src, int src_step,
     delta_x = select((int4)1, (int4)0, ((nx - floor(nx))) * 64 > 63);
     delta_y = select((int4)1, (int4)0, ((ny - floor(ny))) * 64 > 63);
 
-    tx = convert_int4_sat_rtn(nx) - delta_x;
-    ty = convert_int4_sat_rtn(ny) - delta_y;
+    // Saturated to short, so that the four taps cannot overflow the int indices.
+    tx = convert_int4(convert_short4_sat_rtn(nx)) - delta_x;
+    ty = convert_int4(convert_short4_sat_rtn(ny)) - delta_y;
 
     __constant float * coeffs_x, * coeffs_y;
     float4 sum = (float4)0.0f;
