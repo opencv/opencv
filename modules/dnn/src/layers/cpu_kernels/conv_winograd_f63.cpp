@@ -17,7 +17,8 @@ namespace cv { namespace dnn {
 enum { VEC_ALIGN = 32, DFT_TYPE = CV_32F }; // Memory alignment.
 
 int runWinograd63(InputArray _input, InputArray _fusedAddMat, OutputArray _output, const Ptr<FastConv>& conv,
-                  int ntasks, float minval, float maxval, ActivationLayer* activ, bool ifMinMaxAct)
+                  int ntasks, float minval, float maxval, ActivationLayer* activ, bool ifMinMaxAct,
+                  std::atomic<bool>& overflow)
 {
     const cv::dnn::Winofunc func =
         conv->useFP16 ? cv::dnn::getWinofunc_F16()
@@ -246,6 +247,9 @@ int runWinograd63(InputArray _input, InputArray _fusedAddMat, OutputArray _outpu
                         }
 
                         const int count = ((k - k0)*CONV_WINO_IBLOCK + (block_id - block_id0))*CONV_WINO_AREA;
+                        // The inverse transform runs in FP32, so only the sums it reads can overflow.
+                        if (esz == 2 && hasNonFinite16f(out_wbuf + count * esz, CONV_WINO_AREA))
+                            overflow = true;
                         func.AtXA_8x8((uchar*)out_wbuf + count * esz, CONV_WINO_SIZE,
                                       bpptr, outstep, outptr, outstep, biasv, minval, maxval, ifMinMaxAct);
 

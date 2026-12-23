@@ -5,6 +5,8 @@
 #ifndef OPENCV_FAST_CONVOLUTION_HPP
 #define OPENCV_FAST_CONVOLUTION_HPP
 
+#include <atomic>
+
 #include "opencv2/core/hal/intrin.hpp"
 #include "opencv2/dnn/all_layers.hpp"
 
@@ -106,15 +108,42 @@ Ptr<FastConv> initFastConv(
         const bool useFP16,
         bool useWinograd);
 
+// True if any of the half values is Inf or NaN, which is how an FP16 overflow shows up in the sums.
+static inline bool hasNonFinite16f(const void* ptr, int len)
+{
+    const ushort* p = (const ushort*)ptr;
+    const ushort expMask = 0x7c00;
+    int i = 0;
+#if CV_SIMD128
+    const v_uint16x8 vmask = v_setall_u16(expMask);
+    v_uint16x8 maxexp = v_setzero_u16();
+    for (; i + 32 <= len; i += 32)
+    {
+        const v_uint16x8 a = v_max(v_and(v_load(p + i), vmask), v_and(v_load(p + i + 8), vmask));
+        const v_uint16x8 b = v_max(v_and(v_load(p + i + 16), vmask), v_and(v_load(p + i + 24), vmask));
+        maxexp = v_max(maxexp, v_max(a, b));
+    }
+    for (; i + 8 <= len; i += 8)
+        maxexp = v_max(maxexp, v_and(v_load(p + i), vmask));
+    if (v_check_any(v_eq(maxexp, vmask)))
+        return true;
+#endif
+    for (; i < len; i++)
+        if ((p[i] & expMask) == expMask)
+            return true;
+    return false;
+}
+
 // It contains different computing branches, like winograd, 1x1 conv.
-void runFastConv(InputArray _input, OutputArray _output, const Ptr<FastConv>& conv, int ntasks,
+// Returns false if FP16 sums overflowed: the output is then unusable and has to be recomputed in FP32.
+bool runFastConv(InputArray _input, OutputArray _output, const Ptr<FastConv>& conv, int ntasks,
                    const Ptr<ActivationLayer>& actLayer, const std::vector<float>& reluslope, bool fusedAdd);
 
 void runDepthwise(InputArray _input, OutputArray _output, const Ptr<FastConv>& conv, ActivationLayer* activ,
                   const std::vector<float>& reluslope, bool fusedAdd);
 
 int runWinograd63(InputArray _input, InputArray _fusedAddMat, OutputArray _output, const Ptr<FastConv>& conv, int ntasks,
-                  float minval, float maxval, ActivationLayer* activ, bool ifMinMaxAct);
+                  float minval, float maxval, ActivationLayer* activ, bool ifMinMaxAct, std::atomic<bool>& overflow);
 
 // Work around of NEON, the following functions are only used internally.
 namespace opt_NEON {
