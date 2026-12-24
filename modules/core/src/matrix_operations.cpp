@@ -1135,7 +1135,15 @@ void cv::reduce(InputArray _src, OutputArray _dst, int dim, int op, int dtype)
                   "Unsupported combination of input and output array formats" );
 
     if( op0 == REDUCE_AVG && ddepth != dst.depth() )
-        reduceAvg_( src, dst, dim, func, ddepth );
+    {
+        // dst is written before the whole src is read, so overlapping arrays need a separate output
+        const bool overlap = src.data < dst.ptr(dst.rows - 1) + dst.cols*dst.elemSize() &&
+                             dst.data < src.ptr(src.rows - 1) + src.cols*src.elemSize();
+        Mat out = overlap ? Mat(dst.size(), dst.type()) : dst;
+        reduceAvg_( src, out, dim, func, ddepth );
+        if( overlap )
+            out.copyTo(dst);
+    }
     else
     {
         func( src, dst );

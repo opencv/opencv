@@ -1567,6 +1567,27 @@ INSTANTIATE_TEST_CASE_P(/**/, Core_ReduceAvgStripes,
                      testing::Values(CV_8UC1, CV_8UC3, CV_16UC1, CV_16SC3, CV_32SC1),
                      testing::Values(1024, 1025, 9001)));
 
+// dst may be a part of src: no block may be written over values that are still to be summed
+typedef testing::TestWithParam<std::tuple<int, int> > Core_ReduceAvgOverlap;
+
+TEST_P(Core_ReduceAvgOverlap, matches_separate_output)
+{
+    const int dim = std::get<0>(GetParam()), type = std::get<1>(GetParam());
+    const int len = 20000, n = 4, shift = 64;
+    Mat big = dim == 0 ? Mat(n, len + shift, type) : Mat(len + shift, n, type);
+    randu(big, 0, 255);
+    const Mat src = big(dim == 0 ? Rect(0, 0, len, n) : Rect(0, 0, n, len));
+    Mat dst = big(dim == 0 ? Rect(shift, 0, len, 1) : Rect(0, shift, 1, len)), expected;
+    const uchar* const data = dst.data;
+    cv::reduce(src.clone(), expected, dim, cv::REDUCE_AVG, -1);
+    cv::reduce(src, dst, dim, cv::REDUCE_AVG, -1);
+    ASSERT_EQ(data, dst.data);
+    EXPECT_EQ(0, cvtest::norm(dst, expected, NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_ReduceAvgOverlap,
+    testing::Combine(testing::Values(0, 1), testing::Values(CV_8UC1, CV_16UC1, CV_32SC1)));
+
 TEST(Core_Array, basic_operations) { Core_ArrayOpTest test; test.safe_run(); }
 
 TEST(Core_Merge, shape_operations) { Core_MergeTest test; test.safe_run(); }
