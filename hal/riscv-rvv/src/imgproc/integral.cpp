@@ -35,10 +35,13 @@ inline int integral_inner(const uchar* src_data, size_t src_step,
         acc_t* curr = reinterpret_cast<acc_t*>(sum_data + sum_step * (y + 1));
         memset(curr, 0, cn * sizeof(acc_t));
 
-        size_t vl = acc_vec_t::setvlmax();
+        const size_t vlmax = acc_vec_t::setvlmax();
+        size_t vl = vlmax;
         auto sum = acc_vec_t::vmv(0, vl);
         for (size_t x = 0; x < static_cast<size_t>(width); x += vl) {
-            vl = acc_vec_t::setvl(width - x);
+            // For VLMAX < AVL < 2 * VLMAX any vl from ceil(AVL / 2) to VLMAX is allowed and a pixel could be split.
+            // vl == AVL is guaranteed for AVL <= VLMAX.
+            vl = acc_vec_t::setvl(std::min(static_cast<size_t>(width) - x, vlmax));
             __builtin_prefetch(&src[x + vl], 0);
             __builtin_prefetch(&prev[x + cn], 0);
 
@@ -126,7 +129,7 @@ int integral(int depth, int sdepth, int sqdepth,
              uchar* tilted_data, [[maybe_unused]] size_t tilted_step,
              int width, int height, int cn) {
     // Tilted sum is not supported. The running sum is carried between vectors per channel,
-    // so every vector must hold whole pixels: only cn = 1, 2 and 4 always divide vl.
+    // so every vector must hold whole pixels: only cn = 1, 2 and 4 always divide VLMAX.
     if (tilted_data || (cn != 1 && cn != 2 && cn != 4)) {
         return CV_HAL_ERROR_NOT_IMPLEMENTED;
     }
