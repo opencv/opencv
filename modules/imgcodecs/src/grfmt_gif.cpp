@@ -1024,9 +1024,13 @@ void GifEncoder::getColorTable(const std::vector<Mat> &img_vec, bool isGlobal) {
             globalColorTable[i * 3 + 1] = (uchar)((((i >> 2) & 7) * 255 + 3) / 7);
             globalColorTable[i * 3 + 2] =  (i       & 3) * 85;
         }
-        globalColorTable[transparentColor * 3]     = transparentRGB[0];
-        globalColorTable[transparentColor * 3 + 1] = transparentRGB[1];
-        globalColorTable[transparentColor * 3 + 2] = transparentRGB[2];
+        // The transparent entry replaces its palette color only when transparency is used. Otherwise
+        // pixel2code() does not move pixels away from it and they would be written as transparentRGB.
+        if (criticalTransparency) {
+            globalColorTable[transparentColor * 3]     = transparentRGB[0];
+            globalColorTable[transparentColor * 3 + 1] = transparentRGB[1];
+            globalColorTable[transparentColor * 3 + 2] = transparentRGB[2];
+        }
         return;
     }
     if (isGlobal) {

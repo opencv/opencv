@@ -548,7 +548,6 @@ INSTANTIATE_TEST_CASE_P(/*nothing*/, Imgcodecs_Gif_extreme_colors,
 TEST(Imgcodecs_Gif, encode_fast_no_dither_uses_nearest_palette_color)
 {
     Mat src(64, 64, CV_8UC3);
-    theRNG().state = 0x1234;
     randu(src, 0, 256);
     std::vector<uchar> buf;
     const std::vector<int> params = { IMWRITE_GIF_QUALITY, IMWRITE_GIF_FAST_NO_DITHER };
@@ -574,15 +573,33 @@ TEST(Imgcodecs_Gif, encode_fast_no_dither_uses_nearest_palette_color)
     EXPECT_GT(checked, (int)(src.total() / 2));
 }
 
-// Dithering with fewer than one bit per channel used to divide by zero.
-TEST(Imgcodecs_Gif, encode_low_quality_without_dither_does_not_crash)
+// Dithering with fewer than one bit per channel used to divide by zero. IMWRITE_GIF_DITHER = -1 is the
+// strongest dithering. A white image must stay white (a division by zero used to give a black image).
+TEST(Imgcodecs_Gif, encode_low_quality_max_dither_keeps_white)
 {
-    Mat src(16, 16, CV_8UC3);
-    randu(src, 0, 256);
+    const Mat src(16, 16, CV_8UC3, Scalar::all(255));
     std::vector<uchar> buf;
     const std::vector<int> params = { IMWRITE_GIF_QUALITY, 3, IMWRITE_GIF_DITHER, -1 };
     ASSERT_TRUE(imencode(".gif", src, buf, params));
-    EXPECT_EQ(src.size(), imdecode(buf, IMREAD_COLOR).size());
+    const Mat dst = imdecode(buf, IMREAD_COLOR);
+    ASSERT_EQ(src.size(), dst.size());
+    EXPECT_EQ(0, cvtest::norm(src, dst, NORM_INF));
+}
+
+// The palette entry 0x92 (r:g:b = 4:4:2) is reserved for transparency. Without transparency
+// (IMWRITE_GIF_TRANSPARENCY = 0) it must keep its own color: BGR (200, 160, 160) is the nearest to
+// it, and it used to be written as black.
+TEST(Imgcodecs_Gif, encode_fast_no_dither_without_transparency_keeps_reserved_entry)
+{
+    const Mat src(16, 16, CV_8UC3, Scalar(200, 160, 160));
+    std::vector<uchar> buf;
+    const std::vector<int> params = { IMWRITE_GIF_QUALITY, IMWRITE_GIF_FAST_NO_DITHER, IMWRITE_GIF_TRANSPARENCY, 0 };
+    ASSERT_TRUE(imencode(".gif", src, buf, params));
+    const Mat dst = imdecode(buf, IMREAD_COLOR);
+    ASSERT_EQ(src.size(), dst.size());
+    // the entry is (r, g, b) = (146, 146, 170)
+    const Mat expected(src.size(), CV_8UC3, Scalar(170, 146, 146));
+    EXPECT_EQ(0, cvtest::norm(expected, dst, NORM_INF));
 }
 
 // See https://github.com/opencv/opencv/issues/26970
