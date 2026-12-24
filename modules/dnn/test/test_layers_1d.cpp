@@ -2280,12 +2280,8 @@ TEST(Layer_Pad2, EmptyOutputAndEmptyInput)
         EXPECT_EQ(shape(outputs[0]), MatShape({2, 0}));
     }
 
-    // Constant padding on empty input [2, 0] -> [2, 3] filled with pad value
+    // Constant padding on empty input ([2, 0] -> [2, 3] and [0, 3] -> [2, 3]) filled with pad value
     {
-        Mat input(MatShape{2, 0}, CV_32F);
-        int64_t padsData[] = {0, 2, 0, 1};
-        Mat padsMat(MatShape{4}, CV_64S, padsData);
-
         LayerParams lp;
         lp.type = "Pad2";
         lp.name = "pad2_empty_in_const";
@@ -2293,12 +2289,27 @@ TEST(Layer_Pad2, EmptyOutputAndEmptyInput)
         lp.set("value", 7.5f);
         Ptr<Layer> layer = Pad2Layer::create(lp);
 
-        std::vector<Mat> inputs{input, padsMat}, outputs, internals;
-        layer->forward(inputs, outputs, internals);
-        ASSERT_EQ(outputs.size(), (size_t)1);
-        EXPECT_EQ(shape(outputs[0]), MatShape({2, 3}));
         Mat expected(MatShape{2, 3}, CV_32F, Scalar(7.5f));
-        normAssert(expected, outputs[0]);
+        {
+            Mat input(MatShape{2, 0}, CV_32F);
+            int64_t padsData[] = {0, 2, 0, 1};
+            Mat padsMat(MatShape{4}, CV_64S, padsData);
+            std::vector<Mat> inputs{input, padsMat}, outputs, internals;
+            layer->forward(inputs, outputs, internals);
+            ASSERT_EQ(outputs.size(), (size_t)1);
+            EXPECT_EQ(shape(outputs[0]), MatShape({2, 3}));
+            normAssert(expected, outputs[0]);
+        }
+        {
+            Mat input(MatShape{0, 3}, CV_32F);
+            int64_t padsData[] = {1, 0, 1, 0};
+            Mat padsMat(MatShape{4}, CV_64S, padsData);
+            std::vector<Mat> inputs{input, padsMat}, outputs, internals;
+            layer->forward(inputs, outputs, internals);
+            ASSERT_EQ(outputs.size(), (size_t)1);
+            EXPECT_EQ(shape(outputs[0]), MatShape({2, 3}));
+            normAssert(expected, outputs[0]);
+        }
     }
 
     // Non-constant padding on empty input must throw instead of reading OOB

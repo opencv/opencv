@@ -69,8 +69,12 @@ static void pad(const Mat& inp, const std::vector<int>& pads_, int mode_, const 
         // initialize lookup table along the corresponding axis
         int inpsz_i = inpshape_[i];
         int outsz_i = outshape_[i];
-        if (inpsz_i == 0 && outsz_i > 0 && mode_ != BORDER_CONSTANT)
-            CV_Error(Error::StsBadArg, "Pad2: non-constant padding requires non-empty input dimensions");
+        if (inpsz_i == 0) {
+            if (mode_ != BORDER_CONSTANT)
+                CV_Error(Error::StsBadArg, "Pad2: non-constant padding requires non-empty input dimensions");
+            tab[i+delta].assign(outsz_i, -1);
+            continue;
+        }
         tab[i+delta].resize(outsz_i);
         int* tab_i = tab[i+delta].data();
         int before = pads_[i];
@@ -185,8 +189,6 @@ static void pad_block5d_semantic(const Mat& inp,
     const int C0 = inp.shape()[4];
     const int semantic_Cin = inp.shape().C;
     CV_Assert(C0 > 0);
-    if (out.total() == 0)
-        return;
 
     // Physical layout is always [N, C1, H, W, C0] for BLOCK;
     // semantic channel axis depends on original model layout.
