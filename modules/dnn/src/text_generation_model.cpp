@@ -459,7 +459,7 @@ struct TextGenerationModel::Impl
         kvCacheActive = false;
     }
 
-    void configureKVCacheForStart(int B, int promptLen)
+    void configureKVCacheForStart(int B, size_t promptLen)
     {
         if (useKVCache && (graphHasPagedKV || graphHasRoutedKV))
         {
@@ -467,13 +467,33 @@ struct TextGenerationModel::Impl
             if (graphHasRoutedKV && B > 1)
                 net.getImpl()->kvCacheManager.initPastTensors(B);
             if (graphHasPagedKV)
-                net.reserveKVCache(promptLen + turnMaxNewTokens);
+            {
+                // The paged cache grows on demand; cap pre-reservation so large maxNewTokens
+                // (e.g. INT_MAX) neither overflows int nor over-allocates upfront.
+                const int64_t maxPreReserveNewTokens = 4096;
+                const int64_t maxAllowed = static_cast<int64_t>(KV_CACHE_MAX_RESERVED_TOKENS);
+                const int64_t basePrompt = static_cast<int64_t>(
+                    std::min<size_t>(promptLen, static_cast<size_t>(maxAllowed)));
+                const int64_t cappedNew = std::min<int64_t>(turnMaxNewTokens, maxPreReserveNewTokens);
+                const int reserveLen = static_cast<int>(std::min<int64_t>(basePrompt + cappedNew, maxAllowed));
+                net.reserveKVCache(reserveLen);
+            }
             kvCacheActive = true;
         }
         else
         {
             if (net.getImpl() && net.getImpl()->useKVCache)
                 net.disableKVCache();
+            if (graphHasRoutedKV && net.getImpl())
+            {
+                // causal-lm-with-past graphs still consume past_key_values.* on every forward
+                // pass; initialize them to zero length without enabling present->past routing.
+                KVCacheManager pastInit;
+                pastInit.netimpl = net.getImpl();
+                pastInit.buildRoutes();
+                if (B > 1)
+                    pastInit.initPastTensors(B);
+            }
             kvCacheActive = false;
         }
     }
@@ -625,6 +645,14 @@ struct TextGenerationModel::Impl
                           "TextGenerationModel: every prompt in the batch must be non-empty");
             maxPromptLen = std::max(maxPromptLen, promptIdsBatch[b].size());
         }
+        if (B > 1 && attentionMaskName.empty())
+        {
+            for (int b = 0; b < B; ++b)
+            {
+                CV_CheckEQ(promptIdsBatch[b].size(), maxPromptLen,
+                           "TextGenerationModel: batched prompts of unequal length require a model with an attention_mask input");
+            }
+        }
 
         reset();
 
@@ -650,7 +678,7 @@ struct TextGenerationModel::Impl
         {
             const std::vector<int>& ids = promptIdsBatch[b];
             const size_t padCount = maxPromptLen - ids.size();
-            fullHistory[b].reserve(ids.size() + turnMaxNewTokens);
+            fullHistory[b].reserve(ids.size());
             for (size_t i = 0; i < ids.size(); ++i)
             {
                 fullHistory[b].push_back(ids[i]);
@@ -661,7 +689,7 @@ struct TextGenerationModel::Impl
             nextPosId[b] = static_cast<int64_t>(ids.size());
         }
 
-        configureKVCacheForStart(B, static_cast<int>(maxPromptLen));
+        configureKVCacheForStart(B, maxPromptLen);
 
         Mat inputMat = makeIntMat2D(fullPaddedSeq, inputIdsType);
         Mat maskMat = attentionMaskName.empty() ? Mat() : makeIntMat2D(fullAttentionMask, attentionMaskType);
@@ -858,8 +886,18 @@ struct TextGenerationModel::Impl
     {
         ensureTokenizer();
         std::vector<int> ids = tokenizer.encode(prompt);
-        if (prependBos && bosToken >= 0 && (ids.empty() || ids.front() != bosToken))
-            ids.insert(ids.begin(), bosToken);
+        if (bosToken >= 0)
+        {
+            if (prependBos)
+            {
+                if (ids.empty() || ids.front() != bosToken)
+                    ids.insert(ids.begin(), bosToken);
+            }
+            else if (!ids.empty() && ids.front() == bosToken)
+            {
+                ids.erase(ids.begin());
+            }
+        }
         return ids;
     }
 };

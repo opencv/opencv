@@ -2258,7 +2258,7 @@ public:
     CV_WRAP TextGenerationModel& setStopTokens(const std::vector<int>& stopTokenIds);
     CV_WRAP std::vector<int> getStopTokens() const;
 
-    /** @brief Set optional BOS token ID prepended by string-based start/generate calls (-1 disables). */
+    /** @brief Set optional BOS token ID prepended on start()/startBatch()/generate() and stripped from appendPrompt() if inserted by the tokenizer (-1 disables). */
     CV_WRAP TextGenerationModel& setBosToken(int bosTokenId);
     CV_WRAP int getBosToken() const;
 
@@ -2317,10 +2317,10 @@ public:
     /** @brief Run full autoregressive generation from @p promptIds and return generated token IDs. */
     CV_WRAP std::vector<int> generateTokens(const std::vector<int>& promptIds);
 
-    /** @brief Prefill a batch of prompts (left-padded) for parallel streaming via stepBatch(). */
+    /** @brief Prefill a batch of prompts (left-padded when the model has an attention_mask input) for parallel streaming via stepBatch(). */
     CV_WRAP void startBatch(const std::vector<std::string>& prompts);
 
-    /** @brief Prefill a batch of token-ID sequences (left-padded) for parallel streaming. */
+    /** @brief Prefill a batch of token-ID sequences (left-padded when the model has an attention_mask input) for parallel streaming. */
     void startBatchTokens(const std::vector<std::vector<int>>& promptIdsBatch);
 
     /**

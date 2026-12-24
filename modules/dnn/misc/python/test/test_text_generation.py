@@ -80,7 +80,7 @@ def _node(op_type, inputs, outputs, name, attrs=()):
     return msg
 
 
-def _build_routed_kv_lm_onnx(next_map):
+def _build_routed_kv_lm_onnx(next_map, with_attention_mask=True):
     vocab = len(next_map)
     table = [-10.0] * (vocab * vocab)
     for i, nxt in enumerate(next_map):
@@ -98,8 +98,19 @@ def _build_routed_kv_lm_onnx(next_map):
         _node("ReduceSum", ["present.0.key", "axes_123"], ["k_sum"], "sum_k", [_int_attr("keepdims", 0)]),
         _node("Mul", ["k_sum", "zero_scale"], ["k_zero"], "zero_k"),
         _node("Unsqueeze", ["k_zero", "axes_12"], ["k_zero_3d"], "unsq_k"),
-        _node("Add", ["base_logits", "k_zero_3d"], ["logits"], "add_k"),
     ]
+    if with_attention_mask:
+        nodes.extend([
+            _node("Add", ["base_logits", "k_zero_3d"], ["logits_k"], "add_k"),
+            _node("Cast", ["attention_mask"], ["mask_f"], "cast_mask", [_int_attr("to", 1)]),
+            _node("ReduceSum", ["mask_f", "axis_1"], ["mask_sum"], "sum_mask", [_int_attr("keepdims", 0)]),
+            _node("Mul", ["mask_sum", "zero_scale"], ["mask_zero"], "zero_mask"),
+            _node("Unsqueeze", ["mask_zero", "axes_12"], ["mask_zero_3d"], "unsq_mask"),
+            _node("Add", ["logits_k", "mask_zero_3d"], ["logits"], "add_mask"),
+        ])
+    else:
+        nodes.append(_node("Add", ["base_logits", "k_zero_3d"], ["logits"], "add_k"))
+
     graph = b"".join(_field_bytes(1, n) for n in nodes)
     graph += _field_bytes(2, b"py_kv_lm")
     graph += _field_bytes(5, _float_tensor("W", [vocab, vocab], table))
@@ -110,6 +121,8 @@ def _build_routed_kv_lm_onnx(next_map):
     graph += _field_bytes(5, _float_tensor("zero_scale", [1], [0.0]))
 
     graph += _field_bytes(11, _value_info("input_ids", 7, ["batch", "seq"]))
+    if with_attention_mask:
+        graph += _field_bytes(11, _value_info("attention_mask", 7, ["batch", "total_seq"]))
     graph += _field_bytes(11, _value_info("past_key_values.0.key", 1, ["batch", 1, "past_seq", 4]))
     graph += _field_bytes(11, _value_info("past_key_values.0.value", 1, ["batch", 1, "past_seq", 4]))
 
@@ -210,6 +223,33 @@ class TextGenerationModelTest(NewOpenCVTests):
 
         with self.assertRaises(cv.error):
             model.generate("a")
+
+    def test_routed_kv_cache_disabled_and_large_max_tokens(self):
+        model = cv.dnn.TextGenerationModel(self.onnx_path, self.tmp_dir, cv.dnn.ENGINE_OPENCV)
+        model.setMaxNewTokens((1 << 31) - 1).setStopTokens([9]).setPadToken(9).setUseKVCache(False)
+
+        self.assertEqual(model.generate("a"), "\u20acb")
+        model.appendPrompt("d")
+        turn2 = ""
+        while not model.isFinished():
+            piece, _ = model.step()
+            turn2 += piece
+        self.assertEqual(turn2, "ex")
+
+        self.assertEqual(list(model.generateBatch(["a", "cd"])), ["\u20acb", "ex"])
+
+    def test_batch_unequal_length_requires_attention_mask(self):
+        no_mask_path = os.path.join(self.tmp_dir, "tiny_lm_nomask.onnx")
+        with open(no_mask_path, "wb") as f:
+            f.write(_build_routed_kv_lm_onnx([5, 9, 9, 4, 8, 6, 7, 1, 9, 9], with_attention_mask=False))
+
+        model = cv.dnn.TextGenerationModel(no_mask_path, self.tmp_dir, cv.dnn.ENGINE_OPENCV)
+        model.setMaxNewTokens(8).setStopTokens([9]).setPadToken(9).setUseKVCache(True)
+
+        with self.assertRaises(cv.error):
+            model.generateBatch(["a", "cd"])
+
+        self.assertEqual(list(model.generateBatch(["a", "d"])), ["\u20acb", "ex"])
 
     def test_objc_swift_primitive_vector_return(self):
         repo_root = os.path.normpath(

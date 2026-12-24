@@ -739,4 +739,219 @@ TEST(TextGenerationModel, PagedAttentionKVCacheAndReserve)
     EXPECT_EQ(t2Kv, t2NoKv);
 }
 
+// Temporary Gemma/SentencePiece tokenizer whose TemplateProcessing post_processor prepends <bos> (id 2).
+struct TempGemmaTokenizerDir
+{
+    std::string dir;
+
+    TempGemmaTokenizerDir()
+    {
+        std::string base = cv::tempfile("ocv_tgm_gemma_tok");
+        utils::fs::remove_all(base);
+        CV_Assert(utils::fs::createDirectories(base));
+        dir = base;
+
+        {
+            std::ofstream f(dir + "/config.json");
+            f << "{\"method\": \"Gemma\"}\n";
+        }
+        {
+            std::ofstream f(dir + "/tokenizer.json");
+            f << "{\n"
+                 "  \"added_tokens\": [\n"
+                 "    {\"id\": 2, \"content\": \"<bos>\", \"special\": true},\n"
+                 "    {\"id\": 9, \"content\": \"<eos>\", \"special\": true}\n"
+                 "  ],\n"
+                 "  \"post_processor\": {\n"
+                 "    \"type\": \"TemplateProcessing\",\n"
+                 "    \"single\": [\n"
+                 "      {\"SpecialToken\": {\"id\": \"<bos>\", \"type_id\": 0}},\n"
+                 "      {\"Sequence\": {\"id\": \"A\", \"type_id\": 0}}\n"
+                 "    ]\n"
+                 "  },\n"
+                 "  \"model\": {\n"
+                 "    \"type\": \"BPE\",\n"
+                 "    \"byte_fallback\": true,\n"
+                 "    \"vocab\": {\n"
+                 "      \"a\": 0,\n"
+                 "      \"b\": 1,\n"
+                 "      \"<bos>\": 2,\n"
+                 "      \"d\": 3,\n"
+                 "      \"e\": 4,\n"
+                 "      \"c\": 5,\n"
+                 "      \"f\": 6,\n"
+                 "      \"g\": 7,\n"
+                 "      \"x\": 8,\n"
+                 "      \"<eos>\": 9\n"
+                 "    },\n"
+                 "    \"merges\": []\n"
+                 "  }\n"
+                 "}\n";
+        }
+    }
+
+    ~TempGemmaTokenizerDir()
+    {
+        if (!dir.empty())
+            utils::fs::remove_all(dir);
+    }
+};
+
+TEST(TextGenerationModel, BatchedUnequalLengthRequiresAttentionMask)
+{
+    const int V = 10;
+    auto table = makeDeterministicTable(V, {1, 2, 9, 4, 8, 9, 9, 9, 1, 9});
+
+    // Model without attention_mask cannot mask leading left-pad tokens.
+    auto noMaskBytes = buildTransitionLmOnnx(table, V, "input_ids", false);
+    Net netNoMask = readNetFromONNX(noMaskBytes, ENGINE_OPENCV);
+    ASSERT_FALSE(netNoMask.empty());
+
+    TextGenerationModel modelNoMask(netNoMask);
+    modelNoMask.setMaxNewTokens(4).setStopTokens({9});
+
+    EXPECT_THROW(modelNoMask.startBatchTokens({{0}, {3, 4}}), cv::Exception);
+    EXPECT_THROW(modelNoMask.generateBatchTokens({{0}, {3, 4}}), cv::Exception);
+
+    // Equal-length batches need no left-padding and remain valid without attention_mask.
+    auto eqOut = modelNoMask.generateBatchTokens({{0, 1}, {3, 4}});
+    ASSERT_EQ(eqOut.size(), 2u);
+    EXPECT_EQ(eqOut[0], (std::vector<int>{2}));
+    EXPECT_EQ(eqOut[1], (std::vector<int>{8, 1, 2}));
+
+    // Model with attention_mask supports unequal-length left-padded batches.
+    auto maskBytes = buildTransitionLmOnnx(table, V, "input_ids", true);
+    Net netMask = readNetFromONNX(maskBytes, ENGINE_OPENCV);
+    ASSERT_FALSE(netMask.empty());
+
+    TextGenerationModel modelMask(netMask);
+    modelMask.setMaxNewTokens(4).setStopTokens({9});
+    auto uneqOut = modelMask.generateBatchTokens({{0}, {3, 4}});
+    ASSERT_EQ(uneqOut.size(), 2u);
+    EXPECT_EQ(uneqOut[0], (std::vector<int>{1, 2}));
+    EXPECT_EQ(uneqOut[1], (std::vector<int>{8, 1, 2}));
+}
+
+TEST(TextGenerationModel, RoutedKVCacheDisabled)
+{
+    TempBpeTokenizerDir tokDir;
+    Tokenizer tok = Tokenizer::load(tokDir.dir);
+
+    const int V = 10;
+    // "a"(0) -> b(1) -> c(2) -> <eos>(9); "d"(3) -> e(4) -> x(8) -> b(1) -> c(2) -> <eos>(9)
+    auto table = makeDeterministicTable(V, {1, 2, 9, 4, 8, 9, 9, 9, 1, 9});
+    auto onnxBytes = buildRoutedKVCacheLmOnnx(table, V);
+
+    // Fresh Net with setUseKVCache(false): single-sequence + multi-turn + batch.
+    Net netNoKv = readNetFromONNX(onnxBytes, ENGINE_OPENCV);
+    ASSERT_FALSE(netNoKv.empty());
+    TextGenerationModel modelNoKv(netNoKv, tok);
+    modelNoKv.setMaxNewTokens(6).setStopTokens({9}).setPadToken(9).setUseKVCache(false);
+
+    EXPECT_EQ(modelNoKv.generate("a"), "bc");
+    modelNoKv.appendPrompt("d");
+    std::string turn2;
+    while (!modelNoKv.isFinished())
+    {
+        int tid = -1;
+        turn2 += modelNoKv.step(tid);
+    }
+    EXPECT_EQ(turn2, "exbc");
+
+    std::vector<std::string> batchOut = modelNoKv.generateBatch({"a", "cd"});
+    ASSERT_EQ(batchOut.size(), 2u);
+    EXPECT_EQ(batchOut[0], "bc");
+    EXPECT_EQ(batchOut[1], "exbc");
+
+    // Switching the same model from KV-cache enabled -> disabled -> enabled.
+    Net netToggle = readNetFromONNX(onnxBytes, ENGINE_OPENCV);
+    ASSERT_FALSE(netToggle.empty());
+    TextGenerationModel modelToggle(netToggle, tok);
+    modelToggle.setMaxNewTokens(6).setStopTokens({9}).setPadToken(9).setUseKVCache(true);
+
+    EXPECT_EQ(modelToggle.generate("a"), "bc");
+    modelToggle.setUseKVCache(false);
+    EXPECT_EQ(modelToggle.generate("a"), "bc");
+    modelToggle.appendPrompt("d");
+    std::string toggleTurn2;
+    while (!modelToggle.isFinished())
+    {
+        int tid = -1;
+        toggleTurn2 += modelToggle.step(tid);
+    }
+    EXPECT_EQ(toggleTurn2, "exbc");
+
+    modelToggle.setUseKVCache(true);
+    EXPECT_EQ(modelToggle.generate("a"), "bc");
+}
+
+TEST(TextGenerationModel, AppendPromptStripsTokenizerBos)
+{
+    TempGemmaTokenizerDir gemmaDir;
+    Tokenizer gemmaTok = Tokenizer::load(gemmaDir.dir);
+
+    // Confirm the Gemma/SentencePiece tokenizer inserts <bos> (2) on every encode().
+    ASSERT_EQ(gemmaTok.encode("a"), (std::vector<int>{2, 0}));
+    ASSERT_EQ(gemmaTok.encode("d"), (std::vector<int>{2, 3}));
+
+    const int maxPos = 10;
+    const int V = 10;
+    // Distinct output token at each position: pos 0->5, 1->1('b'), 2->4('e'), 3->6('f'), 4->7('g'), ...
+    const std::vector<int> posTarget = {5, 1, 4, 6, 7, 8, 0, 3, 9, 9};
+    std::vector<float> posTable(maxPos * V, -10.0f);
+    for (int p = 0; p < maxPos; ++p)
+        posTable[p * V + posTarget[p]] = 10.0f;
+
+    auto onnxBytes = buildPositionDrivenLmOnnx(posTable, maxPos, V);
+    Net net = readNetFromONNX(onnxBytes, ENGINE_OPENCV);
+    ASSERT_FALSE(net.empty());
+
+    TextGenerationModel model(net, gemmaTok);
+    model.setBosToken(2).setStopTokens({9}).setMaxNewTokens(1);
+
+    // Turn 1: [2, 0] -> positions 0, 1 (no duplicate BOS) -> predicts posTarget[1] = 1 ('b').
+    EXPECT_EQ(model.generate("a"), "b");
+
+    // Turn 2: unfed token 'b' gets pos 2; appendPrompt("d") strips leading <bos>, leaving [3] at pos 3
+    // -> predicts posTarget[3] = 6 ('f'). Keeping <bos> would reach pos 4 ('g').
+    model.appendPrompt("d");
+    std::string turn2;
+    while (!model.isFinished())
+    {
+        int tid = -1;
+        turn2 += model.step(tid);
+    }
+    EXPECT_EQ(turn2, "f");
+}
+
+TEST(TextGenerationModel, MaxNewTokensIntMax)
+{
+    const int V = 8;
+    auto onnxBytes = buildPagedAttentionLmOnnx(V);
+    Net net = readNetFromONNX(onnxBytes, ENGINE_OPENCV);
+    ASSERT_FALSE(net.empty());
+
+    TextGenerationModel model(net);
+    model.setMaxNewTokens(6).setUseKVCache(true);
+
+    const std::vector<int> prompt = {1, 3, 2};
+    std::vector<int> ref = model.generateTokens(prompt);
+    ASSERT_EQ(ref.size(), 6u);
+
+    const int stopId = ref.back();
+    std::vector<int> expected;
+    for (int id : ref)
+    {
+        if (id == stopId)
+            break;
+        expected.push_back(id);
+    }
+
+    // INT_MAX must neither overflow int in reserveKVCache() nor over-allocate history/pages.
+    model.setMaxNewTokens(std::numeric_limits<int>::max()).setStopTokens({stopId});
+    std::vector<int> out = model.generateTokens(prompt);
+    EXPECT_EQ(out, expected);
+    EXPECT_TRUE(model.isFinished());
+}
+
 }}  // namespace
