@@ -1640,6 +1640,14 @@ TEST(Imgproc_Resize, issue_26497)
     EXPECT_LE(maxv, 3.);
 }
 
+// IPP itself returns NaN for a constant Inf image
+struct IppOff
+{
+    const bool used = cv::ipp::useIPP();
+    IppOff() { cv::ipp::setUseIPP(false); }
+    ~IppOff() { cv::ipp::setUseIPP(used); }
+};
+
 // A source pixel with zero weight must not reach the output: 0 * Inf and Inf - Inf are NaN.
 typedef testing::TestWithParam<tuple<perf::MatType, Size> > Imgproc_Resize_Infinity;
 TEST_P(Imgproc_Resize_Infinity, constant_region)
@@ -1648,13 +1656,7 @@ TEST_P(Imgproc_Resize_Infinity, constant_region)
     const Size dsize = get<1>(GetParam()), ssize(9, 4);
     const double inf = std::numeric_limits<double>::infinity();
 
-    // IPP itself returns NaN for a constant Inf image
-    struct IppOff
-    {
-        const bool used = cv::ipp::useIPP();
-        IppOff() { cv::ipp::setUseIPP(false); }
-        ~IppOff() { cv::ipp::setUseIPP(used); }
-    } ippOff;
+    const IppOff ippOff;
 
     Mat src(ssize, type), dst, values;
     src.reshape(1).setTo(inf);
@@ -1695,6 +1697,7 @@ INSTANTIATE_TEST_CASE_P(/**/, Imgproc_Resize_Infinity, testing::Combine(
 // OpenCL resizes only sources larger than 10x10
 TEST(Imgproc_Resize, infinity_umat)
 {
+    const IppOff ippOff;  // UMat resize falls back to the CPU without OpenCL
     for (int type : {CV_32FC1, CV_32FC3})
     {
         Mat src(11, 12, type, Scalar::all(1));
