@@ -2030,6 +2030,23 @@ OCL_TEST_P(ReduceAvgLarge32S, Mat)
     EXPECT_MAT_NEAR(dst, udst, 1);
 }
 
+// without FP64, 16-bit sums use CV_32S only while they fit: up to 32768 values
+PARAM_TEST_CASE(ReduceAvgWide16U, int, int)
+{
+};
+
+OCL_TEST_P(ReduceAvgWide16U, Mat)
+{
+    const int dim = GET_PARAM(0), n = GET_PARAM(1);
+    Mat src(dim == 0 ? Size(3, n) : Size(n, 3), CV_16UC1, Scalar::all(65535)), dst;
+    UMat usrc = src.getUMat(ACCESS_READ), udst;
+
+    OCL_OFF(cv::reduce(src, dst, dim, REDUCE_AVG, CV_16U));
+    OCL_ON(cv::reduce(usrc, udst, dim, REDUCE_AVG, CV_16U));
+
+    EXPECT_MAT_NEAR(dst, udst, 0);
+}
+
 typedef Reduce ReduceSum2;
 
 OCL_TEST_P(ReduceSum2, Mat)
@@ -2117,6 +2134,7 @@ OCL_INSTANTIATE_TEST_CASE_P(Arithm, ReduceAvg, Combine(testing::Values(std::make
                                                                        std::make_pair<MatDepth, MatDepth>(CV_32F, CV_8U)),
                                                        OCL_ALL_CHANNELS, testing::Values(0, 1), Bool()));
 OCL_INSTANTIATE_TEST_CASE_P(Arithm, ReduceAvgLarge32S, Combine(testing::Values(0, 1), testing::Values(50, 300)));
+OCL_INSTANTIATE_TEST_CASE_P(Arithm, ReduceAvgWide16U, Combine(testing::Values(0, 1), testing::Values(32768, 32769)));
 OCL_INSTANTIATE_TEST_CASE_P(Arithm, ReduceMax, Combine(testing::Values(std::make_pair<MatDepth, MatDepth>(CV_8U, CV_8U),
                                                                        std::make_pair<MatDepth, MatDepth>(CV_16U, CV_16U),
                                                                        std::make_pair<MatDepth, MatDepth>(CV_16S, CV_16S),

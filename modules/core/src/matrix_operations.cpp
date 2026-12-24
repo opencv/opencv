@@ -463,20 +463,18 @@ reduceC_( const Mat& srcmat, Mat& dstmat)
 
 typedef void (*ReduceFunc)( const Mat& src, Mat& dst );
 
-// REDUCE_AVG without a temporary: each stripe is summed into a local buffer and scaled into dst.
-// A stripe has at least 16 values, so convertTo() vector code is used as for the whole output.
+// REDUCE_AVG without a full-size temporary: blocks are summed into a small buffer and scaled into dst.
+// A block has at least 16 values, so convertTo() uses vector code as for the whole output.
 static void reduceAvg_( const Mat& src, Mat& dst, int dim, ReduceFunc sumFunc, int sumDepth )
 {
     const int cn = src.channels(), n = dim == 0 ? src.rows : src.cols, len = dim == 0 ? src.cols : src.rows;
     const int minLen = std::max(16 / cn, 1), sumType = CV_MAKETYPE(sumDepth, cn);
+    // short row blocks slow down the SIMD row sums, so only long rows are split
+    const int blockLen = std::max((dim == 0 ? 8192 : 256) / cn, minLen);
     // dim 0 uses the stripes of reduceR_()
     const int nstripes = std::min(len / minLen, dim == 0 ? len*(int)src.elemSize1()/64 : len);
-    double scale[] = { 1./n, 0 };
-    BinaryFunc cvt = n == 1 ? getConvertFunc(sumDepth, dst.depth()) : getConvertScaleFunc(sumDepth, dst.depth());
     parallel_for_(Range(0, len), [&](const Range& range)
     {
-        // the row sums are converted a few rows at a time
-        const int blockLen = dim == 0 ? range.size() : 16*minLen;
         AutoBuffer<double, 1024> buf;
         for( int j = range.start; j < range.end; )
         {
@@ -486,10 +484,7 @@ static void reduceAvg_( const Mat& src, Mat& dst, int dim, ReduceFunc sumFunc, i
             Mat d = whole ? dst : dim == 0 ? dst.colRange(r) : dst.rowRange(r);
             Mat sum(d.size(), sumType, alignPtr(buf.data(), CV_MALLOC_ALIGN));
             sumFunc( whole ? src : dim == 0 ? src.colRange(r) : src.rowRange(r), sum );
-            if( d.isContinuous() )
-                cvt(sum.ptr(), 0, 0, 0, d.ptr(), 0, Size(r.size()*cn, 1), scale);
-            else
-                cvt(sum.ptr(), sum.step, 0, 0, d.ptr(), d.step, Size(cn, r.size()), scale);
+            sum.convertTo(d, d.type(), 1./n);
             j = r.end;
         }
     }, std::max(nstripes, 1));
@@ -735,10 +730,13 @@ static bool ocl_reduce(InputArray _src, OutputArray _dst,
     if (op == REDUCE_AVG)
     {
         // Same accumulator choice as the CPU path, so it does not depend on dst being a UMat.
+        // Without FP64, 16-bit sums use CV_32S as long as they fit: 32768*65535 < INT_MAX.
+        const bool fits32s = sdepth == CV_8U || sdepth == CV_8S ||
+            (!doubleSupport && (sdepth == CV_16U || sdepth == CV_16S) &&
+             (dim == 0 ? _src.rows() : _src.cols()) <= 32768);
         if (ddepth == CV_8U || ddepth == CV_8S || ddepth == CV_16U ||
             ddepth == CV_16S || ddepth == CV_32S)
-            ddepth = (sdepth == CV_8U || sdepth == CV_8S) ? CV_32S : CV_64F;
-        // Unlike the CPU, a CV_64F accumulator is not always available here.
+            ddepth = fits32s ? CV_32S : CV_64F;
         if (ddepth == CV_64F && !doubleSupport)
             return false;
     }

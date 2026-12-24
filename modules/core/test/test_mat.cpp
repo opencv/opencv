@@ -1523,7 +1523,7 @@ TEST_P(Core_ReduceAvgWide, accumulator_does_not_wrap)
 INSTANTIATE_TEST_CASE_P(/**/, Core_ReduceAvgWide,
     testing::Combine(testing::Values(0, 1), testing::Values(CV_16U, CV_16S)));
 
-// The average is scaled into dst stripe by stripe: cover many outputs, several channels and a ROI.
+// The average is scaled into dst block by block: cover many outputs, several channels and ROIs.
 typedef testing::TestWithParam<std::tuple<int, int, int> > Core_ReduceAvgStripes;
 
 TEST_P(Core_ReduceAvgStripes, matches_double_average)
@@ -1540,6 +1540,16 @@ TEST_P(Core_ReduceAvgStripes, matches_double_average)
     cv::reduce(src, res, dim, cv::REDUCE_AVG, -1);
     ASSERT_EQ(dim == 0 ? Size(len, 1) : Size(1, len), res.size());
     ASSERT_EQ(type, res.type());
+
+    // a strided output gets the same values and nothing is written around it
+    Mat outer(res.rows + 2, res.cols + 2, type, Scalar::all(77)), expected = outer.clone();
+    const Rect inner(Point(1, 1), res.size());
+    Mat strided = outer(inner);
+    cv::reduce(src, strided, dim, cv::REDUCE_AVG, -1);
+    res.copyTo(expected(inner));
+    ASSERT_EQ(outer.ptr(1) + outer.elemSize(), strided.ptr());
+    ASSERT_EQ(0, cvtest::norm(outer, expected, NORM_INF));
+
     src.convertTo(src64, CV_64F);
     res.convertTo(res, CV_64F);
     for( int i = 0; i < len; i++ )
@@ -1555,7 +1565,7 @@ TEST_P(Core_ReduceAvgStripes, matches_double_average)
 INSTANTIATE_TEST_CASE_P(/**/, Core_ReduceAvgStripes,
     testing::Combine(testing::Values(0, 1),
                      testing::Values(CV_8UC1, CV_8UC3, CV_16UC1, CV_16SC3, CV_32SC1),
-                     testing::Values(1024, 1025, 3001)));
+                     testing::Values(1024, 1025, 9001)));
 
 TEST(Core_Array, basic_operations) { Core_ArrayOpTest test; test.safe_run(); }
 
