@@ -318,8 +318,7 @@ static RotatedRect fitEllipseNoDirect( InputArray _points, bool* isEllipse = nul
     }
 
     SVDecomp(A, w, u, vt);
-    const bool isSingular = wd[0]*FLT_EPSILON > wd[4];
-    if( isSingular ) {
+    if(wd[0]*FLT_EPSILON > wd[4]) {
         float eps = (float)(s/(n*2)*1e-3);
         for( i = 0; i < n; i++ )
         {
@@ -384,7 +383,7 @@ static RotatedRect fitEllipseNoDirect( InputArray _points, bool* isEllipse = nul
     // both terms are positive for an ellipse, but one of them is negative for a hyperbola and zero for a parabola
     const bool isOtherConic = rp[2] <= min_eps || rp[3] <= min_eps;
     if( isEllipse )
-        *isEllipse = isSingular || !isOtherConic; // singular points don't define a conic, its type is random
+        *isEllipse = !isOtherConic;
 
     rp[2] = fabs(rp[2]);
     if( rp[2] > min_eps )

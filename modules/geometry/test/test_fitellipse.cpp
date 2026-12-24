@@ -107,7 +107,7 @@ TEST(Imgproc_FitEllipse_HorizontalLine, accuracy) {
     EXPECT_NEAR(el.angle, 90, 0.1);
 }
 
-// The conic that fits the points best is not an ellipse in the next three tests
+// The conic that fits the points best is not an ellipse in the next four tests
 TEST(Imgproc_FitEllipse_Issue_26078, accuracy) {
     const vector<Point> pts({
         {1434, 308}, {1434, 309}, {1433, 310}, {1427, 310}, {1427, 312}, {1426, 313}, {1422, 313}, {1422, 314},
@@ -155,6 +155,17 @@ TEST(Imgproc_FitEllipse_ParallelLines, accuracy) {
     }
 
     EXPECT_LT(rms_algebraic_dist(pts, fitEllipse(pts)), 5e-2);
+}
+
+// The points are on two lines that cross in their mean point, so the least squares problem is singular
+TEST(Imgproc_FitEllipse_PlusSign, accuracy) {
+    vector<Point2f> pts;
+    for (int i = -10; i <= 10; i++) {
+        pts.push_back(Point2f(0.f, static_cast<float>(i)));
+        pts.push_back(Point2f(static_cast<float>(i), 0.f));
+    }
+
+    EXPECT_LT(rms_algebraic_dist(pts, fitEllipse(pts)), 9e-1);
 }
 
 // None of the methods can fit an ellipse here, they must not call each other endlessly
