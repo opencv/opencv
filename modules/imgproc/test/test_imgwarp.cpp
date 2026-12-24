@@ -1711,6 +1711,36 @@ INSTANTIATE_TEST_CASE_P(/**/, Imgproc_Warp_FarPeriodic, testing::Combine(
     testing::Values((int)INTER_NEAREST, (int)INTER_LINEAR, (int)INTER_LANCZOS4),
     testing::Values((int)BORDER_REFLECT, (int)BORDER_REFLECT_101, (int)BORDER_WRAP)));
 
+// Far terms of a coordinate may cancel, and a perspective scale varies along the row.
+TEST(Imgproc_Warp, far_wrap_large_terms)
+{
+    const Size ssize(11, 7), dsize(150, 5);
+    for (const int type : {CV_8UC2, CV_16SC1})
+        for (const int borderType : {BORDER_REFLECT, BORDER_REFLECT_101, BORDER_WRAP})
+            for (const int interpolation : {INTER_NEAREST, INTER_LINEAR})
+            {
+                Mat src(ssize, type), expected(dsize, type), dst;
+                theRNG().fill(src, RNG::UNIFORM, 0, 100);
+
+                for (int y = 0; y < dsize.height; y++)
+                    for (int x = 0; x < dsize.width; x++)
+                        memcpy(expected.ptr(y, x), src.ptr(borderInterpolate(y, ssize.height, borderType),
+                               borderInterpolate(3000000 - 30000*x, ssize.width, borderType)), src.elemSize());
+                warpAffine(src, dst, Matx23d(-30000, 0, 3000000, 0, 1, 0), dsize,
+                           interpolation | WARP_INVERSE_MAP, borderType);
+                EXPECT_EQ(0, cvtest::norm(dst, expected, NORM_INF)) << "warpAffine";
+
+                for (const int t : {40000, 100000000})
+                {
+                    const Mat pixel = src(Rect(borderInterpolate(t, ssize.width, borderType), 0, 1, 1));
+                    repeat(pixel, dsize.height, dsize.width, expected);
+                    warpPerspective(src, dst, Matx33d(t, 0, t, 0, 0, 0, 1, 0, 1), dsize,
+                                    interpolation | WARP_INVERSE_MAP, borderType);
+                    EXPECT_EQ(0, cvtest::norm(dst, expected, NORM_INF)) << "warpPerspective " << t;
+                }
+            }
+}
+
 // Far half-integer coordinates round before the border is applied. The width is odd, so reducing them by
 // the wrap period first would round half of them to the other neighbor.
 TEST(Imgproc_Warp, far_wrap_nearest_half_integer)

@@ -1263,10 +1263,10 @@ static inline short reduceToShort(int64 x, int period)
     return saturate_cast<short>(x);
 }
 
-// Rounds to 64 bits: far coordinates in fixed point do not fit int32.
+// Rounds to 64 bits: far coordinates in fixed point do not fit int32. Two results can be added.
 static inline int64 roundCoord(double v)
 {
-    return std::llrint(std::max(-9e18, std::min(9e18, v)));
+    return std::llrint(std::max(-4e18, std::min(4e18, v)));
 }
 
 // Stores a coordinate pair given in units of 1/INTER_TAB_SIZE pixels.
@@ -3131,7 +3131,7 @@ public:
 
                     hal::warpPerspectiveBlockline(M, xy, A + y1*bw, X0, Y0, W0, bw);
 
-                    if( hasSaturated(xy, bw*2) )
+                    if( periodX && hasSaturated(xy, bw*2) )
                     {
                         for( int x1 = 0; x1 < bw; x1++ )
                         {
