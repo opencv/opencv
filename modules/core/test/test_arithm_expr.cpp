@@ -241,6 +241,9 @@ TEST(Core_TExpr, fractional_scalar_peepholes)
     got = expr1("uint8({0})*1.5 + {1}*2.0", { f, b });
     ASSERT_EQ(b2.type(), got.type());
     EXPECT_LE(cvtest::norm(got, b2, NORM_INF), 1) << "the caller's uint8() must still saturate";
+
+    for (const char* e : { "float({0}*1.5) + {1}*2.0", "float({0}*2) + {1}*3", "float({0})*1.5 + {1}*2" })
+        EXPECT_EQ(CV_32F, expr1(e, { a, b }).depth()) << e << ": the caller's float() must set the type";
 }
 
 // clamp: scalar bounds (the common shape), array bounds, and type preservation

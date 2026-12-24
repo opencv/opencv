@@ -1467,6 +1467,18 @@ static inline bool divisorFitsReciprocal(double c)
     return e > -500 && e < 500 && c != 0 && std::ldexp(m, 53) != 9007199254740991.0;
 }
 
+// An element the vector blocks do not cover. v_round(f64) clamps to INT_MAX before it narrows, so a cast
+// kernel stores the type's maximum for an inf or huge value in every row long enough for its vector loop
+// (wide); saturate_cast alone would give the minimum on x86.
+template<typename R, typename V>
+static inline R mixedCast(V v, [[maybe_unused]] bool wide)
+{
+    if constexpr (std::is_same_v<V, double> && !std::is_floating_point_v<R>)
+        if (wide)
+            v = std::min(v, 2147483647.0);
+    return saturate_cast<R>(v);
+}
+
 template<typename T, typename W, typename R, class Op, typename Wvec, bool simd>
 static int mixedKernel(const void* src0_, size_t s0y, size_t s0x,
                        const void* src1_, size_t s1y, size_t s1x,
@@ -1485,6 +1497,11 @@ static int mixedKernel(const void* src0_, size_t s0y, size_t s0x,
 
     EW_TRY_COLLAPSE(2);
     int y = 0;
+#if CV_SIMD_64F || CV_SIMD_SCALABLE_64F
+    const bool wide = width >= 2*VTraits<v_float64>::vlanes();     // the cast kernels' vector step
+#else
+    const bool wide = false;
+#endif
 
     // 8- and 16-bit source with an f64 work type (multiply, divide): the input domain is only 256 or 65536
     // values. An f32 form that reproduces the exact scalar expression over the whole domain is identical
@@ -1568,7 +1585,7 @@ static int mixedKernel(const void* src0_, size_t s0y, size_t s0x,
                     done = mulFast<rev>(tier, src0, dst, kc, zero, cn, bcast, width, height, s0y, dsty,
                                    [&](const T* s, R* d, int n) {
                                        for (int i = 0; i < n; i++)
-                                           d[i] = saturate_cast<R>(Op::scl((W)s[i], src1[0], W(1)));
+                                           d[i] = mixedCast<R>(Op::scl((W)s[i], src1[0], W(1)), wide);
                                    });
                     if (done == total)
                         return 0;
@@ -1577,7 +1594,7 @@ static int mixedKernel(const void* src0_, size_t s0y, size_t s0x,
                         src0 += done;
                         dst += done;
                         for (size_t i = 0; i < total - done; i++)
-                            dst[i] = saturate_cast<R>(Op::scl((W)src0[i], src1[i % cn], W(1)));
+                            dst[i] = mixedCast<R>(Op::scl((W)src0[i], src1[i % cn], W(1)), wide);
                         return 0;
                     }
                 }
@@ -1708,14 +1725,14 @@ static int mixedKernel(const void* src0_, size_t s0y, size_t s0x,
                     }
                 }
                 for (; x < width; x++)
-                    dst[x] = saturate_cast<R>(Op::scl((W)src0[x], src1[x*s1x], W(1)));
+                    dst[x] = mixedCast<R>(Op::scl((W)src0[x], src1[x*s1x], W(1)), wide);
             }
         }
     }
 #endif
     for (; y < height; y++, src0 += s0y, src1 += s1y, dst += dsty)
         for (int x = 0; x < width; x++)
-            dst[x] = saturate_cast<R>(Op::scl((W)src0[x*s0x], src1[x*s1x], W(1)));
+            dst[x] = mixedCast<R>(Op::scl((W)src0[x*s0x], src1[x*s1x], W(1)), wide);
 #if (CV_SIMD || CV_SIMD_SCALABLE)
     vx_cleanup();
 #endif

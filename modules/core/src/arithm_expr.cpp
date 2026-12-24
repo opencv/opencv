@@ -328,7 +328,8 @@ static bool matchScaledChain(const TExpr& e, int end, int t,
     int j = end, mulResult = t;
 
     // optional trailing narrowing cast
-    if (e.prog[j].op == OP_CAST && e.prog[j].result == t)
+    const bool narrowed = e.prog[j].op == OP_CAST && e.prog[j].result == t;
+    if (narrowed)
     {
         mulResult = e.prog[j].arg0;
         if (--j < 0) return false;
@@ -344,9 +345,9 @@ static bool matchScaledChain(const TExpr& e, int end, int t,
     startIdx = j;
 
     // optional leading widening cast feeding the multiply
-    // A multiply that takes the array in its own depth (getMixedFunc) has no such cast: one found
-    // there was written by the caller and saturates.
-    if (e.arginfo[mul.arg0].depth == e.arginfo[mul.arg1].depth &&
+    // The widening cast comes only with the narrowing one, and a multiply that takes the array in its
+    // own depth (getMixedFunc) has neither: any other cast around it was written by the caller.
+    if (narrowed && e.arginfo[mul.arg0].depth == e.arginfo[mul.arg1].depth &&
         j - 1 >= 0 && e.prog[j-1].op == OP_CAST && e.prog[j-1].result == arr &&
         e.arginfo[arr].kind == TExpr::TEMP)
     {
@@ -355,6 +356,8 @@ static bool matchScaledChain(const TExpr& e, int end, int t,
     }
 
     if (e.arginfo[arr].kind == TExpr::CONST) return false;   // scalar*scalar is folded elsewhere
+    // the narrowing cast lands back in the array's depth; a cast to another one is the caller's
+    if (narrowed && e.arginfo[t].depth != e.arginfo[arr].depth) return false;
     arrSlot = arr;
     return true;
 }
