@@ -49,8 +49,9 @@ public:
     USAGE_ALLOCATE_DEVICE_MEMORY in @p usage asks for memory only kernels use (Backend::allocateDeviceOnly()). */
     UMatData* allocate(Device::Impl* dev, int dims, const int* sizes, int type, size_t* step,
                        UMatUsageFlags usage) const;
-    /** @brief A buffer over a dma-buf of @p size bytes imported on @p dev; NULL when the device cannot import it.
-    The image is @p rows rows of @p width bytes, @p step apart from @p offset; unmap() writes back only those. */
+    /** @brief A buffer over only the image in a dma-buf of @p size bytes, imported on @p dev; NULL when the device
+    cannot import it. The image is @p rows rows of @p width bytes, @p step apart from @p offset; unmap() writes back
+    only those. */
     UMatData* importDmaBuf(Device::Impl* dev, int fd, size_t size, size_t offset, size_t step,
                            size_t width, size_t rows) const;
 

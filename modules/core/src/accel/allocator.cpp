@@ -40,10 +40,10 @@ inline Device::Impl* deviceOf(const UMatData* u)
     return static_cast<Device::Impl*>(u->allocatorContext.get());
 }
 
-//! the deleter of an import's allocatorContext: where its image lies in the dma-buf
+//! the deleter of an import's allocatorContext: the rows of its image
 struct ImportedImage
 {
-    size_t offset, step, width, rows;
+    size_t step, width, rows;
     void operator()(void*) const {}
 };
 
@@ -156,17 +156,30 @@ UMatData* BackendAllocator::allocate(Device::Impl* dev, int dims, const int* siz
 UMatData* BackendAllocator::importDmaBuf(Device::Impl* dev, int fd, size_t size, size_t offset, size_t step,
                                          size_t width, size_t rows) const
 {
+    // only the image: Mat views must not reach the rest of the dma-buf, such as another plane
+    const size_t span = step * (rows - 1) + width;
     bool shared = false;
-    void* handle = dev->backend->importDmaBuf(dev->index, fd, size, shared);
+    void* handle = dev->backend->importDmaBuf(dev->index, fd, size, offset, span, shared);
     if (!handle)
         return 0;
 
-    UMatData* u = new UMatData(this);
+    std::shared_ptr<void> context;
+    UMatData* u = 0;
+    try
+    {
+        const ImportedImage image = { step, width, rows };
+        context = std::shared_ptr<void>(dev, image);
+        u = new UMatData(this);
+    }
+    catch (...)
+    {
+        dev->backend->deallocate(dev->index, handle);   // no UMatData owns the import yet
+        throw;
+    }
     u->flags |= UMatData::ACCEL_MEMORY | UMatData::USER_ALLOCATED;    // outputUsable() keeps such outputs in place
-    u->size = size;
+    u->size = span;
     u->handle = handle;
-    const ImportedImage image = { offset, step, width, rows };
-    u->allocatorContext = std::shared_ptr<void>(dev, image);
+    u->allocatorContext = context;
     u->allocatorFlags_ = 0;     // deallocate() releases the import
     u->data = u->origdata = shared ? (uchar*)dev->backend->hostAddress(dev->index, handle) : 0;
     if (!u->data)
@@ -247,11 +260,11 @@ void BackendAllocator::unmap(UMatData* u) const
     {
         UMatDataAutoLock lock(u);
         Device::Impl* dev = deviceOf(u);
-        // the bytes around an imported image belong to other wraps of the same dma-buf
+        // the bytes between an imported image's rows may belong to other wraps of the same dma-buf
         const ImportedImage* im = std::get_deleter<ImportedImage>(u->allocatorContext);
-        const size_t ofs = im ? im->offset : 0, step = im ? im->step : u->size;
-        dev->backend->copy(dev->index, COPY_HOST_TO_DEVICE, DeviceRef(u->handle, ofs), step,
-                           DeviceRef(u->data, ofs), step, im ? im->width : u->size, im ? im->rows : 1,
+        const size_t step = im ? im->step : u->size;
+        dev->backend->copy(dev->index, COPY_HOST_TO_DEVICE, DeviceRef(u->handle), step,
+                           DeviceRef(u->data), step, im ? im->width : u->size, im ? im->rows : 1,
                            threadStream(dev));
         u->markDeviceCopyObsolete(false);
     }
@@ -369,9 +382,6 @@ UMat wrapDmaBuf(const Device& device, int fd, Size size, int type, size_t step, 
     if (step == Mat::AUTO_STEP)
         step = row;
     CV_Assert(step >= row && step % CV_ELEM_SIZE1(type) == 0 && offset % CV_ELEM_SIZE1(type) == 0);
-    // UMat::ndoffset() counts whole elements, so copies would round any other offset down
-    const size_t esz = CV_ELEM_SIZE(type);
-    CV_Assert((offset % step) % esz == 0 && (step % esz == 0 || offset % step + row <= step));
     // offset + step * (height - 1) + row, refusing a step or offset that would wrap it
     const size_t rowsBefore = (size_t)(size.height - 1);
     CV_Assert((rowsBefore == 0 || step <= (SIZE_MAX - row) / rowsBefore) && "accel: the dma-buf step is too large");
@@ -403,7 +413,6 @@ UMat wrapDmaBuf(const Device& device, int fd, Size size, int type, size_t step, 
     cv::setSize(m, 2, sizes, steps, false);
     cv::finalizeHdr(m);
     m.u = u;
-    m.offset = offset;
     m.addref();
     return m;
 }
@@ -416,6 +425,8 @@ int exportDmaBuf(const UMat& m)
     UMatData* u = m.u;
     if (u->refcount > 0)
         CV_Error(Error::StsError, "accel: release the Mat views of a UMat before exporting it");
+    if (u->flags & UMatData::USER_ALLOCATED)
+        CV_Error(Error::StsBadArg, "accel: a wrapped dma-buf is shared through the fd it was wrapped from");
     if (u->deviceCopyObsolete())
         u->currAllocator->unmap(u);     // what the CPU wrote goes to the device first
     UMatDataAutoLock lock(u);

@@ -98,7 +98,10 @@ CV_EXPORTS UMat wrapDmaBuf(const Device& device, int fd, Size size, int type,
 /** @brief Exports the memory of @p m as a dma-buf: a new file descriptor that the caller closes.
 
 It covers the whole buffer; m.offset and m.step locate @p m in it. The calling thread's work on @p m
-has finished when this returns. Throws when the device cannot export its memory. */
+has finished when this returns. Memory the device cannot export as it is gets copied on the first
+export, and the old memory is kept until @p m is released, so the buffer's memory can double. Throws
+while a Mat view of @p m is open, for a UMat from wrapDmaBuf() (share its own fd instead), and when
+the device cannot export its memory. */
 CV_EXPORTS int exportDmaBuf(const UMat& m);
 
 //! @}

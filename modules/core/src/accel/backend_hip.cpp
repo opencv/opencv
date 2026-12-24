@@ -34,7 +34,7 @@ public:
 
     String name() const CV_OVERRIDE { return "hip"; }
 
-    void* importDmaBuf(int device, int fd, size_t size, bool& shared) CV_OVERRIDE
+    void* importDmaBuf(int device, int fd, size_t size, size_t offset, size_t length, bool& shared) CV_OVERRIDE
     {
         DeviceGuard g(device);
         hipExternalMemoryHandleDesc desc;
@@ -43,24 +43,17 @@ public:
         desc.handle.fd = fd;
         desc.size = size;
         hipExternalMemory_t mem = 0;
-        hipError_t r = hipImportExternalMemory(&mem, &desc);
-        if (r != hipSuccess)
-        {
-            (void)hipGetLastError();
-            CV_LOG_WARNING(NULL, "accel(hip): importing a dma-buf failed: " << hipGetErrorString(r));
-            return 0;
-        }
+        check(hipImportExternalMemory(&mem, &desc), "ImportExternalMemory");
         hipExternalMemoryBufferDesc buf;
         memset(&buf, 0, sizeof(buf));
-        buf.size = size;
+        buf.offset = offset;
+        buf.size = length;
         void* p = 0;
-        r = hipExternalMemoryGetMappedBuffer(&p, mem, &buf);
+        const hipError_t r = hipExternalMemoryGetMappedBuffer(&p, mem, &buf);
         if (r != hipSuccess)
         {
-            (void)hipGetLastError();
-            CV_LOG_WARNING(NULL, "accel(hip): mapping a dma-buf failed: " << hipGetErrorString(r));
             (void)hipDestroyExternalMemory(mem);
-            return 0;
+            check(r, "ExternalMemoryGetMappedBuffer");
         }
         std::lock_guard<std::mutex> lock(importsMutex_);
         imports_[p] = mem;
@@ -111,14 +104,16 @@ public:
 
     int exportDmaBuf(int device, void*& handle, size_t size) CV_OVERRIDE
     {
+        if (HIP_VERSION_MAJOR < 7)
+            return -1;  // exportRange() cannot export before HIP 7
         DeviceGuard g(device);
-        // ROCr cuts requests below 2 MiB out of a shared block, and HIP drops their offset in the dma-buf
+        // HIP drops an allocation's offset in its block: ROCr shares blocks below 2 MiB, the pool shares all
         const size_t ownBlock = (size_t)2 << 20;
         bool imported, whole;
         {
             std::lock_guard<std::mutex> lock(importsMutex_);
             imported = imports_.count(handle) != 0;
-            whole = imported || size >= ownBlock || moved_.count(handle) != 0;
+            whole = imported || moved_.count(handle) != 0 || (size >= ownBlock && !usesPool(device));
         }
         int fd = whole ? exportRange(handle, size) : -1;
         if (fd >= 0)
@@ -135,7 +130,7 @@ public:
             return -1;
         }
         if (hipMemcpy(p, handle, size, hipMemcpyDeviceToDevice) == hipSuccess &&
-            hipStreamSynchronize(0) == hipSuccess)  // done before OpenCV frees the old memory
+            hipStreamSynchronize(0) == hipSuccess)  // done before the fd is returned and later stream work writes p
             fd = exportRange(p, size);
         if (fd < 0)
         {
