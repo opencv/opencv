@@ -5346,10 +5346,33 @@ TEST(Test_MatMul, DynamicShapes_ReuseLayerInstance)
         gemm(A, B, 1., noArray(), 0., expected);
         normAssert(outputs[0], expected, "MatMul dynamic shape mismatch", 1e-4, 1e-4);
     }
+
+    // The output batch count stays fixed while the broadcast mapping of B changes.
+    Mat batchedB(std::vector<int>{2, 1, K, N}, CV_32F);
+    randu(batchedB, -1.f, 1.f);
+    lp.blobs[0] = batchedB;
+    layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+
+    for (const MatShape& aShape : {MatShape{1, 1, 3, 20, K}, MatShape{3, 1, 1, 20, K}})
+    {
+        Mat A(aShape, CV_32F);
+        randu(A, -1.f, 1.f);
+
+        std::vector<Mat> inputs{A}, outputs, reference;
+        runLayer(layer, inputs, outputs);
+        Ptr<Layer> fresh = LayerFactory::createLayerInstance(lp.type, lp);
+        ASSERT_TRUE(fresh);
+        runLayer(fresh, inputs, reference);
+        ASSERT_EQ(outputs.size(), reference.size());
+        ASSERT_EQ(outputs.size(), 1u);
+        normAssert(outputs[0], reference[0], "MatMul changed broadcast mapping", 1e-4, 1e-4);
+    }
 }
 
 TEST(Test_Gemm, DynamicShapes_ReuseLayerInstance)
 {
+    ScopedNoMlas noMlas;
     const int K = 53, N = 67;
     Mat B(K, N, CV_32F);
     randu(B, -1.f, 1.f);

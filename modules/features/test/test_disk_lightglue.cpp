@@ -161,6 +161,22 @@ TEST(Features2d_LightGlue_DISK, DynamicShapes_Regression_30502)
         return kpts;
     };
 
+    auto compare_with_fresh = [&](const Mat& kpts1, const Mat& kpts2,
+                                  const Mat& desc1, const Mat& desc2,
+                                  const std::vector<DMatch>& matches) {
+        Ptr<LightGlueMatcher> fresh = LightGlueMatcher::create(lgPath, 0.0f, 0, 0, LG_DISK);
+        ASSERT_FALSE(fresh.empty());
+        fresh->setPairInfo(kpts1, kpts2, Size(640, 480), Size(640, 480));
+        std::vector<DMatch> reference;
+        ASSERT_NO_THROW(fresh->match(desc1, desc2, reference));
+        ASSERT_EQ(matches.size(), reference.size());
+        for (size_t i = 0; i < reference.size(); ++i) {
+            EXPECT_EQ(matches[i].queryIdx, reference[i].queryIdx);
+            EXPECT_EQ(matches[i].trainIdx, reference[i].trainIdx);
+            EXPECT_NEAR(matches[i].distance, reference[i].distance, 1e-5f);
+        }
+    };
+
     // Step 1: Initial small shape (8 -> 8)
     Mat kpts1_8 = generate_keypoints(8, 0);
     Mat kpts2_8 = generate_keypoints(8, 10);
@@ -198,6 +214,8 @@ TEST(Features2d_LightGlue_DISK, DynamicShapes_Regression_30502)
         EXPECT_LT(m.trainIdx, 200);
     }
 
+    compare_with_fresh(kpts1_50, kpts2_200, desc1_50, desc2_200, matches_50_200);
+
     // Step 3: Large-to-small asymmetric shape (200 -> 50)
     Mat kpts1_200 = generate_keypoints(200, 0);
     Mat kpts2_50 = generate_keypoints(50, 10);
@@ -217,6 +235,8 @@ TEST(Features2d_LightGlue_DISK, DynamicShapes_Regression_30502)
         EXPECT_GE(m.trainIdx, 0);
         EXPECT_LT(m.trainIdx, 50);
     }
+
+    compare_with_fresh(kpts1_200, kpts2_50, desc1_200, desc2_50, matches_200_50);
 
     // Step 4: Back to initial small shape (8 -> 8)
     lg->setPairInfo(kpts1_8, kpts2_8, Size(640, 480), Size(640, 480));

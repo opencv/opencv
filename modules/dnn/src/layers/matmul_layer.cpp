@@ -269,16 +269,11 @@ class MatMulLayerImpl CV_FINAL : public MatMulLayer {
                                           thin_packed_B.data());
                     }
                 } else {
-                    bool need_update_offsets = false;
                     if (packed_input_B.empty()) {
                         fastGemmPackB(*B_mat, packed_input_B, trans_b, opt);
-                        need_update_offsets = true;
-                    } else if (helper.packed_B_offsets.size() != helper.B_offsets.size()) {
-                        need_update_offsets = true;
                     }
-                    if (need_update_offsets) {
-                        helper.updatePackedBOffsets(packed_input_B.size());
-                    }
+                    // Broadcast mapping can change even if the batch count stays the same.
+                    helper.updatePackedBOffsets(packed_input_B.size());
                 }
             }
         }
