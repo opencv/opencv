@@ -7471,12 +7471,12 @@ void warpLinearGeneric(const T *src, size_t srcstep, int srcrows, int srccols,
     // before its pixels: computing them between the source reads costs time and makes the
     // CPU read more of the source. 2 channels read little per pixel, and pixels of 64
     // bytes or more spend their time in the channels: both interpolate a batch as soon as
-    // its coordinates are known. The wide pixels also take narrower tiles, of a size that
-    // depends on the CPU.
+    // its coordinates are known. The wide pixels also take smaller tiles, of a size that
+    // depends on the CPU and, on AArch64, only for integer pixels.
     const bool wide_pixel = cn*sizeof(T) >= 64;
     const bool interleave = cn == 2 || wide_pixel;
 #if defined(CV_NEON_AARCH64) && CV_NEON_AARCH64
-    const Size tile_size(wide_pixel ? 32 : 64, cn == 2 ? 32 : 128);
+    const Size tile_size(wide_pixel && !std::is_same<T, float>::value ? 32 : 64, cn == 2 ? 32 : 128);
 #else
     const Size tile_size(64, wide_pixel ? 16 : interleave ? 32 : 128);
 #endif
