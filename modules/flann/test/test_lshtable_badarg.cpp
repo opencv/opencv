@@ -148,6 +148,9 @@ private:
 TEST(Flann_LshTable, rejects_key_size_exceeding_feature_bits)
 {
     const int rows = 32;
+    // Skip values already rejected by LshTable::initialize() (e.g. 32 on 32-bit, covered by badarg).
+    const int keySizeUpperBound = static_cast<int>(
+        (std::min)(sizeof(cvflann::lsh::BucketKey) * CHAR_BIT + 1, sizeof(size_t) * CHAR_BIT));
     for (int bytes = 1; bytes <= 3; ++bytes)
     {
         Mat features(rows, bytes, CV_8UC1);
@@ -157,7 +160,7 @@ TEST(Flann_LshTable, rejects_key_size_exceeding_feature_bits)
         for (int k = 0; k < 3; ++k)
         {
             const int keySize = badKeys[k];
-            if (keySize <= bytes * CHAR_BIT)
+            if (keySize <= bytes * CHAR_BIT || keySize >= keySizeUpperBound)
                 continue;
 
             bool threwPlain = false;
@@ -224,6 +227,8 @@ TEST(Flann_LshTable, narrow_features_1_to_7_bytes)
         for (int k = 0; k < 3; ++k)
         {
             const int keySize = keySizes[k];
+            if (k > 0 && keySize == keySizes[k - 1])
+                continue;
             flann::GenericIndex<cvflann::HammingLUT> gindex(
                 features, cvflann::LshIndexParams(6, keySize, 1));
 
