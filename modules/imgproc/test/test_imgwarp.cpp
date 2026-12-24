@@ -1614,7 +1614,7 @@ INSTANTIATE_TEST_CASE_P(/**/, Imgproc_WarpPerspective_Nearest, testing::Combine(
     testing::Values(1, 2, 3, 4, 5, 9),
     testing::Values(BORDER_CONSTANT, BORDER_REPLICATE, BORDER_REFLECT_101, BORDER_WRAP, BORDER_TRANSPARENT)));
 
-// https://github.com/opencv/opencv/issues/29589
+// https://github.com/opencv/opencv/issues/31891
 // A periodic border repeats the source, so shifting a map by whole periods must not change the result,
 // however far outside the source the shifted coordinates are.
 typedef testing::TestWithParam<tuple<perf::MatType, int, Size> > Imgproc_Remap_Cubic_FarPeriodic;
@@ -1651,7 +1651,8 @@ TEST_P(Imgproc_Remap_Cubic_FarPeriodic, accuracy)
 }
 
 INSTANTIATE_TEST_CASE_P(/**/, Imgproc_Remap_Cubic_FarPeriodic, testing::Combine(
-    testing::Values(CV_8UC1, CV_8UC3, CV_8UC4, CV_16UC1, CV_32FC1, CV_32FC3),
+    // CV_8UC2 and CV_16SC1 take the scalar kernels on every build
+    testing::Values(CV_8UC1, CV_8UC2, CV_8UC3, CV_8UC4, CV_16UC1, CV_16SC1, CV_32FC1, CV_32FC3),
     testing::Values((int)BORDER_REFLECT, (int)BORDER_REFLECT_101, (int)BORDER_WRAP),
     testing::Values(Size(1, 9), Size(9, 1), Size(7, 5), Size(40, 30))
 ));
@@ -1693,6 +1694,7 @@ INSTANTIATE_TEST_CASE_P(/**/, Imgproc_WarpPerspective_Cubic_FarPeriodic, testing
     testing::Values(CV_32FC1, CV_32FC3, CV_32FC4),
     testing::Values((int)BORDER_REFLECT, (int)BORDER_REFLECT_101, (int)BORDER_WRAP)));
 
+// https://github.com/opencv/opencv/issues/29589
 TEST(Imgproc_Warp, reject_nd_input)
 {
     const int sz[] = {4, 3, 5, 3};
