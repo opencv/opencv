@@ -5795,6 +5795,23 @@ TEST_P(Core_ArithFractionalScalar, matches_widen_op_narrow)
     }
 }
 
+// a zero in a channel of the scalar makes 0/0 there: it keeps the value of the cast form
+TEST(Core_ArithScalarZeroDivisor, zero_over_zero)
+{
+    const Mat a(3, 64, CV_8UC3, Scalar::all(0));
+    const Scalar s(1e10 + 0.5, 0, -1.5);
+    Mat w, ref, dst;
+    a.convertTo(w, CV_64FC3);
+    const Mat sc(a.size(), CV_64FC3, s);
+    for (int rev = 0; rev < 2; rev++)
+    {
+        if (rev) cv::divide(sc, w, ref); else cv::divide(w, sc, ref);
+        ref.convertTo(ref, CV_8UC3);
+        if (rev) cv::divide(s, a, dst); else cv::divide(a, s, dst);
+        EXPECT_EQ(0, cvtest::norm(dst, ref, NORM_INF)) << "rev=" << rev;
+    }
+}
+
 INSTANTIATE_TEST_CASE_P(/**/, Core_ArithFractionalScalar, testing::Combine(
     testing::Values(CV_8U, CV_8S, CV_16U, CV_16S, CV_32S, CV_32F),
     testing::Values(1, 2, 3, 4),

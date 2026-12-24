@@ -658,7 +658,8 @@ int TExpr::emitBinary(TOp op, int a, int b, int rdepth, const Scalar& params)
     // the result back fold into ONE kernel that widens in registers, when one exists for this
     // (array depth, work depth, result) - same arithmetic, so the same bits, in one pass. add, multiply
     // and absdiff commute, so the scalar may come first; for subtract and divide that is the reversed
-    // kernel. The scalar must be finite: the kernel's saturation of NaN is not the cast's.
+    // kernel. The scalar must be finite and a divisor or dividend non-zero: the kernel never produces NaN
+    // (0/0), which keeps the cast form's result.
     if (op == OP_ADD || op == OP_SUB || op == OP_MUL || op == OP_DIV || op == OP_ABSDIFF)
     {
         const bool constA = isFlexConst(*this, a), constB = isFlexConst(*this, b);
@@ -671,10 +672,10 @@ int TExpr::emitBinary(TOp op, int a, int b, int rdepth, const Scalar& params)
             const int cst = arr == a ? b : a;
             AutoBuffer<double, MAX_LOCAL_CN> v;
             const int cn = constDoubles(*this, cst, v);
-            bool finite = true;
+            bool usable = true;
             for (int ch = 0; ch < cn; ch++)
-                finite = finite && std::isfinite(v[ch]);
-            const TKernel mk = finite ? getMixedFunc(op, arginfo[arr].depth, depth, result, rev) : TKernel();
+                usable = usable && std::isfinite(v[ch]) && (op != OP_DIV || v[ch] != 0);
+            const TKernel mk = usable ? getMixedFunc(op, arginfo[arr].depth, depth, result, rev) : TKernel();
             if (mk.fptr)
             {
                 const int cs = typedConstFrom(cst, depth);

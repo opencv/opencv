@@ -31,27 +31,6 @@
 namespace cv {
 CV_CPU_OPTIMIZATION_NAMESPACE_BEGIN
 
-#if CV_NEON && CV_NEON_AARCH64 && !defined(CV_CPU_OPTIMIZATION_DECLARATIONS_ONLY)
-// A 256-byte table sits in 16 registers and tbl looks up 16 indices at once. tbx leaves out-of-range
-// indices alone, so the four 64-byte quarters combine.
-struct NeonLut256
-{
-    explicit NeonLut256(const uchar* lut)
-    {
-        for (int i = 0; i < 16; i++)
-            t[i/4].val[i%4] = vld1q_u8(lut + i*16);
-    }
-    uint8x16_t operator()(uint8x16_t idx) const
-    {
-        uint8x16_t r = vqtbl4q_u8(t[0], idx);
-        for (int q = 1; q < 4; q++)
-            r = vqtbx4q_u8(r, t[q], vsubq_u8(idx, vdupq_n_u8((uchar)(q*64))));
-        return r;
-    }
-    uint8x16x4_t t[4];
-};
-#endif
-
 void LUT8u_( const uchar* src, const uchar* lut, uchar* dst, int len, int cn, int lutcn );
 void LUT16u_( const uchar* src, const ushort* lut, ushort* dst, int len, int cn, int lutcn );
 
@@ -64,14 +43,6 @@ void LUT8u_( const uchar* src, const uchar* lut, uchar* dst, int len, int cn, in
     if( lutcn == 1 )
     {
         int i = 0;
-#if CV_NEON && CV_NEON_AARCH64
-        if( total >= 256 )
-        {
-            const NeonLut256 tab(lut);
-            for( ; i <= total - 16; i += 16 )
-                vst1q_u8(dst + i, tab(vld1q_u8(src + i)));
-        }
-#endif
 #if CV_LUT8U_SIMD
         const int nlanes = VTraits<v_uint8>::vlanes();
 #if CV_LUT8U_LOCAL_TABLE
@@ -124,20 +95,6 @@ void LUT8u_( const uchar* src, const uchar* lut, uchar* dst, int len, int cn, in
             }
         }
         int i = 0;
-#if CV_NEON && CV_NEON_AARCH64
-        if( total >= 3*256 )
-        {
-            const NeonLut256 tab0(lut0), tab1(lut1), tab2(lut2);
-            for( ; i <= total - 48; i += 48 )
-            {
-                uint8x16x3_t v = vld3q_u8(src + i);
-                v.val[0] = tab0(v.val[0]);
-                v.val[1] = tab1(v.val[1]);
-                v.val[2] = tab2(v.val[2]);
-                vst3q_u8(dst + i, v);
-            }
-        }
-#endif
         for( ; i <= total - nlanes*3; i += nlanes*3 )
         {
             v_uint8 r, g, b;

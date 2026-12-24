@@ -1125,19 +1125,16 @@ static int vecBinaryKernel(const void* src0_, size_t s0y, size_t s0x,
 // array of W. Anything else takes the scalar loop.
 // ===========================================================================
 #if (CV_SIMD || CV_SIMD_SCALABLE)
-// Store 4 work vectors as R. f32: the saturating pair stores. f64 -> integer R: clamp to R's range
-// first (v_round(f64) narrows to int32), so an out-of-range product saturates like saturate_cast.
+// Store 4 work vectors as R, rounding and saturating as the cast kernels do
 template<typename R>
-static inline void mixedStore4(R* p, const v_float32& a, const v_float32& b, const v_float32& c, const v_float32& d,
-                               bool)
+static inline void mixedStore4(R* p, const v_float32& a, const v_float32& b, const v_float32& c, const v_float32& d)
 {
     v_store_pair_as(p, a, b);
     v_store_pair_as(p + 2*VTraits<v_float32>::vlanes(), c, d);
 }
 #if CV_SIMD_64F || CV_SIMD_SCALABLE_64F
 template<typename R>
-static inline void mixedStore4(R* p, const v_float64& a, const v_float64& b, const v_float64& c, const v_float64& d,
-                               bool clamp)
+static inline void mixedStore4(R* p, const v_float64& a, const v_float64& b, const v_float64& c, const v_float64& d)
 {
     if constexpr (std::is_floating_point_v<R>)
     {
@@ -1145,22 +1142,7 @@ static inline void mixedStore4(R* p, const v_float64& a, const v_float64& b, con
         v_store_pair_as(p + 2*VTraits<v_float64>::vlanes(), c, d);
     }
     else
-    {
-        v_int32 i0, i1;
-        if (clamp)
-        {
-            const v_float64 lo = vx_setall_f64((double)std::numeric_limits<R>::lowest());
-            const v_float64 hi = vx_setall_f64((double)std::numeric_limits<R>::max());
-            i0 = v_round(v_min(v_max(a, lo), hi), v_min(v_max(b, lo), hi));
-            i1 = v_round(v_min(v_max(c, lo), hi), v_min(v_max(d, lo), hi));
-        }
-        else
-        {
-            i0 = v_round(a, b);
-            i1 = v_round(c, d);
-        }
-        v_store_pair_as(p, i0, i1);
-    }
+        v_store_pair_as(p, v_round(a, b), v_round(c, d));    // v_round(f64, f64) saturates to int32
 }
 #endif
 #endif
@@ -1186,12 +1168,12 @@ static inline void lutRun(const T* src, R* dst, const R (*tab)[256], size_t npix
             dst[c] = tab[c][(uchar)src[c]];
 }
 
-// Whether 1-byte results come fastest from cv::LUT's kernel: AArch64 tbl and AVX-512 VBMI (only in builds
-// that dispatch AVX512_ICL) look up a whole register of indices at once, for one table or three by channel.
-static inline bool hasWideByteLut(int cn)
+// Whether 1-byte results come fastest from cv::LUT's kernel: on AArch64 for one table, and with AVX-512 VBMI
+// (only in builds that dispatch AVX512_ICL), which looks up a whole register of indices, for one or three.
+static inline bool hasFastByteLut(int cn)
 {
 #if CV_NEON && CV_NEON_AARCH64
-    return cn == 1 || cn == 3;
+    return cn == 1;
 #elif CV_TRY_AVX512_ICL          // the default x86 CPU_DISPATCH does not build it, and then cv::LUT is scalar
     return (cn == 1 || cn == 3) && checkHardwareSupport(CV_CPU_AVX512_ICL);
 #else
@@ -1200,9 +1182,9 @@ static inline bool hasWideByteLut(int cn)
 #endif
 }
 
-// Looks up n elements, element i in table i % cn. Only when hasWideByteLut(cn) is true.
+// Looks up n elements, element i in table i % cn. Only when hasFastByteLut(cn) is true.
 template<typename T, typename R>
-static void wideByteLut(const T* src, R* dst, const R (*tab)[256], size_t n, int cn)
+static void byteLut(const T* src, R* dst, const R (*tab)[256], size_t n, int cn)
 {
     uchar interleaved[3*256];
     if (cn == 3)
@@ -1294,7 +1276,7 @@ static void mulDomain(const T* xs, int n, R* out, double c, float zero)
         vx_load_pair_as(xs + i, a0, a1);
         vx_load_pair_as(xs + i + 2*VL, a2, a3);
         mixedStore4(out + i, mulF32<tier, rev>(a0, v0, v1, v2, v3), mulF32<tier, rev>(a1, v0, v1, v2, v3),
-                    mulF32<tier, rev>(a2, v0, v1, v2, v3), mulF32<tier, rev>(a3, v0, v1, v2, v3), false);
+                    mulF32<tier, rev>(a2, v0, v1, v2, v3), mulF32<tier, rev>(a3, v0, v1, v2, v3));
     }
 }
 
@@ -1366,7 +1348,7 @@ static size_t mulRun(const T* src0, R* dst, const double* sc, const float* zero,
                 vx_load_pair_as(src0 + x, a0, a1);
                 vx_load_pair_as(src0 + x + 2*VL, a2, a3);
                 mixedStore4(dst + x, mulF32<tier, rev>(a0, v0, v1, v2, v3), mulF32<tier, rev>(a1, v0, v1, v2, v3),
-                            mulF32<tier, rev>(a2, v0, v1, v2, v3), mulF32<tier, rev>(a3, v0, v1, v2, v3), false);
+                            mulF32<tier, rev>(a2, v0, v1, v2, v3), mulF32<tier, rev>(a3, v0, v1, v2, v3));
             }
             tail(src0 + x, dst + x, width - x);
         }
@@ -1392,7 +1374,7 @@ static size_t mulRun(const T* src0, R* dst, const double* sc, const float* zero,
                 return mulF32<tier, rev>(x, vx_load(buf[0] + o), vx_load(buf[1] + o),
                                          vx_load(buf[2] + o), vx_load(buf[3] + o));
             };
-            mixedStore4(dst + i + b*BL, f(a0, 0), f(a1, 1), f(a2, 2), f(a3, 3), false);
+            mixedStore4(dst + i + b*BL, f(a0, 0), f(a1, 1), f(a2, 2), f(a3, 3));
         }
     return i;
 }
@@ -1501,24 +1483,6 @@ static int mixedKernel(const void* src0_, size_t s0y, size_t s0x,
     const W* src1 = (const W*)src1_;
     R* dst = (R*)dst_;
 
-    // f64 work narrowed to an integer result clamps before v_round (which narrows to int32), unless
-    // the scalar is known to keep every product inside int32: |scalar| * max|T| < 2^31
-    [[maybe_unused]] bool clamp = true;
-    if constexpr (sizeof(W) == 8 && !std::is_floating_point_v<R>)
-    {
-        const int nscalar = s1x == 0 ? 1 : (s1x == 1 && s1y == 0 && width <= 4) ? width : 0;
-        if (nscalar > 0)
-        {
-            double m = 0;
-            for (int i = 0; i < nscalar; i++) m = std::max(m, std::abs((double)src1[i]));
-            const double tmax = std::max(-(double)std::numeric_limits<T>::lowest(), (double)std::numeric_limits<T>::max());
-            clamp = m * tmax >= 2147483647.0;
-        }
-    }
-#if CV_NEON && CV_NEON_AARCH64
-    clamp = false;     // v_round(f64) there narrows with saturation, and the store packs saturate further
-#endif
-
     EW_TRY_COLLAPSE(2);
     int y = 0;
 
@@ -1556,13 +1520,13 @@ static int mixedKernel(const void* src0_, size_t s0y, size_t s0x,
 #if (CV_SIMD || CV_SIMD_SCALABLE)
                 if constexpr (sizeof(R) == 1)
                 {
-                    if (hasWideByteLut(cn))
+                    if (hasFastByteLut(cn))
                     {
                         if (bcast)
                             for (; y < height; y++, src0 += s0y, dst += dsty)
-                                wideByteLut(src0, dst, tab, (size_t)width, 1);
+                                byteLut(src0, dst, tab, (size_t)width, 1);
                         else
-                            wideByteLut(src0, dst, tab, total, cn);
+                            byteLut(src0, dst, tab, total, cn);
                         return 0;
                     }
                 }
@@ -1628,7 +1592,7 @@ static int mixedKernel(const void* src0_, size_t s0y, size_t s0x,
         const bool pattern = s0x == 1 && s1x == 1 && s1y == 0 && width <= 4 && height > 1 &&
                              s0y == (size_t)width && dsty == (size_t)width;
         const int cn = bcast ? 1 : width;
-        if ((bcast || pattern) && (size_t)width*height >= 2048 && hasWideByteLut(cn))
+        if ((bcast || pattern) && (size_t)width*height >= 2048 && hasFastByteLut(cn))
         {
             R tab[4][256];
             T xs[256];
@@ -1639,9 +1603,9 @@ static int mixedKernel(const void* src0_, size_t s0y, size_t s0x,
                                                      nullptr, 0, nullptr);
             if (bcast)
                 for (; y < height; y++, src0 += s0y, dst += dsty)
-                    wideByteLut(src0, dst, tab, (size_t)width, 1);
+                    byteLut(src0, dst, tab, (size_t)width, 1);
             else
-                wideByteLut(src0, dst, tab, (size_t)width*height, cn);
+                byteLut(src0, dst, tab, (size_t)width*height, cn);
             return 0;
         }
     }
@@ -1693,13 +1657,13 @@ static int mixedKernel(const void* src0_, size_t s0y, size_t s0x,
                                         divKnown(a0, vx_load(sc), vx_load(rc)),
                                         divKnown(a1, vx_load(sc + VL), vx_load(rc + VL)),
                                         divKnown(a2, vx_load(sc + 2*VL), vx_load(rc + 2*VL)),
-                                        divKnown(a3, vx_load(sc + 3*VL), vx_load(rc + 3*VL)), clamp);
+                                        divKnown(a3, vx_load(sc + 3*VL), vx_load(rc + 3*VL)));
                             continue;
                         }
                     }
 #endif
                     mixedStore4(dst + k*BL, Op::vec(a0, vx_load(sc)), Op::vec(a1, vx_load(sc + VL)),
-                                Op::vec(a2, vx_load(sc + 2*VL)), Op::vec(a3, vx_load(sc + 3*VL)), clamp);
+                                Op::vec(a2, vx_load(sc + 2*VL)), Op::vec(a3, vx_load(sc + 3*VL)));
                 }
         }
         else if (s0x == 1 && (s1x == 0 || s1x == 1))
@@ -1728,19 +1692,19 @@ static int mixedKernel(const void* src0_, size_t s0y, size_t s0x,
                         if (useRecip)
                         {
                             mixedStore4(dst + x, divKnown(a0, b0, y0), divKnown(a1, b0, y0),
-                                        divKnown(a2, b0, y0), divKnown(a3, b0, y0), clamp);
+                                        divKnown(a2, b0, y0), divKnown(a3, b0, y0));
                             continue;
                         }
                     }
 #endif
                     if (s1x == 0)
-                        mixedStore4(dst + x, Op::vec(a0, b0), Op::vec(a1, b0), Op::vec(a2, b0), Op::vec(a3, b0), clamp);
+                        mixedStore4(dst + x, Op::vec(a0, b0), Op::vec(a1, b0), Op::vec(a2, b0), Op::vec(a3, b0));
                     else
                     {
                         Wvec b1, b2, b3;
                         vx_load_pair_as(src1 + x, b0, b1);
                         vx_load_pair_as(src1 + x + 2*VL, b2, b3);
-                        mixedStore4(dst + x, Op::vec(a0, b0), Op::vec(a1, b1), Op::vec(a2, b2), Op::vec(a3, b3), clamp);
+                        mixedStore4(dst + x, Op::vec(a0, b0), Op::vec(a1, b1), Op::vec(a2, b2), Op::vec(a3, b3));
                     }
                 }
                 for (; x < width; x++)
