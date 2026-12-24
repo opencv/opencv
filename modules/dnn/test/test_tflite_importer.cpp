@@ -130,6 +130,42 @@ TEST_P(Test_TFLite, selfie_segmentation)
     testModel("selfie_segmentation", Size(256, 256), l1, lInf);
 }
 
+TEST_P(Test_TFLite, transpose_conv)
+{
+    testLayer("transpose_conv");
+    testLayer("transpose_conv_no_bias");
+}
+
+TEST(Test_TFLite_Importer, reject_invalid_transpose_conv)
+{
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {"stride_w", "stride_w must be positive"},
+        {"stride_h", "stride_h must be positive"},
+        {"num_inputs", "must have 3 or 4 inputs"},
+        {"excess_inputs", "must have 3 or 4 inputs"},
+        {"excess_outputs", "must have one output"},
+        {"omitted_output_shape", "must not be omitted"},
+        {"omitted_filter", "must not be omitted"},
+        {"omitted_input", "must not be omitted"},
+        {"index_below_range", "input tensor index is out of range"},
+        {"index_above_range", "input tensor index is out of range"},
+        {"filter_dims", "filter must be a 4D constant"},
+        {"no_output_shape", "outShape != nullptr"},
+        {"output_dims", "output shape must be 4D"},
+        {"output_height", "output height must be positive"},
+        {"output_width", "output width must be positive"},
+        {"bias_int8", "bias must be a float32 constant"},
+        {"bias_float16", "bias must be a float32 constant"},
+        {"bias_size", "bias must have one value per output channel"},
+    };
+    for (const auto& c : cases)
+    {
+        SCOPED_TRACE(c.first);
+        std::string model = findDataFile("dnn/tflite/transpose_conv_invalid_" + c.first + ".tflite");
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(readNetFromTFLite(model), c.second.c_str());
+    }
+}
+
 TEST_P(Test_TFLite, max_unpooling)
 {
     if (backend == DNN_BACKEND_CUDA)
