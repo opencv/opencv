@@ -205,10 +205,16 @@ static void convInt8BlockNEON(const void* inp_, const void* residual_,
                 const int8_t* resptr = residual ? residual + (size_t)(n * K1 + k1) * planesize : nullptr;
                 const int8_t* wbaseptr = wdata + (size_t)(g * Kblk + kblk) * C1Max * C0 * K0;
 
-                int32x4_t vbias_lo = vld1q_s32(bias + k_base);
-                int32x4_t vbias_hi = vld1q_s32(bias + k_base + 4);
-                float32x4_t vmult_lo = vld1q_f32(multiplier + k_base);
-                float32x4_t vmult_hi = vld1q_f32(multiplier + k_base + 4);
+                // one bias and multiplier per output channel: the last block can have fewer than K0
+                const int k_valid = std::min(K0, K - k_base);
+                alignas(16) int32_t biasbuf[K0] = {};
+                alignas(16) float multbuf[K0] = {};
+                memcpy(biasbuf, bias + k_base, k_valid * sizeof(int32_t));
+                memcpy(multbuf, multiplier + k_base, k_valid * sizeof(float));
+                int32x4_t vbias_lo = vld1q_s32(biasbuf);
+                int32x4_t vbias_hi = vld1q_s32(biasbuf + 4);
+                float32x4_t vmult_lo = vld1q_f32(multbuf);
+                float32x4_t vmult_hi = vld1q_f32(multbuf + 4);
                 float32x4_t vzp = vdupq_n_f32((float)out_zp);
                 // only the int8 store reads these
                 CV_UNUSED(resptr); CV_UNUSED(vmult_lo); CV_UNUSED(vmult_hi); CV_UNUSED(vzp);
@@ -349,10 +355,16 @@ static void convInt8BlockNEON(const void* inp_, const void* residual_,
             out_t* outptr = out + (size_t)(n * K1 + k1) * planesize;
             const int8_t* resptr = residual ? residual + (size_t)(n * K1 + k1) * planesize : nullptr;
 
-            int32x4_t vbias_lo = vld1q_s32(bias + k_base);
-            int32x4_t vbias_hi = vld1q_s32(bias + k_base + 4);
-            float32x4_t vmult_lo = vld1q_f32(multiplier + k_base);
-            float32x4_t vmult_hi = vld1q_f32(multiplier + k_base + 4);
+            // one bias and multiplier per output channel: the last block can have fewer than K0
+            const int k_valid = std::min(K0, K - k_base);
+            alignas(16) int32_t biasbuf[K0] = {};
+            alignas(16) float multbuf[K0] = {};
+            memcpy(biasbuf, bias + k_base, k_valid * sizeof(int32_t));
+            memcpy(multbuf, multiplier + k_base, k_valid * sizeof(float));
+            int32x4_t vbias_lo = vld1q_s32(biasbuf);
+            int32x4_t vbias_hi = vld1q_s32(biasbuf + 4);
+            float32x4_t vmult_lo = vld1q_f32(multbuf);
+            float32x4_t vmult_hi = vld1q_f32(multbuf + 4);
             float32x4_t vzp = vdupq_n_f32((float)out_zp);
             // only the int8 store reads these
             CV_UNUSED(vmult_lo); CV_UNUSED(vmult_hi); CV_UNUSED(vzp);
@@ -497,7 +509,7 @@ static void convInt8BlockNEON(const void* inp_, const void* residual_,
 
             for (; p < planeblocks_l; p++) {
                 alignas(16) int32_t acc[K0];
-                memcpy(acc, bias + k_base, K0 * sizeof(int32_t));
+                memcpy(acc, biasbuf, K0 * sizeof(int32_t));
 
                 int zj = p / (H_l * W_l);
                 int yxj = p - zj * H_l * W_l;
@@ -534,7 +546,7 @@ static void convInt8BlockNEON(const void* inp_, const void* residual_,
                     continue;
                 }
                 for (int k0 = 0; k0 < K0; k0++) {
-                    float val = (float)acc[k0] * multiplier[k_base + k0] + (float)out_zp;
+                    float val = (float)acc[k0] * multbuf[k0] + (float)out_zp;
                     if (rptr) {
                         int rval = inputIsU8 ? (int)(uint8_t)rptr[k0] : (int)rptr[k0];
                         val += (float)(rval - out_zp);
@@ -1088,8 +1100,13 @@ static void convInt8BlockDepthwise(const void* inp_, const void* residual_,
                         wbuf[i * K0 + j] = 0;
                 }
 
-                __m256i vbias = _mm256_loadu_si256((const __m256i*)(bias + g_start));
-                __m256  vmult = _mm256_loadu_ps(multiplier + g_start);
+                // one bias and multiplier per output channel: the last block can have fewer than 8
+                alignas(32) int32_t biasbuf[8] = {};
+                alignas(32) float multbuf[8] = {};
+                memcpy(biasbuf, bias + g_start, n_g * sizeof(int32_t));
+                memcpy(multbuf, multiplier + g_start, n_g * sizeof(float));
+                __m256i vbias = _mm256_load_si256((const __m256i*)biasbuf);
+                __m256  vmult = _mm256_load_ps(multbuf);
                 __m256  vzp   = _mm256_set1_ps((float)out_zp);
                 __m128i v_xor = inputIsU8 ? _mm_setzero_si128()
                                           : _mm_set1_epi8((char)0x80);
