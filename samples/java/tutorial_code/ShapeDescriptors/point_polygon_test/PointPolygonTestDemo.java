@@ -10,6 +10,7 @@ import org.opencv.core.MatOfPoint2f;
 import org.opencv.core.Point;
 import org.opencv.core.Scalar;
 import org.opencv.core.Size;
+import org.opencv.geometry.Geometry;
 import org.opencv.highgui.HighGui;
 import org.opencv.imgproc.Imgproc;
 
@@ -43,7 +44,7 @@ class PointPolygonTest {
         float[] rawDistData = new float[(int) (rawDist.total() * rawDist.channels())];
         for (int i = 0; i < src.rows(); i++) {
             for (int j = 0; j < src.cols(); j++) {
-                rawDistData[i * src.cols() + j] = (float) Imgproc
+                rawDistData[i * src.cols() + j] = (float) Geometry
                         .pointPolygonTest(new MatOfPoint2f(contours.get(0).toArray()), new Point(j, i), true);
             }
         }

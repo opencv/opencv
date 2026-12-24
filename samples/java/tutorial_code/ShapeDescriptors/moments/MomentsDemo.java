@@ -22,10 +22,11 @@ import org.opencv.core.MatOfPoint2f;
 import org.opencv.core.Point;
 import org.opencv.core.Scalar;
 import org.opencv.core.Size;
+import org.opencv.geometry.Geometry;
+import org.opencv.geometry.Moments;
 import org.opencv.highgui.HighGui;
 import org.opencv.imgcodecs.Imgcodecs;
 import org.opencv.imgproc.Imgproc;
-import org.opencv.imgproc.Moments;
 
 class MomentsClass {
     private Mat srcGray = new Mat();
@@ -123,7 +124,7 @@ class MomentsClass {
         /// Get the moments
         List<Moments> mu = new ArrayList<>(contours.size());
         for (int i = 0; i < contours.size(); i++) {
-            mu.add(Imgproc.moments(contours.get(i)));
+            mu.add(Geometry.moments(contours.get(i)));
         }
 
         /// Get the mass centers
@@ -155,8 +156,8 @@ class MomentsClass {
         System.out.println("\t Info: Area and Contour Length \n");
         for (int i = 0; i < contours.size(); i++) {
             System.out.format(" * Contour[%d] - Area (M_00) = %.2f - Area OpenCV: %.2f - Length: %.2f\n", i,
-                    mu.get(i).m00, Imgproc.contourArea(contours.get(i)),
-                    Imgproc.arcLength(new MatOfPoint2f(contours.get(i).toArray()), true));
+                    mu.get(i).m00, Geometry.contourArea(contours.get(i)),
+                    Geometry.arcLength(new MatOfPoint2f(contours.get(i).toArray()), true));
         }
     }
 }

@@ -22,6 +22,7 @@ import org.opencv.core.MatOfPoint;
 import org.opencv.core.Point;
 import org.opencv.core.Scalar;
 import org.opencv.core.Size;
+import org.opencv.geometry.Geometry;
 import org.opencv.highgui.HighGui;
 import org.opencv.imgcodecs.Imgcodecs;
 import org.opencv.imgproc.Imgproc;
@@ -113,10 +114,10 @@ class Hull {
         List<MatOfPoint> hullList = new ArrayList<>();
         for (MatOfPoint contour : contours) {
             MatOfInt hull = new MatOfInt();
-            Imgproc.convexHull(contour, hull);
+            Geometry.convexHull(contour, hull);
 
             Point[] contourArray = contour.toArray();
-            Point[] hullPoints = new Point[hull.rows()];
+            Point[] hullPoints = new Point[(int) hull.total()];
             List<Integer> hullContourIdxList = hull.toList();
             for (int i = 0; i < hullContourIdxList.size(); i++) {
                 hullPoints[i] = contourArray[hullContourIdxList.get(i)];

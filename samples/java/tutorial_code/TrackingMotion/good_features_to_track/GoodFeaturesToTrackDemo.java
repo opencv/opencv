@@ -104,11 +104,11 @@ class GoodFeaturesToTrack {
                 blockSize, gradientSize, useHarrisDetector, k);
 
         /// Draw corners detected
-        System.out.println("** Number of corners detected: " + corners.rows());
+        System.out.println("** Number of corners detected: " + corners.total());
         int[] cornersData = new int[(int) (corners.total() * corners.channels())];
         corners.get(0, 0, cornersData);
         int radius = 4;
-        for (int i = 0; i < corners.rows(); i++) {
+        for (int i = 0; i < corners.total(); i++) {
             Imgproc.circle(copy, new Point(cornersData[i * 2], cornersData[i * 2 + 1]), radius,
                     new Scalar(rng.nextInt(256), rng.nextInt(256), rng.nextInt(256)), Imgproc.FILLED);
         }
