@@ -1249,9 +1249,9 @@ static int borderPeriod(int len, int borderType)
     }
 }
 
-static inline short reduceToShort(int x, int period)
+static inline short reduceToShort(int64 x, int period)
 {
-    if( x < SHRT_MIN || x > SHRT_MAX )
+    if( period && (x < SHRT_MIN || x > SHRT_MAX) )
     {
         x %= period;
         // centered, as a period can be longer than the int16 range is on one side
@@ -1261,6 +1261,20 @@ static inline short reduceToShort(int x, int period)
             x += period;
     }
     return saturate_cast<short>(x);
+}
+
+// Rounds to 64 bits: far coordinates in fixed point do not fit int32.
+static inline int64 roundCoord(double v)
+{
+    return std::llrint(std::max(-9e18, std::min(9e18, v)));
+}
+
+// Stores a coordinate pair given in units of 1/INTER_TAB_SIZE pixels.
+static inline void storeFarCoord(int64 X, int64 Y, short* xy, short* alpha, int periodX, int periodY)
+{
+    xy[0] = reduceToShort(X >> INTER_BITS, periodX);
+    xy[1] = reduceToShort(Y >> INTER_BITS, periodY);
+    *alpha = (short)((Y & (INTER_TAB_SIZE-1))*INTER_TAB_SIZE + (X & (INTER_TAB_SIZE-1)));
 }
 
 // True if packing into int16 saturated any of the values (or one of them is exactly at the limit).
@@ -1307,15 +1321,18 @@ static void fixFarCoords(const float* sX, const float* sY, int step, short* XY, 
 {
     if( !periodX || !hasSaturated(XY, n*2) )
         return;
-    for( int x = 0; x < n; x++ )
+    if( !A )
     {
-        if( !A )
+        // round first: a half-integer may round the other way after a shift by an odd period
+        for( int x = 0; x < n; x++ )
         {
-            // round first: a half-integer may round the other way after a shift by an odd period
             XY[x*2] = saturate_cast<short>(reduceCoord(std::rint(sX[x*step]), periodX));
             XY[x*2+1] = saturate_cast<short>(reduceCoord(std::rint(sY[x*step]), periodY));
-            continue;
         }
+        return;
+    }
+    for( int x = 0; x < n; x++ )
+    {
         const float fx = reduceCoord(sX[x*step], periodX), fy = reduceCoord(sY[x*step], periodY);
         const int sx = cvRound(fx*static_cast<float>(INTER_TAB_SIZE));
         const int sy = cvRound(fy*static_cast<float>(INTER_TAB_SIZE));
@@ -2286,24 +2303,40 @@ public:
                 for( y1 = 0; y1 < bh; y1++ )
                 {
                     short* xy = XY + y1*bw*2;
-                    int X0 = saturate_cast<int>((M[1]*(y + y1) + M[2])*AB_SCALE + round_delta);
-                    int Y0 = saturate_cast<int>((M[4]*(y + y1) + M[5])*AB_SCALE + round_delta);
+                    const double rowX = M[1]*(y + y1) + M[2], rowY = M[4]*(y + y1) + M[5];
+                    int X0 = saturate_cast<int>(rowX*AB_SCALE + round_delta);
+                    int Y0 = saturate_cast<int>(rowY*AB_SCALE + round_delta);
 
                     if( interpolation == INTER_NEAREST )
                         hal::warpAffineBlocklineNN(adelta + x, bdelta + x, xy, X0, Y0, bw);
                     else
                         hal::warpAffineBlockline(adelta + x, bdelta + x, xy, A + y1*bw, X0, Y0, bw);
 
-                    // the coordinates are monotonic along the row, so its ends bound them
-                    const auto fits = [](int v) { return v >= SHRT_MIN && v <= SHRT_MAX; };
-                    if( periodX && !(fits((X0 + adelta[x]) >> AB_BITS) && fits((X0 + adelta[x + bw - 1]) >> AB_BITS) &&
-                                     fits((Y0 + bdelta[x]) >> AB_BITS) && fits((Y0 + bdelta[x + bw - 1]) >> AB_BITS)) )
+                    // The kernels add in int32 and pack into int16. Recompute a row that leaves either range;
+                    // the coordinates are monotonic along the row, so its ends bound them.
+                    const auto isNear = [](double row, double first, double last)
                     {
-                        for( int x1 = 0; x1 < bw; x1++ )
+                        const double maxTerm = 1 << 20;
+                        return std::abs(row) < maxTerm && std::abs(last) < maxTerm &&
+                               std::abs(row + first) < SHRT_MAX && std::abs(row + last) < SHRT_MAX;
+                    };
+                    if( isNear(rowX, M[0]*x, M[0]*(x + bw - 1)) && isNear(rowY, M[3]*x, M[3]*(x + bw - 1)) )
+                        continue;
+
+                    const int64 farX0 = roundCoord(rowX*AB_SCALE + round_delta);
+                    const int64 farY0 = roundCoord(rowY*AB_SCALE + round_delta);
+                    for( int x1 = 0; x1 < bw; x1++ )
+                    {
+                        const int64 X = farX0 + roundCoord(M[0]*(x + x1)*AB_SCALE);
+                        const int64 Y = farY0 + roundCoord(M[3]*(x + x1)*AB_SCALE);
+                        if( interpolation == INTER_NEAREST )
                         {
-                            xy[x1*2] = reduceToShort((X0 + adelta[x + x1]) >> AB_BITS, periodX);
-                            xy[x1*2+1] = reduceToShort((Y0 + bdelta[x + x1]) >> AB_BITS, periodY);
+                            xy[x1*2] = reduceToShort(X >> AB_BITS, periodX);
+                            xy[x1*2+1] = reduceToShort(Y >> AB_BITS, periodY);
                         }
+                        else
+                            storeFarCoord(X >> (AB_BITS - INTER_BITS), Y >> (AB_BITS - INTER_BITS),
+                                          xy + x1*2, A + y1*bw + x1, periodX, periodY);
                     }
                 }
 
@@ -3098,16 +3131,14 @@ public:
 
                     hal::warpPerspectiveBlockline(M, xy, A + y1*bw, X0, Y0, W0, bw);
 
-                    if( periodX && hasSaturated(xy, bw*2) )
+                    if( hasSaturated(xy, bw*2) )
                     {
                         for( int x1 = 0; x1 < bw; x1++ )
                         {
                             double W = W0 + M[6]*x1;
                             W = W ? INTER_TAB_SIZE/W : 0;
-                            const double fX = std::max((double)INT_MIN, std::min((double)INT_MAX, (X0 + M[0]*x1)*W));
-                            const double fY = std::max((double)INT_MIN, std::min((double)INT_MAX, (Y0 + M[3]*x1)*W));
-                            xy[x1*2] = reduceToShort(saturate_cast<int>(fX) >> INTER_BITS, periodX);
-                            xy[x1*2+1] = reduceToShort(saturate_cast<int>(fY) >> INTER_BITS, periodY);
+                            storeFarCoord(roundCoord((X0 + M[0]*x1)*W), roundCoord((Y0 + M[3]*x1)*W),
+                                          xy + x1*2, A + y1*bw + x1, periodX, periodY);
                         }
                     }
                 }

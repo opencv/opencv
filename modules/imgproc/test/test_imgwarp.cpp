@@ -1614,7 +1614,7 @@ INSTANTIATE_TEST_CASE_P(/**/, Imgproc_WarpPerspective_Nearest, testing::Combine(
     testing::Values(1, 2, 3, 4, 5, 9),
     testing::Values(BORDER_CONSTANT, BORDER_REPLICATE, BORDER_REFLECT_101, BORDER_WRAP, BORDER_TRANSPARENT)));
 
-// https://github.com/opencv/opencv/issues/29589
+// https://github.com/opencv/opencv/issues/31892
 typedef testing::TestWithParam<tuple<int, int, int> > Imgproc_Warp_FarPeriodic;
 
 // A periodic border repeats the source, so a translation by 40000 samples the source pixel that the same
@@ -1631,7 +1631,7 @@ TEST_P(Imgproc_Warp_FarPeriodic, int16)
     Mat src(ssize, type);
     theRNG().fill(src, RNG::UNIFORM, 0, 100);
 
-    const int translations[] = {40000, -40000, 1000003};
+    const int translations[] = {40000, -40000, 1000003, 3000001};
     for (const int t : translations)
     {
         Mat expected(dsize, type);
@@ -1659,6 +1659,50 @@ TEST_P(Imgproc_Warp_FarPeriodic, int16)
         EXPECT_LE(cvtest::norm(dst, expected, NORM_INF), 1e-4) << "remap planar " << t;
         remap(src, dst, mapxy, noArray(), interpolation, borderType);
         EXPECT_LE(cvtest::norm(dst, expected, NORM_INF), 1e-4) << "remap interleaved " << t;
+    }
+}
+
+// 220 and 84 are whole periods of 11 and 7 columns and rows for all periodic borders, so shifting a
+// fractional translation by them must not change the result.
+TEST_P(Imgproc_Warp_FarPeriodic, fraction)
+{
+    const int type = get<0>(GetParam());
+    const int interpolation = get<1>(GetParam());
+    const int borderType = get<2>(GetParam());
+    if (interpolation == INTER_LANCZOS4 && CV_MAT_CN(type) > 4)
+        throw SkipTestException("Lanczos warps take up to 4 channels");
+
+    Mat src(7, 11, type);
+    theRNG().fill(src, RNG::UNIFORM, 0, 100);
+    const Size dsize(150, 5);
+
+    const auto warp = [&](double tx, double ty, int method)
+    {
+        Mat dst, mapx(dsize, CV_32F), mapy(dsize, CV_32F);
+        for (int y = 0; y < dsize.height; y++)
+        {
+            for (int x = 0; x < dsize.width; x++)
+            {
+                mapx.at<float>(y, x) = static_cast<float>(x + tx);
+                mapy.at<float>(y, x) = static_cast<float>(y + ty);
+            }
+        }
+        if (method == 0)
+            warpAffine(src, dst, Matx23d(1, 0, tx, 0, 1, ty), dsize, interpolation | WARP_INVERSE_MAP, borderType);
+        else if (method == 1)
+            warpPerspective(src, dst, Matx33d(1, 0, tx, 0, 1, ty, 0, 0, 1), dsize,
+                            interpolation | WARP_INVERSE_MAP, borderType);
+        else
+            remap(src, dst, mapx, mapy, interpolation, borderType);
+        return dst;
+    };
+
+    for (int method = 0; method < 3; method++)
+    {
+        const Mat expected = warp(0.25, 0.25, method);
+        for (const int k : {200, -200, 15000})
+            EXPECT_LE(cvtest::norm(warp(220*k + 0.25, 84*k + 0.25, method), expected, NORM_INF), 1e-4)
+                << "method " << method << " k " << k;
     }
 }
 
@@ -1691,6 +1735,7 @@ TEST(Imgproc_Warp, far_wrap_nearest_half_integer)
     EXPECT_EQ(0, cvtest::norm(dst, expected, NORM_INF)) << "interleaved";
 }
 
+// https://github.com/opencv/opencv/issues/29589
 TEST(Imgproc_Warp, reject_nd_input)
 {
     const int sz[] = {4, 3, 5, 3};
