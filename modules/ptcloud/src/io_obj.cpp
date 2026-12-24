@@ -10,8 +10,6 @@
 
 namespace cv {
 
-std::unordered_set<std::string> ObjDecoder::m_unsupportedKeys;
-
 void ObjDecoder::readData(std::vector<Point3f>& points, std::vector<Point3f>& normals, std::vector<Point3f>& rgb)
 {
     std::vector<Point3f> texCoords;
