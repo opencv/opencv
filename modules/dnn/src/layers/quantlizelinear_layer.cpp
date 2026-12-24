@@ -118,6 +118,29 @@ static void quantizeLinear(const _InpTp* inp_, const _ScaleTp* scale_,
     int64_t nmacro_blocks = nslices * nblocks_per_axis;
     CV_Assert(nmacro_blocks <= (int64_t)INT_MAX);
 
+    // Per-tensor FP16 precision has one scale and one zero point for the entire
+    // tensor. Split the flattened element range so large tensors can use all
+    // available workers even when the shape has only one macro block.
+    if (fp16Precision && block_size_ == 0 && sz_a_ == 1 && cv::getNumThreads() != 1) {
+        const int64_t total = nslices * slice_size_;
+        CV_Assert(total <= (int64_t)INT_MAX);
+        const int64_t block = 65536;
+        const int64_t nchunks = (total + block - 1) / block;
+        const float scval = (float)scale_[0];
+        const _OutTp zpval = zp_ ? zp_[0] : (_OutTp)0;
+        parallel_for_(Range(0, (int)nchunks), [&](const Range& r) {
+            for (int chunk = r.start; chunk < r.end; chunk++) {
+                const int64_t start = (int64_t)chunk * block;
+                const int64_t end = std::min(start + block, total);
+                for (int64_t j = start; j < end; j++) {
+                    float q = quantizeLinearDivide((float)inp_[j], scval, fp16Precision);
+                    out_[j] = quantizeLinearRoundAndClamp<_OutTp>(q, (int)zpval, outputMin, outputMax);
+                }
+            }
+        });
+        return;
+    }
+
     parallel_for_(Range(0, (int)nmacro_blocks), [&](const Range& r) {
         int sz_a = sz_a_;
         int64_t slice_size = slice_size_;
