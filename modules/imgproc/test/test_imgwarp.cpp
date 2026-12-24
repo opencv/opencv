@@ -1692,6 +1692,21 @@ INSTANTIATE_TEST_CASE_P(/**/, Imgproc_Resize_Infinity, testing::Combine(
     testing::Values(Size(3, 4), Size(7, 7), Size(8, 8), Size(18, 8), Size(31, 13), Size(441, 196))
 ));
 
+// OpenCL resizes only sources larger than 10x10
+TEST(Imgproc_Resize, infinity_umat)
+{
+    for (int type : {CV_32FC1, CV_32FC3})
+    {
+        Mat src(11, 12, type, Scalar::all(1));
+        src.col(1).setTo(Scalar::all(std::numeric_limits<double>::infinity()));
+        UMat usrc, udst;
+        src.copyTo(usrc);
+        resize(usrc, udst, Size(36, 33), 0, 0, INTER_LINEAR);
+        const Mat dst = udst.getMat(ACCESS_READ).reshape(1);
+        EXPECT_EQ(0, countNonZero(dst != dst)) << typeToString(type);
+    }
+}
+
 TEST(Imgproc_getPerspectiveTransform, issue_26916)
 {
     double src_data[] = {320, 512, 960, 512, 0, 1024, 1280, 1024};
