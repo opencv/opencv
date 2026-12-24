@@ -6,6 +6,7 @@
 #include <vector>
 #include <cstdio>
 #include <fstream>
+#include <thread>
 
 #include "test_precomp.hpp"
 #include "opencv2/ts.hpp"
@@ -433,6 +434,35 @@ TEST(PointCloud, LoadObjAttributeCountMismatch)
     EXPECT_EQ(normals.size(), size_t(1));
     EXPECT_EQ(rgb.size(), size_t(1));
     std::remove(path.c_str());
+}
+
+TEST(PointCloud, LoadObjInParallel)
+{
+    // every OBJ file with a material uses keys the reader does not support,
+    // so this used to change the same container from several threads
+    const int nFiles = 8, nKeys = 200;
+    std::vector<std::string> paths(nFiles);
+    for (int i = 0; i < nFiles; i++)
+    {
+        paths[i] = tempfile("parallel.obj");
+        std::ofstream file(paths[i], std::ios::binary);
+        file << "mtllib a.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl m\nf 1 2 3\n";
+        for (int k = 0; k < nKeys; k++)
+            file << "key_" << i << "_" << k << " 0\n";
+    }
+
+    std::vector<std::vector<cv::Point3f>> points(nFiles);
+    std::vector<std::thread> threads;
+    for (int i = 0; i < nFiles; i++)
+        threads.emplace_back([&, i]() { cv::loadPointCloud(paths[i], points[i]); });
+    for (auto& t : threads)
+        t.join();
+
+    for (int i = 0; i < nFiles; i++)
+    {
+        EXPECT_EQ(size_t(3), points[i].size());
+        std::remove(paths[i].c_str());
+    }
 }
 
 TEST(PointCloud, SavePlyAttributeCountMismatch)
