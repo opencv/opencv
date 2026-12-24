@@ -7410,13 +7410,20 @@ void warpLinearGeneric(const T *src, size_t srcstep, int srcrows, int srccols,
     const int border_type_y = !skip_outside && srcrows <= 1 ? BORDER_REPLICATE : border_type;
 
     // The destination is traversed in tiles: with many channels the source rows that a
-    // whole destination row crosses under a rotation do not stay in the cache. With more
-    // than 2 channels the coordinates of a tile are computed before its pixels: computing
-    // them between the source reads costs time and makes the CPU read more of the source.
-    // 2 channels read little per pixel, and interpolate a batch as soon as its
-    // coordinates are known.
+    // whole destination row crosses under a rotation do not stay in the cache. With 3
+    // channels or more, up to 64 bytes per pixel, the coordinates of a tile are computed
+    // before its pixels: computing them between the source reads costs time and makes the
+    // CPU read more of the source. 2 channels read little per pixel and interpolate a
+    // batch as soon as its coordinates are known. Pixels of 64 bytes or more spend their
+    // time in the channels and take smaller tiles; x86 also interpolates them by batch.
+    const bool wide_pixel = cn*sizeof(T) >= 64;
+#if defined(CV_NEON_AARCH64) && CV_NEON_AARCH64
     const bool interleave = cn == 2;
-    const Size tile_size(64, interleave ? 32 : 128);
+    const Size tile_size(wide_pixel ? 32 : 64, interleave || wide_pixel ? 32 : 128);
+#else
+    const bool interleave = cn == 2 || wide_pixel;
+    const Size tile_size(64, wide_pixel ? 16 : interleave ? 32 : 128);
+#endif
     auto worker = [&](const Range &r) {
         CV_INSTRUMENT_REGION();
         // Local copies: a store of an 8-bit pixel may alias anything, so the compiler would
