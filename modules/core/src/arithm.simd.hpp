@@ -1172,29 +1172,6 @@ static inline void lutRun(const T* src, R* dst, const R (*tab)[256], size_t npix
 {
     constexpr int B = 16*CN;
     size_t i = 0;
-#if CV_NEON && CV_NEON_AARCH64
-    // one channel of 1-byte results: the 256-byte table sits in 16 registers and tbl looks up 16 bytes
-    // per instruction group (tbx leaves out-of-range indices alone, so the four 64-byte quarters or together)
-    if constexpr (CN == 1 && sizeof(R) == 1)
-    {
-        const uint8x16x4_t t0 = vld1q_u8_x4((const uchar*)tab[0]),       t1 = vld1q_u8_x4((const uchar*)tab[0] + 64);
-        const uint8x16x4_t t2 = vld1q_u8_x4((const uchar*)tab[0] + 128), t3 = vld1q_u8_x4((const uchar*)tab[0] + 192);
-        const uint8x16_t c64 = vdupq_n_u8(64), c128 = vdupq_n_u8(128), c192 = vdupq_n_u8(192);
-        for (; i + 16 <= npix; i += 16)
-        {
-            const uint8x16_t idx = vld1q_u8((const uchar*)src + i);
-            uint8x16_t r = vqtbl4q_u8(t0, idx);
-            r = vqtbx4q_u8(r, t1, vsubq_u8(idx, c64));
-            r = vqtbx4q_u8(r, t2, vsubq_u8(idx, c128));
-            r = vqtbx4q_u8(r, t3, vsubq_u8(idx, c192));
-            vst1q_u8((uchar*)dst + i, r);
-        }
-        src += i;
-        dst += i;
-        npix -= i;
-        i = 0;
-    }
-#endif
     for (; i + 16 <= npix; i += 16, src += B, dst += B)
     {
         uchar in[B];
@@ -1209,12 +1186,12 @@ static inline void lutRun(const T* src, R* dst, const R (*tab)[256], size_t npix
             dst[c] = tab[c][(uchar)src[c]];
 }
 
-// Whether 1-byte results come fastest from the table: AArch64 tbl (one table) and AVX-512 VBMI (one, or
-// three interleaved by channel; only in builds that dispatch AVX512_ICL) look up a whole register of indices at once.
+// Whether 1-byte results come fastest from cv::LUT's kernel: AArch64 tbl and AVX-512 VBMI (only in builds
+// that dispatch AVX512_ICL) look up a whole register of indices at once, for one table or three by channel.
 static inline bool hasWideByteLut(int cn)
 {
 #if CV_NEON && CV_NEON_AARCH64
-    return cn == 1;
+    return cn == 1 || cn == 3;
 #elif CV_TRY_AVX512_ICL          // the default x86 CPU_DISPATCH does not build it, and then cv::LUT is scalar
     return (cn == 1 || cn == 3) && checkHardwareSupport(CV_CPU_AVX512_ICL);
 #else
@@ -1227,10 +1204,6 @@ static inline bool hasWideByteLut(int cn)
 template<typename T, typename R>
 static void wideByteLut(const T* src, R* dst, const R (*tab)[256], size_t n, int cn)
 {
-#if CV_NEON && CV_NEON_AARCH64
-    CV_UNUSED(cn);
-    lutRun<T, R, 1>(src, dst, tab, n);
-#else
     uchar interleaved[3*256];
     if (cn == 3)
         for (int i = 0; i < 256; i++)
@@ -1238,7 +1211,6 @@ static void wideByteLut(const T* src, R* dst, const R (*tab)[256], size_t n, int
                 interleaved[i*3 + c] = (uchar)tab[c][i];
     LUT8u_dispatch((const uchar*)src, cn == 1 ? (const uchar*)tab[0] : interleaved, (uchar*)dst,
                    (int)(n / cn), cn, cn);
-#endif
 }
 
 #if (CV_SIMD || CV_SIMD_SCALABLE)

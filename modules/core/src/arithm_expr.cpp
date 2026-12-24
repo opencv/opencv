@@ -344,7 +344,10 @@ static bool matchScaledChain(const TExpr& e, int end, int t,
     startIdx = j;
 
     // optional leading widening cast feeding the multiply
-    if (j - 1 >= 0 && e.prog[j-1].op == OP_CAST && e.prog[j-1].result == arr &&
+    // A multiply that takes the array in its own depth (getMixedFunc) has no such cast: one found
+    // there was written by the caller and saturates.
+    if (e.arginfo[mul.arg0].depth == e.arginfo[mul.arg1].depth &&
+        j - 1 >= 0 && e.prog[j-1].op == OP_CAST && e.prog[j-1].result == arr &&
         e.arginfo[arr].kind == TExpr::TEMP)
     {
         arr = e.prog[j-1].arg0;
@@ -731,6 +734,9 @@ int TExpr::emitUnary(TOp op, int a, int rdepth, const Scalar& params)
         // argument) - retire both, the moveToOutput manoeuvre.
         if (!prog.empty() && arginfo[a].kind == TEMP && !arginfo[a].pinned &&
             prog.back().op == OP_SUB && prog.back().result == a &&
+            // a subtract that casts its own result (getMixedFunc) saturates before the abs
+            (arginfo[prog.back().arg0].depth == arginfo[prog.back().arg1].depth ||
+             arginfo[a].depth == arginfo[prog.back().arg1].depth) &&
             arginfo[a].index == ntemps - 1)
         {
             const int x = prog.back().arg0, y = prog.back().arg1;

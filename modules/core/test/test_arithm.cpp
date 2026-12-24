@@ -5711,12 +5711,6 @@ TEST(Core_Multiply, scale_simd_scalar_consistency)
     }
 }
 
-// cv::compare had no CV_Bool kernel for the matrix/matrix form, so every comparison of two
-// CV_Bool matrices threw "no kernel for this op/type combination" while the matrix/scalar
-// overload of the same function worked. CV_Bool is logical: a byte is true when it is non-zero,
-// which is how countNonZero, norm and the scalar overload already read it. A matrix wrapping an
-// external buffer is never converted, so bytes other than 0 and 1 are reachable through the
-// public API and must not compare as integers.
 // array (op) scalar its own type cannot hold: computed in a wider type, then saturated to the result
 // depth. The reference widens to that type, runs the same-type op against a Mat of the scalar and
 // converts back, so it shares no code with the one-pass path.
@@ -5807,6 +5801,12 @@ INSTANTIATE_TEST_CASE_P(/**/, Core_ArithFractionalScalar, testing::Combine(
     testing::Values(0, 1, 2, 3, 4, 5, 6),
     testing::Values(0, 1)));
 
+// cv::compare had no CV_Bool kernel for the matrix/matrix form, so every comparison of two
+// CV_Bool matrices threw "no kernel for this op/type combination" while the matrix/scalar
+// overload of the same function worked. CV_Bool is logical: a byte is true when it is non-zero,
+// which is how countNonZero, norm and the scalar overload already read it. A matrix wrapping an
+// external buffer is never converted, so bytes other than 0 and 1 are reachable through the
+// public API and must not compare as integers.
 typedef testing::TestWithParam<int> Core_CompareBool_canonical;
 typedef testing::TestWithParam<int> Core_CompareBool_nonCanonical;
 typedef testing::TestWithParam<int> Core_CompareBool_scalarAgreement;
