@@ -345,10 +345,11 @@ static bool matchScaledChain(const TExpr& e, int end, int t,
     startIdx = j;
 
     // optional leading widening cast feeding the multiply
-    // The widening cast comes only with the narrowing one, and a multiply that takes the array in its
-    // own depth (getMixedFunc) has neither: any other cast around it was written by the caller.
-    if (narrowed && e.arginfo[mul.arg0].depth == e.arginfo[mul.arg1].depth &&
+    // The widening cast comes only with the narrowing one and always goes to a float depth: any
+    // other cast around the multiply was written by the caller.
+    if (narrowed && isFloatDepth(e.arginfo[arr].depth) &&
         j - 1 >= 0 && e.prog[j-1].op == OP_CAST && e.prog[j-1].result == arr &&
+        e.arginfo[e.prog[j-1].arg0].depth != e.arginfo[arr].depth &&
         e.arginfo[arr].kind == TExpr::TEMP)
     {
         arr = e.prog[j-1].arg0;

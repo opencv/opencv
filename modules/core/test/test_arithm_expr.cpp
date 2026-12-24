@@ -244,6 +244,9 @@ TEST(Core_TExpr, fractional_scalar_peepholes)
 
     for (const char* e : { "float({0}*1.5) + {1}*2.0", "float({0}*2) + {1}*3", "float({0})*1.5 + {1}*2" })
         EXPECT_EQ(CV_32F, expr1(e, { a, b }).depth()) << e << ": the caller's float() must set the type";
+
+    got = expr1("float(uint8({0})*2) + {1}*3", { Mat(1, 17, CV_32F, Scalar(300)), Mat(1, 17, CV_32F, Scalar(0)) });
+    EXPECT_EQ(0, cvtest::norm(got, Mat(1, 17, CV_32F, Scalar(255)), NORM_INF));
 }
 
 // clamp: scalar bounds (the common shape), array bounds, and type preservation

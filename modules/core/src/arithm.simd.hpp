@@ -1498,10 +1498,11 @@ static int mixedKernel(const void* src0_, size_t s0y, size_t s0x,
     EW_TRY_COLLAPSE(2);
     int y = 0;
 #if CV_SIMD_64F || CV_SIMD_SCALABLE_64F
-    const bool wide = width >= 2*VTraits<v_float64>::vlanes();     // the cast kernels' vector step
+    const int castStep = 4*VTraits<v_float64>::vlanes();    // the f64 -> integer cast kernels' vector step
 #else
-    const bool wide = false;
+    const int castStep = 0;
 #endif
+    const bool shortRows = width < castStep, wide = castStep > 0 && !shortRows;
 
     // 8- and 16-bit source with an f64 work type (multiply, divide): the input domain is only 256 or 65536
     // values. An f32 form that reproduces the exact scalar expression over the whole domain is identical
@@ -1516,7 +1517,8 @@ static int mixedKernel(const void* src0_, size_t s0y, size_t s0x,
         // x*c and x/c (= x*(1/c)) are a product with a constant; c/x is the reversed form
         constexpr bool rev = std::is_same_v<Op, EwRDiv>;
         constexpr bool hasF32 = rev || std::is_same_v<Op, EwMul> || std::is_same_v<Op, EwDivFlt>;
-        if ((bcast || pattern) && total >= (sizeof(T) == 1 ? 2048u : (hasF32 ? 4096u : (size_t)-1)))
+        // (rows shorter than the cast kernels' vector step are cast scalar: left to the scalar loop)
+        if (((bcast && !shortRows) || pattern) && total >= (sizeof(T) == 1 ? 2048u : (hasF32 ? 4096u : (size_t)-1)))
         {
             const int cn = bcast ? 1 : width;
             size_t done = 0;
