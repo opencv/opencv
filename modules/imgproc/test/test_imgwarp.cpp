@@ -1730,7 +1730,7 @@ TEST(Imgproc_Warp, far_wrap_large_terms)
                            interpolation | WARP_INVERSE_MAP, borderType);
                 EXPECT_EQ(0, cvtest::norm(dst, expected, NORM_INF)) << "warpAffine";
 
-                for (const int t : {40000, 100000000})
+                for (const int t : {40000, 1 << 27})  // t*(x+1) is exact in float
                 {
                     const Mat pixel = src(Rect(borderInterpolate(t, ssize.width, borderType), 0, 1, 1));
                     repeat(pixel, dsize.height, dsize.width, expected);
