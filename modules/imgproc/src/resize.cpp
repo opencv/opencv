@@ -1365,10 +1365,11 @@ typedef VResizeNoVec VResizeLanczos4Vec_32f;
 template<typename AT>
 static inline bool hasZeroSecondTap(const AT* alpha, int xmin, int xmax)
 {
-    bool found = false;
+    // an int accumulator, unlike a bool one, lets the compiler vectorize this per-stripe scan
+    int found = 0;
     for( int dx = xmin; dx < xmax; dx++ )
         found |= alpha[dx*2+1] == 0;
-    return found;
+    return found != 0;
 }
 
 #if CV_SIMD128
