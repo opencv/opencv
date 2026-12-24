@@ -123,16 +123,16 @@ def yolo_detector(frame, net):
     images = []
     for i in indexes:
         x, y, w, h = boxes[i]
-        x = round(x*scale)
-        y = round(y*scale)
-        w = round(w*scale)
-        h = round(h*scale)
-
-        x, y = max(0, x), max(0, y)
-        w, h = min(w, frame.shape[1] - x), min(h, frame.shape[0] - y)
-        crop_img = frame[y:y+h, x:x+w]
+        x1 = max(0, min(round(x * scale), frame.shape[1]))
+        y1 = max(0, min(round(y * scale), frame.shape[0]))
+        x2 = max(0, min(round((x + w) * scale), frame.shape[1]))
+        y2 = max(0, min(round((y + h) * scale), frame.shape[0]))
+        w, h = x2 - x1, y2 - y1
+        if w <= 0 or h <= 0:
+            continue
+        crop_img = frame[y1:y2, x1:x2]
         images.append(crop_img)
-        img_dict[crop_img.tobytes()] = (x, y, w, h)
+        img_dict[crop_img.tobytes()] = (x1, y1, w, h)
     return images
 
 def extract_feature(images, net):
@@ -241,14 +241,15 @@ def main():
             fontThickness = max(fontThickness,(stdWeight*imgWidth)//stdImgSize)
 
         images = yolo_detector(frame, yolo_net)
-        gallery_feat = extract_feature(images, reid_net)
+        if images:
+            gallery_feat = extract_feature(images, reid_net)
 
-        match_idx = find_matching(query_feat, gallery_feat)
+            match_idx = find_matching(query_feat, gallery_feat)
 
-        match_img = images[match_idx]
-        x, y, w, h = img_dict[match_img.tobytes()]
-        cv.rectangle(frame, (x, y), (x + w, y + h), (0, 0, 255), 2)
-        cv.putText(frame, "Target", (x, y - 10), cv.FONT_HERSHEY_SIMPLEX, fontSize, (0, 0, 255), fontThickness)
+            match_img = images[match_idx]
+            x, y, w, h = img_dict[match_img.tobytes()]
+            cv.rectangle(frame, (x, y), (x + w, y + h), (0, 0, 255), 2)
+            cv.putText(frame, "Target", (x, y - 10), cv.FONT_HERSHEY_SIMPLEX, fontSize, (0, 0, 255), fontThickness)
 
         label="Tracking"
         labelSize, _ = cv.getTextSize(label, cv.FONT_HERSHEY_SIMPLEX, fontSize, fontThickness)
