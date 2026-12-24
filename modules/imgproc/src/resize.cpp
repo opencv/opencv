@@ -1377,34 +1377,7 @@ template<typename ST, typename DT, typename AT, typename DVT>
 struct HResizeLinearVec_X4
 {
     int operator()(const ST** src, DT** dst, int count, const int* xofs,
-        const AT* alpha, int, int, int cn, int xmin, int xmax) const
-    {
-        if constexpr (std::is_floating_point<ST>::value)
-        {
-            if( alpha != checkedAlpha )
-            {
-                checkedAlpha = alpha;
-                skipZero = hasZeroSecondTap(alpha, xmin, xmax);
-            }
-            if( skipZero )
-                return interpolate<true>(src, dst, count, xofs, alpha, cn, xmax);
-        }
-        return interpolate<false>(src, dst, count, xofs, alpha, cn, xmax);
-    }
-
-private:
-    template<bool SKIP_ZERO>
-    static DVT secondTap(const DVT& s, const DVT& a)
-    {
-        const DVT t = v_mul(s, a);
-        if constexpr (SKIP_ZERO)
-            return v_and(t, v_ne(a, v_setzero_f32()));
-        else
-            return t;
-    }
-
-    template<bool SKIP_ZERO>
-    static int interpolate(const ST** src, DT** dst, int count, const int* xofs, const AT* alpha, int cn, int xmax)
+        const AT* alpha, int, int, int cn, int, int xmax) const
     {
         const int nlanes = 4;
         const int len0 = xmax & -nlanes;
@@ -1431,8 +1404,8 @@ private:
                 DVT s1(S0[sx0+cn], S0[sx1+cn], S0[sx2+cn], S0[sx3+cn]);
                 DVT s0_u(S1[sx0], S1[sx1], S1[sx2], S1[sx3]);
                 DVT s1_u(S1[sx0+cn], S1[sx1+cn], S1[sx2+cn], S1[sx3+cn]);
-                v_store(&D1[dx], v_add(v_mul(s0_u, a_even), secondTap<SKIP_ZERO>(s1_u, a_odd)));
-                v_store(&D0[dx], v_add(v_mul(s0, a_even), secondTap<SKIP_ZERO>(s1, a_odd)));
+                v_store(&D1[dx], v_add(v_mul(s0_u, a_even), secondTap(s1_u, a_odd)));
+                v_store(&D0[dx], v_add(v_mul(s0, a_even), secondTap(s1, a_odd)));
             }
         }
         for( ; k < count; k++ )
@@ -1451,14 +1424,22 @@ private:
                 v_load_deinterleave(&alpha[dx*2], a_even, a_odd);
                 DVT s0(S[sx0], S[sx1], S[sx2], S[sx3]);
                 DVT s1(S[sx0+cn], S[sx1+cn], S[sx2+cn], S[sx3+cn]);
-                v_store(&D[dx], v_add(v_mul(s0, a_even), secondTap<SKIP_ZERO>(s1, a_odd)));
+                v_store(&D[dx], v_add(v_mul(s0, a_even), secondTap(s1, a_odd)));
             }
         }
         return dx;
     }
 
-    mutable const AT* checkedAlpha = nullptr;
-    mutable bool skipZero = false;
+private:
+    // 0 * Inf is NaN, so a floating-point source must not take the second tap of a pair at zero weight
+    static DVT secondTap(const DVT& s, const DVT& a)
+    {
+        const DVT t = v_mul(s, a);
+        if constexpr (std::is_floating_point<ST>::value)
+            return v_and(t, v_ne(a, v_setzero_f32()));
+        else
+            return t;
+    }
 };
 
 struct HResizeLinearVecU8_X4
@@ -1747,6 +1728,8 @@ private:
     mutable const AT* checkedAlpha = nullptr;
     mutable bool skipZero = false;
 };
+
+#undef CV_RESIZE_NOINLINE
 
 
 template<typename T, typename WT, typename AT, class CastOp, class VecOp>

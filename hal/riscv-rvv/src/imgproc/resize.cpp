@@ -234,7 +234,8 @@ static inline int resizeLinear(int start, int end, const uchar *src_data, size_t
     {
         float my = (i + 0.5) * scale_y - 0.5;
         int y_ofs = static_cast<int>(std::floor(my));
-        my -= y_ofs;
+        // both taps are the first row above it, and a weight that rounds to 1 would give the other one zero weight
+        my = y_ofs < 0 ? 0 : my - y_ofs;
 
         int y_ofs0 = std::min(std::max(y_ofs    , 0), src_height - 1);
         int y_ofs1 = std::min(std::max(y_ofs + 1, 0), src_height - 1);
@@ -1042,7 +1043,7 @@ static inline int resizeLinear(int src_type, const uchar *src_data, size_t src_s
         {
             x_val[i] = (i + 0.5) * scale_x - 0.5;
             int x_ofs = static_cast<int>(std::floor(x_val[i]));
-            x_val[i] -= x_ofs;
+            x_val[i] = x_ofs < 0 ? 0 : x_val[i] - x_ofs;
 
             x_ofs0[i] = static_cast<ushort>(std::min(std::max(x_ofs    , 0), src_width - 1)) * cn;
             x_ofs1[i] = static_cast<ushort>(std::min(std::max(x_ofs + 1, 0), src_width - 1)) * cn;

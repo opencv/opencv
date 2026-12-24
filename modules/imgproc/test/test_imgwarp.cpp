@@ -1687,8 +1687,9 @@ TEST_P(Imgproc_Resize_Infinity, constant_region)
 }
 
 INSTANTIATE_TEST_CASE_P(/**/, Imgproc_Resize_Infinity, testing::Combine(
-    testing::Values(CV_32FC1, CV_32FC3, CV_32FC4, CV_32FC(5), CV_64FC1, CV_64FC3),
-    testing::Values(Size(3, 4), Size(7, 7), Size(8, 8), Size(18, 8), Size(31, 13))
+    testing::Values(CV_32FC1, CV_32FC2, CV_32FC3, CV_32FC4, CV_32FC(5), CV_64FC1, CV_64FC3),
+    // at 49x a weight rounds to exactly 1
+    testing::Values(Size(3, 4), Size(7, 7), Size(8, 8), Size(18, 8), Size(31, 13), Size(441, 196))
 ));
 
 TEST(Imgproc_getPerspectiveTransform, issue_26916)
