@@ -303,6 +303,39 @@ TEST(Objdetect_QRCode_Encode_Kanji, regression)
     }
 }
 
+typedef testing::TestWithParam<int> Objdetect_QRCode_Encode_Kanji_Parameterized;
+TEST_P(Objdetect_QRCode_Encode_Kanji_Parameterized, version)
+{
+    const std::string input_info = "\x82\xb1\x82\xf1\x82\xc9\x82\xbf\x82\xcd\x90\xa2\x8a\x45"; // "Hello World" in Shift-JIS
+    const int version = GetParam();
+
+    QRCodeEncoder::Params params;
+    params.mode = QRCodeEncoder::MODE_KANJI;
+    params.version = version;
+
+    Mat qrcode;
+    Ptr<QRCodeEncoder> encoder = QRCodeEncoder::create(params);
+    encoder->encode(input_info, qrcode);
+    ASSERT_FALSE(qrcode.empty());
+
+    const float scale = 4.0f;
+    std::vector<Point2f> corners(4);
+    corners[0] = Point2f(border_width * scale, border_width * scale);
+    corners[1] = Point2f((qrcode.cols - border_width) * scale, border_width * scale);
+    corners[2] = Point2f((qrcode.cols - border_width) * scale, (qrcode.rows - border_width) * scale);
+    corners[3] = Point2f(border_width * scale, (qrcode.rows - border_width) * scale);
+
+    Mat resized_src;
+    resize(qrcode, resized_src, Size(), scale, scale, INTER_NEAREST);
+
+    Mat straight_barcode;
+    QRCodeDetector detector;
+    std::string decoded_info = detector.decode(resized_src, corners, straight_barcode);
+    EXPECT_EQ(input_info, decoded_info);
+    EXPECT_EQ(detector.getEncoding(), QRCodeEncoder::ECIEncodings::ECI_SHIFT_JIS);
+}
+INSTANTIATE_TEST_CASE_P(/**/, Objdetect_QRCode_Encode_Kanji_Parameterized, testing::Values(1, 9, 10, 26, 27, 40));
+
 TEST(Objdetect_QRCode_Encode_Decode_Structured_Append, regression)
 {
     // disabled since QR decoder probably doesn't support structured append mode qr codes
@@ -575,6 +608,47 @@ TEST(Objdetect_QRCode_Encode_Decode_Long_Text, regression_issue27183)
     EXPECT_NO_THROW(decoded_msg = detector.decode(resized_src, corners, straight_barcode));
     ASSERT_FALSE(straight_barcode.empty());
     EXPECT_EQ(input, decoded_msg);
+}
+
+// These tests are not in Objdetect_QRCode_Encode, because that test case uses TEST_P and the two macros cannot be mixed.
+// The version must be in [0, 40], and larger values used to crash or hang the encoder.
+TEST(Objdetect_QRCode_Encode_Params, invalid_version_throws)
+{
+    for (int version : {-1, 41, 100, 255})
+    {
+        QRCodeEncoder::Params params;
+        params.version = version;
+        EXPECT_THROW(QRCodeEncoder::create(params), cv::Exception) << "version " << version;
+    }
+}
+
+TEST(Objdetect_QRCode_Encode_Params, invalid_correction_level_throws)
+{
+    for (int level : {-1, 4, 100})
+    {
+        QRCodeEncoder::Params params;
+        params.correction_level = static_cast<QRCodeEncoder::CorrectionLevel>(level);
+        EXPECT_THROW(QRCodeEncoder::create(params), cv::Exception) << "correction level " << level;
+    }
+}
+
+TEST(Objdetect_QRCode_Encode_Params, valid_parameter_limits)
+{
+    const QRCodeEncoder::CorrectionLevel levels[] = {QRCodeEncoder::CORRECT_LEVEL_L, QRCodeEncoder::CORRECT_LEVEL_M,
+                                                     QRCodeEncoder::CORRECT_LEVEL_Q, QRCodeEncoder::CORRECT_LEVEL_H};
+    for (int version : {0, 1, 40})
+    {
+        for (size_t i = 0; i < sizeof(levels) / sizeof(levels[0]); i++)
+        {
+            QRCodeEncoder::Params params;
+            params.version = version;
+            params.correction_level = levels[i];
+            Ptr<QRCodeEncoder> encoder = QRCodeEncoder::create(params);
+            Mat qrcode;
+            EXPECT_NO_THROW(encoder->encode("HELLO", qrcode)) << "version " << version << " level " << i;
+            EXPECT_FALSE(qrcode.empty()) << "version " << version << " level " << i;
+        }
+    }
 }
 
 }} // namespace

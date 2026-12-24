@@ -161,18 +161,6 @@ void initInverseRectificationMap( InputArray _cameraMatrix, InputArray _distCoef
         m1type = CV_16SC2;
     CV_Assert( m1type == CV_16SC2 || m1type == CV_32FC1 || m1type == CV_32FC2 );
 
-    // Init Maps
-    _map1.create( size, m1type );
-    Mat map1 = _map1.getMat(), map2;
-    if( m1type != CV_32FC2 )
-    {
-        _map2.create( size, m1type == CV_16SC2 ? CV_16UC1 : CV_32FC1 );
-        map2 = _map2.getMat();
-    }
-    else {
-        _map2.release();
-    }
-
     // Init camera intrinsics
     Mat_<double> A = Mat_<double>(cameraMatrix), Ar;
     if( !newCameraMatrix.empty() )
@@ -210,13 +198,12 @@ void initInverseRectificationMap( InputArray _cameraMatrix, InputArray _distCoef
                 distCoeffs.size() == Size(1, 14) || distCoeffs.size() == Size(14, 1));
 
     // Create objectPoints
-    std::vector<cv::Point2i> p2i_objPoints;
     std::vector<cv::Point2f> p2f_objPoints;
+    p2f_objPoints.reserve(static_cast<size_t>(size.height) * static_cast<size_t>(size.width));
     for (int r = 0; r < size.height; r++)
     {
         for (int c = 0; c < size.width; c++)
         {
-            p2i_objPoints.push_back(cv::Point2i(c, r));
             p2f_objPoints.push_back(cv::Point2f(static_cast<float>(c), static_cast<float>(r)));
         }
     }
@@ -252,20 +239,8 @@ void initInverseRectificationMap( InputArray _cameraMatrix, InputArray _distCoef
     );
 
     // Copy to map
-    if (m1type == CV_16SC2) {
-        for (size_t i=0; i < p2i_objPoints.size(); i++) {
-            map1.at<Vec2s>(p2i_objPoints[i].y, p2i_objPoints[i].x) = Vec2s(saturate_cast<short>(p2f_sourcePoints[i].x), saturate_cast<short>(p2f_sourcePoints[i].y));
-        }
-    } else if (m1type == CV_32FC2) {
-        for (size_t i=0; i < p2i_objPoints.size(); i++) {
-            map1.at<Vec2f>(p2i_objPoints[i].y, p2i_objPoints[i].x) = Vec2f(p2f_sourcePoints[i]);
-        }
-    } else { // m1type == CV_32FC1
-        for (size_t i=0; i < p2i_objPoints.size(); i++) {
-            map1.at<float>(p2i_objPoints[i].y, p2i_objPoints[i].x) = p2f_sourcePoints[i].x;
-            map2.at<float>(p2i_objPoints[i].y, p2i_objPoints[i].x) = p2f_sourcePoints[i].y;
-        }
-    }
+    Mat mapxy(size, CV_32FC2, p2f_sourcePoints.data());
+    convertMaps(mapxy, noArray(), _map1, _map2, m1type, false);
 }
 
 void undistort( InputArray _src, OutputArray _dst, InputArray _cameraMatrix,
@@ -398,7 +373,6 @@ float initWideAngleProjMap(InputArray _cameraMatrix0, InputArray _distCoeffs0,
     double k[14] = {0,0,0,0,0,0,0,0,0,0,0,0,0,0}, M[9]={0,0,0,0,0,0,0,0,0};
     Mat distCoeffs(distCoeffs0.rows, distCoeffs0.cols, CV_MAKETYPE(CV_64F,distCoeffs0.channels()), k);
     Mat cameraMatrix(3,3,CV_64F,M);
-    Point2f scenter((float)cameraMatrix.at<double>(0,2), (float)cameraMatrix.at<double>(1,2));
     Point2f dcenter((destImageWidth-1)*0.5f, 0.f);
     float xmin = FLT_MAX, xmax = -FLT_MAX, ymin = FLT_MAX, ymax = -FLT_MAX;
     int N = 9;
@@ -433,8 +407,9 @@ float initWideAngleProjMap(InputArray _cameraMatrix0, InputArray _distCoeffs0,
     dcenter.y = (dsize.height - 1)*0.5f;
 
     Mat mapxy(dsize, CV_32FC2);
-    double k1 = k[0], k2 = k[1], k3 = k[2], p1 = k[3], p2 = k[4], k4 = k[5], k5 = k[6], k6 = k[7], s1 = k[8], s2 = k[9], s3 = k[10], s4 = k[11];
-    double fx = cameraMatrix.at<double>(0,0), fy = cameraMatrix.at<double>(1,1), cx = scenter.x, cy = scenter.y;
+    double k1 = k[0], k2 = k[1], p1 = k[2], p2 = k[3], k3 = k[4], k4 = k[5], k5 = k[6], k6 = k[7], s1 = k[8], s2 = k[9], s3 = k[10], s4 = k[11];
+    double fx = cameraMatrix.at<double>(0,0), fy = cameraMatrix.at<double>(1,1);
+    double cx = cameraMatrix.at<double>(0,2), cy = cameraMatrix.at<double>(1,2);
     Matx33d matTilt;
     computeTiltProjectionMatrix(k[12], k[13], &matTilt);
 
@@ -452,7 +427,7 @@ float initWideAngleProjMap(InputArray _cameraMatrix0, InputArray _distCoeffs0,
             }
             double x2 = q.x*q.x, y2 = q.y*q.y;
             double r2 = x2 + y2, _2xy = 2*q.x*q.y;
-            double kr = 1 + ((k3*r2 + k2)*r2 + k1)*r2/(1 + ((k6*r2 + k5)*r2 + k4)*r2);
+            double kr = (1 + ((k3*r2 + k2)*r2 + k1)*r2)/(1 + ((k6*r2 + k5)*r2 + k4)*r2);
             double xd = (q.x*kr + p1*_2xy + p2*(r2 + 2*x2) + s1*r2+ s2*r2*r2);
             double yd = (q.y*kr + p1*(r2 + 2*y2) + p2*_2xy + s3*r2+ s4*r2*r2);
             cv::Vec3d vecTilt = matTilt*cv::Vec3d(xd, yd, 1);

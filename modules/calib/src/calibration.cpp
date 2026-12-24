@@ -924,7 +924,7 @@ static double calibrateCameraInternalBouguet( const Mat& objectPoints,
         bool optimizeObjPoints = releaseObject;
 
         Mat_<double> param_m = _param.getMat();
-        param_m = param_m.reshape(1, max(param_m.rows, param_m.cols));
+        param_m = param_m.reshape(1, std::max(param_m.rows, param_m.cols));
 
         if( flags & CALIB_FIX_ASPECT_RATIO )
         {
@@ -1358,7 +1358,7 @@ static double calibrateCameraInternalSchur( const Mat& objectPoints,
 
     if (flags & CALIB_USE_INTRINSIC_GUESS)
     {
-        CV_Assert(nparams == NINTRINSIC + nimages * 6);
+        CV_Assert(nparams == NINTRINSIC + nimages * 6 + (releaseObject ? maxPoints * 3 : 0));
     }
 
     if (flags & CALIB_FIX_ASPECT_RATIO)

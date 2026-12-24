@@ -1255,7 +1255,67 @@ TEST(Core_Reduce, int32_accumulator_does_not_overflow)
     }
 }
 
-// CV_8S reduces through an int accumulator, like CV_8U; check the signed extremes survive it.
+TEST(Core_Mat, adjustRoiOverflow)
+{
+    struct AdjustCase
+    {
+        Rect roi;
+        int top, bottom, left, right;
+        Rect expected;
+    };
+    const AdjustCase cases[] = {
+        { Rect(1, 1, 2, 2), 0, INT_MAX, 0, 0, Rect(1, 1, 2, 3) },
+        { Rect(1, 1, 2, 2), 0, 0, 0, INT_MAX, Rect(1, 1, 3, 2) },
+        { Rect(1, 1, 2, 2), INT_MIN, 0, 0, 0, Rect(1, 3, 2, 1) },
+        { Rect(1, 1, 2, 2), 0, 0, INT_MIN, 0, Rect(3, 1, 1, 2) },
+        { Rect(1, 1, 2, 2), 1, -1, -1, 1, Rect(2, 0, 2, 2) },
+        { Rect(0, 0, 2, 2), INT_MAX, INT_MAX, INT_MAX, INT_MAX, Rect(0, 0, 4, 4) }
+    };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i)
+    {
+        Mat parent(4, 4, CV_8U);
+        Mat roi = parent(cases[i].roi);
+        roi.adjustROI(cases[i].top, cases[i].bottom, cases[i].left, cases[i].right);
+
+        EXPECT_EQ(Size(cases[i].expected.width, cases[i].expected.height), roi.size()) << "case " << i;
+        Size wholeSize;
+        Point offset;
+        roi.locateROI(wholeSize, offset);
+        EXPECT_EQ(Size(4, 4), wholeSize) << "case " << i;
+        EXPECT_EQ(cases[i].expected.tl(), offset) << "case " << i;
+    }
+}
+
+TEST(Core_Reduce, wide_sum_of_8bit_input)
+{
+    for (int value : {255, -128})
+    {
+        const int depth = value > 0 ? CV_8U : CV_8S;
+        const int limit = value > 0 ? INT_MAX / value : INT_MIN / value;
+        const cv::Mat row(1, limit + 1, depth, cv::Scalar(value));
+        for (int n : {limit, limit + 1})
+        {
+            const double expected = static_cast<double>(n) * value;
+            for (int dim : {0, 1})
+            {
+                SCOPED_TRACE(cv::format("value=%d n=%d dim=%d", value, n, dim));
+                const cv::Mat src = row.colRange(0, n).reshape(1, dim == 0 ? n : 1);
+                cv::Mat dst;
+                cv::reduce(src, dst, dim, cv::REDUCE_SUM, CV_64F);
+                EXPECT_EQ(expected, dst.at<double>(0, 0));
+                cv::reduce(src, dst, dim, cv::REDUCE_SUM, CV_32F);
+                EXPECT_EQ(static_cast<float>(expected), dst.at<float>(0, 0));
+                if (n > limit)
+                {
+                    cv::reduce(src, dst, dim, cv::REDUCE_AVG, CV_32F);
+                    EXPECT_EQ(static_cast<float>(value), dst.at<float>(0, 0));
+                }
+            }
+        }
+    }
+}
+
 TEST(Core_Reduce, int8_signed_extremes)
 {
     for (int dim = 0; dim <= 1; dim++)
@@ -1280,6 +1340,110 @@ TEST(Core_Reduce, int8_signed_extremes)
         EXPECT_EQ(-128, res.at<schar>(0, 0));
     }
 }
+
+// The 2D reduce has no lookup-table kernels for these depths, so it hands them to the n-D path.
+typedef testing::TestWithParam<testing::tuple<int, int, int, int> > Core_ReduceNewDepths;
+
+TEST_P(Core_ReduceNewDepths, matches_double_reference)
+{
+    const int depth = get<0>(GetParam());
+    const int dim = get<1>(GetParam());
+    const int op = get<2>(GetParam());
+    const int channels = get<3>(GetParam());
+    // CV_64S and CV_16BF are signed, so they also get negative values.
+    const bool isSigned = depth == CV_64S || depth == CV_16BF;
+    Mat1d values(9, 11 * channels);
+    for (int row = 0; row < values.rows; ++row)
+        for (int col = 0; col < values.cols; ++col)
+        {
+            const int v = (row * 11 + col) % 49;
+            values(row, col) = depth == CV_Bool ? v % 2 : isSigned ? v - 24 : v;
+        }
+    Mat storage;
+    values.reshape(channels).convertTo(storage, depth);
+    Mat src = storage(Rect(1, 1, 9, 7));
+
+    const bool extrema = op == REDUCE_MIN || op == REDUCE_MAX;
+    const int dtype = extrema ? depth : CV_64F;
+    Mat dst, wide, expected;
+    ASSERT_NO_THROW(cv::reduce(src, dst, dim, op, dtype));
+    ASSERT_EQ(dst.type(), CV_MAKETYPE(dtype, channels));
+    src.convertTo(wide, CV_64F);
+    cv::reduce(wide, expected, dim, op, CV_64F);
+    dst.convertTo(dst, CV_64F);
+    EXPECT_LE(cvtest::norm(dst, expected, NORM_INF), 1e-12);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_ReduceNewDepths,
+                        testing::Combine(testing::Values(CV_16BF, CV_Bool, CV_32U, CV_64U, CV_64S),
+                                         testing::Values(0, 1),
+                                         testing::Values(REDUCE_SUM, REDUCE_AVG, REDUCE_SUM2, REDUCE_MIN, REDUCE_MAX),
+                                         testing::Values(1, 3)));
+
+// MIN and MAX must keep 64-bit values exact; going through double would round these.
+TEST(Core_Reduce, min_max_keep_64bit_extremes)
+{
+    for (int dim = 0; dim <= 1; dim++)
+    {
+        SCOPED_TRACE(cv::format("dim=%d", dim));
+        const int rows = dim == 0 ? 3 : 1, cols = dim == 0 ? 1 : 3;
+        int64 s[3] = { std::numeric_limits<int64>::max() - 1, std::numeric_limits<int64>::min() + 1, -1 };
+        uint64 u[3] = { std::numeric_limits<uint64>::max() - 1, 1, 2 };
+        unsigned w[3] = { std::numeric_limits<unsigned>::max(), 1, 2 };
+        Mat r;
+
+        cv::reduce(Mat(rows, cols, CV_64S, s), r, dim, REDUCE_MAX);
+        EXPECT_EQ(s[0], r.at<int64>(0, 0));
+        cv::reduce(Mat(rows, cols, CV_64S, s), r, dim, REDUCE_MIN);
+        EXPECT_EQ(s[1], r.at<int64>(0, 0));
+        cv::reduce(Mat(rows, cols, CV_64U, u), r, dim, REDUCE_MAX);
+        EXPECT_EQ(u[0], r.at<uint64>(0, 0));
+        cv::reduce(Mat(rows, cols, CV_64U, u), r, dim, REDUCE_MIN);
+        EXPECT_EQ(u[1], r.at<uint64>(0, 0));
+        cv::reduce(Mat(rows, cols, CV_32U, w), r, dim, REDUCE_MAX);
+        EXPECT_EQ(w[0], r.at<unsigned>(0, 0));
+        cv::reduce(Mat(rows, cols, CV_32U, w), r, dim, REDUCE_MIN);
+        EXPECT_EQ(w[1], r.at<unsigned>(0, 0));
+    }
+}
+
+TEST(Core_Reduce, bool_output_only_for_min_max)
+{
+    const double vals[6] = { 1, 1, 0, 1, 0, 0 };
+    Mat src;
+    Mat(2, 3, CV_64F, (void*)vals).convertTo(src, CV_Bool);
+
+    for (int dim = 0; dim <= 1; dim++)
+    {
+        SCOPED_TRACE(cv::format("dim=%d", dim));
+        Mat dst;
+        for (int op : { REDUCE_SUM, REDUCE_AVG, REDUCE_SUM2 })
+        {
+            SCOPED_TRACE(cv::format("op=%d", op));
+            EXPECT_THROW(cv::reduce(src, dst, dim, op, CV_Bool), cv::Exception);
+            // the default dtype is the source type
+            EXPECT_THROW(cv::reduce(src, dst, dim, op), cv::Exception);
+        }
+
+        ASSERT_NO_THROW(cv::reduce(src, dst, dim, REDUCE_SUM, CV_32S));
+        int sums[2][3] = { { 2, 1, 0 }, { 2, 1, 0 } };
+        const Mat expected(dim == 0 ? 1 : 2, dim == 0 ? 3 : 1, CV_32S, sums[dim]);
+        ASSERT_EQ(CV_32SC1, dst.type());
+        EXPECT_EQ(0, cvtest::norm(dst, expected, NORM_INF));
+    }
+
+    // 3D input and the ReduceParams overload go straight to the n-D code
+    const int sz[3] = { 2, 2, 2 };
+    Mat src3;
+    Mat(3, sz, CV_8U, Scalar(1)).convertTo(src3, CV_Bool);
+    Mat dst;
+    EXPECT_THROW(cv::reduce(src3, dst, 0, REDUCE_SUM), cv::Exception);
+    EXPECT_THROW(cv::reduce(src, dst, ReduceParams(REDUCE_SUM, {0})), cv::Exception);
+    EXPECT_THROW(cv::reduce(src, dst, ReduceParams(REDUCE_PROD, {0})), cv::Exception);
+    ASSERT_NO_THROW(cv::reduce(src3, dst, 0, REDUCE_MAX));
+    EXPECT_EQ(CV_Bool, dst.depth());
+}
+
 TEST(Core_Array, basic_operations) { Core_ArrayOpTest test; test.safe_run(); }
 
 TEST(Core_Merge, shape_operations) { Core_MergeTest test; test.safe_run(); }
@@ -1500,6 +1664,12 @@ TEST(Core_Mat, copyToConvertTo_Empty)
     ASSERT_EQ(A.type(), B.type());
     A.convertTo(C, CV_32SC2);
     ASSERT_EQ(C.type(), CV_32SC2);
+    cv::Mat D;
+    A.convertTo(D, -1);
+    ASSERT_EQ(D.type(), A.type());
+    cv::Mat_<cv::Vec2f> E;
+    A.convertTo(E, -1);
+    ASSERT_EQ(E.type(), CV_32FC2);
 }
 
 // Regression test for https://github.com/opencv/opencv/issues/28343
@@ -1699,6 +1869,70 @@ TEST(Core_SVD, orthogonality)
         SVD::compute(mat_D, mat_W, mat_U, noArray(), SVD::FULL_UV);
         mat_U *= mat_U.t();
         ASSERT_LT(cvtest::norm(mat_U, Mat::eye(2, 2, type), NORM_INF), 1e-5);
+    }
+}
+
+
+TEST(Core_SVD, dispatched_reconstruction)
+{
+    const int sizes[][2] = { {50, 7}, {7, 50}, {33, 5}, {5, 33}, {37, 37}, {17, 3} };
+    const int nsizes = (int)(sizeof(sizes)/sizeof(sizes[0]));
+    RNG& rng = theRNG();
+
+    for( int t = 0; t < 2; t++ )
+    {
+        int type = t == 0 ? CV_32F : CV_64F;
+        double tol = t == 0 ? 1e-4 : 1e-10;
+
+        for( int s = 0; s < nsizes; s++ )
+        {
+            int rows = sizes[s][0], cols = sizes[s][1];
+            int k = std::min(rows, cols);
+            SCOPED_TRACE(cv::format("type=%d rows=%d cols=%d", type, rows, cols));
+
+            Mat A(rows, cols, type);
+            rng.fill(A, RNG::UNIFORM, -1, 1);
+
+            Mat W, U, Vt;
+            SVD::compute(A, W, U, Vt);
+
+            ASSERT_EQ(W.rows, k);
+            ASSERT_EQ(W.cols, 1);
+            ASSERT_EQ(U.rows, rows);
+            ASSERT_EQ(U.cols, k);
+            ASSERT_EQ(Vt.rows, k);
+            ASSERT_EQ(Vt.cols, cols);
+            ASSERT_EQ(W.type(), type);
+
+            // Singular values must be non-negative and sorted in descending order.
+            Mat W64;
+            W.convertTo(W64, CV_64F);
+            for( int i = 0; i < k; i++ )
+            {
+                ASSERT_GE(W64.at<double>(i), 0.);
+                if( i > 0 )
+                {
+                    ASSERT_GE(W64.at<double>(i-1), W64.at<double>(i));
+                }
+            }
+
+            // A == U * diag(W) * Vt
+            Mat recon = U * Mat::diag(W) * Vt;
+            EXPECT_LE(cvtest::norm(A, recon, NORM_INF | NORM_RELATIVE), tol);
+
+            // U and Vt have orthonormal rows/columns.
+            EXPECT_LE(cvtest::norm(U.t() * U, Mat::eye(k, k, type), NORM_INF), tol);
+            EXPECT_LE(cvtest::norm(Vt * Vt.t(), Mat::eye(k, k, type), NORM_INF), tol);
+
+            // Single-precision singular values must agree with a double-precision reference.
+            if( type == CV_32F )
+            {
+                Mat Ad, Wd;
+                A.convertTo(Ad, CV_64F);
+                SVD::compute(Ad, Wd);
+                EXPECT_LE(cvtest::norm(Wd, W64, NORM_INF | NORM_RELATIVE), 1e-4);
+            }
+        }
     }
 }
 
@@ -1939,6 +2173,38 @@ TEST(Mat, regression_10507_mat_setTo)
             }
         }
         EXPECT_EQ(nans, cn * (sz.area() - 2)) << "A=" << A << std::endl << "mask=" << test_mask << std::endl;
+    }
+}
+
+TEST(Mat, setTo_uniform_byte_roi)
+{
+    typedef Vec<schar, 3> Pixel;
+    Mat whole(4, 6, CV_8SC3, Scalar::all(99));
+    const Rect bounds(1, 1, 4, 2);
+    Mat roi = whole(bounds);
+
+    roi.setTo(Matx<short, 1, 1>(-200));
+    for (int y = 0; y < whole.rows; ++y)
+    {
+        for (int x = 0; x < whole.cols; ++x)
+        {
+            const Pixel expected = bounds.contains(Point(x, y)) ?
+                Pixel(-128, -128, -128) : Pixel(99, 99, 99);
+            EXPECT_EQ(expected, whole.at<Pixel>(y, x)) << Point(x, y);
+        }
+    }
+
+    roi.setTo(Scalar(1, -2, 3));
+    Mat mask = Mat::zeros(roi.size(), CV_8UC1);
+    mask.at<uchar>(0, 1) = 255;
+    roi.setTo(Scalar::all(-7), mask);
+    for (int y = 0; y < roi.rows; ++y)
+    {
+        for (int x = 0; x < roi.cols; ++x)
+        {
+            const Pixel expected = mask.at<uchar>(y, x) ? Pixel(-7, -7, -7) : Pixel(1, -2, 3);
+            EXPECT_EQ(expected, roi.at<Pixel>(y, x)) << Point(x, y);
+        }
     }
 }
 
@@ -3451,6 +3717,144 @@ TEST(Mat, ScalarMul) {
     ASSERT_EQ(cv_mat_mul.cols, 1);
     ASSERT_EQ(cv_mat_mul.type(), CV_32FC3);
     ASSERT_EQ(cv_mat_mul.at<cv::Vec3f>(0, 0), cv::Vec3f(2, 6, 12));
+}
+
+// A negative size used to be accepted by Mat::create and by the Mat constructor that takes an array of sizes.
+// The matrix then had no memory behind it, and the first function that wrote into it crashed.
+TEST(Core_Mat, create_negative_size)
+{
+    const int sizes[][2] = { {-1, 4}, {4, -1}, {-3, -3} };
+    for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++)
+    {
+        SCOPED_TRACE(cv::format("sizes %d x %d", sizes[i][0], sizes[i][1]));
+        Mat m;
+        EXPECT_THROW(m.create(2, sizes[i], CV_8UC1), cv::Exception);
+        EXPECT_THROW(Mat tmp(2, sizes[i], CV_8UC1), cv::Exception);
+        const int size1d[] = { std::min(sizes[i][0], sizes[i][1]) };   // the negative one
+        EXPECT_THROW(m.create(1, size1d, CV_32FC1), cv::Exception);
+    }
+
+    // valid sizes still work, also after a failed call
+    Mat m;
+    const int sizeOk[] = { 3, 4 };
+    EXPECT_NO_THROW(m.create(2, sizeOk, CV_8UC1));
+    EXPECT_EQ(3, m.rows);
+    EXPECT_EQ(4, m.cols);
+
+    // a size of zero is still allowed
+    const int sizeZero[] = { 0, 4 };
+    EXPECT_NO_THROW(m.create(2, sizeZero, CV_8UC1));
+    EXPECT_TRUE(m.empty());
+}
+
+TEST(Core_Mat, MultiChannelVecInitializer)
+{
+    Vec<float, 8> v8(1.f, 2.f, 3.f, 4.f, 5.f, 6.f, 7.f, 8.f);
+    Mat m8(10, 12, CV_32FC(8), v8);
+    EXPECT_EQ(m8.rows, 10);
+    EXPECT_EQ(m8.cols, 12);
+    EXPECT_EQ(m8.channels(), 8);
+    for (int r = 0; r < m8.rows; ++r)
+    {
+        for (int c = 0; c < m8.cols; ++c)
+        {
+            const Vec<float, 8>& val = m8.at<Vec<float, 8>>(r, c);
+            for (int ch = 0; ch < 8; ++ch)
+            {
+                EXPECT_EQ(val[ch], v8[ch]);
+            }
+        }
+    }
+
+    Vec<double, 6> v6(10, 20, 30, 40, 50, 60);
+    Mat m6(Size(8, 6), CV_64FC(6), v6);
+    EXPECT_EQ(m6.rows, 6);
+    EXPECT_EQ(m6.cols, 8);
+    EXPECT_EQ(m6.channels(), 6);
+    for (int r = 0; r < m6.rows; ++r)
+    {
+        for (int c = 0; c < m6.cols; ++c)
+        {
+            const Vec<double, 6>& val = m6.at<Vec<double, 6>>(r, c);
+            for (int ch = 0; ch < 6; ++ch)
+            {
+                EXPECT_EQ(val[ch], v6[ch]);
+            }
+        }
+    }
+
+    int sz3[] = { 3, 4, 5 };
+    Vec<int, 5> v5(1, 2, 3, 4, 5);
+    Mat m5(3, sz3, CV_32SC(5), v5);
+    EXPECT_EQ(m5.dims, 3);
+    EXPECT_EQ(m5.channels(), 5);
+    const int* p5 = m5.ptr<int>();
+    size_t total5 = m5.total();
+    for (size_t i = 0; i < total5; ++i)
+    {
+        for (int ch = 0; ch < 5; ++ch)
+        {
+            EXPECT_EQ(p5[i * 5 + ch], v5[ch]);
+        }
+    }
+
+    Vec<float, 8> v8_b(0.9f, 0.9f, 0.9f, 0.9f, 0.9f, 0.9f, 0.9f, 0.9f);
+    Mat m8_b(5, 5, CV_32FC(8), v8_b);
+    for (int r = 0; r < m8_b.rows; ++r)
+    {
+        for (int c = 0; c < m8_b.cols; ++c)
+        {
+            const Vec<float, 8>& val = m8_b.at<Vec<float, 8>>(r, c);
+            for (int ch = 0; ch < 8; ++ch)
+            {
+                EXPECT_EQ(val[ch], 0.9f);
+            }
+        }
+    }
+
+    Vec<float, 6> v6_mismatch;
+    EXPECT_THROW(Mat(10, 10, CV_32FC(8), v6_mismatch), cv::Exception);
+
+    Mat m_scalar_flt(5, 5, CV_32FC1, Scalar_<float>(0.5f));
+    EXPECT_EQ(m_scalar_flt.at<float>(0, 0), 0.5f);
+}
+
+TEST(Core_Mat, ScalarChannelsCheck)
+{
+    Mat m3(10, 10, CV_8UC3, Scalar(10, 20, 30));
+    EXPECT_EQ(m3.channels(), 3);
+    EXPECT_EQ(m3.at<Vec3b>(0, 0), Vec3b(10, 20, 30));
+
+    EXPECT_THROW(Mat(100, 100, CV_32FC(8), Scalar(0.9)), cv::Exception);
+    EXPECT_THROW(Mat(Size(10, 10), CV_32FC(8), Scalar(0.9)), cv::Exception);
+
+    Mat m_assign(10, 10, CV_32FC(8));
+    EXPECT_THROW(m_assign = Scalar(0.9), cv::Exception);
+
+    Mat m8_zero(10, 10, CV_32FC(8), Scalar::all(0));
+    EXPECT_EQ(m8_zero.channels(), 8);
+    EXPECT_EQ((m8_zero.at<Vec<float, 8>>(0, 0)[0]), 0.f);
+
+    Mat m8_assign(10, 10, CV_32FC(8));
+    EXPECT_NO_THROW(m8_assign = Scalar(0));
+    EXPECT_EQ((m8_assign.at<Vec<float, 8>>(0, 0)[0]), 0.f);
+
+    Mat mz = Mat::zeros(10, 10, CV_32FC(8));
+    EXPECT_EQ(mz.channels(), 8);
+    for (int ch = 0; ch < 8; ++ch)
+    {
+        EXPECT_EQ((mz.at<Vec<float, 8>>(0, 0)[ch]), 0.f);
+    }
+
+    UMat um8(10, 10, CV_32FC(8));
+    EXPECT_NO_THROW(um8 = Scalar(0));
+    Mat um8_mat = um8.getMat(ACCESS_READ);
+    EXPECT_EQ((um8_mat.at<Vec<float, 8>>(0, 0)[0]), 0.f);
+    EXPECT_THROW(um8 = Scalar(0.9), cv::Exception);
+
+    Mat m8u(4, 4, CV_8UC(8));
+    EXPECT_NO_THROW(m8u = Scalar::all(0));
+    EXPECT_THROW(m8u = Scalar::all(1), cv::Exception);
 }
 
 }} // namespace

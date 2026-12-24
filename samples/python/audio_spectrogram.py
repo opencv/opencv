@@ -212,7 +212,7 @@ class AudioDrawing:
         if maxElem == 0:
             maxElem = 1
         for i in range(len(reshapeAudio)):
-            reshapeAudio[i] = middle - reshapeAudio[i] * middle // maxElem
+            reshapeAudio[i] = middle - reshapeAudio[i].item() * middle // maxElem
 
         for i in range(1, frameVectorCols, 1):
             cv.line(img, (i - 1, int(reshapeAudio[i - 1])), (i, int(reshapeAudio[i])), color, thickness)

@@ -134,7 +134,7 @@ public:
 
         if( quote || len == 0 || str[0] != str[len-1] || (str[0] != '\"' && str[0] != '\'') )
         {
-            int need_quote = quote || len == 0 || str[0] == ' ';
+            int need_quote = quote || len == 0 || str[0] == ' ' || str[len-1] == ' ';
             data = buf;
             *data++ = '\"';
             for( i = 0; i < len; i++ )
@@ -577,7 +577,7 @@ public:
             else
             {
             force_int:
-                int64_t ival = strtoll( ptr, &endptr, 0 );
+                int64_t ival = fs::strToInt64( ptr, &endptr );
                 node.setValue(FileNode::INT, &ival);
             }
 

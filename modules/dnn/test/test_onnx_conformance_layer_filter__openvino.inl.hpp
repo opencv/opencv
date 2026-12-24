@@ -125,6 +125,10 @@ CASE(test_affine_grid_2d_align_corners)
     SKIP;
 CASE(test_affine_grid_2d_align_corners_expanded)
     SKIP;
+CASE(test_ai_onnx_ml_array_feature_extractor)
+    SKIP;
+CASE(test_ai_onnx_ml_binarizer)
+    SKIP;
 CASE(test_and2d)
     // no filter
 CASE(test_and3d)
@@ -281,6 +285,10 @@ CASE(test_basic_conv_without_padding)
     SKIP_MYRIAD;
 #endif
 CASE(test_basic_convinteger)
+    SKIP;
+CASE(test_basic_deform_conv_with_padding)
+    SKIP;
+CASE(test_basic_deform_conv_without_padding)
     SKIP;
 CASE(test_batchnorm_epsilon)
     SKIP;
@@ -868,6 +876,10 @@ CASE(test_cumsum_2d_int32)
     SKIP;
 CASE(test_cumsum_2d_negative_axis)
     // no filter
+CASE(test_deform_conv_with_mask_bias)
+    SKIP;
+CASE(test_deform_conv_with_multiple_offset_groups)
+    SKIP;
 CASE(test_depthtospace_crd_mode)
     // no filter
     if (target == DNN_TARGET_OPENCL)
@@ -1929,6 +1941,8 @@ CASE(test_mean_example)
 CASE(test_mean_one_input)
     SKIP;
 CASE(test_mean_two_inputs)
+    SKIP;
+CASE(test_melweightmatrix)
     SKIP;
 CASE(test_min_example)
     SKIP;
@@ -3724,6 +3738,8 @@ CASE(test_causal_conv_with_state_kernel_size_one_expanded)
 CASE(test_causal_conv_with_state_short_input_no_past_state_expanded)
     SKIP;
 CASE(test_causal_conv_with_state_silu_expanded)
+    SKIP;
+CASE(test_causal_conv_with_state_silu_fp16_expanded)
     SKIP;
 CASE(test_causal_conv_with_state_silu_with_past_state_expanded)
     SKIP;

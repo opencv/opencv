@@ -119,6 +119,7 @@ void Feature2D::compute( InputArray image,
 
     if( image.empty() )
     {
+        keypoints.clear();
         descriptors.release();
         return;
     }

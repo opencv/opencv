@@ -779,6 +779,11 @@ MatAllocator* Mat::getStdAllocator()
 void setSize( Mat& m, int _dims, const int* _sz, const size_t* _steps, bool autoSteps)
 {
     CV_Assert( 0 <= _dims && _dims <= CV_MAX_DIM && _dims <= MatShape::MAX_DIMS);
+    if (_sz)
+    {
+        for (int i = 0; i < _dims; i++)
+            CV_Assert( _sz[i] >= 0 );
+    }
 
     m.dims = _dims;
     m.size = MatShape(_dims, _sz);
@@ -1812,8 +1817,10 @@ Mat& Mat::adjustROI( int dtop, int dbottom, int dleft, int dright )
     Size wholeSize; Point ofs;
     size_t esz = elemSize();
     locateROI( wholeSize, ofs );
-    int row1 = std::min(std::max(ofs.y - dtop, 0), wholeSize.height), row2 = std::max(0, std::min(ofs.y + rows + dbottom, wholeSize.height));
-    int col1 = std::min(std::max(ofs.x - dleft, 0), wholeSize.width), col2 = std::max(0, std::min(ofs.x + cols + dright, wholeSize.width));
+    int row1 = (int)std::min<int64>(std::max<int64>((int64)ofs.y - dtop, 0), wholeSize.height);
+    int row2 = (int)std::max<int64>(0, std::min<int64>((int64)ofs.y + rows + dbottom, wholeSize.height));
+    int col1 = (int)std::min<int64>(std::max<int64>((int64)ofs.x - dleft, 0), wholeSize.width);
+    int col2 = (int)std::max<int64>(0, std::min<int64>((int64)ofs.x + cols + dright, wholeSize.width));
     if(row1 > row2)
         std::swap(row1, row2);
     if(col1 > col2)

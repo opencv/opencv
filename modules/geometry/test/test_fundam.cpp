@@ -434,6 +434,36 @@ TEST(Calib3d_FindFundamentalMat, correctMatches)
     EXPECT_LE(cv::norm(np2, p2, NORM_INF), 1e-9) << "np2 = " << np2;
 }
 
+typedef testing::TestWithParam<perf::MatDepth> Geometry_CorrectMatches;
+
+TEST_P(Geometry_CorrectMatches, correctMatchesFiniteEpipoles)
+{
+    // The right and left epipoles are (3, 4) and (7, 9), respectively.
+    const Matx33d F(0, -1, 4, 1, 0, -3, -9, 7, -1);
+    Point2d p1[] = {{3, 4}, {4, 6}, {3, 4}, {4, 6}};
+    Point2d p2[] = {{8, 11}, {7, 9}, {7, 9}, {9, 14}};
+
+    const int depth = GetParam();
+    Mat a, b, correctedA, correctedB;
+    Mat(1, 4, CV_64FC2, p1).convertTo(a, depth);
+    Mat(1, 4, CV_64FC2, p2).convertTo(b, depth);
+    correctMatches(F, a, b, correctedA, correctedB);
+    ASSERT_TRUE(cv::checkRange(correctedA));
+    ASSERT_TRUE(cv::checkRange(correctedB));
+
+    // Either point at its epipole gives zero geometric error.
+    EXPECT_EQ(0.0, cv::norm(a.colRange(0, 3), correctedA.colRange(0, 3), NORM_INF));
+    EXPECT_EQ(0.0, cv::norm(b.colRange(0, 3), correctedB.colRange(0, 3), NORM_INF));
+
+    // The last pair still needs correction.
+    correctedA.convertTo(correctedA, CV_64F);
+    correctedB.convertTo(correctedB, CV_64F);
+    const Point2d x = correctedA.at<Point2d>(3), y = correctedB.at<Point2d>(3);
+    EXPECT_NEAR(0.0, Vec3d(y.x, y.y, 1).dot(F * Vec3d(x.x, x.y, 1)), 1e-5);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Geometry_CorrectMatches, testing::Values(CV_32F, CV_64F));
+
 TEST(Calib3d_FindFundamentalMat, Crash)
 {
     vector<Point2f> m1 = {{245, 128},{284, 226},{140, 60},{133, 127},{71, 218},{152, 138},{181, 106}};

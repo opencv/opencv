@@ -128,4 +128,72 @@ TEST_F(ReprojectionTest, TransverseMercatorWarper)
     }
 }
 
+TEST(SphericalWarperRoi, IncludesVisiblePolesAndExcludesBackPoles)
+{
+    const Size srcSize(200, 200);
+    const float scale = 100.f;
+    const int maxV = static_cast<int>(CV_PI * scale);
+    const Mat K(Matx33f(100.f, 0.f, 100.f, 0.f, 100.f, 100.f, 0.f, 0.f, 1.f));
+    detail::SphericalWarper warper(scale);
+
+    // Looking directly at south pole (0, +1, 0): camera-space pole is (0, 0, +1) -> z > 0, y == 0
+    {
+        const Mat R(Matx33f(1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, -1.f, 0.f));
+        const Rect roi = warper.warpRoi(srcSize, K, R);
+        const Point2f centerWarped = warper.warpPoint(Point2f(100.f, 100.f), K, R);
+        EXPECT_GT(roi.y, 0);
+        EXPECT_EQ(roi.br().y, maxV + 1);
+        EXPECT_TRUE(roi.contains(Point(cvRound(centerWarped.x), static_cast<int>(centerWarped.y))));
+    }
+
+    // Looking 80 deg toward north pole (0, -1, 0): south pole is behind camera (y > 0, z < 0),
+    // north pole is in front (y < 0, z > 0)
+    {
+        const float c = std::cos(static_cast<float>(80.0 * CV_PI / 180.0));
+        const float s = std::sin(static_cast<float>(80.0 * CV_PI / 180.0));
+        const Mat R(Matx33f(1.f, 0.f, 0.f, 0.f, c, -s, 0.f, s, c));
+        const Rect roi = warper.warpRoi(srcSize, K, R);
+        EXPECT_EQ(roi.y, 0);
+        EXPECT_LT(roi.br().y, maxV);
+    }
+
+    // Looking horizontally (R = I): poles have z == 0, neither pole is in the image
+    {
+        const Mat R = Mat::eye(3, 3, CV_32F);
+        const Rect roi = warper.warpRoi(srcSize, K, R);
+        EXPECT_GT(roi.y, 0);
+        EXPECT_LT(roi.br().y, maxV);
+    }
+}
+
+TEST(SphericalPortraitWarperRoi, IncludesVisiblePolesAndExcludesBackPoles)
+{
+    const Size srcSize(200, 200);
+    const float scale = 100.f;
+    const int maxV = static_cast<int>(CV_PI * scale);
+    const Mat K(Matx33f(100.f, 0.f, 100.f, 0.f, 100.f, 100.f, 0.f, 0.f, 1.f));
+    detail::SphericalPortraitWarper warper(scale);
+
+    // Looking directly at (+1, 0, 0): camera-space pole is (0, 0, +1) -> z > 0, y == 0
+    {
+        const Mat R(Matx33f(0.f, 0.f, 1.f, 0.f, 1.f, 0.f, -1.f, 0.f, 0.f));
+        const Rect roi = warper.warpRoi(srcSize, K, R);
+        const Point2f centerWarped = warper.warpPoint(Point2f(100.f, 100.f), K, R);
+        EXPECT_GT(roi.y, 0);
+        EXPECT_EQ(roi.br().y, maxV + 1);
+        EXPECT_TRUE(roi.contains(Point(cvRound(centerWarped.x), static_cast<int>(centerWarped.y))));
+    }
+
+    // Looking toward (-1, 0, 0) with (+1, 0, 0) behind camera (y > 0, z < 0) and (-1, 0, 0) in front (y < 0, z > 0)
+    {
+        const float s = std::sin(static_cast<float>(10.0 * CV_PI / 180.0));
+        const float c = std::cos(static_cast<float>(10.0 * CV_PI / 180.0));
+        const Mat Rinv(Matx33f(0.f, 1.f, 0.f, s, 0.f, -c, -c, 0.f, -s));
+        const Mat R = Rinv.t();
+        const Rect roi = warper.warpRoi(srcSize, K, R);
+        EXPECT_EQ(roi.y, 0);
+        EXPECT_LT(roi.br().y, maxV);
+    }
+}
+
 }} // namespace

@@ -250,37 +250,6 @@ void cv::min( InputArray src1, InputArray src2, OutputArray dst )
     arithm_op(ew::OP_MIN, src1, src2, dst, noArray(), -1, OCL_OP_MIN, false);
 }
 
-// The concrete Mat/UMat overloads of min/max exist because C++ overload resolution needs them (a
-// bare cv::min(mat, mat, mat) binds Mat& more tightly than InputArray); they must run the SAME engine
-// path as the InputArray forms - NOT the legacy binary_op - so mixed types and broadcasting work.
-void cv::max(const Mat& src1, const Mat& src2, Mat& dst)
-{
-    CV_INSTRUMENT_REGION();
-
-    arithm_op(ew::OP_MAX, src1, src2, dst, noArray(), -1, OCL_OP_MAX, false);
-}
-
-void cv::min(const Mat& src1, const Mat& src2, Mat& dst)
-{
-    CV_INSTRUMENT_REGION();
-
-    arithm_op(ew::OP_MIN, src1, src2, dst, noArray(), -1, OCL_OP_MIN, false);
-}
-
-void cv::max(const UMat& src1, const UMat& src2, UMat& dst)
-{
-    CV_INSTRUMENT_REGION();
-
-    arithm_op(ew::OP_MAX, src1, src2, dst, noArray(), -1, OCL_OP_MAX, false);
-}
-
-void cv::min(const UMat& src1, const UMat& src2, UMat& dst)
-{
-    CV_INSTRUMENT_REGION();
-
-    arithm_op(ew::OP_MIN, src1, src2, dst, noArray(), -1, OCL_OP_MIN, false);
-}
-
 
 /****************************************************************************************\
 *                                      add/subtract                                      *
@@ -781,7 +750,9 @@ static void arithm_op(ew::TOp op, InputArray src1, InputArray src2, OutputArray 
         sMask = p.addInput(pmask->depth());
     }
     const int sOut = p.addOutput(rdepth);               // output BEFORE emit -> moveToOutput drops the
-    const int r = p.emitBinary(op, a0, a1, rdepth, params);   // result temp (mask-free => none); scale
+    // cv::multiply/divide with a CV_64F dtype mean double(a) op b, so the result depth is the work depth
+    const bool computeInResult = (op == ew::OP_MUL || op == ew::OP_DIV) && rdepth == CV_64F;
+    const int r = p.emitBinary(op, a0, a1, rdepth, params, computeInResult);   // result temp (mask-free => none); scale
                                                         // rides params[0] (mul/div), {a,b,g} for addW
     if (haveMask)
         p.addInsn(ew::OP_SELECT, sMask, r, sOut, sOut);

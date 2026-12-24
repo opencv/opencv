@@ -316,6 +316,10 @@ void bilateralFilter( InputArray _src, OutputArray _dst, int d,
 
     CV_Assert(!_src.empty());
 
+    CV_ACCEL_RUN(_src.isUMat(),
+                 accel::run(&accel::ImgprocOps::bilateralFilter, "imgproc", _src, _dst, _src.size(), _src.type(),
+                            d, sigmaColor, sigmaSpace, borderType))
+
     _dst.create( _src.size(), _src.type() );
 
     constexpr double eps = 1e-6;

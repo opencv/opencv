@@ -702,7 +702,7 @@ void UMat::createOn(const accel::Device& device, const MatShape& _shape, int _ty
     setSize(*this, std::max(shape0.dims, 1), shape0.dims > 0 ? shape0.p : &one, 0, true);
     offset = 0;
     if (total() > 0)
-        u = device.impl()->allocator->allocate(device.impl(), dims, size.p, _type, step.p);
+        u = device.impl()->allocator->allocate(device.impl(), dims, size.p, _type, step.p, usageFlags);
     finalizeHdr(*this);
     addref();
     size.dims = dims = shape0.dims;
@@ -1030,8 +1030,10 @@ UMat& UMat::adjustROI( int dtop, int dbottom, int dleft, int dright )
     Size wholeSize; Point ofs;
     size_t esz = elemSize();
     locateROI( wholeSize, ofs );
-    int row1 = std::min(std::max(ofs.y - dtop, 0), wholeSize.height), row2 = std::max(0, std::min(ofs.y + rows + dbottom, wholeSize.height));
-    int col1 = std::min(std::max(ofs.x - dleft, 0), wholeSize.width), col2 = std::max(0, std::min(ofs.x + cols + dright, wholeSize.width));
+    int row1 = (int)std::min<int64>(std::max<int64>((int64)ofs.y - dtop, 0), wholeSize.height);
+    int row2 = (int)std::max<int64>(0, std::min<int64>((int64)ofs.y + rows + dbottom, wholeSize.height));
+    int col1 = (int)std::min<int64>(std::max<int64>((int64)ofs.x - dleft, 0), wholeSize.width);
+    int col2 = (int)std::max<int64>(0, std::min<int64>((int64)ofs.x + cols + dright, wholeSize.width));
     if(row1 > row2)
         std::swap(row1, row2);
     if(col1 > col2)
@@ -1505,6 +1507,16 @@ UMat& UMat::setTo(InputArray _value, InputArray _mask)
 
 UMat& UMat::operator = (const Scalar& s)
 {
+    if( empty() )
+        return *this;
+
+    const int64* is = (const int64*)&s.val[0];
+    if( is[0] == 0 && is[1] == 0 && is[2] == 0 && is[3] == 0 && channels() > 4 )
+    {
+        getMat(ACCESS_WRITE).setZero();
+        return *this;
+    }
+    CV_CheckLE(channels(), 4, "A non-zero cv::Scalar can only initialize matrices with at most 4 channels; use setTo(InputArray) instead");
     setTo(s);
     return *this;
 }

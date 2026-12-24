@@ -304,6 +304,14 @@ void Net::Impl::setPreferableBackend(Net& net, int backendId)
     if (preferableBackend == backendId)
         return;
 
+#ifdef OPENCV_DNN_OPENVINO_ENGINE
+    if (ov_engine)
+    {
+        preferableBackend = backendId;  // the whole model runs in OpenVINO whatever the backend
+        return;
+    }
+#endif
+
 #ifdef HAVE_ONNXRUNTIME
     if (useOrtEngine && mainGraph && modelFormat == DNN_MODEL_ONNX && !modelFileName.empty())
     {
@@ -360,6 +368,14 @@ void Net::Impl::setPreferableBackend(Net& net, int backendId)
 
 void Net::Impl::setPreferableTarget(int targetId)
 {
+#ifdef OPENCV_DNN_OPENVINO_ENGINE
+    if (ov_engine)
+    {
+        setOpenVINOTarget(targetId);
+        return;
+    }
+#endif
+
 #ifdef HAVE_ONNXRUNTIME
     if (useOrtEngine && mainGraph && modelFormat == DNN_MODEL_ONNX && !modelFileName.empty())
     {
@@ -375,8 +391,11 @@ void Net::Impl::setPreferableTarget(int targetId)
 
     if (mainGraph)
     {
+        if (targetId == DNN_TARGET_CPU
 #ifdef HAVE_CUDA
-        if (targetId == DNN_TARGET_CPU || IS_DNN_CUDA_TARGET(targetId))
+            || IS_DNN_CUDA_TARGET(targetId)
+#endif
+            )
         {
             if (preferableTarget != targetId) {
                 preferableTarget = targetId;
@@ -384,7 +403,6 @@ void Net::Impl::setPreferableTarget(int targetId)
             }
             return;
         }
-#endif
         CV_LOG_WARNING(NULL, "Targets are not supported by the new graph engine for now");
         return;
     }

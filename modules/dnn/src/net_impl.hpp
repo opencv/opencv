@@ -46,6 +46,8 @@ using std::string;
 
 typedef std::unordered_map<std::string, int64_t> NamesHash;
 
+struct OpenVINOEngine;  // defined in net_impl_openvino_engine.cpp
+
 #ifdef HAVE_ONNXRUNTIME
 struct OrtNamesCache;
 
@@ -134,9 +136,15 @@ struct Net::Impl : public detail::NetImplBase
     size_t totalLayers;
     std::vector<std::string> dimnames_vec;
     std::vector<ArgData> args;
+
+    // Dimensions the model declares, keyed by arg index; ArgData::shape is filled only at
+    // forward time. A symbolic dimension is its interned id, equal only to the same symbol.
+    std::map<int, MatShape> declaredShapes;
     std::vector<Mat> __tensors__;
     std::vector<int> bufidxs;
     std::vector<Mat> buffers;
+    std::vector<size_t> tempSizeMax;  // largest bytes per temporary
+    std::vector<size_t> tempSizePlanned;  // tempSizeMax at the last planning walk
     std::vector<Mat> scratchBufs;
     // interior tensors kept alive for forward-to-layer
     // See https://github.com/opencv/opencv/issues/26349
@@ -356,6 +364,24 @@ struct Net::Impl : public detail::NetImplBase
     mutable std::vector<std::tuple<String, String, double>> ort_profile_data;  // (name, type, ms_per_run)
 #endif
 
+    // ENGINE_OPENVINO: set only for a model read with that engine, which then runs whole in
+    // OpenVINO. Declared in every build, so that the layout of Net::Impl does not depend on
+    // OPENCV_DNN_OPENVINO_ENGINE.
+    std::shared_ptr<OpenVINOEngine> ov_engine;
+#ifdef OPENCV_DNN_OPENVINO_ENGINE
+    // Without a target the model is compiled for OpenVINO's AUTO device. A target fixes the
+    // device instead: DNN_TARGET_CPU, _OPENCL, _OPENCL_FP16 and _NPU map to the OpenVINO CPU, GPU
+    // and NPU devices. Other targets, and devices that are not available, fall back to the CPU
+    // with a warning. A new device is compiled for on the next forward().
+    void setOpenVINOTarget(int targetId);
+    // compiles the model on first use, for AUTO or the device fixed by setOpenVINOTarget()
+    void finalizeOpenVINO();
+    void setOpenVINOInput(const Mat& blob, const std::string& name);
+    // Runs the model and hands copies of the named outputs to outBlobs, or of all outputs in
+    // model order if outNames is empty. An empty name selects the first output.
+    void forwardOpenVINO(OutputArrayOfArrays outBlobs, const std::vector<std::string>& outNames);
+#endif
+
     void allocateLayer(int lid, const LayersShapesMap& layersShapes);
 
     // TODO add getter
@@ -561,6 +587,8 @@ struct Net::Impl : public detail::NetImplBase
     void inferShapes(bool symbolic);
     // sets certain buffer index for each intermediate argument (Arg)
     void assignBuffers();
+    // Re-plans the temporaries by their recorded sizes when that saves enough memory.
+    bool replanBuffersBySize();
     void pinInteriorArgs(const std::vector<Arg>& neededPins);
     // collapse Reshape+InstanceNorm+Reshape+Mul+Add into InstanceNorm or GroupNormalization
     void fuseInstanceNormAffine();
@@ -568,6 +596,10 @@ struct Net::Impl : public detail::NetImplBase
     // fuseChains()'s chain pass limited to TransformLayout sinks; run
     // after useBlockLayout(), which is what creates those nodes
     void fuseTransformLayoutChains();
+    // collapse decomposed RMS normalization into one RMSNormalization layer
+    void fuseRMSNorm();
+    // replace Slices that together partition one axis with a single Split
+    void fuseSliceToSplit();
     // fuse ViT-style multi-head attention subgraphs
     void fuseAttention();
     // rewrite MatMul(A, const_B [, const_bias]) into Gemm so projection-style
@@ -577,10 +609,10 @@ struct Net::Impl : public detail::NetImplBase
     void fuseSharedInputGemm();
     // collapse redundant Reshape/Transpose chains
     void fuseReshapeTranspose();
+    // fold a scalar Mul/Div on an input into the consuming layer's own parameters
+    void fuseInputScalars();
     // absorb a last-two-dims Transpose into the consuming MatMul
     void fuseTransposeMatMul();
-    // fold a scalar Mul/Div before Softmax into Softmax::scale (CPU only)
-    void fuseScaleSoftmax();
     // replace constant sub-expressions with their results
 
     // widen FP16/BF16 constants to execution precision while the engine lacks half kernels
@@ -608,6 +640,9 @@ Net readNetFromONNX2(const char*, size_t);
 Net readNetFromONNX2(const std::vector<uchar>&);
 #ifdef HAVE_ONNXRUNTIME
 Net readNetFromONNX2_ORT(const String& onnxFile);
+#endif
+#ifdef OPENCV_DNN_OPENVINO_ENGINE
+Net readNetFromONNX2_OpenVINO(const String& onnxFile);
 #endif
 
 CV__DNN_INLINE_NS_END
