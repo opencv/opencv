@@ -2063,7 +2063,7 @@ INSTANTIATE_TEST_CASE_P(/**/, Imgproc_WarpThreadCount, testing::Combine(
     testing::Values((int)WARP_OP_REMAP, (int)WARP_OP_AFFINE, (int)WARP_OP_PERSPECTIVE),
     testing::Values((int)INTER_NEAREST, (int)INTER_LINEAR)));
 
-enum { PARITY_AFFINE, PARITY_PERSPECTIVE, PARITY_REMAP, PARITY_REMAP_INTERLEAVED, PARITY_REMAP_RELATIVE };
+enum { PARITY_AFFINE, PARITY_PERSPECTIVE, PARITY_REMAP, PARITY_REMAP_INTERLEAVED, PARITY_REMAP_RELATIVE, PARITY_REMAP_NONFINITE };
 
 typedef testing::TestWithParam<tuple<perf::MatDepth, int, int, int>> Imgproc_WarpLinear_ChannelParity;
 
@@ -2084,6 +2084,13 @@ TEST_P(Imgproc_WarpLinear_ChannelParity, matches_3_channels)
             map1.at<float>(y, x) = 0.93f*x + 0.12f*y - 20.3f - (relative ? x : 0);
             map2.at<float>(y, x) = -0.08f*x + 1.07f*y - 12.1f - (relative ? y : 0);
         }
+    }
+    if (transform == PARITY_REMAP_NONFINITE)
+    {
+        const float bad[] = {std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(),
+                             -std::numeric_limits<float>::infinity(), 1e10f, -1e10f};
+        for (int i = 0; i < (int)map1.total(); i += 7)
+            (i % 2 ? map1 : map2).at<float>(i) = bad[i % 5];
     }
     Mat interleaved;
     merge(std::vector<Mat>{map1, map2}, interleaved);
@@ -2125,6 +2132,18 @@ TEST_P(Imgproc_WarpLinear_ChannelParity, matches_3_channels)
     const std::string hals = hal == std::string::npos ? "" : info.substr(hal, info.find('\n', hal) - hal);
     const bool warpHAL = hals.find("KleidiCV") != std::string::npos || hals.find("fastcv") != std::string::npos ||
                          hals.find("ndsrvp") != std::string::npos;
+    // NaN and huge coordinates: the HALs that take over the 3 channel reference treat them
+    // their own way. Its BORDER_REPLICATE returns the edge pixel for them on x86, where the
+    // conversion to int does not saturate
+    if (transform == PARITY_REMAP_NONFINITE)
+    {
+        if (warpHAL)
+            throw SkipTestException("the reference comes from a HAL");
+#if !(defined(__x86_64__) || defined(_M_X64))
+        if (borderType == BORDER_REPLICATE)
+            throw SkipTestException("no reference for non-finite coordinates");
+#endif
+    }
     const double tolerance = warpHAL && depth != CV_32F ? 1 : 0;
 
     const bool useIPP = cv::ipp::useIPP();
@@ -2141,6 +2160,11 @@ TEST_P(Imgproc_WarpLinear_ChannelParity, matches_3_channels)
         warp(src3, expected3, Scalar::all(borderValue[c & 3]));
         extractChannel(expected3, expected, 0);
         extractChannel(dst, actual, c);
+        if (depth == CV_32F)
+        {
+            patchNaNs(expected, -1);
+            patchNaNs(actual, -1);
+        }
         EXPECT_LE(cvtest::norm(actual, expected, NORM_INF), tolerance) << "channel " << c;
     }
     cv::ipp::setUseIPP(useIPP);
@@ -2150,7 +2174,8 @@ INSTANTIATE_TEST_CASE_P(/**/, Imgproc_WarpLinear_ChannelParity, testing::Combine
     testing::Values(CV_8U, CV_16U, CV_32F),
     testing::Values(2, 4, 5, 9, 12, 17, 27, 33, 40),
     testing::Values((int)PARITY_AFFINE, (int)PARITY_PERSPECTIVE, (int)PARITY_REMAP,
-                    (int)PARITY_REMAP_INTERLEAVED, (int)PARITY_REMAP_RELATIVE),
+                    (int)PARITY_REMAP_INTERLEAVED, (int)PARITY_REMAP_RELATIVE,
+                    (int)PARITY_REMAP_NONFINITE),
     testing::Values((int)BORDER_CONSTANT, (int)BORDER_REPLICATE, (int)BORDER_REFLECT,
                     (int)BORDER_REFLECT_101, (int)BORDER_WRAP, (int)BORDER_TRANSPARENT)));
 
