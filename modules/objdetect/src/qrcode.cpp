@@ -2965,12 +2965,6 @@ bool ImplContour::decodeInvertedCandidate(const Mat& inverted, const vector<Poin
     QRDecode candidate(useAlignmentMarkers);
     candidate.init(inverted, points);
     bool ok = curved ? candidate.curvedDecodingProcess() : candidate.straightDecodingProcess();
-    if (!curved && !ok && !decoder)
-    {
-        candidate = QRDecode(useAlignmentMarkers);
-        candidate.init(inverted, points);
-        ok = candidate.curvedDecodingProcess();
-    }
     if (!ok)
         return false;
 
@@ -3049,7 +3043,7 @@ std::string ImplContour::decode(InputArray in, InputArray points, OutputArray st
         alignmentMarkers = {qrdec.alignment_coords};
         updateQrCorners = qrdec.getOriginalPoints();
     }
-    encodings.resize(1, qrdec.eci);
+    encodings.assign(1, qrdec.eci);
     return ok ? decoded_info : std::string();
 }
 
@@ -3092,7 +3086,7 @@ String ImplContour::decodeCurved(InputArray in, InputArray points, OutputArray s
     {
         qrdec.getStraightBarcode().convertTo(straight_qrcode, CV_8UC1);
     }
-    encodings.resize(1, qrdec.eci);
+    encodings.assign(1, qrdec.eci);
 
     return ok ? decoded_info : std::string();
 }
@@ -3125,7 +3119,7 @@ std::string ImplContour::detectAndDecode(InputArray in, OutputArray points_, Out
         alignmentMarkers = {qrdec.alignment_coords};
         updateQrCorners = qrdec.getOriginalPoints();
     }
-    encodings.resize(1, qrdec.eci);
+    encodings.assign(1, qrdec.eci);
     return decoded_info;
 }
 
@@ -3161,7 +3155,7 @@ std::string ImplContour::detectAndDecodeCurved(InputArray in, OutputArray points
     std::string decoded_info = qrdec.getDecodeInformation();
     if (straight_qrcode.needed())
         qrdec.getStraightBarcode().convertTo(straight_qrcode, CV_8UC1);
-    encodings.resize(1, qrdec.eci);
+    encodings.assign(1, qrdec.eci);
     return decoded_info;
 }
 

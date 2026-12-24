@@ -240,8 +240,10 @@ public:
 
     /** @brief Enables or disables detection and decoding of inverted QR codes.
      *
-     * Normal-polarity processing is always attempted first. If enabled, an
-     * additional inverted-image fallback is used for single-code operations.
+     * Normal-polarity processing is always attempted first. For detection
+     * operations, the inverted image is searched only when the normal pass
+     * finds no QR code. For decoding operations, inverted decoding is tried
+     * only when normal-polarity decoding fails.
      * This option is disabled by default because the fallback requires extra
      * processing when the normal-polarity operation fails.
      *
@@ -329,8 +331,10 @@ public:
 
     /** @brief Enables or disables detection and decoding of inverted QR codes.
      *
-     * Normal-polarity processing is always attempted first. If enabled, an
-     * additional inverted-image fallback is used for single-code operations.
+     * Normal-polarity processing is always attempted first. For detection
+     * operations, the inverted image is searched only when the normal pass
+     * finds no QR code. For decoding operations, inverted decoding is tried
+     * only when normal-polarity decoding fails.
      * This option is disabled by default because the fallback requires extra
      * processing when the normal-polarity operation fails.
      *

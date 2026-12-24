@@ -400,6 +400,9 @@ TEST_P(Objdetect_QRCode_inverted, regression_30588)
     Mat inverted_straight;
     EXPECT_EQ(payload, qrcode->decode(inverted, normal_points, inverted_straight));
     EXPECT_FALSE(inverted_straight.empty());
+    EXPECT_EQ(normal_straight.size(), inverted_straight.size());
+    EXPECT_EQ(normal_straight.type(), inverted_straight.type());
+    EXPECT_EQ(0., cv::norm(normal_straight, inverted_straight, NORM_INF));
     points.clear();
     Mat inverted_combined_straight;
     EXPECT_EQ(payload, qrcode->detectAndDecode(inverted, points, inverted_combined_straight));
@@ -416,6 +419,33 @@ TEST_P(Objdetect_QRCode_inverted, regression_30588)
     EXPECT_FALSE(qrcode->detect(inverted, points));
 }
 INSTANTIATE_TEST_CASE_P(/**/, Objdetect_QRCode_inverted, testing::Values("contours_based", "aruco_based"));
+
+TEST(Objdetect_QRCode_getEncoding, regression_reused_detector)
+{
+    auto make_qrcode = [](QRCodeEncoder::EncodeMode mode, const String& payload, std::vector<Point2f>& points) {
+        QRCodeEncoder::Params params;
+        params.mode = mode;
+        Mat encoded;
+        QRCodeEncoder::create(params)->encode(payload, encoded);
+        Mat resized;
+        resize(encoded, resized, Size(200, 200), 0, 0, INTER_AREA);
+        const float border = 2.f * resized.cols / encoded.cols;
+        const float edge = (encoded.cols - 2.f) * resized.cols / encoded.cols;
+        points = {{border, border}, {edge, border}, {edge, edge}, {border, edge}};
+        return resized;
+    };
+
+    QRCodeDetector detector;
+    std::vector<Point2f> points;
+    Mat straight;
+    Mat eci = make_qrcode(QRCodeEncoder::MODE_ECI, "дЛцмЩрёВ", points);
+    EXPECT_EQ("дЛцмЩрёВ", detector.decode(eci, points, straight));
+    EXPECT_EQ(QRCodeEncoder::ECIEncodings::ECI_UTF8, detector.getEncoding());
+
+    Mat normal = make_qrcode(QRCodeEncoder::MODE_AUTO, "OpenCV", points);
+    EXPECT_EQ("OpenCV", detector.decode(normal, points, straight));
+    EXPECT_EQ(static_cast<QRCodeEncoder::ECIEncodings>(0), detector.getEncoding());
+}
 
 typedef testing::TestWithParam<std::tuple<std::string, std::string>> Objdetect_QRCode_inverted_negative;
 TEST_P(Objdetect_QRCode_inverted_negative, regression_30588_negative)
@@ -468,6 +498,9 @@ TEST(Objdetect_QRCode_Curved_Inverted, regression_30588_inverted)
     EXPECT_EQ(payload, qrcode.detectAndDecodeCurved(inverted, inverted_points, inverted_straight));
     EXPECT_EQ(normal_points, inverted_points);
     EXPECT_FALSE(inverted_straight.empty());
+    EXPECT_EQ(normal_straight.size(), inverted_straight.size());
+    EXPECT_EQ(normal_straight.type(), inverted_straight.type());
+    EXPECT_EQ(0., cv::norm(normal_straight, inverted_straight, NORM_INF));
     EXPECT_EQ(0., cv::norm(original, inverted, NORM_INF));
 }
 
