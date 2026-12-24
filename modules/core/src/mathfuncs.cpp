@@ -1565,7 +1565,7 @@ int cv::solveCubic( InputArray _coeffs, OutputArray _roots )
 }
 
 /* finds complex roots of a polynomial using Durand-Kerner method:
-   http://en.wikipedia.org/wiki/Durand%E2%80%93Kerner_method */
+   https://en.wikipedia.org/wiki/Durand%E2%80%93Kerner_method */
 double cv::solvePoly( InputArray _coeffs0, OutputArray _roots0, int maxIters )
 {
     CV_INSTRUMENT_REGION();
