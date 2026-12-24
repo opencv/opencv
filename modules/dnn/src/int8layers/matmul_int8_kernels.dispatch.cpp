@@ -29,10 +29,10 @@ void matMulInt8PackB(const uchar* B, int nb, int K, int N, int delta, int8_t* pa
 void matMulInt8Int32(const uchar* A, size_t lda, const int8_t* packedB, const int* colsum,
                      const int* corr, const int* rowterm, void* Y, const MatMulInt8OutLayout& lay,
                      int M, int N, int K, int a_zp, bool aIsU8,
-                     const float* scale, const float* bias)
+                     const float* scale, const float* bias, int castDepth)
 {
     CV_CPU_DISPATCH(matMulInt8Int32, (A, lda, packedB, colsum, corr, rowterm, Y, lay,
-                                      M, N, K, a_zp, aIsU8, scale, bias),
+                                      M, N, K, a_zp, aIsU8, scale, bias, castDepth),
                     CV_CPU_DISPATCH_MODES_ALL);
 }
 

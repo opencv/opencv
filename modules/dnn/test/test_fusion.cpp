@@ -986,6 +986,21 @@ TEST(Fusion, MatMulIntegerConstantScale)
                              {{"MatMulInt8", 1}, {"Cast2", 0}, {"NaryEltwise", 0}}, 0, 0);
 }
 
+// A Cast to FLOAT16 or BFLOAT16 rounds the int32 sum before the Mul, even when FP32 stores the
+// result; the fused kernel rounds it the same way, BFLOAT16 ties away from zero as cv::bfloat does.
+// The models end with a Cast to FLOAT, which stays, so the output is not narrowed to the half type
+TEST(Fusion, MatMulIntegerCastFp16)
+{
+    checkMatMulIntegerFusion("matmulinteger_fusion_cast_fp16",
+                             {{"MatMulInt8", 1}, {"Cast2", 1}, {"NaryEltwise", 0}}, 0, 0);
+}
+
+TEST(Fusion, MatMulIntegerCastBf16)
+{
+    checkMatMulIntegerFusion("matmulinteger_fusion_cast_bf16",
+                             {{"MatMulInt8", 1}, {"Cast2", 1}, {"NaryEltwise", 0}}, 0, 0);
+}
+
 // DynamicQuantizeLinear -> MatMulInteger -> Cast -> Mul -> Add -> Reshape -> Transpose(0, 2, 1, 3)
 // becomes one MatMulInt8 that writes the heads directly
 static const std::vector<std::pair<const char*, int> > matMulIntegerHeadSplitFused = {

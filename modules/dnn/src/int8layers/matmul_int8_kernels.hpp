@@ -44,11 +44,13 @@ void matMulInt8PackB(const uchar* B, int nb, int K, int N, int delta, int8_t* pa
 
 // Y[r,n] = sum_k (A[r,k] - a_zp) * B[k,n] + corr[n] * rowterm[r] in int32, corr may be null;
 // packedB has N/NR panels (rounded up) of alignSize(K, KR) * NR bytes; colsum and corr pad N alike
-// With scale set, Y is float: Y[r,n] * scale[n] + bias[n]; scale and bias pad N alike
+// With scale set, Y is float: Y[r,n] * scale[n] + bias[n]; scale and bias pad N alike. castDepth
+// CV_16F or CV_16BF first rounds Y[r,n] to that type, as Mat::convertTo() does
 void matMulInt8Int32(const uchar* A, size_t lda, const int8_t* packedB, const int* colsum,
                      const int* corr, const int* rowterm, void* Y, const MatMulInt8OutLayout& lay,
                      int M, int N, int K, int a_zp, bool aIsU8,
-                     const float* scale = nullptr, const float* bias = nullptr);
+                     const float* scale = nullptr, const float* bias = nullptr,
+                     int castDepth = CV_32F);
 
 }
 }

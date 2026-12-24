@@ -172,9 +172,15 @@ struct ModelFusionMatMulIntegerDequant
             if (ci < 0 || dropped[ci])
                 continue;
             const Ptr<LayerInfo>& cast = prog[ci];
-            // a FLOAT16 or BFLOAT16 Cast is stored as FP32 but still rounds, so only FLOAT folds
-            if (cast2TargetDepth(*cast) != CV_32F || cast->inputs.size() != 1 ||
-                cast->outputs.size() != 1)
+            // a FLOAT16 or BFLOAT16 Cast is stored as FP32 but still rounds, and the kernel rounds
+            // the same way; with native FP16 the Cast and the Mul after it would store half
+            const int castDepth = cast2TargetDepth(*cast);
+            if ((castDepth != CV_32F && castDepth != CV_16F && castDepth != CV_16BF) ||
+                cast->inputs.size() != 1 || cast->outputs.size() != 1)
+                continue;
+            vector<MatType> castOut, castInternals;
+            cast->getTypes({CV_32S}, 1, 0, castOut, castInternals);
+            if (castOut.size() != 1 || castOut[0] != CV_32F)
                 continue;
 
             int mi = soleConsumer(cast->outputs[0], usecounts, consumers);
@@ -216,6 +222,7 @@ struct ModelFusionMatMulIntegerDequant
             layer->inputs = inputs;
             layer->outputs[0] = out;
             mm->dequant_output = true;
+            mm->dequant_cast_depth = castDepth;
 
             dropped[i] = dropped[ci] = dropped[mi] = true;
             dropped[last] = true;

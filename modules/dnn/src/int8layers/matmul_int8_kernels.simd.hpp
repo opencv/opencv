@@ -17,7 +17,7 @@ void matMulInt8PackB(const uchar* B, int nb, int K, int N, int delta, int8_t* pa
 void matMulInt8Int32(const uchar* A, size_t lda, const int8_t* packedB, const int* colsum,
                      const int* corr, const int* rowterm, void* Y, const MatMulInt8OutLayout& lay,
                      int M, int N, int K, int a_zp, bool aIsU8,
-                     const float* scale, const float* bias);
+                     const float* scale, const float* bias, int castDepth);
 
 #if !defined(CV_CPU_OPTIMIZATION_DECLARATIONS_ONLY)
 
@@ -72,6 +72,15 @@ static CV_ALWAYS_INLINE int loadTail4(const uchar* p, int n)
     int v;
     memcpy(&v, t, MMI8_KR);
     return v;
+}
+
+// f rounded to hfloat or bfloat and back, with the conversions Mat::convertTo() uses
+template<typename _Hp>
+static inline v_float32 roundTrip(const v_float32& f)
+{
+    _Hp CV_DECL_ALIGNED(CV_SIMD_WIDTH) h[VTraits<v_float32>::max_nlanes];
+    v_pack_store(h, f);
+    return vx_load_expand(h);
 }
 
 // lane i accumulates the products of bytes 4i..4i+3; with VNNI a is read as uint8
@@ -218,7 +227,8 @@ static void accumulateAvx2(const uchar* const (&a)[R], const int8_t* bp, int K,
 template<int MR, bool CORR, bool XOR, typename _Tp>
 static void gemmTile(const uchar* A, size_t lda, int r, int mr, const int8_t* bp, int K, int zp,
                      const int* colsum, const int* corr, const int* rt, const float* scale,
-                     const float* fbias, _Tp* Y, const MatMulInt8OutLayout& lay, int nvalid)
+                     const float* fbias, int castDepth, _Tp* Y, const MatMulInt8OutLayout& lay,
+                     int nvalid)
 {
     constexpr bool FLT = std::is_same<_Tp, float>::value;
     const uchar* a[MR];
@@ -274,10 +284,13 @@ static void gemmTile(const uchar* A, size_t lda, int r, int mr, const int8_t* bp
             v_int32 s = v_add(vx_load_aligned(accbuf[i] + j * VLI), bias[j]);
             if constexpr (CORR)
                 s = v_muladd(vx_load(corr + j * VLI), vx_setall_s32(rt[i]), s);
-            if constexpr (FLT)
-                v_store(y + j * VLI, v_add(v_mul(v_cvt_f32(s), vx_load(scale + j * VLI)),
+            if constexpr (FLT) {
+                v_float32 f = v_cvt_f32(s);
+                if (castDepth != CV_32F)
+                    f = castDepth == CV_16F ? roundTrip<hfloat>(f) : roundTrip<bfloat>(f);
+                v_store(y + j * VLI, v_add(v_mul(f, vx_load(scale + j * VLI)),
                                            vx_load(fbias + j * VLI)));
-            else
+            } else
                 v_store(y + j * VLI, s);
         }
         if (y == buf)
@@ -296,7 +309,12 @@ static void gemmTile(const uchar* A, size_t lda, int r, int mr, const int8_t* bp
             if constexpr (CORR)
                 s += corr[j] * rt[i];
             if constexpr (FLT) {
-                float p = (float)s * scale[j];
+                float f = (float)s;
+                if (castDepth == CV_16F)
+                    f = (float)hfloat(f);
+                else if (castDepth == CV_16BF)
+                    f = (float)bfloat(f);
+                float p = f * scale[j];
                 yrow[j] = p + fbias[j];
             } else {
                 yrow[j] = s;
@@ -309,8 +327,8 @@ static void gemmTile(const uchar* A, size_t lda, int r, int mr, const int8_t* bp
 template<bool CORR, bool XOR, typename _Tp>
 static void gemmInt8Int32(const uchar* A, size_t lda, const int8_t* packedB, const int* colsum,
                           const int* corr, const int* rowterm, const float* scale,
-                          const float* bias, _Tp* Y, const MatMulInt8OutLayout& lay,
-                          int M, int N, int K, int zp)
+                          const float* bias, int castDepth, _Tp* Y,
+                          const MatMulInt8OutLayout& lay, int M, int N, int K, int zp)
 {
     constexpr int TASK_ROWS = 16 * MMI8_MR, TASK_PANELS = 2;
     const int npanels = (N + MMI8_NR - 1) / MMI8_NR;
@@ -334,13 +352,15 @@ static void gemmInt8Int32(const uchar* A, size_t lda, const int8_t* packedB, con
                                                CORR ? corr + n0 : nullptr,
                                                CORR ? rowterm + r : nullptr,
                                                scale ? scale + n0 : nullptr,
-                                               bias ? bias + n0 : nullptr, Yp, lay, nvalid);
+                                               bias ? bias + n0 : nullptr, castDepth, Yp, lay,
+                                               nvalid);
                     else
                         gemmTile<MMI8_MR, CORR, XOR>(A + r * lda, lda, r, mr, bp, K, zp,
                                                      colsum + n0, CORR ? corr + n0 : nullptr,
                                                      CORR ? rowterm + r : nullptr,
                                                      scale ? scale + n0 : nullptr,
-                                                     bias ? bias + n0 : nullptr, Yp, lay, nvalid);
+                                                     bias ? bias + n0 : nullptr, castDepth, Yp,
+                                                     lay, nvalid);
                 }
             }
         }
@@ -350,15 +370,15 @@ static void gemmInt8Int32(const uchar* A, size_t lda, const int8_t* packedB, con
 template<bool XOR, typename _Tp>
 static void gemmInt8Int32(const uchar* A, size_t lda, const int8_t* packedB, const int* colsum,
                           const int* corr, const int* rowterm, const float* scale,
-                          const float* bias, _Tp* Y, const MatMulInt8OutLayout& lay,
-                          int M, int N, int K, int zp)
+                          const float* bias, int castDepth, _Tp* Y,
+                          const MatMulInt8OutLayout& lay, int M, int N, int K, int zp)
 {
     if (corr)
-        gemmInt8Int32<true, XOR>(A, lda, packedB, colsum, corr, rowterm, scale, bias, Y, lay,
-                                 M, N, K, zp);
+        gemmInt8Int32<true, XOR>(A, lda, packedB, colsum, corr, rowterm, scale, bias, castDepth,
+                                 Y, lay, M, N, K, zp);
     else
-        gemmInt8Int32<false, XOR>(A, lda, packedB, colsum, corr, rowterm, scale, bias, Y, lay,
-                                  M, N, K, zp);
+        gemmInt8Int32<false, XOR>(A, lda, packedB, colsum, corr, rowterm, scale, bias, castDepth,
+                                  Y, lay, M, N, K, zp);
 }
 
 int matMulInt8PackLayout()
@@ -396,7 +416,7 @@ void matMulInt8PackB(const uchar* B, int nb, int K, int N, int delta, int8_t* pa
 void matMulInt8Int32(const uchar* A, size_t lda, const int8_t* packedB, const int* colsum,
                      const int* corr, const int* rowterm, void* Y, const MatMulInt8OutLayout& lay,
                      int M, int N, int K, int a_zp, bool aIsU8,
-                     const float* scale, const float* bias)
+                     const float* scale, const float* bias, int castDepth)
 {
     // xor 0x80 turns uint8 A into the int8 operand (or back) and moves its zero point by 128
 #if MMI8_USE_VNNI || MMI8_USE_AVX2
@@ -409,18 +429,18 @@ void matMulInt8Int32(const uchar* A, size_t lda, const int8_t* packedB, const in
     CV_Assert(!scale == !bias);
     if (scale) {
         if (flip)
-            gemmInt8Int32<true>(A, lda, packedB, colsum, corr, rowterm, scale, bias, (float*)Y,
-                                lay, M, N, K, zp);
+            gemmInt8Int32<true>(A, lda, packedB, colsum, corr, rowterm, scale, bias, castDepth,
+                                (float*)Y, lay, M, N, K, zp);
         else
-            gemmInt8Int32<false>(A, lda, packedB, colsum, corr, rowterm, scale, bias, (float*)Y,
-                                 lay, M, N, K, zp);
+            gemmInt8Int32<false>(A, lda, packedB, colsum, corr, rowterm, scale, bias, castDepth,
+                                 (float*)Y, lay, M, N, K, zp);
     } else {
         if (flip)
-            gemmInt8Int32<true>(A, lda, packedB, colsum, corr, rowterm, scale, bias, (int*)Y,
-                                lay, M, N, K, zp);
+            gemmInt8Int32<true>(A, lda, packedB, colsum, corr, rowterm, scale, bias, castDepth,
+                                (int*)Y, lay, M, N, K, zp);
         else
-            gemmInt8Int32<false>(A, lda, packedB, colsum, corr, rowterm, scale, bias, (int*)Y,
-                                 lay, M, N, K, zp);
+            gemmInt8Int32<false>(A, lda, packedB, colsum, corr, rowterm, scale, bias, castDepth,
+                                 (int*)Y, lay, M, N, K, zp);
     }
 }
 

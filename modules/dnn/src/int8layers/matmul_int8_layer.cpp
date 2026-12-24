@@ -452,7 +452,7 @@ private:
                 }
             }
             matMulInt8Int32(a, K, pb, cs, hasCorr ? cr : nullptr, rowterm, dst.data, lay, R, N,
-                            K, za, isU8, esc, ebias);
+                            K, za, isU8, esc, ebias, dequant_cast_depth);
             if (dst.data != Y.data)
                 transposeND(dst.reshape(1, target.dims, target.p), {0, 2, 1, 3}, Y);
         } else if (nb == 1) {

@@ -1961,6 +1961,9 @@ CV__DNN_INLINE_NS_BEGIN
         //! MatMulInteger with the Cast to float, the scale Mul and an optional bias Add folded in:
         //! float output, input 4 is the scale (scalar or per column), input 5 the optional bias
         bool dequant_output = false;
+        //! with dequant_output, the type the folded Cast converts to: CV_32F, or CV_16F or CV_16BF,
+        //! whose rounding the int32 sum goes through before it is scaled
+        int dequant_cast_depth = CV_32F;
         //! with dequant_output, the DynamicQuantizeLinear of A folded in: input 0 is float A,
         //! input 2 is unused and input 4 is the weight scale only (empty for 1)
         bool quantize_input = false;
