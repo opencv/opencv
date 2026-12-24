@@ -3261,6 +3261,31 @@ TEST(Core_Norm, NORM_L2_8UC4)
     EXPECT_EQ(kNorm, cv::norm(a, b, NORM_L2));
 }
 
+// The sum of a long 8-bit row does not fit in 16 bits. The rows are longer than any register group,
+// so vector code that adds up a whole group in 16 bits overflows here.
+TEST(Core_Norm, NORM_L1_8bit_long_rows)
+{
+    const int len = 4096;
+    for (int depth : {CV_8U, CV_8S})
+    {
+        // |a| and |a - b| are the largest possible for the type
+        const int va = depth == CV_8U ? 255 : -128, vb = depth == CV_8U ? 0 : 127;
+        for (int cn : {1, 3, 4})
+        {
+            SCOPED_TRACE(cv::format("depth %d, channels %d", depth, cn));
+            Mat a(1, len, CV_MAKETYPE(depth, cn), Scalar::all(va));
+            Mat b(1, len, CV_MAKETYPE(depth, cn), Scalar::all(vb));
+            Mat mask(1, len, CV_8U, Scalar(255));
+            const double norm_a = (double)len * cn * std::abs(va), norm_ab = (double)len * cn * 255;
+
+            EXPECT_EQ(norm_a, cv::norm(a, NORM_L1));
+            EXPECT_EQ(norm_a, cv::norm(a, NORM_L1, mask));
+            EXPECT_EQ(norm_ab, cv::norm(a, b, NORM_L1));
+            EXPECT_EQ(norm_ab, cv::norm(a, b, NORM_L1, mask));
+        }
+    }
+}
+
 // cv_abs() must return the magnitude for every input, including the lowest value of each signed
 // type, where the magnitude is not representable in that type and std::abs() is undefined.
 TEST(Core_CvAbs, lowest_signed_values)

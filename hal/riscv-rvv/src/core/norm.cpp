@@ -154,6 +154,7 @@ struct NormInf_RVV<double, double> {
     }
 };
 
+// The 8-bit versions add up each step in 16 bits, so a step has at most 256 elements (256 * 255 < 65536).
 template<>
 struct NormL1_RVV<uchar, int> {
     int operator() (const uchar* src, int n) const {
@@ -161,7 +162,7 @@ struct NormL1_RVV<uchar, int> {
         auto zero = __riscv_vmv_v_x_u16m1(0, __riscv_vsetvlmax_e16m1());
         int vl;
         for (int i = 0; i < n; i += vl) {
-            vl = __riscv_vsetvl_e8m8(n - i);
+            vl = __riscv_vsetvl_e8m8(std::min(n - i, 256));
             auto v = __riscv_vle8_v_u8m8(src + i, vl);
             s = __riscv_vwredsumu(__riscv_vwredsumu_tu(zero, v, zero, vl), s, __riscv_vsetvlmax_e16m1());
         }
@@ -176,7 +177,7 @@ struct NormL1_RVV<schar, int> {
         auto zero = __riscv_vmv_v_x_u16m1(0, __riscv_vsetvlmax_e16m1());
         int vl;
         for (int i = 0; i < n; i += vl) {
-            vl = __riscv_vsetvl_e8m8(n - i);
+            vl = __riscv_vsetvl_e8m8(std::min(n - i, 256));
             auto v = common::__riscv_vabs(__riscv_vle8_v_i8m8(src + i, vl), vl);
             s = __riscv_vwredsumu(__riscv_vwredsumu_tu(zero, v, zero, vl), s, __riscv_vsetvlmax_e16m1());
         }
@@ -451,6 +452,7 @@ struct MaskedNormInf_RVV<uchar, int> {
     }
 };
 
+// The 8-bit versions add up each step in 16 bits, so a step has at most 256 elements (256 * 255 < 65536).
 template<>
 struct MaskedNormL1_RVV<uchar, int> {
     int operator() (const uchar* src, const uchar* mask, int len, int cn) const {
@@ -459,7 +461,7 @@ struct MaskedNormL1_RVV<uchar, int> {
         if (cn == 1) {
             int vl;
             for (int i = 0; i < len; i += vl) {
-                vl = __riscv_vsetvl_e8m8(len - i);
+                vl = __riscv_vsetvl_e8m8(std::min(len - i, 256));
                 auto v = __riscv_vle8_v_u8m8(src + i, vl);
                 auto m = __riscv_vle8_v_u8m8(mask + i, vl);
                 auto b = __riscv_vmsne(m, 0, vl);
@@ -468,7 +470,7 @@ struct MaskedNormL1_RVV<uchar, int> {
         } else if (cn == 4) {
             int vl;
             for (int i = 0; i < len; i += vl) {
-                vl = __riscv_vsetvl_e8m2(len - i);
+                vl = __riscv_vsetvl_e8m2(std::min(len - i, 64));
                 auto v = __riscv_vle8_v_u8m8(src + i * 4, vl * 4);
                 auto m = __riscv_vle8_v_u8m2(mask + i, vl);
                 auto b = __riscv_vmsne(__riscv_vreinterpret_u8m8(__riscv_vmul(__riscv_vzext_vf4(__riscv_vminu(m, 1, vl), vl), 0x01010101, vl)), 0, vl * 4);
@@ -477,7 +479,7 @@ struct MaskedNormL1_RVV<uchar, int> {
         } else {
             int vl;
             for (int i = 0; i < len; i += vl) {
-                vl = __riscv_vsetvl_e8m8(len - i);
+                vl = __riscv_vsetvl_e8m8(std::min(len - i, 256));
                 auto m = __riscv_vle8_v_u8m8(mask + i, vl);
                 auto b = __riscv_vmsne(m, 0, vl);
                 for (int cn_index = 0; cn_index < cn; cn_index++) {
@@ -569,7 +571,7 @@ struct MaskedNormL1_RVV<schar, int> {
             for (int cn_index = 0; cn_index < cn; cn_index++) {
                 int vl;
                 for (int i = 0; i < len; i += vl) {
-                    vl = __riscv_vsetvl_e8m8(len - i);
+                    vl = __riscv_vsetvl_e8m8(std::min(len - i, 256));
                     auto v = common::__riscv_vabs(__riscv_vlse8_v_i8m8(src + cn * i + cn_index, sizeof(schar) * cn, vl), vl);
                     auto m = __riscv_vle8_v_u8m8(mask + i, vl);
                     auto b = __riscv_vmsne(m, 0, vl);
@@ -579,7 +581,7 @@ struct MaskedNormL1_RVV<schar, int> {
         } else {
             int vl;
             for (int i = 0; i < len; i += vl) {
-                vl = __riscv_vsetvl_e8m8(len - i);
+                vl = __riscv_vsetvl_e8m8(std::min(len - i, 256));
                 auto m = __riscv_vle8_v_u8m8(mask + i, vl);
                 auto b = __riscv_vmsne(m, 0, vl);
                 for (int cn_index = 0; cn_index < cn; cn_index++) {
