@@ -454,7 +454,7 @@ class dnn_test(NewOpenCVTests):
     def test_resize_1d_scales(self):
         # ONNX Resize of a rank-3 (N, C, W) tensor with constant scales [1, 1, 2],
         # as exported by PyTorch for nn.Upsample(scale_factor=2, mode='linear') on 1-D data
-        model = self.find_dnn_file('dnn/onnx/models/resize_1d_scales.onnx', required=False)
+        model = self.find_dnn_file('dnn/onnx/models/resize_1d_scales.onnx')
         net = cv.dnn.readNet(model)
 
         inp = np.arange(10, dtype=np.float32).reshape(1, 2, 5)

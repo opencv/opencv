@@ -928,6 +928,7 @@ public:
 
         keepAspectPolicy = params.get<String>("keep_aspect_ratio_policy", "stretch");
         antialias = params.get<int>("antialias", 0) != 0;
+        is1d = params.get<bool>("is_1d", false);
         if (params.has("axes")) {
             const DictValue& a = params.get("axes");
             axesAttr.resize(a.size());
@@ -983,6 +984,15 @@ public:
 
         if (actualInputs[0] != DATA_LAYOUT_BLOCK)
             return 0;
+
+        // After Conv1d the rank-3 input may arrive in block layout as [N, C1, W, C0];
+        // ask for the plain layout so the 1-D fold sees [N, C, W].
+        if (is1d) {
+            Net::Impl* netimpl_ = getNetImpl(this);
+            desiredInputs[0] = netimpl_ ? netimpl_->originalLayout : DATA_LAYOUT_NCHW;
+            outputs.assign(requiredOutputs, desiredInputs[0]);
+            return 0;
+        }
 
         if (interpolation == "nearest" || interpolation == "bilinear" || interpolation == "opencv_linear" || interpolation == "cubic") {
             desiredInputs[0] = DATA_LAYOUT_BLOCK;
@@ -1554,6 +1564,7 @@ protected:
     std::vector<int> axesAttr;  // ONNX "axes" attribute (subset of dims that sizes/scales refer to)
     String keepAspectPolicy;    // ONNX "keep_aspect_ratio_policy": stretch|not_larger|not_smaller
     bool antialias;             // ONNX "antialias" attribute (filter stretching when downsampling)
+    bool is1d;                  // rank-3 (N,C,W) ONNX Resize; runs in plain layout
 };
 
 Ptr<Resize2Layer> Resize2Layer::create(const LayerParams& params)
