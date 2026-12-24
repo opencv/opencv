@@ -375,9 +375,13 @@ namespace opencv_test { namespace {
     TEST_P(BilateralFilter_32f_BorderRange, accuracy)
     {
         const int cn = get<0>(GetParam());
-        const int mode = get<1>(GetParam()); // 0: BORDER_CONSTANT narrow, 1: BORDER_CONSTANT extreme, 2: BORDER_CONSTANT uniform, 3: non-isolated ROI
+        // 0: BORDER_CONSTANT narrow, 1: BORDER_CONSTANT extreme, 2: BORDER_CONSTANT uniform,
+        // 3: non-isolated ROI, 4: non-isolated ROI with far-away border outlier and small sigmaColor
+        const int mode = get<1>(GetParam());
         const int type = CV_MAKETYPE(CV_32F, cn);
         const int d = 5;
+        const int width = 123; // exercises 4x SIMD (>=64 on AVX512), 2x SIMD, and scalar tail
+        const int height = 16;
         const double sigmaSpace = 5.0;
         double sigmaColor = 10.0;
         int borderType = BORDER_CONSTANT;
@@ -385,25 +389,33 @@ namespace opencv_test { namespace {
         Mat canvas, src;
         if (mode == 0)
         {
-            src.create(16, 59, type);
+            src.create(height, width, type);
             randu(src, Scalar::all(100.0), Scalar::all(101.0));
         }
         else if (mode == 1)
         {
-            src.create(16, 59, type);
+            src.create(height, width, type);
             randu(src, Scalar::all(1000.0), Scalar::all(1000.001));
         }
         else if (mode == 2)
         {
-            src.create(16, 59, type);
+            src.create(height, width, type);
             src.setTo(Scalar::all(100.0));
             sigmaColor = 1000.0;
         }
+        else if (mode == 3)
+        {
+            canvas = Mat::zeros(height + 16, width + 16, type);
+            src = canvas(Rect(8, 8, width, height));
+            randu(src, Scalar::all(100.0), Scalar::all(101.0));
+            borderType = BORDER_DEFAULT;
+        }
         else
         {
-            canvas = Mat::zeros(32, 75, type);
-            src = canvas(Rect(8, 8, 59, 16));
+            canvas = Mat(height + 16, width + 16, type, Scalar::all(1e6));
+            src = canvas(Rect(8, 8, width, height));
             randu(src, Scalar::all(100.0), Scalar::all(101.0));
+            sigmaColor = 0.5;
             borderType = BORDER_DEFAULT;
         }
 
@@ -418,7 +430,7 @@ namespace opencv_test { namespace {
     INSTANTIATE_TEST_CASE_P(Imgproc, BilateralFilter_32f_BorderRange,
                             testing::Combine(
                                     testing::Values(1, 3),
-                                    testing::Values(0, 1, 2, 3)
+                                    testing::Values(0, 1, 2, 3, 4)
                             )
     );
 

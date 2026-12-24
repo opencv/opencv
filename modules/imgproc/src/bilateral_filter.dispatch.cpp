@@ -259,8 +259,10 @@ bilateralFilter_32f( const Mat& src, Mat& dst, int d,
     float* space_weight = &_space_weight[0];
     int* space_ofs = &_space_ofs[0];
 
-    // assign a length which is slightly more than needed
-    len = (float)(maxValSrc - minValSrc) * cn;
+    // cap LUT range where exp(-x^2 / (2 * sigma_color^2)) underflows to 0 in float32
+    // so far-away border or outlier values do not stretch the LUT bin width
+    const double maxEffectiveLen = sigma_color * 15.0;
+    len = (float)std::min((maxValSrc - minValSrc) * cn, maxEffectiveLen);
     kExpNumBins = kExpNumBinsPerChannel * cn;
     AutoBuffer<float> _expLUT(kExpNumBins+2);
     float* expLUT = &_expLUT[0];
@@ -345,11 +347,8 @@ void bilateralFilter( InputArray _src, OutputArray _dst, int d,
                  d, sigmaColor, sigmaSpace, borderType & (~BORDER_ISOLATED));
     }
 
-    if( !src.isSubmatrix() || (borderType & BORDER_ISOLATED) )
-    {
-        CALL_HAL(bilateralFilter, cv_hal_bilateralFilter, src.data, src.step, dst.data, dst.step,
-                 src.cols, src.rows, src.depth(), src.channels(), d, sigmaColor, sigmaSpace, borderType);
-    }
+    CALL_HAL(bilateralFilter, cv_hal_bilateralFilter, src.data, src.step, dst.data, dst.step,
+             src.cols, src.rows, src.depth(), src.channels(), d, sigmaColor, sigmaSpace, borderType);
 
     if( src.depth() == CV_8U )
         bilateralFilter_8u( src, dst, d, sigmaColor, sigmaSpace, borderType );
