@@ -109,17 +109,14 @@ public:
         DeviceGuard g(device);
         // HIP drops an allocation's offset in its block: ROCr shares blocks below 2 MiB, the pool shares all
         const size_t ownBlock = (size_t)2 << 20;
-        bool imported, whole;
+        bool whole;
         {
             std::lock_guard<std::mutex> lock(importsMutex_);
-            imported = imports_.count(handle) != 0;
-            whole = imported || moved_.count(handle) != 0 || (size >= ownBlock && !usesPool(device));
+            whole = moved_.count(handle) != 0 || (size >= ownBlock && !usesPool(device));
         }
         int fd = whole ? exportRange(handle, size) : -1;
         if (fd >= 0)
             return fd;
-        if (imported)
-            return -1;  // someone else's memory never moves
         // a slice of a shared block: copy it to a block of its own
         void* p = 0;
         const hipError_t r = hipMalloc(&p, std::max(size, ownBlock));

@@ -441,7 +441,6 @@ int exportDmaBuf(const UMat& m)
     if (handle != u->handle)
     {
         // the backend copied it to memory it can export
-        CV_Assert(!(u->flags & UMatData::USER_ALLOCATED) && "accel: wrapped memory never moves");
         // other threads' queued work may still use the old block; deallocate() frees it
         CV_Assert(!u->userdata);
         u->userdata = u->handle;
