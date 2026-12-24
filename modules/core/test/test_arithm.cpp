@@ -6067,6 +6067,35 @@ TEST_P(Core_Rotate_invalidCode, throws)
 
 INSTANTIATE_TEST_CASE_P(/**/, Core_Rotate_invalidCode, testing::Values(-1, 3, 100));
 
+typedef testing::TestWithParam<tuple<Size, int, bool, bool> > FlipWideTest;
+
+TEST_P(FlipWideTest, accuracy)
+{
+    const Size size = get<0>(GetParam());
+    const int flipCode = get<1>(GetParam());
+    const bool inPlace = get<2>(GetParam());
+    const bool padded = get<3>(GetParam());
+    const int border = padded ? 1 : 0;
+    const Rect roi(border, border, size.width, size.height);
+    Mat storage(size.height + 2 * border, size.width + 2 * border, CV_8UC1, Scalar::all(0));
+    Mat src = storage(roi);
+    theRNG().fill(src, RNG::UNIFORM, 0, 256);
+    Mat expected;
+    reference::flip(src, expected, flipCode);
+    Mat dstStorage(storage.size(), CV_8UC1, Scalar::all(0));
+    Mat actual = inPlace ? src : dstStorage(roi);
+    cv::flip(src, actual, flipCode);
+    EXPECT_EQ(0, cvtest::norm(expected, actual, NORM_INF));
+    Mat expectedStorage(storage.size(), CV_8UC1, Scalar::all(0));
+    expected.copyTo(expectedStorage(roi));
+    EXPECT_EQ(0, cvtest::norm(expectedStorage, inPlace ? storage : dstStorage, NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(Core_Flip, FlipWideTest, testing::Combine(
+    testing::Values(Size(255, 1), Size(256, 2), Size(257, 3), Size(513, 3),
+                    Size(1025, 4), Size(3550, 3)),
+    testing::Values(-1, 1), testing::Bool(), testing::Bool()));
+
 TEST(Core_Flip, submatrix_dst)
 {
     RNG& rng = theRNG();
