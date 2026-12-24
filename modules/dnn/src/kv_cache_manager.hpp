@@ -109,7 +109,7 @@ struct KVCacheManager
     bool hasRoutes = false;
 
     void init();
-    void buildRoutes();
+    void buildRoutes(bool initPast = true);
     void applyRoutes();
     void initPastTensors(int batchSize = 1);
     // Pre-reserve every per-layer K/V cache for up to maxTokens total sequence length.

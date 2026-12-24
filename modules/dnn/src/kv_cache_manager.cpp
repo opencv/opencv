@@ -69,7 +69,7 @@ void KVCacheManager::init()
     CV_Assert(isInitialized);
 }
 
-void KVCacheManager::buildRoutes()
+void KVCacheManager::buildRoutes(bool initPast)
 {
     presentToPastRoutes.clear();
     hasRoutes = false;
@@ -99,7 +99,7 @@ void KVCacheManager::buildRoutes()
     }
 
     hasRoutes = !presentToPastRoutes.empty();
-    if (hasRoutes)
+    if (hasRoutes && initPast)
         initPastTensors();
 }
 

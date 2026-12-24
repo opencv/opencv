@@ -9,12 +9,10 @@
 #include <opencv2/core/utils/logger.hpp>
 
 #include <algorithm>
-#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <limits>
 #include <numeric>
-#include <random>
 #include <unordered_set>
 
 namespace cv {
@@ -22,20 +20,6 @@ namespace dnn {
 CV__DNN_INLINE_NS_BEGIN
 
 namespace {
-
-bool endsWithIgnoreCase(const std::string& str, const std::string& suffix)
-{
-    if (str.size() < suffix.size())
-        return false;
-    size_t offset = str.size() - suffix.size();
-    for (size_t i = 0; i < suffix.size(); ++i)
-    {
-        if (std::tolower(static_cast<unsigned char>(str[offset + i])) !=
-            std::tolower(static_cast<unsigned char>(suffix[i])))
-            return false;
-    }
-    return true;
-}
 
 bool hasPagedAttentionRecursive(const Ptr<Graph>& graph)
 {
@@ -61,27 +45,11 @@ bool hasPagedAttentionRecursive(const Ptr<Graph>& graph)
     return false;
 }
 
-bool hasRoutedKVCache(const Net& net)
-{
-    Ptr<Graph> graph = net.getMainGraph();
-    if (!graph)
-        return false;
-    for (const Arg& outArg : graph->outputs())
-    {
-        const std::string& outName = net.argName(outArg);
-        if (outName.compare(0, 8, "present.") != 0)
-            continue;
-        std::string pastName = "past_key_values." + outName.substr(8);
-        if (net.haveArg(pastName))
-            return true;
-    }
-    return false;
-}
-
-// Scan `s` from `start` and return the end offset of complete valid UTF-8.
-// While streaming (`!flush`), stop before a partial trailing codepoint (or trailing U+FFFD)
-// so the next BPE token can finish it without splitting bytes.
-size_t utf8CompleteEnd(const std::string& s, size_t start, bool flush)
+// Scan `s` from `start`, appending valid UTF-8 (and U+FFFD for definitively invalid bytes)
+// to `out`, and return the new byte offset in `s`.
+// While streaming (`!flush`), hold back only an unfinished trailing multi-byte sequence
+// (or a trailing U+FFFD placeholder emitted for an unfinished character).
+size_t consumeUtf8(const std::string& s, size_t start, bool flush, std::string& out)
 {
     size_t i = start;
     const size_t n = s.size();
@@ -90,6 +58,7 @@ size_t utf8CompleteEnd(const std::string& s, size_t start, bool flush)
         unsigned char c = static_cast<unsigned char>(s[i]);
         if (c < 0x80)
         {
+            out.push_back(static_cast<char>(c));
             ++i;
             continue;
         }
@@ -103,80 +72,64 @@ size_t utf8CompleteEnd(const std::string& s, size_t start, bool flush)
             len = 4;
         else
         {
-            if (!flush)
-                return i;
-            break;
+            out.append("\xEF\xBF\xBD");
+            ++i;
+            continue;
         }
 
-        if (i + len > n)
-            break;
-
-        bool valid = true;
-        for (size_t k = 1; k < len; ++k)
+        const size_t avail = std::min(len, n - i);
+        bool validCont = true;
+        for (size_t k = 1; k < avail; ++k)
         {
             if ((static_cast<unsigned char>(s[i + k]) & 0xC0) != 0x80)
             {
-                valid = false;
+                validCont = false;
                 break;
             }
         }
-
-        if (valid)
-        {
-            uint32_t cp = 0;
-            if (len == 2)
-                cp = ((c & 0x1F) << 6) | (static_cast<unsigned char>(s[i + 1]) & 0x3F);
-            else if (len == 3)
-                cp = ((c & 0x0F) << 12) |
-                     ((static_cast<unsigned char>(s[i + 1]) & 0x3F) << 6) |
-                     (static_cast<unsigned char>(s[i + 2]) & 0x3F);
-            else
-                cp = ((c & 0x07) << 18) |
-                     ((static_cast<unsigned char>(s[i + 1]) & 0x3F) << 12) |
-                     ((static_cast<unsigned char>(s[i + 2]) & 0x3F) << 6) |
-                     (static_cast<unsigned char>(s[i + 3]) & 0x3F);
-
-            if ((len == 3 && (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF))) ||
-                (len == 4 && (cp < 0x10000 || cp > 0x10FFFF)))
-            {
-                valid = false;
-            }
-            else if (!flush && cp == 0xFFFD && i + len == n)
-            {
-                // Wait one more token before emitting a trailing replacement char.
-                break;
-            }
-        }
-
-        if (!valid)
-            break;
-
-        i += len;
-    }
-    return i;
-}
-
-// Replace any leftover invalid UTF-8 bytes with U+FFFD on final flush.
-std::string sanitizeUtf8(const std::string& in)
-{
-    std::string out;
-    out.reserve(in.size());
-    size_t i = 0;
-    while (i < in.size())
-    {
-        size_t next = utf8CompleteEnd(in, i, true);
-        if (next > i)
-        {
-            out.append(in, i, next - i);
-            i = next;
-        }
-        else
+        if (!validCont)
         {
             out.append("\xEF\xBF\xBD");
             ++i;
+            continue;
         }
+
+        if (avail >= 2)
+        {
+            unsigned char c1 = static_cast<unsigned char>(s[i + 1]);
+            if ((c == 0xE0 && c1 < 0xA0) ||
+                (c == 0xED && c1 >= 0xA0) ||
+                (c == 0xF0 && c1 < 0x90) ||
+                (c == 0xF4 && c1 >= 0x90))
+            {
+                out.append("\xEF\xBF\xBD");
+                ++i;
+                continue;
+            }
+        }
+
+        if (avail < len)
+        {
+            if (!flush)
+                break;
+            out.append("\xEF\xBF\xBD");
+            i += avail;
+            break;
+        }
+
+        if (!flush && len == 3 && c == 0xEF &&
+            static_cast<unsigned char>(s[i + 1]) == 0xBF &&
+            static_cast<unsigned char>(s[i + 2]) == 0xBD &&
+            i + len == n)
+        {
+            // Wait one more token before emitting a trailing replacement char.
+            break;
+        }
+
+        out.append(s, i, len);
+        i += len;
     }
-    return out;
+    return i;
 }
 
 Mat makeIntMat2D(const std::vector<std::vector<int64_t>>& rows, int cvType)
@@ -303,7 +256,7 @@ struct TextGenerationModel::Impl
     int generatedSteps = 0;
     bool allFinished = true;
     bool needForwardBeforeSample = false;
-    std::mt19937_64 rng{0};
+    RNG rng;
 
     std::vector<std::vector<int64_t>> fullHistory;
     std::vector<std::vector<int64_t>> fullPaddedSeq;
@@ -333,6 +286,11 @@ struct TextGenerationModel::Impl
     void initNet(const Net& network)
     {
         CV_CheckFalse(network.empty(), "TextGenerationModel: network must not be empty");
+#ifdef HAVE_ONNXRUNTIME
+        if (network.getImpl() && network.getImpl()->useOrtEngine)
+            CV_Error(Error::StsNotImplemented,
+                     "TextGenerationModel requires ENGINE_OPENCV; ENGINE_ORT nets are not supported");
+#endif
         net = network;
         inspectGraph();
     }
@@ -359,7 +317,10 @@ struct TextGenerationModel::Impl
     {
         Ptr<Graph> graph = net.getMainGraph();
         graphHasPagedKV = hasPagedAttentionRecursive(graph);
-        graphHasRoutedKV = hasRoutedKVCache(net);
+        KVCacheManager routeProbe;
+        routeProbe.netimpl = net.getImpl();
+        routeProbe.buildRoutes(false);
+        graphHasRoutedKV = routeProbe.hasRoutes;
 
         if (!graph)
             return;
@@ -490,9 +451,8 @@ struct TextGenerationModel::Impl
                 // pass; initialize them to zero length without enabling present->past routing.
                 KVCacheManager pastInit;
                 pastInit.netimpl = net.getImpl();
-                pastInit.buildRoutes();
-                if (B > 1)
-                    pastInit.initPastTensors(B);
+                pastInit.buildRoutes(false);
+                pastInit.initPastTensors(B);
             }
             kvCacheActive = false;
         }
@@ -593,8 +553,7 @@ struct TextGenerationModel::Impl
         for (size_t i = 0; i < keepCount; ++i)
             keepSum += probs[i];
 
-        std::uniform_real_distribution<double> dist(0.0, keepSum);
-        double r = dist(rng);
+        double r = rng.uniform(0.0, keepSum);
         double acc = 0.0;
         for (size_t i = 0; i < keepCount; ++i)
         {
@@ -616,19 +575,9 @@ struct TextGenerationModel::Impl
         if (emitted >= full.size())
             return std::string();
 
-        size_t safeEnd = utf8CompleteEnd(full, emitted, flush);
-        if (!flush)
-        {
-            if (safeEnd <= emitted)
-                return std::string();
-            std::string delta = full.substr(emitted, safeEnd - emitted);
-            emitted = safeEnd;
-            return delta;
-        }
-
-        std::string tail = full.substr(emitted);
-        emitted = full.size();
-        return sanitizeUtf8(tail);
+        std::string delta;
+        emitted = consumeUtf8(full, emitted, flush, delta);
+        return delta;
     }
 
     void startBatchTokens(const std::vector<std::vector<int>>& promptIdsBatch)
@@ -659,7 +608,7 @@ struct TextGenerationModel::Impl
         batchSize = B;
         turnMaxNewTokens = maxNewTokens;
         generatedSteps = 0;
-        rng.seed(static_cast<uint64_t>(seed));
+        rng = RNG(static_cast<uint64>(seed));
 
         const int64_t padId = resolvedPadToken();
 
@@ -912,9 +861,10 @@ TextGenerationModel::TextGenerationModel(const std::string& model,
                                          int engine)
 {
     CV_CheckFalse(model.empty(), "TextGenerationModel: model path must not be empty");
-    Net network = (endsWithIgnoreCase(model, ".onnx") || engine != ENGINE_AUTO)
-                      ? readNetFromONNX(model, engine)
-                      : readNet(model);
+    if (engine == ENGINE_ORT)
+        CV_Error(Error::StsNotImplemented,
+                 "TextGenerationModel requires ENGINE_OPENCV; ENGINE_ORT is not supported");
+    Net network = readNet(model, "", "onnx", engine);
     if (network.empty())
         CV_Error(Error::StsError, "TextGenerationModel: failed to load model from " + model);
 
@@ -945,13 +895,6 @@ TextGenerationModel& TextGenerationModel::setPreferableTarget(dnn::Target target
 {
     CV_Assert(impl);
     impl->net.setPreferableTarget(targetId);
-    return *this;
-}
-
-TextGenerationModel& TextGenerationModel::enableWinograd(bool useWinograd)
-{
-    CV_Assert(impl);
-    impl->net.enableWinograd(useWinograd);
     return *this;
 }
 

@@ -655,6 +655,7 @@ TEST(TextGenerationModel, CustomInputNameAndErrorValidation)
     EXPECT_THROW(model.setTopP(1.5f), cv::Exception);
     EXPECT_THROW(model.setRepetitionPenalty(0.0f), cv::Exception);
     EXPECT_THROW(model.startTokens({}), cv::Exception);
+    EXPECT_THROW(TextGenerationModel("dummy.onnx", "", ENGINE_ORT), cv::Exception);
 }
 
 // Opset-23 causal LM with a fused Attention node so paged KV-cache + reserveKVCache() engage.
@@ -952,6 +953,89 @@ TEST(TextGenerationModel, MaxNewTokensIntMax)
     std::vector<int> out = model.generateTokens(prompt);
     EXPECT_EQ(out, expected);
     EXPECT_TRUE(model.isFinished());
+}
+
+TEST(TextGenerationModel, StreamingInvalidUtf8DoesNotStallAndFlushes)
+{
+    TempBpeTokenizerDir tokDir;
+    Tokenizer tok = Tokenizer::load(tokDir.dir);
+    const int V = 10;
+
+    // 1) Stray continuation byte 0x82 (6) followed by 'b' (1), 'c' (2), <eos> (9):
+    //    must replace 0x82 immediately and continue streaming subsequent ASCII tokens.
+    {
+        auto table = makeDeterministicTable(V, {6, 2, 9, 9, 9, 9, 1, 9, 9, 9});
+        Net net = readNetFromONNX(buildTransitionLmOnnx(table, V), ENGINE_OPENCV);
+        ASSERT_FALSE(net.empty());
+        TextGenerationModel model(net, tok);
+        model.setMaxNewTokens(8).setStopTokens({9});
+
+        model.start("a");
+        std::vector<int> ids;
+        std::vector<std::string> pieces;
+        while (!model.isFinished())
+        {
+            int tid = -1;
+            std::string piece = model.step(tid);
+            if (tid >= 0 || !piece.empty())
+            {
+                ids.push_back(tid);
+                pieces.push_back(piece);
+            }
+        }
+        EXPECT_EQ(ids, (std::vector<int>{6, 1, 2}));
+        EXPECT_EQ(pieces, (std::vector<std::string>{"\xEF\xBF\xBD", "b", "c"}));
+    }
+
+    // 2) Unfinished lead byte 0xE2 (5) interrupted by ASCII 'b' (1), then 'c' (2), <eos> (9):
+    //    hold back 0xE2 on step 1, then emit U+FFFD + 'b' on step 2 and 'c' on step 3.
+    {
+        auto table = makeDeterministicTable(V, {5, 2, 9, 9, 9, 1, 9, 9, 9, 9});
+        Net net = readNetFromONNX(buildTransitionLmOnnx(table, V), ENGINE_OPENCV);
+        ASSERT_FALSE(net.empty());
+        TextGenerationModel model(net, tok);
+        model.setMaxNewTokens(8).setStopTokens({9});
+
+        model.start("a");
+        std::vector<int> ids;
+        std::vector<std::string> pieces;
+        while (!model.isFinished())
+        {
+            int tid = -1;
+            std::string piece = model.step(tid);
+            if (tid >= 0 || !piece.empty())
+            {
+                ids.push_back(tid);
+                pieces.push_back(piece);
+            }
+        }
+        EXPECT_EQ(ids, (std::vector<int>{5, 1, 2}));
+        EXPECT_EQ(pieces, (std::vector<std::string>{"", "\xEF\xBF\xBD" "b", "c"}));
+    }
+
+    // 3) Unfinished trailing 0xE2 (5) followed directly by <eos> (9):
+    //    stepBatch() returns true with all tokenIds == -1 on the final flush step.
+    {
+        auto table = makeDeterministicTable(V, {5, 9, 9, 9, 9, 9, 9, 9, 9, 9});
+        Net net = readNetFromONNX(buildTransitionLmOnnx(table, V), ENGINE_OPENCV);
+        ASSERT_FALSE(net.empty());
+        TextGenerationModel model(net, tok);
+        model.setMaxNewTokens(8).setStopTokens({9});
+
+        model.startBatch({"a"});
+        std::vector<int> ids;
+        std::vector<std::string> pieces;
+
+        ASSERT_TRUE(model.stepBatch(ids, pieces));
+        EXPECT_EQ(ids, (std::vector<int>{5}));
+        EXPECT_EQ(pieces, (std::vector<std::string>{""}));
+
+        ASSERT_TRUE(model.stepBatch(ids, pieces));
+        EXPECT_EQ(ids, (std::vector<int>{-1}));
+        EXPECT_EQ(pieces, (std::vector<std::string>{"\xEF\xBF\xBD"}));
+
+        EXPECT_FALSE(model.stepBatch(ids, pieces));
+    }
 }
 
 }}  // namespace

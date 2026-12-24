@@ -2187,7 +2187,7 @@ public:
      * @brief Create a TextGenerationModel from a model file and optional tokenizer path.
      * @param[in] model Path to the neural network model (typically an ONNX causal LM).
      * @param[in] tokenizerPath Optional path to the tokenizer directory or config.json.
-     * @param[in] engine DNN engine selection (see EngineType).
+     * @param[in] engine DNN engine selection (ENGINE_AUTO or ENGINE_OPENCV; ENGINE_ORT is not supported).
      */
     CV_WRAP TextGenerationModel(CV_WRAP_FILE_PATH const std::string& model,
                                 CV_WRAP_FILE_PATH const std::string& tokenizerPath = "",
@@ -2210,8 +2210,6 @@ public:
     CV_WRAP TextGenerationModel& setPreferableBackend(dnn::Backend backendId);
     /// @sa Net::setPreferableTarget
     CV_WRAP TextGenerationModel& setPreferableTarget(dnn::Target targetId);
-    /// @sa Net::enableWinograd
-    CV_WRAP TextGenerationModel& enableWinograd(bool useWinograd);
     /// @sa Net::enableTF32
     CV_WRAP TextGenerationModel& enableTF32(bool useTF32);
 
@@ -2325,9 +2323,13 @@ public:
 
     /**
      * @brief Advance one parallel decode step across all sequences in the active batch.
-     * @param[out] tokenIds Sampled token ID per sequence (-1 for already-finished sequences).
-     * @param[out] tokenTexts Decoded UTF-8 text delta per sequence (empty for finished sequences).
-     * @return true if at least one sequence produced a token; false when all sequences have finished.
+     * @param[out] tokenIds Sampled token ID per sequence (-1 for already-finished sequences or
+     *                      sequences stopping on this step, including a final UTF-8 flush step).
+     * @param[out] tokenTexts Decoded UTF-8 text delta per sequence (may carry a final flushed tail
+     *                        when a sequence stops; empty otherwise for finished sequences).
+     * @return true if at least one sequence produced a token or flushed buffered UTF-8 text
+     *         (in which case all entries of @p tokenIds may be -1); false when all sequences have
+     *         finished with no text left to emit.
      */
     CV_WRAP bool stepBatch(CV_OUT std::vector<int>& tokenIds, CV_OUT std::vector<std::string>& tokenTexts);
 
