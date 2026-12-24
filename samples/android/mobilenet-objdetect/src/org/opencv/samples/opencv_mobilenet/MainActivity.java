@@ -169,7 +169,7 @@ public class MainActivity extends CameraActivity implements CvCameraViewListener
 
                 // Draw rectangle around detected object.
                 Imgproc.rectangle(frame, new Point(left, top), new Point(right, bottom),
-                                  new Scalar(0, 255, 0));
+                                  new Scalar(0, 255, 0, 255));
                 String name = (classId >= 1 && classId <= classNames.length)
                         ? classNames[classId - 1] : "class " + classId;
                 String label = name + ": " + String.format(Locale.ROOT, "%.2f", confidence);
@@ -179,10 +179,10 @@ public class MainActivity extends CameraActivity implements CvCameraViewListener
                 // Draw background for label.
                 Imgproc.rectangle(frame, new Point(left, top - labelSize.height),
                                   new Point(left + labelSize.width, top + baseLine[0]),
-                                  new Scalar(255, 255, 255), Imgproc.FILLED);
+                                  new Scalar(255, 255, 255, 255), Imgproc.FILLED);
                 // Write class name and confidence.
                 Imgproc.putText(frame, label, new Point(left, top),
-                                Imgproc.FONT_HERSHEY_SIMPLEX, 0.5, new Scalar(0, 0, 0));
+                                Imgproc.FONT_HERSHEY_SIMPLEX, 0.5, new Scalar(0, 0, 0, 255));
             }
         }
 
