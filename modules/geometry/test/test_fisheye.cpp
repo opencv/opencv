@@ -129,6 +129,39 @@ TEST_F(fisheyeTest, distortUndistortPoints)
     }
 }
 
+TEST_F(fisheyeTest, distortUndistortPointsNear180Fov)
+{
+    const cv::Matx33d camera = cv::Matx33d::eye();
+    const cv::Vec4d distortion(0.1, 0., 0., 0.);
+    const double radius = std::tan(1.4);
+    // Use enough double-precision points for the SIMD path, with a scalar tail
+    // on common vector widths. The first point is the optical center.
+    std::vector<cv::Point2d> original(129);
+    for (size_t i = 1; i < original.size(); ++i)
+    {
+        const double azimuth = 0.1 * (i - 1);
+        original[i] = cv::Point2d(radius * std::cos(azimuth), radius * std::sin(azimuth));
+    }
+
+    std::vector<cv::Point2d> distorted, recovered;
+    cv::fisheye::distortPoints(original, distorted, camera, distortion);
+    ASSERT_GT(distorted[1].x, CV_PI / 2);
+
+    const cv::TermCriteria criteria[] = {
+        cv::TermCriteria(cv::TermCriteria::MAX_ITER | cv::TermCriteria::EPS, 10, 1e-8),
+        cv::TermCriteria(cv::TermCriteria::MAX_ITER, 10, 0.)
+    };
+    for (const cv::TermCriteria& criterion : criteria)
+    {
+        SCOPED_TRACE(criterion.type);
+        cv::fisheye::undistortPoints(distorted, recovered, camera, distortion,
+                                    cv::noArray(), cv::noArray(), criterion);
+        ASSERT_EQ(original.size(), recovered.size());
+        EXPECT_TRUE(cv::checkRange(cv::Mat(recovered)));
+        EXPECT_LT(cv::norm(original, recovered, cv::NORM_INF), 1e-10);
+    }
+}
+
 TEST_F(fisheyeTest, distortUndistortPointsNewCameraFixed)
 {
     double width = imageSize.width;
@@ -237,8 +270,7 @@ static void undistortPointsScalarReference(const cv::Mat& distorted, cv::Mat& un
                                : distorted.ptr<cv::Vec2d>()[i];
         cv::Vec2d pw((pi[0] - cx)/fx, (pi[1] - cy)/fy);
 
-        double theta_d = std::sqrt(pw[0]*pw[0] + pw[1]*pw[1]);
-        theta_d = std::min(std::max(-CV_PI/2., theta_d), CV_PI/2.);
+        const double theta_d = std::sqrt(pw[0]*pw[0] + pw[1]*pw[1]);
 
         double theta = theta_d;
         for (int j = 0; j < maxCount; j++)
@@ -251,10 +283,9 @@ static void undistortPointsScalarReference(const cv::Mat& distorted, cv::Mat& un
                                (1 + 3*k0_theta2 + 5*k1_theta4 + 7*k2_theta6 + 9*k3_theta8);
             theta = theta - theta_fix;
         }
-        double scale = std::tan(theta) / theta_d;
-
-        bool theta_flipped = ((theta_d < 0 && theta > 0) || (theta_d > 0 && theta < 0));
-        cv::Vec2d fi = theta_flipped ? cv::Vec2d(-1000000.0, -1000000.0) : pw*scale;
+        cv::Vec2d fi(-1000000.0, -1000000.0);
+        if (theta >= 0.0 && theta < CV_PI / 2.)
+            fi = theta_d == 0.0 ? cv::Vec2d::all(0.0) : pw * (std::tan(theta) / theta_d);
 
         if (isFloat)
             undistorted.ptr<cv::Vec2f>()[i] = cv::Vec2f(fi);
@@ -279,13 +310,8 @@ static double maxRelativeDiff(const cv::Mat& a, const cv::Mat& b)
         for (int j = 0; j < a64.cols; j++)
         {
             const double x = a64.at<double>(i, j), y = b64.at<double>(i, j);
-            // The principal point yields tan(0)/0, so NaN must appear in the same places in both.
             if (cvIsNaN(x) || cvIsNaN(y))
-            {
-                if (cvIsNaN(x) != cvIsNaN(y))
-                    return std::numeric_limits<double>::infinity();
-                continue;
-            }
+                return std::numeric_limits<double>::infinity();
             if (cvIsInf(x) || cvIsInf(y))
             {
                 if (x != y)
@@ -338,8 +364,8 @@ TEST_F(fisheyeTest, undistortPointsFastPathMatchesScalar)
     }
 }
 
-// Points whose theta flips sign during the iteration are replaced by a sentinel value. Check that
-// the vectorized path marks exactly the same points as the scalar solver.
+// Rays outside the model's angular range are replaced by a sentinel value. Check that the
+// vectorized path marks exactly the same points as the scalar solver.
 TEST_F(fisheyeTest, undistortPointsSentinelMatchesScalar)
 {
     const int maxCount = 10;
@@ -462,6 +488,21 @@ TEST_F(fisheyeTest, solvePnPRansac)
     EXPECT_MAT_NEAR(T, tvec_pred, 1e-5);
     EXPECT_EQ(inliers_pred.size[0], inliers_n);
     ASSERT_TRUE(converged);
+}
+
+TEST_F(fisheyeTest, estimateNewCameraMatrixForUndistortRectifySingleAxis)
+{
+    const cv::Matx33d camera(800., 0., 960., 0., 250., 540., 0., 0., 1.);
+    const cv::Matx33d roll(0., -1., 0., 1., 0., 0., 0., 0., 1.);
+    cv::Matx33d actual;
+
+    // The left and right rays are the only valid pair. The roll makes their
+    // span vertical in the rectified image.
+    cv::fisheye::estimateNewCameraMatrixForUndistortRectify(camera, cv::Vec4d::all(0.),
+                                                          cv::Size(1920, 1080), roll, actual);
+    const double focal = 540. / std::tan(1.2);
+    const cv::Matx33d expected(focal, 0., 960., 0., focal / 3.2, 540., 0., 0., 1.);
+    EXPECT_MAT_NEAR(cv::Mat(expected), cv::Mat(actual), 1e-9);
 }
 
 TEST_F(fisheyeTest, undistortImage)

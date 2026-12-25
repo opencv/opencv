@@ -2479,7 +2479,9 @@ parameterization (4 coefficients) compared to the standard model (4-14 coefficie
 output will be in normalized camera coordinates.
 @param criteria Termination criteria for the iterative undistortion algorithm.
 @param undistorted Output array of undistorted image points, 1xN/Nx1 2-channel, or vector\<Point2f\> .
-The coordinate system depends on parameter P (see above).
+The coordinate system depends on parameter P (see above). A point is set to
+(-1000000, -1000000) if no valid ray is found at an angle strictly below 90 degrees
+from the optical axis.
  */
 CV_EXPORTS_W void undistortPoints(InputArray distorted, OutputArray undistorted,
     InputArray K, InputArray D, InputArray R = noArray(), InputArray P  = noArray(),
@@ -2497,6 +2499,8 @@ CV_EXPORTS_W void undistortPoints(InputArray distorted, OutputArray undistorted,
 length. Balance is in range of [0, 1].
 @param new_size the new size
 @param fov_scale Divisor for new focal length.
+@throws cv::Exception with code cv::Error::StsOutOfRange if neither image axis has two
+valid undistorted edge midpoints.
  */
 CV_EXPORTS_W void estimateNewCameraMatrixForUndistortRectify(InputArray K, InputArray D, const Size &image_size, InputArray R,
     OutputArray P, double balance = 0.0, const Size& new_size = Size(), double fov_scale = 1.0);

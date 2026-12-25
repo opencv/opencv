@@ -6,6 +6,8 @@
 
 namespace cv {
 
+static const Vec2d invalidFisheyePoint(-1000000.0, -1000000.0);
+
 struct JacobianRow
 {
     Vec2d df, dc;
@@ -397,11 +399,8 @@ void cv::fisheye::undistortPoints( InputArray distorted, OutputArray undistorted
 
     const bool isEps = (criteria.type & TermCriteria::EPS) != 0;
 
-    /* Define max count for solver iterations */
-    int maxCount = std::numeric_limits<int>::max();
-    if (criteria.type & TermCriteria::MAX_ITER) {
-        maxCount = criteria.maxCount;
-    }
+    // Bound EPS-only solves too, since an out-of-model point may never converge.
+    const int maxCount = (criteria.type & TermCriteria::MAX_ITER) ? criteria.maxCount : 100;
 
     size_t i = 0;
 #if (CV_SIMD_SCALABLE_64F || CV_SIMD_64F)
@@ -423,8 +422,8 @@ void cv::fisheye::undistortPoints( InputArray distorted, OutputArray undistorted
                 const v_float64 v_one = vx_setall_f64(1.0), v_zero = vx_setzero_f64();
                 const v_float64 v_three = vx_setall_f64(3.0), v_five = vx_setall_f64(5.0);
                 const v_float64 v_seven = vx_setall_f64(7.0), v_nine = vx_setall_f64(9.0);
-                const v_float64 v_lo = vx_setall_f64(-CV_PI/2.), v_hi = vx_setall_f64(CV_PI/2.);
-                const v_float64 v_sent = vx_setall_f64(-1000000.0);
+                const v_float64 v_halfPi = vx_setall_f64(CV_PI / 2.);
+                const v_float64 v_sent = vx_setall_f64(invalidFisheyePoint[0]);
                 AutoBuffer<double> tbuf(vl);
 
                 for( size_t block = blockBegin; block < blockEnd; block++ )
@@ -434,8 +433,7 @@ void cv::fisheye::undistortPoints( InputArray distorted, OutputArray undistorted
                     v_load_deinterleave((const double*)(srcd + j), px, py);
                     v_float64 pwx = v_div(v_sub(px, v_cx), v_fx);
                     v_float64 pwy = v_div(v_sub(py, v_cy), v_fy);
-                    v_float64 theta_d = v_sqrt(v_add(v_mul(pwx, pwx), v_mul(pwy, pwy)));
-                    theta_d = v_min(v_max(theta_d, v_lo), v_hi);
+                    const v_float64 theta_d = v_sqrt(v_add(v_mul(pwx, pwx), v_mul(pwy, pwy)));
                     v_float64 theta = theta_d;
 
                     for( int it = 0; it < maxCount; it++ )
@@ -452,16 +450,15 @@ void cv::fisheye::undistortPoints( InputArray distorted, OutputArray undistorted
                         theta = v_sub(theta, v_div(num, den));
                     }
 
-                    // scale = tan(theta) / theta_d  (scalar pass; there is no vector transcendental)
-                    v_store(tbuf.data(), theta);
+                    // The solved ray must be in front of the camera and retain its direction.
+                    const v_float64 valid = v_and(v_ge(theta, v_zero), v_lt(theta, v_halfPi));
+                    v_store(tbuf.data(), v_select(valid, theta, v_zero));
                     for( int lane = 0; lane < vl; lane++ ) tbuf[lane] = std::tan(tbuf[lane]);
-                    v_float64 scale = v_div(vx_load(tbuf.data()), theta_d);
-                    v_float64 pux = v_mul(pwx, scale), puy = v_mul(pwy, scale);
-
-                    // theta_d is non-negative, so a sign flip is exactly theta < 0.
-                    v_float64 flipped = v_lt(theta, v_zero);
-                    pux = v_select(flipped, v_sent, pux);
-                    puy = v_select(flipped, v_sent, puy);
+                    // The optical center has zero radius and maps to zero.
+                    const v_float64 radius = v_select(v_eq(theta_d, v_zero), v_one, theta_d);
+                    const v_float64 scale = v_div(vx_load(tbuf.data()), radius);
+                    const v_float64 pux = v_select(valid, v_mul(pwx, scale), v_sent);
+                    const v_float64 puy = v_select(valid, v_mul(pwy, scale), v_sent);
                     v_store_interleave((double*)(dstd + j), pux, puy);
                 }
             };
@@ -497,47 +494,20 @@ void cv::fisheye::undistortPoints( InputArray distorted, OutputArray undistorted
         Vec2d pw((pi[0] - c[0])/f[0], (pi[1] - c[1])/f[1]);      // world point
 
         // x' = (theta_d / r) * a, y' = (theta_d / r) * b =>
-        // x'^2 + y'^2 = theta_d^2 * (a^2 + b^2) / r^2 =>
-        // (r^2 = a^2 + b^2)
-        // x'^2 + y'^2 = theta_d^2 =>
-        // theta_d = sqrt(x'^2 + y'^2)
-        double theta_d = std::sqrt(pw[0]*pw[0] + pw[1]*pw[1]);
-
-        // the current camera model is only valid up to 180 FOV
-        // for larger FOV the loop below does not converge
-        // clip values so we still get plausible results for super fisheye images > 180 grad
-        theta_d = std::clamp(theta_d, -CV_PI/2., CV_PI/2.);
-
-        bool converged = false;
+        // Since r^2 = a^2 + b^2, x'^2 + y'^2 = theta_d^2.
+        // theta_d is the distorted radius. It can exceed pi/2 for a valid ray.
+        const double theta_d = std::sqrt(pw[0]*pw[0] + pw[1]*pw[1]);
+        const bool solve = theta_d > (isEps ? criteria.epsilon : 0.0);
+        bool converged = !solve;
         double theta = theta_d;
 
-        double scale = 0.0;
-
-        if (!isEps || fabs(theta_d) > criteria.epsilon)
-        {
-            // compensate distortion iteratively using Newton method
+        if (solve)
             theta = solveThetaFromThetaD(theta_d, k, maxCount, isEps, criteria.epsilon, converged);
 
-            // x' = (theta_d / r) * a, y' = (theta_d / r) * b =>
-            // a = x' * r / theta_d, b = y' * r / theta_d =>
-            // (theta = atan(r) => r = tan(theta), scale := r / theta_d = tan(theta) / theta_d)
-            // a = x' * scale, b = y' * scale
-            scale = std::tan(theta) / theta_d;
-        }
-        else
+        if ((converged || !isEps) && theta >= 0.0 && theta < CV_PI / 2.)
         {
-            converged = true;
-        }
-
-        // theta is monotonously increasing or decreasing depending on the sign of theta
-        // if theta has flipped, it might converge due to symmetry but on the opposite of the camera center
-        // so we can check whether theta has changed the sign during the optimization
-        bool theta_flipped = ((theta_d < 0 && theta > 0) || (theta_d > 0 && theta < 0));
-
-        if ((converged || !isEps) && !theta_flipped)
-        {
-            // a = x' * scale, b = y' * scale
-            Vec2d pu = pw * scale; //undistorted point
+            // Scale by r / theta_d, where r = tan(theta).
+            const Vec2d pu = solve ? pw * (std::tan(theta) / theta_d) : Vec2d::all(0.0);
             Vec2d fi;
 
             if (!R.empty() || !P.empty())
@@ -558,13 +528,10 @@ void cv::fisheye::undistortPoints( InputArray distorted, OutputArray undistorted
         }
         else
         {
-            // Vec2d fi(std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::quiet_NaN());
-            Vec2d fi(-1000000.0, -1000000.0);
-
             if( sdepth == CV_32F )
-                dstf[i] = fi;
+                dstf[i] = invalidFisheyePoint;
             else
-                dstd[i] = fi;
+                dstd[i] = invalidFisheyePoint;
         }
     }
 }
@@ -588,33 +555,59 @@ void cv::fisheye::estimateNewCameraMatrixForUndistortRectify(InputArray K, Input
     pptr[3] = Vec2d(0, h/2);
 
     fisheye::undistortPoints(points, points, K, D, R);
-    cv::Scalar center_mass = mean(points);
-    Vec2d cn(center_mass.val);
+    const auto isValid = [](const Vec2d& point)
+    {
+        return point != invalidFisheyePoint && std::isfinite(point[0]) && std::isfinite(point[1]);
+    };
+    const bool use_y = isValid(pptr[0]) && isValid(pptr[2]);
+    const bool use_x = isValid(pptr[1]) && isValid(pptr[3]);
+    if (!use_x && !use_y)
+        CV_Error(Error::StsOutOfRange, "No pair of opposite image edge midpoints can be undistorted");
 
     double aspect_ratio = (K.depth() == CV_32F) ? K.getMat().at<float >(0,0)/K.getMat().at<float> (1,1)
                                                 : K.getMat().at<double>(0,0)/K.getMat().at<double>(1,1);
 
-    // convert to identity ratio
-    cn[1] *= aspect_ratio;
-    for(size_t i = 0; i < points.total(); ++i)
-        pptr[i][1] *= aspect_ratio;
-
+    Vec2d cn(0.0, 0.0);
+    int count = 0;
     double minx = DBL_MAX, miny = DBL_MAX, maxx = -DBL_MAX, maxy = -DBL_MAX;
-    for(size_t i = 0; i < points.total(); ++i)
+    for (size_t i = 0; i < points.total(); ++i)
     {
-        miny = std::min(miny, pptr[i][1]);
-        maxy = std::max(maxy, pptr[i][1]);
+        if (!(i % 2 == 0 ? use_y : use_x))
+            continue;
+        cn += pptr[i];
+        ++count;
+        const double y = pptr[i][1] * aspect_ratio;
+        miny = std::min(miny, y);
+        maxy = std::max(maxy, y);
         minx = std::min(minx, pptr[i][0]);
         maxx = std::max(maxx, pptr[i][0]);
     }
+    cn *= 1.0 / count;
+    cn[1] *= aspect_ratio;
 
-    double f1 = w * 0.5/(cn[0] - minx);
-    double f2 = w * 0.5/(maxx - cn[0]);
-    double f3 = h * 0.5 * aspect_ratio/(cn[1] - miny);
-    double f4 = h * 0.5 * aspect_ratio/(maxy - cn[1]);
+    // Fit a single surviving pair on the image axis it spans after rectification.
+    bool fit_x = use_x && use_y, fit_y = fit_x;
+    if (!fit_x)
+    {
+        fit_x = maxx - minx >= maxy - miny;
+        fit_y = !fit_x;
+    }
 
-    double fmin = std::min({f1, f2, f3, f4});
-    double fmax = std::max({f1, f2, f3, f4});
+    double fmin = DBL_MAX, fmax = -DBL_MAX;
+    if (fit_x)
+    {
+        const double f1 = w * 0.5 / (cn[0] - minx);
+        const double f2 = w * 0.5 / (maxx - cn[0]);
+        fmin = std::min(f1, f2);
+        fmax = std::max(f1, f2);
+    }
+    if (fit_y)
+    {
+        const double f3 = h * 0.5 * aspect_ratio / (cn[1] - miny);
+        const double f4 = h * 0.5 * aspect_ratio / (maxy - cn[1]);
+        fmin = std::min({fmin, f3, f4});
+        fmax = std::max({fmax, f3, f4});
+    }
 
     double f = balance * fmin + (1.0 - balance) * fmax;
     f *= fov_scale > 0 ? 1.0/fov_scale : 1.0;
