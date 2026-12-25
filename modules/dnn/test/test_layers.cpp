@@ -5944,6 +5944,86 @@ TEST(Layer_Test_Clip, DynamicMinGreaterThanMax_Float64)
     testClipMinGreaterThanMax(CV_64F, true);
 }
 
+static Mat runPReLU(const Mat& slope, const Mat& input)
+{
+    LayerParams lp;
+    lp.type = "PReLU";
+    lp.name = "testPReLU";
+    lp.blobs.push_back(slope);
+    std::vector<Mat> inputs(1, input), outputs;
+    runLayer(ChannelsPReLULayer::create(lp), inputs, outputs);
+    return outputs[0];
+}
+
+TEST(Layer_Test_PReLU, SlopeBlob)
+{
+    const Mat_<float> input({2, 3}, {-1, -2, -3, 4, 5, -6});
+    for (const Mat& empty : {Mat(), Mat(0, 3, CV_32F)})
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(runPReLU(empty, input), "the slope must not be empty");
+
+    const Mat_<float> shared({1, 1}, {2}), sharedRef({2, 3}, {-2, -4, -6, 4, 5, -12});
+    const Mat_<float> perChannel({3, 2}, {2, 7, -3, 7, 4, 7}), perChannelRef({2, 3}, {-2, 6, -12, 4, 5, -24});
+    for (int depth : {CV_32F, CV_16F, CV_16BF, CV_64F, CV_8S, CV_32S})
+    {
+        SCOPED_TRACE(depthToString(depth));
+        Mat slope1, slope3;
+        shared.convertTo(slope1, depth);
+        perChannel.convertTo(slope3, depth);
+        EXPECT_EQ(0, cvtest::norm(sharedRef, runPReLU(slope1, input), NORM_INF));
+        EXPECT_EQ(0, cvtest::norm(perChannelRef, runPReLU(slope3.col(0), input), NORM_INF));  // a column is not continuous
+    }
+}
+
+TEST(Layer_Test_PReLU, BlockLayoutSlopeCount)
+{
+    const int C = 12, C0 = 8, planeSize = 3 * 5;
+    const MatShape shape({2, 2, 3, 5, C0}, DATA_LAYOUT_BLOCK, C);
+    const std::vector<Mat> inputs(1, Mat(shape, CV_32F, Scalar(-1)));
+    for (bool useBlob : {true, false})
+    for (int count : {0, 2, C - 1, C, C + 1})
+    {
+        if (useBlob && count == 0)
+            continue;  // SlopeBlob covers the empty blob
+        SCOPED_TRACE(cv::format("useBlob=%d count=%d", useBlob, count));
+        Mat slope(1, count, CV_32F);
+        for (int i = 0; i < count; i++)
+            slope.at<float>(i) = i + 1.f;
+
+        LayerParams lp;
+        if (useBlob)
+            lp.blobs.push_back(slope);
+        Ptr<Layer> layer = ChannelsPReLULayer::create(lp);
+        if (!useBlob && count > 0)
+            layer.dynamicCast<ChannelsPReLULayer>()->setSlope(slope);
+
+        std::vector<Mat> outputs(1, Mat(shape, CV_32F)), internals;
+        if (count < C)
+        {
+            CV_TEST_EXPECT_EXCEPTION_MESSAGE(layer->forward(inputs, outputs, internals), "a value for every channel");
+            continue;
+        }
+        layer->forward(inputs, outputs, internals);
+        for (int i = 0; i < (int)outputs[0].total(); i++)
+        {
+            const int c = i / (planeSize * C0) % 2 * C0 + i % C0;
+            ASSERT_EQ(c < C ? -(c + 1.f) : 0.f, outputs[0].ptr<float>()[i]) << "i=" << i;
+        }
+    }
+}
+
+TEST(Layer_Test_PReLU, SpatialSlopeSize)
+{
+    Mat slope(MatShape({2, 3, 4}), CV_32F), input(MatShape({2, 2, 3, 4}), CV_32F, Scalar(-1));
+    for (int i = 0; i < 24; i++)
+        slope.ptr<float>()[i] = i + 1.f;
+    const Mat out = runPReLU(slope, input);
+    for (int i = 0; i < 48; i++)
+        ASSERT_EQ(-(i % 24 + 1.f), out.ptr<float>()[i]) << "i=" << i;
+
+    for (const MatShape& shape : {MatShape({1, 3, 3, 4}), MatShape({2, 2, 3, 5}), MatShape({1, 2, 2, 4})})
+        EXPECT_THROW(runPReLU(slope, Mat(shape, CV_32F, Scalar(-1))), cv::Exception) << shape;
+}
+
 typedef testing::TestWithParam<tuple<int, MatDepth> > Layer_Test_Cast_Unsigned;
 TEST_P(Layer_Test_Cast_Unsigned, FloatTruncates)
 {
