@@ -370,6 +370,26 @@ void AffineWarper::getRTfromHomogeneous(InputArray H_, Mat &R, Mat &T)
 }
 
 
+// Extend spherical ROI across all longitudes when a sphere pole projects inside the image.
+static void extendRoiWithSphericalPole(const ProjectorBase &projector, Size src_size,
+                                       float x, float y, float z, float pole_v,
+                                       float &tl_uf, float &tl_vf,
+                                       float &br_uf, float &br_vf)
+{
+    if (z <= 0.f)
+        return;
+
+    float x_ = (projector.k[0] * x + projector.k[1] * y) / z + projector.k[2];
+    float y_ = projector.k[4] * y / z + projector.k[5];
+    if (x_ > 0.f && x_ < static_cast<float>(src_size.width) &&
+        y_ > 0.f && y_ < static_cast<float>(src_size.height))
+    {
+        const float max_u = static_cast<float>(CV_PI * projector.scale);
+        tl_uf = std::min(tl_uf, -max_u); tl_vf = std::min(tl_vf, pole_v);
+        br_uf = std::max(br_uf, max_u);  br_vf = std::max(br_vf, pole_v);
+    }
+}
+
 void SphericalWarper::detectResultRoi(Size src_size, Point &dst_tl, Point &dst_br)
 {
     detectResultRoiByBorder(src_size, dst_tl, dst_br);
@@ -379,33 +399,13 @@ void SphericalWarper::detectResultRoi(Size src_size, Point &dst_tl, Point &dst_b
     float br_uf = static_cast<float>(dst_br.x);
     float br_vf = static_cast<float>(dst_br.y);
 
-    float x = projector_.rinv[1];
-    float y = projector_.rinv[4];
-    float z = projector_.rinv[7];
-    if (z > 0.f)
-    {
-        float x_ = (projector_.k[0] * x + projector_.k[1] * y) / z + projector_.k[2];
-        float y_ = projector_.k[4] * y / z + projector_.k[5];
-        if (x_ > 0.f && x_ < src_size.width && y_ > 0.f && y_ < src_size.height)
-        {
-            tl_uf = std::min(tl_uf, 0.f); tl_vf = std::min(tl_vf, static_cast<float>(CV_PI * projector_.scale));
-            br_uf = std::max(br_uf, 0.f); br_vf = std::max(br_vf, static_cast<float>(CV_PI * projector_.scale));
-        }
-    }
-
-    x = -projector_.rinv[1];
-    y = -projector_.rinv[4];
-    z = -projector_.rinv[7];
-    if (z > 0.f)
-    {
-        float x_ = (projector_.k[0] * x + projector_.k[1] * y) / z + projector_.k[2];
-        float y_ = projector_.k[4] * y / z + projector_.k[5];
-        if (x_ > 0.f && x_ < src_size.width && y_ > 0.f && y_ < src_size.height)
-        {
-            tl_uf = std::min(tl_uf, 0.f); tl_vf = std::min(tl_vf, static_cast<float>(0));
-            br_uf = std::max(br_uf, 0.f); br_vf = std::max(br_vf, static_cast<float>(0));
-        }
-    }
+    const float pole_v = static_cast<float>(CV_PI * projector_.scale);
+    extendRoiWithSphericalPole(projector_, src_size,
+                               projector_.rinv[1], projector_.rinv[4], projector_.rinv[7],
+                               pole_v, tl_uf, tl_vf, br_uf, br_vf);
+    extendRoiWithSphericalPole(projector_, src_size,
+                               -projector_.rinv[1], -projector_.rinv[4], -projector_.rinv[7],
+                               0.f, tl_uf, tl_vf, br_uf, br_vf);
 
     dst_tl.x = static_cast<int>(tl_uf);
     dst_tl.y = static_cast<int>(tl_vf);
@@ -422,33 +422,13 @@ void SphericalPortraitWarper::detectResultRoi(Size src_size, Point &dst_tl, Poin
     float br_uf = static_cast<float>(dst_br.x);
     float br_vf = static_cast<float>(dst_br.y);
 
-    float x = projector_.rinv[0];
-    float y = projector_.rinv[3];
-    float z = projector_.rinv[6];
-    if (z > 0.f)
-    {
-        float x_ = (projector_.k[0] * x + projector_.k[1] * y) / z + projector_.k[2];
-        float y_ = projector_.k[4] * y / z + projector_.k[5];
-        if (x_ > 0.f && x_ < src_size.width && y_ > 0.f && y_ < src_size.height)
-        {
-            tl_uf = std::min(tl_uf, 0.f); tl_vf = std::min(tl_vf, static_cast<float>(CV_PI * projector_.scale));
-            br_uf = std::max(br_uf, 0.f); br_vf = std::max(br_vf, static_cast<float>(CV_PI * projector_.scale));
-        }
-    }
-
-    x = -projector_.rinv[0];
-    y = -projector_.rinv[3];
-    z = -projector_.rinv[6];
-    if (z > 0.f)
-    {
-        float x_ = (projector_.k[0] * x + projector_.k[1] * y) / z + projector_.k[2];
-        float y_ = projector_.k[4] * y / z + projector_.k[5];
-        if (x_ > 0.f && x_ < src_size.width && y_ > 0.f && y_ < src_size.height)
-        {
-            tl_uf = std::min(tl_uf, 0.f); tl_vf = std::min(tl_vf, static_cast<float>(0));
-            br_uf = std::max(br_uf, 0.f); br_vf = std::max(br_vf, static_cast<float>(0));
-        }
-    }
+    const float pole_v = static_cast<float>(CV_PI * projector_.scale);
+    extendRoiWithSphericalPole(projector_, src_size,
+                               projector_.rinv[0], projector_.rinv[3], projector_.rinv[6],
+                               pole_v, tl_uf, tl_vf, br_uf, br_vf);
+    extendRoiWithSphericalPole(projector_, src_size,
+                               -projector_.rinv[0], -projector_.rinv[3], -projector_.rinv[6],
+                               0.f, tl_uf, tl_vf, br_uf, br_vf);
 
     dst_tl.x = static_cast<int>(tl_uf);
     dst_tl.y = static_cast<int>(tl_vf);

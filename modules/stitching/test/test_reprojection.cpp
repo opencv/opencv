@@ -196,4 +196,98 @@ TEST(SphericalPortraitWarperRoi, IncludesVisiblePolesAndExcludesBackPoles)
     }
 }
 
+static Mat eulerZXYDeg(double zDeg, double xDeg, double yDeg)
+{
+    auto rotX = [](double a) {
+        float c = static_cast<float>(std::cos(a)), s = static_cast<float>(std::sin(a));
+        return Matx33f(1.f, 0.f, 0.f, 0.f, c, -s, 0.f, s, c);
+    };
+    auto rotY = [](double a) {
+        float c = static_cast<float>(std::cos(a)), s = static_cast<float>(std::sin(a));
+        return Matx33f(c, 0.f, s, 0.f, 1.f, 0.f, -s, 0.f, c);
+    };
+    auto rotZ = [](double a) {
+        float c = static_cast<float>(std::cos(a)), s = static_cast<float>(std::sin(a));
+        return Matx33f(c, -s, 0.f, s, c, 0.f, 0.f, 0.f, 1.f);
+    };
+    const double d2r = CV_PI / 180.0;
+    return Mat(rotZ(zDeg * d2r) * rotX(xDeg * d2r) * rotY(yDeg * d2r)).clone();
+}
+
+TEST(SphericalWarperRoi, ObliquePoleCoversFullAzimuthRange)
+{
+    const Size srcSize(640, 480);
+    const float scale = 500.f;
+    const int maxU = static_cast<int>(CV_PI * scale);
+    const int maxV = maxU;
+    const Mat K(Matx33f(400.f, 0.f, 320.3f, 0.f, 400.f, 240.3f, 0.f, 0.f, 1.f));
+    detail::SphericalWarper warper(scale);
+
+    // First pole (+rinv, v == CV_PI * scale): pixel (288, 1) fell outside the unpatched border ROI.
+    {
+        const Mat R = eulerZXYDeg(135.0, 45.0, 60.0);
+        const Rect roi = warper.warpRoi(srcSize, K, R);
+        EXPECT_EQ(roi.x, -maxU);
+        EXPECT_EQ(roi.br().x, maxU + 1);
+        EXPECT_EQ(roi.br().y, maxV + 1);
+
+        const Point2f branchPt = warper.warpPoint(Point2f(288.f, 1.f), K, R);
+        EXPECT_TRUE(roi.contains(Point(static_cast<int>(branchPt.x), static_cast<int>(branchPt.y))));
+
+        Mat dst;
+        const Point tl = warper.warp(Mat(srcSize, CV_8UC1, Scalar(255)), K, R,
+                                     INTER_NEAREST, BORDER_CONSTANT, dst);
+        EXPECT_EQ(tl, roi.tl());
+        EXPECT_EQ(dst.size(), roi.size());
+        EXPECT_GT(countNonZero(dst.colRange(dst.cols - 10, dst.cols)), 0);
+    }
+
+    // Antipodal pole (-rinv, v == 0) must also expand the full horizontal span.
+    {
+        const Mat R = eulerZXYDeg(315.0, 45.0, 60.0);
+        const Rect roi = warper.warpRoi(srcSize, K, R);
+        EXPECT_EQ(roi.x, -maxU);
+        EXPECT_EQ(roi.br().x, maxU + 1);
+        EXPECT_EQ(roi.y, 0);
+
+        Mat dst;
+        const Point tl = warper.warp(Mat(srcSize, CV_8UC1, Scalar(255)), K, R,
+                                     INTER_NEAREST, BORDER_CONSTANT, dst);
+        EXPECT_EQ(tl, roi.tl());
+        EXPECT_EQ(dst.size(), roi.size());
+        EXPECT_GT(countNonZero(dst.colRange(0, 10)), 0);
+    }
+
+    // Without a visible pole, the ROI stays narrower than the full 360-degree span.
+    const Rect nonPoleRoi = warper.warpRoi(srcSize, K, eulerZXYDeg(0.0, 20.0, 30.0));
+    EXPECT_GT(nonPoleRoi.x, -maxU);
+    EXPECT_LT(nonPoleRoi.br().x, maxU + 1);
+}
+
+TEST(SphericalPortraitWarperRoi, ObliquePoleCoversFullAzimuthRange)
+{
+    const Size srcSize(1280, 720);
+    const float scale = 1000.f;
+    const int maxU = static_cast<int>(CV_PI * scale);
+    const int maxV = maxU;
+    const Mat K(Matx33f(800.f, 0.f, 640.3f, 0.f, 800.f, 360.7f, 0.f, 0.f, 1.f));
+    detail::SphericalPortraitWarper warper(scale);
+
+    // First pole (+rinv, v == CV_PI * scale)
+    {
+        const Rect roi = warper.warpRoi(srcSize, K, eulerZXYDeg(10.0, 5.0, 60.0));
+        EXPECT_EQ(roi.x, -maxU);
+        EXPECT_EQ(roi.br().x, maxU + 1);
+        EXPECT_EQ(roi.br().y, maxV + 1);
+    }
+
+    // Antipodal pole (-rinv, v == 0)
+    {
+        const Rect roi = warper.warpRoi(srcSize, K, eulerZXYDeg(10.0, 5.0, 300.0));
+        EXPECT_EQ(roi.x, -maxU);
+        EXPECT_EQ(roi.br().x, maxU + 1);
+        EXPECT_EQ(roi.y, 0);
+    }
+}
+
 }} // namespace
