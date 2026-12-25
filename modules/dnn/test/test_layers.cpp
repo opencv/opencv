@@ -3048,6 +3048,143 @@ TEST(Layer_Test_Convolution, relu_fusion)
     normAssert(input, output);
 }
 
+// SAME padding depends on the input size: after a reshape to another size, a convolution must match a
+// fresh Net.
+// Parameters: the two input shapes, stride, group, and whether Winograd is on.
+typedef testing::TestWithParam<tuple<std::vector<int>, std::vector<int>, int, int, bool> > Layer_Test_Convolution_SamePadding;
+TEST_P(Layer_Test_Convolution_SamePadding, reshape)
+{
+    const std::vector<int> shapes[] = {get<0>(GetParam()), get<1>(GetParam())};
+    const int strideVal = get<2>(GetParam());
+    const int group = get<3>(GetParam());
+    const bool winograd = get<4>(GetParam());
+    const int spatialDims = (int)shapes[0].size() - 2, inChannels = shapes[0][1], outChannels = 4;
+
+    LayerParams lp;
+    lp.type = "Convolution";
+    lp.name = "testConv";
+    lp.set("num_output", outChannels);
+    lp.set("group", group);
+    lp.set("pad_mode", "SAME");
+    lp.set("bias_term", true);
+    if (spatialDims == 3)
+    {
+        const int kernel[] = {3, 3, 3}, strides[] = {strideVal, strideVal, strideVal};
+        lp.set("kernel_size", DictValue::arrayInt(kernel, 3));
+        lp.set("stride", DictValue::arrayInt(strides, 3));
+    }
+    else
+    {
+        lp.set("kernel_size", 3);
+        lp.set("stride", strideVal);
+    }
+    std::vector<int> weightShape = {outChannels, inChannels / group};
+    weightShape.insert(weightShape.end(), spatialDims, 3);
+    Mat weights(weightShape, CV_32F), bias(1, outChannels, CV_32F);
+    randu(weights, -1.0f, 1.0f);
+    randu(bias, -1.0f, 1.0f);
+    lp.blobs.push_back(weights);
+    lp.blobs.push_back(bias);
+
+    for (int first = 0; first < 2; first++)
+    {
+        const std::vector<int>& from = shapes[first];
+        const std::vector<int>& to = shapes[1 - first];
+        SCOPED_TRACE(toString(from) + " -> " + toString(to));
+
+        Mat input0(from, CV_32F), input1(to, CV_32F);
+        randu(input0, -1.0f, 1.0f);
+        randu(input1, -1.0f, 1.0f);
+
+        Net net;
+        net.addLayerToPrev(lp.name, lp.type, lp);
+        net.setPreferableBackend(DNN_BACKEND_OPENCV);
+        net.enableWinograd(winograd);
+        net.setInput(input0);
+        net.forward();
+        net.setInput(input1);
+        Mat output = net.forward();
+
+        Net fresh;
+        fresh.addLayerToPrev(lp.name, lp.type, lp);
+        fresh.setPreferableBackend(DNN_BACKEND_OPENCV);
+        fresh.enableWinograd(winograd);
+        fresh.setInput(input1);
+        Mat reference = fresh.forward();
+
+        ASSERT_EQ(shape(reference), shape(output));
+        EXPECT_EQ(0, cvtest::norm(output, reference, NORM_INF));
+    }
+}
+
+typedef std::vector<int> ConvShape;
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_Convolution_SamePadding, testing::Values(
+    make_tuple(ConvShape{1, 3, 10},      ConvShape{1, 3, 9},       2, 1, true),
+    make_tuple(ConvShape{1, 3, 10, 10},  ConvShape{1, 3, 9, 9},    2, 1, true),
+    make_tuple(ConvShape{1, 3, 10, 9},   ConvShape{1, 3, 9, 10},   2, 1, true),
+    // Stride 1 uses Winograd only when both sides are at least 12
+    make_tuple(ConvShape{1, 3, 14, 14},  ConvShape{1, 3, 11, 11},  1, 1, true),
+    make_tuple(ConvShape{1, 3, 14, 14},  ConvShape{1, 3, 11, 11},  2, 1, true),
+    make_tuple(ConvShape{1, 3, 16, 16},  ConvShape{1, 3, 15, 15},  2, 1, false),
+    make_tuple(ConvShape{1, 4, 10, 10},  ConvShape{1, 4, 9, 9},    2, 4, true),  // depthwise
+    make_tuple(ConvShape{1, 3, 6, 6, 6}, ConvShape{1, 3, 5, 5, 5}, 2, 1, true)
+));
+
+// BatchNorm is folded into the packed convolution; after enableFusion(false) the same Net
+// must match a fresh unfused Net, for Winograd (stride 1) and generic (stride 2) packing.
+typedef testing::TestWithParam<int> Layer_Test_Convolution_Repack;
+TEST_P(Layer_Test_Convolution_Repack, fusion_change)
+{
+    LayerParams conv;
+    conv.type = "Convolution";
+    conv.name = "testConv";
+    conv.set("num_output", 4);
+    conv.set("kernel_size", 3);
+    conv.set("stride", GetParam());
+    conv.set("pad", 1);
+    conv.set("bias_term", true);
+    Mat weights({4, 3, 3, 3}, CV_32F), bias(1, 4, CV_32F);
+    randu(weights, -1.0f, 1.0f);
+    randu(bias, -1.0f, 1.0f);
+    conv.blobs.push_back(weights);
+    conv.blobs.push_back(bias);
+
+    LayerParams bn;
+    bn.type = "BatchNorm";
+    bn.name = "testBN";
+    Mat mean(1, 4, CV_32F), var(1, 4, CV_32F);
+    randu(mean, -1.0f, 1.0f);
+    randu(var, 0.5f, 2.0f);
+    bn.blobs.push_back(mean);
+    bn.blobs.push_back(var);
+
+    Mat input({1, 3, 16, 16}, CV_32F);
+    randu(input, -1.0f, 1.0f);
+
+    Net net;
+    net.addLayerToPrev(conv.name, conv.type, conv);
+    net.addLayerToPrev(bn.name, bn.type, bn);
+    net.setPreferableBackend(DNN_BACKEND_OPENCV);
+    net.setPreferableTarget(DNN_TARGET_CPU);
+    net.setInput(input);
+    net.forward();
+    net.enableFusion(false);
+    net.setInput(input);
+    Mat output = net.forward();
+
+    Net fresh;
+    fresh.addLayerToPrev(conv.name, conv.type, conv);
+    fresh.addLayerToPrev(bn.name, bn.type, bn);
+    fresh.setPreferableBackend(DNN_BACKEND_OPENCV);
+    fresh.setPreferableTarget(DNN_TARGET_CPU);
+    fresh.enableFusion(false);
+    fresh.setInput(input);
+    Mat reference = fresh.forward();
+
+    EXPECT_EQ(0, cvtest::norm(output, reference, NORM_INF));
+}
+INSTANTIATE_TEST_CASE_P(/*stride*/, Layer_Test_Convolution_Repack, Values(1, 2));
+
 typedef testing::TestWithParam<tuple<bool, tuple<Backend, Target> > > Layer_Test_Eltwise_unequal;
 TEST_P(Layer_Test_Eltwise_unequal, accuracy_input_0_truncate)
 {
