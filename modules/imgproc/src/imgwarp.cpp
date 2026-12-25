@@ -518,9 +518,10 @@ struct RemapVec_8u
     int operator()( const Mat& _src, void* _dst, const short* XY,
                     const ushort* FXY, const void* _wtab, int width, const Point& _offset ) const
     {
-        int cn = _src.channels(), x = 0, sstep = (int)_src.step;
-        if( (cn != 1 && cn != 3 && cn != 4) || sstep >= 0x8000 )
+        int cn = _src.channels(), x = 0;
+        if( (cn != 1 && cn != 3 && cn != 4) || _src.step >= 0x8000 )
             return 0;
+        int sstep = (int)_src.step;
 
         const uchar *S0 = _src.ptr(), *S1 = _src.ptr(1);
         const short* wtab = cn == 1 ? (const short*)_wtab : &BilinearTab_iC4[0][0][0];
@@ -1543,6 +1544,17 @@ static bool ocl_remap(InputArray _src, OutputArray _dst, InputArray _map1, Input
 
 #endif
 
+static inline bool srcOffsetsFitInt32(size_t src_step, int src_rows, size_t elem_size, size_t elem_size1)
+{
+    if (src_rows <= 0 || elem_size1 == 0 || (src_step % elem_size1) != 0)
+        return false;
+    const size_t step_elems = src_step / elem_size1;
+    const size_t cn = elem_size / elem_size1;
+    return cn < static_cast<size_t>(INT_MAX) &&
+           step_elems <= (static_cast<size_t>(INT_MAX) - cn) /
+                             static_cast<size_t>(src_rows);
+}
+
 }
 
 void cv::remap( InputArray _src, OutputArray _dst,
@@ -1609,7 +1621,9 @@ void cv::remap( InputArray _src, OutputArray _dst,
 
     int type = src.type(), depth = CV_MAT_DEPTH(type);
 
-    if (interpolation == INTER_NEAREST && map1.depth() == CV_32F) {
+    const bool src_offsets_fit_int32 = srcOffsetsFitInt32(src.step, src.rows, src.elemSize(), src.elemSize1());
+
+    if (interpolation == INTER_NEAREST && map1.depth() == CV_32F && src_offsets_fit_int32) {
         const auto *src_data = src.ptr<const uchar>();
         auto *dst_data = dst.ptr<uchar>();
         size_t src_step = src.step, dst_step = dst.step,
@@ -1617,7 +1631,7 @@ void cv::remap( InputArray _src, OutputArray _dst,
         int src_rows = src.rows, src_cols = src.cols;
         int dst_rows = dst.rows, dst_cols = dst.cols;
         const float *map1_data = map1.ptr<const float>();
-        const float *map2_data = map2.ptr<const float>();
+        const float *map2_data = map2.empty() ? nullptr : map2.ptr<const float>();
         switch (src.type()) {
             case CV_8UC1: {
                 CV_CPU_DISPATCH(remapNearestInvoker_8UC1, (src_data, src_step, src_rows, src_cols, dst_data, dst_step, dst_rows, dst_cols, borderType, borderValue.val, map1_data, map1_step, map2_data, map2_step, hasRelativeFlag), CV_CPU_DISPATCH_MODES_ALL);
@@ -1660,7 +1674,7 @@ void cv::remap( InputArray _src, OutputArray _dst,
     }
 
     if (interpolation == INTER_LINEAR) {
-        if (map1.depth() == CV_32F) {
+        if (map1.depth() == CV_32F && src_offsets_fit_int32) {
             const auto *src_data = src.ptr<const uint8_t>();
             auto *dst_data = dst.ptr<uint8_t>();
             size_t src_step = src.step, dst_step = dst.step,
@@ -1668,7 +1682,7 @@ void cv::remap( InputArray _src, OutputArray _dst,
             int src_rows = src.rows, src_cols = src.cols;
             int dst_rows = dst.rows, dst_cols = dst.cols;
             const float *map1_data = map1.ptr<const float>();
-            const float *map2_data = map2.ptr<const float>();
+            const float *map2_data = map2.empty() ? nullptr : map2.ptr<const float>();
             switch (src.type()) {
                 case CV_8UC1: {
                     if (hint == cv::ALGO_HINT_APPROX) {
@@ -2412,7 +2426,9 @@ static void warpAffine(int src_type,
     Mat src(Size(src_width, src_height), src_type, const_cast<uchar*>(src_data), src_step);
     Mat dst(Size(dst_width, dst_height), src_type, dst_data, dst_step);
 
-    if (interpolation == INTER_NEAREST) {
+    const bool src_offsets_fit_int32 = srcOffsetsFitInt32(src_step, src_height, CV_ELEM_SIZE(src_type), CV_ELEM_SIZE1(src_type));
+
+    if (interpolation == INTER_NEAREST && src_offsets_fit_int32) {
         switch (src_type) {
             case CV_8UC1: {
                 CV_CPU_DISPATCH(warpAffineNearestInvoker_8UC1, (src_data, src_step, src_height, src_width, dst_data, dst_step, dst_height, dst_width, M, borderType, borderValue), CV_CPU_DISPATCH_MODES_ALL);
@@ -2454,7 +2470,7 @@ static void warpAffine(int src_type,
         }
     }
 
-    if (interpolation == INTER_LINEAR) {
+    if (interpolation == INTER_LINEAR && src_offsets_fit_int32) {
         switch (src_type) {
             case CV_8UC1: {
                 if (hint == cv::ALGO_HINT_APPROX) {
@@ -3004,58 +3020,60 @@ static void warpPerspective(int src_type,
 {
     CALL_HAL(warpPerspective, cv_hal_warpPerspective, src_type, src_data, src_step, src_width, src_height, dst_data, dst_step, dst_width, dst_height, M, interpolation, borderType, borderValue);
 
+    const bool src_offsets_fit_int32 = srcOffsetsFitInt32(src_step, src_height, CV_ELEM_SIZE(src_type), CV_ELEM_SIZE1(src_type));
+
     if (interpolation == INTER_NEAREST) {
-        switch (src_type) {
-            case CV_8UC1: {
-                CV_CPU_DISPATCH(warpPerspectiveNearestInvoker_8UC1, (src_data, src_step, src_height, src_width, dst_data, dst_step, dst_height, dst_width, M, borderType, borderValue), CV_CPU_DISPATCH_MODES_ALL);
-                break;
-            }
-            case CV_8UC3: {
-                CV_CPU_DISPATCH(warpPerspectiveNearestInvoker_8UC3, (src_data, src_step, src_height, src_width, dst_data, dst_step, dst_height, dst_width, M, borderType, borderValue), CV_CPU_DISPATCH_MODES_ALL);
-                break;
-            }
-            case CV_8UC4: {
-                CV_CPU_DISPATCH(warpPerspectiveNearestInvoker_8UC4, (src_data, src_step, src_height, src_width, dst_data, dst_step, dst_height, dst_width, M, borderType, borderValue), CV_CPU_DISPATCH_MODES_ALL);
-                break;
-            }
-            case CV_16UC1: {
-                CV_CPU_DISPATCH(warpPerspectiveNearestInvoker_16UC1, ((const uint16_t*)src_data, src_step, src_height, src_width, (uint16_t*)dst_data, dst_step, dst_height, dst_width, M, borderType, borderValue), CV_CPU_DISPATCH_MODES_ALL);
-                break;
-            }
-            case CV_16UC3: {
-                CV_CPU_DISPATCH(warpPerspectiveNearestInvoker_16UC3, ((const uint16_t*)src_data, src_step, src_height, src_width, (uint16_t*)dst_data, dst_step, dst_height, dst_width, M, borderType, borderValue), CV_CPU_DISPATCH_MODES_ALL);
-                break;
-            }
-            case CV_16UC4: {
-                CV_CPU_DISPATCH(warpPerspectiveNearestInvoker_16UC4, ((const uint16_t*)src_data, src_step, src_height, src_width, (uint16_t*)dst_data, dst_step, dst_height, dst_width, M, borderType, borderValue), CV_CPU_DISPATCH_MODES_ALL);
-                break;
-            }
-            case CV_32FC1: {
-                CV_CPU_DISPATCH(warpPerspectiveNearestInvoker_32FC1, ((const float*)src_data, src_step, src_height, src_width, (float*)dst_data, dst_step, dst_height, dst_width, M, borderType, borderValue), CV_CPU_DISPATCH_MODES_ALL);
-                break;
-            }
-            case CV_32FC3: {
-                CV_CPU_DISPATCH(warpPerspectiveNearestInvoker_32FC3, ((const float*)src_data, src_step, src_height, src_width, (float*)dst_data, dst_step, dst_height, dst_width, M, borderType, borderValue), CV_CPU_DISPATCH_MODES_ALL);
-                break;
-            }
-            case CV_32FC4: {
-                CV_CPU_DISPATCH(warpPerspectiveNearestInvoker_32FC4, ((const float*)src_data, src_step, src_height, src_width, (float*)dst_data, dst_step, dst_height, dst_width, M, borderType, borderValue), CV_CPU_DISPATCH_MODES_ALL);
-                break;
-            }
-            default: {
-                // Other types must pick the same pixels as the kernels above
-                const int cn = CV_MAT_CN(src_type);
-                Mat border64f(1, cn, CV_64F), border;
-                for (int k = 0; k < cn; k++)
-                    border64f.at<double>(k) = borderValue[k & 3];
-                border64f.convertTo(border, CV_MAT_DEPTH(src_type));
-                CV_CPU_DISPATCH(warpPerspectiveNearestInvoker_generic, (src_data, src_step, src_height, src_width, dst_data, dst_step, dst_height, dst_width, M, borderType, border.data, CV_ELEM_SIZE(src_type)), CV_CPU_DISPATCH_MODES_ALL);
-                break;
+        if (src_offsets_fit_int32) {
+            switch (src_type) {
+                case CV_8UC1: {
+                    CV_CPU_DISPATCH(warpPerspectiveNearestInvoker_8UC1, (src_data, src_step, src_height, src_width, dst_data, dst_step, dst_height, dst_width, M, borderType, borderValue), CV_CPU_DISPATCH_MODES_ALL);
+                    break;
+                }
+                case CV_8UC3: {
+                    CV_CPU_DISPATCH(warpPerspectiveNearestInvoker_8UC3, (src_data, src_step, src_height, src_width, dst_data, dst_step, dst_height, dst_width, M, borderType, borderValue), CV_CPU_DISPATCH_MODES_ALL);
+                    break;
+                }
+                case CV_8UC4: {
+                    CV_CPU_DISPATCH(warpPerspectiveNearestInvoker_8UC4, (src_data, src_step, src_height, src_width, dst_data, dst_step, dst_height, dst_width, M, borderType, borderValue), CV_CPU_DISPATCH_MODES_ALL);
+                    break;
+                }
+                case CV_16UC1: {
+                    CV_CPU_DISPATCH(warpPerspectiveNearestInvoker_16UC1, ((const uint16_t*)src_data, src_step, src_height, src_width, (uint16_t*)dst_data, dst_step, dst_height, dst_width, M, borderType, borderValue), CV_CPU_DISPATCH_MODES_ALL);
+                    break;
+                }
+                case CV_16UC3: {
+                    CV_CPU_DISPATCH(warpPerspectiveNearestInvoker_16UC3, ((const uint16_t*)src_data, src_step, src_height, src_width, (uint16_t*)dst_data, dst_step, dst_height, dst_width, M, borderType, borderValue), CV_CPU_DISPATCH_MODES_ALL);
+                    break;
+                }
+                case CV_16UC4: {
+                    CV_CPU_DISPATCH(warpPerspectiveNearestInvoker_16UC4, ((const uint16_t*)src_data, src_step, src_height, src_width, (uint16_t*)dst_data, dst_step, dst_height, dst_width, M, borderType, borderValue), CV_CPU_DISPATCH_MODES_ALL);
+                    break;
+                }
+                case CV_32FC1: {
+                    CV_CPU_DISPATCH(warpPerspectiveNearestInvoker_32FC1, ((const float*)src_data, src_step, src_height, src_width, (float*)dst_data, dst_step, dst_height, dst_width, M, borderType, borderValue), CV_CPU_DISPATCH_MODES_ALL);
+                    break;
+                }
+                case CV_32FC3: {
+                    CV_CPU_DISPATCH(warpPerspectiveNearestInvoker_32FC3, ((const float*)src_data, src_step, src_height, src_width, (float*)dst_data, dst_step, dst_height, dst_width, M, borderType, borderValue), CV_CPU_DISPATCH_MODES_ALL);
+                    break;
+                }
+                case CV_32FC4: {
+                    CV_CPU_DISPATCH(warpPerspectiveNearestInvoker_32FC4, ((const float*)src_data, src_step, src_height, src_width, (float*)dst_data, dst_step, dst_height, dst_width, M, borderType, borderValue), CV_CPU_DISPATCH_MODES_ALL);
+                    break;
+                }
+                // no default
             }
         }
+        // Other types (and wide-stride images) must pick the same pixels as the kernels above
+        const int cn = CV_MAT_CN(src_type);
+        Mat border64f(1, cn, CV_64F), border;
+        for (int k = 0; k < cn; k++)
+            border64f.at<double>(k) = borderValue[k & 3];
+        border64f.convertTo(border, CV_MAT_DEPTH(src_type));
+        CV_CPU_DISPATCH(warpPerspectiveNearestInvoker_generic, (src_data, src_step, src_height, src_width, dst_data, dst_step, dst_height, dst_width, M, borderType, border.data, CV_ELEM_SIZE(src_type)), CV_CPU_DISPATCH_MODES_ALL);
     }
 
-    if (interpolation == INTER_LINEAR) {
+    if (interpolation == INTER_LINEAR && src_offsets_fit_int32) {
         switch (src_type) {
             case CV_8UC1: {
                 if (hint == cv::ALGO_HINT_APPROX) {
