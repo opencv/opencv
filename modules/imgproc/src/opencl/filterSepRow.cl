@@ -79,12 +79,15 @@
             t = max(min(t, (maxT) - 1), (minT)); \
         }
     #elif defined BORDER_WRAP
-        #define EXTRAPOLATE(x, minT, maxT) \
+        #define EXTRAPOLATE(t, minT, maxT) \
         { \
-            if (t < (minT)) \
-                t -= ((t - (maxT) + 1) / (maxT)) * (maxT); \
-            if (t >= (maxT)) \
-                t %= (maxT); \
+            int _period = (maxT) - (minT); \
+            int _delta = t - (minT); \
+            if (_delta < 0) \
+                _delta -= ((_delta - _period + 1) / _period) * _period; \
+            if (_delta >= _period) \
+                _delta %= _period; \
+            t = _delta + (minT); \
         }
     #elif defined(BORDER_REFLECT) || defined(BORDER_REFLECT_101)
         #define EXTRAPOLATE_(t, minT, maxT, delta) \
