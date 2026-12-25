@@ -177,6 +177,100 @@ TEST(DenseOpticalFlow_DIS, InvalidImgSize_CoarsestLevelLessThanFinestLevel)
     ASSERT_EQ(flow.cols, mat_size);
 }
 
+// https://github.com/opencv/opencv/issues/31380
+typedef testing::TestWithParam<Size> DenseOpticalFlow_DIS_ThinImages;
+TEST_P(DenseOpticalFlow_DIS_ThinImages, SmallImageFallbackClamped)
+{
+    const Size sz = GetParam();
+    const Mat M = cv::Mat_<double>({2, 3}, {1., 0., 1., 0., 1., 0.});
+    Mat frame1(sz, CV_8UC1), frame2, flow;
+    theRNG().fill(frame1, RNG::UNIFORM, 0, 256);
+    warpAffine(frame1, frame2, M, frame1.size(), INTER_LINEAR, BORDER_REPLICATE);
+
+    Ptr<DISOpticalFlow> dis = DISOpticalFlow::create(DISOpticalFlow::PRESET_MEDIUM);
+    ASSERT_NO_THROW(dis->calc(frame1, frame2, flow));
+    EXPECT_EQ(sz, flow.size());
+    EXPECT_EQ(CV_32FC2, flow.type());
+    EXPECT_TRUE(checkRange(flow));
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, DenseOpticalFlow_DIS_ThinImages,
+                        testing::Values(Size(64, 12), Size(200, 10), Size(200, 12),
+                                        Size(800, 8), Size(800, 12), Size(800, 16), Size(12, 200)));
+
+TEST(DenseOpticalFlow_DIS, ThinImages_EdgeCases)
+{
+    // finest_scale=3 fallback must not select patch_size=12 when min_side < 12
+    {
+        Mat frame1(8, 200, CV_8UC1), frame2(8, 200, CV_8UC1), flow;
+        theRNG().fill(frame1, RNG::UNIFORM, 0, 256);
+        theRNG().fill(frame2, RNG::UNIFORM, 0, 256);
+        Ptr<DISOpticalFlow> dis = DISOpticalFlow::create(DISOpticalFlow::PRESET_FAST);
+        dis->setFinestScale(3);
+        ASSERT_NO_THROW(dis->calc(frame1, frame2, flow));
+        EXPECT_EQ(Size(200, 8), flow.size());
+    }
+
+    // Short side smaller than patch_size (6 < 8) must fail cleanly instead of reading out of bounds
+    {
+        Mat frame1(6, 800, CV_8UC1, Scalar(42)), frame2(6, 800, CV_8UC1, Scalar(42)), flow;
+        Ptr<DISOpticalFlow> dis = DISOpticalFlow::create(DISOpticalFlow::PRESET_MEDIUM);
+        ASSERT_THROW(dis->calc(frame1, frame2, flow), cv::Exception);
+    }
+
+    // Even if initial patch_size=4, fallback raises patch_size to 8 and must reject height < 8
+    {
+        Mat frame1(6, 200, CV_8UC1, Scalar(42)), frame2(6, 200, CV_8UC1, Scalar(42)), flow;
+        Ptr<DISOpticalFlow> dis = DISOpticalFlow::create(DISOpticalFlow::PRESET_MEDIUM);
+        dis->setPatchSize(4);
+        ASSERT_THROW(dis->calc(frame1, frame2, flow), cv::Exception);
+    }
+}
+
+TEST(DenseOpticalFlow_DIS, small_frame_preserves_finest_scale_and_patch_size)
+{
+    Mat frame1(240, 320, CV_8UC1), frame2(240, 320, CV_8UC1);
+    theRNG().fill(frame1, RNG::UNIFORM, 0, 256);
+    GaussianBlur(frame1, frame1, Size(5, 5), 1.2);
+    Mat warp(Matx23d(1.0, 0.0, 3.5, 0.0, 1.0, -2.0));
+    warpAffine(frame1, frame2, warp, frame1.size(), INTER_LINEAR, BORDER_REFLECT);
+
+    Mat small1 = frame1(Rect(80, 60, 64, 64)).clone();
+    Mat small2 = frame2(Rect(80, 60, 64, 64)).clone();
+
+    // 1. CPU: PRESET_ULTRAFAST (finest_scale = 2, patch_size = 8)
+    {
+        Ptr<DISOpticalFlow> dis = DISOpticalFlow::create(DISOpticalFlow::PRESET_ULTRAFAST);
+        Ptr<DISOpticalFlow> fresh = DISOpticalFlow::create(DISOpticalFlow::PRESET_ULTRAFAST);
+        Mat flowSmall, flowReused, flowFresh;
+        dis->calc(small1, small2, flowSmall);
+        EXPECT_EQ(2, dis->getFinestScale());
+        EXPECT_EQ(8, dis->getPatchSize());
+
+        dis->calc(frame1, frame2, flowReused);
+        fresh->calc(frame1, frame2, flowFresh);
+        ASSERT_TRUE(checkRange(flowReused));
+        EXPECT_EQ(0.0, cvtest::norm(flowReused, flowFresh, NORM_INF));
+    }
+
+    // 2. CPU: PRESET_FAST with setPatchSize(12) (finest_scale = 2, patch_size = 12)
+    {
+        Ptr<DISOpticalFlow> dis = DISOpticalFlow::create(DISOpticalFlow::PRESET_FAST);
+        dis->setPatchSize(12);
+        Ptr<DISOpticalFlow> fresh = DISOpticalFlow::create(DISOpticalFlow::PRESET_FAST);
+        fresh->setPatchSize(12);
+        Mat flowSmall, flowReused, flowFresh;
+        dis->calc(small1, small2, flowSmall);
+        EXPECT_EQ(2, dis->getFinestScale());
+        EXPECT_EQ(12, dis->getPatchSize());
+
+        dis->calc(frame1, frame2, flowReused);
+        fresh->calc(frame1, frame2, flowFresh);
+        ASSERT_TRUE(checkRange(flowReused));
+        EXPECT_EQ(0.0, cvtest::norm(flowReused, flowFresh, NORM_INF));
+    }
+}
+
 TEST(DenseOpticalFlow_VariationalRefinement, ReferenceAccuracy)
 {
     Mat frame1, frame2, GT;
