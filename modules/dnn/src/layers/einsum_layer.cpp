@@ -44,11 +44,12 @@ static Mat Transpose(
     int input_rank = input_shape_override.size();
     CV_Assert(input_rank == permutation.size());
 
-    bool reshape = input.dims != input_rank;
+    bool reshape = (shape(input) != input_shape_override);
 
     Mat input_reshaped;
     if(reshape){
-        input_reshaped = input.reshape(1, input_shape_override.size(), input_shape_override.data());
+        Mat continuous = input.isContinuous() ? input : input.clone();
+        input_reshaped = continuous.reshape(1, input_shape_override.size(), input_shape_override.data());
     }
 
     MatShape outputDims;
@@ -538,24 +539,25 @@ public:
         // Pre-process the first input so as to reduce any dims that only it has
         {
             MatShape reducedDims;
-            MatShape preservedDims;
-            MatShape preservedShape;
-
             reducedDims.reserve(numLetterIndices);    // num_subscript_labels is the upper bound. No harm in over-reserving.
-            preservedDims.reserve(numLetterIndices);  // num_subscript_labels is the upper bound. No harm in over-reserving.
 
             for (size_t i = 0; i < numLetterIndices; ++i) {
                 if (subscriptIndicesToLastInput[i] == 0) {
                     reducedDims.push_back(i);
-                } else {
-                    preservedDims.push_back(i);
                 }
             }
 
             // Reduce the dims that are last seen in the first input alone
             if (reducedDims.size() != 0)
             {
-                result = reduceSum((!preProcessedInputs[0].empty() ? preProcessedInputs[0] : rawInputs[0]), reducedDims);
+                Mat firstInput = !preProcessedInputs[0].empty() ? preProcessedInputs[0] : rawInputs[0];
+                if (shape(firstInput) != homogenizedInputDims[0])
+                {
+                    if (!firstInput.isContinuous())
+                        firstInput = firstInput.clone();
+                    firstInput = firstInput.reshape(1, homogenizedInputDims[0].size(), homogenizedInputDims[0].data());
+                }
+                result = reduceSum(firstInput, reducedDims);
             } else {
                 // Check if there is a pre-processed version of this input
                 // If so assign it to result
@@ -567,9 +569,10 @@ public:
 
             // Finalize the output at this stage if num_inputs == 1
             if (numInputs == 1) {
-                // Finalize the output by applying any transpose required to get
-                // it to the required output ordering and move it to the op's output
-                result = FinalizeOutput(!result.empty() ? result : rawInputs[0], preservedDims);
+                // reduceSum keeps reduced dims as size-1 axes, so candidate output retains all homogenized axes
+                MatShape allDims(numLetterIndices);
+                std::iota(allDims.begin(), allDims.end(), 0);
+                result = FinalizeOutput(!result.empty() ? result : rawInputs[0], allDims);
             }
         }
 
@@ -893,7 +896,7 @@ void LayerEinsumImpl::processBroadcastedDims()
 
         // Hence offset all subscript indices by numOfEllipsisDims
         for (size_t i = 0; i < numOfLetters; ++i){
-            if (letter2count[i] != -1){
+            if (letter2count[i] != 0){
                 letter2index[i] += numOfEllipsisDims;
             }
         }
@@ -1079,7 +1082,9 @@ void LayerEinsumImpl::processEquation(const std::vector<MatShape>& inputs)
                     subscriptIndicesToLastInput[mappedIndx] = inputIdx;
 
                     if (subscriptIndicesToDimValue[mappedIndx] != dimValue) {
-                        if (dimValue != 1) {
+                        if (subscriptIndicesToDimValue[mappedIndx] == 1) {
+                            subscriptIndicesToDimValue[mappedIndx] = dimValue;
+                        } else if (dimValue != 1) {
                             CV_Error(Error::StsError, cv::format("Einsum operands can not be broadcasted."
                                                                 "Check input shapes/equation passed."
                                                                 "Input shape of operand [%d]", inputIdx) +
@@ -1235,12 +1240,26 @@ Mat LayerEinsumImpl::pairwiseOperandProcess(
                 // if the dim to be reduced is only in one of left and right, we can reduce right away
                 Mat tensorToReduce = !currentLeft.empty() ? currentLeft : left;
                 MatShape shapeToReduce = !currentLeft.empty() ? shape(currentLeft) : leftDims;
-                currentLeft = reduceSum(tensorToReduce, shapeToReduce);
+                if (shape(tensorToReduce) != shapeToReduce)
+                {
+                    if (!tensorToReduce.isContinuous())
+                        tensorToReduce = tensorToReduce.clone();
+                    tensorToReduce = tensorToReduce.reshape(1, shapeToReduce.size(), shapeToReduce.data());
+                }
+                MatShape reduceAxis{i};
+                currentLeft = reduceSum(tensorToReduce, reduceAxis);
 
             } else if (hasRightDim){
                 Mat tensorToReduce = !currentRight.empty() ? currentRight : right;
                 MatShape shapeToReduce = !currentRight.empty() ? shape(currentRight) : rightDims;
-                currentLeft = reduceSum(tensorToReduce, shapeToReduce);
+                if (shape(tensorToReduce) != shapeToReduce)
+                {
+                    if (!tensorToReduce.isContinuous())
+                        tensorToReduce = tensorToReduce.clone();
+                    tensorToReduce = tensorToReduce.reshape(1, shapeToReduce.size(), shapeToReduce.data());
+                }
+                MatShape reduceAxis{i};
+                currentRight = reduceSum(tensorToReduce, reduceAxis);
             }
 
         } else {

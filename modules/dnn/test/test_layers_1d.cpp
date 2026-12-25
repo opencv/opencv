@@ -2094,6 +2094,246 @@ TEST(Layer_Einsum, Diagonal2DAndLeadingDims)
     }
 }
 
+TEST(Layer_Einsum, PairwiseReductionAndBroadcast)
+{
+    // 1. Right-only single-sided reduction in pairwiseOperandProcess: "i,ij->i"
+    {
+        float aData[] = {2.f, 3.f, 5.f};
+        float bData[] = {1.f, 2.f, 3.f, 4.f,
+                         5.f, 6.f, 7.f, 8.f,
+                         9.f, 10.f, 11.f, 12.f};
+        Mat a(MatShape{3}, CV_32F, aData);
+        Mat b(MatShape{3, 4}, CV_32F, bData);
+
+        LayerParams lp;
+        lp.type = "Einsum";
+        lp.name = "right_only_reduce";
+        lp.set("equation", "i,ij->i");
+        Ptr<Layer> layer = EinsumLayer::create(lp);
+
+        std::vector<Mat> inputs{a, b}, outputs;
+        runLayer(layer, inputs, outputs);
+        ASSERT_EQ(outputs.size(), (size_t)1);
+        EXPECT_EQ(shape(outputs[0]), MatShape({3}));
+        // out[i] = a[i] * sum_j b[i, j] = {2*10, 3*26, 5*42} = {20, 78, 210}
+        float expectedData[] = {20.f, 78.f, 210.f};
+        normAssert(outputs[0], Mat(MatShape{3}, CV_32F, expectedData));
+    }
+
+    // 2. Multiple right-only reductions in one pairwise step: "i,ijk->i"
+    {
+        float aData[] = {2.f, -1.f};
+        Mat a(MatShape{2}, CV_32F, aData);
+        Mat b(MatShape{2, 3, 4}, CV_32F);
+        float* bp = b.ptr<float>();
+        for (int idx = 0; idx < 24; ++idx)
+            bp[idx] = static_cast<float>(idx + 1);
+
+        LayerParams lp;
+        lp.type = "Einsum";
+        lp.name = "multi_right_reduce";
+        lp.set("equation", "i,ijk->i");
+        Ptr<Layer> layer = EinsumLayer::create(lp);
+
+        std::vector<Mat> inputs{a, b}, outputs;
+        runLayer(layer, inputs, outputs);
+        ASSERT_EQ(outputs.size(), (size_t)1);
+        EXPECT_EQ(shape(outputs[0]), MatShape({2}));
+        // sum(1..12)=78, sum(13..24)=222 -> {2*78, -1*222} = {156, -222}
+        float expectedData[] = {156.f, -222.f};
+        normAssert(outputs[0], Mat(MatShape{2}, CV_32F, expectedData));
+    }
+
+    // 3. Left-only single-sided reduction (broadcast along reduced axis): "ij,j->i" and "ijk,j->ki"
+    {
+        float aData[] = {1.f, 2.f, 3.f,
+                         4.f, 5.f, 6.f};
+        float bData[] = {2.f};
+        Mat a(MatShape{2, 3}, CV_32F, aData);
+        Mat b(MatShape{1}, CV_32F, bData);
+
+        LayerParams lp;
+        lp.type = "Einsum";
+        lp.name = "left_only_reduce";
+        lp.set("equation", "ij,j->i");
+        Ptr<Layer> layer = EinsumLayer::create(lp);
+
+        std::vector<Mat> inputs{a, b}, outputs;
+        runLayer(layer, inputs, outputs);
+        ASSERT_EQ(outputs.size(), (size_t)1);
+        EXPECT_EQ(shape(outputs[0]), MatShape({2}));
+        // out[i] = (sum_j a[i, j]) * b[0] = {6*2, 15*2} = {12, 30}
+        float expectedData[] = {12.f, 30.f};
+        normAssert(outputs[0], Mat(MatShape{2}, CV_32F, expectedData));
+    }
+    {
+        Mat a(MatShape{2, 3, 4}, CV_32F);
+        float* ap = a.ptr<float>();
+        for (int idx = 0; idx < 24; ++idx)
+            ap[idx] = static_cast<float>(idx + 1);
+        float bData[] = {3.f};
+        Mat b(MatShape{1}, CV_32F, bData);
+
+        LayerParams lp;
+        lp.type = "Einsum";
+        lp.name = "left_only_mid_reduce_transpose";
+        lp.set("equation", "ijk,j->ki");
+        Ptr<Layer> layer = EinsumLayer::create(lp);
+
+        std::vector<Mat> inputs{a, b}, outputs;
+        runLayer(layer, inputs, outputs);
+        ASSERT_EQ(outputs.size(), (size_t)1);
+        EXPECT_EQ(shape(outputs[0]), MatShape({4, 2}));
+        Mat expected(MatShape{4, 2}, CV_32F, Scalar::all(0));
+        for (int i = 0; i < 2; ++i)
+            for (int j = 0; j < 3; ++j)
+                for (int k = 0; k < 4; ++k)
+                    expected.at<float>(k, i) += a.at<float>(i, j, k) * 3.f;
+        normAssert(outputs[0], expected);
+    }
+
+    // 3b. 3-input Einsum with intermediate single-sided right reduction: "i,ij,ik->k"
+    {
+        float aData[] = {2.f, 3.f};
+        float bData[] = {1.f, 2.f, 3.f,
+                         4.f, 5.f, 6.f};
+        float cData[] = {1.f, 0.f, 2.f, 1.f,
+                         0.f, 1.f, 1.f, 2.f};
+        Mat a(MatShape{2}, CV_32F, aData);
+        Mat b(MatShape{2, 3}, CV_32F, bData);
+        Mat c(MatShape{2, 4}, CV_32F, cData);
+
+        LayerParams lp;
+        lp.type = "Einsum";
+        lp.name = "three_input_right_reduce";
+        lp.set("equation", "i,ij,ik->k");
+        Ptr<Layer> layer = EinsumLayer::create(lp);
+
+        std::vector<Mat> inputs{a, b, c}, outputs;
+        runLayer(layer, inputs, outputs);
+        ASSERT_EQ(outputs.size(), (size_t)1);
+        EXPECT_EQ(shape(outputs[0]), MatShape({4}));
+        // w[0] = 2 * (1+2+3) = 12, w[1] = 3 * (4+5+6) = 45
+        // out[k] = 12*c[0,k] + 45*c[1,k] = {12, 45, 69, 102}
+        float expectedData[] = {12.f, 45.f, 69.f, 102.f};
+        normAssert(outputs[0], Mat(MatShape{4}, CV_32F, expectedData));
+    }
+
+    // 4. First-input pre-reduction with un-homogenized rank: "ij,jk->j" and "i,j->"
+    {
+        float aData[] = {1.f, 2.f, 3.f,
+                         4.f, 5.f, 6.f};
+        float bData[] = {1.f, 0.f, 2.f, 1.f,
+                         0.f, 1.f, 1.f, 2.f,
+                         2.f, 1.f, 0.f, 1.f};
+        Mat a(MatShape{2, 3}, CV_32F, aData);
+        Mat b(MatShape{3, 4}, CV_32F, bData);
+
+        LayerParams lp;
+        lp.type = "Einsum";
+        lp.name = "first_input_prereduce";
+        lp.set("equation", "ij,jk->j");
+        Ptr<Layer> layer = EinsumLayer::create(lp);
+
+        std::vector<Mat> inputs{a, b}, outputs;
+        runLayer(layer, inputs, outputs);
+        ASSERT_EQ(outputs.size(), (size_t)1);
+        EXPECT_EQ(shape(outputs[0]), MatShape({3}));
+        // sum_i a[i, j] = {5, 7, 9}, sum_k b[j, k] = {4, 4, 4} -> {20, 28, 36}
+        float expectedData[] = {20.f, 28.f, 36.f};
+        normAssert(outputs[0], Mat(MatShape{3}, CV_32F, expectedData));
+    }
+    {
+        float aData[] = {1.f, 2.f, 3.f};
+        float bData[] = {4.f, 5.f, 6.f, 7.f};
+        Mat a(MatShape{3}, CV_32F, aData);
+        Mat b(MatShape{4}, CV_32F, bData);
+
+        LayerParams lp;
+        lp.type = "Einsum";
+        lp.name = "outer_sum_scalar";
+        lp.set("equation", "i,j->");
+        Ptr<Layer> layer = EinsumLayer::create(lp);
+
+        std::vector<Mat> inputs{a, b}, outputs;
+        runLayer(layer, inputs, outputs);
+        ASSERT_EQ(outputs.size(), (size_t)1);
+        // sum(a) * sum(b) = 6 * 22 = 132
+        EXPECT_NEAR(outputs[0].at<float>(0), 132.f, 1e-5f);
+    }
+
+    // 5. Single-input reduction + transpose: "ijk->kj"
+    {
+        Mat a(MatShape{2, 3, 4}, CV_32F);
+        float* ap = a.ptr<float>();
+        for (int idx = 0; idx < 24; ++idx)
+            ap[idx] = static_cast<float>(idx + 1);
+
+        LayerParams lp;
+        lp.type = "Einsum";
+        lp.name = "single_reduce_transpose";
+        lp.set("equation", "ijk->kj");
+        Ptr<Layer> layer = EinsumLayer::create(lp);
+
+        std::vector<Mat> inputs{a}, outputs;
+        runLayer(layer, inputs, outputs);
+        ASSERT_EQ(outputs.size(), (size_t)1);
+        EXPECT_EQ(shape(outputs[0]), MatShape({4, 3}));
+
+        Mat expected(MatShape{4, 3}, CV_32F, Scalar::all(0));
+        for (int i = 0; i < 2; ++i)
+            for (int j = 0; j < 3; ++j)
+                for (int k = 0; k < 4; ++k)
+                    expected.at<float>(k, j) += a.at<float>(i, j, k);
+        normAssert(outputs[0], expected);
+    }
+
+    // 6. Symmetric broadcasting when operand 0 has dim 1 and operand 1 has dim > 1
+    {
+        float aData[] = {2.f, 3.f, 4.f};
+        float bData[] = {1.f, 2.f, 3.f,
+                         4.f, 5.f, 6.f,
+                         7.f, 8.f, 9.f,
+                         10.f, 11.f, 12.f};
+        Mat a(MatShape{1, 3}, CV_32F, aData);
+        Mat b(MatShape{4, 3}, CV_32F, bData);
+
+        LayerParams lp;
+        lp.type = "Einsum";
+        lp.name = "broadcast_first_dim1";
+        lp.set("equation", "ij,ij->ij");
+        Ptr<Layer> layer = EinsumLayer::create(lp);
+
+        std::vector<Mat> inputs{a, b}, outputs;
+        runLayer(layer, inputs, outputs);
+        ASSERT_EQ(outputs.size(), (size_t)1);
+        EXPECT_EQ(shape(outputs[0]), MatShape({4, 3}));
+        Mat expected(MatShape{4, 3}, CV_32F);
+        for (int i = 0; i < 4; ++i)
+            for (int j = 0; j < 3; ++j)
+                expected.at<float>(i, j) = aData[j] * bData[i * 3 + j];
+        normAssert(outputs[0], expected);
+
+        // Incompatible non-1 broadcast must still fail
+        Mat badA(MatShape{2, 3}, CV_32F, Scalar::all(1.f));
+        std::vector<Mat> badInputs{badA, b}, badOutputs;
+        EXPECT_THROW(runLayer(layer, badInputs, badOutputs), cv::Exception);
+    }
+
+    // 7. Ellipsis equation with unseen output letter must throw instead of aliasing ellipsis dim
+    {
+        Mat a(MatShape{2, 3}, CV_32F, Scalar::all(1.f));
+        LayerParams lp;
+        lp.type = "Einsum";
+        lp.name = "ellipsis_unseen_output_letter";
+        lp.set("equation", "...i->...z");
+        Ptr<Layer> layer = EinsumLayer::create(lp);
+
+        std::vector<Mat> inputs{a}, outputs;
+        EXPECT_THROW(runLayer(layer, inputs, outputs), cv::Exception);
+    }
+}
+
 TEST(Layer_TopK2, ZeroK)
 {
     Mat input(MatShape{2, 5}, CV_32F);
