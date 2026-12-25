@@ -17,7 +17,6 @@ import org.opencv.android.CameraBridgeViewBase;
 import org.opencv.android.CameraBridgeViewBase.CvCameraViewFrame;
 import org.opencv.android.CameraBridgeViewBase.CvCameraViewListener2;
 import org.opencv.android.OpenCVLoader;
-import org.opencv.core.Core;
 import org.opencv.core.Mat;
 import org.opencv.core.MatOfByte;
 import org.opencv.core.Point;
@@ -31,6 +30,9 @@ import java.io.InputStream;
 import java.io.IOException;
 import java.util.Collections;
 import java.util.List;
+import java.util.ArrayList;
+import java.util.Locale;
+import java.io.ByteArrayOutputStream;
 
 public class MainActivity extends CameraActivity implements CvCameraViewListener2 {
 
@@ -65,7 +67,22 @@ public class MainActivity extends CameraActivity implements CvCameraViewListener
             Log.e(TAG, "MobileNet ONNX model (res/raw/mobilenet.onnx) not found - object detection disabled");
         } else {
             net = Dnn.readNetFromONNX(mModelBuffer);
-            Log.i(TAG, "Network loaded successfully");
+
+            // Resolve the four detection outputs once, in a fixed order:
+            // num_detections, detection_boxes, detection_scores, detection_classes.
+            List<String> available = net.getUnconnectedOutLayersNames();
+            outputNames = new ArrayList<>();
+            for (String name : OUTPUT_NAMES) {
+                String resolved = findOutputName(available, name);
+                if (resolved == null) {
+                    Log.e(TAG, "Required output '" + name + "' not found in " + available);
+                    net = null;
+                    break;
+                }
+                outputNames.add(resolved);
+            }
+            if (net != null)
+                Log.i(TAG, "Network loaded successfully, outputs: " + outputNames);
         }
         //! [init_model_from_memory]
 
@@ -106,97 +123,150 @@ public class MainActivity extends CameraActivity implements CvCameraViewListener
     public Mat onCameraFrame(CvCameraViewFrame inputFrame) {
         final int IN_WIDTH = 300;
         final int IN_HEIGHT = 300;
-        final float WH_RATIO = (float)IN_WIDTH / IN_HEIGHT;
-        final double IN_SCALE_FACTOR = 0.007843;
-        final double MEAN_VAL = 127.5;
         final double THRESHOLD = 0.2;
 
-        if (net == null) {
-            return inputFrame.rgba();
-        }
-
+        // Get a new frame
         Log.d(TAG, "handle new frame!");
         Mat frame = inputFrame.rgba();
-        Imgproc.cvtColor(frame, frame, Imgproc.COLOR_RGBA2RGB);
+        if (net == null)
+            return frame;
+
+        //! [mobilenet_handle_frame]
+        // Model input: uint8 RGB, NHWC layout [1, 300, 300, 3], no normalization.
+        Mat resized = new Mat();
+        Mat rgb = new Mat();
+        Imgproc.resize(frame, resized, new Size(IN_WIDTH, IN_HEIGHT));
+        Imgproc.cvtColor(resized, rgb, Imgproc.COLOR_RGBA2RGB);
+        // rgb is continuous, so reshape() only changes the header and copies nothing.
+        Mat blob = rgb.reshape(1, new int[]{1, IN_HEIGHT, IN_WIDTH, 3});
 
         // Forward image through network.
-        //! [mobilenet_handle_frame]
-        Mat blob = Dnn.blobFromImage(frame, IN_SCALE_FACTOR,
-                new Size(IN_WIDTH, IN_HEIGHT),
-                new Scalar(MEAN_VAL, MEAN_VAL, MEAN_VAL), /*swapRB*/false, /*crop*/false);
         net.setInput(blob);
-        Mat detections = net.forward();
+        List<Mat> outputs = new ArrayList<>();
+        net.forward(outputs, outputNames);
+
+        // Outputs are in the order resolved in onCreate().
+        Mat numDetections = outputs.get(0);
+        Mat boxes = outputs.get(1).reshape(1, (int)(outputs.get(1).total() / 4));
+        Mat scores = outputs.get(2).reshape(1, 1);
+        Mat classes = outputs.get(3).reshape(1, 1);
 
         int cols = frame.cols();
         int rows = frame.rows();
+        int count = (int)Math.round(numDetections.reshape(1, 1).get(0, 0)[0]);
+        count = Math.max(0, Math.min(count, Math.min(boxes.rows(), (int)scores.total())));
 
-        detections = detections.reshape(1, (int)detections.total() / 7);
-
-        for (int i = 0; i < detections.rows(); ++i) {
-            double confidence = detections.get(i, 2)[0];
+        for (int i = 0; i < count; ++i) {
+            double confidence = scores.get(0, i)[0];
             if (confidence > THRESHOLD) {
-                int classId = (int)detections.get(i, 1)[0];
+                int classId = (int)Math.round(classes.get(0, i)[0]);
 
-                int left   = (int)(detections.get(i, 3)[0] * cols);
-                int top    = (int)(detections.get(i, 4)[0] * rows);
-                int right  = (int)(detections.get(i, 5)[0] * cols);
-                int bottom = (int)(detections.get(i, 6)[0] * rows);
+                // Boxes are normalized [top, left, bottom, right].
+                int top    = (int)(boxes.get(i, 0)[0] * rows);
+                int left   = (int)(boxes.get(i, 1)[0] * cols);
+                int bottom = (int)(boxes.get(i, 2)[0] * rows);
+                int right  = (int)(boxes.get(i, 3)[0] * cols);
 
                 // Draw rectangle around detected object.
                 Imgproc.rectangle(frame, new Point(left, top), new Point(right, bottom),
-                                  new Scalar(0, 255, 0));
-                String label = classNames[classId] + ": " + confidence;
+                                  new Scalar(0, 255, 0, 255));
+                String name = (classId >= 1 && classId <= classNames.length)
+                        ? classNames[classId - 1] : "class " + classId;
+                String label = name + ": " + String.format(Locale.ROOT, "%.2f", confidence);
                 int[] baseLine = new int[1];
                 Size labelSize = Imgproc.getTextSize(label, Imgproc.FONT_HERSHEY_SIMPLEX, 0.5, 1, baseLine);
 
                 // Draw background for label.
                 Imgproc.rectangle(frame, new Point(left, top - labelSize.height),
                                   new Point(left + labelSize.width, top + baseLine[0]),
-                                  new Scalar(255, 255, 255), Imgproc.FILLED);
+                                  new Scalar(255, 255, 255, 255), Imgproc.FILLED);
                 // Write class name and confidence.
                 Imgproc.putText(frame, label, new Point(left, top),
-                        Imgproc.FONT_HERSHEY_SIMPLEX, 0.5, new Scalar(0, 0, 0));
+                                Imgproc.FONT_HERSHEY_SIMPLEX, 0.5, new Scalar(0, 0, 0, 255));
             }
         }
+
+        for (Mat output : outputs)
+            output.release();
+        boxes.release();
+        scores.release();
+        classes.release();
+        blob.release();
+        rgb.release();
+        resized.release();
         //! [mobilenet_handle_frame]
 
         return frame;
+    }
+
+    private static String findOutputName(List<String> names, String expected) {
+        for (String name : names) {
+            if (name.toLowerCase(Locale.ROOT).contains(expected))
+                return name;
+        }
+        return null;
     }
 
     public void onCameraViewStopped() {}
 
     //! [mobilenet_tutorial_resource]
     private MatOfByte loadFileFromResource(int id) {
-       byte[] buffer;
-        try {
-            // load cascade file from application resources
-            InputStream is = getResources().openRawResource(id);
+        try (InputStream is = getResources().openRawResource(id);
+             ByteArrayOutputStream buffer = new ByteArrayOutputStream()) {
 
-            int size = is.available();
-            buffer = new byte[size];
-            int bytesRead = is.read(buffer);
-            is.close();
+            byte[] data = new byte[8192];
+            int bytesRead;
+
+            while ((bytesRead = is.read(data)) != -1) {
+                buffer.write(data, 0, bytesRead);
+            }
+
+            byte[] modelData = buffer.toByteArray();
+
+            Log.i(TAG, "Loaded ONNX model resource: "
+                    + modelData.length + " bytes");
+
+            return new MatOfByte(modelData);
+
         } catch (IOException e) {
-            e.printStackTrace();
-            Log.e(TAG, "Failed to ONNX model from resources! Exception thrown: " + e);
-            (Toast.makeText(this, "Failed to ONNX model from resources!", Toast.LENGTH_LONG)).show();
+            Log.e(TAG, "Failed to load ONNX model from resources", e);
+
+            Toast.makeText(
+                    this,
+                    "Failed to load ONNX model!",
+                    Toast.LENGTH_LONG
+            ).show();
+
             return null;
         }
-
-        return new MatOfByte(buffer);
     }
     //! [mobilenet_tutorial_resource]
 
     private static final String TAG = "OpenCV-MobileNet";
-    private static final String[] classNames = {"background",
-            "aeroplane", "bicycle", "bird", "boat",
-            "bottle", "bus", "car", "cat", "chair",
-            "cow", "diningtable", "dog", "horse",
-            "motorbike", "person", "pottedplant",
-            "sheep", "sofa", "train", "tvmonitor"};
 
     private MatOfByte            mModelBuffer;
     private Net                  net;
+    private List<String>         outputNames;
+
+    private static final String[] OUTPUT_NAMES = {
+            "num_detections", "detection_boxes", "detection_scores", "detection_classes"};
+
+    // COCO class names in this model's ID order (IDs start at 1),
+    // see samples/data/dnn/object_detection_classes_coco.txt.
+    private static final String[] classNames = {
+            "person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "truck", "boat",
+            "traffic light", "fire hydrant", "street sign", "stop sign", "parking meter", "bench",
+            "bird", "cat", "dog", "horse", "sheep", "cow", "elephant", "bear", "zebra", "giraffe",
+            "hat", "backpack", "umbrella", "shoe", "eye glasses", "handbag", "tie", "suitcase",
+            "frisbee", "skis", "snowboard", "sports ball", "kite", "baseball bat", "baseball glove",
+            "skateboard", "surfboard", "tennis racket", "bottle", "plate", "wine glass", "cup",
+            "fork", "knife", "spoon", "bowl", "banana", "apple", "sandwich", "orange", "broccoli",
+            "carrot", "hot dog", "pizza", "donut", "cake", "chair", "couch", "potted plant", "bed",
+            "mirror", "dining table", "window", "desk", "toilet", "door", "tv", "laptop", "mouse",
+            "remote", "keyboard", "cell phone", "microwave", "oven", "toaster", "sink",
+            "refrigerator", "blender", "book", "clock", "vase", "scissors", "teddy bear",
+            "hair drier", "toothbrush"
+    };
     private CameraBridgeViewBase mOpenCvCameraView;
 }
 //! [mobilenet_tutorial]
