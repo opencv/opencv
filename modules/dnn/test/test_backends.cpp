@@ -8,6 +8,8 @@
 #include "test_precomp.hpp"
 #include "opencv2/core/ocl.hpp"
 
+#include <limits>
+
 namespace opencv_test { namespace {
 
 class DNNTestNetwork : public DNNTestLayer
@@ -732,6 +734,68 @@ INSTANTIATE_TEST_CASE_P(Layer_Test_Backends, AvePooling, testing::Combine(
 ////////////////////////////////////////////////////////////////////////////////
 // Maximum pooling
 ////////////////////////////////////////////////////////////////////////////////
+#ifdef HAVE_CUDA
+static void testMaxPoolUnpoolEdgeCases(Net& net)
+{
+    const int inputShape[] = {1, 5, 4, 2};
+    Mat input(4, inputShape, CV_32F);
+    const float inf = std::numeric_limits<float>::infinity();
+    const float lowest = std::numeric_limits<float>::lowest();
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const std::vector<float> inputData{
+        1.0f, 2.0f, 3.0f, 4.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+        1.0f, 2.0f, 3.0f, 4.0f, lowest, lowest, lowest, lowest,
+        1.0f, 2.0f, 3.0f, 4.0f, -inf, -inf, -inf, -inf,
+        1.0f, 2.0f, 3.0f, 4.0f, nan, 3.0f, 3.0f, 1.0f,
+        1.0f, 2.0f, 3.0f, 4.0f, 1.0f, 3.0f, 3.0f, 1.0f
+    };
+    std::copy(inputData.begin(), inputData.end(), input.ptr<float>());
+    net.setInput(input);
+
+    std::vector<std::vector<Mat> > outputs;
+    net.forward(outputs, {"testPool", "testUnpool"});
+    ASSERT_EQ(2u, outputs.size());
+    ASSERT_EQ(2u, outputs[0].size());
+    ASSERT_EQ(1u, outputs[1].size());
+
+    const Mat& pooled = outputs[0][0];
+    const Mat& indices = outputs[0][1];
+    const Mat& unpooled = outputs[1][0];
+    ASSERT_EQ((size_t)10, pooled.total());
+    ASSERT_EQ((size_t)10, indices.total());
+    ASSERT_EQ((size_t)40, unpooled.total());
+
+    const float expectedPooled[] = {
+        4.0f, 0.0f,
+        4.0f, lowest,
+        4.0f, -inf,
+        4.0f, 3.0f,
+        4.0f, 3.0f
+    };
+    const int64_t expectedIndices[] = {
+        3, 4,
+        3, 4,
+        3, 4,
+        3, 5,
+        3, 5
+    };
+    const float* pooledData = pooled.ptr<float>();
+    const int64_t* indicesData = indices.ptr<int64_t>();
+    for (int i = 0; i < 10; ++i) {
+        EXPECT_EQ(expectedPooled[i], pooledData[i]) << "index " << i;
+        EXPECT_EQ(expectedIndices[i], indicesData[i]) << "index " << i;
+    }
+
+    std::vector<float> expectedUnpooled(40, 0.0f);
+    for (int c = 0; c < 5; ++c)
+        for (int window = 0; window < 2; ++window)
+            expectedUnpooled[c * 8 + expectedIndices[c * 2 + window]] = expectedPooled[c * 2 + window];
+    const float* unpooledData = unpooled.ptr<float>();
+    for (int i = 0; i < 40; ++i)
+        EXPECT_EQ(expectedUnpooled[i], unpooledData[i]) << "index " << i;
+}
+#endif
+
 typedef TestWithParam<tuple<int, Size, Size, Size, Size, tuple<Backend, Target> > > MaxPooling;
 TEST_P(MaxPooling, Accuracy)
 {
@@ -938,6 +1002,10 @@ TEST_P(Test_layers_backends, MaxPoolUnpool)
     int sz[] = {1, 1, 4, 4};
     Mat input(4, &sz[0], CV_32F);
     testLayer(input, net, backend, target);
+#ifdef HAVE_CUDA
+    if (backend == DNN_BACKEND_CUDA && target == DNN_TARGET_CUDA)
+        testMaxPoolUnpoolEdgeCases(net);
+#endif
 }
 
 ////////////////////////////////////////////////////////////////////////////////
