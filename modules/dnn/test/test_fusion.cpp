@@ -705,7 +705,8 @@ TEST(Fusion, SharedProjectionsCollapseToOneGemm)
 }
 
 // A projection without bias must still fuse, with zeros for its part of the QKV bias.
-static void checkAttentionFusesWithMissingBias(const std::string& name, int nfused = 1)
+static void checkAttentionFusesWithMissingBias(const std::string& name, int nfused = 1,
+                                               bool checkOutput = true)
 {
     Net net = readNetFromONNX(findDataFile("dnn/onnx/models/" + name + ".onnx"), ENGINE_OPENCV);
     ASSERT_TRUE(net.getMainGraph());
@@ -714,8 +715,9 @@ static void checkAttentionFusesWithMissingBias(const std::string& name, int nfus
     Mat out = net.forward();
 
     EXPECT_EQ(nfused, fusedCount(net, "Attention")) << name;
-    normAssert(blobFromNPY(findDataFile("dnn/onnx/data/output_" + name + ".npy")), out,
-               name.c_str());
+    if (checkOutput)
+        normAssert(blobFromNPY(findDataFile("dnn/onnx/data/output_" + name + ".npy")), out,
+                   name.c_str());
 }
 
 TEST(Fusion, AttentionWithoutProjectionBias)
@@ -1386,6 +1388,18 @@ TEST(Fusion, SplitAndConcatInBlockLayoutWithZeroBatch)
     EXPECT_EQ(MatShape({0, 32, 5, 24}), outs[2].shape());
     EXPECT_EQ(MatShape({0, 32, 10, 12}), outs[3].shape());
     EXPECT_EQ(2, fusedCount(net, "TransformLayout"));
+}
+
+TEST(Fusion, AttentionDivOperandOrderAndScaleGuards)
+{
+    checkAttentionFusesWithMissingBias("attention_reciprocal_div", 0);
+    checkAttentionFusesWithMissingBias("attention_forward_div", 1);
+    checkAttentionFusesWithMissingBias("attention_zero_div", 0, false);
+    checkAttentionFusesWithMissingBias("attention_vit_valid_mul", 1);
+    checkAttentionFusesWithMissingBias("attention_vit_zero_mul", 0);
+    checkAttentionFusesWithMissingBias("attention_vit_underflow_mul", 0);
+    checkAttentionFusesWithMissingBias("attention_vit_nan_mul", 0, false);
+    checkAttentionFusesWithMissingBias("attention_runtime_qk_div_wrong_order", 0);
 }
 
 }} // namespace opencv_test
