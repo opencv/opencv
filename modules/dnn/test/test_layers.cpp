@@ -3628,6 +3628,178 @@ TEST_P(Layer_Test_Resize, tf_crop_and_resize_bilinear_edge)
         EXPECT_FLOAT_EQ(ref[i], out.ptr<float>()[i]) << "i=" << i;
 }
 
+TEST_P(Layer_Test_Resize, tf_crop_and_resize_cubic_in_bounds)
+{
+    int backendId = get<0>(GetParam());
+    int targetId = get<1>(GetParam());
+    if (backendId != DNN_BACKEND_OPENCV)
+        throw SkipTestException("Resize2 layer is implemented for the OpenCV backend only");
+
+    // All output coordinates for default ROI [0, 0, 1, 1] lie in [0, 3], so cubic
+    // interpolation must not mark border pixels out of bounds just because outer kernel
+    // taps fall outside [0, inLen - 1].
+    Mat inp(std::vector<int>{1, 1, 4, 4}, CV_32F, Scalar::all(1.f));
+    for (int excludeOutside : {0, 1})
+    {
+        LayerParams lp;
+        lp.type = "Resize2";
+        lp.name = "testLayer";
+        lp.set("height", 5);
+        lp.set("width", 5);
+        lp.set("interpolation", "cubic");
+        lp.set("coordinate_transformation_mode", "tf_crop_and_resize");
+        lp.set("exclude_outside", excludeOutside != 0);
+        lp.set("extrapolation_value", -1.f);
+
+        Net net;
+        net.addLayerToPrev(lp.name, lp.type, lp);
+        net.setInput(inp);
+        net.setPreferableBackend(backendId);
+        net.setPreferableTarget(targetId);
+        Mat out = net.forward();
+
+        ASSERT_EQ(25, (int)out.total());
+        for (int i = 0; i < 25; ++i)
+            EXPECT_NEAR(1.f, out.ptr<float>()[i], 1e-5f)
+                << "excludeOutside=" << excludeOutside << " i=" << i;
+    }
+
+    // Coordinates strictly outside [0, inLen - 1] must still receive extrapolation_value.
+    {
+        LayerParams lp;
+        lp.type = "Resize2";
+        lp.name = "testLayer";
+        lp.set("height", 3);
+        lp.set("width", 3);
+        lp.set("interpolation", "cubic");
+        lp.set("coordinate_transformation_mode", "tf_crop_and_resize");
+        lp.set("y1", -0.5f);
+        lp.set("x1", -0.5f);
+        lp.set("y2", 1.5f);
+        lp.set("x2", 1.5f);
+        lp.set("extrapolation_value", -2.f);
+
+        Net net;
+        net.addLayerToPrev(lp.name, lp.type, lp);
+        net.setInput(inp);
+        net.setPreferableBackend(backendId);
+        net.setPreferableTarget(targetId);
+        Mat out = net.forward();
+
+        ASSERT_EQ(9, (int)out.total());
+        for (int i = 0; i < 9; ++i)
+            EXPECT_NEAR(i == 4 ? 1.f : -2.f, out.ptr<float>()[i], 1e-5f) << "i=" << i;
+    }
+}
+
+TEST_P(Layer_Test_Resize, tf_crop_and_resize_same_size_and_nonunit_scale)
+{
+    int backendId = get<0>(GetParam());
+    int targetId = get<1>(GetParam());
+    if (backendId != DNN_BACKEND_OPENCV)
+        throw SkipTestException("Resize2 layer is implemented for the OpenCV backend only");
+
+    Mat inp(std::vector<int>{1, 1, 4, 4}, CV_32F);
+    for (int i = 0; i < 16; ++i)
+        inp.ptr<float>()[i] = (float)i;
+
+    // Cropping [1..2] x [1..2] into the same 4x4 spatial shape must not take the
+    // identity copy shortcut and must honor static ROI parameters y1/x1/y2/x2.
+    {
+        LayerParams lp;
+        lp.type = "Resize2";
+        lp.name = "testLayer";
+        lp.set("height", 4);
+        lp.set("width", 4);
+        lp.set("interpolation", "bilinear");
+        lp.set("coordinate_transformation_mode", "tf_crop_and_resize");
+        lp.set("y1", 1.f / 3.f);
+        lp.set("x1", 1.f / 3.f);
+        lp.set("y2", 2.f / 3.f);
+        lp.set("x2", 2.f / 3.f);
+
+        Net net;
+        net.addLayerToPrev(lp.name, lp.type, lp);
+        net.setInput(inp);
+        net.setPreferableBackend(backendId);
+        net.setPreferableTarget(targetId);
+        Mat out = net.forward();
+
+        const float tol = (targetId == DNN_TARGET_CPU_FP16) ? 1e-2f : 1e-4f;
+        ASSERT_EQ(16, (int)out.total());
+        const float* o = out.ptr<float>();
+        for (int y = 0; y < 4; ++y)
+            for (int x = 0; x < 4; ++x)
+            {
+                float sy = 1.f + float(y) / 3.f;
+                float sx = 1.f + float(x) / 3.f;
+                EXPECT_NEAR(sy * 4.f + sx, o[y * 4 + x], tol) << "y=" << y << " x=" << x;
+            }
+    }
+
+    // Non-unit scale whose floored output matches input size (floor(4 * 1.1) == 4)
+    // still steps by 1/scale and must not take the identity copy shortcut.
+    {
+        LayerParams lp;
+        lp.type = "Resize2";
+        lp.name = "testLayer";
+        lp.set("zoom_factor_y", 1.1f);
+        lp.set("zoom_factor_x", 1.1f);
+        lp.set("interpolation", "bilinear");
+        lp.set("coordinate_transformation_mode", "asymmetric");
+
+        Net net;
+        net.addLayerToPrev(lp.name, lp.type, lp);
+        net.setInput(inp);
+        net.setPreferableBackend(backendId);
+        net.setPreferableTarget(targetId);
+        Mat out = net.forward();
+
+        const float tol = (targetId == DNN_TARGET_CPU_FP16) ? 1e-2f : 1e-4f;
+        ASSERT_EQ(16, (int)out.total());
+        const float* o = out.ptr<float>();
+        for (int y = 0; y < 4; ++y)
+            for (int x = 0; x < 4; ++x)
+            {
+                float sy = float(y) / 1.1f;
+                float sx = float(x) / 1.1f;
+                EXPECT_NEAR(sy * 4.f + sx, o[y * 4 + x], tol) << "y=" << y << " x=" << x;
+            }
+    }
+}
+
+TEST(Layer_Test_Resize2, antialias_declines_block_layout)
+{
+    // resizeAntialias only handles 4D NCHW tensors, so getLayouts() must decline
+    // DATA_LAYOUT_BLOCK when antialias=1 instead of letting forward() skip antialiasing.
+    for (const char* interp : {"bilinear", "opencv_linear", "cubic"})
+    {
+        LayerParams lp;
+        lp.set("interpolation", interp);
+        lp.set("zoom_factor_y", 0.5f);
+        lp.set("zoom_factor_x", 0.5f);
+        lp.set("antialias", 1);
+        Ptr<Layer> layer = LayerFactory::createLayerInstance("Resize2", lp);
+
+        std::vector<DataLayout> desiredInputs, outputs;
+        layer->getLayouts(std::vector<DataLayout>(1, DATA_LAYOUT_BLOCK), desiredInputs, 1, outputs);
+        ASSERT_EQ(1u, desiredInputs.size()) << interp;
+        ASSERT_EQ(1u, outputs.size()) << interp;
+        EXPECT_EQ(DATA_LAYOUT_NCHW, desiredInputs[0]) << interp;
+        EXPECT_EQ(DATA_LAYOUT_UNKNOWN, outputs[0]) << interp;
+
+        lp.set("antialias", 0);
+        Ptr<Layer> plainLayer = LayerFactory::createLayerInstance("Resize2", lp);
+        desiredInputs.clear();
+        outputs.clear();
+        plainLayer->getLayouts(std::vector<DataLayout>(1, DATA_LAYOUT_BLOCK), desiredInputs, 1, outputs);
+        ASSERT_EQ(1u, desiredInputs.size()) << interp;
+        ASSERT_EQ(1u, outputs.size()) << interp;
+        EXPECT_EQ(DATA_LAYOUT_BLOCK, desiredInputs[0]) << interp;
+        EXPECT_EQ(DATA_LAYOUT_BLOCK, outputs[0]) << interp;
+    }
+}
+
 INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_Resize, dnnBackendsAndTargets());
 
 struct Layer_Test_Slice : public testing::TestWithParam<tuple<Backend, Target> >
