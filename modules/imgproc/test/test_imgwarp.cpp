@@ -2063,5 +2063,121 @@ INSTANTIATE_TEST_CASE_P(/**/, Imgproc_WarpThreadCount, testing::Combine(
     testing::Values((int)WARP_OP_REMAP, (int)WARP_OP_AFFINE, (int)WARP_OP_PERSPECTIVE),
     testing::Values((int)INTER_NEAREST, (int)INTER_LINEAR)));
 
+enum { PARITY_AFFINE, PARITY_PERSPECTIVE, PARITY_REMAP, PARITY_REMAP_INTERLEAVED, PARITY_REMAP_RELATIVE, PARITY_REMAP_NONFINITE };
+
+typedef testing::TestWithParam<tuple<perf::MatDepth, int, int, int>> Imgproc_WarpLinear_ChannelParity;
+
+// A channel must get the same value whatever the channel count of the image.
+TEST_P(Imgproc_WarpLinear_ChannelParity, matches_3_channels)
+{
+    const int depth = get<0>(GetParam()), cn = get<1>(GetParam());
+    const int transform = get<2>(GetParam()), borderType = get<3>(GetParam());
+    const Size ssize(83, 67), dsize(79, 41);
+    const double borderValue[] = {10, 20, 30, 40};
+
+    Mat map1(dsize, CV_32FC1), map2(dsize, CV_32FC1);
+    for (int y = 0; y < dsize.height; y++)
+    {
+        for (int x = 0; x < dsize.width; x++)
+        {
+            const bool relative = transform == PARITY_REMAP_RELATIVE;
+            map1.at<float>(y, x) = 0.93f*x + 0.12f*y - 20.3f - (relative ? x : 0);
+            map2.at<float>(y, x) = -0.08f*x + 1.07f*y - 12.1f - (relative ? y : 0);
+        }
+    }
+    if (transform == PARITY_REMAP_NONFINITE)
+    {
+        const float bad[] = {std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(),
+                             -std::numeric_limits<float>::infinity(), 1e10f, -1e10f};
+        for (int i = 0; i < (int)map1.total(); i += 7)
+            (i % 2 ? map1 : map2).at<float>(i) = bad[i % 5];
+    }
+    Mat interleaved;
+    merge(std::vector<Mat>{map1, map2}, interleaved);
+
+    auto warp = [&](const Mat& src, Mat& dst, const Scalar& border) {
+        const Matx23d affine(0.93, 0.12, -20.3, -0.08, 1.07, -12.1);
+        const Matx33d perspective(0.93, 0.12, -20.3, -0.08, 1.07, -12.1, 1e-3, -5e-4, 1);
+        if (transform == PARITY_AFFINE)
+            warpAffine(src, dst, affine, dsize, INTER_LINEAR | WARP_INVERSE_MAP, borderType, border);
+        else if (transform == PARITY_PERSPECTIVE)
+            warpPerspective(src, dst, perspective, dsize, INTER_LINEAR | WARP_INVERSE_MAP, borderType, border);
+        else if (transform == PARITY_REMAP_INTERLEAVED)
+            remap(src, dst, interleaved, noArray(), INTER_LINEAR, borderType, border);
+        else
+            remap(src, dst, map1, map2,
+                  INTER_LINEAR | (transform == PARITY_REMAP_RELATIVE ? (int)WARP_RELATIVE_MAP : 0), borderType, border);
+    };
+
+    RNG& rng = theRNG();
+    std::vector<Mat> planes(cn), backgrounds(cn);
+    for (int c = 0; c < cn; c++)
+    {
+        planes[c].create(ssize, depth);
+        backgrounds[c].create(dsize, depth);
+        rng.fill(planes[c], RNG::UNIFORM, 0, 256);
+        rng.fill(backgrounds[c], RNG::UNIFORM, 0, 256);
+    }
+
+    // Submatrices check that the row step is respected.
+    Mat bigSrc(ssize.height + 2, ssize.width + 3, CV_MAKETYPE(depth, cn));
+    Mat bigDst(dsize.height + 2, dsize.width + 3, CV_MAKETYPE(depth, cn));
+    Mat src = bigSrc(Rect(Point(1, 1), ssize)), dst = bigDst(Rect(Point(1, 1), dsize));
+    merge(planes, src);
+    merge(backgrounds, dst);
+
+    // these HALs take over some warps and round integer types differently by one
+    const std::string info = getBuildInformation();
+    const size_t hal = info.find("Custom HAL:");
+    const std::string hals = hal == std::string::npos ? "" : info.substr(hal, info.find('\n', hal) - hal);
+    const bool warpHAL = hals.find("KleidiCV") != std::string::npos || hals.find("fastcv") != std::string::npos ||
+                         hals.find("ndsrvp") != std::string::npos;
+    // NaN and huge coordinates: the HALs that take over the 3 channel reference treat them
+    // their own way. Its BORDER_REPLICATE returns the edge pixel for them on x86, where the
+    // conversion to int does not saturate
+    if (transform == PARITY_REMAP_NONFINITE)
+    {
+        if (warpHAL)
+            throw SkipTestException("the reference comes from a HAL");
+#if !(defined(__x86_64__) || defined(_M_X64))
+        if (borderType == BORDER_REPLICATE)
+            throw SkipTestException("no reference for non-finite coordinates");
+#endif
+    }
+    const double tolerance = warpHAL && depth != CV_32F ? 1 : 0;
+
+    const bool useIPP = cv::ipp::useIPP();
+    cv::ipp::setUseIPP(false);
+
+    // borderValue repeats every four channels
+    warp(src, dst, Scalar(borderValue[0], borderValue[1], borderValue[2], borderValue[3]));
+
+    for (int c = 0; c < cn; c++)
+    {
+        Mat src3, expected3, expected, actual;
+        merge(std::vector<Mat>(3, planes[c]), src3);
+        merge(std::vector<Mat>(3, backgrounds[c]), expected3);
+        warp(src3, expected3, Scalar::all(borderValue[c & 3]));
+        extractChannel(expected3, expected, 0);
+        extractChannel(dst, actual, c);
+        if (depth == CV_32F)
+        {
+            patchNaNs(expected, -1);
+            patchNaNs(actual, -1);
+        }
+        EXPECT_LE(cvtest::norm(actual, expected, NORM_INF), tolerance) << "channel " << c;
+    }
+    cv::ipp::setUseIPP(useIPP);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Imgproc_WarpLinear_ChannelParity, testing::Combine(
+    testing::Values(CV_8U, CV_16U, CV_32F),
+    testing::Values(2, 4, 5, 9, 12, 17, 27, 33, 40),
+    testing::Values((int)PARITY_AFFINE, (int)PARITY_PERSPECTIVE, (int)PARITY_REMAP,
+                    (int)PARITY_REMAP_INTERLEAVED, (int)PARITY_REMAP_RELATIVE,
+                    (int)PARITY_REMAP_NONFINITE),
+    testing::Values((int)BORDER_CONSTANT, (int)BORDER_REPLICATE, (int)BORDER_REFLECT,
+                    (int)BORDER_REFLECT_101, (int)BORDER_WRAP, (int)BORDER_TRANSPARENT)));
+
 }} // namespace
 /* End of file. */
