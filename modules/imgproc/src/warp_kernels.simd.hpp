@@ -51,7 +51,41 @@
     v_int32 src_ix0 = v_round(src_x0), src_iy0 = v_round(src_y0); \
     v_int32 src_ix1 = v_round(src_x1), src_iy1 = v_round(src_y1); \
 
+// Half-precision warps sanitize coordinates that cannot be floored safely (NaN, infinity, beyond int range).
+// The invoker's source element type selects it, so no local flag shadows a namespace-scope one.
+// decltype(*src_data), not decltype(src_data): MSVC's default lambda processor reports a captured
+// pointer as a reference type, which silently disabled the sanitization on Windows.
+#define CV_WARP_SANITIZE_COORDS_ENABLED \
+    std::is_same_v<std::decay_t<decltype(*src_data)>, hfloat>
+#define CV_WARP_VECTOR_SANITIZE_COORDS() \
+    if constexpr (CV_WARP_SANITIZE_COORDS_ENABLED) { \
+        const v_float32 coord_limit = vx_setall_f32(2147483648.f); \
+        v_float32 coord_ok = v_and(v_and(v_lt(v_abs(src_x0), coord_limit), v_lt(v_abs(src_y0), coord_limit)), \
+                                  v_and(v_lt(v_abs(src_x1), coord_limit), v_lt(v_abs(src_y1), coord_limit))); \
+        if (!v_check_all(coord_ok)) { \
+            float coord_x[max_uf], coord_y[max_uf]; \
+            vx_store(coord_x, src_x0); \
+            vx_store(coord_x + vlanes_32, src_x1); \
+            vx_store(coord_y, src_y0); \
+            vx_store(coord_y + vlanes_32, src_y1); \
+            for (int k = 0; k < uf; k++) { \
+                coord_x[k] = warpSanitizeCoordinate(coord_x[k], srccols, border_type); \
+                coord_y[k] = warpSanitizeCoordinate(coord_y[k], srcrows, border_type); \
+            } \
+            src_x0 = vx_load(coord_x); \
+            src_x1 = vx_load(coord_x + vlanes_32); \
+            src_y0 = vx_load(coord_y); \
+            src_y1 = vx_load(coord_y + vlanes_32); \
+        } \
+    }
+#define CV_WARP_SCALAR_SANITIZE_COORDS() \
+    if constexpr (CV_WARP_SANITIZE_COORDS_ENABLED) { \
+        sx = warpSanitizeCoordinate(sx, srccols, border_type); \
+        sy = warpSanitizeCoordinate(sy, srcrows, border_type); \
+    }
+
 #define CV_WARP_VECTOR_COMPUTE_MAPPED_COORD(INTER, CN) \
+    CV_WARP_VECTOR_SANITIZE_COORDS() \
     CV_WARP_VECTOR_##INTER##_COMPUTE_COORD() \
     v_uint32 mask_0 = v_lt(v_reinterpret_as_u32(src_ix0), inner_scols), \
              mask_1 = v_lt(v_reinterpret_as_u32(src_ix1), inner_scols); \
@@ -112,7 +146,36 @@
 namespace cv{
 CV_CPU_OPTIMIZATION_NAMESPACE_BEGIN
 
+#ifndef CV_CPU_OPTIMIZATION_DECLARATIONS_ONLY
+static inline double warpBorderPeriod(int size, int border_type)
+{
+    const int delta = (border_type == BORDER_REFLECT_101);
+    return border_type == BORDER_WRAP ? double(size) : 2.*std::max(size - delta, 1);
+}
+
+// Maps a coordinate that cannot be floored safely to one with the same border behavior.
+// Coordinates beyond the image are outside for constant borders; otherwise the value is
+// reduced modulo the period of the border mode, which keeps floats beyond 2^24 exact.
+static inline float warpSanitizeCoordinate(float v, int size, int border_type)
+{
+    if (std::fabs(v) < 2147483648.f)
+        return v;
+    if (border_type == BORDER_CONSTANT || border_type == BORDER_TRANSPARENT)
+        return -2.f;
+    if (std::isnan(v))
+        return 0.f;
+    if (border_type == BORDER_REPLICATE)
+        return v > 0 ? float(size) : 0.f;
+    if (std::isinf(v))
+        return 0.f;
+    return float(std::fmod(double(v), warpBorderPeriod(size, border_type)));
+}
+#endif
+
 ImgWarpFunc getBicubicWarpFunc_(int type);
+ImgWarpFunc getBilinearHalfWarpFunc_();
+RemapBilinearHalfFunc getRemapBilinearHalf_(int cn, bool relative);
+RemapLanczosHalfFunc getRemapLanczosHalf_(int cn);
 
 void warpAffineNearestInvoker_8UC1(const uint8_t *src_data, size_t src_step, int src_rows, int src_cols,
                                    uint8_t *dst_data, size_t dst_step, int dst_rows, int dst_cols,
@@ -230,11 +293,17 @@ void warpAffineLinearInvoker_16UC4(const uint16_t *src_data, size_t src_step, in
 void warpAffineLinearInvoker_32FC1(const float *src_data, size_t src_step, int src_rows, int src_cols,
                                   float *dst_data, size_t dst_step, int dst_rows, int dst_cols,
                                   const double M[6], int border_type, const double border_value[4]);
+void warpAffineLinearInvoker_16FC1(const hfloat *src_data, size_t src_step, int src_rows, int src_cols,
+                                  hfloat *dst_data, size_t dst_step, int dst_rows, int dst_cols,
+                                  const double M[6], int border_type, const double border_value[4]);
 void warpAffineLinearInvoker_32FC3(const float *src_data, size_t src_step, int src_rows, int src_cols,
                                   float *dst_data, size_t dst_step, int dst_rows, int dst_cols,
                                   const double M[6], int border_type, const double border_value[4]);
 void warpAffineLinearInvoker_32FC4(const float *src_data, size_t src_step, int src_rows, int src_cols,
                                   float *dst_data, size_t dst_step, int dst_rows, int dst_cols,
+                                  const double M[6], int border_type, const double border_value[4]);
+void warpAffineLinearInvoker_16FC4(const hfloat *src_data, size_t src_step, int src_rows, int src_cols,
+                                  hfloat *dst_data, size_t dst_step, int dst_rows, int dst_cols,
                                   const double M[6], int border_type, const double border_value[4]);
 // Approximate branch that uses FP16 intrinsics if possible
 void warpAffineLinearApproxInvoker_8UC1(const uint8_t *src_data, size_t src_step, int src_rows, int src_cols,
@@ -268,11 +337,17 @@ void warpPerspectiveLinearInvoker_16UC4(const uint16_t *src_data, size_t src_ste
 void warpPerspectiveLinearInvoker_32FC1(const float *src_data, size_t src_step, int src_rows, int src_cols,
                                         float *dst_data, size_t dst_step, int dst_rows, int dst_cols,
                                         const double M[9], int border_type, const double border_value[4]);
+void warpPerspectiveLinearInvoker_16FC1(const hfloat *src_data, size_t src_step, int src_rows, int src_cols,
+                                        hfloat *dst_data, size_t dst_step, int dst_rows, int dst_cols,
+                                        const double M[9], int border_type, const double border_value[4]);
 void warpPerspectiveLinearInvoker_32FC3(const float *src_data, size_t src_step, int src_rows, int src_cols,
                                         float *dst_data, size_t dst_step, int dst_rows, int dst_cols,
                                         const double M[9], int border_type, const double border_value[4]);
 void warpPerspectiveLinearInvoker_32FC4(const float *src_data, size_t src_step, int src_rows, int src_cols,
                                         float *dst_data, size_t dst_step, int dst_rows, int dst_cols,
+                                        const double M[9], int border_type, const double border_value[4]);
+void warpPerspectiveLinearInvoker_16FC4(const hfloat *src_data, size_t src_step, int src_rows, int src_cols,
+                                        hfloat *dst_data, size_t dst_step, int dst_rows, int dst_cols,
                                         const double M[9], int border_type, const double border_value[4]);
 // Approximate branch that uses FP16 intrinsics if possible
 void warpPerspectiveLinearApproxInvoker_8UC1(const uint8_t *src_data, size_t src_step, int src_rows, int src_cols,
@@ -313,12 +388,20 @@ void remapLinearInvoker_32FC1(const float *src_data, size_t src_step, int src_ro
                               float *dst_data, size_t dst_step, int dst_rows, int dst_cols,
                               int border_type, const double border_value[4],
                               const float *map1_data, size_t map1_step, const float *map2_data, size_t map2_step, bool is_relative);
+void remapLinearInvoker_16FC1(const hfloat *src_data, size_t src_step, int src_rows, int src_cols,
+                              hfloat *dst_data, size_t dst_step, int dst_rows, int dst_cols,
+                              int border_type, const double border_value[4],
+                              const float *map1_data, size_t map1_step, const float *map2_data, size_t map2_step, bool is_relative);
 void remapLinearInvoker_32FC3(const float *src_data, size_t src_step, int src_rows, int src_cols,
                               float *dst_data, size_t dst_step, int dst_rows, int dst_cols,
                               int border_type, const double border_value[4],
                               const float *map1_data, size_t map1_step, const float *map2_data, size_t map2_step, bool is_relative);
 void remapLinearInvoker_32FC4(const float *src_data, size_t src_step, int src_rows, int src_cols,
                               float *dst_data, size_t dst_step, int dst_rows, int dst_cols,
+                              int border_type, const double border_value[4],
+                              const float *map1_data, size_t map1_step, const float *map2_data, size_t map2_step, bool is_relative);
+void remapLinearInvoker_16FC4(const hfloat *src_data, size_t src_step, int src_rows, int src_cols,
+                              hfloat *dst_data, size_t dst_step, int dst_rows, int dst_cols,
                               int border_type, const double border_value[4],
                               const float *map1_data, size_t map1_step, const float *map2_data, size_t map2_step, bool is_relative);
 // Approximate branch that uses FP16 intrinsics if possible
@@ -3712,26 +3795,104 @@ void warpAffineLinearInvoker_16UC4(const uint16_t *src_data, size_t src_step, in
     parallel_for_(Range(0, dst_rows), worker);
 }
 
-void warpAffineLinearInvoker_32FC1(const float *src_data, size_t src_step, int src_rows, int src_cols,
-                                  float *dst_data, size_t dst_step, int dst_rows, int dst_cols,
+#if CV_SIMD128 && CV_FP16 && (CV_NEON || CV_AVX2)
+// The two adjacent samples of one row of a one-channel footprint.
+static inline uint32_t loadHalfPair(const hfloat* src)
+{
+    uint32_t pair;
+    std::memcpy(&pair, src, sizeof(pair));
+    return pair;
+}
+
+// Loads one vector of left samples and one of right samples, one pair per destination pixel.
+static inline void loadHalfColumns(const hfloat* src, const int32_t* addr, v_float32& left, v_float32& right)
+{
+#if CV_AVX2
+    const __m256i pairs = _mm256_i32gather_epi32(reinterpret_cast<const int*>(src),
+                                                 _mm256_loadu_si256(reinterpret_cast<const __m256i*>(addr)), 2);
+    const __m256i split = _mm256_shuffle_epi8(pairs, _mm256_setr_epi8(
+        0, 1, 4, 5, 8, 9, 12, 13, 2, 3, 6, 7, 10, 11, 14, 15, 0, 1, 4, 5, 8, 9, 12, 13, 2, 3, 6, 7, 10, 11, 14, 15));
+    const __m256i columns = _mm256_permute4x64_epi64(split, _MM_SHUFFLE(3, 1, 2, 0));
+    left = v_float32(_mm256_cvtph_ps(_mm256_castsi256_si128(columns)));
+    right = v_float32(_mm256_cvtph_ps(_mm256_extracti128_si256(columns, 1)));
+#else
+    uint32x4_t pairs = vdupq_n_u32(loadHalfPair(src + addr[0]));
+    pairs = vsetq_lane_u32(loadHalfPair(src + addr[1]), pairs, 1);
+    pairs = vsetq_lane_u32(loadHalfPair(src + addr[2]), pairs, 2);
+    pairs = vsetq_lane_u32(loadHalfPair(src + addr[3]), pairs, 3);
+    const uint16x8_t samples = vreinterpretq_u16_u32(pairs);
+    const uint16x4x2_t columns = vuzp_u16(vget_low_u16(samples), vget_high_u16(samples));
+    left = v_float32(vcvt_f32_f16(vreinterpret_f16_u16(columns.val[0])));
+    right = v_float32(vcvt_f32_f16(vreinterpret_f16_u16(columns.val[1])));
+#endif
+}
+
+// Fills the four tap planes of a one-channel block whose footprints are all inside the source.
+static inline void warpLinearInteriorTapsC1(const hfloat* src, size_t srcstep, const int32_t* addr,
+                                            float* pixbuf, int count)
+{
+    const int lanes = VTraits<v_float32>::vlanes();
+    for (int i = 0; i < count; i += lanes)
+    {
+        v_float32 topLeft, topRight, bottomLeft, bottomRight;
+        loadHalfColumns(src, addr + i, topLeft, topRight);
+        loadHalfColumns(src + srcstep, addr + i, bottomLeft, bottomRight);
+        vx_store(pixbuf + i, topLeft);
+        vx_store(pixbuf + i + count, topRight);
+        vx_store(pixbuf + i + count*2, bottomLeft);
+        vx_store(pixbuf + i + count*3, bottomRight);
+    }
+}
+
+// Transposes the four samples that one row of each cubic footprint contributes into four tap vectors.
+static inline void loadHalfCubicRow(const uchar* row, const int32_t* offsets, v_float32 (&taps)[4])
+{
+    v_float32 pixels[4];
+    for (int k = 0; k < 4; ++k)
+    {
+#if CV_AVX2
+        pixels[k] = v_float32(_mm256_cvtph_ps(_mm_unpacklo_epi64(
+            _mm_loadl_epi64(reinterpret_cast<const __m128i*>(row + offsets[k])),
+            _mm_loadl_epi64(reinterpret_cast<const __m128i*>(row + offsets[k + 4])))));
+#else
+        pixels[k] = loadBilinearFourHalf(reinterpret_cast<const hfloat*>(row + offsets[k]));
+#endif
+    }
+    v_transpose4x4(pixels[0], pixels[1], pixels[2], pixels[3], taps[0], taps[1], taps[2], taps[3]);
+}
+#endif
+
+#if CV_SIMD128 && CV_FP16 && (CV_NEON || CV_AVX2)
+#define CV_WARP_LINEAR_INTERIOR_C1() \
+    if constexpr (std::is_same_v<T, hfloat>) { \
+        warpLinearInteriorTapsC1(src, srcstep, addr, pixbuf, uf); \
+    } else { \
+        CV_WARP_VECTOR_SHUFFLE_ALLWITHIN_FT(LINEAR, C1); \
+    }
+#else
+#define CV_WARP_LINEAR_INTERIOR_C1() CV_WARP_VECTOR_SHUFFLE_ALLWITHIN_FT(LINEAR, C1)
+#endif
+
+template<typename T>
+static void warpAffineLinearInvokerFT_C1(const T *src_data, size_t src_step, int src_rows, int src_cols,
+                                  T *dst_data, size_t dst_step, int dst_rows, int dst_cols,
                                   const double dM[6], int border_type, const double border_value[4]) {
     auto worker = [&](const Range &r) {
         CV_INSTRUMENT_REGION();
-
         const auto *src = src_data;
         auto *dst = dst_data;
-        size_t srcstep = src_step/sizeof(float), dststep = dst_step/sizeof(float);
+        size_t srcstep = src_step/sizeof(T), dststep = dst_step/sizeof(T);
         int srccols = src_cols, srcrows = src_rows;
         int dstcols = dst_cols;
         float M[6];
         for (int i = 0; i < 6; i++) {
             M[i] = static_cast<float>(dM[i]);
         }
-        float bval[] = {
-            saturate_cast<float>(border_value[0]),
-            saturate_cast<float>(border_value[1]),
-            saturate_cast<float>(border_value[2]),
-            saturate_cast<float>(border_value[3]),
+        T bval[] = {
+            saturate_cast<T>(border_value[0]),
+            saturate_cast<T>(border_value[1]),
+            saturate_cast<T>(border_value[2]),
+            saturate_cast<T>(border_value[3]),
         };
         int border_type_x = border_type != BORDER_CONSTANT &&
                             border_type != BORDER_TRANSPARENT &&
@@ -3771,7 +3932,7 @@ void warpAffineLinearInvoker_32FC1(const float *src_data, size_t src_step, int s
 #endif
 
         for (int y = r.start; y < r.end; y++) {
-            float* dstptr = dst + y*dststep;
+            T* dstptr = dst + y*dststep;
             int x = 0;
 
 #if (CV_SIMD || CV_SIMD_SCALABLE)
@@ -3780,13 +3941,13 @@ void warpAffineLinearInvoker_32FC1(const float *src_data, size_t src_step, int s
                 // [TODO] apply halide trick
                 CV_WARPAFFINE_VECTOR_COMPUTE_MAPPED_COORD2(LINEAR, C1);
                 if (v_reduce_min(inner_mask) != 0) {
-                    CV_WARP_VECTOR_SHUFFLE_ALLWITHIN(LINEAR, C1, 32F);
+                    CV_WARP_LINEAR_INTERIOR_C1();
                 } else {
-                    CV_WARP_VECTOR_SHUFFLE_NOTALLWITHIN(LINEAR, C1, 32F);
+                    CV_WARP_VECTOR_SHUFFLE_NOTALLWITHIN(LINEAR, C1, FT);
                 }
                 CV_WARP_VECTOR_INTER_LOAD(LINEAR, C1, 32F, 32F);
                 CV_WARP_LINEAR_VECTOR_INTER_CALC_F32(C1);
-                CV_WARP_LINEAR_VECTOR_INTER_STORE_F32F32(C1);
+                CV_WARP_LINEAR_VECTOR_INTER_STORE_F32FT(C1);
             }
 #endif // (CV_SIMD || CV_SIMD_SCALABLE)
 
@@ -3794,13 +3955,26 @@ void warpAffineLinearInvoker_32FC1(const float *src_data, size_t src_step, int s
                 float sx = x*M[0] + y*M[1] + M[2];
                 float sy = x*M[3] + y*M[4] + M[5];
 
-                CV_WARP_SCALAR_SHUFFLE(LINEAR, C1, 32F);
+                CV_WARP_SCALAR_SANITIZE_COORDS();
+                CV_WARP_SCALAR_SHUFFLE(LINEAR, C1, FT);
                 CV_WARP_SCALAR_LINEAR_INTER_CALC_F32(C1);
-                CV_WARP_SCALAR_STORE(LINEAR, C1, 32F);
+                CV_WARP_SCALAR_STORE(LINEAR, C1, FT);
             }
         }
     };
     parallel_for_(Range(0, dst_rows), worker);
+}
+
+void warpAffineLinearInvoker_32FC1(const float *src_data, size_t src_step, int src_rows, int src_cols,
+                                  float *dst_data, size_t dst_step, int dst_rows, int dst_cols,
+                                  const double dM[6], int border_type, const double border_value[4]) {
+    warpAffineLinearInvokerFT_C1<float>(src_data, src_step, src_rows, src_cols, dst_data, dst_step, dst_rows, dst_cols, dM, border_type, border_value);
+}
+
+void warpAffineLinearInvoker_16FC1(const hfloat *src_data, size_t src_step, int src_rows, int src_cols,
+                                  hfloat *dst_data, size_t dst_step, int dst_rows, int dst_cols,
+                                  const double dM[6], int border_type, const double border_value[4]) {
+    warpAffineLinearInvokerFT_C1<hfloat>(src_data, src_step, src_rows, src_cols, dst_data, dst_step, dst_rows, dst_cols, dM, border_type, border_value);
 }
 
 void warpAffineLinearInvoker_32FC3(const float *src_data, size_t src_step, int src_rows, int src_cols,
@@ -3900,26 +4074,44 @@ void warpAffineLinearInvoker_32FC3(const float *src_data, size_t src_step, int s
     parallel_for_(Range(0, dst_rows), worker);
 }
 
-void warpAffineLinearInvoker_32FC4(const float *src_data, size_t src_step, int src_rows, int src_cols,
-                                  float *dst_data, size_t dst_step, int dst_rows, int dst_cols,
+#if CV_SIMD128 && CV_FP16 && (CV_NEON || CV_AVX2)
+// RGBA pixels whose four taps are inside the image: one register per tap, no gather buffer.
+static inline void warpLinearInteriorC4(const hfloat* src, size_t srcstep, const int32_t* addr,
+                                        const float* alpha, const float* beta, hfloat* dst, int count)
+{
+    for (int i = 0; i < count; ++i)
+    {
+        const hfloat* top = src + addr[i];
+        const hfloat* bottom = top + srcstep;
+        const v_float32x4 ax = v_setall_f32(alpha[i]);
+        const v_float32x4 p00 = loadBilinearFourHalf(top), p10 = loadBilinearFourHalf(bottom);
+        const v_float32x4 upper = v_fma(ax, v_sub(loadBilinearFourHalf(top + 4), p00), p00);
+        const v_float32x4 lower = v_fma(ax, v_sub(loadBilinearFourHalf(bottom + 4), p10), p10);
+        v_pack_store(dst + 4*i, v_fma(v_setall_f32(beta[i]), v_sub(lower, upper), upper));
+    }
+}
+#endif
+
+template<typename T>
+static void warpAffineLinearInvokerFT_C4(const T *src_data, size_t src_step, int src_rows, int src_cols,
+                                  T *dst_data, size_t dst_step, int dst_rows, int dst_cols,
                                   const double dM[6], int border_type, const double border_value[4]) {
     auto worker = [&](const Range &r) {
         CV_INSTRUMENT_REGION();
-
         const auto *src = src_data;
         auto *dst = dst_data;
-        size_t srcstep = src_step/sizeof(float), dststep = dst_step/sizeof(float);
+        size_t srcstep = src_step/sizeof(T), dststep = dst_step/sizeof(T);
         int srccols = src_cols, srcrows = src_rows;
         int dstcols = dst_cols;
         float M[6];
         for (int i = 0; i < 6; i++) {
             M[i] = static_cast<float>(dM[i]);
         }
-        float bval[] = {
-            saturate_cast<float>(border_value[0]),
-            saturate_cast<float>(border_value[1]),
-            saturate_cast<float>(border_value[2]),
-            saturate_cast<float>(border_value[3]),
+        T bval[] = {
+            saturate_cast<T>(border_value[0]),
+            saturate_cast<T>(border_value[1]),
+            saturate_cast<T>(border_value[2]),
+            saturate_cast<T>(border_value[3]),
         };
         int border_type_x = border_type != BORDER_CONSTANT &&
                             border_type != BORDER_TRANSPARENT &&
@@ -3967,7 +4159,7 @@ void warpAffineLinearInvoker_32FC4(const float *src_data, size_t src_step, int s
 #endif
 
         for (int y = r.start; y < r.end; y++) {
-            float* dstptr = dst + y*dststep;
+            T* dstptr = dst + y*dststep;
             int x = 0;
 
 #if (CV_SIMD || CV_SIMD_SCALABLE)
@@ -3976,25 +4168,42 @@ void warpAffineLinearInvoker_32FC4(const float *src_data, size_t src_step, int s
                 // [TODO] apply halide trick
                 CV_WARPAFFINE_VECTOR_COMPUTE_MAPPED_COORD2(LINEAR, C4);
                 if (v_reduce_min(inner_mask) != 0) {
-                    float valpha[max_uf], vbeta[max_uf];
-                    vx_store(valpha, src_x0);
-                    vx_store(valpha+vlanes_32, src_x1);
-                    vx_store(vbeta, src_y0);
-                    vx_store(vbeta+vlanes_32, src_y1);
+                    if constexpr (std::is_same_v<T, hfloat>) {
+#if CV_SIMD128 && CV_FP16 && (CV_NEON || CV_AVX2)
+                        float valpha[max_uf], vbeta[max_uf];
+                        vx_store(valpha, src_x0);
+                        vx_store(valpha+vlanes_32, src_x1);
+                        vx_store(vbeta, src_y0);
+                        vx_store(vbeta+vlanes_32, src_y1);
+                        warpLinearInteriorC4(src, srcstep, addr, valpha, vbeta, dstptr + 4*x, uf);
+#else
+                        float pixbuf[max_uf*4*4];
+                        CV_WARP_VECTOR_SHUFFLE_ALLWITHIN_FT(LINEAR, C4);
+                        CV_WARP_VECTOR_INTER_LOAD(LINEAR, C4, 32F, 32F);
+                        CV_WARP_LINEAR_VECTOR_INTER_CALC_F32(C4);
+                        CV_WARP_LINEAR_VECTOR_INTER_STORE_F32FT(C4);
+#endif
+                    } else {
+                        float valpha[max_uf], vbeta[max_uf];
+                        vx_store(valpha, src_x0);
+                        vx_store(valpha+vlanes_32, src_x1);
+                        vx_store(vbeta, src_y0);
+                        vx_store(vbeta+vlanes_32, src_y1);
     #if CV_SIMD256
-                    CV_WARP_VECTOR_SHUFFLE_INTER_STORE_C4(SIMD256, LINEAR, 32F);
+                        CV_WARP_VECTOR_SHUFFLE_INTER_STORE_C4(SIMD256, LINEAR, 32F);
     #elif CV_SIMD128
-                    CV_WARP_VECTOR_SHUFFLE_INTER_STORE_C4(SIMD128, LINEAR, 32F);
+                        CV_WARP_VECTOR_SHUFFLE_INTER_STORE_C4(SIMD128, LINEAR, 32F);
     #elif CV_SIMD_SCALABLE
-                    CV_WARP_VECTOR_SHUFFLE_INTER_STORE_C4(SIMDX, LINEAR, 32F);
+                        CV_WARP_VECTOR_SHUFFLE_INTER_STORE_C4(SIMDX, LINEAR, 32F);
     #endif
+                    }
                 } else {
                     float pixbuf[max_uf*4*4];
-                    CV_WARP_VECTOR_SHUFFLE_NOTALLWITHIN(LINEAR, C4, 32F);
+                    CV_WARP_VECTOR_SHUFFLE_NOTALLWITHIN(LINEAR, C4, FT);
                     // CV_WARP_LINEAR_VECTOR_INTER_LOAD_F32(C4);
                     CV_WARP_VECTOR_INTER_LOAD(LINEAR, C4, 32F, 32F);
                     CV_WARP_LINEAR_VECTOR_INTER_CALC_F32(C4);
-                    CV_WARP_LINEAR_VECTOR_INTER_STORE_F32F32(C4);
+                    CV_WARP_LINEAR_VECTOR_INTER_STORE_F32FT(C4);
                 }
             }
 #endif // (CV_SIMD || CV_SIMD_SCALABLE)
@@ -4003,13 +4212,26 @@ void warpAffineLinearInvoker_32FC4(const float *src_data, size_t src_step, int s
                 float sx = x*M[0] + y*M[1] + M[2];
                 float sy = x*M[3] + y*M[4] + M[5];
 
-                CV_WARP_SCALAR_SHUFFLE(LINEAR, C4, 32F);
+                CV_WARP_SCALAR_SANITIZE_COORDS();
+                CV_WARP_SCALAR_SHUFFLE(LINEAR, C4, FT);
                 CV_WARP_SCALAR_LINEAR_INTER_CALC_F32(C4);
-                CV_WARP_SCALAR_STORE(LINEAR, C4, 32F);
+                CV_WARP_SCALAR_STORE(LINEAR, C4, FT);
             }
         }
     };
     parallel_for_(Range(0, dst_rows), worker);
+}
+
+void warpAffineLinearInvoker_32FC4(const float *src_data, size_t src_step, int src_rows, int src_cols,
+                                  float *dst_data, size_t dst_step, int dst_rows, int dst_cols,
+                                  const double dM[6], int border_type, const double border_value[4]) {
+    warpAffineLinearInvokerFT_C4<float>(src_data, src_step, src_rows, src_cols, dst_data, dst_step, dst_rows, dst_cols, dM, border_type, border_value);
+}
+
+void warpAffineLinearInvoker_16FC4(const hfloat *src_data, size_t src_step, int src_rows, int src_cols,
+                                  hfloat *dst_data, size_t dst_step, int dst_rows, int dst_cols,
+                                  const double dM[6], int border_type, const double border_value[4]) {
+    warpAffineLinearInvokerFT_C4<hfloat>(src_data, src_step, src_rows, src_cols, dst_data, dst_step, dst_rows, dst_cols, dM, border_type, border_value);
 }
 
 void warpAffineLinearApproxInvoker_8UC1(const uint8_t *src_data, size_t src_step, int src_rows, int src_cols,
@@ -4964,26 +5186,26 @@ void warpPerspectiveLinearInvoker_16UC4(const uint16_t *src_data, size_t src_ste
     parallel_for_(Range(0, dst_rows), worker);
 }
 
-void warpPerspectiveLinearInvoker_32FC1(const float *src_data, size_t src_step, int src_rows, int src_cols,
-                                        float *dst_data, size_t dst_step, int dst_rows, int dst_cols,
+template<typename T>
+static void warpPerspectiveLinearInvokerFT_C1(const T *src_data, size_t src_step, int src_rows, int src_cols,
+                                        T *dst_data, size_t dst_step, int dst_rows, int dst_cols,
                                         const double dM[9], int border_type, const double border_value[4]) {
     auto worker = [&](const Range &r) {
         CV_INSTRUMENT_REGION();
-
         const auto *src = src_data;
         auto *dst = dst_data;
-        size_t srcstep = src_step/sizeof(float), dststep = dst_step/sizeof(float);
+        size_t srcstep = src_step/sizeof(T), dststep = dst_step/sizeof(T);
         int srccols = src_cols, srcrows = src_rows;
         int dstcols = dst_cols;
         float M[9];
         for (int i = 0; i < 9; i++) {
             M[i] = static_cast<float>(dM[i]);
         }
-        float bval[] = {
-            saturate_cast<float>(border_value[0]),
-            saturate_cast<float>(border_value[1]),
-            saturate_cast<float>(border_value[2]),
-            saturate_cast<float>(border_value[3]),
+        T bval[] = {
+            saturate_cast<T>(border_value[0]),
+            saturate_cast<T>(border_value[1]),
+            saturate_cast<T>(border_value[2]),
+            saturate_cast<T>(border_value[3]),
         };
         int border_type_x = border_type != BORDER_CONSTANT &&
                             border_type != BORDER_TRANSPARENT &&
@@ -5023,7 +5245,7 @@ void warpPerspectiveLinearInvoker_32FC1(const float *src_data, size_t src_step, 
 #endif
 
         for (int y = r.start; y < r.end; y++) {
-            float* dstptr = dst + y*dststep;
+            T* dstptr = dst + y*dststep;
             int x = 0;
 
 #if (CV_SIMD || CV_SIMD_SCALABLE)
@@ -5032,13 +5254,13 @@ void warpPerspectiveLinearInvoker_32FC1(const float *src_data, size_t src_step, 
                 // [TODO] apply halide trick
                 CV_WARPPERSPECTIVE_VECTOR_COMPUTE_MAPPED_COORD2(LINEAR, C1);
                 if (v_reduce_min(inner_mask) != 0) {
-                    CV_WARP_VECTOR_SHUFFLE_ALLWITHIN(LINEAR, C1, 32F);
+                    CV_WARP_LINEAR_INTERIOR_C1();
                 } else {
-                    CV_WARP_VECTOR_SHUFFLE_NOTALLWITHIN(LINEAR, C1, 32F);
+                    CV_WARP_VECTOR_SHUFFLE_NOTALLWITHIN(LINEAR, C1, FT);
                 }
                 CV_WARP_VECTOR_INTER_LOAD(LINEAR, C1, 32F, 32F);
                 CV_WARP_LINEAR_VECTOR_INTER_CALC_F32(C1);
-                CV_WARP_LINEAR_VECTOR_INTER_STORE_F32F32(C1);
+                CV_WARP_LINEAR_VECTOR_INTER_STORE_F32FT(C1);
             }
 #endif // (CV_SIMD || CV_SIMD_SCALABLE)
 
@@ -5047,13 +5269,26 @@ void warpPerspectiveLinearInvoker_32FC1(const float *src_data, size_t src_step, 
                 float sx = (x*M[0] + y*M[1] + M[2]) / w;
                 float sy = (x*M[3] + y*M[4] + M[5]) / w;
 
-                CV_WARP_SCALAR_SHUFFLE(LINEAR, C1, 32F);
+                CV_WARP_SCALAR_SANITIZE_COORDS();
+                CV_WARP_SCALAR_SHUFFLE(LINEAR, C1, FT);
                 CV_WARP_SCALAR_LINEAR_INTER_CALC_F32(C1);
-                CV_WARP_SCALAR_STORE(LINEAR, C1, 32F);
+                CV_WARP_SCALAR_STORE(LINEAR, C1, FT);
             }
         }
     };
     parallel_for_(Range(0, dst_rows), worker);
+}
+
+void warpPerspectiveLinearInvoker_32FC1(const float *src_data, size_t src_step, int src_rows, int src_cols,
+                                        float *dst_data, size_t dst_step, int dst_rows, int dst_cols,
+                                        const double dM[9], int border_type, const double border_value[4]) {
+    warpPerspectiveLinearInvokerFT_C1<float>(src_data, src_step, src_rows, src_cols, dst_data, dst_step, dst_rows, dst_cols, dM, border_type, border_value);
+}
+
+void warpPerspectiveLinearInvoker_16FC1(const hfloat *src_data, size_t src_step, int src_rows, int src_cols,
+                                        hfloat *dst_data, size_t dst_step, int dst_rows, int dst_cols,
+                                        const double dM[9], int border_type, const double border_value[4]) {
+    warpPerspectiveLinearInvokerFT_C1<hfloat>(src_data, src_step, src_rows, src_cols, dst_data, dst_step, dst_rows, dst_cols, dM, border_type, border_value);
 }
 
 void warpPerspectiveLinearInvoker_32FC3(const float *src_data, size_t src_step, int src_rows, int src_cols,
@@ -5156,26 +5391,26 @@ void warpPerspectiveLinearInvoker_32FC3(const float *src_data, size_t src_step, 
     parallel_for_(Range(0, dst_rows), worker);
 }
 
-void warpPerspectiveLinearInvoker_32FC4(const float *src_data, size_t src_step, int src_rows, int src_cols,
-                                        float *dst_data, size_t dst_step, int dst_rows, int dst_cols,
+template<typename T>
+static void warpPerspectiveLinearInvokerFT_C4(const T *src_data, size_t src_step, int src_rows, int src_cols,
+                                        T *dst_data, size_t dst_step, int dst_rows, int dst_cols,
                                         const double dM[9], int border_type, const double border_value[4]) {
     auto worker = [&](const Range &r) {
         CV_INSTRUMENT_REGION();
-
         const auto *src = src_data;
         auto *dst = dst_data;
-        size_t srcstep = src_step/sizeof(float), dststep = dst_step/sizeof(float);
+        size_t srcstep = src_step/sizeof(T), dststep = dst_step/sizeof(T);
         int srccols = src_cols, srcrows = src_rows;
         int dstcols = dst_cols;
         float M[9];
         for (int i = 0; i < 9; i++) {
             M[i] = static_cast<float>(dM[i]);
         }
-        float bval[] = {
-            saturate_cast<float>(border_value[0]),
-            saturate_cast<float>(border_value[1]),
-            saturate_cast<float>(border_value[2]),
-            saturate_cast<float>(border_value[3]),
+        T bval[] = {
+            saturate_cast<T>(border_value[0]),
+            saturate_cast<T>(border_value[1]),
+            saturate_cast<T>(border_value[2]),
+            saturate_cast<T>(border_value[3]),
         };
         int border_type_x = border_type != BORDER_CONSTANT &&
                             border_type != BORDER_TRANSPARENT &&
@@ -5223,7 +5458,7 @@ void warpPerspectiveLinearInvoker_32FC4(const float *src_data, size_t src_step, 
 #endif
 
         for (int y = r.start; y < r.end; y++) {
-            float* dstptr = dst + y*dststep;
+            T* dstptr = dst + y*dststep;
             int x = 0;
 
 #if (CV_SIMD || CV_SIMD_SCALABLE)
@@ -5232,24 +5467,41 @@ void warpPerspectiveLinearInvoker_32FC4(const float *src_data, size_t src_step, 
                 // [TODO] apply halide trick
                 CV_WARPPERSPECTIVE_VECTOR_COMPUTE_MAPPED_COORD2(LINEAR, C4);
                 if (v_reduce_min(inner_mask) != 0) {
-                    float valpha[max_uf], vbeta[max_uf];
-                    vx_store(valpha, src_x0);
-                    vx_store(valpha+vlanes_32, src_x1);
-                    vx_store(vbeta, src_y0);
-                    vx_store(vbeta+vlanes_32, src_y1);
+                    if constexpr (std::is_same_v<T, hfloat>) {
+#if CV_SIMD128 && CV_FP16 && (CV_NEON || CV_AVX2)
+                        float valpha[max_uf], vbeta[max_uf];
+                        vx_store(valpha, src_x0);
+                        vx_store(valpha+vlanes_32, src_x1);
+                        vx_store(vbeta, src_y0);
+                        vx_store(vbeta+vlanes_32, src_y1);
+                        warpLinearInteriorC4(src, srcstep, addr, valpha, vbeta, dstptr + 4*x, uf);
+#else
+                        float pixbuf[max_uf*4*4];
+                        CV_WARP_VECTOR_SHUFFLE_ALLWITHIN_FT(LINEAR, C4);
+                        CV_WARP_VECTOR_INTER_LOAD(LINEAR, C4, 32F, 32F);
+                        CV_WARP_LINEAR_VECTOR_INTER_CALC_F32(C4);
+                        CV_WARP_LINEAR_VECTOR_INTER_STORE_F32FT(C4);
+#endif
+                    } else {
+                        float valpha[max_uf], vbeta[max_uf];
+                        vx_store(valpha, src_x0);
+                        vx_store(valpha+vlanes_32, src_x1);
+                        vx_store(vbeta, src_y0);
+                        vx_store(vbeta+vlanes_32, src_y1);
     #if CV_SIMD256
-                    CV_WARP_VECTOR_SHUFFLE_INTER_STORE_C4(SIMD256, LINEAR, 32F);
+                        CV_WARP_VECTOR_SHUFFLE_INTER_STORE_C4(SIMD256, LINEAR, 32F);
     #elif CV_SIMD128
-                    CV_WARP_VECTOR_SHUFFLE_INTER_STORE_C4(SIMD128, LINEAR, 32F);
+                        CV_WARP_VECTOR_SHUFFLE_INTER_STORE_C4(SIMD128, LINEAR, 32F);
     #elif CV_SIMD_SCALABLE
-                    CV_WARP_VECTOR_SHUFFLE_INTER_STORE_C4(SIMDX, LINEAR, 32F);
+                        CV_WARP_VECTOR_SHUFFLE_INTER_STORE_C4(SIMDX, LINEAR, 32F);
     #endif
+                    }
                 } else {
                     float pixbuf[max_uf*4*4];
-                    CV_WARP_VECTOR_SHUFFLE_NOTALLWITHIN(LINEAR, C4, 32F);
+                    CV_WARP_VECTOR_SHUFFLE_NOTALLWITHIN(LINEAR, C4, FT);
                     CV_WARP_VECTOR_INTER_LOAD(LINEAR, C4, 32F, 32F);
                     CV_WARP_LINEAR_VECTOR_INTER_CALC_F32(C4);
-                    CV_WARP_LINEAR_VECTOR_INTER_STORE_F32F32(C4);
+                    CV_WARP_LINEAR_VECTOR_INTER_STORE_F32FT(C4);
                 }
             }
 #endif // (CV_SIMD || CV_SIMD_SCALABLE)
@@ -5259,13 +5511,26 @@ void warpPerspectiveLinearInvoker_32FC4(const float *src_data, size_t src_step, 
                 float sx = (x*M[0] + y*M[1] + M[2]) / w;
                 float sy = (x*M[3] + y*M[4] + M[5]) / w;
 
-                CV_WARP_SCALAR_SHUFFLE(LINEAR, C4, 32F);
+                CV_WARP_SCALAR_SANITIZE_COORDS();
+                CV_WARP_SCALAR_SHUFFLE(LINEAR, C4, FT);
                 CV_WARP_SCALAR_LINEAR_INTER_CALC_F32(C4);
-                CV_WARP_SCALAR_STORE(LINEAR, C4, 32F);
+                CV_WARP_SCALAR_STORE(LINEAR, C4, FT);
             }
         }
     };
     parallel_for_(Range(0, dst_rows), worker);
+}
+
+void warpPerspectiveLinearInvoker_32FC4(const float *src_data, size_t src_step, int src_rows, int src_cols,
+                                        float *dst_data, size_t dst_step, int dst_rows, int dst_cols,
+                                        const double dM[9], int border_type, const double border_value[4]) {
+    warpPerspectiveLinearInvokerFT_C4<float>(src_data, src_step, src_rows, src_cols, dst_data, dst_step, dst_rows, dst_cols, dM, border_type, border_value);
+}
+
+void warpPerspectiveLinearInvoker_16FC4(const hfloat *src_data, size_t src_step, int src_rows, int src_cols,
+                                        hfloat *dst_data, size_t dst_step, int dst_rows, int dst_cols,
+                                        const double dM[9], int border_type, const double border_value[4]) {
+    warpPerspectiveLinearInvokerFT_C4<hfloat>(src_data, src_step, src_rows, src_cols, dst_data, dst_step, dst_rows, dst_cols, dM, border_type, border_value);
 }
 
 void warpPerspectiveLinearApproxInvoker_8UC1(const uint8_t *src_data, size_t src_step, int src_rows, int src_cols,
@@ -6322,17 +6587,17 @@ void remapLinearInvoker_16UC4(const uint16_t *src_data, size_t src_step, int src
     parallel_for_(Range(0, dst_rows), worker);
 }
 
-void remapLinearInvoker_32FC1(const float *src_data, size_t src_step, int src_rows, int src_cols,
-                              float *dst_data, size_t dst_step, int dst_rows, int dst_cols,
+template<typename T>
+static void remapLinearInvokerFT_C1(const T *src_data, size_t src_step, int src_rows, int src_cols,
+                              T *dst_data, size_t dst_step, int dst_rows, int dst_cols,
                               int border_type, const double border_value[4],
                               const float *map1_data, size_t map1_step, const float *map2_data, size_t map2_step, bool is_relative) {
     auto worker = [&](const Range &r) {
         CV_INSTRUMENT_REGION();
-
         const auto *src = src_data;
         auto *dst = dst_data;
         auto *map1 = map1_data, *map2 = map2_data;
-        size_t srcstep = src_step/sizeof(float), dststep = dst_step/sizeof(float),
+        size_t srcstep = src_step/sizeof(T), dststep = dst_step/sizeof(T),
                map1step = map1_step/sizeof(float), map2step=map2_step/sizeof(float);
         if (map2 == nullptr) {
             map2 = map1;
@@ -6343,11 +6608,11 @@ void remapLinearInvoker_32FC1(const float *src_data, size_t src_step, int src_ro
         bool relative = is_relative;
         const bool interleaved = map2_data == nullptr;
 
-        float bval[] = {
-            saturate_cast<float>(border_value[0]),
-            saturate_cast<float>(border_value[1]),
-            saturate_cast<float>(border_value[2]),
-            saturate_cast<float>(border_value[3]),
+        T bval[] = {
+            saturate_cast<T>(border_value[0]),
+            saturate_cast<T>(border_value[1]),
+            saturate_cast<T>(border_value[2]),
+            saturate_cast<T>(border_value[3]),
         };
         int border_type_x = border_type != BORDER_CONSTANT &&
                             border_type != BORDER_TRANSPARENT &&
@@ -6387,7 +6652,7 @@ void remapLinearInvoker_32FC1(const float *src_data, size_t src_step, int src_ro
 #endif
 
         for (int y = r.start; y < r.end; y++) {
-            float* dstptr = dst + y*dststep;
+            T* dstptr = dst + y*dststep;
             const float *sx_data = map1 + y*map1step;
             const float *sy_data = map2 + y*map2step;
             int x = 0;
@@ -6398,13 +6663,13 @@ void remapLinearInvoker_32FC1(const float *src_data, size_t src_step, int src_ro
                 // [TODO] apply halide trick
                 CV_REMAP_VECTOR_COMPUTE_MAPPED_COORD2(LINEAR, C1);
                 if (v_reduce_min(inner_mask) != 0) {
-                    CV_WARP_VECTOR_SHUFFLE_ALLWITHIN(LINEAR, C1, 32F);
+                    CV_WARP_LINEAR_INTERIOR_C1();
                 } else {
-                    CV_WARP_VECTOR_SHUFFLE_NOTALLWITHIN(LINEAR, C1, 32F);
+                    CV_WARP_VECTOR_SHUFFLE_NOTALLWITHIN(LINEAR, C1, FT);
                 }
                 CV_WARP_VECTOR_INTER_LOAD(LINEAR, C1, 32F, 32F);
                 CV_WARP_LINEAR_VECTOR_INTER_CALC_F32(C1);
-                CV_WARP_LINEAR_VECTOR_INTER_STORE_F32F32(C1);
+                CV_WARP_LINEAR_VECTOR_INTER_STORE_F32FT(C1);
             }
 #endif // (CV_SIMD || CV_SIMD_SCALABLE)
 
@@ -6423,13 +6688,28 @@ void remapLinearInvoker_32FC1(const float *src_data, size_t src_step, int src_ro
                     sy += y;
                 }
 
-                CV_WARP_SCALAR_SHUFFLE(LINEAR, C1, 32F);
+                CV_WARP_SCALAR_SANITIZE_COORDS();
+                CV_WARP_SCALAR_SHUFFLE(LINEAR, C1, FT);
                 CV_WARP_SCALAR_LINEAR_INTER_CALC_F32(C1);
-                CV_WARP_SCALAR_STORE(LINEAR, C1, 32F);
+                CV_WARP_SCALAR_STORE(LINEAR, C1, FT);
             }
         }
     };
     parallel_for_(Range(0, dst_rows), worker);
+}
+
+void remapLinearInvoker_32FC1(const float *src_data, size_t src_step, int src_rows, int src_cols,
+                              float *dst_data, size_t dst_step, int dst_rows, int dst_cols,
+                              int border_type, const double border_value[4],
+                              const float *map1_data, size_t map1_step, const float *map2_data, size_t map2_step, bool is_relative) {
+    remapLinearInvokerFT_C1<float>(src_data, src_step, src_rows, src_cols, dst_data, dst_step, dst_rows, dst_cols, border_type, border_value, map1_data, map1_step, map2_data, map2_step, is_relative);
+}
+
+void remapLinearInvoker_16FC1(const hfloat *src_data, size_t src_step, int src_rows, int src_cols,
+                              hfloat *dst_data, size_t dst_step, int dst_rows, int dst_cols,
+                              int border_type, const double border_value[4],
+                              const float *map1_data, size_t map1_step, const float *map2_data, size_t map2_step, bool is_relative) {
+    remapLinearInvokerFT_C1<hfloat>(src_data, src_step, src_rows, src_cols, dst_data, dst_step, dst_rows, dst_cols, border_type, border_value, map1_data, map1_step, map2_data, map2_step, is_relative);
 }
 
 void remapLinearInvoker_32FC3(const float *src_data, size_t src_step, int src_rows, int src_cols,
@@ -6548,17 +6828,17 @@ void remapLinearInvoker_32FC3(const float *src_data, size_t src_step, int src_ro
     parallel_for_(Range(0, dst_rows), worker);
 }
 
-void remapLinearInvoker_32FC4(const float *src_data, size_t src_step, int src_rows, int src_cols,
-                              float *dst_data, size_t dst_step, int dst_rows, int dst_cols,
+template<typename T>
+static void remapLinearInvokerFT_C4(const T *src_data, size_t src_step, int src_rows, int src_cols,
+                              T *dst_data, size_t dst_step, int dst_rows, int dst_cols,
                               int border_type, const double border_value[4],
                               const float *map1_data, size_t map1_step, const float *map2_data, size_t map2_step, bool is_relative) {
     auto worker = [&](const Range &r) {
         CV_INSTRUMENT_REGION();
-
         const auto *src = src_data;
         auto *dst = dst_data;
         auto *map1 = map1_data, *map2 = map2_data;
-        size_t srcstep = src_step/sizeof(float), dststep = dst_step/sizeof(float),
+        size_t srcstep = src_step/sizeof(T), dststep = dst_step/sizeof(T),
                map1step = map1_step/sizeof(float), map2step=map2_step/sizeof(float);
         if (map2 == nullptr) {
             map2 = map1;
@@ -6569,11 +6849,11 @@ void remapLinearInvoker_32FC4(const float *src_data, size_t src_step, int src_ro
         bool relative = is_relative;
         const bool interleaved = map2_data == nullptr;
 
-        float bval[] = {
-            saturate_cast<float>(border_value[0]),
-            saturate_cast<float>(border_value[1]),
-            saturate_cast<float>(border_value[2]),
-            saturate_cast<float>(border_value[3]),
+        T bval[] = {
+            saturate_cast<T>(border_value[0]),
+            saturate_cast<T>(border_value[1]),
+            saturate_cast<T>(border_value[2]),
+            saturate_cast<T>(border_value[3]),
         };
         int border_type_x = border_type != BORDER_CONSTANT &&
                             border_type != BORDER_TRANSPARENT &&
@@ -6621,7 +6901,7 @@ void remapLinearInvoker_32FC4(const float *src_data, size_t src_step, int src_ro
 #endif
 
         for (int y = r.start; y < r.end; y++) {
-            float* dstptr = dst + y*dststep;
+            T* dstptr = dst + y*dststep;
             const float *sx_data = map1 + y*map1step;
             const float *sy_data = map2 + y*map2step;
             int x = 0;
@@ -6632,24 +6912,41 @@ void remapLinearInvoker_32FC4(const float *src_data, size_t src_step, int src_ro
                 // [TODO] apply halide trick
                 CV_REMAP_VECTOR_COMPUTE_MAPPED_COORD2(LINEAR, C4);
                 if (v_reduce_min(inner_mask) != 0) {
-                    float valpha[max_uf], vbeta[max_uf];
-                    vx_store(valpha, src_x0);
-                    vx_store(valpha+vlanes_32, src_x1);
-                    vx_store(vbeta, src_y0);
-                    vx_store(vbeta+vlanes_32, src_y1);
+                    if constexpr (std::is_same_v<T, hfloat>) {
+#if CV_SIMD128 && CV_FP16 && (CV_NEON || CV_AVX2)
+                        float valpha[max_uf], vbeta[max_uf];
+                        vx_store(valpha, src_x0);
+                        vx_store(valpha+vlanes_32, src_x1);
+                        vx_store(vbeta, src_y0);
+                        vx_store(vbeta+vlanes_32, src_y1);
+                        warpLinearInteriorC4(src, srcstep, addr, valpha, vbeta, dstptr + 4*x, uf);
+#else
+                        float pixbuf[max_uf*4*4];
+                        CV_WARP_VECTOR_SHUFFLE_ALLWITHIN_FT(LINEAR, C4);
+                        CV_WARP_VECTOR_INTER_LOAD(LINEAR, C4, 32F, 32F);
+                        CV_WARP_LINEAR_VECTOR_INTER_CALC_F32(C4);
+                        CV_WARP_LINEAR_VECTOR_INTER_STORE_F32FT(C4);
+#endif
+                    } else {
+                        float valpha[max_uf], vbeta[max_uf];
+                        vx_store(valpha, src_x0);
+                        vx_store(valpha+vlanes_32, src_x1);
+                        vx_store(vbeta, src_y0);
+                        vx_store(vbeta+vlanes_32, src_y1);
     #if CV_SIMD256
-                    CV_WARP_VECTOR_SHUFFLE_INTER_STORE_C4(SIMD256, LINEAR, 32F);
+                        CV_WARP_VECTOR_SHUFFLE_INTER_STORE_C4(SIMD256, LINEAR, 32F);
     #elif CV_SIMD128
-                    CV_WARP_VECTOR_SHUFFLE_INTER_STORE_C4(SIMD128, LINEAR, 32F);
+                        CV_WARP_VECTOR_SHUFFLE_INTER_STORE_C4(SIMD128, LINEAR, 32F);
     #elif CV_SIMD_SCALABLE
-                    CV_WARP_VECTOR_SHUFFLE_INTER_STORE_C4(SIMDX, LINEAR, 32F);
+                        CV_WARP_VECTOR_SHUFFLE_INTER_STORE_C4(SIMDX, LINEAR, 32F);
     #endif
+                    }
                 } else {
                     float pixbuf[max_uf*4*4];
-                    CV_WARP_VECTOR_SHUFFLE_NOTALLWITHIN(LINEAR, C4, 32F);
+                    CV_WARP_VECTOR_SHUFFLE_NOTALLWITHIN(LINEAR, C4, FT);
                     CV_WARP_VECTOR_INTER_LOAD(LINEAR, C4, 32F, 32F);
                     CV_WARP_LINEAR_VECTOR_INTER_CALC_F32(C4);
-                    CV_WARP_LINEAR_VECTOR_INTER_STORE_F32F32(C4);
+                    CV_WARP_LINEAR_VECTOR_INTER_STORE_F32FT(C4);
                 }
             }
 #endif // (CV_SIMD || CV_SIMD_SCALABLE)
@@ -6669,13 +6966,28 @@ void remapLinearInvoker_32FC4(const float *src_data, size_t src_step, int src_ro
                     sy += y;
                 }
 
-                CV_WARP_SCALAR_SHUFFLE(LINEAR, C4, 32F);
+                CV_WARP_SCALAR_SANITIZE_COORDS();
+                CV_WARP_SCALAR_SHUFFLE(LINEAR, C4, FT);
                 CV_WARP_SCALAR_LINEAR_INTER_CALC_F32(C4);
-                CV_WARP_SCALAR_STORE(LINEAR, C4, 32F);
+                CV_WARP_SCALAR_STORE(LINEAR, C4, FT);
             }
         }
     };
     parallel_for_(Range(0, dst_rows), worker);
+}
+
+void remapLinearInvoker_32FC4(const float *src_data, size_t src_step, int src_rows, int src_cols,
+                              float *dst_data, size_t dst_step, int dst_rows, int dst_cols,
+                              int border_type, const double border_value[4],
+                              const float *map1_data, size_t map1_step, const float *map2_data, size_t map2_step, bool is_relative) {
+    remapLinearInvokerFT_C4<float>(src_data, src_step, src_rows, src_cols, dst_data, dst_step, dst_rows, dst_cols, border_type, border_value, map1_data, map1_step, map2_data, map2_step, is_relative);
+}
+
+void remapLinearInvoker_16FC4(const hfloat *src_data, size_t src_step, int src_rows, int src_cols,
+                              hfloat *dst_data, size_t dst_step, int dst_rows, int dst_cols,
+                              int border_type, const double border_value[4],
+                              const float *map1_data, size_t map1_step, const float *map2_data, size_t map2_step, bool is_relative) {
+    remapLinearInvokerFT_C4<hfloat>(src_data, src_step, src_rows, src_cols, dst_data, dst_step, dst_rows, dst_cols, border_type, border_value, map1_data, map1_step, map2_data, map2_step, is_relative);
 }
 
 void remapLinearApproxInvoker_8UC1(const uint8_t *src_data, size_t src_step, int src_rows, int src_cols,
@@ -7054,24 +7366,24 @@ bicubicWeights(float alpha, float A, float& w0, float& w1, float& w2, float& w3)
     w2 = 1.f - w0 - w1 - w3;
 }
 
+constexpr int BICUBIC_LAST_TAP = 3;
+constexpr int BICUBIC_MIN_COORD_LIMIT = 16;
+
 static CV_ALWAYS_INLINE int
-bicubicCoeffs(float xs0, float ys0,
-              size_t srcstep, Size size, int bpp, float A,
-              int bordertype, int& tl_x, int& tl_y, ptrdiff_t& tl_ofs,
+bicubicCoeffs(float xs0, float ys0, Size size, float A,
+              int bordertype, int& tl_x, int& tl_y,
               float& wx0, float& wx1, float& wx2, float& wx3,
               float& wy0, float& wy1, float& wy2, float& wy3)
 {
-    constexpr int MIN_SIZE = 16;
     int width = size.width, height = size.height;
-    int bigwidth = std::max(width, MIN_SIZE);
-    int bigheight = std::max(height, MIN_SIZE);
+    int bigwidth = std::max(width, BICUBIC_MIN_COORD_LIMIT);
+    int bigheight = std::max(height, BICUBIC_MIN_COORD_LIMIT);
     float minx = float(-bigwidth), maxx = float(bigwidth*2);
     float miny = float(-bigheight), maxy = float(bigheight*2);
 
-    // clamp coordinates in floating-point to try to avoid unpredictable
-    // behavior if the floating-point coordinates are huge
-    float vx0 = std::clamp(xs0, minx, maxx);
-    float vy0 = std::clamp(ys0, miny, maxy);
+    // Clamp before converting to integers, with NaN mapped to the lower bound.
+    float vx0 = std::clamp(std::isnan(xs0) ? minx : xs0, minx, maxx);
+    float vy0 = std::clamp(std::isnan(ys0) ? miny : ys0, miny, maxy);
 
     int ix0 = cvFloor(vx0);
     int iy0 = cvFloor(vy0);
@@ -7081,17 +7393,16 @@ bicubicCoeffs(float xs0, float ys0,
     ix0--;
     iy0--;
 
-    int all_outliers = int((unsigned)(ix0 + 4) >= (unsigned)(width + 4)) |
-                       int((unsigned)(iy0 + 4) >= (unsigned)(height + 4));
+    int all_outliers = int((unsigned)(ix0 + BICUBIC_LAST_TAP) >= (unsigned)(width + BICUBIC_LAST_TAP)) |
+                       int((unsigned)(iy0 + BICUBIC_LAST_TAP) >= (unsigned)(height + BICUBIC_LAST_TAP));
     if (all_outliers && (bordertype == BORDER_CONSTANT || bordertype == BORDER_TRANSPARENT))
         return -1;
 
-    int all_inliers = int((unsigned)ix0 < (unsigned)std::max(width - 3, 0)) &
-                      int((unsigned)iy0 < (unsigned)std::max(height - 3, 0));
+    int all_inliers = int((unsigned)ix0 < (unsigned)std::max(width - BICUBIC_LAST_TAP, 0)) &
+                      int((unsigned)iy0 < (unsigned)std::max(height - BICUBIC_LAST_TAP, 0));
 
     tl_x = ix0;
     tl_y = iy0;
-    tl_ofs = all_inliers ? (ptrdiff_t)iy0*(ptrdiff_t)srcstep + (ptrdiff_t)ix0*bpp : 0;
 
     bicubicWeights(alpha, A, wx0, wx1, wx2, wx3);
     bicubicWeights(beta, A, wy0, wy1, wy2, wy3);
@@ -7288,7 +7599,8 @@ static void bicubicRef(const float* srcx, const float* srcy, int len,
     float A = params ? *params : defaultA;
 
     constexpr int BPP = int(NCHANNELS*sizeof(dst[0]));
-    using buftype = std::conditional_t<std::is_floating_point_v<chtype>, chtype, int>;
+    using buftype = std::conditional_t<std::is_floating_point_v<chtype> || std::is_same_v<chtype, hfloat>,
+                                       std::conditional_t<std::is_same_v<chtype, hfloat>, float, chtype>, int>;
     using acctype = std::conditional_t<std::is_same_v<chtype, double>, double, float>;
     using pixtype = std::conditional_t<NCHANNELS == 1, chtype, Vec<chtype, NCHANNELS>>;
 
@@ -7297,15 +7609,14 @@ static void bicubicRef(const float* srcx, const float* srcy, int len,
     for (int i = 0; i < len; i++, dst += NCHANNELS) {
         buftype pixbuf[NCHANNELS][4];
         int tl_x, tl_y, goodx[4];
-        ptrdiff_t tl_ofs;
         acctype V0, V1, V2, V3;
         float wx0, wx1, wx2, wx3, wy0, wy1, wy2, wy3;
         float xs = srcx[i], ys = srcy[i];
 
-        int code = bicubicCoeffs(xs, ys, srcstep, size, BPP, A,
-                                 borderType, tl_x, tl_y, tl_ofs,
+        int code = bicubicCoeffs(xs, ys, size, A, borderType, tl_x, tl_y,
                                  wx0, wx1, wx2, wx3, wy0, wy1, wy2, wy3);
         if (code > 0) {
+            const size_t tl_ofs = size_t(tl_y)*srcstep + size_t(tl_x)*BPP;
             const chtype* srcrow;
             if constexpr (NCHANNELS == 1) {
                 acctype acc_r = 0;
@@ -7392,6 +7703,41 @@ bicubicWeights(const v_float32& alpha, float A,
     w2 = v_sub(v_sub(v_sub(v1, w0), w1), w3);
 }
 
+static CV_ALWAYS_INLINE v_float32
+bicubicClampCoords(const float* coords, int length)
+{
+    const int limit = std::max(length, BICUBIC_MIN_COORD_LIMIT);
+    const v_float32 lower = vx_setall_f32(float(-limit));
+    const v_float32 upper = vx_setall_f32(float(limit*2));
+    const v_float32 values = vx_load(coords);
+#if CV_SSE2
+    // x86 max returns its second operand when the first one is NaN, so NaN already lands on the lower bound.
+    return v_min(v_max(values, lower), upper);
+#else
+    // NEON and WASM propagate NaN through max, so map it to the lower bound explicitly.
+    return v_min(v_max(v_select(v_not_nan(values), values, lower), lower), upper);
+#endif
+}
+
+constexpr int BICUBIC_MIXED_OUTLIERS = -2;
+
+static CV_ALWAYS_INLINE v_uint32
+bicubicOutliers(const v_int32& x, const v_int32& y, Size size)
+{
+    const v_int32 last = vx_setall_s32(BICUBIC_LAST_TAP);
+    const v_uint32 width = vx_setall_u32(size.width + BICUBIC_LAST_TAP);
+    const v_uint32 height = vx_setall_u32(size.height + BICUBIC_LAST_TAP);
+    return v_or(v_ge(v_reinterpret_as_u32(v_add(x, last)), width),
+                v_ge(v_reinterpret_as_u32(v_add(y, last)), height));
+}
+
+static CV_ALWAYS_INLINE bool
+bicubicOutside(int x, int y, Size size)
+{
+    return unsigned(x + BICUBIC_LAST_TAP) >= unsigned(size.width + BICUBIC_LAST_TAP) ||
+           unsigned(y + BICUBIC_LAST_TAP) >= unsigned(size.height + BICUBIC_LAST_TAP);
+}
+
 static CV_ALWAYS_INLINE int
 bicubicCoeffs(const float* srcx, const float* srcy,
               size_t srcstep, Size size, int bpp, float A,
@@ -7399,39 +7745,28 @@ bicubicCoeffs(const float* srcx, const float* srcy,
               v_float32& wx0, v_float32& wx1, v_float32& wx2, v_float32& wx3,
               v_float32& wy0, v_float32& wy1, v_float32& wy2, v_float32& wy3)
 {
-    constexpr int MIN_SIZE = 16;
-    int width = size.width, height = size.height;
-    int bigwidth = std::max(width, MIN_SIZE);
-    int bigheight = std::max(height, MIN_SIZE);
-    v_float32 minx = vx_setall_f32(float(-bigwidth)), maxx = vx_setall_f32(float(bigwidth*2));
-    v_float32 miny = vx_setall_f32(float(-bigheight)), maxy = vx_setall_f32(float(bigheight*2));
-
-    // clamp coordinates in floating-point to try to avoid unpredictable
-    // behavior if the floating-point coordinates are huge
-    v_float32 xs0 = vx_load(srcx), ys0 = vx_load(srcy);
-    v_float32 vx0 = v_min(v_max(xs0, minx), maxx);
-    v_float32 vy0 = v_min(v_max(ys0, miny), maxy);
+    const int width = size.width, height = size.height;
+    const v_float32 vx0 = bicubicClampCoords(srcx, width);
+    const v_float32 vy0 = bicubicClampCoords(srcy, height);
 
     v_int32 ix0 = v_floor(vx0);
     v_int32 iy0 = v_floor(vy0);
     v_float32 alpha = v_sub(vx0, v_cvt_f32(ix0));
     v_float32 beta = v_sub(vy0, v_cvt_f32(iy0));
 
-    v_int32 one_i = vx_setall_s32(1), four_i = vx_setall_s32(4);
+    const v_int32 one_i = vx_setall_s32(1);
     ix0 = v_sub(ix0, one_i);
     iy0 = v_sub(iy0, one_i);
 
-    v_uint32 width_outer = vx_setall_u32((uint32_t)(width + 4));
-    v_uint32 height_outer = vx_setall_u32((uint32_t)(height + 4));
+    bool mixed = false;
+    if (bordertype == BORDER_CONSTANT || bordertype == BORDER_TRANSPARENT) {
+        const v_uint32 outliers = bicubicOutliers(ix0, iy0, size);
+        if (v_check_all(outliers))
+            return -1;
+        mixed = v_check_any(outliers);
+    }
 
-    v_uint32 outliers_mask = v_or(v_ge(v_reinterpret_as_u32(v_add(ix0, four_i)), width_outer),
-                                  v_ge(v_reinterpret_as_u32(v_add(iy0, four_i)), height_outer));
-
-    bool all_outliers = v_check_all(outliers_mask);
-    if (all_outliers && (bordertype == BORDER_CONSTANT || bordertype == BORDER_TRANSPARENT))
-        return -1;
-
-    v_uint32 width_inner = vx_setall_u32((uint32_t)std::max(width - 3, 0));
+    v_uint32 width_inner = vx_setall_u32((uint32_t)std::max(width - BICUBIC_LAST_TAP, 0));
     v_uint32 height_inner = vx_setall_u32((uint32_t)std::max(height - 5, 0));
 
     v_uint32 inliers_mask = v_and(v_lt(v_reinterpret_as_u32(ix0), width_inner),
@@ -7447,7 +7782,7 @@ bicubicCoeffs(const float* srcx, const float* srcy,
     bicubicWeights(alpha, A, wx0, wx1, wx2, wx3);
     bicubicWeights(beta, A, wy0, wy1, wy2, wy3);
 
-    return int(all_inliers);
+    return mixed ? BICUBIC_MIXED_OUTLIERS : int(all_inliers);
 }
 
 #if CV_SIMD_FP16
@@ -7479,21 +7814,11 @@ bicubicCoeffs(const float* srcx, const float* srcy,
               v_float16& wy0, v_float16& wy1, v_float16& wy2, v_float16& wy3)
 {
     constexpr int nlanes32 = VTraits<v_float32>::nlanes;
-    constexpr int MIN_SIZE = 16;
-    int width = size.width, height = size.height;
-    int bigwidth = std::max(width, MIN_SIZE);
-    int bigheight = std::max(height, MIN_SIZE);
-    v_float32 minx = vx_setall_f32(float(-bigwidth)), maxx = vx_setall_f32(float(bigwidth*2));
-    v_float32 miny = vx_setall_f32(float(-bigheight)), maxy = vx_setall_f32(float(bigheight*2));
-
-    // clamp coordinates in floating-point to try to avoid unpredictable
-    // behavior if the floating-point coordinates are huge
-    v_float32 xs0 = vx_load(srcx), ys0 = vx_load(srcy);
-    v_float32 xs1 = vx_load(srcx + nlanes32), ys1 = vx_load(srcy + nlanes32);
-    v_float32 vx0 = v_min(v_max(xs0, minx), maxx);
-    v_float32 vy0 = v_min(v_max(ys0, miny), maxy);
-    v_float32 vx1 = v_min(v_max(xs1, minx), maxx);
-    v_float32 vy1 = v_min(v_max(ys1, miny), maxy);
+    const int width = size.width, height = size.height;
+    const v_float32 vx0 = bicubicClampCoords(srcx, width);
+    const v_float32 vy0 = bicubicClampCoords(srcy, height);
+    const v_float32 vx1 = bicubicClampCoords(srcx + nlanes32, width);
+    const v_float32 vy1 = bicubicClampCoords(srcy + nlanes32, height);
 
     v_int32 ix0 = v_floor(vx0);
     v_int32 iy0 = v_floor(vy0);
@@ -7504,35 +7829,22 @@ bicubicCoeffs(const float* srcx, const float* srcy,
     v_float32 alpha1 = v_sub(vx1, v_cvt_f32(ix1));
     v_float32 beta1 = v_sub(vy1, v_cvt_f32(iy1));
 
-    hfloat abuf[nlanes32*2], bbuf[nlanes32*2];
-
-    v_pack_store(abuf, alpha0);
-    v_pack_store(abuf + nlanes32, alpha1);
-    v_pack_store(bbuf, beta0);
-    v_pack_store(bbuf + nlanes32, beta1);
-
-    v_float16 alpha = vx_load(abuf);
-    v_float16 beta = vx_load(bbuf);
-
-    v_int32 one_i = vx_setall_s32(1), four_i = vx_setall_s32(4);
+    const v_int32 one_i = vx_setall_s32(1);
     ix0 = v_sub(ix0, one_i);
     iy0 = v_sub(iy0, one_i);
     ix1 = v_sub(ix1, one_i);
     iy1 = v_sub(iy1, one_i);
 
-    v_uint32 width_outer = vx_setall_u32((uint32_t)(width + 4));
-    v_uint32 height_outer = vx_setall_u32((uint32_t)(height + 4));
+    bool mixed = false;
+    if (bordertype == BORDER_CONSTANT || bordertype == BORDER_TRANSPARENT) {
+        const v_uint32 outliers0 = bicubicOutliers(ix0, iy0, size);
+        const v_uint32 outliers1 = bicubicOutliers(ix1, iy1, size);
+        if (v_check_all(v_and(outliers0, outliers1)))
+            return -1;
+        mixed = v_check_any(v_or(outliers0, outliers1));
+    }
 
-    v_uint32 outliers_mask0 = v_or(v_ge(v_reinterpret_as_u32(v_add(ix0, four_i)), width_outer),
-                                  v_ge(v_reinterpret_as_u32(v_add(iy0, four_i)), height_outer));
-    v_uint32 outliers_mask1 = v_or(v_ge(v_reinterpret_as_u32(v_add(ix1, four_i)), width_outer),
-                                  v_ge(v_reinterpret_as_u32(v_add(iy1, four_i)), height_outer));
-
-    bool all_outliers = v_check_all(v_and(outliers_mask0, outliers_mask1));
-    if (all_outliers && (bordertype == BORDER_CONSTANT || bordertype == BORDER_TRANSPARENT))
-        return -1;
-
-    v_uint32 width_inner = vx_setall_u32((uint32_t)std::max(width - 3, 0));
+    v_uint32 width_inner = vx_setall_u32((uint32_t)std::max(width - BICUBIC_LAST_TAP, 0));
     v_uint32 height_inner = vx_setall_u32((uint32_t)std::max(height - 5, 0));
 
     v_uint32 inliers_mask0 = v_and(v_lt(v_reinterpret_as_u32(ix0), width_inner),
@@ -7551,10 +7863,20 @@ bicubicCoeffs(const float* srcx, const float* srcy,
     v_store(tl_y + nlanes32, iy1);
     v_store(tl_ofs + nlanes32, tl_ofs1);
 
+    hfloat abuf[nlanes32*2], bbuf[nlanes32*2];
+
+    v_pack_store(abuf, alpha0);
+    v_pack_store(abuf + nlanes32, alpha1);
+    v_pack_store(bbuf, beta0);
+    v_pack_store(bbuf + nlanes32, beta1);
+
+    v_float16 alpha = vx_load(abuf);
+    v_float16 beta = vx_load(bbuf);
+
     bicubicWeights(alpha, A, wx0, wx1, wx2, wx3);
     bicubicWeights(beta, A, wy0, wy1, wy2, wy3);
 
-    return int(all_inliers);
+    return mixed ? BICUBIC_MIXED_OUTLIERS : int(all_inliers);
 }
 
 CV_ALWAYS_INLINE v_float16 v_mul(const v_int16& a, const v_float16& b)
@@ -8250,6 +8572,16 @@ bicubicVec(const float* srcx, const float* srcy, int len,
         int code = bicubicCoeffs(xptr, yptr, srcstep, size, BPP, A,
                                  borderType, tl_x, tl_y, tl_ofs,
                                  wx0, wx1, wx2, wx3, wy0, wy1, wy2, wy3);
+        const bool mixed = code == BICUBIC_MIXED_OUTLIERS;
+        if (mixed) {
+            if (borderType == BORDER_TRANSPARENT) {
+                // Fully outside pixels must leave dst untouched.
+                bicubicRef<chtype, NCHANNELS>(xptr, yptr, dlen, src, srcstep, size,
+                                              dst, params, borderType, borderVal);
+                continue;
+            }
+            code = 0;
+        }
 
         if (code > 0) {
             if constexpr (NCHANNELS == 1) {
@@ -8270,6 +8602,20 @@ bicubicVec(const float* srcx, const float* srcy, int len,
                     BICUBIC_C1_PROCESS_ROW(1, FETCH_INLIERS_32FC1);
                     BICUBIC_C1_PROCESS_ROW(2, FETCH_INLIERS_32FC1);
                     BICUBIC_C1_PROCESS_ROW(3, FETCH_INLIERS_32FC1);
+                } else if constexpr (std::is_same_v<chtype, hfloat>) {
+#if CV_SIMD128 && CV_FP16 && (CV_NEON || CV_AVX2)
+                    const vecfptype wys[] = {wy0, wy1, wy2, wy3};
+                    for (int row = 0; row < 4; ++row) {
+                        v_float32 taps[4];
+                        loadHalfCubicRow(static_cast<const uchar*>(src) + size_t(row)*srcstep, tl_ofs, taps);
+                        BICUBIC_UPDATE_ACC_VEC(acc_r, taps[0], taps[1], taps[2], taps[3], wys[row]);
+                    }
+#else
+                    BICUBIC_C1_PROCESS_ROW(0, FETCH_INLIERS_C1_DEFAULT);
+                    BICUBIC_C1_PROCESS_ROW(1, FETCH_INLIERS_C1_DEFAULT);
+                    BICUBIC_C1_PROCESS_ROW(2, FETCH_INLIERS_C1_DEFAULT);
+                    BICUBIC_C1_PROCESS_ROW(3, FETCH_INLIERS_C1_DEFAULT);
+#endif
                 }
             } else if constexpr (NCHANNELS == 3) {
                 vecbuftype R0, R1, R2, R3, G0, G1, G2, G3, B0, B1, B2, B3;
@@ -8355,6 +8701,18 @@ bicubicVec(const float* srcx, const float* srcy, int len,
         }
 
         // store the result
+        if constexpr (std::is_same_v<chtype, hfloat>) {
+            static_assert(NCHANNELS == 1, "half cubic uses bicubicVec for one channel only");
+            if (i + BATCH <= savestorelen) {
+                v_pack_store(dst, acc_r);
+            } else {
+                float fbuf[BATCH];
+                v_store(fbuf, acc_r);
+                for (int k = 0; k < dlen; k++)
+                    dst[k] = hfloat(fbuf[k]);
+            }
+            continue;
+        }
         chtype outbuf[BATCH*NCHANNELS*4];
         if constexpr (NCHANNELS == 1) {
             if constexpr (std::is_same_v<chtype, uint8_t>) {
@@ -8365,7 +8723,7 @@ bicubicVec(const float* srcx, const float* srcy, int len,
                 v_int16 wacc_r = v_pack(iacc_r, iacc_r);
             #endif
                 v_uint8 bacc_r = v_pack_u(wacc_r, wacc_r);
-                if (i + BATCH*4 <= savestorelen) {
+                if (!mixed && i + BATCH*4 <= savestorelen) {
                     v_store(dst, bacc_r);
                     continue;
                 }
@@ -8373,13 +8731,13 @@ bicubicVec(const float* srcx, const float* srcy, int len,
             } else if constexpr (std::is_same_v<chtype, uint16_t>) {
                 v_int32 iacc_r = v_round(acc_r);
                 v_uint16 wacc_r = v_pack_u(iacc_r, iacc_r);
-                if (i + BATCH*2 <= savestorelen) {
+                if (!mixed && i + BATCH*2 <= savestorelen) {
                     v_store(dst, wacc_r);
                     continue;
                 }
                 v_store(outbuf, wacc_r);
             } else if constexpr (std::is_same_v<chtype, float>) {
-                if (i + BATCH <= savestorelen) {
+                if (!mixed && i + BATCH <= savestorelen) {
                     v_store(dst, acc_r);
                     continue;
                 }
@@ -8402,7 +8760,7 @@ bicubicVec(const float* srcx, const float* srcy, int len,
                 v_uint8 bacc_r = v_pack_u(wacc_r, wacc_r);
                 v_uint8 bacc_g = v_pack_u(wacc_g, wacc_g);
                 v_uint8 bacc_b = v_pack_u(wacc_b, wacc_b);
-                if (i + BATCH*4 <= savestorelen) {
+                if (!mixed && i + BATCH*4 <= savestorelen) {
                     v_store_interleave(dst, bacc_r, bacc_g, bacc_b);
                     continue;
                 }
@@ -8412,13 +8770,13 @@ bicubicVec(const float* srcx, const float* srcy, int len,
                 v_uint16 wacc_r = v_pack_u(iacc_r, iacc_r);
                 v_uint16 wacc_g = v_pack_u(iacc_g, iacc_g);
                 v_uint16 wacc_b = v_pack_u(iacc_b, iacc_b);
-                if (i + BATCH*2 <= savestorelen) {
+                if (!mixed && i + BATCH*2 <= savestorelen) {
                     v_store_interleave(dst, wacc_r, wacc_g, wacc_b);
                     continue;
                 }
                 v_store_interleave(outbuf, wacc_r, wacc_g, wacc_b);
             } else if constexpr (std::is_same_v<chtype, float>) {
-                if (i + BATCH <= savestorelen) {
+                if (!mixed && i + BATCH <= savestorelen) {
                     v_store_interleave(dst, acc_r, acc_g, acc_b);
                     continue;
                 }
@@ -8445,7 +8803,7 @@ bicubicVec(const float* srcx, const float* srcy, int len,
                 v_uint8 bacc_g = v_pack_u(wacc_g, wacc_g);
                 v_uint8 bacc_b = v_pack_u(wacc_b, wacc_b);
                 v_uint8 bacc_a = v_pack_u(wacc_a, wacc_a);
-                if (i + BATCH*4 <= savestorelen) {
+                if (!mixed && i + BATCH*4 <= savestorelen) {
                     v_store_interleave(dst, bacc_r, bacc_g, bacc_b, bacc_a);
                     continue;
                 }
@@ -8457,13 +8815,13 @@ bicubicVec(const float* srcx, const float* srcy, int len,
                 v_uint16 wacc_g = v_pack_u(iacc_g, iacc_g);
                 v_uint16 wacc_b = v_pack_u(iacc_b, iacc_b);
                 v_uint16 wacc_a = v_pack_u(iacc_a, iacc_a);
-                if (i + BATCH*2 <= savestorelen) {
+                if (!mixed && i + BATCH*2 <= savestorelen) {
                     v_store_interleave(dst, wacc_r, wacc_g, wacc_b, wacc_a);
                     continue;
                 }
                 v_store_interleave(outbuf, wacc_r, wacc_g, wacc_b, wacc_a);
             } else if constexpr (std::is_same_v<chtype, float>) {
-                if (i + BATCH <= savestorelen) {
+                if (!mixed && i + BATCH <= savestorelen) {
                     v_store_interleave(dst, acc_r, acc_g, acc_b, acc_a);
                     continue;
                 }
@@ -8471,6 +8829,13 @@ bicubicVec(const float* srcx, const float* srcy, int len,
             }
         }
 
+        if (mixed) {
+            // Lanes whose whole 4x4 window is outside the source take the fill value exactly.
+            for (int j = 0; j < dlen; j++) {
+                if (bicubicOutside(tl_x[j], tl_y[j], size))
+                    ((pixtype*)outbuf)[j] = bval;
+            }
+        }
         memcpy(dst, outbuf, dlen*NCHANNELS*sizeof(dst[0]));
     }
 }
@@ -8690,6 +9055,18 @@ bicubic32fC4(const float* srcx, const float* srcy, int len,
 #endif
 }
 
+#if CV_SIMD
+static void
+bicubic16fC1(const float* srcx, const float* srcy, int len,
+             const void* src, size_t srcstep, Size size,
+             hfloat* dst, const float* params,
+             int borderType, hfloat* borderVal)
+{
+    bicubicVec<hfloat, 1, v_float32, v_float32>(srcx, srcy, len, src, srcstep, size,
+                                                dst, params, borderType, borderVal);
+}
+#endif
+
 static void
 bicubic64fC1(const float* srcx, const float* srcy, int len,
              const void* src, size_t srcstep, Size size,
@@ -8732,14 +9109,1058 @@ bicubic64fC4(const float* srcx, const float* srcy, int len,
 
 }
 
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+constexpr size_t BICUBIC_EXPAND_LOAD_BYTES = VTraits<v_uint8>::max_nlanes;
+
+// Near the end of the source, copy the channels into zero-padded scratch so the
+// expanding load cannot read past the buffer, whatever width the backend loads.
+template<typename T, size_t N>
+static inline const T* bicubicExpandInput(const T* src, int lanes, T (&scratch)[N])
+{
+    std::memcpy(scratch, src, lanes*sizeof(T));
+    std::fill(scratch + lanes, scratch + N, T{});
+    return scratch;
+}
+
+// The loads of one pixel can reach past the end of the source only when its last tap row is
+// within one channel run plus one backend load of that end, so that is decided once per pixel.
+template<typename T>
+static inline bool bicubicLoadsReachEnd(const T* lastTap, int channels, const uchar* end)
+{
+    return size_t(end - reinterpret_cast<const uchar*>(lastTap)) < channels*sizeof(T) + BICUBIC_EXPAND_LOAD_BYTES;
+}
+
+template<typename T, bool guarded>
+static inline v_float32 bicubicLoadChannels(const T* src, [[maybe_unused]] int lanes)
+{
+    if constexpr (std::is_same_v<T, float>)
+        return vx_load(src);
+    else
+    {
+        [[maybe_unused]] alignas(CV_SIMD_WIDTH) T scratch[BICUBIC_EXPAND_LOAD_BYTES/sizeof(T)];
+        if constexpr (guarded)
+            src = bicubicExpandInput(src, lanes, scratch);
+        if constexpr (std::is_same_v<T, uchar>)
+            return v_cvt_f32(v_reinterpret_as_s32(vx_load_expand_q(src)));
+        else if constexpr (std::is_same_v<T, ushort>)
+            return v_cvt_f32(v_reinterpret_as_s32(vx_load_expand(src)));
+        else if constexpr (std::is_same_v<T, hfloat>)
+            return vx_load_expand(src);
+        else
+            return v_cvt_f32(vx_load_expand(src));
+    }
+}
+
+template<typename T>
+static inline void bicubicStoreChannels(T* dst, const v_float32& value, [[maybe_unused]] int lanes)
+{
+    if constexpr (std::is_same_v<T, float>)
+        vx_store(dst, value);
+    else if constexpr (std::is_same_v<T, hfloat>)
+        v_pack_store(dst, value);
+    else
+    {
+        const v_int32 rounded = v_round(value);
+        if constexpr (std::is_same_v<T, uchar>)
+        {
+            const v_uint16 words = v_pack_u(rounded, rounded);
+            alignas(CV_SIMD_WIDTH) uchar packed[VTraits<v_uint8>::max_nlanes];
+            // Store packed lanes to scratch to avoid writing past the channel tail.
+            v_store_low(packed, v_pack(words, words));
+            std::memcpy(dst, packed, lanes);
+        }
+        else if constexpr (std::is_same_v<T, ushort>)
+            v_store_low(dst, v_pack_u(rounded, rounded));
+        else
+            v_store_low(dst, v_pack(rounded, rounded));
+    }
+}
+#endif
+
+#if CV_SIMD128
+// Keep the four-lane cleanup path for wide vectors when fewer than a full vector remains.
+template<typename T, bool guarded>
+static inline v_float32x4 bicubicLoadChannels4(const T* src)
+{
+    if constexpr (std::is_same_v<T, float>)
+        return v_load(src);
+    else if constexpr (std::is_same_v<T, hfloat>)
+    {
+#if CV_FP16 && (CV_NEON || CV_AVX2)
+        return loadBilinearFourHalf(src);
+#else
+        // Half expansion can read eight samples for a four-lane result.
+        alignas(16) hfloat values[8] = {};
+        std::memcpy(values, src, 4*sizeof(hfloat));
+        return v_load_expand(values);
+#endif
+    }
+    else
+    {
+        [[maybe_unused]] alignas(16) T scratch[16/sizeof(T)];
+        if constexpr (guarded)
+            src = bicubicExpandInput(src, 4, scratch);
+        if constexpr (std::is_same_v<T, uchar>)
+            return v_cvt_f32(v_reinterpret_as_s32(v_load_expand_q(src)));
+        else if constexpr (std::is_same_v<T, ushort>)
+            return v_cvt_f32(v_reinterpret_as_s32(v_load_expand(src)));
+        else
+            return v_cvt_f32(v_load_expand(src));
+    }
+}
+
+template<typename T>
+static inline void bicubicStoreChannels4(T* dst, const v_float32x4& value)
+{
+    if constexpr (std::is_same_v<T, float>)
+        v_store(dst, value);
+    else if constexpr (std::is_same_v<T, hfloat>)
+        v_pack_store(dst, value);
+    else
+    {
+        const v_int32x4 rounded = v_round(value);
+        if constexpr (std::is_same_v<T, uchar>)
+        {
+            const v_uint16x8 words = v_pack_u(rounded, rounded);
+            const unsigned packed = v_extract_n<0>(v_reinterpret_as_u32(v_pack(words, words)));
+            std::memcpy(dst, &packed, sizeof(packed));
+        }
+        else if constexpr (std::is_same_v<T, ushort>)
+            v_store_low(dst, v_pack_u(rounded, rounded));
+        else
+            v_store_low(dst, v_pack(rounded, rounded));
+    }
+}
+#endif
+
+static inline int bicubicNextChannel(int channel, int channels, int width)
+{
+    const int next = channel + width;
+    // Overlap the final vector so every channel goes through the same vector arithmetic.
+    return next < channels ? std::min(next, channels - width) : next;
+}
+
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+// Interpolates the channels that fill whole vectors and returns the first channel left for scalar code.
+template<typename T, bool guarded>
+static inline int bicubicInterpolateVectors(const T* const rows[4], const float wx[4], const float wy[4],
+                                            int channels, T* dst)
+{
+    int channel = 0;
+    const int lanes = VTraits<v_float32>::vlanes();
+    const v_float32 w0 = vx_setall_f32(wx[0]), w1 = vx_setall_f32(wx[1]);
+    const v_float32 w2 = vx_setall_f32(wx[2]), w3 = vx_setall_f32(wx[3]);
+#if CV_NEON && CV_FP16
+    if constexpr (std::is_same_v<T, hfloat>)
+    {
+        // One load feeds two expansions, so half samples cost no more loads than float32 ones.
+        for (; channel <= channels - 8; channel += 8)
+        {
+            v_float32x4 low = v_setzero_f32(), high = v_setzero_f32();
+            for (int row = 0; row < 4; ++row)
+            {
+                const float16_t* ptr = reinterpret_cast<const float16_t*>(rows[row] + channel);
+                v_float32x4 lowRow = v_setzero_f32(), highRow = v_setzero_f32();
+                for (int tap = 0; tap < 4; ++tap)
+                {
+                    const float16x8_t samples = vld1q_f16(ptr + tap*channels);
+                    const v_float32x4 weight = v_setall_f32(wx[tap]);
+                    lowRow = v_fma(v_float32x4(vcvt_f32_f16(vget_low_f16(samples))), weight, lowRow);
+                    highRow = v_fma(v_float32x4(vcvt_f32_f16(vget_high_f16(samples))), weight, highRow);
+                }
+                low = v_fma(lowRow, v_setall_f32(wy[row]), low);
+                high = v_fma(highRow, v_setall_f32(wy[row]), high);
+            }
+            v_pack_store(dst + channel, low);
+            v_pack_store(dst + channel + 4, high);
+        }
+        // The narrower loop below finishes the rest without recomputing a whole wide block.
+        if (channel > 0 && channel < channels)
+            channel = std::min(channel, channels - 4);
+    }
+#endif
+    for (; channel <= channels - lanes; channel = bicubicNextChannel(channel, channels, lanes))
+    {
+        v_float32 sum = vx_setzero_f32();
+        for (int row = 0; row < 4; ++row)
+        {
+            const T* ptr = rows[row] + channel;
+            v_float32 horizontal = v_mul(bicubicLoadChannels<T, guarded>(ptr, lanes), w0);
+            horizontal = v_fma(bicubicLoadChannels<T, guarded>(ptr + channels, lanes), w1, horizontal);
+            horizontal = v_fma(bicubicLoadChannels<T, guarded>(ptr + channels*2, lanes), w2, horizontal);
+            horizontal = v_fma(bicubicLoadChannels<T, guarded>(ptr + channels*3, lanes), w3, horizontal);
+            sum = v_fma(horizontal, vx_setall_f32(wy[row]), sum);
+        }
+        bicubicStoreChannels(dst + channel, sum, lanes);
+    }
+#if CV_SIMD128
+    const v_float32x4 w0x4 = v_setall_f32(wx[0]), w1x4 = v_setall_f32(wx[1]);
+    const v_float32x4 w2x4 = v_setall_f32(wx[2]), w3x4 = v_setall_f32(wx[3]);
+    for (; channel <= channels - 4; channel = bicubicNextChannel(channel, channels, 4))
+    {
+        v_float32x4 sum = v_setzero_f32();
+        for (int row = 0; row < 4; ++row)
+        {
+            const T* ptr = rows[row] + channel;
+            v_float32x4 horizontal = v_mul(bicubicLoadChannels4<T, guarded>(ptr), w0x4);
+            horizontal = v_fma(bicubicLoadChannels4<T, guarded>(ptr + channels), w1x4, horizontal);
+            horizontal = v_fma(bicubicLoadChannels4<T, guarded>(ptr + channels*2), w2x4, horizontal);
+            horizontal = v_fma(bicubicLoadChannels4<T, guarded>(ptr + channels*3), w3x4, horizontal);
+            sum = v_fma(horizontal, v_setall_f32(wy[row]), sum);
+        }
+        bicubicStoreChannels4(dst + channel, sum);
+    }
+#endif
+    return channel;
+}
+#endif
+
+struct BilinearHalfAxis
+{
+    int first;
+    int second;
+    float fraction;
+};
+
+static inline BilinearHalfAxis bilinearHalfAxis(float value, int length, int borderType)
+{
+    double position = value;
+    if (!std::isfinite(position))
+        position = borderType == BORDER_REPLICATE && !std::isnan(position) ?
+                   (position > 0 ? double(length) : -1.) : 0.;
+    const double base = std::floor(position);
+    const float fraction = float(position - base);
+    if (base >= 0 && base + 1 < length)
+        return {int(base), int(base + 1), fraction};
+    if (borderType == BORDER_CONSTANT || borderType == BORDER_TRANSPARENT)
+        return {base >= 0 && base < length ? int(base) : -1,
+                base + 1 >= 0 && base + 1 < length ? int(base + 1) : -1, fraction};
+    if (borderType == BORDER_REPLICATE)
+    {
+        const auto clampIndex = [length](double index) {
+            return index < 0 ? 0 : index >= length ? length - 1 : int(index);
+        };
+        return {clampIndex(base), clampIndex(base + 1), fraction};
+    }
+    if (length == 1)
+        return {0, 0, 0.f};
+    if (borderType != BORDER_WRAP && borderType != BORDER_REFLECT && borderType != BORDER_REFLECT_101)
+        CV_Error(Error::StsBadArg, "Unsupported border mode");
+    if (base >= std::numeric_limits<int>::min()/2 && base <= std::numeric_limits<int>::max()/2 &&
+        length <= std::numeric_limits<int>::max()/2)
+    {
+        const int index = int(base);
+        return {borderInterpolate_fast(index, length, borderType),
+                borderInterpolate_fast(index + 1, length, borderType), fraction};
+    }
+    const int delta = borderType == BORDER_REFLECT_101;
+    const double period = warpBorderPeriod(length, borderType);
+    double phase = std::fmod(base, period);
+    if (phase < 0)
+        phase += period;
+    const auto borderIndex = [=](double index) {
+        if (index >= period)
+            index -= period;
+        return int(index < length ? index : period - index - 1 + delta);
+    };
+    return {borderIndex(phase), borderIndex(phase + 1), fraction};
+}
+
+static void bilinearWarpHalf(const float* x, const float* y, int len,
+                              const void* source, size_t step, Size size, void* destination,
+                              const float*, int borderType, const void* borderValue, int channels)
+{
+    const hfloat* fill = static_cast<const hfloat*>(borderValue);
+    hfloat* dst = static_cast<hfloat*>(destination);
+    for (int i = 0; i < len; ++i, dst += channels)
+    {
+        const float sx = x[i], sy = y[i];
+        if (sx >= 0.f && sx < size.width - 1 && sy >= 0.f && sy < size.height - 1)
+        {
+            const int col = static_cast<int>(sx), row = static_cast<int>(sy);
+            const float alpha = sx - col, beta = sy - row;
+            const float w0 = (1.f - alpha)*(1.f - beta), w1 = alpha*(1.f - beta);
+            const float w2 = (1.f - alpha)*beta, w3 = alpha*beta;
+            const hfloat* top = reinterpret_cast<const hfloat*>(
+                static_cast<const uchar*>(source) + size_t(row)*step) + 3*size_t(col);
+            const hfloat* bottom = reinterpret_cast<const hfloat*>(reinterpret_cast<const uchar*>(top) + step);
+            bilinearHalfRGB(top, bottom, w0, w1, w2, w3, dst);
+            continue;
+        }
+        if (borderType == BORDER_CONSTANT || borderType == BORDER_TRANSPARENT)
+        {
+            const bool outside = !std::isfinite(sx) || !std::isfinite(sy) ||
+                                 (borderType == BORDER_TRANSPARENT ? sx < -1.f || sy < -1.f : sx <= -1.f || sy <= -1.f) ||
+                                 double(sx) >= size.width || double(sy) >= size.height;
+            if (outside)
+            {
+                if (borderType == BORDER_CONSTANT)
+                    std::copy(fill, fill + channels, dst);
+                continue;
+            }
+        }
+        const BilinearHalfAxis horizontal = bilinearHalfAxis(sx, size.width, borderType);
+        const BilinearHalfAxis vertical = bilinearHalfAxis(sy, size.height, borderType);
+        const float alpha = horizontal.fraction, beta = vertical.fraction;
+        const float weights[] = {(1.f - alpha)*(1.f - beta), alpha*(1.f - beta),
+                                 (1.f - alpha)*beta, alpha*beta};
+        const int columns[] = {horizontal.first, horizontal.second};
+        const int rows[] = {vertical.first, vertical.second};
+        const hfloat* pixels[4];
+        for (int row = 0; row < 2; ++row)
+        {
+            const hfloat* rowData = rows[row] < 0 ? nullptr : reinterpret_cast<const hfloat*>(
+                static_cast<const uchar*>(source) + size_t(rows[row])*step);
+            for (int column = 0; column < 2; ++column)
+                pixels[row*2 + column] = rowData && columns[column] >= 0 ?
+                                         rowData + size_t(columns[column])*channels : nullptr;
+        }
+        // Taps outside the image read the existing destination pixel under BORDER_TRANSPARENT, like float32.
+        const hfloat* borderPixel = borderType == BORDER_TRANSPARENT ? dst : fill;
+        const hfloat* p0 = pixels[0] ? pixels[0] : borderPixel;
+        const hfloat* p1 = pixels[1] ? pixels[1] : borderPixel;
+        const hfloat* p2 = pixels[2] ? pixels[2] : borderPixel;
+        const hfloat* p3 = pixels[3] ? pixels[3] : borderPixel;
+        for (int channel = 0; channel < channels; ++channel)
+        {
+            dst[channel] = hfloat(float(p0[channel])*weights[0] + float(p1[channel])*weights[1] +
+                                  float(p2[channel])*weights[2] + float(p3[channel])*weights[3]);
+        }
+    }
+}
+
+
+#if CV_FP16 && CV_SIMD && CV_SIMD128 && (CV_AVX2 || CV_NEON)
+static constexpr int warpHalfBlock = VTraits<v_float32>::max_nlanes;
+
+// Transposes four weight vectors into one four-weight row per lane.
+static inline void storeWarpWeights(const v_float32& w0, const v_float32& w1, const v_float32& w2, const v_float32& w3,
+                                    float (&weights)[warpHalfBlock][4])
+{
+    float planes[4][warpHalfBlock];
+    v_store(planes[0], w0);
+    v_store(planes[1], w1);
+    v_store(planes[2], w2);
+    v_store(planes[3], w3);
+    for (int lane = 0; lane < warpHalfBlock; lane += 4)
+    {
+        v_float32x4 p0, p1, p2, p3;
+        v_transpose4x4(v_load(planes[0] + lane), v_load(planes[1] + lane),
+                       v_load(planes[2] + lane), v_load(planes[3] + lane), p0, p1, p2, p3);
+        v_store(weights[lane], p0);
+        v_store(weights[lane + 1], p1);
+        v_store(weights[lane + 2], p2);
+        v_store(weights[lane + 3], p3);
+    }
+}
+
+static inline bool fullWarpFootprints(const v_float32& x, const v_float32& y, const v_float32& minimum,
+                                      const v_float32& maxX, const v_float32& maxY)
+{
+    const v_float32 inX = v_and(v_ge(x, minimum), v_lt(x, maxX));
+    const v_float32 inY = v_and(v_ge(y, minimum), v_lt(y, maxY));
+    return v_check_all(v_and(inX, inY));
+}
+
+static inline void bilinearWarpHalfRGBWide(const hfloat* top, size_t step, const float (&weights)[4][warpHalfBlock],
+                                           int lane, hfloat* dst)
+{
+#if CV_AVX2
+    const __m256i taps = _mm256_setr_epi32(0, 1, 2, 7, 3, 4, 5, 7);
+    const __m256 upper = _mm256_mul_ps(
+        _mm256_permutevar8x32_ps(_mm256_cvtph_ps(_mm_loadu_si128(reinterpret_cast<const __m128i*>(top))), taps),
+        _mm256_set_m128(_mm_broadcast_ss(&weights[1][lane]), _mm_broadcast_ss(&weights[0][lane])));
+    const __m256 lower = _mm256_mul_ps(
+        _mm256_permutevar8x32_ps(_mm256_cvtph_ps(_mm_loadu_si128(reinterpret_cast<const __m128i*>(top + step))), taps),
+        _mm256_set_m128(_mm_broadcast_ss(&weights[3][lane]), _mm_broadcast_ss(&weights[2][lane])));
+    __m128 pixel = _mm_add_ps(_mm256_castps256_ps128(upper), _mm256_extractf128_ps(upper, 1));
+    pixel = _mm_add_ps(pixel, _mm256_castps256_ps128(lower));
+    const v_float32x4 sum(_mm_add_ps(pixel, _mm256_extractf128_ps(lower, 1)));
+#else
+    const v_float32x4 tl = loadBilinearFourHalf(top), tr = loadBilinearFourHalf(top + 3);
+    const v_float32x4 bl = loadBilinearFourHalf(top + step), br = loadBilinearFourHalf(top + step + 3);
+    v_float32x4 sum = v_add(v_mul(tl, v_setall_f32(weights[0][lane])), v_mul(tr, v_setall_f32(weights[1][lane])));
+    sum = v_add(sum, v_mul(bl, v_setall_f32(weights[2][lane])));
+    sum = v_add(sum, v_mul(br, v_setall_f32(weights[3][lane])));
+#endif
+    // Every lane but the last is followed by a pixel of the same block, which rewrites the fourth sample.
+    if (lane + 1 < VTraits<v_float32>::vlanes())
+        v_pack_store(dst, sum);
+    else
+        storeThreeHalf(sum, dst);
+}
+
+// Exactly three halves, so any pixel of the source can be read.
+static inline v_float32x4 loadThreeWarpHalf(const hfloat* src)
+{
+    // Assembled in a register: a narrow store followed by a wider load would stall.
+    uint32_t first;
+    uint16_t last;
+    std::memcpy(&first, src, sizeof(first));
+    std::memcpy(&last, src + 2, sizeof(last));
+#if CV_AVX2
+    return v_float32x4(_mm_cvtph_ps(_mm_insert_epi16(_mm_cvtsi32_si128(static_cast<int>(first)), last, 2)));
+#else
+    const uint16x4_t halves = vset_lane_u16(last, vreinterpret_u16_u32(vdup_n_u32(first)), 2);
+    return v_float32x4(vcvt_f32_f16(vreinterpret_f16_u16(halves)));
+#endif
+}
+
+// BORDER_REPLICATE for a block that reaches outside the source; coordinates must not be NaN.
+static void bilinearWarpHalfRGBReplicate(const v_float32& x, const v_float32& y, const hfloat* src, size_t step,
+                                         Size size, hfloat* dst)
+{
+    const v_int32 zero = vx_setzero_s32(), one = vx_setall_s32(1);
+    const v_int32 lastColumn = vx_setall_s32(size.width - 1), lastRow = vx_setall_s32(size.height - 1);
+    const auto axis = [&](const v_float32& position, int length, const v_int32& last,
+                          int* first, int* second, v_float32& fraction) {
+        // One pixel past either side already reads the edge twice, and keeps the integer conversion in range.
+        const v_float32 bounded = v_min(v_max(position, vx_setall_f32(-1.f)), vx_setall_f32(float(length)));
+        const v_int32 base = v_floor(bounded);
+        fraction = v_sub(bounded, v_cvt_f32(base));
+        v_store(first, v_min(v_max(base, zero), last));
+        v_store(second, v_min(v_max(v_add(base, one), zero), last));
+    };
+    int left[warpHalfBlock], right[warpHalfBlock], top[warpHalfBlock], bottom[warpHalfBlock];
+    v_float32 alpha, beta;
+    axis(x, size.width, lastColumn, left, right, alpha);
+    axis(y, size.height, lastRow, top, bottom, beta);
+    const v_float32 unit = vx_setall_f32(1.f);
+    const v_float32 nx = v_sub(unit, alpha), ny = v_sub(unit, beta);
+    float weights[4][warpHalfBlock];
+    v_store(weights[0], v_mul(nx, ny));
+    v_store(weights[1], v_mul(alpha, ny));
+    v_store(weights[2], v_mul(nx, beta));
+    v_store(weights[3], v_mul(alpha, beta));
+    for (int lane = 0; lane < VTraits<v_float32>::vlanes(); ++lane)
+    {
+        const hfloat* upper = src + size_t(top[lane])*step;
+        const hfloat* lower = src + size_t(bottom[lane])*step;
+        const size_t l = 3*size_t(left[lane]), r = 3*size_t(right[lane]);
+        v_float32x4 sum = v_add(v_mul(loadThreeWarpHalf(upper + l), v_setall_f32(weights[0][lane])),
+                                v_mul(loadThreeWarpHalf(upper + r), v_setall_f32(weights[1][lane])));
+        sum = v_add(sum, v_mul(loadThreeWarpHalf(lower + l), v_setall_f32(weights[2][lane])));
+        sum = v_add(sum, v_mul(loadThreeWarpHalf(lower + r), v_setall_f32(weights[3][lane])));
+        if (lane + 1 < VTraits<v_float32>::vlanes())
+            v_pack_store(dst + 3*lane, sum);
+        else
+            storeThreeHalf(sum, dst + 3*lane);
+    }
+}
+
+static void bilinearWarpHalfRGBBlocks(const float* x, const float* y, int len,
+                                      const void* source, size_t step, Size size, void* destination,
+                                      const float* params, int borderType, const void* borderValue, int channels)
+{
+    const v_float32 zero = vx_setzero_f32();
+    const v_float32 one = vx_setall_f32(1.f);
+    // The second pixel is read as a four-half vector, so a third source pixel must be available at the right.
+    const v_float32 maxX = vx_setall_f32(float(size.width - 2));
+    const v_float32 maxY = vx_setall_f32(float(size.height - 1));
+    const size_t halfStep = step/sizeof(hfloat);
+    const hfloat* src = static_cast<const hfloat*>(source);
+    hfloat* dst = static_cast<hfloat*>(destination);
+    constexpr int block = warpHalfBlock;
+    int i = 0;
+    for (; i + block <= len; i += block, dst += 3*block)
+    {
+        const v_float32 sx = vx_load(x + i), sy = vx_load(y + i);
+        if (!fullWarpFootprints(sx, sy, zero, maxX, maxY))
+        {
+            if (borderType == BORDER_REPLICATE && v_check_all(v_and(v_eq(sx, sx), v_eq(sy, sy))))
+            {
+                bilinearWarpHalfRGBReplicate(sx, sy, src, halfStep, size, dst);
+                continue;
+            }
+            bilinearWarpHalf(x + i, y + i, block, source, step, size, dst, params,
+                                   borderType, borderValue, channels);
+            continue;
+        }
+
+        const v_int32 ix = v_trunc(sx), iy = v_trunc(sy);
+        int ixValues[block], iyValues[block];
+        v_store(ixValues, ix);
+        v_store(iyValues, iy);
+        const v_float32 ax = v_sub(sx, v_cvt_f32(ix));
+        const v_float32 ay = v_sub(sy, v_cvt_f32(iy));
+        const v_float32 nx = v_sub(one, ax), ny = v_sub(one, ay);
+        float weights[4][block];
+        v_store(weights[0], v_mul(nx, ny));
+        v_store(weights[1], v_mul(ax, ny));
+        v_store(weights[2], v_mul(nx, ay));
+        v_store(weights[3], v_mul(ax, ay));
+        for (int lane = 0; lane < block; ++lane)
+        {
+            const hfloat* top = src + size_t(iyValues[lane])*halfStep + 3*size_t(ixValues[lane]);
+            bilinearWarpHalfRGBWide(top, halfStep, weights, lane, dst + 3*lane);
+        }
+    }
+
+    if (i < len)
+        bilinearWarpHalf(x + i, y + i, len - i, source, step, size, dst, params,
+                               borderType, borderValue, channels);
+}
+#endif
+
+ImgWarpFunc getBilinearHalfWarpFunc_()
+{
+#if CV_FP16 && CV_SIMD && CV_SIMD128 && (CV_AVX2 || CV_NEON)
+    return bilinearWarpHalfRGBBlocks;
+#else
+    return bilinearWarpHalf;
+#endif
+}
+
+#if CV_SIMD128 && CV_FP16 && (CV_NEON || CV_AVX2)
+// The two samples that each row of a one-channel footprint contributes.
+static inline v_float32x4 loadHalfPairs(const hfloat* top, const hfloat* bottom)
+{
+    const uint32_t upper = loadHalfPair(top), lower = loadHalfPair(bottom);
+#if CV_AVX2
+    return v_float32x4(_mm_cvtph_ps(_mm_unpacklo_epi32(_mm_cvtsi32_si128(int(upper)),
+                                                       _mm_cvtsi32_si128(int(lower)))));
+#else
+    const uint32x2_t pairs = vset_lane_u32(lower, vdup_n_u32(upper), 1);
+    return v_float32x4(vcvt_f32_f16(vreinterpret_f16_u32(pairs)));
+#endif
+}
+
+// Four channels starting at src, for a footprint whose columns are cn samples apart.
+static inline v_float32x4 bilinearHalfFour(const hfloat* src, size_t step, int cn, const v_float32x4* w)
+{
+    v_float32x4 sum = v_add(v_mul(loadBilinearFourHalf(src), w[0]),
+                            v_mul(loadBilinearFourHalf(src + cn), w[1]));
+    sum = v_add(sum, v_mul(loadBilinearFourHalf(src + step), w[2]));
+    return v_add(sum, v_mul(loadBilinearFourHalf(src + step + cn), w[3]));
+}
+
+// The sum of the taps of one two-channel pixel, in the two low lanes.
+static inline v_float32x4 bilinearHalfTwo(const hfloat* src, size_t step, const float* w)
+{
+    const v_float32x4 upper = v_mul(loadBilinearFourHalf(src), v_float32x4(w[0], w[0], w[1], w[1]));
+    const v_float32x4 lower = v_mul(loadBilinearFourHalf(src + step), v_float32x4(w[2], w[2], w[3], w[3]));
+    const v_float32x4 sum = v_add(v_add(upper, v_combine_high(upper, upper)), lower);
+    return v_add(sum, v_combine_high(lower, lower));
+}
+
+// The fixed channel count lets the compiler drop the loops over channels; 0 means any count above four.
+template<bool relative, int fixedChannels>
+static void remapBilinearHalfRun(const hfloat* src, size_t step, hfloat* dst,
+                                 const short* xy, const ushort* fractions,
+                                 const float* weights, int length, const Point& offset, int channels)
+{
+    const int cn = fixedChannels ? fixedChannels : channels;
+    const auto sample = [&](int i) {
+        const int x = xy[2*i] + (relative ? offset.x + i : 0);
+        const int y = xy[2*i + 1] + (relative ? offset.y : 0);
+        return src + size_t(y)*step + cn*size_t(x);
+    };
+    int i = 0;
+    if constexpr (fixedChannels == 1)
+    {
+        for (; i <= length - 4; i += 4, dst += 4)
+        {
+            v_float32x4 products[4], taps[4];
+            for (int j = 0; j < 4; ++j)
+            {
+                const hfloat* top = sample(i + j);
+                products[j] = v_mul(loadHalfPairs(top, top + step), v_load(weights + 4*fractions[i + j]));
+            }
+            v_transpose4x4(products[0], products[1], products[2], products[3],
+                           taps[0], taps[1], taps[2], taps[3]);
+            v_pack_store(dst, v_add(v_add(v_add(taps[0], taps[1]), taps[2]), taps[3]));
+        }
+        for (; i < length; ++i, ++dst)
+        {
+            const hfloat* top = sample(i);
+            const float* w = weights + 4*fractions[i];
+            *dst = hfloat(float(top[0])*w[0] + float(top[1])*w[1] +
+                          float(top[step])*w[2] + float(top[step + 1])*w[3]);
+        }
+    }
+    else if constexpr (fixedChannels == 2)
+    {
+        for (; i <= length - 2; i += 2, dst += 4)
+            v_pack_store(dst, v_combine_low(bilinearHalfTwo(sample(i), step, weights + 4*fractions[i]),
+                                            bilinearHalfTwo(sample(i + 1), step, weights + 4*fractions[i + 1])));
+        if (i < length)
+        {
+            hfloat pixel[4];
+            v_pack_store(pixel, bilinearHalfTwo(sample(i), step, weights + 4*fractions[i]));
+            std::memcpy(dst, pixel, 2*sizeof(hfloat));
+        }
+    }
+    else
+    {
+        for (; i < length; ++i, dst += cn)
+        {
+            const hfloat* top = sample(i);
+            const float* w = weights + 4*fractions[i];
+            if constexpr (fixedChannels == 3)
+                bilinearHalfRGB(top, top + step, w[0], w[1], w[2], w[3], dst, i + 1 < length);
+            else
+            {
+                const v_float32x4 narrow[] = {v_setall_f32(w[0]), v_setall_f32(w[1]),
+                                              v_setall_f32(w[2]), v_setall_f32(w[3])};
+                if constexpr (fixedChannels == 4)
+                    v_pack_store(dst, bilinearHalfFour(top, step, cn, narrow));
+                else
+                {
+                    const int lanes = VTraits<v_float32>::vlanes();
+                    const v_float32 w0 = vx_setall_f32(w[0]), w1 = vx_setall_f32(w[1]);
+                    const v_float32 w2 = vx_setall_f32(w[2]), w3 = vx_setall_f32(w[3]);
+                    int k = 0;
+                    for (; k <= cn - lanes; k += lanes)
+                    {
+                        v_float32 sum = v_add(v_mul(vx_load_expand(top + k), w0),
+                                              v_mul(vx_load_expand(top + cn + k), w1));
+                        sum = v_add(sum, v_mul(vx_load_expand(top + step + k), w2));
+                        sum = v_add(sum, v_mul(vx_load_expand(top + step + cn + k), w3));
+                        v_pack_store(dst + k, sum);
+                    }
+                    // The last block overlaps the previous one instead of leaving a scalar tail.
+                    for (; k < cn; k += 4)
+                    {
+                        const int first = std::min(k, cn - 4);
+                        v_pack_store(dst + first, bilinearHalfFour(top + first, step, cn, narrow));
+                    }
+                }
+            }
+        }
+        vx_cleanup();
+    }
+}
+#endif
+
+RemapBilinearHalfFunc getRemapBilinearHalf_(int cn, bool relative)
+{
+#if CV_SIMD128 && CV_FP16 && (CV_NEON || CV_AVX2)
+    switch (cn)
+    {
+    case 1:
+        return relative ? remapBilinearHalfRun<true, 1> : remapBilinearHalfRun<false, 1>;
+    case 2:
+        return relative ? remapBilinearHalfRun<true, 2> : remapBilinearHalfRun<false, 2>;
+    case 3:
+        return relative ? remapBilinearHalfRun<true, 3> : remapBilinearHalfRun<false, 3>;
+    case 4:
+        return relative ? remapBilinearHalfRun<true, 4> : remapBilinearHalfRun<false, 4>;
+    default:
+        return relative ? remapBilinearHalfRun<true, 0> : remapBilinearHalfRun<false, 0>;
+    }
+#else
+    CV_UNUSED(cn);
+    CV_UNUSED(relative);
+    return nullptr;
+#endif
+}
+
+#if CV_FP16 && CV_SIMD128 && (CV_AVX2 || CV_NEON)
+static inline void expandFourPackedRGBWeights(const float* w, v_float32x4* packed)
+{
+    packed[0] = v_float32x4(w[0], w[0], w[0], w[1]);
+    packed[1] = v_float32x4(w[1], w[1], w[2], w[2]);
+    packed[2] = v_float32x4(w[2], w[3], w[3], w[3]);
+}
+
+static inline v_float32x4 sumFourPackedWarpRGB(const v_float32x4* taps)
+{
+    // Align the start of each RGB tap to the first lane before summing.
+    const v_float32x4 tap1 = v_rotate_right<3>(taps[0], taps[1]);
+    const v_float32x4 tap2 = v_rotate_right<2>(taps[1], taps[2]);
+    const v_float32x4 tap3 = v_rotate_right<1>(taps[2]);
+    return v_add(v_add(v_add(taps[0], tap1), tap2), tap3);
+}
+
+static inline void bicubicWarpHalfRGB(const hfloat* src, size_t step,
+                                      const float* wx, const float* wy, hfloat* dst)
+{
+    const v_float32x4 zero = v_setall_f32(0.f);
+    v_float32x4 columns[3] = {zero, zero, zero};
+    for (int row = 0; row < 4; ++row)
+    {
+        const hfloat* samples = src + size_t(row)*step;
+        const v_float32x4 weight = v_setall_f32(wy[row]);
+        for (int group = 0; group < 3; ++group)
+            columns[group] = v_fma(loadBilinearFourHalf(samples + 4*group), weight, columns[group]);
+    }
+
+    v_float32x4 weights[3];
+    expandFourPackedRGBWeights(wx, weights);
+    for (int group = 0; group < 3; ++group)
+        columns[group] = v_mul(columns[group], weights[group]);
+    storeThreeHalf(sumFourPackedWarpRGB(columns), dst);
+}
+
+static void remapLanczosHalfRGB(const hfloat* src, size_t step, const float* weights, hfloat* dst, int)
+{
+    const v_float32x4 zero = v_setall_f32(0.f);
+    v_float32x4 sums[6] = {zero, zero, zero, zero, zero, zero};
+    for (int row = 0; row < 8; ++row)
+    {
+        const hfloat* samples = src + size_t(row)*step;
+        const float* w = weights + 8*row;
+        v_float32x4 packed[6];
+        expandFourPackedRGBWeights(w, packed);
+        expandFourPackedRGBWeights(w + 4, packed + 3);
+        for (int group = 0; group < 6; ++group)
+            sums[group] = v_fma(loadBilinearFourHalf(samples + 4*group), packed[group], sums[group]);
+    }
+    storeThreeHalf(v_add(sumFourPackedWarpRGB(sums), sumFourPackedWarpRGB(sums + 3)), dst);
+}
+
+static void remapLanczosHalfOne(const hfloat* src, size_t step, const float* weights, hfloat* dst, int)
+{
+    const int lanes = VTraits<v_float32>::vlanes();
+    v_float32 sum = vx_setzero_f32();
+    for (int row = 0; row < 8; ++row)
+        for (int column = 0; column < 8; column += lanes)
+            sum = v_fma(vx_load_expand(src + size_t(row)*step + column),
+                        vx_load(weights + 8*row + column), sum);
+    dst[0] = hfloat(v_reduce_sum(sum));
+    vx_cleanup();
+}
+
+static void remapLanczosHalfTwo(const hfloat* src, size_t step, const float* weights, hfloat* dst, int)
+{
+    const int lanes = VTraits<v_float32>::vlanes();
+    v_float32 left = vx_setzero_f32(), right = vx_setzero_f32();
+    for (int row = 0; row < 8; ++row)
+        for (int column = 0; column < 8; column += lanes)
+        {
+            const v_float32 weight = vx_load(weights + 8*row + column);
+            v_float32 low, high;
+            v_zip(weight, weight, low, high);
+            const hfloat* samples = src + size_t(row)*step + 2*column;
+            left = v_fma(vx_load_expand(samples), low, left);
+            right = v_fma(vx_load_expand(samples + lanes), high, right);
+        }
+    float interleaved[VTraits<v_float32>::max_nlanes];
+    vx_store(interleaved, v_add(left, right));
+    float sum[2] = {0.f, 0.f};
+    for (int lane = 0; lane < lanes; ++lane)
+        sum[lane & 1] += interleaved[lane];
+    dst[0] = hfloat(sum[0]);
+    dst[1] = hfloat(sum[1]);
+    vx_cleanup();
+}
+
+// Four channels starting at src, for a footprint whose columns are cn samples apart.
+static inline v_float32x4 lanczosHalfFour(const hfloat* src, size_t step, int cn, const float* weights)
+{
+    const v_float32x4 zero = v_setzero_f32();
+    v_float32x4 sums[4] = {zero, zero, zero, zero};
+    for (int row = 0; row < 8; ++row, src += step, weights += 8)
+        for (int column = 0; column < 8; ++column)
+            sums[column & 3] = v_fma(loadBilinearFourHalf(src + size_t(column)*cn),
+                                     v_setall_f32(weights[column]), sums[column & 3]);
+    return v_add(v_add(sums[0], sums[1]), v_add(sums[2], sums[3]));
+}
+
+static void remapLanczosHalfFour(const hfloat* src, size_t step, const float* weights, hfloat* dst, int)
+{
+    v_pack_store(dst, lanczosHalfFour(src, step, 4, weights));
+}
+
+static void remapLanczosHalfAny(const hfloat* src, size_t step, const float* weights, hfloat* dst, int cn)
+{
+    const int lanes = VTraits<v_float32>::vlanes();
+    int k = 0;
+    for (; k <= cn - lanes; k += lanes)
+    {
+        v_float32 sums[4] = {vx_setzero_f32(), vx_setzero_f32(), vx_setzero_f32(), vx_setzero_f32()};
+        for (int row = 0; row < 8; ++row)
+        {
+            const hfloat* samples = src + size_t(row)*step + k;
+            for (int column = 0; column < 8; ++column)
+                sums[column & 3] = v_fma(vx_load_expand(samples + size_t(column)*cn),
+                                         vx_setall_f32(weights[8*row + column]), sums[column & 3]);
+        }
+        v_pack_store(dst + k, v_add(v_add(sums[0], sums[1]), v_add(sums[2], sums[3])));
+    }
+    // The last block overlaps the previous one instead of leaving a scalar tail.
+    for (; k < cn; k += 4)
+    {
+        const int first = std::min(k, cn - 4);
+        v_pack_store(dst + first, lanczosHalfFour(src + first, step, cn, weights));
+    }
+    vx_cleanup();
+}
+#endif
+
+RemapLanczosHalfFunc getRemapLanczosHalf_(int cn)
+{
+#if CV_FP16 && CV_SIMD128 && (CV_AVX2 || CV_NEON)
+    switch (cn)
+    {
+    case 1:
+        return remapLanczosHalfOne;
+    case 2:
+        return remapLanczosHalfTwo;
+    case 3:
+        return remapLanczosHalfRGB;
+    case 4:
+        return remapLanczosHalfFour;
+    default:
+        return remapLanczosHalfAny;
+    }
+#else
+    CV_UNUSED(cn);
+    return nullptr;
+#endif
+}
+
+#if CV_FP16 && CV_SIMD && CV_SIMD128 && (CV_AVX2 || CV_NEON)
+// A row of the footprint holds its four two-channel taps in eight consecutive samples.
+static inline void bicubicWarpHalfTwo(const hfloat* const rows[4], const float* wx, const float* wy, hfloat* dst)
+{
+#if CV_AVX2
+    __m256 columns = _mm256_setzero_ps();
+    for (int row = 0; row < 4; ++row)
+        columns = _mm256_add_ps(_mm256_mul_ps(_mm256_cvtph_ps(_mm_loadu_si128(reinterpret_cast<const __m128i*>(rows[row]))),
+                                              _mm256_set1_ps(wy[row])), columns);
+    const __m128 weights = _mm_loadu_ps(wx);
+    columns = _mm256_mul_ps(columns, _mm256_set_m128(_mm_unpackhi_ps(weights, weights),
+                                                     _mm_unpacklo_ps(weights, weights)));
+    const v_float32x4 sum(_mm_add_ps(_mm256_castps256_ps128(columns), _mm256_extractf128_ps(columns, 1)));
+#else
+    v_float32x4 left = v_setzero_f32(), right = v_setzero_f32();
+    for (int row = 0; row < 4; ++row)
+    {
+        const v_float32x4 weight = v_setall_f32(wy[row]);
+        left = v_fma(loadBilinearFourHalf(rows[row]), weight, left);
+        right = v_fma(loadBilinearFourHalf(rows[row] + 4), weight, right);
+    }
+    const v_float32x4 sum = v_fma(left, v_float32x4(wx[0], wx[0], wx[1], wx[1]),
+                                  v_mul(right, v_float32x4(wx[2], wx[2], wx[3], wx[3])));
+#endif
+    hfloat result[4];
+    v_pack_store(result, v_add(sum, v_combine_high(sum, sum)));
+    dst[0] = result[0];
+    dst[1] = result[1];
+}
+
+// Interpolates one pixel of two or more channels; rows point to the first sample of each row of its 4x4 footprint.
+static inline void bicubicWarpHalfFootprint(const hfloat* const rows[4], size_t step, const float* wx,
+                                            const float* wy, int channels, hfloat* dst)
+{
+    if (channels == 2)
+        bicubicWarpHalfTwo(rows, wx, wy, dst);
+    else if (channels == 3)
+        bicubicWarpHalfRGB(rows[0], step, wx, wy, dst);
+    else
+    {
+        // From four channels on, the overlapping vectors leave no scalar tail.
+        bicubicInterpolateVectors<hfloat, false>(rows, wx, wy, channels, dst);
+    }
+}
+#endif
+
+template<typename T>
+static void bicubicWarpChannels(const float* x, const float* y, int len,
+                                const void* source, size_t step, Size size, void* destination,
+                                const float* params, int borderType, const void* borderValue, int channels)
+{
+    using Acc = std::conditional_t<std::is_same_v<T, double>, double, float>;
+    const float coefficient = params ? *params : -0.75f;
+    const T* fill = static_cast<const T*>(borderValue);
+    T* dst = static_cast<T*>(destination);
+    const int sampleBorder = borderType == BORDER_TRANSPARENT ? BORDER_CONSTANT : borderType;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+    [[maybe_unused]] const uchar* srcEnd = static_cast<const uchar*>(source) +
+        size_t(size.height - 1)*step + size_t(size.width)*channels*sizeof(T);
+#endif
+    [[maybe_unused]] AutoBuffer<T, 64> patch;
+    if constexpr (std::is_same_v<T, hfloat>)
+        patch.allocate(size_t(16)*channels);
+    for (int i = 0; i < len; ++i, dst += channels)
+    {
+        int left, top;
+        float wx[4], wy[4];
+        const int code = bicubicCoeffs(x[i], y[i], size, coefficient, borderType, left, top,
+                                      wx[0], wx[1], wx[2], wx[3], wy[0], wy[1], wy[2], wy[3]);
+        if (code < 0)
+        {
+            if (borderType == BORDER_CONSTANT)
+                std::copy(fill, fill + channels, dst);
+            continue;
+        }
+        if (code > 0)
+        {
+            const T* rows[4];
+            for (int row = 0; row < 4; ++row)
+                rows[row] = reinterpret_cast<const T*>(static_cast<const uchar*>(source) + size_t(top + row)*step)
+                            + left*channels;
+#if CV_FP16 && CV_SIMD && CV_SIMD128 && (CV_AVX2 || CV_NEON)
+            if constexpr (std::is_same_v<T, hfloat>)
+            {
+                if (channels > 1)
+                {
+                    bicubicWarpHalfFootprint(rows, step/sizeof(hfloat), wx, wy, channels, dst);
+                    continue;
+                }
+            }
+#endif
+            int channel = 0;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+            if constexpr (!std::is_same_v<T, double>)
+            {
+                // Float samples are loaded at their exact width and never need the guard.
+                if (!std::is_same_v<T, float> && bicubicLoadsReachEnd(rows[3] + 3*channels, channels, srcEnd))
+                    channel = bicubicInterpolateVectors<T, true>(rows, wx, wy, channels, dst);
+                else
+                    channel = bicubicInterpolateVectors<T, false>(rows, wx, wy, channels, dst);
+            }
+#endif
+            for (; channel < channels; ++channel)
+            {
+                Acc sum = 0;
+                for (int row = 0; row < 4; ++row)
+                {
+                    const T* ptr = rows[row] + channel;
+                    sum += (Acc(ptr[0])*wx[0] + Acc(ptr[channels])*wx[1] +
+                            Acc(ptr[channels*2])*wx[2] + Acc(ptr[channels*3])*wx[3])*wy[row];
+                }
+                dst[channel] = saturate_cast<T>(sum);
+            }
+            continue;
+        }
+        int columns[4], rows[4];
+        const auto sourceIndex = [sampleBorder](int position, int length) {
+            if (static_cast<unsigned>(position) < static_cast<unsigned>(length))
+                return position;
+            return sampleBorder == BORDER_CONSTANT ? -1 : borderInterpolate_fast(position, length, sampleBorder);
+        };
+        for (int tap = 0; tap < 4; ++tap)
+        {
+            columns[tap] = sourceIndex(left + tap, size.width);
+            rows[tap] = sourceIndex(top + tap, size.height);
+        }
+        // Taps outside the source read the fill pixel (the untouched destination for BORDER_TRANSPARENT).
+        const T* outside = borderType == BORDER_TRANSPARENT ? dst : fill;
+        const T* pixels[4][4];
+        for (int row = 0; row < 4; ++row)
+        {
+            const int sourceRow = rows[row];
+            const T* rowData = sourceRow < 0 ? nullptr : reinterpret_cast<const T*>(
+                static_cast<const uchar*>(source) + size_t(sourceRow)*step);
+            for (int column = 0; column < 4; ++column)
+                pixels[row][column] = rowData && columns[column] >= 0 ? rowData + columns[column]*channels : outside;
+        }
+#if CV_FP16 && CV_SIMD && CV_SIMD128 && (CV_AVX2 || CV_NEON)
+        if constexpr (std::is_same_v<T, hfloat>)
+        {
+            if (channels > 1)
+            {
+                // Gathering the taps into one patch lets border pixels use the interior kernel.
+                for (int row = 0; row < 4; ++row)
+                    for (int column = 0; column < 4; ++column)
+                        copyHalfPixel(pixels[row][column], patch.data() + size_t(4*row + column)*channels, channels);
+                const hfloat* patchRows[4];
+                for (int row = 0; row < 4; ++row)
+                    patchRows[row] = patch.data() + size_t(4*row)*channels;
+                bicubicWarpHalfFootprint(patchRows, size_t(4)*channels, wx, wy, channels, dst);
+                continue;
+            }
+        }
+#endif
+        for (int channel = 0; channel < channels; ++channel)
+        {
+            Acc sum = 0;
+            for (int row = 0; row < 4; ++row)
+            {
+                sum += (Acc(pixels[row][0][channel])*wx[0] + Acc(pixels[row][1][channel])*wx[1] +
+                        Acc(pixels[row][2][channel])*wx[2] + Acc(pixels[row][3][channel])*wx[3])*wy[row];
+            }
+            dst[channel] = saturate_cast<T>(sum);
+        }
+    }
+}
+
+#if CV_FP16 && CV_SIMD && CV_SIMD128 && (CV_AVX2 || CV_NEON)
+static inline void cubicBlockWeights(const v_float32& fraction, float coefficient, float (&weights)[warpHalfBlock][4])
+{
+    v_float32 w0, w1, w2, w3;
+    bicubicWeights(fraction, coefficient, w0, w1, w2, w3);
+    storeWarpWeights(w0, w1, w2, w3, weights);
+}
+
+static void bicubicWarpHalfBlocks(const float* x, const float* y, int len,
+                                  const void* source, size_t step, Size size, void* destination,
+                                  const float* params, int borderType, const void* borderValue, int channels)
+{
+    const float coefficient = params ? *params : -0.75f;
+    const v_float32 minimum = vx_setall_f32(1.f);
+    const v_float32 maxX = vx_setall_f32(float(size.width - 2));
+    const v_float32 maxY = vx_setall_f32(float(size.height - 2));
+    const size_t halfStep = step/sizeof(hfloat);
+    const hfloat* src = static_cast<const hfloat*>(source);
+    hfloat* dst = static_cast<hfloat*>(destination);
+    constexpr int block = warpHalfBlock;
+    int i = 0;
+    for (; i + block <= len; i += block, dst += size_t(channels)*block)
+    {
+        const v_float32 sx = vx_load(x + i), sy = vx_load(y + i);
+        if (!fullWarpFootprints(sx, sy, minimum, maxX, maxY))
+        {
+            bicubicWarpChannels<hfloat>(x + i, y + i, block, source, step, size, dst, params,
+                                       borderType, borderValue, channels);
+            continue;
+        }
+
+        // Complete footprints have positive coordinates, so truncation gives the floor.
+        const v_int32 ix = v_trunc(sx), iy = v_trunc(sy);
+        int ixValues[block], iyValues[block];
+        v_store(ixValues, ix);
+        v_store(iyValues, iy);
+        float wx[block][4], wy[block][4];
+        cubicBlockWeights(v_sub(sx, v_cvt_f32(ix)), coefficient, wx);
+        cubicBlockWeights(v_sub(sy, v_cvt_f32(iy)), coefficient, wy);
+
+        for (int lane = 0; lane < block; ++lane)
+        {
+            const hfloat* top = src + size_t(iyValues[lane] - 1)*halfStep + size_t(channels)*(ixValues[lane] - 1);
+            const hfloat* rows[4] = {top, top + halfStep, top + 2*halfStep, top + 3*halfStep};
+            bicubicWarpHalfFootprint(rows, halfStep, wx[lane], wy[lane], channels, dst + size_t(channels)*lane);
+        }
+    }
+
+    if (i < len)
+        bicubicWarpChannels<hfloat>(x + i, y + i, len - i, source, step, size, dst, params,
+                                   borderType, borderValue, channels);
+}
+#endif
+
 template<typename T, void (*fn)(const float*, const float*, int, const void*, size_t, Size, T*, const float*, int, T*)>
-static void bicubicWarpWrap(const float* x, const float* y, int len, const void* src, size_t srcstep, Size srcsize, void* dst, const float* coeffs, int flags, const void* fillval)
+static void bicubicWarpWrap(const float* x, const float* y, int len, const void* src, size_t srcstep, Size srcsize, void* dst, const float* coeffs, int flags, const void* fillval, int)
 {
     fn(x, y, len, src, srcstep, srcsize, (T*)dst, coeffs, flags, (T*)fillval);
 }
 
 ImgWarpFunc getBicubicWarpFunc_(int type)
 {
+#if CV_FP16 && CV_SIMD && CV_SIMD128 && (CV_AVX2 || CV_NEON)
+    if (CV_MAT_DEPTH(type) == CV_16F && CV_MAT_CN(type) > 1)
+        return bicubicWarpHalfBlocks;
+#endif
+#if CV_SIMD
+    if (type == CV_16FC1)
+        return bicubicWarpWrap<hfloat, bicubic16fC1>;
+#endif
+    if (CV_MAT_DEPTH(type) == CV_16F)
+        return bicubicWarpChannels<hfloat>;
+    if (CV_MAT_CN(type) > 4)
+    {
+        switch (CV_MAT_DEPTH(type))
+        {
+        case CV_8U: return bicubicWarpChannels<uchar>;
+        case CV_16U: return bicubicWarpChannels<ushort>;
+        case CV_16S: return bicubicWarpChannels<short>;
+        case CV_32F: return bicubicWarpChannels<float>;
+        case CV_64F: return bicubicWarpChannels<double>;
+        default: return nullptr;
+        }
+    }
     if (type == CV_8UC1) {
         return bicubicWarpWrap<uint8_t, bicubic8uC1>;
     }
