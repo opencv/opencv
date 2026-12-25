@@ -173,6 +173,7 @@ struct Net::Impl : public detail::NetImplBase
     struct FusedGraphSnapshot {
         Ptr<Graph> graph;
         std::vector<Ptr<LayerInfo> > prog;
+        std::vector<Arg> graphOutputs;
         std::vector<std::vector<Arg> > inputs;
         std::vector<std::vector<Arg> > outputs;
     };

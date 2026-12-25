@@ -176,29 +176,38 @@ struct BufferAllocator
             releaseBuffer(toBuf);
     }
 
+    // Collect the args that are defined and used in the graph, including the nested graphs.
+    static void collectArgs(const Ptr<Graph>& graph, std::unordered_set<int>& defined, std::vector<Arg>& used)
+    {
+        for (Arg inp : graph->inputs())
+            defined.insert(inp.idx);
+        for (const Ptr<LayerInfo>& layer : graph->prog()) {
+            if (!layer) continue;
+            for (Arg out : layer->outputs)
+                defined.insert(out.idx);
+            used.insert(used.end(), layer->inputs.begin(), layer->inputs.end());
+            if (const std::vector<Ptr<Graph> >* subgraphs = layer->subgraphs()) {
+                for (const Ptr<Graph>& subgraph : *subgraphs)
+                    collectArgs(subgraph, defined, used);
+            }
+        }
+    }
+
     // Allocate a Loop/Scan body, keeping its closure (outer-scope) args alive across it.
     void assignSubgraphKeepingClosure(const Ptr<Graph>& body)
     {
         std::unordered_set<int> bodyDefined;
-        for (Arg ba : body->inputs())
-            bodyDefined.insert(ba.idx);
-        for (const Ptr<LayerInfo>& blayer : body->prog()) {
-            if (!blayer) continue;
-            for (Arg bo : blayer->outputs)
-                bodyDefined.insert(bo.idx);
-        }
+        std::vector<Arg> bodyUsed;
+        collectArgs(body, bodyDefined, bodyUsed);
         std::unordered_set<int> closureBumped;
-        for (const Ptr<LayerInfo>& blayer : body->prog()) {
-            if (!blayer) continue;
-            for (Arg bi : blayer->inputs) {
-                if (bi.idx <= 0) continue;
-                if (bodyDefined.count(bi.idx)) continue;
-                if (netimpl->isConstArg(bi)) continue;
-                if (bufidxs[bi.idx] < 0) continue;
-                if (closureBumped.insert(bi.idx).second) {
-                    usecounts[bi.idx]++;
-                    buf_usecounts[bufidxs[bi.idx]]++;
-                }
+        for (Arg bi : bodyUsed) {
+            if (bi.idx <= 0) continue;
+            if (bodyDefined.count(bi.idx)) continue;
+            if (netimpl->isConstArg(bi)) continue;
+            if (bufidxs[bi.idx] < 0) continue;
+            if (closureBumped.insert(bi.idx).second) {
+                usecounts[bi.idx]++;
+                buf_usecounts[bufidxs[bi.idx]]++;
             }
         }
 
@@ -343,9 +352,8 @@ struct BufferAllocator
 
             if (opname == "If") {
                 /*
-                 Pre-allocate buffers for the output nodes of then- and else- branches.
-                 We try to alias them with the corresponding t_out[i] elements, so
-                 that we save one copy operation.
+                 After the branches are allocated, we try to alias their outputs with the
+                 corresponding outputs of 'If', so that we save one copy operation.
                  [TODO]
                  It's not the most optimal buffer allocation.
                  In the ideal case, e.g. when both then- and else- branches
@@ -363,20 +371,6 @@ struct BufferAllocator
                 const vector<Arg>& thenOutargs = thenBranch->outputs();
                 const vector<Arg>& elseOutargs = elseBranch->outputs();
                 CV_Assert(thenOutargs.size() == noutputs && elseOutargs.size() == noutputs);
-                for (size_t i = 0; i < noutputs; i++) {
-                    Arg outarg = outputs[i];
-                    Arg thenOutarg = thenOutargs[i];
-                    Arg elseOutarg = elseOutargs[i];
-
-                    if (!netimpl->isConstArg(thenOutarg) &&
-                        usecounts[thenOutarg.idx] == 1 &&
-                        bufidxs[thenOutarg.idx] >= 0)
-                        shareBuffer(outarg, thenOutarg);
-                    if (!netimpl->isConstArg(elseOutarg) &&
-                        usecounts[elseOutarg.idx] == 1 &&
-                        bufidxs[thenOutarg.idx] >= 0)
-                        shareBuffer(outarg, elseOutarg);
-                }
 
                 // Isolate subgraph buffers: prevent parent's freed buffers from
                 // being reused here, which causes overwrites on re-execution.
@@ -388,65 +382,33 @@ struct BufferAllocator
                 freebufs = saved_freebufs;
 
                 for (size_t i = 0; i < noutputs; i++) {
+                    Arg outarg = outputs[i];
                     Arg thenOutarg = thenOutargs[i];
                     Arg elseOutarg = elseOutargs[i];
-                    if (!netimpl->isConstArg(thenOutarg) &&
-                        bufidxs[thenOutarg.idx] >= 0 &&
-                        !netimpl->isConstArg(elseOutarg) &&
-                        bufidxs[elseOutarg.idx] >= 0)
+                    // use count 1: nothing but this output uses the tensor
+                    if (!netimpl->isConstArg(thenOutarg) && !netimpl->isConstArg(elseOutarg) &&
+                        bufidxs[thenOutarg.idx] >= 0 && usecounts[thenOutarg.idx] == 1 &&
+                        bufidxs[elseOutarg.idx] >= 0 && usecounts[elseOutarg.idx] == 1) {
                         shareBuffer(thenOutarg, elseOutarg);
-                }
-            } else if (opname == "Loop") {
-                /*
-                 In the case of loop we try to alias t_v_in[i] and t_v_out[i] so that
-                 we eliminate some copy operations after each loop iteration.
-                 */
-                //LoopLayer* loop = dynamic_cast<LoopLayer*>(op);
-                CV_Assert(ninputs >= 2);
-                auto subgraphs = layer->subgraphs();
-                CV_Assert(subgraphs && subgraphs->size() == 1);
-                const Ptr<Graph>& body = subgraphs->at(0);
-                Arg trip_count = inputs[0];
-                const std::vector<Arg>& body_inputs = body->inputs();
-                const std::vector<Arg>& body_outputs = body->outputs();
-                size_t body_ninputs = body_inputs.size();
-                size_t body_noutputs = body_outputs.size();
-                int n_state_vars = (int)(ninputs - 2);
-                int n_accums = (int)(body_noutputs - n_state_vars - 1);
-                CV_Assert(body_ninputs == ninputs);
-                CV_Assert(body_noutputs == noutputs+1);
-                CV_Assert(n_state_vars >= 0 && n_accums >= 0);
-                Arg inp0 = inputs[0];
-                if (inp0.idx > 0 && usecounts[inp0.idx] > 0 &&
-                    !netimpl->isConstArg(inp0)) {
-                    if (!netimpl->isConstArg(trip_count) && bufidxs[trip_count.idx] >= 0)
-                        shareBuffer(trip_count, inputs[0]);
-                    else
-                        bufidxs.at(inputs[0].idx) = getFreeBuffer(argSize(inputs[0]));
-                }
-
-                for (int i = -1; i < n_state_vars; i++) {
-                    Arg inparg = body_inputs[i+2];
-                    Arg outarg = body_outputs[i+1];
-                    Arg v_inp = inputs[i+2];
-                    Arg v_out = i >= 0 ? outputs[i] : Arg();
-                    if (inparg.idx > 0 && usecounts[inparg.idx] > 0) {
-                        CV_Assert(!netimpl->isConstArg(inparg));
-                        if (!netimpl->isConstArg(v_inp) && v_inp.idx > 0 && bufidxs[v_inp.idx] >= 0)
-                            shareBuffer(v_inp, inparg);
-                        else
-                            bufidxs[inparg.idx] = getFreeBuffer(argSize(inparg));
-                    }
-                    if (!netimpl->isConstArg(v_out)) {
-                        if (!netimpl->isConstArg(outarg) && usecounts[outarg.idx] == 1)
-                            shareBuffer(v_out, outarg);
+                        if (bufidxs[outarg.idx] >= 0)
+                            shareBuffer(thenOutarg, outarg);
                     }
                 }
-
-                assignSubgraphKeepingClosure(body);
-            } else if (opname == "Scan") {
+            } else if (opname == "Loop" || opname == "Scan") {
                 auto subgraphs = layer->subgraphs();
                 CV_Assert(subgraphs && subgraphs->size() == 1);
+                const std::vector<Arg>& body_inputs = subgraphs->at(0)->inputs();
+                if (opname == "Loop") {
+                    CV_Assert(body_inputs.size() == ninputs);
+                    // The body overwrites its state on every iteration, so the state can take
+                    // the buffer of the initial value only if nothing else uses that buffer.
+                    for (size_t i = 2; i < ninputs; i++) {
+                        int bufidx = bufidxs[inputs[i].idx];
+                        if (bufidx >= 0 && usecounts[inputs[i].idx] == 1 && buf_usecounts[bufidx] == 1 &&
+                            usecounts[body_inputs[i].idx] > 0)
+                            shareBuffer(inputs[i], body_inputs[i]);
+                    }
+                }
                 assignSubgraphKeepingClosure(subgraphs->at(0));
             }
 

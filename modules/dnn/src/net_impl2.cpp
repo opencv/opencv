@@ -772,6 +772,7 @@ void Net::Impl::saveFusedSnapshot()
         snap.graph = g;
         const std::vector<Ptr<LayerInfo> >& prog = g->prog();
         snap.prog = prog;
+        snap.graphOutputs = g->outputs();
         snap.inputs.reserve(prog.size());
         snap.outputs.reserve(prog.size());
         for (const Ptr<LayerInfo>& op : prog) {
@@ -795,6 +796,7 @@ void Net::Impl::restoreFusedSnapshot()
             op->outputs = snap.outputs[i];
         }
         snap.graph->setProg(snap.prog);
+        snap.graph->setOutputs(snap.graphOutputs);
     }
     totalLayers = updateGraphOfs(mainGraph, 0, true);
 }
@@ -1947,6 +1949,7 @@ void Net::Impl::forwardGraph(Ptr<Graph>& graph, InputArrayOfArrays inputs_,
         timestamp = getTickCount();
 
         std::vector<Ptr<Graph> >* subgraphs = op->subgraphs();
+        bool outputsInBranchBuffers = false;
         if (!subgraphs) {
             // Blobs live on 'op', packed buffers on the executor 'layer'.
             if (layer->packedWeightEpoch != op->weightEpoch) {
@@ -1988,6 +1991,7 @@ void Net::Impl::forwardGraph(Ptr<Graph>& graph, InputArrayOfArrays inputs_,
                 if (inpMats.size() > 1)
                     branchInputs.assign(inpMats.begin() + 1, inpMats.end());
                 forwardGraph(subgraph, branchInputs, outMats, false);
+                outputsInBranchBuffers = true;
             }
             else if (loopLayer) {
                 CV_Assert(subgraphs->size() == 1);
@@ -1999,11 +2003,13 @@ void Net::Impl::forwardGraph(Ptr<Graph>& graph, InputArrayOfArrays inputs_,
                 CV_Assert(n_in >= 2 && n_state >= 0 && n_accum >= 0);
 
                 Mat mIter, mCond, tmp;
-                mIter.create(1, 1, CV_64S);
+                // The iteration number is a scalar, but some models declare it with the shape [1].
+                bool iter1D = args.at(body->inputs()[0].idx).shape.dims == 1;
+                mIter.create(iter1D ? MatShape({1}) : MatShape::scalar(), CV_64S);
                 if (inpMats[1].empty())
                 {
-                    mCond.create(1, 1, CV_8U);
-                    mCond.at<uchar>(0) = 1;
+                    mCond.create(MatShape::scalar(), CV_8U);
+                    *mCond.ptr<uchar>() = 1;
                 }
                 else
                 {
@@ -2019,14 +2025,14 @@ void Net::Impl::forwardGraph(Ptr<Graph>& graph, InputArrayOfArrays inputs_,
                 std::vector<Mat> inputs(n_in), outputs;
 
                 while (active && (max_iter < 0 || iter < max_iter)) {
-                    mIter.at<int64>(0) = iter++;
+                    *mIter.ptr<int64>() = iter++;
                     inputs[0] = mIter;
                     inputs[1] = mCond;
                     std::copy(state.begin(), state.end(), inputs.begin() + 2);
 
                     forwardGraph(body, inputs, outputs, false);
 
-                    mCond = outputs[0];
+                    mCond = outputs[0].clone();
                     active = loopLayer->cond(mCond);
 
                     // Deep-copy: body buffers (and their UMats via Mat::fit reuse) are recycled across iterations.
@@ -2036,6 +2042,11 @@ void Net::Impl::forwardGraph(Ptr<Graph>& graph, InputArrayOfArrays inputs_,
                         history[i].push_back(outputs[1 + n_state + i].clone());
                 }
 
+                // After zero iterations the state still points to the input buffers.
+                if (iter == 0) {
+                    for (Mat& m : state)
+                        m = m.clone();
+                }
                 outMats.assign(state.begin(), state.end());
                 outMats.resize(n_state + n_accum);
 
@@ -2122,11 +2133,16 @@ void Net::Impl::forwardGraph(Ptr<Graph>& graph, InputArrayOfArrays inputs_,
                     }
                     forwardGraph(body, inputs, outputs, false);
                     // Deep-copy: body buffers are recycled across iterations.
-                    // TODO: alias state in/out buffers like Loop to drop this copy.
+                    // TODO: alias state in/out buffers to drop this copy.
                     for (int i = 0; i < S; i++) state[i] = outputs[i].clone();
                     for (int k = 0; k < K; k++) history[k].push_back(outputs[S + k].clone());
                 }
 
+                // After zero iterations the state still points to the input buffers.
+                if (T == 0) {
+                    for (Mat& m : state)
+                        m = m.clone();
+                }
                 outMats.assign(state.begin(), state.end());
                 outMats.resize(S + K);
                 for (int k = 0; k < K; k++) {
@@ -2168,10 +2184,12 @@ void Net::Impl::forwardGraph(Ptr<Graph>& graph, InputArrayOfArrays inputs_,
                                 buf.type() == m.type(),
                                 (!m.u || m.u->data == outOrigData[i].first),
                                 (!m.u || m.u->size == outOrigData[i].second));
-                } else if (!buf.u || (m.u && m.u->size > buf.u->size)) {
+                } else if (!outputsInBranchBuffers && (!buf.u || (m.u && m.u->size > buf.u->size))) {
                     buf = m;
                 } else {
-                    // this branch means that the layer still calls
+                    // The outputs of 'If' are copied, unless they already are in the same buffer:
+                    // with 'buf = m' two planned buffers would use the same memory.
+                    // For other layers, this branch means that the layer still calls
                     // 'create()' rather than 'fit()'; that needs to be fixed, but
                     // we provide workaround here at the expense of extra copy.
                     buf.fit(m.shape(), m.type());

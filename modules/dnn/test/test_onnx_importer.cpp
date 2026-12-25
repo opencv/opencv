@@ -4490,6 +4490,36 @@ TEST(Test_ONNX_importer, read_bool_tensor_int32_graph)
     EXPECT_EQ(out.ptr<bool>()[2], false);
 }
 
+// Checks a model with the outputs y = f(x, number of iterations) and, if there is a second one, z = (x - 1)^2.
+static void testLoopModel(const String& name, const std::function<Mat(const Mat&, int)>& expected,
+                          const String& countName = "n", bool scan = false)
+{
+    Net net = readNetFromONNX(findDataFile("dnn/onnx/models/" + name + ".onnx"));
+    const std::vector<String> names = net.getUnconnectedOutLayersNames();
+
+    // The same net runs with different iteration counts: a run must not affect the next ones.
+    const int counts[] = {3, 0, 2, 1, 0, 5};
+    for (size_t run = 0; run < sizeof(counts) / sizeof(counts[0]); run++)
+    {
+        const int count = counts[run];
+        SCOPED_TRACE(format("%s, run %d, %d iterations", name.c_str(), (int)run, count));
+        Mat x(3, 4, CV_32F);
+        randu(x, -1, 1);
+        net.setInput(x, "x");
+        if (scan)
+            net.setInput(Mat(std::vector<int>{count, 4}, CV_32F, Scalar(1)), countName);
+        else
+            net.setInput(Mat(std::vector<int>(), CV_64S, Scalar(count)), countName);
+
+        std::vector<Mat> outs;
+        net.forward(outs, names);
+        ASSERT_EQ(outs.size(), names.size());
+        normAssert(expected(x, count), outs[0], "y");
+        if (outs.size() > 1)
+            normAssert((x - 1).mul(x - 1), outs[1], "z");
+    }
+}
+
 TEST(Test_ONNX_importer, conv_pad_planned_again)
 {
     if (externalEngineForced())
@@ -4508,4 +4538,81 @@ TEST(Test_ONNX_importer, conv_pad_planned_again)
     }
 }
 
+TEST(Test_ONNX_importer, loop_iteration_index)
+{
+    if (externalEngineForced())
+        applyTestTag(CV_TEST_TAG_DNN_SKIP_PARSER);
+
+    // The iteration number is a scalar, so x[i] loses one dimension, or has the shape [1] if declared so.
+    for (const String name : {"loop_iteration_index", "loop_iteration_index_1d"})
+    {
+        SCOPED_TRACE(name);
+        Net net = readNetFromONNX(findDataFile("dnn/onnx/models/" + name + ".onnx"));
+        Mat x(3, 4, CV_32F), ref;
+        randu(x, -1, 1);
+        net.setInput(x);
+        Mat out = net.forward();
+        ASSERT_EQ(out.shape(), MatShape({4}));
+        reduce(x, ref, 0, REDUCE_SUM);
+        normAssert(ref.reshape(1, std::vector<int>{4}), out);
+    }
+}
+
+TEST(Test_ONNX_importer, loop_if_conv_layout)
+{
+    if (externalEngineForced())
+        applyTestTag(CV_TEST_TAG_DNN_SKIP_PARSER);
+
+    // Convolution gives its output in block layout, which the outputs of Loop and If must not lose or leak.
+    for (const String name : {"loop_conv", "if_conv", "if_conv_pad"})
+    {
+        Net net = readNetFromONNX(findDataFile("dnn/onnx/models/" + name + ".onnx"));
+        const int counts[] = {2, 0, 1, 2};
+        for (int run = 0; run < 4; run++)
+        {
+            const int count = counts[run];
+            SCOPED_TRACE(format("%s, run %d, n = %d", name.c_str(), run, count));
+            net.enableTF32(run % 2 == 0);  // a change makes the net plan its graph again
+            Mat x(std::vector<int>{1, 8, 3, 4}, CV_32F), ref2;
+            randu(x, -1, 1);
+            net.setInput(x, "x");
+            net.setInput(Mat(std::vector<int>(), CV_64S, Scalar(count)), "n");
+
+            std::vector<Mat> outs;
+            net.forward(outs, std::vector<String>{"u", "y"});
+            ASSERT_EQ(outs.size(), 2u);
+            Mat ref = x * (name == "loop_conv" ? 1 << count : count > 0 ? 2 : name == "if_conv" ? -1 : 1);
+            if (name == "if_conv_pad")
+            {
+                ref2 = Mat(std::vector<int>{1, 8, 5, 6}, CV_32F, Scalar(0));
+                ref.copyTo(ref2(std::vector<Range>{Range::all(), Range::all(), Range(1, 4), Range(1, 5)}));
+            }
+            else
+                transposeND(ref, {0, 2, 3, 1}, ref2);
+            normAssert(ref, outs[0], "u");
+            normAssert(ref2, outs[1], "y");
+        }
+    }
+}
+
+TEST(Test_ONNX_importer, loop_state_buffers)
+{
+    if (externalEngineForced())
+        applyTestTag(CV_TEST_TAG_DNN_SKIP_PARSER);
+
+    auto addCount = [](const Mat& x, int n) -> Mat { return 2 * x + n; };
+    testLoopModel("loop_state_used_after", [](const Mat& x, int n) -> Mat { return 4 * x + n; });
+    testLoopModel("loop_state_buffer_reused", addCount);
+    testLoopModel("scan_state_buffer_reused", addCount, "rows", true);
+    testLoopModel("loop_computed_condition", addCount);
+    // Two iterations of 'If' keep the state, the next ones replace it by 0.5.
+    testLoopModel("loop_if_state", [](const Mat& x, int n) -> Mat {
+        return n > 2 ? Mat(x.size(), CV_32F, Scalar(0.5)) : Mat(2 * x);
+    });
+    testLoopModel("if_constant", [](const Mat& x, int n) -> Mat {
+        return n > 0 ? Mat(x.size(), CV_32F, Scalar(1)) : Mat(-2 * x);
+    });
+    // Each iteration adds a loop that starts from 2 * x and adds 1 three times.
+    testLoopModel("loop_nested_capture", [](const Mat& x, int n) -> Mat { return x + n * (2 * x + 3); });
+}
 }} // namespace
