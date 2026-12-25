@@ -787,6 +787,12 @@ public:
             int K = wshape0[0];
             int Cg = wshape0[1];
             int Kg = K / ngroups;
+            // the kernels read one int32 bias and one float32 multiplier per output channel
+            CV_CheckTypeEQ(biasInt32.type(), CV_32SC1, "DNN/Conv2Int8: bias must be int32");
+            CV_CheckTypeEQ(outMultiplier.type(), CV_32FC1, "DNN/Conv2Int8: output multiplier must be float32");
+            CV_CheckGE(biasInt32.total(), (size_t)K, "DNN/Conv2Int8: bias must have a value for each output channel");
+            CV_CheckGE(outMultiplier.total(), (size_t)K, "DNN/Conv2Int8: output multiplier must have a value for each output channel");
+            CV_Assert(biasInt32.isContinuous() && outMultiplier.isContinuous());
             repackWeightsForVNNI(weights, ngroups, Kg, Cg,
                                   biasInt32, weightsVNNI, biasVNNI);
 
