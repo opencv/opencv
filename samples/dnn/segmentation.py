@@ -49,6 +49,11 @@ def get_args_parser(func_args):
                          "vulkan: Vulkan, "
                          "cuda: CUDA, "
                          "cuda_fp16: CUDA fp16 (half-float preprocess)")
+    parser.add_argument('--engine', default="auto", type=str, choices=engines,
+                    help="Choose one of DNN engines: "
+                         "auto: automatically (by default), "
+                         "opencv: OpenCV DNN engine, "
+                         "ort: ONNX Runtime")
 
     args, _ = parser.parse_known_args()
     add_preproc_args(args.zoo, parser, 'segmentation')
@@ -125,10 +130,12 @@ def main(func_args=None):
             colors = [np.array(color.split(' '), np.uint8) for color in f.read().rstrip('\n').split('\n')]
 
     # Load a network
-    engine = cv.dnn.ENGINE_OPENCV
+    engine = get_engine_id(args.engine)
+    backend = get_backend_id(args.backend)
+    target = get_target_id(args.target)
     net = cv.dnn.readNetFromONNX(args.model, engine)
-    net.setPreferableBackend(get_backend_id(args.backend))
-    net.setPreferableTarget(get_target_id(args.target))
+    net.setPreferableBackend(backend)
+    net.setPreferableTarget(target)
     if hasattr(cv.dnn, 'DNN_PROFILE_SUMMARY'):
         net.setProfilingMode(cv.dnn.DNN_PROFILE_SUMMARY)
 
@@ -136,8 +143,8 @@ def main(func_args=None):
     decoder = None
     if args.alias == 'sam':
         decoder = cv.dnn.readNetFromONNX(findModel(args.decoder_model, args.decoder_sha1), engine)
-        decoder.setPreferableBackend(get_backend_id(args.backend))
-        decoder.setPreferableTarget(get_target_id(args.target))
+        decoder.setPreferableBackend(backend)
+        decoder.setPreferableTarget(target)
 
     point = None
     if args.point:
@@ -152,6 +159,7 @@ def main(func_args=None):
         exit(-1)
 
     legend = None
+    backend_reported = False
     while cv.waitKey(1) < 0:
         hasFrame, frame = cap.read()
         if not hasFrame:
@@ -240,6 +248,9 @@ def main(func_args=None):
             showLegend(labels, colors, legend)
 
         label = 'Inference time: %.2f ms' % ((cv.getTickCount() - t0) * 1000.0 / cv.getTickFrequency())
+        if not backend_reported:
+            print_backend_info(net)
+            backend_reported = True
         labelSize, _ = cv.getTextSize(label, cv.FONT_HERSHEY_SIMPLEX, fontSize, fontThickness)
         cv.rectangle(frame, (0, 0), (labelSize[0]+10, labelSize[1]), (255,255,255), cv.FILLED)
         cv.putText(frame, label, (10, int(25*fontSize)), cv.FONT_HERSHEY_SIMPLEX, fontSize, (0, 0, 0), fontThickness)
