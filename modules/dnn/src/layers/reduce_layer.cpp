@@ -100,11 +100,8 @@ public:
                          std::vector<MatShape> &outputs,
                          std::vector<MatShape> &internals) const CV_OVERRIDE
     {
-        if (inputs[0].empty()){
-            CV_CheckEQ(axes[0], 0, "Axis must be 0 when input is empty.");
-            outputs.assign(1, MatShape());
-            return false;
-        }
+        CV_CheckEQ(inputs.size(), (size_t)1, "DNN/Reduce: exactly one input is expected");
+        CV_CheckFalse(inputs[0].empty(), "DNN/Reduce: input without elements is not supported");
         // empty axes
         if (axes.empty()) {
             if (noop_with_empty_axes) {
@@ -123,6 +120,7 @@ public:
                 outputs.assign(1, shape_output);
             }
         } else {
+            CV_CheckFalse(inputs[0].isScalar(), "DNN/Reduce: scalar input has no axes to reduce");
             auto shape_output_ = inputs[0];
             for (size_t i = 0; i < axes.size(); ++i) {
                 auto norm_axis = normalize_axis(axes[i], inputs[0]);
@@ -153,6 +151,7 @@ public:
         std::vector<MatType>& outputs,
         std::vector<MatType>& internals) const CV_OVERRIDE
     {
+        CV_CheckEQ(inputs.size(), (size_t)1, "DNN/Reduce: exactly one input is expected");
         CV_CheckType(inputs[0], inputs[0] == CV_32F || inputs[0] == CV_32S || inputs[0] == CV_64S || inputs[0] == CV_32U || inputs[0] == CV_64U || inputs[0] == CV_16F || inputs[0] == CV_8U || inputs[0] == CV_8S, "");
         outputs.assign(1, inputs[0]);
     }
