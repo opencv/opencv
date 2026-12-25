@@ -334,8 +334,8 @@ TEST_P(Test_YOLO_nets, YOLOv3)
     std::string model_file = "yolov3-converted.onnx";
 
     {
-        SCOPED_TRACE("batch size 1");
-        testYOLOModel(model_file, ref.rowRange(0, N0), scoreDiff, iouDiff, 0.5, 0.4, false, 0, Size(416, 416));
+        SCOPED_TRACE("batch size 1, Winograd enabled");
+        testYOLOModel(model_file, ref.rowRange(0, N0), scoreDiff, iouDiff, 0.5, 0.4, true, 0, Size(416, 416));
     }
 
     {

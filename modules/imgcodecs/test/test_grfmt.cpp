@@ -75,8 +75,6 @@ const string all_images[] =
     || defined(HAVE_OPENJPEG)
     "readwrite/Rome.jp2",
     "readwrite/Bretagne2.jp2",
-    "readwrite/Bretagne2.jp2",
-    "readwrite/Grey.jp2",
     "readwrite/Grey.jp2",
     "readwrite/balloon.j2c",
 #endif
