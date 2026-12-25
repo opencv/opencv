@@ -1899,5 +1899,85 @@ TEST(Imgproc_BoxFilter, small_roi_parent_border)
     }
 }
 
+TEST(Imgproc_BoxFilter, blur_8u_power_of_two_kernel_area)
+{
+    const Size ksizes[] = {
+        Size(2, 1), Size(1, 2), Size(2, 2), Size(4, 2), Size(4, 4), Size(16, 16)
+    };
+    // width=83 exercises 64-byte (AVX512) + 16-byte (V4/NEON/SSE) SIMD loops and scalar tail;
+    // width=5 exercises pure scalar path.
+    const int widths[] = { 5, 83 };
+    const int types[] = { CV_8UC1, CV_8UC3 };
+    const uchar constVals[] = { 0, 100, 255 };
+
+    for (const Size& ksize : ksizes)
+    for (int width : widths)
+    for (int type : types)
+    {
+        for (uchar v : constVals)
+        {
+            SCOPED_TRACE(testing::Message() << "const=" << (int)v << " ksize=" << ksize
+                         << " width=" << width << " type=" << typeToString(type));
+            Mat src(4, width, type, Scalar::all(v));
+            Mat dst;
+            cv::blur(src, dst, ksize, Point(-1, -1), BORDER_REPLICATE);
+            EXPECT_EQ(0.0, cvtest::norm(dst, src, NORM_INF));
+        }
+
+        SCOPED_TRACE(testing::Message() << "pattern ksize=" << ksize
+                     << " width=" << width << " type=" << typeToString(type));
+        Mat src(4, width, type, Scalar::all(0));
+        const int cn = src.channels();
+        // Set isolated 1s (tests sum = 1 -> avg = 1/area, which previously rounded up to 1 for area=4)
+        // and high-value stripes (tests values near 255 without overflow)
+        for (int y = 0; y < src.rows; ++y)
+        {
+            uchar* row = src.ptr<uchar>(y);
+            for (int x = 0; x < src.cols; ++x)
+            {
+                uchar val = 0;
+                if (y == 0 && (x % 4 == 0))
+                    val = 1;
+                else if (y == 1)
+                    val = (x % 2 == 0) ? 255 : 254;
+                else if (y == 2)
+                    val = static_cast<uchar>((x * 37) & 255);
+                else if (y == 3)
+                    val = 255;
+                for (int c = 0; c < cn; ++c)
+                    row[x * cn + c] = val;
+            }
+        }
+
+        const int border = BORDER_REFLECT;
+        Mat dst;
+        cv::blur(src, dst, ksize, Point(-1, -1), border);
+
+        const int ax = ksize.width / 2;
+        const int ay = ksize.height / 2;
+        const int area = ksize.width * ksize.height;
+        Mat expected(src.size(), type);
+        for (int y = 0; y < src.rows; ++y)
+        for (int x = 0; x < src.cols; ++x)
+        for (int c = 0; c < cn; ++c)
+        {
+            int sum = 0;
+            for (int dy = 0; dy < ksize.height; ++dy)
+            {
+                int py = borderInterpolate(y - ay + dy, src.rows, border);
+                const uchar* srow = src.ptr<uchar>(py);
+                for (int dx = 0; dx < ksize.width; ++dx)
+                {
+                    int px = borderInterpolate(x - ax + dx, src.cols, border);
+                    sum += srow[px * cn + c];
+                }
+            }
+            expected.ptr<uchar>(y)[x * cn + c] = static_cast<uchar>((sum + area / 2) / area);
+        }
+
+        EXPECT_EQ(0.0, cvtest::norm(dst, expected, NORM_INF));
+    }
+}
+
 
 }} // namespace
