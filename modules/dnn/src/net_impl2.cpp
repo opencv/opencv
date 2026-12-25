@@ -1752,6 +1752,8 @@ static void forwardOpCUDA(Net::Impl* netimpl, GraphImpl* gimpl, size_t opidx,
 // Slice a Scan input at index `idx` along `axis`, removing that axis (contiguous result).
 static Mat sliceScanAxis(const Mat& m, int axis, int idx)
 {
+    // A rank-0 Mat has size[0] == 1, so reading size[axis] does not reject it.
+    CV_CheckLT(axis, m.dims, "Scan: a scan input must have at least one dimension");
     std::vector<Range> r(m.dims, Range::all());
     r[axis] = Range(idx, idx + 1);
     Mat sub = m(r).clone();
@@ -1788,7 +1790,11 @@ static Mat stackScanAxis(const std::vector<Mat>& perIter, int axis, bool reverse
         std::vector<Range> r(os.size(), Range::all());
         r[axis] = Range(k, k + 1);
         Mat dst = stacked(r);
+        // reshape() accepts any shape with the same number of elements.
+        CV_Assert(perIter[idx].shape() == first.shape());
         Mat src = perIter[idx].reshape(0, (int)ss.size(), &ss[0]);
+        // copyTo() would reallocate dst and leave this part of stacked uninitialized.
+        CV_CheckTypeEQ(src.type(), stacked.type(), "Scan: scan output type changed between iterations");
         src.copyTo(dst);
     }
     return stacked;
@@ -2092,6 +2098,11 @@ void Net::Impl::forwardGraph(Ptr<Graph>& graph, InputArrayOfArrays inputs_,
                 const std::vector<int>& idir = scanLayer->scanInputDirections();
                 const std::vector<int>& odir = scanLayer->scanOutputDirections();
                 const std::vector<int>& orank = scanLayer->scanOutputRanks();
+                // A non-empty list has one entry per scan input or per scan output.
+                CV_Assert(iax.empty() || iax.size() == (size_t)M);
+                CV_Assert(idir.empty() || idir.size() == (size_t)M);
+                CV_Assert(oax.empty() || oax.size() == (size_t)K);
+                CV_Assert(odir.empty() || odir.size() == (size_t)K);
 
                 std::vector<Mat> scanIn(M);
                 std::vector<int> inAxis(M);
