@@ -79,7 +79,8 @@ PERF_TEST_P(Size_MatType_OutMatDepth, integral_sqsum,
 
     TEST_CYCLE() integral(src, sum, sqsum, sdepth);
 
-    SANITY_CHECK(sum, 1e-6);
+    // Float sums above 2^24 can vary with the accumulation order.
+    SANITY_CHECK(sum, 1e-6, sdepth == CV_32F ? ERROR_RELATIVE : ERROR_ABSOLUTE);
     SANITY_CHECK(sqsum, 1e-6);
 }
 
@@ -157,6 +158,43 @@ PERF_TEST_P( Size_MatType_OutMatDepth, integral_sqsum_tilted,
     SANITY_CHECK(sum, 1e-6);
     SANITY_CHECK(sqsum, 1e-6);
     SANITY_CHECK(tilted, 1e-6, tilted.depth() > CV_32S ? ERROR_RELATIVE : ERROR_ABSOLUTE);
+}
+
+// integral_sqsum already covers CV_64F square sums.
+static std::vector<std::tuple<MatType, IntegralOutputDepths>> GetSqsum8UDepthPairs() {
+    const auto full_pairs = GetFullSqsumDepthPairs();
+    std::vector<std::tuple<MatType, IntegralOutputDepths>> valid_pairs;
+    for (int cn = 1; cn <= 4; ++cn)
+        for (const auto& pair : full_pairs)
+            if (std::get<0>(pair) == CV_MAKETYPE(CV_8U, cn) &&
+                extraOutputDepths[std::get<1>(pair)][1] != CV_64F)
+                valid_pairs.push_back(pair);
+    return valid_pairs;
+}
+
+PERF_TEST_P(Size_MatType_OutMatDepthArray, integral_sqsum_8u,
+            testing::Combine(
+                testing::Values(TYPICAL_MAT_SIZES),
+                testing::ValuesIn(GetSqsum8UDepthPairs())
+                )
+            )
+{
+    Size sz = get<0>(GetParam());
+    auto depths = get<1>(GetParam());
+    int matType = get<0>(depths);
+    int sdepth  = extraOutputDepths[get<1>(depths)][0];
+    int sqdepth = extraOutputDepths[get<1>(depths)][1];
+
+    Mat src(sz, matType);
+    Mat sum(sz, sdepth);
+    Mat sqsum(sz, sqdepth);
+
+    declare.in(src, WARMUP_RNG).out(sum, sqsum);
+    declare.time(100);
+
+    TEST_CYCLE() integral(src, sum, sqsum, sdepth, sqdepth);
+
+    SANITY_CHECK_NOTHING();
 }
 
 } // namespace
