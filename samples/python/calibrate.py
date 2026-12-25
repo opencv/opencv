@@ -6,7 +6,7 @@ reads distorted images, calculates the calibration and write undistorted images
 
 usage:
     calibrate.py [--debug <output path>] [-w <width>] [-h <height>] [-t <pattern type>] [--square_size=<square size>]
-    [--marker_size=<aruco marker size>] [--aruco_dict=<aruco dictionary name>] [<image mask>]
+    [--marker_size=<aruco marker size>] [--aruco_dict=<aruco dictionary name>] [<image mask> ...]
 
 usage example:
     calibrate.py -w 4 -h 6 -t chessboard --square_size=50 ../data/left*.jpg
@@ -20,7 +20,7 @@ default values:
     --marker_size: 5
     --aruco_dict: DICT_4X4_50
     --threads: 4
-    <image mask> defaults to ../data/left*.jpg
+    <image mask> defaults to ../data/left??.jpg
 
 NOTE: Chessboard size is defined in inner corners. Charuco board size is defined in units.
 '''
@@ -55,8 +55,22 @@ def main():
     args.setdefault('--threads', 4)
 
     if not img_names:
-        img_mask = '../data/left??.jpg'  # default
-        img_names = glob(img_mask)
+        img_names = ['../data/left??.jpg']  # default
+
+    expanded_names = []
+    for mask in img_names:
+        if os.path.isfile(mask):
+            expanded_names.append(mask)  # literal path, may contain glob characters
+            continue
+        matches = [path for path in sorted(glob(mask)) if os.path.isfile(path)]
+        if matches:
+            expanded_names.extend(matches)
+        elif not any(ch in mask for ch in '*?['):
+            expanded_names.append(mask)  # let processImage report unreadable files
+    img_names = expanded_names
+    if not img_names:
+        print("No images match the given mask")
+        return
 
     debug_dir = args.get('--debug')
     if debug_dir and not os.path.isdir(debug_dir):
@@ -77,7 +91,11 @@ def main():
 
     obj_points = []
     img_points = []
-    h, w = cv.imread(img_names[0], cv.IMREAD_GRAYSCALE).shape[:2]  # TODO: use imquery call to retrieve results
+    first_img = cv.imread(img_names[0], cv.IMREAD_GRAYSCALE)
+    if first_img is None:
+        print("Failed to load", img_names[0])
+        return
+    h, w = first_img.shape[:2]  # TODO: use imquery call to retrieve results
 
     aruco_dicts = {
         'DICT_4X4_50': cv.aruco.DICT_4X4_50,
