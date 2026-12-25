@@ -1899,5 +1899,74 @@ TEST(Imgproc_BoxFilter, small_roi_parent_border)
     }
 }
 
+enum DerivInplaceOp { SOBEL, SCHARR, LAPLACIAN_K1, LAPLACIAN_K3, LAPLACIAN_K5 };
+CV_ENUM(DerivInplaceOps, SOBEL, SCHARR, LAPLACIAN_K1, LAPLACIAN_K3, LAPLACIAN_K5)
+
+// dst is the same array as src and has to be reallocated because of ddepth
+template<typename T> static void checkDerivInplace(int op, int srcType, int ddepth)
+{
+    Mat img(240, 320, srcType);
+    randu(img, 0, 256);
+
+    auto run = [&](InputArray src, OutputArray dst)
+    {
+        switch (op)
+        {
+        case SOBEL: Sobel(src, dst, ddepth, 1, 0, 3); break;
+        case SCHARR: Scharr(src, dst, ddepth, 1, 0); break;
+        case LAPLACIAN_K1: Laplacian(src, dst, ddepth, 1); break;
+        case LAPLACIAN_K3: Laplacian(src, dst, ddepth, 3); break;
+        default: Laplacian(src, dst, ddepth, 5); break;
+        }
+    };
+
+    T src, expected, actual;
+    img.copyTo(src);
+    img.copyTo(actual);
+    run(src, expected);
+    run(actual, actual);
+
+    ASSERT_EQ(CV_MAKETYPE(ddepth, img.channels()), actual.type());
+    Mat expectedMat, actualMat;
+    expected.copyTo(expectedMat);
+    actual.copyTo(actualMat);
+    EXPECT_EQ(0, cvtest::norm(expectedMat, actualMat, NORM_INF));
+}
+
+typedef testing::TestWithParam<tuple<DerivInplaceOps, int, int> > Imgproc_DerivInplace;
+
+TEST_P(Imgproc_DerivInplace, Mat)
+{
+    checkDerivInplace<Mat>(get<0>(GetParam()), get<1>(GetParam()), get<2>(GetParam()));
+}
+
+TEST_P(Imgproc_DerivInplace, UMat)
+{
+    checkDerivInplace<UMat>(get<0>(GetParam()), get<1>(GetParam()), get<2>(GetParam()));
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Imgproc_DerivInplace, testing::Combine(
+    DerivInplaceOps::all(),
+    testing::Values(CV_8UC1, CV_8UC3),
+    testing::Values(CV_16S, CV_32F)));
+
+// the reallocated dst is smaller than src: the large kernel path read past its end
+typedef testing::TestWithParam<int> Imgproc_Laplacian_InplaceSmallerDdepth;
+
+TEST_P(Imgproc_Laplacian_InplaceSmallerDdepth, accuracy)
+{
+    const int ksize = GetParam();
+    Mat img(240, 320, CV_16SC1);
+    randu(img, 0, 256);
+
+    Mat expected, actual = img.clone();
+    Laplacian(img, expected, CV_8U, ksize);
+    Laplacian(actual, actual, CV_8U, ksize);
+
+    ASSERT_EQ(CV_8UC1, actual.type());
+    EXPECT_EQ(0, cvtest::norm(expected, actual, NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Imgproc_Laplacian_InplaceSmallerDdepth, testing::Values(5, 7));
 
 }} // namespace
