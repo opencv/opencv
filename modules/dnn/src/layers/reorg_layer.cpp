@@ -77,6 +77,8 @@ public:
 
         reorgStride = params.get<int>("reorg_stride", 2);
         CV_Assert(reorgStride > 0);
+        if ((uint64_t)reorgStride * (uint64_t)reorgStride > (uint64_t)INT_MAX)
+            CV_Error(Error::StsOutOfRange, "Reorg layer reorg_stride^2 overflows int");
     }
 
     bool getMemoryShapes(const std::vector<MatShape> &inputs,
@@ -84,15 +86,28 @@ public:
                          std::vector<MatShape> &outputs,
                          std::vector<MatShape> &internals) const CV_OVERRIDE
     {
-        CV_Assert(inputs.size() > 0);
-        outputs = std::vector<MatShape>(inputs.size(), shape(
-            inputs[0][0],
-            inputs[0][1] * reorgStride * reorgStride,
-            inputs[0][2] / reorgStride,
-            inputs[0][3] / reorgStride));
+        CV_CheckEQ(inputs.size(), (size_t)1, "Reorg layer requires a single input");
+        CV_CheckGE(requiredOutputs, 0, "Reorg layer requiredOutputs must be non-negative");
+        if (requiredOutputs > 0)
+            CV_CheckEQ(requiredOutputs, 1, "Reorg layer produces a single output");
 
-        CV_Assert(outputs[0][0] > 0 && outputs[0][1] > 0 && outputs[0][2] > 0 && outputs[0][3] > 0);
-        CV_Assert(total(outputs[0]) == total(inputs[0]));
+        const MatShape& inpShape = inputs[0];
+        CV_CheckEQ(inpShape.size(), (size_t)4, "Reorg layer expects a 4-dimensional input (N, C, H, W)");
+        for (int i = 0; i < 4; ++i)
+            CV_CheckGT(inpShape[i], 0, "Reorg layer input dimensions must be positive");
+        CV_CheckEQ(inpShape[2] % reorgStride, 0, "Reorg layer input height must be divisible by reorg_stride");
+        CV_CheckEQ(inpShape[3] % reorgStride, 0, "Reorg layer input width must be divisible by reorg_stride");
+
+        const uint64_t outChannels = (uint64_t)inpShape[1] * (uint64_t)reorgStride * (uint64_t)reorgStride;
+        if (outChannels > (uint64_t)INT_MAX)
+            CV_Error(Error::StsOutOfRange, "Reorg layer output channels overflow int");
+
+        outputs.assign(1, shape(
+            inpShape[0],
+            (int)outChannels,
+            inpShape[2] / reorgStride,
+            inpShape[3] / reorgStride));
+        internals.clear();
 
         return false;
     }
@@ -103,16 +118,20 @@ public:
         std::vector<MatType>& outputs,
         std::vector<MatType>& internals) const CV_OVERRIDE
     {
-        CV_Assert(inputs.size());
-        for (auto input : inputs)
-        {
-            if (preferableTarget == DNN_TARGET_OPENCL_FP16)
-                CV_CheckType(input, input == CV_16F || input == CV_8S || input == CV_8U || input == CV_32S || input == CV_64S, "");
-            else
-                CV_CheckType(input, input == CV_32F || input == CV_8S || input == CV_8U || input == CV_32S || input == CV_64S, "");
-        }
+        CV_CheckEQ(inputs.size(), (size_t)1, "Reorg layer requires a single input");
+        CV_CheckGE(requiredOutputs, 0, "Reorg layer requiredOutputs must be non-negative");
+        if (requiredOutputs > 0)
+            CV_CheckEQ(requiredOutputs, 1, "Reorg layer produces a single output");
+        CV_CheckEQ(requiredInternals, 0, "Reorg layer uses no internal blobs");
 
-        outputs.assign(requiredOutputs, inputs[0]);
+        const MatType input = inputs[0];
+        if (preferableTarget == DNN_TARGET_OPENCL_FP16)
+            CV_CheckType(input, input == CV_16F || input == CV_8S || input == CV_8U || input == CV_32S || input == CV_64S, "");
+        else
+            CV_CheckType(input, input == CV_32F || input == CV_8S || input == CV_8U || input == CV_32S || input == CV_64S, "");
+
+        outputs.assign(requiredOutputs, input);
+        internals.clear();
     }
 
     virtual void finalize(InputArrayOfArrays inputs_arr, OutputArrayOfArrays outputs_arr) CV_OVERRIDE
@@ -121,8 +140,34 @@ public:
         inputs_arr.getMatVector(inputs);
         outputs_arr.getMatVector(outputs);
 
+        CV_CheckEQ(inputs.size(), (size_t)1, "Reorg layer requires a single input");
+        CV_CheckEQ(outputs.size(), (size_t)1, "Reorg layer requires a single output");
+
         Mat inp = inputs[0];
         Mat out = outputs[0];
+        CV_CheckEQ(inp.dims, 4, "Reorg layer expects a 4-dimensional input (N, C, H, W)");
+        CV_CheckEQ(out.dims, 4, "Reorg layer expects a 4-dimensional output (N, C, H, W)");
+        for (int i = 0; i < 4; ++i)
+            CV_CheckGT(inp.size[i], 0, "Reorg layer input dimensions must be positive");
+        CV_CheckEQ(inp.size[2] % reorgStride, 0, "Reorg layer input height must be divisible by reorg_stride");
+        CV_CheckEQ(inp.size[3] % reorgStride, 0, "Reorg layer input width must be divisible by reorg_stride");
+
+        const uint64_t strideSq = (uint64_t)reorgStride * (uint64_t)reorgStride;
+        const uint64_t outChannels = (uint64_t)inp.size[1] * strideSq;
+        CV_CheckEQ(out.size[0], inp.size[0], "Reorg layer output batch must match input batch");
+        if (out.size[1] <= 0 || (uint64_t)out.size[1] != outChannels)
+            CV_Error(Error::StsBadArg, "Reorg layer output channels mismatch");
+        CV_CheckEQ(out.size[2], inp.size[2] / reorgStride, "Reorg layer output height mismatch");
+        CV_CheckEQ(out.size[3], inp.size[3] / reorgStride, "Reorg layer output width mismatch");
+        CV_CheckTypeEQ(out.type(), inp.type(), "Reorg layer output type must match input type");
+
+        const uint64_t ch = (uint64_t)inp.size[1] * (uint64_t)inp.size[2];
+        if (ch % strideSq != 0)
+            CV_Error(Error::StsBadArg, "Reorg layer channels * height must be divisible by reorg_stride^2");
+        const uint64_t permDim = ch / strideSq;
+        if (permDim > (uint64_t)INT_MAX)
+            CV_Error(Error::StsOutOfRange, "Reorg layer permute dimension overflows int");
+
         int batchSize = inp.size[0];
 
         LayerParams permParams;
@@ -132,7 +177,7 @@ public:
             permParams.set("order", DictValue::arrayInt(&order[0], 4));
 
             permuteInpShape.resize(4);
-            permuteInpShape[0] = inp.size[1] * inp.size[2] / (reorgStride * reorgStride);  // (channels*height)/(r*r)
+            permuteInpShape[0] = (int)permDim;  // (channels*height)/(r*r)
             permuteInpShape[1] = reorgStride;
             permuteInpShape[2] = inp.size[3];  // width
             permuteInpShape[3] = reorgStride;
@@ -148,7 +193,7 @@ public:
 
             permuteInpShape.resize(5);
             permuteInpShape[0] = batchSize;
-            permuteInpShape[1] = inp.size[1] * inp.size[2] / (reorgStride * reorgStride);  // (channels*height)/(r*r)
+            permuteInpShape[1] = (int)permDim;  // (channels*height)/(r*r)
             permuteInpShape[2] = reorgStride;
             permuteInpShape[3] = inp.size[3];  // width
             permuteInpShape[4] = reorgStride;
@@ -182,6 +227,13 @@ public:
         inps.getUMatVector(inputs);
         outs.getUMatVector(outputs);
 
+        CV_CheckEQ(inputs.size(), (size_t)1, "Reorg layer requires a single input");
+        CV_CheckEQ(outputs.size(), (size_t)1, "Reorg layer requires a single output");
+        CV_Assert(!permute.empty());
+        CV_Assert(!inputs[0].empty());
+        CV_Assert(!outputs[0].empty());
+        CV_CheckTypeEQ(outputs[0].type(), inputs[0].type(), "Reorg layer output type must match input type");
+
         inputs[0] = inputs[0].reshape(1, permuteInpShape.size(), &permuteInpShape[0]);
         outputs[0] = outputs[0].reshape(1, permuteOutShape.size(), &permuteOutShape[0]);
         permute->preferableTarget = preferableTarget;
@@ -198,15 +250,22 @@ public:
         CV_OCL_RUN(IS_DNN_OPENCL_TARGET(preferableTarget),
                    forward_ocl(inputs_arr, outputs_arr, internals_arr))
 
-        if (inputs_arr.depth() == CV_16F)
+        std::vector<Mat> inputs, outputs;
+        inputs_arr.getMatVector(inputs);
+        outputs_arr.getMatVector(outputs);
+
+        CV_CheckEQ(inputs.size(), (size_t)1, "Reorg layer requires a single input");
+        CV_CheckEQ(outputs.size(), (size_t)1, "Reorg layer requires a single output");
+        CV_Assert(!permute.empty());
+        CV_Assert(!inputs[0].empty());
+        CV_Assert(!outputs[0].empty());
+        CV_CheckTypeEQ(outputs[0].type(), inputs[0].type(), "Reorg layer output type must match input type");
+
+        if (inputs[0].depth() == CV_16F)
         {
             forward_fallback(inputs_arr, outputs_arr, internals_arr);
             return;
         }
-
-        std::vector<Mat> inputs, outputs;
-        inputs_arr.getMatVector(inputs);
-        outputs_arr.getMatVector(outputs);
 
         inputs[0] = inputs[0].reshape(1, permuteInpShape);
         outputs[0] = outputs[0].reshape(1, permuteOutShape);
