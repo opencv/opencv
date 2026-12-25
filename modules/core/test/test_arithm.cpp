@@ -5730,6 +5730,113 @@ TEST(Core_Multiply, scale_simd_scalar_consistency)
     }
 }
 
+// array (op) scalar its own type cannot hold: computed in a wider type, then saturated to the result
+// depth. The reference widens to that type, runs the same-type op against a Mat of the scalar and
+// converts back, so it shares no code with the one-pass path.
+typedef testing::TestWithParam< tuple<int, int, int, int> > Core_ArithFractionalScalar;
+
+TEST_P(Core_ArithFractionalScalar, matches_widen_op_narrow)
+{
+    const int depth = get<0>(GetParam()), cn = get<1>(GetParam());
+    const int op = get<2>(GetParam());     // 0 add, 1 subtract, 2 multiply, 3 scalar - array, 4 divide, 5 scalar / array, 6 absdiff
+    const int rdepth = get<3>(GetParam()) ? CV_32F : depth;
+    const bool f64Work = op == 2 || op == 4 || op == 5;
+    const int wdepth = (f64Work && depth != CV_32F) ? CV_64F : CV_32F;   // the work type of the cast form
+    if (op == 6 && rdepth != depth)
+        return;                                                          // cv::absdiff has no result depth
+    const double bases[] = { 1.3, 0.1, 1./255, -2.7, 1.5, 2.5, 255.7, 0.5, 1./3, 100.7, 1e10 + 0.5, -1e10 - 0.5, 4e9 + 0.25 };
+    std::vector<Size> sizes = { Size(1, 1), Size(3, 2), Size(12, 1), Size(17, 5), Size(64, 3), Size(257, 31), Size(1000, 2),
+                                Size(97, 40), Size(2500, 1), Size(700, 5) };   // the larger ones reach the 8-bit table and f32 paths
+    if (depth == CV_16U || depth == CV_16S)
+        sizes.push_back(Size(700, 200));    // the 16-bit f32 path verifies itself after 131072 elements
+    RNG& rng = theRNG();
+
+    for (const Size& sz : sizes)
+    {
+        Mat big(sz.height + 2, sz.width + 3, CV_MAKETYPE(depth, cn));
+        rng.fill(big, RNG::UNIFORM, depth == CV_32F ? Scalar::all(-1000) : Scalar::all(-1e9),
+                 depth == CV_32F ? Scalar::all(1000) : Scalar::all(1e9));
+        if (depth == CV_8U || depth == CV_8S || depth == CV_16U || depth == CV_16S)
+            rng.fill(big, RNG::UNIFORM, Scalar::all(-32768), Scalar::all(65536));   // saturates into the type
+        const Mat roi = big(Rect(1, 1, sz.width, sz.height));
+        for (double base : bases)
+        {
+            const Scalar s(base, base*0.37 + 0.1, -base*1.9, base/3);
+            for (int form = 0; form < 3; form++)               // continuous, ROI source and result, in place
+            {
+                SCOPED_TRACE(cv::format("size=%dx%d scalar=%g form=%d", sz.width, sz.height, base, form));
+                Mat src = form == 0 ? roi.clone() : roi;
+                Mat ref, w, sc(src.size(), CV_MAKETYPE(wdepth, cn));
+                src.convertTo(w, CV_MAKETYPE(wdepth, cn));
+                sc.setTo(wdepth == CV_32F ? Scalar((float)s[0], (float)s[1], (float)s[2], (float)s[3]) : s);
+                if (op == 0) cv::add(w, sc, ref);
+                else if (op == 1) cv::subtract(w, sc, ref);
+                else if (op == 2) cv::multiply(w, sc, ref);
+                else if (op == 3) cv::subtract(sc, w, ref);
+                else if (op == 4) cv::divide(w, sc, ref);
+                else if (op == 5) cv::divide(sc, w, ref);
+                else cv::absdiff(w, sc, ref);
+                ref.convertTo(ref, CV_MAKETYPE(rdepth, cn));
+
+                Mat dst;
+                if (form == 2)
+                {
+                    if (rdepth != depth) continue;
+                    dst = src.clone();
+                    Mat& d = dst;
+                    if (op == 0) cv::add(d, s, d);
+                    else if (op == 1) cv::subtract(d, s, d);
+                    else if (op == 2) cv::multiply(d, s, d);
+                    else if (op == 3) cv::subtract(s, d, d);
+                    else if (op == 4) cv::divide(d, s, d);
+                    else if (op == 5) cv::divide(s, d, d);
+                    else cv::absdiff(d, s, d);
+                }
+                else
+                {
+                    Mat out(sz.height + 2, sz.width + 3, CV_MAKETYPE(rdepth, cn), Scalar::all(77));
+                    dst = form == 1 ? out(Rect(1, 1, sz.width, sz.height)) : Mat();
+                    if (op == 0) cv::add(src, s, dst, noArray(), rdepth);
+                    else if (op == 1) cv::subtract(src, s, dst, noArray(), rdepth);
+                    else if (op == 2) cv::multiply(src, s, dst, 1., rdepth);
+                    else if (op == 3) cv::subtract(s, src, dst, noArray(), rdepth);
+                    else if (op == 4) cv::divide(src, s, dst, 1., rdepth);
+                    else if (op == 5) cv::divide(s, src, dst, 1., rdepth);
+                    else cv::absdiff(src, s, dst);
+                }
+                ASSERT_EQ(ref.size(), dst.size());
+                ASSERT_EQ(ref.type(), dst.type());
+                for (int y = 0; y < ref.rows; y++)
+                    ASSERT_EQ(0, memcmp(ref.ptr(y), dst.ptr(y), ref.cols*ref.elemSize()))
+                        << "row " << y;
+            }
+        }
+    }
+}
+
+// a zero in a channel of the scalar makes 0/0 there: it keeps the value of the cast form
+TEST(Core_ArithScalarZeroDivisor, zero_over_zero)
+{
+    const Mat a(3, 64, CV_8UC3, Scalar::all(0));
+    const Scalar s(1e10 + 0.5, 0, -1.5);
+    Mat w, ref, dst;
+    a.convertTo(w, CV_64FC3);
+    const Mat sc(a.size(), CV_64FC3, s);
+    for (int rev = 0; rev < 2; rev++)
+    {
+        if (rev) cv::divide(sc, w, ref); else cv::divide(w, sc, ref);
+        ref.convertTo(ref, CV_8UC3);
+        if (rev) cv::divide(s, a, dst); else cv::divide(a, s, dst);
+        EXPECT_EQ(0, cvtest::norm(dst, ref, NORM_INF)) << "rev=" << rev;
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_ArithFractionalScalar, testing::Combine(
+    testing::Values(CV_8U, CV_8S, CV_16U, CV_16S, CV_32S, CV_32F),
+    testing::Values(1, 2, 3, 4),
+    testing::Values(0, 1, 2, 3, 4, 5, 6),
+    testing::Values(0, 1)));
+
 // cv::compare had no CV_Bool kernel for the matrix/matrix form, so every comparison of two
 // CV_Bool matrices threw "no kernel for this op/type combination" while the matrix/scalar
 // overload of the same function worked. CV_Bool is logical: a byte is true when it is non-zero,

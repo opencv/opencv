@@ -172,6 +172,9 @@ struct TKernel
 CV_EXPORTS TKernel getAddFunc(int T, int R);
 CV_EXPORTS TKernel getSubFunc(int T, int R);
 CV_EXPORTS TKernel getMulFunc(int T, int R);
+// ADD/SUB/MUL/DIV/ABSDIFF of an array of depth T with a scalar of work depth W -> R in one pass, or {} if there
+// is none. rev: the scalar is the first operand (SUB, DIV).
+CV_EXPORTS TKernel getMixedFunc(TOp op, int T, int W, int R, bool rev = false);
 CV_EXPORTS TKernel getDivFunc(int T, int R, bool checked);   // `checked` => guard b==0 -> 0 (integer divide)
 CV_EXPORTS TKernel getPowFunc(int T, int R);
 CV_EXPORTS TKernel getMinFunc(int T, int R);

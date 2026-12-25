@@ -219,6 +219,36 @@ TEST(Core_TExpr, abs_sub_peephole)
     }
 }
 
+// a fractional scalar makes one kernel both widen the array and saturate the result, so there is no
+// separate cast for the peepholes to see: abs() and the addWeighted fusion must not change type or value
+TEST(Core_TExpr, fractional_scalar_peepholes)
+{
+    Mat a(23, 17, CV_8U), b(23, 17, CV_8U), f(23, 17, CV_32F);
+    theRNG().fill(a, RNG::UNIFORM, 0, 256);
+    theRNG().fill(b, RNG::UNIFORM, 0, 256);
+    theRNG().fill(f, RNG::UNIFORM, -100, 400);
+
+    Mat diff, exp;
+    cv::subtract(a, Scalar(1.5), diff);
+    cv::absdiff(diff, Scalar(0), exp);
+    Mat got = expr1("abs({0} - 1.5)", { a });
+    ASSERT_EQ(exp.type(), got.type());
+    EXPECT_EQ(0, cvtest::norm(got, exp, NORM_INF));
+
+    Mat sat, b2;
+    f.convertTo(sat, CV_8U);
+    cv::addWeighted(sat, 1.5, b, 2.0, 0.0, b2);
+    got = expr1("uint8({0})*1.5 + {1}*2.0", { f, b });
+    ASSERT_EQ(b2.type(), got.type());
+    EXPECT_LE(cvtest::norm(got, b2, NORM_INF), 1) << "the caller's uint8() must still saturate";
+
+    for (const char* e : { "float({0}*1.5) + {1}*2.0", "float({0}*2) + {1}*3", "float({0})*1.5 + {1}*2" })
+        EXPECT_EQ(CV_32F, expr1(e, { a, b }).depth()) << e << ": the caller's float() must set the type";
+
+    got = expr1("float(uint8({0})*2) + {1}*3", { Mat(1, 17, CV_32F, Scalar(300)), Mat(1, 17, CV_32F, Scalar(0)) });
+    EXPECT_EQ(0, cvtest::norm(got, Mat(1, 17, CV_32F, Scalar(255)), NORM_INF));
+}
+
 // clamp: scalar bounds (the common shape), array bounds, and type preservation
 TEST(Core_TExpr, clamp)
 {
