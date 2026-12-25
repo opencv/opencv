@@ -649,20 +649,21 @@ static Ptr<Tokenizer::Impl> buildSentencePieceTokenizerImpl(
 
     cv::FileNode vocab_node = model_node["vocab"];
     CV_CheckFalse(vocab_node.empty(), "tokenizer.json model missing 'vocab'");
+    CV_CheckTrue(vocab_node.isMap(), "tokenizer.json: 'vocab' must be a map");
 
-    int maxId = -1;
     for (auto it = vocab_node.begin(); it != vocab_node.end(); ++it) {
         cv::FileNode entry = *it;
+        CV_CheckTrue(entry.isInt() && (int64_t)entry == (int)entry,
+                     "tokenizer.json: vocab ids must be 32-bit integers");
         std::string piece = entry.name();
         int id = (int)entry;
         if (id < 0)
             CV_Error(cv::Error::StsBadArg,
                 "tokenizer.json: vocab entry '" + piece + "' has a negative id");
-        if (id > maxId) maxId = id;
         gemma.pieceToId[piece] = id;
     }
 
-    gemma.idToPiece.resize(maxId + 1);
+    gemma.idToPiece.reserve(gemma.pieceToId.size());
     for (const auto& kv : gemma.pieceToId)
         gemma.idToPiece[kv.second] = kv.first;
 
@@ -875,6 +876,7 @@ static Ptr<Tokenizer::Impl> buildWordPieceTokenizerImpl(cv::FileStorage& fs)
 
     cv::FileNode vocabNode = modelNode["vocab"];
     CV_CheckFalse(vocabNode.empty(), "tokenizer.json model missing 'vocab'");
+    CV_CheckTrue(vocabNode.isMap(), "tokenizer.json: 'vocab' must be a map");
 
     std::string unkToken = "[UNK]";
     cv::read(modelNode["unk_token"], unkToken, unkToken);
@@ -886,6 +888,8 @@ static Ptr<Tokenizer::Impl> buildWordPieceTokenizerImpl(cv::FileStorage& fs)
     std::unordered_map<std::string, int> vocab;
     for (auto it = vocabNode.begin(); it != vocabNode.end(); ++it) {
         cv::FileNode entry = *it;
+        CV_CheckTrue(entry.isInt() && (int64_t)entry == (int)entry,
+                     "tokenizer.json: vocab ids must be 32-bit integers");
         vocab[entry.name()] = (int)entry;
     }
 

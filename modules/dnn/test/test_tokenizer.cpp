@@ -3,6 +3,7 @@
 // of this distribution and at http://opencv.org/license.html.
 
 #include "test_precomp.hpp"
+#include <opencv2/core/utils/filesystem.hpp>
 
 namespace opencv_test { namespace  {
 
@@ -663,5 +664,46 @@ TEST(Tokenizer_BPE, Tokenizer_Utf8Strictness) {
     EXPECT_NO_THROW(tok.encode("\xED\xA0\x80"));       // UTF-16 surrogate half
     EXPECT_NO_THROW(tok.encode("\xF7\xBF\xBF\xBF"));   // decodes past U+10FFFF
 }
+
+// Loads a small tokenizer.json as the tokenizer family given by the parameter.
+class Tokenizer_VocabIds : public testing::TestWithParam<const char*> {
+protected:
+    void SetUp() CV_OVERRIDE {
+        dir = cv::tempfile("_tokenizer");
+        ASSERT_TRUE(cv::utils::fs::createDirectory(dir));
+        std::ofstream(dir + "/config.json") << "{\"method\": \"" << GetParam() << "\"}";
+    }
+    void TearDown() CV_OVERRIDE { cv::utils::fs::remove_all(dir); }
+
+    Tokenizer load(const std::string& vocab) {
+        std::ofstream(dir + "/tokenizer.json") << "{\"model\": {\"vocab\": " << vocab << "}}";
+        return Tokenizer::load(dir);
+    }
+
+    std::string dir;
+};
+
+// Memory use must depend on the number of vocab entries, not on the largest id.
+TEST_P(Tokenizer_VocabIds, Sparse) {
+    Tokenizer tok = load("{\"a\": 7, \"b\": 2147483647}");
+    EXPECT_EQ(tok.encode("a"), std::vector<int>({7}));
+    EXPECT_EQ(tok.encode("b"), std::vector<int>({INT_MAX}));
+    EXPECT_EQ(tok.decode({7}), "a");
+    // An id without a vocab entry is skipped.
+    EXPECT_EQ(tok.decode({INT_MAX, 8}), "b");
+}
+
+TEST_P(Tokenizer_VocabIds, Invalid) {
+    for (const std::string id : {"-1", "2147483648", "4294967296", "1.5", "\"1\"", "null"})
+        EXPECT_THROW(load("{\"a\": " + id + "}"), cv::Exception) << "id: " << id;
+}
+
+// The pieces are the names of the vocab entries, and only a map has names.
+TEST_P(Tokenizer_VocabIds, NotMap) {
+    for (const std::string vocab : {"[7]", "7", "null"})
+        EXPECT_THROW(load(vocab), cv::Exception) << "vocab: " << vocab;
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Tokenizer_VocabIds, testing::Values("SentencePiece", "WordPiece"));
 
 }}

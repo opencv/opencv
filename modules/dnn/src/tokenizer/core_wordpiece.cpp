@@ -17,8 +17,6 @@ void CoreWordPiece::addPiece(const std::string& piece, int id) {
     if (id < 0)
         CV_Error(cv::Error::StsBadArg, "WordPiece vocab entry '" + piece + "' has a negative id: " + std::to_string(id));
     pieceToId_[piece] = id;
-    if ((size_t)id >= idToPiece_.size())
-        idToPiece_.resize(id + 1);
     idToPiece_[id] = piece;
     maxPieceCps_ = std::max(maxPieceCps_, utf8CodepointCount(piece));
 }
@@ -94,9 +92,10 @@ std::vector<int> CoreWordPiece::encode(const std::string& word) const {
 std::string CoreWordPiece::decode(const std::vector<int>& tokens) const {
     std::string result;
     for (int id : tokens) {
-        if (id < 0 || (size_t)id >= idToPiece_.size())
+        auto it = idToPiece_.find(id);
+        if (it == idToPiece_.end())
             continue;
-        const std::string& piece = idToPiece_[id];
+        const std::string& piece = it->second;
         // Empty prefix would vacuously match every piece as continuation.
         bool isCont = !continuingSubwordPrefix_.empty() &&
                       piece.compare(0, continuingSubwordPrefix_.size(), continuingSubwordPrefix_) == 0;
