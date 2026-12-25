@@ -2660,6 +2660,119 @@ TEST_P(Test_ONNX_layers, Quantized_Convolution)
     }
 }
 
+TEST(Test_ONNX_importer, DequantizeLinear_zero_size)
+{
+    const struct { const char* model; int type; bool hasZp; MatShape x, scale; bool valid; } cases[] = {
+        {"axis",    CV_8U,        true,  MatShape({1, 3, 0, 2}), MatShape({3}), true},
+        {"axis",    CV_8U,        true,  MatShape({1, 0, 3, 2}), MatShape({0}), true},
+        {"axis",    CV_8U,        true,  MatShape({1, 3, 0, 2}), MatShape({4}), false},
+        // the product of the dims after the axis does not fit in int64
+        {"axis",    CV_8U,        true,  MatShape({1, 3, 1000000, 1000000, 1000000, 1000000, 0}), MatShape({3}), true},
+        {"blocked", CV_8U,        true,  MatShape({1, 4, 0, 2}), MatShape({1, 2, 0, 2}), true},
+        {"blocked", CV_8U,        true,  MatShape({1, 4, 0, 2}), MatShape({1, 3, 0, 2}), false},
+        {"int16",   CV_16S,       true,  MatShape({2, 0, 3}),    MatShape::scalar(), true},
+        {"e4m3fn",  CV_8F_E4M3FN, false, MatShape({5, 0}),       MatShape({5}), true},
+    };
+    for (const auto& c : cases)
+    {
+        SCOPED_TRACE(cv::format("%s, case %d", c.model, (int)(&c - cases)));
+        const std::string dir = std::string("conformance/node/test_dequantizelinear_") + c.model;
+        Net net = readNetFromONNX(_tf(dir + "/model.onnx"), ENGINE_OPENCV);
+        net.setInput(Mat(c.x, c.type), "x");
+        net.setInput(Mat(c.scale, CV_32F, Scalar(0.5)), "x_scale");
+        if (c.hasZp)
+            net.setInput(Mat(c.scale, c.type, Scalar(1)), "x_zero_point");
+        if (!c.valid)
+        {
+            EXPECT_THROW(net.forward(), cv::Exception);
+            continue;
+        }
+        Mat out = net.forward();
+        EXPECT_EQ(c.x, out.shape());
+        EXPECT_EQ(CV_32F, out.type());
+    }
+
+    // Constant folding runs the layer during import: turn the [5, 3, 3, 3] weight into [5, 3, 0, 3].
+    std::vector<char> model;
+    readFileContent(_tf("models/quantized_conv_per_channel_weights_qdq.onnx"), model);
+    const std::string dims("\x08\x05\x08\x03\x08\x03\x08\x03", 8);
+    auto it = std::search(model.begin(), model.end(), dims.begin(), dims.end());
+    ASSERT_TRUE(it != model.end());
+    it[5] = 0;
+    EXPECT_THROW(readNetFromONNX(model.data(), model.size(), ENGINE_OPENCV), cv::Exception);  // empty Conv weight
+}
+
+TEST(Test_ONNX_importer, DequantizeLinear_operand_storage)
+{
+    const int n = 4096;
+    Net net;
+    auto create = [&](int blockSize, int axis = 0) {
+        LayerParams lp;
+        lp.set("axis", axis);
+        lp.set("block_size", blockSize);
+        Ptr<Layer> layer = LayerFactory::createLayerInstance("DequantizeLinear", lp);
+        layer->netimpl = net.getImpl();
+        return layer;
+    };
+    std::vector<Mat> outs, internals;
+    auto run = [&](const std::vector<Mat>& inputs, int blockSize = 0, int axis = 0) {
+        outs.assign(1, Mat({n}, CV_32F, Scalar(-1)));
+        create(blockSize, axis)->forward(inputs, outs, internals);
+    };
+    const Mat x({n}, CV_8U, Scalar(2)), scale({n}, CV_32F, Scalar(0.5)), ones({n}, CV_32F, Scalar(1));
+
+    // Zero-sized tensors that keep a live allocation, as reused graph buffers do.
+    Mat emptyX = x.clone(), emptyZp = x.clone(), out({n}, CV_32F, Scalar(-1));
+    emptyX.fit({n, 0}, CV_8U);
+    emptyZp.fit({0}, CV_8U);
+    ASSERT_TRUE(emptyX.data && emptyZp.data);
+    outs.assign(1, out);
+    create(0)->forward(std::vector<Mat>{emptyX, scale}, outs, internals);
+    EXPECT_EQ(MatShape({n, 0}), outs[0].shape());
+    normAssert(out, Mat({n}, CV_32F, Scalar(-1)), "written past an empty output", 0, 0);
+    EXPECT_THROW(run({x, scale, emptyZp}), cv::Exception);
+
+    // The product of the dims before the axis does not fit in int64.
+    EXPECT_NO_THROW(run({Mat({1000000, 1000000, 1000000, 1000000, 0, 1}, CV_8U), Mat({1}, CV_32F, Scalar(1))}, 0, -1));
+
+    // Non-empty headers without data.
+    EXPECT_THROW(run({Mat({n}, CV_8U, (void*)0), scale}), cv::Exception);
+    EXPECT_THROW(run({x, Mat({n}, CV_32F, (void*)0)}), cv::Exception);
+    EXPECT_THROW(run({x, scale, Mat({n}, CV_8U, (void*)0)}), cv::Exception);
+
+    // With more than one slice, a per-axis CV_16F scale is converted to CV_32F before use.
+    const Mat x2({2, n}, CV_8U, Scalar(2));
+    run({x2, Mat({n}, CV_16F, Scalar(0.5))}, 0, 1);
+    normAssert(outs[0], Mat({2, n}, CV_32F, Scalar(1)), "CV_16F scale", 0, 0);
+    EXPECT_THROW(run({x2, Mat({n}, CV_16F, (void*)0)}, 0, 1), cv::Exception);
+
+    // One block covers the whole axis.
+    run({x, Mat({1}, CV_32F, Scalar(0.5))}, INT_MAX);
+    normAssert(outs[0], ones, "block_size=INT_MAX", 0, 0);
+    EXPECT_THROW(run({x, Mat({0}, CV_32F)}, INT_MAX), cv::Exception);
+
+    // An omitted zero_point is an empty Mat, and shapes may be unknown before forward().
+    run({x, scale, Mat()});
+    normAssert(outs[0], ones, "omitted zero_point", 0, 0);
+    std::vector<MatShape> outShapes, tempShapes;
+    EXPECT_NO_THROW(create(0)->getMemoryShapes({MatShape({n}), MatShape({n}), MatShape()}, 1, outShapes, tempShapes));
+    EXPECT_NO_THROW(create(0)->getMemoryShapes({MatShape(), MatShape(), MatShape()}, 1, outShapes, tempShapes));
+
+    // E5M2 values arrive as CV_16F or CV_32F. No other zero_point may differ in type, even an empty one.
+    const Mat xE5M2({n}, CV_16F, Scalar(3));
+    run({xE5M2, scale, Mat({n}, CV_32F, Scalar(1))});
+    normAssert(outs[0], ones, "E5M2 widths", 0, 0);
+    EXPECT_THROW(run({xE5M2, scale, Mat({n}, CV_32F, (void*)0)}), cv::Exception);
+    auto runEmpty = [&](int xType, int zpType) {
+        run({Mat({0}, xType), Mat({0}, CV_32F), Mat({0}, zpType)});
+    };
+    EXPECT_NO_THROW(runEmpty(CV_16F, CV_32F));
+    EXPECT_NO_THROW(runEmpty(CV_32F, CV_16F));
+    EXPECT_THROW(runEmpty(CV_8U, CV_16S), cv::Exception);
+    EXPECT_THROW(runEmpty(CV_8U, CV_16F), cv::Exception);
+    EXPECT_THROW(runEmpty(CV_16F, CV_8U), cv::Exception);
+}
+
 TEST_P(Test_ONNX_layers, ConvInteger)
 {
     if (backend == DNN_BACKEND_INFERENCE_ENGINE_NGRAPH)
