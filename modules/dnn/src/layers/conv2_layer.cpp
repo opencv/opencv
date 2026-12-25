@@ -89,6 +89,7 @@ public:
         std::vector<float> adj(K, 0.f);
         const MatShape ws = weights.shape();
         float* W = weights.ptr<float>();
+        weights16_.release();
 
         // MLAS holds its own copy, packed from the plain matrix setWeights() then dropped.
         // It arms only for 1x1 dense, so the fold below walks exactly those weights.
@@ -272,6 +273,7 @@ public:
         } else {
             repackConvWeights(weights_, weights, wtype, ngroups, C0);
         }
+        weights16_.release();
 
         if (!bias_.empty()) {
             CV_Assert(bias_.isContinuous() && bias_.total() == wshape0[0]);
@@ -896,9 +898,13 @@ public:
             }
         }
 
-        ConvFunc func = cs.depthwise ? getDepthwiseConvFunc(inptype) : getConvFunc(inptype, C0);
-        CV_Assert(func != nullptr);
-        func(inptr, resptr, outptr, cs, wptr, scale_data, bias_data);
+        if (inptype == CV_16F) {
+            forwardHalf(inp, residual, out, scale_data, bias_data);
+        } else {
+            ConvFunc func = cs.depthwise ? getDepthwiseConvFunc(inptype) : getConvFunc(inptype, C0);
+            CV_Assert(func != nullptr);
+            func(inptr, resptr, outptr, cs, wptr, scale_data, bias_data);
+        }
 
         if (uouts) {
             out.copyTo(uouts->at(0));
@@ -910,6 +916,51 @@ public:
             // we release temporarily allocated and reordered copy of the weights
             weights.release();
         }
+    }
+
+    // Mat::convertTo() runs on one thread; dst is continuous and already has the shape of src.
+    static void convertParallel(const Mat& src, Mat& dst)
+    {
+        constexpr size_t CHUNK = 1 << 14;
+        const size_t total = src.total();
+        parallel_for_(Range(0, (int)divUp(total, (unsigned)CHUNK)), [&](const Range& r) {
+            const size_t begin = r.start*CHUNK, end = std::min(total, r.end*CHUNK);
+            Mat d(1, (int)(end - begin), dst.type(), dst.data + begin*dst.elemSize());
+            Mat(d.size(), src.type(), src.data + begin*src.elemSize()).convertTo(d, d.type());
+        });
+    }
+
+    // Half input. Only the 1x1 stride-1 unpadded convolution has a half kernel (CPUs with NEON FP16);
+    // anything else, weights that are not finite in half, or a CPU without it, runs the FP32 kernel on widened input and narrows the result.
+    void forwardHalf(const Mat& inp, const Mat& residual, Mat& out,
+                     const float* scale_data, const float* bias_data)
+    {
+        const int C0 = cs.inpshape.back();
+        const bool plain1x1 = !cs.depthwise && cs.wshape[2] == 1 && !cs.hasPadding() &&
+                              cs.strides[0]*cs.strides[1]*cs.strides[2] == 1;
+        ConvFunc half = plain1x1 ? getConvFunc(CV_16F, C0) : nullptr;
+        if (half && weights16_.empty()) {
+            weights.convertTo(weights16_, CV_16F);
+            // Magnitudes of 65520 and more round to Inf in half: such weights stay in FP32.
+            weights16Finite_ = norm(weights, NORM_INF) < 65520.;
+        }
+        if (half && weights16Finite_) {
+            half(inp.data, residual.data, out.data, cs, weights16_.data, scale_data, bias_data);
+            return;
+        }
+        half_inp32_.fit(inp.shape(), CV_32F);
+        convertParallel(inp, half_inp32_);
+        const void* res32 = nullptr;
+        if (!residual.empty()) {
+            half_res32_.fit(residual.shape(), CV_32F);
+            convertParallel(residual, half_res32_);
+            res32 = half_res32_.data;
+        }
+        half_out32_.fit(out.shape(), CV_32F);
+        ConvFunc func = cs.depthwise ? getDepthwiseConvFunc(CV_32F) : getConvFunc(CV_32F, C0);
+        CV_Assert(func != nullptr);
+        func(half_inp32_.data, res32, half_out32_.data, cs, weights.data, scale_data, bias_data);
+        convertParallel(half_out32_, out);
     }
 
     // Patch embedding on the plain NCHW tensor: for each image, gather the input patches
@@ -1344,6 +1395,9 @@ public:
     std::vector<int> emptyKernelShape;
     Ptr<Layer> activ, batchNorm;
     Mat weights, bias, fusedScale, fusedBias;
+    Mat weights16_;   // half copy of the packed weights for the half kernel, made on first use
+    bool weights16Finite_ = false;   // set together with weights16_
+    Mat half_inp32_, half_res32_, half_out32_;   // FP32 copies for half convolutions without a half kernel
     Mat origWeights;  // original NCHW filter (FP32), kept for the CUDA path
     MatShape wshape0, prevInpshape;
     int packC0 = 0;   // block factor the weights were packed with
