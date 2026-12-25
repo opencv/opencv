@@ -647,7 +647,20 @@ bool CirclesGridFinder::findHoles()
     default:
       CV_Error(Error::StsBadArg, "Unknown pattern type");
   }
-  return (isDetectionCorrect());
+  if (isDetectionCorrect())
+    return true;
+
+  // the caller retries with a homography fitted to holes, and the larger sublattice fits it better
+  auto pointsCount = [](const std::vector<std::vector<size_t> > &grid)
+  {
+    size_t count = 0;
+    for (const std::vector<size_t> &line : grid)
+      count += line.size();
+    return count;
+  };
+  if (pointsCount(holes2) > pointsCount(holes))
+    std::swap(holes, holes2);
+  return false;
 }
 
 void CirclesGridFinder::rng2gridGraph(Graph &rng, std::vector<cv::Point2f> &vectors) const
@@ -666,6 +679,10 @@ void CirclesGridFinder::rng2gridGraph(Graph &rng, std::vector<cv::Point2f> &vect
           Point2f vec2 = keypoints[*it1] - keypoints[*it2];
           if (norm(vec1 - vec2) < parameters.minRNGEdgeSwitchDist || norm(vec1 + vec2)
               < parameters.minRNGEdgeSwitchDist)
+            continue;
+          // under perspective a straight continuation or a backtrack can still differ by more than
+          // minRNGEdgeSwitchDist; two edges within 30 degrees of parallel are never a lattice turn
+          if (std::fabs(vec1.cross(vec2)) < 0.5 * norm(vec1) * norm(vec2))
             continue;
 
           vectors.push_back(keypoints[i] - keypoints[*it2]);
@@ -918,10 +935,10 @@ size_t CirclesGridFinder::findNearestKeypoint(Point2f pt) const
   return bestIdx;
 }
 
-void CirclesGridFinder::addPoint(Point2f pt, std::vector<size_t> &points)
+void CirclesGridFinder::addPoint(Point2f pt, std::vector<size_t> &points, float maxDistance)
 {
   size_t ptIdx = findNearestKeypoint(pt);
-  if (norm(keypoints[ptIdx] - pt) > parameters.minDistanceToAddKeypoint)
+  if (norm(keypoints[ptIdx] - pt) > maxDistance)
   {
     Point2f kpt = Point2f(pt);
     keypoints.push_back(kpt);
@@ -939,12 +956,15 @@ void CirclesGridFinder::findCandidateLine(std::vector<size_t> &line, size_t seed
   line.clear();
   seeds.clear();
 
+  // every other circle is at least 0.7 steps from the predicted one, so a quarter-step radius still
+  // snaps to the right circle and absorbs the drift that perspective adds on large patterns
+  const float maxDistance = std::max((float)parameters.minDistanceToAddKeypoint, 0.25f * (float)norm(basisVec));
   if (addRow)
   {
     for (size_t i = 0; i < holes[seedLineIdx].size(); i++)
     {
       Point2f pt = keypoints[holes[seedLineIdx][i]] + basisVec;
-      addPoint(pt, line);
+      addPoint(pt, line, maxDistance);
       seeds.push_back(holes[seedLineIdx][i]);
     }
   }
@@ -953,7 +973,7 @@ void CirclesGridFinder::findCandidateLine(std::vector<size_t> &line, size_t seed
     for (size_t i = 0; i < holes.size(); i++)
     {
       Point2f pt = keypoints[holes[i][seedLineIdx]] + basisVec;
-      addPoint(pt, line);
+      addPoint(pt, line, maxDistance);
       seeds.push_back(holes[i][seedLineIdx]);
     }
   }
@@ -1106,10 +1126,19 @@ void CirclesGridFinder::filterOutliersByDensity(const std::vector<Point2f> &samp
 
   filteredSamples.clear();
 
+  // under perspective the vectors between neighbouring circles of a large pattern spread over more
+  // than densityNeighborhoodSize, so the window also grows with the median vector length
+  std::vector<float> lengths(samples.size());
+  for (size_t i = 0; i < samples.size(); i++)
+    lengths[i] = (float)norm(samples[i]);
+  std::nth_element(lengths.begin(), lengths.begin() + lengths.size() / 2, lengths.end());
+  const float scaledSide = 0.2f * lengths[lengths.size() / 2];
+  const Size2f neighborhood(std::max(parameters.densityNeighborhoodSize.width, scaledSide),
+                            std::max(parameters.densityNeighborhoodSize.height, scaledSide));
+
   for (size_t i = 0; i < samples.size(); i++)
   {
-    Rect_<float> rect(samples[i] - Point2f(parameters.densityNeighborhoodSize) * 0.5,
-                      parameters.densityNeighborhoodSize);
+    Rect_<float> rect(samples[i] - Point2f(neighborhood) * 0.5, neighborhood);
     int neighborsCount = 0;
     for (size_t j = 0; j < samples.size(); j++)
     {
@@ -1697,26 +1726,31 @@ size_t CirclesGridFinder::getFirstCorner(std::vector<Point> &largeCornerIndices,
     isInsider[i] = doesIntersectionExist(largeSegments[i], smallSegments);
   }
 
-  int cornerIdx = 0;
-  bool waitOutsider = true;
-
-  for (size_t i = 0; i < cornersCount * 2; ++i)
+  // With an even number of rows the two sublattices have the same size, and two opposite corners are
+  // outsiders followed by insiders. Only one of them starts on a border row of the pattern; starting
+  // from the other one interleaves the rows out of order.
+  auto startsAtBorderRow = [&](size_t corner)
   {
-    if (waitOutsider)
-    {
-      if (!isInsider[(cornerIdx + 1) % cornersCount])
-        waitOutsider = false;
-    }
-    else
-    {
-      if (isInsider[(cornerIdx + 1) % cornersCount])
-        return cornerIdx;
-    }
+    const Point start = largeCornerIndices[corner];
+    const Point alongRow = start + firstSteps[corner], nextRow = start + secondSteps[corner];
+    const Point2f origin = keypoints[(*largeHoles)[start.y][start.x]];
+    const Point2f rowDirection = keypoints[(*largeHoles)[alongRow.y][alongRow.x]] - origin;
+    const double innerSide = rowDirection.cross(keypoints[(*largeHoles)[nextRow.y][nextRow.x]] - origin);
+    for (const std::vector<size_t> &row : *smallHoles)
+      for (size_t index : row)
+        if (rowDirection.cross(keypoints[index] - origin) * innerSide <= 0)
+          return false;
+    return true;
+  };
 
-    cornerIdx = (cornerIdx + 1) % cornersCount;
+  for (size_t i = 1; i <= cornersCount; i++)
+  {
+    const size_t cornerIdx = i % cornersCount;
+    if (!isInsider[cornerIdx] && isInsider[(cornerIdx + 1) % cornersCount] && startsAtBorderRow(cornerIdx))
+      return cornerIdx;
   }
 
-  CV_Error(Error::StsNoConv, "isInsider array has the same values");
+  CV_Error(Error::StsNoConv, "No corner of the asymmetric grid starts a border row");
 }
 
 }
