@@ -1,9 +1,13 @@
 package org.opencv.test.core;
 
+import java.lang.ref.WeakReference;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
+import org.opencv.core.CleanableMat;
 import org.opencv.core.Core;
 import org.opencv.core.CvException;
 import org.opencv.core.CvType;
@@ -1119,6 +1123,102 @@ public class MatTest extends OpenCVTestCase {
             stop.set(true);
             gcThread.interrupt();
             gcThread.join(1000);
+        }
+    }
+
+    private static Mat matMulTempMats(
+            int sz,
+            AtomicReference<WeakReference<Mat>> activeReceiver,
+            AtomicReference<WeakReference<Mat>> activeArg) {
+        Mat a = new Mat(sz, sz, CvType.CV_32FC1, new Scalar(2));
+        Mat b = new Mat(sz, sz, CvType.CV_32FC1, new Scalar(3));
+        activeReceiver.set(new WeakReference<Mat>(a));
+        activeArg.set(new WeakReference<Mat>(b));
+        try {
+            return a.matMul(b);
+        } finally {
+            activeReceiver.set(null);
+            activeArg.set(null);
+        }
+    }
+
+    public void testMatReachabilityAcrossNativeCalls() throws InterruptedException {
+        CleanableMat.reachabilityFence(null);
+
+        final int prevThreads = Core.getNumThreads();
+        Core.setNumThreads(1);
+        final AtomicReference<WeakReference<Mat>> activeReceiver = new AtomicReference<WeakReference<Mat>>();
+        final AtomicReference<WeakReference<Mat>> activeArg = new AtomicReference<WeakReference<Mat>>();
+        final AtomicInteger receiverCollected = new AtomicInteger(0);
+        final AtomicInteger argCollected = new AtomicInteger(0);
+        final AtomicBoolean stop = new AtomicBoolean(false);
+        Thread gcThread = null;
+        try {
+            for (int i = 0; i < 20000; i++) {
+                Mat warmup = matMulTempMats(2, activeReceiver, activeArg);
+                warmup.release();
+            }
+
+            gcThread = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    while (!stop.get()) {
+                        WeakReference<Mat> rRef = activeReceiver.get();
+                        WeakReference<Mat> aRef = activeArg.get();
+                        if (rRef != null || aRef != null) {
+                            System.gc();
+                            if (rRef != null && activeReceiver.get() == rRef && rRef.get() == null) {
+                                receiverCollected.incrementAndGet();
+                            }
+                            if (aRef != null && activeArg.get() == aRef && aRef.get() == null) {
+                                argCollected.incrementAndGet();
+                            }
+                        }
+                        try {
+                            Thread.sleep(1);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
+                    }
+                }
+            });
+            gcThread.setDaemon(true);
+            gcThread.start();
+
+            for (int i = 0; i < 25; i++) {
+                Mat prod = matMulTempMats(384, activeReceiver, activeArg);
+                assertEquals(384, prod.rows());
+                assertEquals(384, prod.cols());
+                assertEquals(384 * 6.0, prod.get(0, 0)[0], 1e-2);
+                prod.release();
+            }
+            assertTrue("Mat receiver was collected during Mat.matMul (" +
+                receiverCollected.get() + " times)", receiverCollected.get() <= 1);
+            assertTrue("Mat argument was collected during Mat.matMul (" +
+                argCollected.get() + " times)", argCollected.get() <= 1);
+
+            for (int i = 0; i < 500; i++) {
+                Mat s1 = new Mat(new Mat(32, 32, CvType.CV_8UC1, new Scalar(7)), new Rect(4, 4, 8, 8));
+                Mat s2 = new Mat(new Mat(32, 32, CvType.CV_8UC1, new Scalar(9)), new Range(2, 10), new Range(2, 10));
+                Mat s3 = new Mat(new Mat(32, 32, CvType.CV_8UC1, new Scalar(11)), new Range(0, 8));
+                Mat s4 = new Mat(new Mat(32, 32, CvType.CV_8UC1, new Scalar(13)), new Range[]{new Range(0, 8), new Range(0, 8)});
+                assertEquals(7.0, s1.get(0, 0)[0], EPS);
+                assertEquals(9.0, s2.get(0, 0)[0], EPS);
+                assertEquals(11.0, s3.get(0, 0)[0], EPS);
+                assertEquals(13.0, s4.get(0, 0)[0], EPS);
+                s1.release();
+                s2.release();
+                s3.release();
+                s4.release();
+            }
+        } finally {
+            stop.set(true);
+            if (gcThread != null) {
+                gcThread.interrupt();
+                gcThread.join(1000);
+            }
+            Core.setNumThreads(prevThreads);
         }
     }
 
