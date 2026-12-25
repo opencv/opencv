@@ -1729,6 +1729,24 @@ TEST_P(Test_ONNX_layers, Split_sizes_0d)
     testONNXModels("split_sizes");
 }
 
+// Sequence ops are lowered to Split2, Slice2 and Concat2 at import.
+TEST_P(Test_ONNX_layers, SequenceOps)
+{
+    if (backend != DNN_BACKEND_OPENCV && backend != DNN_BACKEND_CUDA)
+        throw SkipTestException("The new engine runs only the OpenCV and CUDA backends");
+    testONNXModels("split_to_sequence_static");
+    testONNXModels("split_to_sequence_runtime_split");
+    testONNXModels("split_to_sequence_nokeepdims");
+    testONNXModels("split_to_sequence_scalar");
+    testONNXModels("sequence_loop_concat");
+    testONNXModels("sequence_insert_new_axis");
+    testONNXModels("sequence_if_branches");
+    testONNXModels("split_to_sequence_scalar_input", npy, 0, 0, false, true, 2);
+    testONNXModels("sequence_insert_empty_element");
+    testONNXModels("sequence_insert_same_inputs");
+    testONNXModels("sequence_empty_float16");
+}
+
 TEST_P(Test_ONNX_layers, Slice)
 {
 #if defined(INF_ENGINE_RELEASE) && INF_ENGINE_VER_MAJOR_LT(2019010000)
