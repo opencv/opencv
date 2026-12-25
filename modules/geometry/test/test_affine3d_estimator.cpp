@@ -225,4 +225,32 @@ TEST(Calib3d_EstimateAffine3D, umeyama_3_pt)
     EXPECT_NEAR(scale, 1.0, 1e-6);
 }
 
+TEST(Calib3d_EstimateAffine3D, insufficient_points)
+{
+    for (size_t i = 0; i < 4; ++i)
+    {
+        std::vector<cv::Point3f> fpts(i), tpts(i);
+        cv::Mat out;
+        std::vector<uchar> inliers;
+        EXPECT_THROW(estimateAffine3D(fpts, tpts, out, inliers), cv::Exception);
+    }
+    {
+        std::vector<cv::Point3f> fpts(4), tpts(5);
+        cv::Mat out;
+        std::vector<uchar> inliers;
+        EXPECT_THROW(estimateAffine3D(fpts, tpts, out, inliers), cv::Exception);
+    }
+    for (size_t i = 0; i < 3; ++i)
+    {
+        std::vector<cv::Point3d> fpts(i), tpts(i);
+        double scale = 0.;
+        EXPECT_THROW(estimateAffine3D(fpts, tpts, &scale), cv::Exception);
+    }
+    {
+        std::vector<cv::Point3d> fpts(3), tpts(4);
+        double scale = 0.;
+        EXPECT_THROW(estimateAffine3D(fpts, tpts, &scale), cv::Exception);
+    }
+}
+
 }} // namespace

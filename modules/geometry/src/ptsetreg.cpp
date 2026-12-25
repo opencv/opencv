@@ -851,8 +851,8 @@ bool estimateAffine3D(InputArray _from, InputArray _to,
     Mat from = _from.getMat(), to = _to.getMat();
     int count = from.checkVector(3);
 
-    CV_CheckGE( count, 0, "Points need to be 3d");
-    CV_CheckGE( count, 3, "At least 3 points are needed for affine transformation estimation.");
+    CV_CheckGE(count, 0, "Points need to be 3d");
+    CV_CheckGE(count, 4, "At least 4 points are needed for 3D affine transformation estimation.");
     CV_CheckEQ(to.checkVector(3), count, "Point matches need to have the same size");
 
     Mat dFrom, dTo;
@@ -876,6 +876,7 @@ Mat    estimateAffine3D(InputArray _from, InputArray _to,
     Mat from = _from.getMat(), to = _to.getMat();
     int count = from.checkVector(3);
 
+    CV_CheckGE(count, 0, "Points need to be 3d");
     CV_CheckGE(count, 3, "At least 3 points are needed for affine transformation estimation.");
     CV_CheckEQ(to.checkVector(3), count, "Point matches need to have the same size");
 
@@ -960,6 +961,7 @@ bool estimateTranslation3D(InputArray _from, InputArray _to,
     int count = from.checkVector(3);
 
     CV_CheckGE(count, 0, "Points need to be 3d");
+    CV_CheckGE(count, 4, "At least 4 points are needed for 3D translation estimation.");
     CV_CheckEQ(to.checkVector(3), count, "Point matches need to have the same size");
 
     Mat dFrom, dTo;
@@ -991,7 +993,7 @@ Mat estimateAffine2D(InputArray _from, InputArray _to, OutputArray _inliers,
     Mat H;
 
     CV_CheckGE(count, 0, "Points need to be 2d");
-    CV_CheckGE(count, 2, "At least 2 points for partial affine transformation estimation.");
+    CV_CheckGE(count, 3, "At least 3 points are needed for affine transformation estimation.");
     CV_CheckEQ(to.checkVector(2), count, "Point matches need to have the same size");
 
     if (from.type() != CV_32FC2 || to.type() != CV_32FC2)
@@ -1129,7 +1131,7 @@ Mat estimateAffinePartial2D(InputArray _from, InputArray _to, OutputArray _inlie
     Mat H;
 
     CV_CheckGE(count, 0, "Points need to be 2d");
-    CV_CheckGE(count, 2, "At least 2 points for partial affine transformation estimation.");
+    CV_CheckGE(count, 2, "At least 2 points are needed for partial affine transformation estimation.");
     CV_CheckEQ(to.checkVector(2), count, "Point matches need to have the same size");
 
     if (from.type() != CV_32FC2 || to.type() != CV_32FC2)
@@ -1277,6 +1279,7 @@ Vec2d estimateTranslation2D(InputArray _from, InputArray _to,
     bool result = false;
 
     CV_CheckGE(count, 0, "Points need to be 2d");
+    CV_CheckGE(count, 1, "At least 1 point is needed for 2D translation estimation.");
     CV_CheckEQ(to.checkVector(2), count, "Point matches need to have the same size");
 
     if (from.type() != CV_32FC2 || to.type() != CV_32FC2) {
