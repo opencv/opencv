@@ -3534,4 +3534,25 @@ TEST(ImgProc_applyColorMap, userColor_1x256)
     }
 }
 
+// Hue and saturation of gray pixels are zero, including pure black and white where the saturation is 0/0
+typedef testing::TestWithParam<tuple<int, int, float> > Imgproc_ColorHLS_Gray;
+
+TEST_P(Imgproc_ColorHLS_Gray, accuracy_32f)
+{
+    const int code = get<0>(GetParam());
+    const int scn = get<1>(GetParam());
+    const float value = get<2>(GetParam());
+
+    Mat src(1, 67, CV_32FC(scn), Scalar::all(value)), dst;
+    cvtColor(src, dst, code);
+    ASSERT_EQ(CV_32FC3, dst.type());
+    for (int x = 0; x < src.cols; x++)
+        EXPECT_EQ(Vec3f(0.f, value, 0.f), dst.at<Vec3f>(x)) << "x=" << x;
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Imgproc_ColorHLS_Gray, testing::Combine(
+    testing::Values((int)COLOR_BGR2HLS, (int)COLOR_RGB2HLS),
+    testing::Values(3, 4),
+    testing::Values(0.f, 0.5f, 1.f)));
+
 }} // namespace

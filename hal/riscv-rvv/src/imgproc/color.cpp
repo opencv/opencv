@@ -1833,12 +1833,19 @@ inline int cvtBGRtoHSV<float>(int start, int end, const float * src, size_t src_
                 t = __riscv_vmerge(__riscv_vfrsub(__riscv_vfadd(v, vmin, vl), 2.0f, vl), __riscv_vfadd(v, vmin, vl), __riscv_vmflt(l, 0.5f, vl), vl);
             }
             auto s = __riscv_vfdiv(diff, t, vl);
-            diff = __riscv_vfrdiv(__riscv_vfadd(diff, FLT_EPSILON, vl), 60.0f, vl);
+            auto gray = __riscv_vmfle(diff, FLT_EPSILON, vl);
+            diff = __riscv_vfrdiv(isHSV ? __riscv_vfadd(diff, FLT_EPSILON, vl) : diff, 60.0f, vl);
 
             auto h = __riscv_vfmadd(__riscv_vfsub(r, g, vl), diff, __riscv_vfmv_v_f_f32m2(240.0f, vl), vl);
             h = __riscv_vmerge(h, __riscv_vfmadd(__riscv_vfsub(b, r, vl), diff, __riscv_vfmv_v_f_f32m2(120.0f, vl), vl), __riscv_vmfeq(v, g, vl), vl);
             h = __riscv_vmerge(h, __riscv_vfmul(__riscv_vfsub(g, b, vl), diff, vl), __riscv_vmfeq(v, r, vl), vl);
             h = __riscv_vfadd_mu(__riscv_vmflt(h, 0, vl), h, h, 360.0f, vl);
+            if (!isHSV)
+            {
+                // hue and saturation of gray pixels are 0/0 above
+                h = __riscv_vfmerge(h, 0.0f, gray, vl);
+                s = __riscv_vfmerge(s, 0.0f, gray, vl);
+            }
 
             vfloat32m2x3_t x{};
             x = __riscv_vset_v_f32m2_f32m2x3(x, 0, h);
