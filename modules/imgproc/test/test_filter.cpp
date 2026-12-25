@@ -1582,6 +1582,119 @@ private:
     int old_threads;
 };
 
+typedef TestWithParam<int> Imgproc_Morphology_Rect8u;
+
+static void checkRectMorphology8u(int op, const Mat& src, Mat& dst, Size ksize,
+                                 Point anchor, int borderType)
+{
+    SCOPED_TRACE(cv::format("image=%dx%d kernel=%dx%d anchor=(%d,%d) border=%d",
+                            src.cols, src.rows, ksize.width, ksize.height,
+                            anchor.x, anchor.y, borderType));
+    const Mat kernel = getStructuringElement(MORPH_RECT, ksize);
+    // cvtest treats the input as isolated. For a non-isolated ROI, filter
+    // the whole parent and compare the corresponding output rectangle.
+    Mat input = src, expected;
+    Point offset;
+    if (src.isSubmatrix() && !(borderType & BORDER_ISOLATED))
+    {
+        Size whole;
+        src.locateROI(whole, offset);
+        input.adjustROI(offset.y, whole.height - offset.y - src.rows,
+                        offset.x, whole.width - offset.x - src.cols);
+    }
+    const int border = borderType & ~BORDER_ISOLATED;
+    if (op == MORPH_ERODE)
+    {
+        cvtest::erode(input, expected, kernel, anchor, border);
+        cv::erode(src, dst, kernel, anchor, 1, borderType);
+    }
+    else
+    {
+        cvtest::dilate(input, expected, kernel, anchor, border);
+        cv::dilate(src, dst, kernel, anchor, 1, borderType);
+    }
+    EXPECT_EQ(0, cv::norm(dst, expected(Rect(offset, src.size())), NORM_INF));
+}
+
+static void fillRectMorphologyInput(Mat& src)
+{
+    theRNG().fill(src, RNG::UNIFORM, 0, 64);
+    // Vary the local range so large windows do not all have the same extremum.
+    for (int y = 0; y < src.rows; ++y)
+    {
+        uchar* row = src.ptr<uchar>(y);
+        for (int x = 0; x < src.cols; ++x)
+            row[x] += (uchar)((x + 2 * y) % 173);
+    }
+}
+
+TEST_P(Imgproc_Morphology_Rect8u, large_kernels)
+{
+    ScopedThreadsGuard threadsGuard;
+    threadsGuard.set(1);
+    Mat src(83, 257, CV_8UC1), dst;
+    fillRectMorphologyInput(src);
+
+    for (int k : {15, 31, 63})
+    {
+        for (Size ksize : {Size(k, 1), Size(1, k), Size(k, k)})
+            checkRectMorphology8u(GetParam(), src, dst, ksize,
+                                 Point(ksize.width / 2, ksize.height / 2), BORDER_REPLICATE);
+    }
+}
+
+TEST_P(Imgproc_Morphology_Rect8u, column_blocks)
+{
+    ScopedThreadsGuard threadsGuard;
+    threadsGuard.set(4);
+    Mat src(129, 259, CV_8UC1), dst;
+    fillRectMorphologyInput(src);
+    for (int height : {9, 15, 16, 17, 64, 128, 129})
+        checkRectMorphology8u(GetParam(), src.rowRange(0, height), dst, Size(1, 63),
+                             Point(0, 0), BORDER_REPLICATE | BORDER_ISOLATED);
+
+    // Exceed the one-megapixel threshold for parallel tiles, with a partial last tile.
+    Mat large(1025, 1027, CV_8UC1);
+    fillRectMorphologyInput(large);
+    checkRectMorphology8u(GetParam(), large, dst, Size(1, 63), Point(0, 31), BORDER_REPLICATE);
+}
+
+TEST_P(Imgproc_Morphology_Rect8u, dispatch_boundaries_and_roi)
+{
+    ScopedThreadsGuard threadsGuard;
+    threadsGuard.set(1);
+    Mat srcParent(101, 151, CV_8UC1), dstParent(srcParent.size(), CV_8UC1);
+    fillRectMorphologyInput(srcParent);
+
+    for (int width : {31, 32, 127, 128, 129})
+    {
+        const Mat src = srcParent(Rect(3, 5, width, 73));
+        Mat dst = dstParent(Rect(5, 7, width, src.rows));
+        ASSERT_FALSE(src.isContinuous());
+        ASSERT_FALSE(dst.isContinuous());
+        checkRectMorphology8u(GetParam(), src, dst, Size(15, 15), Point(7, 7), BORDER_REFLECT_101);
+    }
+
+    const Mat src = srcParent(Rect(3, 5, 129, 73));
+    Mat dst = dstParent(Rect(5, 7, src.cols, src.rows));
+    for (int k : {14, 15, 32, 33, 63, 64})
+    {
+        const int center = k / 2;
+        checkRectMorphology8u(GetParam(), src, dst, Size(k, 1), Point(center, 0),
+                             BORDER_CONSTANT | BORDER_ISOLATED);
+        checkRectMorphology8u(GetParam(), src, dst, Size(1, k), Point(0, center),
+                             BORDER_CONSTANT | BORDER_ISOLATED);
+    }
+    // An extreme anchor enlarges the ring buffer and exercises multiple output blocks.
+    checkRectMorphology8u(GetParam(), src, dst, Size(31, 31), Point(0, 0), BORDER_REPLICATE);
+
+    Mat shortDst = dst.rowRange(0, 7);
+    checkRectMorphology8u(GetParam(), src.rowRange(0, 7), shortDst, Size(63, 63), Point(31, 31),
+                          BORDER_REFLECT_101 | BORDER_ISOLATED);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Imgproc_Morphology_Rect8u, Values(MORPH_ERODE, MORPH_DILATE));
+
 TEST_P(ImgProc_ParallelFilter, accuracy)
 {
     const Size sz         = get<0>(GetParam());
