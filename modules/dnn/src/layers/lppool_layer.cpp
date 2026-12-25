@@ -347,6 +347,19 @@ public:
         ceil_mode = params.get<bool>("ceil_mode", false);
         p = params.get<int>("p", 2);
         CV_Check(p, p >= 1, "DNN/LpPool: p must be a positive integer (>= 1)");
+        is_global_pooling = params.get<bool>("global_pooling", false);
+    }
+
+    // GlobalLpPool: the kernel covers all spatial dimensions of the input
+    std::vector<int> getKernelShape(const MatShape& inpshape) const
+    {
+        if (!is_global_pooling)
+            return kernel_shape;
+        int nspatialdims = inpshape.dims - 2 - int(inpshape.layout == DATA_LAYOUT_BLOCK);
+        std::vector<int> kshape(nspatialdims);
+        for (int i = 0; i < nspatialdims; i++)
+            kshape[i] = inpshape[i + 2];
+        return kshape;
     }
 
     virtual std::ostream& dumpAttrs(std::ostream& strm, int indent) const CV_OVERRIDE
@@ -359,6 +372,9 @@ public:
 
         prindent(strm, indent);
         strm << "p: " << p << ",\n";
+
+        prindent(strm, indent);
+        strm << "global_pooling: " << (is_global_pooling ? "true" : "false") << ",\n";
 
         prindent(strm, indent);
         strm << "dilation: [";
@@ -386,6 +402,8 @@ public:
     {
         CV_Assert(inputs.size() == 1);
         CV_Assert(outputs.size() == 1);
+        if (is_global_pooling)
+            return (int64_t)inputs[0].total();
         int ksize = 1;
         for (auto sz: kernel_shape) ksize *= sz;
         return (int64_t)(inputs[0].total() * ksize);
@@ -408,7 +426,7 @@ public:
     {
         CV_Assert(inpshapes.size() == 1);
         outshapes.assign(1, convInferShape(inpshapes[0], MatShape(),
-                                           kernel_shape, 0, strides, dilations,
+                                           getKernelShape(inpshapes[0]), 0, strides, dilations,
                                            pads, auto_pad, ceil_mode));
         tempshapes.clear();
         return true;
@@ -435,15 +453,16 @@ public:
 
         int inptype = inputs_arr.type(0);
         MatShape inpshape = inputs_arr.shape(0);
+        std::vector<int> kshape = getKernelShape(inpshape);
         MatShape outshape = convInferShape(inpshape, MatShape(),
-                                           kernel_shape, 0, strides, dilations,
+                                           kshape, 0, strides, dilations,
                                            pads, auto_pad, ceil_mode);
         int outKind = outputs_arr.kind();
         CV_Assert(outKind == _InputArray::STD_VECTOR_MAT ||
                   outKind == _InputArray::STD_VECTOR_UMAT);
 
         ConvState cs;
-        cs.initPooling(inpshape, outshape, kernel_shape, strides,
+        cs.initPooling(inpshape, outshape, kshape, strides,
                        dilations, pads, auto_pad, ceil_mode);
 
         if (outKind == _InputArray::STD_VECTOR_MAT) {
