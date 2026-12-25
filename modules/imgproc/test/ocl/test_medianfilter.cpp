@@ -100,12 +100,49 @@ OCL_TEST_P(MedianFilter, Mat)
     }
 }
 
+OCL_TEST_P(MedianFilter, Inplace)
+{
+    for (int j = 0; j < test_loop_times; j++)
+    {
+        generateTestData();
+
+        OCL_OFF(cv::medianBlur(src_roi, dst_roi, ksize));
+        OCL_ON(cv::medianBlur(usrc_roi, usrc_roi, ksize));
+
+        EXPECT_MAT_NEAR(dst_roi, usrc_roi, 0);
+    }
+}
+
 OCL_INSTANTIATE_TEST_CASE_P(ImageProc, MedianFilter, Combine(
                                 Values(CV_8U, CV_16U, CV_16S, CV_32F),
                                 OCL_ALL_CHANNELS,
                                 Values(3, 5),
                                 Bool())
                            );
+
+OCL_TEST(MedianFilter, InplaceVectorized)
+{
+    const int ksizes[] = { 3, 5 };
+
+    // Exercise the 4-pixel vectorized fast path (medianFilter*_u) on >= 128x128 CV_8UC1
+    Mat parent(160, 160, CV_8UC1);
+    theRNG().fill(parent, RNG::UNIFORM, 0, 256);
+    const Rect roi(16, 16, 128, 128);
+    Mat srcRoi = parent(roi);
+
+    for (int k : ksizes)
+    {
+        Mat dstRef;
+        OCL_OFF(cv::medianBlur(srcRoi, dstRef, k));
+
+        UMat uparent;
+        parent.copyTo(uparent);
+        UMat uRoi = uparent(roi);
+        OCL_ON(cv::medianBlur(uRoi, uRoi, k));
+        EXPECT_MAT_NEAR(dstRef, uRoi, 0);
+    }
+}
+
 } } // namespace opencv_test::ocl
 
 #endif
