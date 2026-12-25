@@ -470,13 +470,12 @@ static void reduceAvg_( const Mat& src, Mat& dst, int dim, ReduceFunc sumFunc, i
     const int blockLen = std::max(8192 / cn, 1);
     auto body = [&](const Range& range)
     {
-        AutoBuffer<double, 1024> buf;
+        Mat sum;
         for( int j = range.start; j < range.end; )
         {
             const Range r(j, range.end - j < 2*blockLen ? range.end : j + blockLen);
-            buf.allocate((size_t)r.size()*cn + CV_MALLOC_ALIGN/sizeof(double));
             Mat d = dim == 0 ? dst.colRange(r) : dst.rowRange(r);
-            Mat sum(d.size(), CV_MAKETYPE(sumDepth, cn), alignPtr(buf.data(), CV_MALLOC_ALIGN));
+            sum.create(d.size(), CV_MAKETYPE(sumDepth, cn));
             sumFunc( dim == 0 ? src.colRange(r) : src.rowRange(r), sum );
             sum.convertTo(d, d.type(), 1./n);
             j = r.end;
