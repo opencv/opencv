@@ -331,8 +331,7 @@ public:
     // Holds tokens from the left-hand side of the equation
     std::vector<String> lhs_eq_tokens;
 
-    // Indicates if the equation substring is defined in an explicit way such as "ij, jk->ik"
-    // as opposed to "ij->"
+    // An arrow makes the output explicit, even when it is empty ("ij->").
     bool explicitEquation = false;
 
     // Stores the subscript indices for each input in the equation
@@ -855,26 +854,34 @@ void LayerEinsumImpl::calculateOutputShape()
             subscriptIndicesToOutputIndices[mappedIndex] = outputDimCounter++;
         }
     }
-    if (rhs_eq.empty()) {
-        einsumOutDims = MatShape(0, 0); // handle scalar output case
+    CV_CheckFalse(middleOfEllipsis, "Incomplete ellipsis in output subscript");
+
+    // Both "ij->" and "ij->..." have no output dimensions.
+    if (einsumOutDims.size() == 0) {
+        einsumOutDims = MatShape::scalar();
     }
 }
 
 void LayerEinsumImpl::validateOutputSubscript()
 {
-    // The explicit form requires no operation, as the output
-    // would have already been parsed during the input parsing process.
-    if(explicitEquation)
+    if (!explicitEquation)
     {
-        // Ensure that the provided explicit equation includes an ellipsis if the input contains ellipses.
-        if(numOfEllipsisDims > 0)
+        // Implicit output keeps the ellipsis, then labels occurring exactly once in sorted order.
+        rhs_eq.clear();
+        for (char letter : lhs_eq)
         {
-            if(rhs_eq.find("...") == std::string::npos)
-            {
-                CV_Error(Error::StsError,
-                "Provided output subscript does not include ellipsis while input subscripts contain ellipsis");
-            }
+            int index = letterToIndex(letter);
+            if (index >= 0 && letter2count[index] == 1)
+                rhs_eq += letter;
         }
+        std::sort(rhs_eq.begin(), rhs_eq.end());
+        if (numOfEllipsisDims > 0)
+            rhs_eq.insert(0, "...");
+    }
+    else if (numOfEllipsisDims > 0 && rhs_eq.find("...") == std::string::npos)
+    {
+        CV_Error(Error::StsError,
+            "Provided output subscript does not include ellipsis while input subscripts contain ellipsis");
     }
 }
 
