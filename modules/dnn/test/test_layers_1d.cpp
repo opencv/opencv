@@ -2197,4 +2197,58 @@ TEST(Layer_Det, EmptyMatrices)
     normAssert(expected, outputs[0]);
 }
 
+typedef testing::TestWithParam<tuple<int, int>> Layer_DFT_InverseRealInput;
+
+TEST_P(Layer_DFT_InverseRealInput, Accuracy)
+{
+    const int depth = get<0>(GetParam());
+    const int dftLenVal = get<1>(GetParam());
+
+    Mat realIn(MatShape{1, 8, 1}, depth);
+    Mat complexIn(MatShape{1, 8, 2}, depth, Scalar(0));
+    for (int i = 0; i < 8; ++i)
+    {
+        double val = static_cast<double>(i + 1);
+        if (depth == CV_32F)
+        {
+            realIn.ptr<float>()[i] = static_cast<float>(val);
+            complexIn.ptr<float>()[2 * i] = static_cast<float>(val);
+        }
+        else
+        {
+            realIn.ptr<double>()[i] = val;
+            complexIn.ptr<double>()[2 * i] = val;
+        }
+    }
+
+    LayerParams lp;
+    lp.type = "DFT";
+    lp.name = "dft_inverse_real";
+    lp.set("axis", 1);
+    lp.set("inverse", 1);
+    lp.set("onesided", 0);
+    Ptr<Layer> layer = DFTLayer::create(lp);
+
+    std::vector<Mat> inputsReal{realIn}, inputsComplex{complexIn};
+    if (dftLenVal > 0)
+    {
+        Mat dftLen(MatShape{1}, CV_64S, Scalar(dftLenVal));
+        inputsReal.push_back(dftLen);
+        inputsComplex.push_back(dftLen);
+    }
+
+    std::vector<Mat> outputsReal(1), outputsComplex(1), internals;
+    layer->forward(inputsReal, outputsReal, internals);
+    layer->forward(inputsComplex, outputsComplex, internals);
+
+    const int expectedN = dftLenVal > 0 ? dftLenVal : 8;
+    EXPECT_EQ(shape(outputsReal[0]), MatShape({1, expectedN, 2}));
+    normAssert(outputsComplex[0], outputsReal[0], "", 1e-4, 1e-4);
+}
+
+INSTANTIATE_TEST_CASE_P(/*nothing*/, Layer_DFT_InverseRealInput, Combine(
+    testing::Values(CV_32F, CV_64F),
+    testing::Values(-1, 12)
+));
+
 }}
