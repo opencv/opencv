@@ -178,4 +178,31 @@ TEST(NMS, ZeroDetections_Reshape)
     normAssert(ref, outs[0], "NMS_ZeroDetections_Reshape");
 }
 
+TEST(SoftNMS, ZeroSigma)
+{
+    std::vector<Rect> boxes = {
+        Rect(0, 0, 10, 10),
+        Rect(100, 100, 10, 10),
+        Rect(0, 0, 10, 10)
+    };
+    std::vector<float> scores = {0.9f, 0.8f, 0.7f};
+
+    for (float sigma : {0.0f, -0.0f})
+    {
+        SCOPED_TRACE(cv::format("sigma=%g signbit=%d", sigma, (int)std::signbit(sigma)));
+
+        std::vector<float> updated_scores;
+        std::vector<int> indices;
+        cv::dnn::softNMSBoxes(boxes, scores, updated_scores, 0.1f, 0.5f, indices,
+                              0, sigma, cv::dnn::SoftNMSMethod::SOFTNMS_GAUSSIAN);
+
+        ASSERT_EQ(2u, indices.size());
+        ASSERT_EQ(2u, updated_scores.size());
+        EXPECT_EQ(0, indices[0]);
+        EXPECT_EQ(1, indices[1]);
+        EXPECT_FLOAT_EQ(0.9f, updated_scores[0]);
+        EXPECT_FLOAT_EQ(0.8f, updated_scores[1]);
+    }
+}
+
 }} // namespace
