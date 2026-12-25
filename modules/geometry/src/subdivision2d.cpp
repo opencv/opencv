@@ -225,11 +225,104 @@ static double triangleArea( Point2f a, Point2f b, Point2f c )
     return ((double)b.x - a.x) * ((double)c.y - a.y) - ((double)b.y - a.y) * ((double)c.x - a.x);
 }
 
+// keeps the rare outer-vertex path below out of isRightOf(), so locate() can still inline it
+#if defined(__GNUC__)
+#define CV_SUBDIV_NOINLINE __attribute__((noinline))
+#elif defined(_MSC_VER)
+#define CV_SUBDIV_NOINLINE __declspec(noinline)
+#else
+#define CV_SUBDIV_NOINLINE
+#endif
+
+// The outer vertices made by initDelaunay() are treated as topLeft + R*dir with R -> inf,
+// so the outer triangle never cuts off a hull triangle (#16763). A predicate is then
+// a polynomial in R, and its sign is that of the highest non-zero term.
+namespace {
+
+struct SymPoint
+{
+    double x, y;
+    int dx, dy;
+};
+
+static SymPoint toSymPoint(Point2f pt, Point2f topLeft, Point2f bottomRight)
+{
+    SymPoint p = { pt.x, pt.y, 0, 0 };
+    if( pt.x < topLeft.x )
+        p.x = topLeft.x, p.y = topLeft.y, p.dx = -1, p.dy = -1;
+    else if( pt.x >= bottomRight.x )
+        p.x = topLeft.x, p.y = topLeft.y, p.dx = 1;
+    else if( pt.y >= bottomRight.y )
+        p.x = topLeft.x, p.y = topLeft.y, p.dy = 1;
+    return p;
+}
+
+// true for the outer vertices; inserted points are inside the rectangle
+static inline bool isOuterPoint(Point2f pt, Point2f topLeft, Point2f bottomRight)
+{
+    return pt.x < topLeft.x || pt.x >= bottomRight.x || pt.y >= bottomRight.y;
+}
+
+// c[i] is the coefficient of R^i
+struct Poly
+{
+    double c[5];
+};
+
+static Poly polyMul(const Poly& a, const Poly& b)
+{
+    Poly r = {};
+    for( int i = 0; i <= 2; i++ )
+        for( int j = 0; j <= 2; j++ )
+            r.c[i + j] += a.c[i] * b.c[j];
+    return r;
+}
+
+static int polySign(const Poly& a, double eps)
+{
+    for( int i = 4; i > 0; i-- )
+        if( a.c[i] != 0 )
+            return a.c[i] > 0 ? 1 : -1;
+    return a.c[0] > eps ? 1 : a.c[0] < -eps ? -1 : 0;
+}
+
+// same as triangleArea(a, b, c)
+static Poly triangleAreaPoly(const SymPoint& a, const SymPoint& b, const SymPoint& c)
+{
+    double ux = b.x - a.x, uy = b.y - a.y, vx = c.x - a.x, vy = c.y - a.y;
+    int udx = b.dx - a.dx, udy = b.dy - a.dy, vdx = c.dx - a.dx, vdy = c.dy - a.dy;
+    Poly r = {};
+    r.c[0] = ux * vy - uy * vx;
+    r.c[1] = ux * vdy + udx * vy - uy * vdx - udy * vx;
+    r.c[2] = (double)(udx * vdy - udy * vdx);
+    return r;
+}
+
+static Poly normSqrPoly(const SymPoint& a)
+{
+    Poly r = {};
+    r.c[0] = a.x * a.x + a.y * a.y;
+    r.c[1] = 2 * (a.x * a.dx + a.y * a.dy);
+    r.c[2] = (double)(a.dx * a.dx + a.dy * a.dy);
+    return r;
+}
+
+static CV_SUBDIV_NOINLINE int isRightOfOuter(Point2f pt, Point2f org, Point2f dst, Point2f topLeft, Point2f bottomRight)
+{
+    return polySign(triangleAreaPoly(toSymPoint(pt, topLeft, bottomRight), toSymPoint(dst, topLeft, bottomRight),
+                                     toSymPoint(org, topLeft, bottomRight)), 0);
+}
+
+} // namespace
+
 int Subdiv2D::isRightOf(Point2f pt, int edge) const
 {
     Point2f org, dst;
-    edgeOrg(edge, &org);
-    edgeDst(edge, &dst);
+    const int orgIdx = edgeOrg(edge, &org), dstIdx = edgeDst(edge, &dst);
+    // vertices 1..3 are the outer ones
+    if( orgIdx <= 3 || dstIdx <= 3 || isOuterPoint(pt, topLeft, bottomRight) )
+        return isRightOfOuter(pt, org, dst, topLeft, bottomRight);
+
     double cw_area = triangleArea( pt, dst, org );
 
     return (cw_area > 0) - (cw_area < 0);
@@ -418,6 +511,25 @@ isPtInCircle3( Point2f pt, Point2f a, Point2f b, Point2f c)
     return val > eps ? 1 : val < -eps ? -1 : 0;
 }
 
+static CV_SUBDIV_NOINLINE int isPtInCircle3Outer(Point2f pt, Point2f a, Point2f b, Point2f c,
+                                                 Point2f topLeft, Point2f bottomRight)
+{
+    SymPoint sp = toSymPoint(pt, topLeft, bottomRight), sa = toSymPoint(a, topLeft, bottomRight);
+    SymPoint sb = toSymPoint(b, topLeft, bottomRight), sc = toSymPoint(c, topLeft, bottomRight);
+
+    // translation does not change the result; moving c to the origin keeps the terms small
+    const double ox = sc.x, oy = sc.y;
+    sp.x -= ox, sp.y -= oy, sa.x -= ox, sa.y -= oy, sb.x -= ox, sb.y -= oy, sc.x -= ox, sc.y -= oy;
+    Poly t[4] = { polyMul(normSqrPoly(sa), triangleAreaPoly(sb, sc, sp)),
+                  polyMul(normSqrPoly(sb), triangleAreaPoly(sa, sc, sp)),
+                  polyMul(normSqrPoly(sc), triangleAreaPoly(sa, sb, sp)),
+                  polyMul(normSqrPoly(sp), triangleAreaPoly(sa, sb, sc)) };
+    Poly val = {};
+    for( int i = 0; i < 5; i++ )
+        val.c[i] = t[0].c[i] - t[1].c[i] + t[2].c[i] - t[3].c[i];
+    return polySign(val, FLT_EPSILON*0.125);
+}
+
 
 int Subdiv2D::insert(Point2f pt)
 {
@@ -476,8 +588,11 @@ int Subdiv2D::insert(Point2f pt)
         curr_dst = edgeDst( curr_edge );
 
         if( isRightOf( vtx[temp_dst].pt, curr_edge ) > 0 &&
-           isPtInCircle3( vtx[curr_org].pt, vtx[temp_dst].pt,
-                         vtx[curr_dst].pt, vtx[curr_point].pt ) < 0 )
+           (curr_org <= 3 || temp_dst <= 3 || curr_dst <= 3 ?
+            isPtInCircle3Outer( vtx[curr_org].pt, vtx[temp_dst].pt,
+                                vtx[curr_dst].pt, vtx[curr_point].pt, topLeft, bottomRight ) :
+            isPtInCircle3( vtx[curr_org].pt, vtx[temp_dst].pt,
+                           vtx[curr_dst].pt, vtx[curr_point].pt )) < 0 )
         {
             swapEdges( curr_edge );
             curr_edge = getEdge( curr_edge, PREV_AROUND_ORG );
@@ -766,6 +881,37 @@ int Subdiv2D::findNearest(Point2f pt, Point2f* nearestPt)
         edge = symEdge( edge );
     }
 
+    // The walk above can stop at a wrong site far outside the hull, since the Voronoi vertices there
+    // come from the finite outer vertices. In a Delaunay triangulation a site that is not the nearest
+    // always has a closer neighbour, so finish with a greedy descent.
+    if( vertex > 0 )
+    {
+        int first = rotateEdge( edge, 3 );
+        Point2f d = vtx[vertex].pt - pt;
+        double best = (double)d.x*d.x + (double)d.y*d.y;
+        for(;;)
+        {
+            int e = first, closer = 0;
+            do
+            {
+                int w = edgeDst(e);
+                if( w > 3 )  // skip the outer vertices
+                {
+                    d = vtx[w].pt - pt;
+                    double dist = (double)d.x*d.x + (double)d.y*d.y;
+                    if( dist < best )
+                        best = dist, closer = e;
+                }
+                e = nextEdge(e);
+            }
+            while( e != first );
+            if( !closer )
+                break;
+            vertex = edgeDst(closer);
+            first = symEdge(closer);
+        }
+    }
+
     if( nearestPt && vertex > 0 )
         *nearestPt = vtx[vertex].pt;
 
@@ -851,6 +997,15 @@ void Subdiv2D::getVoronoiFacetList(const std::vector<int>& idx,
     facetCenters.clear();
 
     std::vector<Point2f> buf;
+    std::vector<Point2d> poly, clipped;
+
+    // box around the outer vertices (none before initDelaunay()), in the orientation of the other facets
+    Point2d boxMin(DBL_MAX, DBL_MAX), boxMax(-DBL_MAX, -DBL_MAX);
+    for( int j = 1; j <= 3 && j < (int)vtx.size(); j++ )
+    {
+        boxMin.x = std::min(boxMin.x, (double)vtx[j].pt.x); boxMin.y = std::min(boxMin.y, (double)vtx[j].pt.y);
+        boxMax.x = std::max(boxMax.x, (double)vtx[j].pt.x); boxMax.y = std::max(boxMax.y, (double)vtx[j].pt.y);
+    }
 
     size_t i, total;
     if( idx.empty() )
@@ -864,16 +1019,61 @@ void Subdiv2D::getVoronoiFacetList(const std::vector<int>& idx,
 
         if( vtx[k].isfree() || vtx[k].isvirtual() )
             continue;
-        int edge = rotateEdge(vtx[k].firstEdge, 1), t = edge;
 
-        // gather points
-        buf.clear();
-        do
+        bool onHull = false;
+        int e = vtx[k].firstEdge;
+        if( k > 3 )
         {
-            buf.push_back(vtx[edgeOrg(t)].pt);
-            t = getEdge( t, NEXT_AROUND_LEFT );
+            do
+            {
+                onHull = onHull || edgeDst(e) <= 3;
+                e = getEdge( e, NEXT_AROUND_ORG );
+            }
+            while( e != vtx[k].firstEdge );
         }
-        while( t != edge );
+
+        buf.clear();
+        if( onHull )
+        {
+            // The facet is unbounded, and the outer vertices are at infinity in the triangulation,
+            // so cut the box by the bisector with each real neighbour instead.
+            const Point2d c = vtx[k].pt;
+            poly.assign({ boxMin, Point2d(boxMax.x, boxMin.y), boxMax, Point2d(boxMin.x, boxMax.y) });
+            do
+            {
+                const int w = edgeDst(e);
+                e = getEdge( e, NEXT_AROUND_ORG );
+                if( w <= 3 )
+                    continue;
+                const Point2d d = Point2d(vtx[w].pt) - c;
+                const double lim = 0.5 * d.dot(d);
+                clipped.clear();
+                for( size_t j = 0; j < poly.size(); j++ )
+                {
+                    const Point2d& p = poly[j];
+                    const Point2d& q = poly[(j + 1) % poly.size()];
+                    const double fp = d.dot(p - c) - lim, fq = d.dot(q - c) - lim;
+                    if( fp <= 0 )
+                        clipped.push_back(p);
+                    if( (fp < 0 && fq > 0) || (fp > 0 && fq < 0) )
+                        clipped.push_back(p + (q - p) * (fp / (fp - fq)));
+                }
+                poly.swap(clipped);
+            }
+            while( e != vtx[k].firstEdge );
+            for( const Point2d& p : poly )
+                buf.push_back(Point2f((float)p.x, (float)p.y));
+        }
+        else
+        {
+            int edge = rotateEdge(vtx[k].firstEdge, 1), t = edge;
+            do
+            {
+                buf.push_back(vtx[edgeOrg(t)].pt);
+                t = getEdge( t, NEXT_AROUND_LEFT );
+            }
+            while( t != edge );
+        }
 
         facetList.push_back(buf);
         facetCenters.push_back(vtx[k].pt);
