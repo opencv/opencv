@@ -19,7 +19,8 @@ public:
                   std::vector<std::vector<int32_t>>& indices, int flags) CV_OVERRIDE;
 
 protected:
-    static std::unordered_set<std::string> m_unsupportedKeys;
+    // unsupported keys met in this file, to report each of them once
+    std::unordered_set<std::string> m_unsupportedKeys;
 };
 
 class ObjEncoder CV_FINAL : public BasePointCloudEncoder
