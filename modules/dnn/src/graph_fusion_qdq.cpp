@@ -13,8 +13,66 @@ CV__DNN_INLINE_NS_BEGIN
 using std::vector;
 using std::string;
 
-typedef std::pair<int, int> int_pair;
-typedef std::pair<int, Arg> int_arg_pair;
+namespace {
+
+struct QParam
+{
+    float scale = 0.f;
+    int zp = 0;       // Raw zero-point (uint8 [0..255] or int8 [-128..127])
+    int dtype = -1;   // CV_8U or CV_8S
+    bool valid = false;
+
+    int toSignedZp() const
+    {
+        return dtype == CV_8U ? zp - 128 : zp;
+    }
+
+    bool matchesSameQuant(const QParam& other) const
+    {
+        return valid && other.valid && dtype == other.dtype && zp == other.zp &&
+               std::abs(scale - other.scale) <= 1e-6f * std::max(scale, other.scale);
+    }
+};
+
+// ONNX TensorProto DataType codes for 8-bit integers (avoids protobuf header dependency).
+enum { ONNX_DTYPE_UINT8 = 2, ONNX_DTYPE_INT8 = 3 };
+
+bool isSupported8BitDtype(int t)
+{
+    return t == CV_8S || t == CV_8U;
+}
+
+bool isVectorLikeOutCn(const Mat& m, int outCn, int maxAllowedDims)
+{
+    if (m.empty())
+        return false;
+    if (m.total() == 1)
+        return true;
+    if (m.total() != (size_t)outCn || m.dims < 1 || m.dims > maxAllowedDims)
+        return false;
+    return m.size[m.dims - 1] == outCn;
+}
+
+bool readDoubleTensorElement(const Mat& m, size_t idx, double& out)
+{
+    if (!m.isContinuous() || idx >= m.total())
+        return false;
+    if (m.depth() == CV_32F) {
+        out = (double)m.ptr<float>()[idx];
+        return std::isfinite(out);
+    }
+    if (m.depth() == CV_64F) {
+        out = m.ptr<double>()[idx];
+        return std::isfinite(out);
+    }
+    if (m.depth() == CV_32S) {
+        out = (double)m.ptr<int>()[idx];
+        return true;
+    }
+    return false;
+}
+
+} // namespace
 
 struct ModelFusionQDQ
 {
@@ -32,29 +90,11 @@ struct ModelFusionQDQ
     }
 
     template<typename _LayerType> _LayerType*
-    getLayer(std::vector<Ptr<LayerInfo> >& newprog, int op_idx) const
+    getLayer(const std::vector<Ptr<LayerInfo> >& newprog, int op_idx) const
     {
-        return op_idx >= 0 ? dynamic_cast<_LayerType*>(newprog.at(op_idx).get()) : 0;
-    }
-
-    LayerParams makeLayerParamsFromOriginal(const Layer* layer, const String& newType) const
-    {
-        LayerParams params;
-        int lid = netimpl->getLayerId(layer->name);
-        if (lid >= 0)
-            params = netimpl->getLayerData(lid).params;
-        params.name = layer->name;
-        params.type = newType;
-        return params;
-    }
-
-    Ptr<LayerInfo> createFusedLayer(const LayerParams& src) const
-    {
-        LayerParams params = src;
-        Ptr<LayerInfo> layer = LayerFactory::createLayerInstance(params.type, params);
-        if (!layer.empty())
-            layer->netimpl = netimpl;
-        return layer;
+        return (op_idx >= 0 && op_idx < (int)newprog.size())
+            ? dynamic_cast<_LayerType*>(newprog.at(op_idx).get())
+            : 0;
     }
 
     static bool getInt8OutputParams(Layer* layer, float& sc, int& zp)
@@ -78,14 +118,214 @@ struct ModelFusionQDQ
             { p->output_sc = sc; p->output_zp = zp; }
     }
 
-    bool areDqArgsConst(const DequantizeLinearLayer* dq) const
+    int resolveArgDtype(Arg arg,
+                        const std::vector<int>& producer_of,
+                        const std::vector<Ptr<LayerInfo> >& newprog,
+                        const std::map<int, int>& fused_out_dtypes) const
     {
-        if (!dq || dq->inputs.size() < 2)
+        if (arg.idx <= 0)
+            return -1;
+        if ((size_t)arg.idx < producer_of.size()) {
+            if (auto* ql = getLayer<QuantizeLinearLayer>(newprog, producer_of.at(arg.idx))) {
+                if (ql->output_onnx_dtype >= 0 &&
+                    ql->output_onnx_dtype != ONNX_DTYPE_UINT8 &&
+                    ql->output_onnx_dtype != ONNX_DTYPE_INT8)
+                    return -1;
+                if (ql->output_dtype >= 0)
+                    return ql->output_dtype;
+                if (ql->inputs.size() >= 3 && netimpl->isConstArg(ql->inputs[2]))
+                    return netimpl->argTensor(ql->inputs[2]).depth();
+                return CV_8U;
+            }
+        }
+        auto it = fused_out_dtypes.find(arg.idx);
+        if (it != fused_out_dtypes.end())
+            return it->second;
+        int t = netimpl->argData(arg).type;
+        if (t >= 0)
+            return t;
+        if (netimpl->isConstArg(arg)) {
+            const Mat& m = netimpl->argTensor(arg);
+            return !m.empty() ? m.type() : -1;
+        }
+        if ((size_t)arg.idx < producer_of.size()) {
+            if (Layer* prod = getLayer<Layer>(newprog, producer_of.at(arg.idx))) {
+                if (auto* c2 = dynamic_cast<Conv2Int8Layer*>(prod))
+                    return (!c2->int32_output && !c2->float_input && !c2->inputs.empty())
+                        ? resolveArgDtype(c2->inputs[0], producer_of, newprog, fused_out_dtypes)
+                        : -1;
+                if (auto* mm = dynamic_cast<MatMulInt8Layer*>(prod))
+                    return mm->output_type;
+                if (auto* fc = dynamic_cast<InnerProductLayerInt8*>(prod))
+                    return fc->output_type;
+                if (auto* elt = dynamic_cast<Eltwise2Int8Layer*>(prod))
+                    return !elt->inputs.empty() ? resolveArgDtype(elt->inputs[0], producer_of, newprog, fused_out_dtypes) : -1;
+                if (auto* pool = dynamic_cast<Pool2Int8Layer*>(prod))
+                    return !pool->inputs.empty() ? resolveArgDtype(pool->inputs[0], producer_of, newprog, fused_out_dtypes) : -1;
+                if (auto* act = dynamic_cast<ActivationLayerInt8*>(prod))
+                    return !act->activationLUT.empty() ? act->activationLUT.depth() : -1;
+                if (prod->isDataShuffling() && !prod->inputs.empty())
+                    return resolveArgDtype(prod->inputs[0], producer_of, newprog, fused_out_dtypes);
+            }
+        }
+        return -1;
+    }
+
+    QParam extractScalarQParam(Arg scale_arg, Arg zp_arg, int fallback_dtype) const
+    {
+        QParam qp;
+        if (scale_arg.idx <= 0 || !netimpl->isConstArg(scale_arg))
+            return qp;
+        const Mat& sc_m = netimpl->argTensor(scale_arg);
+        if (sc_m.empty() || sc_m.depth() != CV_32F || sc_m.total() != 1)
+            return qp;
+        float sc = sc_m.at<float>(0);
+        if (!std::isfinite(sc) || sc <= 0.f)
+            return qp;
+
+        if (zp_arg.idx > 0) {
+            if (!netimpl->isConstArg(zp_arg))
+                return qp;
+            const Mat& zp_m = netimpl->argTensor(zp_arg);
+            if (zp_m.empty() || zp_m.total() != 1 || !isSupported8BitDtype(zp_m.depth()))
+                return qp;
+            qp.zp = (zp_m.depth() == CV_8U) ? (int)zp_m.at<uint8_t>(0) : (int)zp_m.at<int8_t>(0);
+            qp.dtype = zp_m.depth();
+        } else {
+            qp.zp = 0;
+            qp.dtype = fallback_dtype;
+        }
+
+        if (!isSupported8BitDtype(qp.dtype))
+            return qp;
+        qp.scale = sc;
+        qp.valid = true;
+        return qp;
+    }
+
+    QParam extractQlQParam(const QuantizeLinearLayer* ql) const
+    {
+        if (!ql || (ql->inputs.size() != 2 && ql->inputs.size() != 3) || ql->block_size != 0)
+            return QParam{};
+        if (ql->output_onnx_dtype >= 0 &&
+            ql->output_onnx_dtype != ONNX_DTYPE_UINT8 &&
+            ql->output_onnx_dtype != ONNX_DTYPE_INT8)
+            return QParam{};
+
+        int fallback_dtype = ql->output_dtype;
+        if (fallback_dtype < 0 && !ql->outputs.empty())
+            fallback_dtype = netimpl->argData(ql->outputs[0]).type;
+        if (fallback_dtype < 0)
+            fallback_dtype = CV_8U; // ONNX spec default when zero_point & output_dtype omitted
+
+        Arg zp_arg = ql->inputs.size() >= 3 ? ql->inputs[2] : Arg();
+        QParam qp = extractScalarQParam(ql->inputs[1], zp_arg, fallback_dtype);
+        if (qp.valid && ql->output_dtype >= 0 && ql->output_dtype != qp.dtype)
+            return QParam{};
+        return qp;
+    }
+
+    QParam extractDqQParam(const DequantizeLinearLayer* dq,
+                           const std::vector<int>& producer_of,
+                           const std::vector<Ptr<LayerInfo> >& newprog,
+                           const std::map<int, int>& fused_out_dtypes) const
+    {
+        if (!dq || (dq->inputs.size() != 2 && dq->inputs.size() != 3) || dq->block_size != 0)
+            return QParam{};
+
+        int in_dtype = resolveArgDtype(dq->inputs[0], producer_of, newprog, fused_out_dtypes);
+        if (in_dtype >= 0 && !isSupported8BitDtype(in_dtype))
+            return QParam{};
+        if (in_dtype < 0 && dq->inputs.size() < 3)
+            return QParam{};
+
+        Arg zp_arg = dq->inputs.size() >= 3 ? dq->inputs[2] : Arg();
+        QParam qp = extractScalarQParam(dq->inputs[1], zp_arg, in_dtype);
+        if (qp.valid && in_dtype >= 0 && in_dtype != qp.dtype)
+            return QParam{};
+        return qp;
+    }
+
+    bool extractWeightDq(const DequantizeLinearLayer* dq_w,
+                         int w_dims,
+                         int expected_axis,
+                         int outCn,
+                         Mat& wt_sc,
+                         bool& per_channel) const
+    {
+        if (!dq_w || (dq_w->inputs.size() != 2 && dq_w->inputs.size() != 3) || dq_w->block_size != 0)
             return false;
-        if (!netimpl->isConstArg(dq->inputs[1]))
+        if (!netimpl->isConstArg(dq_w->inputs[1]))
             return false;
-        if (dq->inputs.size() >= 3 && !netimpl->isConstArg(dq->inputs[2]))
+        if (dq_w->inputs.size() >= 3 && !netimpl->isConstArg(dq_w->inputs[2]))
             return false;
+
+        const Mat& w_sc_m = netimpl->argTensor(dq_w->inputs[1]);
+        if (w_sc_m.empty() || !w_sc_m.isContinuous() || w_sc_m.depth() != CV_32F ||
+            (w_sc_m.total() != 1 && w_sc_m.total() != (size_t)outCn))
+            return false;
+        if (w_sc_m.total() > 1 && w_dims > 0) {
+            int norm_axis = ((dq_w->axis % w_dims) + w_dims) % w_dims;
+            if (norm_axis != expected_axis)
+                return false;
+        }
+        for (size_t t = 0; t < w_sc_m.total(); t++) {
+            float sc = w_sc_m.ptr<float>()[t];
+            if (!std::isfinite(sc) || sc <= 0.f)
+                return false;
+        }
+
+        if (dq_w->inputs.size() >= 3) {
+            const Mat& w_zp_m = netimpl->argTensor(dq_w->inputs[2]);
+            if (w_zp_m.empty() || !w_zp_m.isContinuous() || !isSupported8BitDtype(w_zp_m.depth()) ||
+                (w_zp_m.total() != 1 && w_zp_m.total() != (size_t)outCn))
+                return false;
+            for (size_t t = 0; t < w_zp_m.total(); t++) {
+                int wz = w_zp_m.depth() == CV_8S ? (int)w_zp_m.ptr<int8_t>()[t]
+                                                 : (int)w_zp_m.ptr<uint8_t>()[t];
+                if (wz != 0)
+                    return false;
+            }
+        }
+
+        per_channel = (w_sc_m.total() == (size_t)outCn);
+        wt_sc = per_channel
+            ? w_sc_m.reshape(1, 1)
+            : Mat(1, outCn, CV_32F, Scalar(w_sc_m.at<float>(0))).clone();
+        return true;
+    }
+
+    bool extractBiasDq(Arg bias_arg,
+                       int& dq_bias_idx,
+                       Mat& b_q,
+                       Mat& b_sc_m,
+                       const std::vector<int>& producer_of,
+                       const std::vector<Ptr<LayerInfo> >& newprog) const
+    {
+        dq_bias_idx = producer_of.at(bias_arg.idx);
+        DequantizeLinearLayer* dq_b = getLayer<DequantizeLinearLayer>(newprog, dq_bias_idx);
+        if (!dq_b || (dq_b->inputs.size() != 2 && dq_b->inputs.size() != 3) ||
+            dq_b->block_size != 0 || usecounts.at(bias_arg.idx) != 1 ||
+            !netimpl->isConstArg(dq_b->inputs[0]) ||
+            !netimpl->isConstArg(dq_b->inputs[1]) ||
+            (dq_b->inputs.size() >= 3 && !netimpl->isConstArg(dq_b->inputs[2])))
+            return false;
+        b_q = netimpl->argTensor(dq_b->inputs[0]);
+        b_sc_m = netimpl->argTensor(dq_b->inputs[1]);
+        if (b_q.empty() || !b_q.isContinuous() || b_q.depth() != CV_32S ||
+            b_sc_m.empty() || !b_sc_m.isContinuous() || b_sc_m.depth() != CV_32F ||
+            (b_sc_m.total() != 1 && b_sc_m.total() != b_q.total()))
+            return false;
+        if (dq_b->inputs.size() >= 3) {
+            const Mat& b_zp_m = netimpl->argTensor(dq_b->inputs[2]);
+            if (b_zp_m.empty() || !b_zp_m.isContinuous() || b_zp_m.depth() != CV_32S ||
+                (b_zp_m.total() != 1 && b_zp_m.total() != b_q.total()))
+                return false;
+            for (size_t t = 0; t < b_zp_m.total(); t++) {
+                if (b_zp_m.ptr<int>()[t] != 0)
+                    return false;
+            }
+        }
         return true;
     }
 
@@ -96,22 +336,507 @@ struct ModelFusionQDQ
                               const std::vector<int>& producer_of,
                               std::vector<Ptr<LayerInfo> >& newprog,
                               Arg& q_data_in,
-                              Arg& out_scale,
-                              Arg& out_zp,
+                              QParam& out_q,
                               int& mid_layer_idx,
                               LayerT*& mid_layer) const
     {
         QuantizeLinearLayer* ql = dynamic_cast<QuantizeLinearLayer*>(layer_ptr);
-        if (!(ql && ninputs == 3 && usecounts.at(inputs[0].idx) == 1))
+        if (!ql || (ninputs != 2 && ninputs != 3) || usecounts.at(inputs[0].idx) != 1)
+            return false;
+        out_q = extractQlQParam(ql);
+        if (!out_q.valid)
             return false;
         q_data_in = inputs[0];
-        out_scale = inputs[1];
-        out_zp = inputs[2];
-        if (!netimpl->isConstArg(out_scale) || !netimpl->isConstArg(out_zp))
-            return false;
         mid_layer_idx = producer_of.at(q_data_in.idx);
         mid_layer = getLayer<LayerT>(newprog, mid_layer_idx);
         return mid_layer != 0;
+    }
+
+    template<typename Fn>
+    Ptr<ActivationLayerInt8> createActivationInt8(const String& name,
+                                                  const String& actType,
+                                                  const QParam& in_q,
+                                                  const QParam& out_q,
+                                                  Fn&& fn) const
+    {
+        const bool isU8 = (in_q.dtype == CV_8U);
+        Mat lookUpTable(1, 256, isU8 ? CV_8U : CV_8S);
+        if (isU8) {
+            uint8_t* table = lookUpTable.ptr<uint8_t>();
+            for (int t = 0; t < 256; t++) {
+                float x = in_q.scale * (t - in_q.zp);
+                int q = out_q.zp + cvRound(fn(x) / out_q.scale);
+                table[t] = saturate_cast<uint8_t>(q);
+            }
+        } else {
+            int8_t* table = lookUpTable.ptr<int8_t>();
+            for (int t = -128; t < 128; t++) {
+                float x = in_q.scale * (t - in_q.zp);
+                int q = out_q.zp + cvRound(fn(x) / out_q.scale);
+                table[t + 128] = saturate_cast<int8_t>(q);
+            }
+        }
+
+        ActivationInt8Params ap;
+        ap.name = name;
+        ap.activationType = actType;
+        ap.input_sc = in_q.scale;
+        ap.input_zp = in_q.zp;
+        ap.output_sc = out_q.scale;
+        ap.output_zp = out_q.zp;
+        ap.activationLUT = lookUpTable;
+        Ptr<ActivationLayerInt8> layerInt8 = ActivationLayerInt8::create(ap);
+        layerInt8->netimpl = netimpl;
+        return layerInt8;
+    }
+
+    bool tryFuseEltwise(NaryEltwiseLayer* elt,
+                        int elt_idx,
+                        const QParam& out_q,
+                        bool with_relu,
+                        int relu_idx,
+                        Arg q_data_in,
+                        Arg relu_in,
+                        const std::vector<int>& producer_of,
+                        std::vector<Ptr<LayerInfo> >& newprog,
+                        const std::map<int, int>& fused_out_dtypes,
+                        std::map<int, std::pair<Arg, Eltwise2Int8Layer*> >& relu_to_eltwise,
+                        int& fused_layer_idx,
+                        std::vector<Arg>& fused_inputs,
+                        std::vector<Arg>& removed_args,
+                        const std::vector<Arg>& ql_outputs)
+    {
+        if (!elt)
+            return false;
+        const bool isMul = (elt->op == NaryEltwiseLayer::OPERATION::PROD);
+        const bool isAdd = (elt->op == NaryEltwiseLayer::OPERATION::ADD ||
+                            elt->op == NaryEltwiseLayer::OPERATION::SUM);
+        if (!isMul && !isAdd)
+            return false;
+        const size_t nadd = elt->inputs.size();
+        if (isMul ? (nadd != 2) : (nadd < 2))
+            return false;
+
+        vector<int> dq_prog_indices;
+        vector<Arg> int8_inputs;
+        vector<float> in_scales(nadd);
+        vector<int> in_zps(nadd);
+
+        for (size_t k = 0; k < nadd; k++) {
+            const Arg& add_inp = elt->inputs[k];
+            int dq_idx = producer_of.at(add_inp.idx);
+            DequantizeLinearLayer* dq = getLayer<DequantizeLinearLayer>(newprog, dq_idx);
+
+            if (dq) {
+                if (usecounts.at(add_inp.idx) != 1)
+                    return false;
+                QParam in_q = extractDqQParam(dq, producer_of, newprog, fused_out_dtypes);
+                if (!in_q.valid || in_q.dtype != out_q.dtype)
+                    return false;
+                dq_prog_indices.push_back(dq_idx);
+                int8_inputs.push_back(dq->inputs[0]);
+                in_scales[k] = in_q.scale;
+                in_zps[k] = in_q.zp;
+            } else if (with_relu) {
+                Arg int8_arg = add_inp;
+                int arg_type = resolveArgDtype(add_inp, producer_of, newprog, fused_out_dtypes);
+                auto relu_it = relu_to_eltwise.find(add_inp.idx);
+                if (relu_it != relu_to_eltwise.end() && relu_it->second.second) {
+                    int8_arg = relu_it->second.first;
+                    arg_type = resolveArgDtype(int8_arg, producer_of, newprog, fused_out_dtypes);
+                    if (!isSupported8BitDtype(arg_type) || arg_type != out_q.dtype)
+                        return false;
+                    in_scales[k] = relu_it->second.second->output_sc;
+                    in_zps[k] = relu_it->second.second->output_zp;
+                } else {
+                    if (!isSupported8BitDtype(arg_type) || arg_type != out_q.dtype)
+                        return false;
+                    Layer* prod = getLayer<Layer>(newprog, producer_of.at(add_inp.idx));
+                    if (!prod || !getInt8OutputParams(prod, in_scales[k], in_zps[k]))
+                        return false;
+                }
+                dq_prog_indices.push_back(-1);
+                int8_inputs.push_back(int8_arg);
+            } else {
+                return false;
+            }
+        }
+
+        Eltwise2Int8Params ep;
+        ep.name = elt->name;
+        ep.input_scales = in_scales;
+        ep.input_zeropoints = in_zps;
+        ep.output_sc = out_q.scale;
+        ep.output_zp = out_q.zp;
+        ep.with_relu = with_relu;
+        ep.operation = isMul ? "mul" : "add";
+        Ptr<Eltwise2Int8Layer> eltInt8 = Eltwise2Int8Layer::create(ep);
+        eltInt8->netimpl = netimpl;
+
+        fused_inputs.swap(int8_inputs);
+        if (!with_relu) {
+            fused_layer_idx = elt_idx;
+            newprog[elt_idx] = eltInt8;
+            removed_args.push_back(q_data_in);
+            for (const Arg& add_inp : elt->inputs)
+                removed_args.push_back(add_inp);
+            for (int dq_prog_idx : dq_prog_indices)
+                newprog[dq_prog_idx] = Ptr<LayerInfo>();
+        } else if (usecounts.at(q_data_in.idx) <= 1) {
+            fused_layer_idx = elt_idx;
+            newprog[elt_idx] = eltInt8;
+            newprog[relu_idx] = Ptr<LayerInfo>();
+            removed_args.push_back(q_data_in);
+            removed_args.push_back(relu_in);
+            for (const Arg& add_inp : elt->inputs)
+                removed_args.push_back(add_inp);
+            for (int dq_prog_idx : dq_prog_indices) {
+                if (dq_prog_idx >= 0)
+                    newprog[dq_prog_idx] = Ptr<LayerInfo>();
+            }
+        } else {
+            fused_layer_idx = (int)newprog.size();
+            newprog.push_back(eltInt8);
+            usecounts.at(q_data_in.idx) -= 1;
+            relu_to_eltwise[q_data_in.idx] = {ql_outputs[0], eltInt8.get()};
+        }
+        return true;
+    }
+
+    bool tryFuseConv(Conv2Layer* conv,
+                     int conv_idx,
+                     ReLULayer* relu,
+                     int relu_idx,
+                     Arg relu_in,
+                     Arg q_data_in,
+                     const QParam& out_q,
+                     const std::vector<int>& producer_of,
+                     std::vector<Ptr<LayerInfo> >& newprog,
+                     const std::map<int, int>& fused_out_dtypes,
+                     int& fused_layer_idx,
+                     std::vector<Arg>& fused_inputs,
+                     std::vector<Arg>& removed_args)
+    {
+        if (!conv || (conv->inputs.size() != 2 && conv->inputs.size() != 3))
+            return false;
+        if (relu && relu->negativeSlope != 0.f)
+            return false;
+
+        const Arg conv_x = conv->inputs[0];
+        const Arg conv_w = conv->inputs[1];
+        const int dq_x_idx = producer_of.at(conv_x.idx);
+        const int dq_w_idx = producer_of.at(conv_w.idx);
+        DequantizeLinearLayer* dq_x = getLayer<DequantizeLinearLayer>(newprog, dq_x_idx);
+        DequantizeLinearLayer* dq_w = getLayer<DequantizeLinearLayer>(newprog, dq_w_idx);
+        if (!dq_x || !dq_w || !netimpl->isConstArg(dq_w->inputs[0]) || usecounts.at(conv_w.idx) != 1)
+            return false;
+
+        QParam in_q = extractDqQParam(dq_x, producer_of, newprog, fused_out_dtypes);
+        if (!in_q.valid || in_q.dtype != out_q.dtype)
+            return false;
+
+        Mat w_q = netimpl->argTensor(dq_w->inputs[0]);
+        if (w_q.empty() || !w_q.isContinuous() || w_q.depth() != CV_8S || w_q.dims < 3)
+            return false;
+
+        const int outCn = w_q.size[0];
+        Mat wt_sc;
+        bool per_channel = false;
+        if (!extractWeightDq(dq_w, w_q.dims, 0, outCn, wt_sc, per_channel))
+            return false;
+
+        // Conv2Int8's VNNI kernel processes K0=8 output channels per SIMD iteration;
+        // grouped non-depthwise with Kg < 8 clobbers adjacent lanes (issue #28798).
+        const int outChannelsPerGroup = outCn / std::max(conv->ngroups, 1);
+        const int inChannelsPerGroup = (w_q.dims >= 2) ? w_q.size[1] : 1;
+        const bool isDepthwise = (conv->ngroups == outCn) && (inChannelsPerGroup == 1) && (outCn > 1);
+        if (!(conv->ngroups <= 1 || outChannelsPerGroup >= 8 || isDepthwise))
+            return false;
+
+        Mat bias = Mat::zeros(1, outCn, CV_32S);
+        int dq_bias_idx = -1;
+        if (conv->inputs.size() == 3) {
+            const Arg bias_arg = conv->inputs[2];
+            if (netimpl->isConstArg(bias_arg)) {
+                Mat b = netimpl->argTensor(bias_arg);
+                if (b.empty() || !b.isContinuous() || b.total() != (size_t)outCn)
+                    return false;
+                if (b.depth() == CV_32S) {
+                    bias = b.reshape(1, 1);
+                } else if (b.depth() == CV_32F || b.depth() == CV_64F) {
+                    Mat b1 = b.reshape(1, 1);
+                    for (int oc = 0; oc < outCn; oc++) {
+                        double b_real = 0.0;
+                        if (!readDoubleTensorElement(b1, (size_t)oc, b_real))
+                            return false;
+                        const double denom = (double)in_q.scale * (double)wt_sc.at<float>(oc);
+                        if (std::abs(denom) < 1e-12)
+                            return false;
+                        const double scaled_b = b_real / denom;
+                        if (!std::isfinite(scaled_b) || std::abs(scaled_b) > 1e9)
+                            return false;
+                        bias.at<int>(oc) = cvRound(scaled_b);
+                    }
+                } else {
+                    return false;
+                }
+            } else {
+                Mat bq, b_sc_m;
+                if (!extractBiasDq(bias_arg, dq_bias_idx, bq, b_sc_m, producer_of, newprog) ||
+                    bq.total() != (size_t)outCn)
+                    return false;
+                Mat bq1 = bq.reshape(1, 1);
+                for (int oc = 0; oc < outCn; oc++) {
+                    const float b_sc = b_sc_m.total() == 1 ? b_sc_m.at<float>(0) : b_sc_m.ptr<float>()[oc];
+                    const double denom = (double)in_q.scale * (double)wt_sc.at<float>(oc);
+                    if (!std::isfinite(b_sc) || b_sc <= 0.f || std::abs(denom) < 1e-12)
+                        return false;
+                    if (std::abs((double)b_sc - denom) <= 1e-5 * denom) {
+                        bias.at<int>(oc) = bq1.at<int>(oc);
+                    } else {
+                        const double scaled_b = (double)bq1.at<int>(oc) * (double)b_sc / denom;
+                        if (!std::isfinite(scaled_b) || std::abs(scaled_b) > 1e9)
+                            return false;
+                        bias.at<int>(oc) = cvRound(scaled_b);
+                    }
+                }
+            }
+        }
+
+        const bool inputIsU8 = (in_q.dtype == CV_8U);
+        const int inp_zp_kernel = inputIsU8 ? 0 : in_q.zp;
+        Mat weights_2d = w_q.reshape(1, outCn);
+        Mat biasFused(1, outCn, CV_32S);
+        Mat outputMultiplier(1, outCn, CV_32F);
+        for (int oc = 0; oc < outCn; oc++) {
+            int64_t bf = (int64_t)bias.at<int>(oc) - (int64_t)inp_zp_kernel * (int64_t)cv::sum(weights_2d.row(oc))[0];
+            if (bf < INT_MIN || bf > INT_MAX)
+                return false;
+            biasFused.at<int>(oc) = (int)bf;
+            float mult = (float)(((double)in_q.scale * (double)wt_sc.at<float>(oc)) / (double)out_q.scale);
+            if (!std::isfinite(mult) || mult <= 0.f)
+                return false;
+            outputMultiplier.at<float>(oc) = mult;
+        }
+
+        Conv2Int8Params cp;
+        cp.name = conv->name;
+        cp.strides = conv->strides;
+        cp.dilations = conv->dilations;
+        cp.pads = conv->pads;
+        cp.ngroups = conv->ngroups;
+        cp.auto_pad = conv->auto_pad;
+        cp.ceil_mode = conv->ceil_mode;
+        cp.input_sc = in_q.scale;
+        cp.input_zp = in_q.zp;
+        cp.output_sc = out_q.scale;
+        cp.output_zp = out_q.zp;
+        cp.per_channel = per_channel;
+        cp.input_is_u8 = inputIsU8;
+        cp.weights = w_q;
+        cp.bias = biasFused;
+        cp.outputMultiplier = outputMultiplier;
+        Ptr<Conv2Int8Layer> convInt8 = Conv2Int8Layer::create(cp);
+        convInt8->netimpl = netimpl;
+
+        if (relu) {
+            Ptr<ActivationLayerInt8> act = createActivationInt8(
+                relu->name, "ReLUInt8", out_q, out_q,
+                [](float x) { return std::max(0.0f, x); });
+            if (!convInt8->setActivation(act.dynamicCast<ActivationLayer>()))
+                return false;
+        }
+
+        fused_layer_idx = conv_idx;
+        newprog[conv_idx] = convInt8;
+        fused_inputs.assign(1, dq_x->inputs[0]);
+        removed_args.push_back(q_data_in);
+        if (relu) {
+            removed_args.push_back(relu_in);
+            newprog[relu_idx] = Ptr<LayerInfo>();
+        }
+        removed_args.push_back(conv_w);
+        if (conv->inputs.size() == 3) {
+            if (usecounts.at(conv->inputs[2].idx) <= 1) {
+                removed_args.push_back(conv->inputs[2]);
+                if (dq_bias_idx >= 0)
+                    newprog[dq_bias_idx] = Ptr<LayerInfo>();
+            } else {
+                usecounts.at(conv->inputs[2].idx) -= 1;
+            }
+        }
+        if (usecounts.at(conv_x.idx) <= 1) {
+            removed_args.push_back(conv_x);
+            newprog[dq_x_idx] = Ptr<LayerInfo>();
+        } else {
+            usecounts.at(conv_x.idx) -= 1;
+        }
+        newprog[dq_w_idx] = Ptr<LayerInfo>();
+        return true;
+    }
+
+    bool computeMatMulInt8Bias(Arg bias_arg,
+                               float alpha_val,
+                               float beta_val,
+                               int max_bias_dims,
+                               const QParam& in_q,
+                               const QParam& out_q,
+                               const Mat& wt_sc,
+                               const Mat& weights,
+                               Mat& bias,
+                               Mat& outputMultiplier,
+                               int& dq_bias_idx,
+                               const std::vector<int>& producer_of,
+                               const std::vector<Ptr<LayerInfo> >& newprog) const
+    {
+        const int outCn = weights.size[0];
+        const int inp_zp_signed = in_q.toSignedZp();
+        bias.create(1, outCn, CV_32S);
+        outputMultiplier.create(1, outCn, CV_32F);
+        dq_bias_idx = -1;
+
+        bool has_const_bias = false;
+        Mat float_bias;
+        Mat dq_b_scales;
+        if (bias_arg.idx > 0) {
+            if (netimpl->isConstArg(bias_arg)) {
+                float_bias = netimpl->argTensor(bias_arg);
+                if (!float_bias.isContinuous() || !isVectorLikeOutCn(float_bias, outCn, max_bias_dims))
+                    return false;
+                if (float_bias.depth() != CV_32F &&
+                    float_bias.depth() != CV_64F &&
+                    float_bias.depth() != CV_32S)
+                    return false;
+                has_const_bias = true;
+            } else {
+                if (!extractBiasDq(bias_arg, dq_bias_idx, float_bias, dq_b_scales, producer_of, newprog) ||
+                    !isVectorLikeOutCn(float_bias, outCn, max_bias_dims))
+                    return false;
+                has_const_bias = true;
+            }
+        }
+
+        const bool scalar_bias = has_const_bias && float_bias.total() == 1;
+        for (int ioc = 0; ioc < outCn; ioc++) {
+            double denom = (double)alpha_val * (double)in_q.scale * (double)wt_sc.at<float>(ioc);
+            if (!std::isfinite(denom) || std::abs(denom) < 1e-12)
+                return false;
+            int64_t zp_correction = -(int64_t)inp_zp_signed * (int64_t)cv::sum(weights.row(ioc))[0];
+            int64_t bias_i64 = zp_correction;
+            if (has_const_bias && beta_val != 0.f) {
+                size_t bi = scalar_bias ? 0 : (size_t)ioc;
+                double b_real = 0.0;
+                if (!readDoubleTensorElement(float_bias, bi, b_real))
+                    return false;
+                if (!dq_b_scales.empty()) {
+                    float b_sc = dq_b_scales.total() == 1
+                        ? dq_b_scales.at<float>(0)
+                        : dq_b_scales.ptr<float>()[bi];
+                    if (!std::isfinite(b_sc) || b_sc <= 0.f)
+                        return false;
+                    b_real *= (double)b_sc;
+                }
+                double scaled_b = (double)beta_val * b_real / denom;
+                if (!std::isfinite(scaled_b) || std::abs(scaled_b) > 1e9)
+                    return false;
+                bias_i64 += (int64_t)cvRound(scaled_b);
+            }
+            if (bias_i64 < INT_MIN || bias_i64 > INT_MAX)
+                return false;
+            bias.at<int>(ioc) = (int)bias_i64;
+            float mult = (float)(denom / (double)out_q.scale);
+            if (!std::isfinite(mult) || mult <= 0.f)
+                return false;
+            outputMultiplier.at<float>(ioc) = mult;
+        }
+        return true;
+    }
+
+    bool tryFuseLinearQDQ(const String& layer_name,
+                          int target_layer_idx,
+                          Arg x_arg,
+                          Arg w_arg,
+                          Arg bias_arg,
+                          bool trans_b,
+                          float alpha_val,
+                          float beta_val,
+                          const QParam& out_q,
+                          Arg q_data_in,
+                          Arg extra_removed_arg,
+                          int extra_removed_layer_idx,
+                          const std::vector<int>& producer_of,
+                          std::vector<Ptr<LayerInfo> >& newprog,
+                          const std::map<int, int>& fused_out_dtypes,
+                          int& fused_layer_idx,
+                          std::vector<Arg>& fused_inputs,
+                          std::vector<Arg>& removed_args)
+    {
+        if (usecounts.at(x_arg.idx) != 1 || usecounts.at(w_arg.idx) != 1)
+            return false;
+        int dq_x_idx = producer_of.at(x_arg.idx);
+        int dq_w_idx = producer_of.at(w_arg.idx);
+        DequantizeLinearLayer* dq_x = getLayer<DequantizeLinearLayer>(newprog, dq_x_idx);
+        DequantizeLinearLayer* dq_w = getLayer<DequantizeLinearLayer>(newprog, dq_w_idx);
+        if (!dq_x || !dq_w || !netimpl->isConstArg(dq_w->inputs[0]))
+            return false;
+
+        QParam in_q = extractDqQParam(dq_x, producer_of, newprog, fused_out_dtypes);
+        if (!in_q.valid)
+            return false;
+
+        Mat w_q = netimpl->argTensor(dq_w->inputs[0]);
+        if (w_q.empty() || !w_q.isContinuous() || w_q.depth() != CV_8S || w_q.dims != 2)
+            return false;
+
+        Mat weights = trans_b ? w_q : w_q.t();
+        int outCn = weights.size[0];
+        Mat wt_sc;
+        bool per_channel = false;
+        if (!extractWeightDq(dq_w, w_q.dims, trans_b ? 0 : 1, outCn, wt_sc, per_channel))
+            return false;
+
+        const int firstInpDims = (int)netimpl->argData(x_arg).shape.size();
+        const int max_bias_dims = std::max(2, firstInpDims);
+        Mat bias, outputMultiplier;
+        int dq_bias_idx = -1;
+        if (!computeMatMulInt8Bias(bias_arg, alpha_val, beta_val, max_bias_dims, in_q, out_q,
+                                   wt_sc, weights, bias, outputMultiplier, dq_bias_idx,
+                                   producer_of, newprog))
+            return false;
+
+        MatMulInt8Params fp;
+        fp.name = layer_name;
+        fp.num_output = outCn;
+        fp.inp_dims = firstInpDims;
+        fp.input_sc = in_q.scale;
+        fp.input_zp = in_q.toSignedZp();
+        fp.output_sc = out_q.scale;
+        fp.output_zp = out_q.toSignedZp();
+        fp.output_type = out_q.dtype;
+        fp.per_channel = per_channel;
+        fp.weights = weights;
+        fp.bias = bias;
+        fp.outputMultiplier = outputMultiplier;
+        Ptr<MatMulInt8Layer> mmInt8 = MatMulInt8Layer::create(fp);
+        mmInt8->netimpl = netimpl;
+
+        fused_layer_idx = target_layer_idx;
+        newprog[target_layer_idx] = mmInt8;
+        fused_inputs.assign(1, dq_x->inputs[0]);
+        removed_args.push_back(q_data_in);
+        if (extra_removed_arg.idx > 0)
+            removed_args.push_back(extra_removed_arg);
+        removed_args.push_back(x_arg);
+        removed_args.push_back(w_arg);
+        if (dq_bias_idx >= 0) {
+            removed_args.push_back(bias_arg);
+            newprog[dq_bias_idx] = Ptr<LayerInfo>();
+        }
+        if (extra_removed_layer_idx >= 0)
+            newprog[extra_removed_layer_idx] = Ptr<LayerInfo>();
+        newprog[dq_x_idx] = Ptr<LayerInfo>();
+        newprog[dq_w_idx] = Ptr<LayerInfo>();
+        return true;
     }
 
     bool fuseGraph(Ptr<Graph>& graph)
@@ -123,18 +848,17 @@ struct ModelFusionQDQ
         std::vector<int> producer_of(nargs, -1);
         std::vector<Ptr<LayerInfo> > newprog;
         std::vector<Arg> fused_inputs;
-        std::set<int> skip_indices;
-        std::vector<Arg> override_outputs;
-        std::map<int, std::pair<Arg, Eltwise2Int8Layer*>> relu_to_eltwise;
+        std::map<int, int> fused_out_dtypes;
+        std::map<int, std::pair<Arg, Eltwise2Int8Layer*> > relu_to_eltwise;
 
         for (i = 0; i < nops; i++) {
-            if (skip_indices.count((int)i)) continue;
             const Ptr<LayerInfo>& layer = prog[i];
             Layer* layer_ptr = (Layer*)layer.get();
             int fused_layer_idx = -1;
+            int fused_out_dtype = -1;
             std::vector<Ptr<Graph> >* subgraphs = layer->subgraphs();
             if (subgraphs) {
-                for (Ptr<Graph>& g: *subgraphs) {
+                for (Ptr<Graph>& g : *subgraphs) {
                     if (fuseGraph(g))
                         modified = true;
                 }
@@ -144,638 +868,153 @@ struct ModelFusionQDQ
             size_t ninputs = inputs.size();
             removed_args.clear();
             fused_inputs.clear();
-            override_outputs.clear();
 
-            for(;;) {
-                Arg q_data_in, out_scale, out_zp;
+            for (;;) {
+                Arg q_data_in;
+                QParam out_q;
+
+                // 1. DQ -> Eltwise -> QL
                 int add_layer_idx = -1;
                 NaryEltwiseLayer* add = 0;
                 if (getQdqPatternContext<NaryEltwiseLayer>(layer_ptr, ninputs, inputs, producer_of,
-                                                           newprog, q_data_in, out_scale, out_zp,
+                                                           newprog, q_data_in, out_q,
                                                            add_layer_idx, add) &&
-                    add && add->inputs.size() >= 2) {
-                        vector<DequantizeLinearLayer*> dq_ptrs;
-                        vector<int> dq_prog_indices;
-                        vector<Arg> int8_inputs;
+                    tryFuseEltwise(add, add_layer_idx, out_q, false, -1, q_data_in, Arg(),
+                                   producer_of, newprog, fused_out_dtypes, relu_to_eltwise,
+                                   fused_layer_idx, fused_inputs, removed_args, outputs)) {
+                    fused_out_dtype = out_q.dtype;
+                    break;
+                }
 
-                        for (size_t k = 0; k < add->inputs.size(); k++) {
-                            const Arg& add_inp = add->inputs[k];
-                            int dq_idx = producer_of.at(add_inp.idx);
-                            DequantizeLinearLayer* dq =
-                                getLayer<DequantizeLinearLayer>(newprog, dq_idx);
-
-                            if (!dq || dq->inputs.size() < 3 ||
-                                usecounts.at(add_inp.idx) != 1 ||
-                                !areDqArgsConst(dq)) {
-                                break;
-                            }
-                            dq_ptrs.push_back(dq);
-                            dq_prog_indices.push_back(dq_idx);
-                            int8_inputs.push_back(dq->inputs[0]);
-                        }
-
-                        const int eltwise_out_zp_type = netimpl->argData(out_zp).type;
-                        const bool eltwise_out_int8 = (eltwise_out_zp_type == CV_8S || eltwise_out_zp_type == CV_8U);
-                        if (dq_ptrs.size() == add->inputs.size() && eltwise_out_int8) {
-                            vector<float> in_scales(2);
-                            vector<int>   in_zps(2);
-                            bool eltwise_in_int8 = true;
-                            for (int k = 0; k < 2; k++) {
-                                const int inp_type0 = netimpl->argData(dq_ptrs[k]->inputs[0]).type;
-                                const int zp_type = (dq_ptrs[k]->inputs.size() >= 3 && netimpl->isConstArg(dq_ptrs[k]->inputs[2]))
-                                    ? netimpl->argData(dq_ptrs[k]->inputs[2]).type : -1;
-                                const int inp_type = (inp_type0 >= 0) ? inp_type0 : zp_type;
-                                eltwise_in_int8 = eltwise_in_int8 && (inp_type == CV_8S || inp_type == CV_8U);
-                                in_scales[k] = netimpl->argTensor(dq_ptrs[k]->inputs[1]).at<float>(0);
-                                const Mat& zp_m = netimpl->argTensor(dq_ptrs[k]->inputs[2]);
-                                in_zps[k] = zp_m.depth() == CV_8U
-                                    ? (int)zp_m.at<uint8_t>(0)
-                                    : (int)zp_m.at<int8_t>(0);
-                            }
-                            if (!eltwise_in_int8)
-                                break;
-
-                            float out_scale_val = netimpl->argTensor(out_scale).at<float>(0);
-                            const Mat& elt_out_zp_m = netimpl->argTensor(out_zp);
-                            int out_zp_val = elt_out_zp_m.depth() == CV_8U
-                                ? (int)elt_out_zp_m.at<uint8_t>(0)
-                                : (int)elt_out_zp_m.at<int8_t>(0);
-
-                            Eltwise2Int8Params ep;
-                            ep.name = add->name;
-                            ep.input_scales = in_scales;
-                            ep.input_zeropoints = in_zps;
-                            ep.output_sc = out_scale_val;
-                            ep.output_zp = out_zp_val;
-                            ep.operation = (add->op == NaryEltwiseLayer::OPERATION::PROD)
-                                ? "mul" : "add";
-                            Ptr<Eltwise2Int8Layer> eltwiseInt8 = Eltwise2Int8Layer::create(ep);
-                            eltwiseInt8->netimpl = netimpl;
-                            fused_layer_idx = add_layer_idx;
-                            newprog[add_layer_idx] = eltwiseInt8;
-                            fused_inputs.swap(int8_inputs);
-                            removed_args.push_back(q_data_in);     // float add_out
-                            for (const Arg& add_inp : add->inputs)
-                                removed_args.push_back(add_inp);
-
-                            for (int dq_prog_idx : dq_prog_indices)
-                                newprog[dq_prog_idx] = Ptr<LayerInfo>();
-
-                            break;
-                        }
-                    }
-
+                // 2. DQ -> ReLU / LeakyReLU -> QL
                 int relu_layer_idx = -1;
                 ReLULayer* relu = 0;
                 if (getQdqPatternContext<ReLULayer>(layer_ptr, ninputs, inputs, producer_of,
-                                                    newprog, q_data_in, out_scale, out_zp,
-                                                    relu_layer_idx, relu) && relu->inputs.size() == 1) {
+                                                    newprog, q_data_in, out_q,
+                                                    relu_layer_idx, relu) &&
+                    relu->inputs.size() == 1) {
                     Arg relu_in = relu->inputs[0];
                     int dq_idx = producer_of.at(relu_in.idx);
                     DequantizeLinearLayer* dq = getLayer<DequantizeLinearLayer>(newprog, dq_idx);
-
-                    const int relu_out_type = !outputs.empty() ? netimpl->argData(outputs[0]).type : -1;
-                    const bool relu_out_int8 = (relu_out_type == CV_8S || relu_out_type == CV_8U);
-                    const int relu_in_type = (dq && !dq->inputs.empty()) ? netimpl->argData(dq->inputs[0]).type : -1;
-                    const bool relu_in_int8 = (relu_in_type == CV_8S || relu_in_type == CV_8U);
-                    if (dq && dq->inputs.size() >= 3 &&
-                        areDqArgsConst(dq) &&
-                        relu_in_int8 && relu_out_int8 &&
-                        usecounts.at(relu_in.idx) == 1) {
-                        const float inp_sc = netimpl->argTensor(dq->inputs[1]).at<float>(0);
-                        const Mat& relu_zp_m = netimpl->argTensor(dq->inputs[2]);
-                        const int inp_zp = relu_zp_m.depth() == CV_8U
-                            ? (int)relu_zp_m.at<uint8_t>(0)
-                            : (int)relu_zp_m.at<int8_t>(0);
-                        const float out_sc = netimpl->argTensor(out_scale).at<float>(0);
-                        const Mat& out_zp_relu_m = netimpl->argTensor(out_zp);
-                        const int out_zp_i = out_zp_relu_m.depth() == CV_8U
-                            ? (int)out_zp_relu_m.at<uint8_t>(0)
-                            : (int)out_zp_relu_m.at<int8_t>(0);
-
-                        if (inp_sc > 0.f && out_sc > 0.f) {
-                            const bool isU8 = (relu_in_type == CV_8U);
-                            Mat lookUpTable(1, 256, isU8 ? CV_8U : CV_8S);
-                            if (isU8) {
-                                uint8_t* table = lookUpTable.ptr<uint8_t>();
-                                for (int t = 0; t < 256; t++) {
-                                    float x = inp_sc * (t - inp_zp);
-                                    float y = std::max(0.0f, x);
-                                    int quantized = out_zp_i + cvRound(y / out_sc);
-                                    table[t] = saturate_cast<uint8_t>(quantized);
-                                }
-                            } else {
-                                int8_t* table = lookUpTable.ptr<int8_t>();
-                                for (int t = -128; t < 128; t++) {
-                                    float x = inp_sc * (t - inp_zp);
-                                    float y = std::max(0.0f, x);
-                                    int quantized = out_zp_i + cvRound(y / out_sc);
-                                    table[t + 128] = saturate_cast<int8_t>(quantized);
-                                }
-                            }
-
-                            ActivationInt8Params ap;
-                            ap.name = relu->name;
-                            ap.activationType = "ReLUInt8";
-                            ap.input_sc = inp_sc;
-                            ap.input_zp = inp_zp;
-                            ap.output_sc = out_sc;
-                            ap.output_zp = out_zp_i;
-                            ap.activationLUT = lookUpTable;
-                            Ptr<ActivationLayerInt8> reluInt8 = ActivationLayerInt8::create(ap);
-                            reluInt8->netimpl = netimpl;
+                    if (dq && usecounts.at(relu_in.idx) == 1) {
+                        QParam in_q = extractDqQParam(dq, producer_of, newprog, fused_out_dtypes);
+                        if (in_q.valid && in_q.dtype == out_q.dtype) {
+                            const float slope = relu->negativeSlope;
+                            const String actType = (slope != 0.f) ? "LeakyReLUInt8" : "ReLUInt8";
+                            Ptr<ActivationLayerInt8> actInt8 = createActivationInt8(
+                                relu->name, actType, in_q, out_q,
+                                [slope](float x) { return x >= 0.f ? x : slope * x; });
                             fused_layer_idx = relu_layer_idx;
-                            newprog[relu_layer_idx] = reluInt8;
+                            newprog[relu_layer_idx] = actInt8;
                             fused_inputs.assign(1, dq->inputs[0]);
                             removed_args.push_back(q_data_in);
                             removed_args.push_back(relu_in);
                             newprog[dq_idx] = Ptr<LayerInfo>();
+                            fused_out_dtype = out_q.dtype;
                             break;
                         }
                     }
+
+                    // 3. DQ -> Conv2 -> ReLU -> QL into Conv2Int8 + ReLU LUT
+                    int conv_idx = producer_of.at(relu_in.idx);
+                    Conv2Layer* conv = getLayer<Conv2Layer>(newprog, conv_idx);
+                    if (conv && usecounts.at(relu_in.idx) == 1 &&
+                        tryFuseConv(conv, conv_idx, relu, relu_layer_idx, relu_in, q_data_in, out_q,
+                                    producer_of, newprog, fused_out_dtypes,
+                                    fused_layer_idx, fused_inputs, removed_args)) {
+                        fused_out_dtype = out_q.dtype;
+                        break;
+                    }
                 }
 
-                {
+                // 4. DQ -> Sigmoid -> QL
                 int sig_layer_idx = -1;
                 SigmoidLayer* sigmoid_layer = 0;
                 if (getQdqPatternContext<SigmoidLayer>(layer_ptr, ninputs, inputs, producer_of,
-                                                       newprog, q_data_in, out_scale, out_zp,
+                                                       newprog, q_data_in, out_q,
                                                        sig_layer_idx, sigmoid_layer) &&
                     sigmoid_layer->inputs.size() == 1) {
                     Arg sig_in = sigmoid_layer->inputs[0];
                     int dq_idx = producer_of.at(sig_in.idx);
                     DequantizeLinearLayer* dq = getLayer<DequantizeLinearLayer>(newprog, dq_idx);
-
-                    const int sig_out_zp_type = netimpl->argData(out_zp).type;
-                    const bool sig_out_int8 = (sig_out_zp_type == CV_8S || sig_out_zp_type == CV_8U);
-                    const int sig_in_zp_type = (dq && dq->inputs.size() >= 3 && netimpl->isConstArg(dq->inputs[2]))
-                        ? netimpl->argData(dq->inputs[2]).type : -1;
-                    const bool sig_in_int8 = (sig_in_zp_type == CV_8S || sig_in_zp_type == CV_8U);
-
-                    if (dq && dq->inputs.size() >= 3 &&
-                        areDqArgsConst(dq) &&
-                        sig_in_int8 && sig_out_int8 &&
-                        usecounts.at(sig_in.idx) == 1) {
-                        const float inp_sc = netimpl->argTensor(dq->inputs[1]).at<float>(0);
-                        const Mat& sig_in_zp_m = netimpl->argTensor(dq->inputs[2]);
-                        const int inp_zp = sig_in_zp_m.depth() == CV_8U
-                            ? (int)sig_in_zp_m.at<uint8_t>(0)
-                            : (int)sig_in_zp_m.at<int8_t>(0);
-                        const float out_sc = netimpl->argTensor(out_scale).at<float>(0);
-                        const Mat& sig_out_zp_m = netimpl->argTensor(out_zp);
-                        const int out_zp_i = sig_out_zp_m.depth() == CV_8U
-                            ? (int)sig_out_zp_m.at<uint8_t>(0)
-                            : (int)sig_out_zp_m.at<int8_t>(0);
-
-                        if (inp_sc > 0.f && out_sc > 0.f) {
-                            const bool isU8 = (sig_in_zp_type == CV_8U);
-                            Mat lookUpTable(1, 256, isU8 ? CV_8U : CV_8S);
-                            if (isU8) {
-                                uint8_t* table = lookUpTable.ptr<uint8_t>();
-                                for (int t = 0; t < 256; t++) {
-                                    float x = inp_sc * (t - inp_zp);
-                                    float y = 1.f / (1.f + std::exp(-x));
-                                    int q = out_zp_i + cvRound(y / out_sc);
-                                    table[t] = saturate_cast<uint8_t>(q);
-                                }
-                            } else {
-                                int8_t* table = lookUpTable.ptr<int8_t>();
-                                for (int t = -128; t < 128; t++) {
-                                    float x = inp_sc * (t - inp_zp);
-                                    float y = 1.f / (1.f + std::exp(-x));
-                                    int q = out_zp_i + cvRound(y / out_sc);
-                                    table[t + 128] = saturate_cast<int8_t>(q);
-                                }
-                            }
-
-                            ActivationInt8Params ap;
-                            ap.name = sigmoid_layer->name;
-                            ap.activationType = "SigmoidInt8";
-                            ap.input_sc = inp_sc;
-                            ap.input_zp = inp_zp;
-                            ap.output_sc = out_sc;
-                            ap.output_zp = out_zp_i;
-                            ap.activationLUT = lookUpTable;
-                            Ptr<ActivationLayerInt8> sigmoidInt8 = ActivationLayerInt8::create(ap);
-                            sigmoidInt8->netimpl = netimpl;
+                    if (dq && usecounts.at(sig_in.idx) == 1) {
+                        QParam in_q = extractDqQParam(dq, producer_of, newprog, fused_out_dtypes);
+                        if (in_q.valid && in_q.dtype == out_q.dtype) {
+                            Ptr<ActivationLayerInt8> sigInt8 = createActivationInt8(
+                                sigmoid_layer->name, "SigmoidInt8", in_q, out_q,
+                                [](float x) { return 1.f / (1.f + std::exp(-x)); });
                             fused_layer_idx = sig_layer_idx;
-                            newprog[sig_layer_idx] = sigmoidInt8;
+                            newprog[sig_layer_idx] = sigInt8;
                             fused_inputs.assign(1, dq->inputs[0]);
                             removed_args.push_back(q_data_in);
                             removed_args.push_back(sig_in);
                             newprog[dq_idx] = Ptr<LayerInfo>();
+                            fused_out_dtype = out_q.dtype;
                             break;
                         }
                     }
                 }
-                }
 
+                // 5. DQ -> Eltwise + ReLU -> QL (standard ReLU only)
                 QuantizeLinearLayer* ql_compound = dynamic_cast<QuantizeLinearLayer*>(layer_ptr);
-                if (ql_compound && ninputs == 3) {
+                if (ql_compound && (ninputs == 2 || ninputs == 3)) {
+                    QParam compound_out_q = extractQlQParam(ql_compound);
                     Arg q_inp = inputs[0];
-                    int relu_layer_idx2 = (q_inp.idx < (int)producer_of.size()) ? producer_of.at(q_inp.idx) : -1;
-                    ReLULayer* relu2 = getLayer<ReLULayer>(newprog, relu_layer_idx2);
-                    (void)relu_layer_idx2;
-                    if (relu2 && relu2->inputs.size() == 1) {
+                    int relu_idx2 = (q_inp.idx < (int)producer_of.size()) ? producer_of.at(q_inp.idx) : -1;
+                    ReLULayer* relu2 = getLayer<ReLULayer>(newprog, relu_idx2);
+                    if (compound_out_q.valid && relu2 && relu2->inputs.size() == 1 &&
+                        relu2->negativeSlope == 0.f) {
                         Arg relu_in2 = relu2->inputs[0];
                         int add_idx2 = producer_of.at(relu_in2.idx);
                         NaryEltwiseLayer* add2 = getLayer<NaryEltwiseLayer>(newprog, add_idx2);
-                        int relu_in_uc = usecounts.at(relu_in2.idx);
-                        if (add2 && add2->inputs.size() >= 2 &&
-                            relu_in_uc == 1) {
-                            vector<DequantizeLinearLayer*> dq_ptrs2;
-                            vector<int> dq_prog_indices2;
-                            vector<Arg> int8_inputs2;
-                            for (size_t k = 0; k < add2->inputs.size(); k++) {
-                                const Arg& add_inp = add2->inputs[k];
-                                int dq_idx2 = producer_of.at(add_inp.idx);
-                                DequantizeLinearLayer* dq2 = getLayer<DequantizeLinearLayer>(newprog, dq_idx2);
-                                if (dq2 && dq2->inputs.size() >= 3 && areDqArgsConst(dq2)) {
-                                    dq_ptrs2.push_back(dq2);
-                                    dq_prog_indices2.push_back(dq_idx2);
-                                    int8_inputs2.push_back(dq2->inputs[0]);
-                                } else {
-                                    int arg_type = netimpl->argData(add_inp).type;
-                                    bool found_int8 = (arg_type == CV_8S || arg_type == CV_8U);
-                                    Arg int8_arg = add_inp;
-                                    if (!found_int8) {
-                                        auto it = relu_to_eltwise.find(add_inp.idx);
-                                        if (it != relu_to_eltwise.end()) {
-                                            int8_arg = it->second.first;
-                                            found_int8 = true;
-                                        }
-                                    }
-                                    if (found_int8) {
-                                        dq_ptrs2.push_back(nullptr);
-                                        dq_prog_indices2.push_back(-1);
-                                        int8_inputs2.push_back(int8_arg);
-                                    } else {
-                                        break;
-                                    }
-                                }
-                            }
-
-                            int elt_out_type2 = !outputs.empty() ? netimpl->argData(outputs[0]).type : -1;
-                            if (elt_out_type2 < 0 && netimpl->isConstArg(inputs[2])) {
-                                const Mat& zp_tensor = netimpl->argTensor(inputs[2]);
-                                elt_out_type2 = !zp_tensor.empty() ? zp_tensor.type() : CV_8S;
-                            }
-                            const bool elt_out_int82 = (elt_out_type2 == CV_8S || elt_out_type2 == CV_8U);
-                            if (int8_inputs2.size() == add2->inputs.size() && elt_out_int82) {
-                                vector<float> in_scales2(2);
-                                vector<int>   in_zps2(2);
-                                bool elt_in_int82 = true;
-                                for (int k = 0; k < 2; k++) {
-                                    if (dq_ptrs2[k]) {
-                                        int it = netimpl->argData(dq_ptrs2[k]->inputs[0]).type;
-                                        if (it < 0) {
-                                            const Mat& zp_infer = netimpl->argTensor(dq_ptrs2[k]->inputs[2]);
-                                            it = !zp_infer.empty() ? zp_infer.type() : CV_8S;
-                                        }
-                                        elt_in_int82 = elt_in_int82 && (it == CV_8S || it == CV_8U);
-                                        in_scales2[k] = netimpl->argTensor(dq_ptrs2[k]->inputs[1]).at<float>(0);
-                                        const Mat& zp_m2 = netimpl->argTensor(dq_ptrs2[k]->inputs[2]);
-                                        in_zps2[k] = zp_m2.depth() == CV_8U
-                                            ? (int)zp_m2.at<uint8_t>(0)
-                                            : (int)zp_m2.at<int8_t>(0);
-                                    } else {
-                                        auto relu_it = relu_to_eltwise.find(add2->inputs[k].idx);
-                                        if (relu_it != relu_to_eltwise.end()) {
-                                            Eltwise2Int8Layer* elt2 = relu_it->second.second;
-                                            if (elt2) {
-                                                in_scales2[k] = elt2->output_sc;
-                                                in_zps2[k] = elt2->output_zp;
-                                                continue;
-                                            }
-                                        }
-                                        int prod_idx = producer_of.at(add2->inputs[k].idx);
-                                        Layer* prod = prod_idx >= 0 && !newprog[prod_idx].empty()
-                                            ? (Layer*)newprog[prod_idx].get() : nullptr;
-                                        if (!prod || !getInt8OutputParams(prod, in_scales2[k], in_zps2[k]))
-                                            elt_in_int82 = false;
-                                    }
-                                }
-                                if (elt_in_int82) {
-                                    float out_sc2 = netimpl->argTensor(inputs[1]).at<float>(0);
-                                    const Mat& out_zp_m2 = netimpl->argTensor(inputs[2]);
-                                    int out_zp_val2 = out_zp_m2.depth() == CV_8U
-                                        ? (int)out_zp_m2.at<uint8_t>(0)
-                                        : (int)out_zp_m2.at<int8_t>(0);
-                                    if (out_sc2 > 0.f) {
-                                        int relu_out_uc = usecounts.at(q_inp.idx);
-                                        Eltwise2Int8Params ep2;
-                                        ep2.name = add2->name;
-                                        ep2.input_scales = in_scales2;
-                                        ep2.input_zeropoints = in_zps2;
-                                        ep2.output_sc = out_sc2;
-                                        ep2.output_zp = out_zp_val2;
-                                        ep2.with_relu = true;
-                                        ep2.operation = (add2->op == NaryEltwiseLayer::OPERATION::PROD)
-                                            ? "mul" : "add";
-                                        Ptr<Eltwise2Int8Layer> eltInt8 = Eltwise2Int8Layer::create(ep2);
-                                        eltInt8->netimpl = netimpl;
-
-                                        fused_inputs = int8_inputs2;
-                                        if (relu_out_uc <= 1) {
-                                            fused_layer_idx = add_idx2;
-                                            newprog[add_idx2] = eltInt8;
-                                            newprog[relu_layer_idx2] = Ptr<LayerInfo>();
-                                            removed_args.push_back(q_inp);   // relu_out
-                                            removed_args.push_back(relu_in2); // add_out
-                                            for (size_t dk = 0; dk < add2->inputs.size(); dk++) {
-                                                removed_args.push_back(add2->inputs[dk]);
-                                            }
-                                            for (int dq_prog_idx : dq_prog_indices2) {
-                                                if (dq_prog_idx >= 0)
-                                                    newprog[dq_prog_idx] = Ptr<LayerInfo>();
-                                            }
-                                        } else {
-                                            int new_idx = (int)newprog.size();
-                                            newprog.push_back(eltInt8);
-                                            fused_layer_idx = new_idx;
-                                            usecounts.at(q_inp.idx) -= 1;
-                                            relu_to_eltwise[q_inp.idx] = {outputs[0], eltInt8.get()};
-                                        }
-                                        break;
-                                    }
-                                }
-                            }
+                        if (add2 && usecounts.at(relu_in2.idx) == 1 &&
+                            tryFuseEltwise(add2, add_idx2, compound_out_q, true, relu_idx2,
+                                           q_inp, relu_in2, producer_of, newprog, fused_out_dtypes,
+                                           relu_to_eltwise, fused_layer_idx, fused_inputs,
+                                           removed_args, outputs)) {
+                            fused_out_dtype = compound_out_q.dtype;
+                            break;
                         }
                     }
                 }
 
-                Arg out_scale_arg, out_zp_arg;
+                // 6. DQ -> Conv2 -> QL
                 int conv_layer_idx = -1;
                 Conv2Layer* conv = 0;
                 if (getQdqPatternContext<Conv2Layer>(layer_ptr, ninputs, inputs, producer_of,
-                                                           newprog, q_data_in, out_scale_arg, out_zp_arg,
-                                                           conv_layer_idx, conv) &&
-                    (conv->inputs.size() == 2 || conv->inputs.size() == 3)) {
-                        const Arg conv_x = conv->inputs[0];
-                        const Arg conv_w = conv->inputs[1];
-                        const int dq_x_idx = producer_of.at(conv_x.idx);
-                        const int dq_w_idx = producer_of.at(conv_w.idx);
-                        DequantizeLinearLayer* dq_x = getLayer<DequantizeLinearLayer>(newprog, dq_x_idx);
-                        DequantizeLinearLayer* dq_w = getLayer<DequantizeLinearLayer>(newprog, dq_w_idx);
+                                                   newprog, q_data_in, out_q,
+                                                   conv_layer_idx, conv) &&
+                    tryFuseConv(conv, conv_layer_idx, nullptr, -1, Arg(), q_data_in, out_q,
+                                producer_of, newprog, fused_out_dtypes,
+                                fused_layer_idx, fused_inputs, removed_args)) {
+                    fused_out_dtype = out_q.dtype;
+                    break;
+                }
 
-                        if (dq_x && dq_w &&
-                            dq_x->inputs.size() >= 3 && dq_w->inputs.size() >= 3 &&
-                            areDqArgsConst(dq_x) && areDqArgsConst(dq_w) &&
-                            netimpl->isConstArg(dq_w->inputs[0]) &&
-                            usecounts.at(conv_w.idx) == 1) {
-                            float inp_sc = netimpl->argTensor(dq_x->inputs[1]).at<float>(0);
-                            float out_sc = netimpl->argTensor(out_scale_arg).at<float>(0);
-                            int inp_zp = 0, out_zp = 0;
-                            const Mat& x_zp_m_read = netimpl->argTensor(dq_x->inputs[2]);
-                            if (x_zp_m_read.depth() == CV_8S)
-                                inp_zp = (int)x_zp_m_read.at<int8_t>(0);
-                            else
-                                inp_zp = (int)x_zp_m_read.at<uint8_t>(0);
-                            const Mat& out_zp_m = netimpl->argTensor(out_zp_arg);
-                            if (out_zp_m.depth() == CV_8S)
-                                out_zp = (int)out_zp_m.at<int8_t>(0);
-                            else if (out_zp_m.depth() == CV_8U)
-                                out_zp = (int)out_zp_m.at<uint8_t>(0);
-                            else
-                                out_zp = out_zp_m.at<int>(0);
-                            if (!(inp_sc > 0.f && out_sc > 0.f))
-                                break;
-                            Mat w_q = netimpl->argTensor(dq_w->inputs[0]);
-                            Mat w_sc_m = netimpl->argTensor(dq_w->inputs[1]);
-                            Mat w_zp_m = netimpl->argTensor(dq_w->inputs[2]);
-                            const Mat& x_zp_m = netimpl->argTensor(dq_x->inputs[2]);
-                            if (!w_q.empty() && w_q.depth() == CV_8S && w_q.dims >= 3) {
-                                const int outCn = w_q.size[0];
-                                Mat wt_sc = (w_sc_m.total() == (size_t)outCn)
-                                            ? w_sc_m.reshape(1, 1)
-                                            : Mat(1, outCn, CV_32F, Scalar(w_sc_m.at<float>(0))).clone();
-                                bool per_channel = w_sc_m.total() == (size_t)outCn;
-
-                                bool all_wzp_zero = true;
-                                if (w_zp_m.total() > 1 && w_zp_m.total() != (size_t)outCn)
-                                    all_wzp_zero = false;
-                                for (size_t t = 0; all_wzp_zero && t < w_zp_m.total(); t++) {
-                                    int wz = w_zp_m.depth() == CV_8S ? (int)w_zp_m.at<int8_t>((int)t)
-                                                                        : (int)w_zp_m.at<uint8_t>((int)t);
-                                    if (wz != 0) all_wzp_zero = false;
-                                }
-
-                                // Conv2Int8's VNNI kernel processes K0=8 output channels per
-                                // SIMD iteration. When ngroups>1 and Kg<K0, multiple groups map
-                                // to the same K0-wide output slot and clobber one another, so
-                                // skip the fusion and fall back to the unfused float path.
-                                // Exception: pure depthwise (ngroups==outCn, Cg==1) is routed to
-                                // convInt8BlockDepthwise before the VNNI path and is correct.
-                                // See https://github.com/opencv/opencv/issues/28798
-                                const int outChannelsPerGroup = outCn / std::max(conv->ngroups, 1);
-                                const int inChannelsPerGroup = (w_q.dims >= 2) ? w_q.size[1] : 1;
-                                const bool isDepthwise = (conv->ngroups == outCn) && (inChannelsPerGroup == 1) && (outCn > 1);
-                                const bool kernelSupportsGrouping =
-                                    conv->ngroups <= 1 || outChannelsPerGroup >= 8 || isDepthwise;
-
-                                if (all_wzp_zero && kernelSupportsGrouping) {
-                                    Mat bias = Mat::zeros(1, outCn, CV_32S);
-                                    bool biasOk = true;
-                                    int dq_bias_idx = -1;
-                                    if (conv->inputs.size() == 3) {
-                                        if (netimpl->isConstArg(conv->inputs[2])) {
-                                            Mat b = netimpl->argTensor(conv->inputs[2]);
-                                            if (b.empty() || b.total() != (size_t)outCn) {
-                                                biasOk = false;
-                                            } else if (b.depth() == CV_32S) {
-                                                bias = b.reshape(1, 1);
-                                            } else if (b.depth() == CV_32F || b.depth() == CV_64F) {
-                                                Mat b1 = b.reshape(1, 1);
-                                                for (int oc = 0; oc < outCn; oc++) {
-                                                    const float b_real = b1.depth() == CV_32F
-                                                        ? b1.at<float>(oc)
-                                                        : (float)b1.at<double>(oc);
-                                                    const float denom = inp_sc * wt_sc.at<float>(oc);
-                                                    if (std::abs(denom) < 1e-12f) { biasOk = false; break; }
-                                                    bias.at<int>(oc) = cvRound(b_real / denom);
-                                                }
-                                            } else {
-                                                biasOk = false;
-                                            }
-                                        } else {
-                                            dq_bias_idx = producer_of.at(conv->inputs[2].idx);
-                                            DequantizeLinearLayer* dq_b =
-                                                getLayer<DequantizeLinearLayer>(newprog, dq_bias_idx);
-                                            if (!dq_b || dq_b->inputs.size() < 2 ||
-                                                usecounts.at(conv->inputs[2].idx) != 1 ||
-                                                !netimpl->isConstArg(dq_b->inputs[0])) {
-                                                biasOk = false;
-                                            } else {
-                                                Mat bq = netimpl->argTensor(dq_b->inputs[0]);
-                                                if (bq.empty() || bq.total() != (size_t)outCn || bq.depth() != CV_32S)
-                                                    biasOk = false;
-                                                else {
-                                                    bias = bq.reshape(1, 1);
-                                                }
-                                            }
-                                        }
-                                    }
-                                    if (!biasOk)
-                                        break;
-
-                                    const bool inputIsU8 =
-                                        (netimpl->argData(dq_x->inputs[0]).type == CV_8U) ||
-                                        (x_zp_m.depth() == CV_8U);
-                                    const int inp_zp_kernel = inputIsU8 ? 0 : inp_zp;
-                                    Mat weights_2d = w_q.reshape(1, outCn);
-                                    Mat biasFused(1, outCn, CV_32S);
-                                    Mat outputMultiplier(1, outCn, CV_32F);
-                                    for (int oc = 0; oc < outCn; oc++) {
-                                        biasFused.at<int>(oc) = bias.at<int>(oc) - inp_zp_kernel * (int)cv::sum(weights_2d.row(oc))[0];
-                                        outputMultiplier.at<float>(oc) = (inp_sc * wt_sc.at<float>(oc)) / out_sc;
-                                    }
-
-                                    Conv2Int8Params cp;
-                                    cp.name = conv->name;
-                                    cp.strides = conv->strides;
-                                    cp.dilations = conv->dilations;
-                                    cp.pads = conv->pads;
-                                    cp.ngroups = conv->ngroups;
-                                    cp.auto_pad = conv->auto_pad;
-                                    cp.ceil_mode = conv->ceil_mode;
-                                    cp.input_sc = inp_sc;
-                                    cp.input_zp = inp_zp;
-                                    cp.output_sc = out_sc;
-                                    cp.output_zp = out_zp;
-                                    cp.per_channel = per_channel;
-                                    cp.input_is_u8 = inputIsU8;
-                                    cp.weights = w_q;
-                                    cp.bias = biasFused;
-                                    cp.outputMultiplier = outputMultiplier;
-                                    Ptr<Conv2Int8Layer> convInt8 = Conv2Int8Layer::create(cp);
-                                    convInt8->netimpl = netimpl;
-                                    fused_layer_idx = conv_layer_idx;
-                                    newprog[conv_layer_idx] = convInt8;
-                                    fused_inputs.assign(1, dq_x->inputs[0]);
-                                    removed_args.push_back(q_data_in);
-                                    removed_args.push_back(conv_w);
-                                    if (conv->inputs.size() == 3) {
-                                        removed_args.push_back(conv->inputs[2]);
-                                        if (dq_bias_idx >= 0)
-                                            newprog[dq_bias_idx] = Ptr<LayerInfo>();
-                                    }
-                                    if (usecounts.at(conv_x.idx) == 1) {
-                                        removed_args.push_back(conv_x);
-                                        newprog[dq_x_idx] = Ptr<LayerInfo>();
-                                    }
-                                    newprog[dq_w_idx] = Ptr<LayerInfo>();
-                                    break;
-                                }
-                            }
-                        }
-                    }
-
+                // 7. DQ -> MatMul -> QL
                 int mm_layer_idx = -1;
                 MatMulLayer* mm = 0;
                 if (getQdqPatternContext<MatMulLayer>(layer_ptr, ninputs, inputs, producer_of,
-                                                      newprog, q_data_in, out_scale, out_zp,
+                                                      newprog, q_data_in, out_q,
                                                       mm_layer_idx, mm) &&
-                    mm->inputs.size() == 2) {
-                        const Arg mm_x = mm->inputs[0];
-                        const Arg mm_w = mm->inputs[1];
-                        int dq_x_idx = producer_of.at(mm_x.idx);
-                        int dq_w_idx = producer_of.at(mm_w.idx);
-                        DequantizeLinearLayer* dq_x = getLayer<DequantizeLinearLayer>(newprog, dq_x_idx);
-                        DequantizeLinearLayer* dq_w = getLayer<DequantizeLinearLayer>(newprog, dq_w_idx);
-                        float inp_sc = 0.f, out_sc = 0.f;
-                        int inp_zp = 0, out_zp_i = 0;
-                        int fc_out_type = !outputs.empty() ? netimpl->argData(outputs[0]).type : -1;
-                        if (fc_out_type < 0 && netimpl->isConstArg(inputs[2])) {
-                            const Mat& zp_t = netimpl->argTensor(inputs[2]);
-                            fc_out_type = !zp_t.empty() ? zp_t.type() : CV_8S;
-                        }
-                        const bool fc_out_int8 = (fc_out_type == CV_8S || fc_out_type == CV_8U);
-                        int fc_in_type = (dq_x && !dq_x->inputs.empty()) ? netimpl->argData(dq_x->inputs[0]).type : -1;
-                        if (fc_in_type < 0 && dq_x && dq_x->inputs.size() >= 3 &&
-                            netimpl->isConstArg(dq_x->inputs[2])) {
-                            const Mat& zp_t = netimpl->argTensor(dq_x->inputs[2]);
-                            fc_in_type = !zp_t.empty() ? zp_t.type() : CV_8S;
-                        }
-                        const bool fc_in_int8 = (fc_in_type == CV_8S || fc_in_type == CV_8U);
-                        if (dq_x && dq_w &&
-                            dq_x->inputs.size() >= 3 && dq_w->inputs.size() >= 3 &&
-                            areDqArgsConst(dq_x) && areDqArgsConst(dq_w) &&
-                            netimpl->isConstArg(dq_w->inputs[0]) &&
-                            fc_in_int8 && fc_out_int8 &&
-                            usecounts.at(mm_x.idx) == 1 && usecounts.at(mm_w.idx) == 1) {
-                            inp_sc = netimpl->argTensor(dq_x->inputs[1]).at<float>(0);
-                            const Mat& fc_zp_m = netimpl->argTensor(dq_x->inputs[2]);
+                    mm->inputs.size() == 2 &&
+                    tryFuseLinearQDQ(mm->name, mm_layer_idx, mm->inputs[0], mm->inputs[1], Arg(),
+                                     false, 1.f, 0.f, out_q, q_data_in, Arg(), -1,
+                                     producer_of, newprog, fused_out_dtypes,
+                                     fused_layer_idx, fused_inputs, removed_args)) {
+                    fused_out_dtype = out_q.dtype;
+                    break;
+                }
 
-                            inp_zp = fc_zp_m.depth() == CV_8U
-                                ? (int)fc_zp_m.at<uint8_t>(0) - 128
-                                : (int)fc_zp_m.at<int8_t>(0);
-                            out_sc = netimpl->argTensor(out_scale).at<float>(0);
-                            const Mat& fc_out_zp_m = netimpl->argTensor(out_zp);
-                            out_zp_i = fc_out_zp_m.depth() == CV_8U
-                                ? (int)fc_out_zp_m.at<uint8_t>(0) - 128
-                                : (int)fc_out_zp_m.at<int8_t>(0);
-                            if (!(inp_sc > 0.f && out_sc > 0.f))
-                                break;
-                            Mat w_q = netimpl->argTensor(dq_w->inputs[0]);
-                            Mat w_sc_m = netimpl->argTensor(dq_w->inputs[1]);
-                            Mat w_zp_m = netimpl->argTensor(dq_w->inputs[2]);
-                            if (!w_q.empty() && w_q.depth() == CV_8S && w_q.dims == 2) {
-                                bool all_wzp_zero = true;
-                                for (size_t t = 0; all_wzp_zero && t < w_zp_m.total(); t++) {
-                                    int wz = w_zp_m.depth() == CV_8S ? (int)w_zp_m.at<int8_t>((int)t)
-                                                                     : (int)w_zp_m.at<uint8_t>((int)t);
-                                    if (wz != 0) all_wzp_zero = false;
-                                }
-                                if (all_wzp_zero) {
-                                    Mat weights = w_q.t();
-                                    int outCn = weights.size[0];
-                                    Mat wt_sc = (w_sc_m.total() == (size_t)outCn)
-                                              ? w_sc_m.reshape(1, 1)
-                                              : Mat(1, outCn, CV_32F, Scalar(w_sc_m.at<float>(0))).clone();
-                                    bool per_channel = w_sc_m.total() == (size_t)outCn;
-                                    Mat bias(1, outCn, CV_32S);
-                                    Mat outputMultiplier(1, outCn, CV_32F);
-                                    for (int ioc = 0; ioc < outCn; ioc++) {
-                                        bias.at<int>(ioc) = -inp_zp * (int)cv::sum(weights.row(ioc))[0];
-                                        outputMultiplier.at<float>(ioc) = (inp_sc * wt_sc.at<float>(ioc)) / out_sc;
-                                    }
-                                    int firstInpDims = (int)netimpl->argData(mm_x).shape.size();
-
-                                    MatMulInt8Params fp;
-                                    fp.name = mm->name;
-                                    fp.num_output = outCn;
-                                    fp.inp_dims = firstInpDims;
-                                    fp.input_sc = inp_sc;
-                                    fp.input_zp = inp_zp;
-                                    fp.output_sc = out_sc;
-                                    fp.output_zp = out_zp_i;
-                                    fp.output_type = fc_out_type;
-                                    fp.per_channel = per_channel;
-                                    fp.weights = weights;
-                                    fp.bias = bias;
-                                    fp.outputMultiplier = outputMultiplier;
-                                    Ptr<MatMulInt8Layer> mmInt8 = MatMulInt8Layer::create(fp);
-                                    mmInt8->netimpl = netimpl;
-                                    fused_layer_idx = mm_layer_idx;
-                                    newprog[mm_layer_idx] = mmInt8;
-                                    fused_inputs.assign(1, dq_x->inputs[0]);
-                                    removed_args.push_back(q_data_in);
-                                    removed_args.push_back(mm_x);
-                                    removed_args.push_back(mm_w);
-                                    newprog[dq_x_idx] = Ptr<LayerInfo>();
-                                    newprog[dq_w_idx] = Ptr<LayerInfo>();
-                                    break;
-                                }
-                            }
-                        }
-                    }
-
+                // 8. DQ -> MatMul + Add -> QL
                 int add_bias_idx = -1;
                 NaryEltwiseLayer* add_bias = 0;
                 if (getQdqPatternContext<NaryEltwiseLayer>(layer_ptr, ninputs, inputs, producer_of,
-                                                            newprog, q_data_in, out_scale, out_zp,
+                                                            newprog, q_data_in, out_q,
                                                             add_bias_idx, add_bias) &&
-                    add_bias && add_bias->inputs.size() == 2) {
+                    (add_bias->op == NaryEltwiseLayer::OPERATION::ADD ||
+                     add_bias->op == NaryEltwiseLayer::OPERATION::SUM) &&
+                    add_bias->inputs.size() == 2) {
                     int mm_inp_k = -1;
                     int bias_inp_k = -1;
                     MatMulLayer* mm2 = nullptr;
@@ -783,368 +1022,140 @@ struct ModelFusionQDQ
                     for (int k = 0; k < 2; k++) {
                         int prod_idx = producer_of.at(add_bias->inputs[k].idx);
                         MatMulLayer* candidate = getLayer<MatMulLayer>(newprog, prod_idx);
-                        if (candidate && candidate->inputs.size() == 2) {
+                        if (candidate && candidate->inputs.size() == 2 && mm2 == nullptr) {
                             mm_inp_k = k;
                             mm2 = candidate;
                             mm2_idx = prod_idx;
-                        } else if (netimpl->isConstArg(add_bias->inputs[k])) {
+                        } else {
                             bias_inp_k = k;
                         }
                     }
-                    if (mm2 && bias_inp_k >= 0 && mm_inp_k >= 0 &&
-                        usecounts.at(add_bias->inputs[mm_inp_k].idx) == 1) {
-                        const Arg mm_x = mm2->inputs[0];
-                        const Arg mm_w = mm2->inputs[1];
-                        int dq_x_idx = producer_of.at(mm_x.idx);
-                        int dq_w_idx = producer_of.at(mm_w.idx);
-                        DequantizeLinearLayer* dq_x = getLayer<DequantizeLinearLayer>(newprog, dq_x_idx);
-                        DequantizeLinearLayer* dq_w = getLayer<DequantizeLinearLayer>(newprog, dq_w_idx);
-                        int fc_out_type = !outputs.empty() ? netimpl->argData(outputs[0]).type : -1;
-                        if (fc_out_type < 0 && netimpl->isConstArg(inputs[2])) {
-                            const Mat& zp_t = netimpl->argTensor(inputs[2]);
-                            fc_out_type = !zp_t.empty() ? zp_t.type() : CV_8S;
-                        }
-                        const bool fc_out_int8 = (fc_out_type == CV_8S || fc_out_type == CV_8U);
-                        int fc_in_type = (dq_x && !dq_x->inputs.empty()) ? netimpl->argData(dq_x->inputs[0]).type : -1;
-                        if (fc_in_type < 0 && dq_x && dq_x->inputs.size() >= 3 &&
-                            netimpl->isConstArg(dq_x->inputs[2])) {
-                            const Mat& zp_t = netimpl->argTensor(dq_x->inputs[2]);
-                            fc_in_type = !zp_t.empty() ? zp_t.type() : CV_8S;
-                        }
-                        const bool fc_in_int8 = (fc_in_type == CV_8S || fc_in_type == CV_8U);
-                        if (dq_x && dq_w &&
-                            dq_x->inputs.size() >= 3 && dq_w->inputs.size() >= 3 &&
-                            areDqArgsConst(dq_x) && areDqArgsConst(dq_w) &&
-                            netimpl->isConstArg(dq_w->inputs[0]) &&
-                            fc_in_int8 && fc_out_int8 &&
-                            usecounts.at(mm_x.idx) == 1 && usecounts.at(mm_w.idx) == 1) {
-                            float inp_sc = netimpl->argTensor(dq_x->inputs[1]).at<float>(0);
-                            const Mat& fc_zp_m = netimpl->argTensor(dq_x->inputs[2]);
-                            int inp_zp = fc_zp_m.depth() == CV_8U
-                                ? (int)fc_zp_m.at<uint8_t>(0) - 128
-                                : (int)fc_zp_m.at<int8_t>(0);
-                            float out_sc_val = netimpl->argTensor(out_scale).at<float>(0);
-                            const Mat& fc_out_zp_m = netimpl->argTensor(out_zp);
-                            int out_zp_i = fc_out_zp_m.depth() == CV_8U
-                                ? (int)fc_out_zp_m.at<uint8_t>(0) - 128
-                                : (int)fc_out_zp_m.at<int8_t>(0);
-                            if (inp_sc > 0.f && out_sc_val > 0.f) {
-                                Mat w_q = netimpl->argTensor(dq_w->inputs[0]);
-                                Mat w_sc_m = netimpl->argTensor(dq_w->inputs[1]);
-                                Mat w_zp_m = netimpl->argTensor(dq_w->inputs[2]);
-                                if (!w_q.empty() && w_q.depth() == CV_8S && w_q.dims == 2) {
-                                    bool all_wzp_zero = true;
-                                    for (size_t t = 0; all_wzp_zero && t < w_zp_m.total(); t++) {
-                                        int wz = w_zp_m.depth() == CV_8S ? (int)w_zp_m.at<int8_t>((int)t)
-                                                                            : (int)w_zp_m.at<uint8_t>((int)t);
-                                        if (wz != 0) all_wzp_zero = false;
-                                    }
-                                    if (all_wzp_zero) {
-                                        Mat weights = w_q.t();
-                                        int outCn = weights.size[0];
-                                        Mat wt_sc = (w_sc_m.total() == (size_t)outCn)
-                                                    ? w_sc_m.reshape(1, 1)
-                                                    : Mat(1, outCn, CV_32F, Scalar(w_sc_m.at<float>(0))).clone();
-                                        bool per_channel = w_sc_m.total() == (size_t)outCn;
-
-                                        // Fuse the float bias into int32 bias
-                                        Mat float_bias = netimpl->argTensor(add_bias->inputs[bias_inp_k]);
-                                        Mat bias(1, outCn, CV_32S);
-                                        Mat outputMultiplier(1, outCn, CV_32F);
-                                        bool biasOk = (float_bias.total() == (size_t)outCn);
-                                        for (int ioc = 0; ioc < outCn && biasOk; ioc++) {
-                                            float denom = inp_sc * wt_sc.at<float>(ioc);
-                                            if (std::abs(denom) < 1e-12f) { biasOk = false; break; }
-                                            float b_val = 0.f;
-                                            if (float_bias.depth() == CV_32F)
-                                                b_val = float_bias.at<float>(ioc);
-                                            else if (float_bias.depth() == CV_64F)
-                                                b_val = (float)float_bias.at<double>(ioc);
-                                            bias.at<int>(ioc) = cvRound(b_val / denom) - inp_zp * (int)cv::sum(weights.row(ioc))[0];
-                                            outputMultiplier.at<float>(ioc) = denom / out_sc_val;
-                                        }
-                                        if (biasOk) {
-                                            int firstInpDims = (int)netimpl->argData(mm_x).shape.size();
-
-                                            MatMulInt8Params fp2;
-                                            fp2.name = mm2->name;
-                                            fp2.num_output = outCn;
-                                            fp2.inp_dims = firstInpDims;
-                                            fp2.input_sc = inp_sc;
-                                            fp2.input_zp = inp_zp;
-                                            fp2.output_sc = out_sc_val;
-                                            fp2.output_zp = out_zp_i;
-                                            fp2.output_type = fc_out_type;
-                                            fp2.per_channel = per_channel;
-                                            fp2.weights = weights;
-                                            fp2.bias = bias;
-                                            fp2.outputMultiplier = outputMultiplier;
-                                            Ptr<MatMulInt8Layer> mmInt8 = MatMulInt8Layer::create(fp2);
-                                            mmInt8->netimpl = netimpl;
-                                            fused_layer_idx = add_bias_idx;
-                                            newprog[add_bias_idx] = mmInt8;
-                                            fused_inputs.assign(1, dq_x->inputs[0]);
-                                            removed_args.push_back(q_data_in);
-                                            removed_args.push_back(add_bias->inputs[mm_inp_k]); // matmul out
-                                            removed_args.push_back(mm_x);
-                                            removed_args.push_back(mm_w);
-                                            newprog[mm2_idx] = Ptr<LayerInfo>();
-                                            newprog[dq_x_idx] = Ptr<LayerInfo>();
-                                            newprog[dq_w_idx] = Ptr<LayerInfo>();
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                    if (mm2 && mm_inp_k >= 0 && bias_inp_k >= 0 &&
+                        usecounts.at(add_bias->inputs[mm_inp_k].idx) == 1 &&
+                        tryFuseLinearQDQ(mm2->name, add_bias_idx, mm2->inputs[0], mm2->inputs[1],
+                                         add_bias->inputs[bias_inp_k], false, 1.f, 1.f, out_q,
+                                         q_data_in, add_bias->inputs[mm_inp_k], mm2_idx,
+                                         producer_of, newprog, fused_out_dtypes,
+                                         fused_layer_idx, fused_inputs, removed_args)) {
+                        fused_out_dtype = out_q.dtype;
+                        break;
                     }
                 }
 
-                // fuse DequantizeLinear -> Gemm -> QuantizeLinear into MatMulInt8
-                // Gemm: Y = alpha * A @ B + beta * C (with optional transA/transB)
-                {
-                    int gemm_layer_idx = -1;
-                    GemmLayer* gemm = 0;
-                    if (getQdqPatternContext<GemmLayer>(layer_ptr, ninputs, inputs, producer_of,
-                                                        newprog, q_data_in, out_scale, out_zp,
-                                                        gemm_layer_idx, gemm) &&
-                        gemm->inputs.size() >= 2 && !gemm->trans_a) {
-                        // Gemm inputs: A, B, [C]
-                        const Arg gemm_a = gemm->inputs[0];
-                        const Arg gemm_b = gemm->inputs[1];
-                        int dq_a_idx = producer_of.at(gemm_a.idx);
-                        int dq_b_idx = producer_of.at(gemm_b.idx);
-                        DequantizeLinearLayer* dq_a = getLayer<DequantizeLinearLayer>(newprog, dq_a_idx);
-                        DequantizeLinearLayer* dq_b = getLayer<DequantizeLinearLayer>(newprog, dq_b_idx);
-
-                        int g_out_type = !outputs.empty() ? netimpl->argData(outputs[0]).type : -1;
-                        if (g_out_type < 0 && netimpl->isConstArg(inputs[2])) {
-                            const Mat& zp_t = netimpl->argTensor(inputs[2]);
-                            g_out_type = !zp_t.empty() ? zp_t.type() : CV_8S;
-                        }
-                        const bool g_out_int8 = (g_out_type == CV_8S || g_out_type == CV_8U);
-                        int g_in_type = (dq_a && !dq_a->inputs.empty()) ? netimpl->argData(dq_a->inputs[0]).type : -1;
-                        if (g_in_type < 0 && dq_a && dq_a->inputs.size() >= 3 &&
-                            netimpl->isConstArg(dq_a->inputs[2])) {
-                            const Mat& zp_t = netimpl->argTensor(dq_a->inputs[2]);
-                            g_in_type = !zp_t.empty() ? zp_t.type() : CV_8S;
-                        }
-                        const bool g_in_int8 = (g_in_type == CV_8S || g_in_type == CV_8U);
-
-                        if (dq_a && dq_b &&
-                            dq_a->inputs.size() >= 3 && dq_b->inputs.size() >= 3 &&
-                            areDqArgsConst(dq_a) && areDqArgsConst(dq_b) &&
-                            netimpl->isConstArg(dq_b->inputs[0]) &&
-                            g_in_int8 && g_out_int8 &&
-                            usecounts.at(gemm_a.idx) == 1 && usecounts.at(gemm_b.idx) == 1) {
-                            float inp_sc = netimpl->argTensor(dq_a->inputs[1]).at<float>(0);
-                            const Mat& g_zp_m = netimpl->argTensor(dq_a->inputs[2]);
-                            int inp_zp = g_zp_m.depth() == CV_8U
-                                ? (int)g_zp_m.at<uint8_t>(0) - 128
-                                : (int)g_zp_m.at<int8_t>(0);
-                            float out_sc_val = netimpl->argTensor(out_scale).at<float>(0);
-                            const Mat& g_out_zp_m = netimpl->argTensor(out_zp);
-                            int out_zp_i = g_out_zp_m.depth() == CV_8U
-                                ? (int)g_out_zp_m.at<uint8_t>(0) - 128
-                                : (int)g_out_zp_m.at<int8_t>(0);
-                            if (inp_sc > 0.f && out_sc_val > 0.f) {
-                                Mat w_q = netimpl->argTensor(dq_b->inputs[0]);
-                                Mat w_sc_m = netimpl->argTensor(dq_b->inputs[1]);
-                                Mat w_zp_m = netimpl->argTensor(dq_b->inputs[2]);
-                                if (!w_q.empty() && w_q.depth() == CV_8S && w_q.dims == 2) {
-                                    bool all_wzp_zero = true;
-                                    for (size_t t = 0; all_wzp_zero && t < w_zp_m.total(); t++) {
-                                        int wz = w_zp_m.depth() == CV_8S ? (int)w_zp_m.at<int8_t>((int)t)
-                                                                         : (int)w_zp_m.at<uint8_t>((int)t);
-                                        if (wz != 0) all_wzp_zero = false;
-                                    }
-                                    if (all_wzp_zero) {
-                                        // Apply Gemm's transB: if transB, weights are already [N, K],
-                                        // otherwise [K, N] and we need to transpose.
-                                        Mat weights = gemm->trans_b ? w_q : w_q.t();
-                                        int outCn = weights.size[0];
-                                        float alpha_val = gemm->alpha;
-
-                                        Mat wt_sc = (w_sc_m.total() == (size_t)outCn)
-                                                  ? w_sc_m.reshape(1, 1)
-                                                  : Mat(1, outCn, CV_32F, Scalar(w_sc_m.at<float>(0))).clone();
-                                        bool per_channel = w_sc_m.total() == (size_t)outCn;
-
-                                        // Fuse optional bias (C input of Gemm)
-                                        Mat float_bias;
-                                        if (gemm->inputs.size() >= 3)
-                                            float_bias = netimpl->argTensor(gemm->inputs[2]);
-
-                                        Mat bias(1, outCn, CV_32S);
-                                        Mat outputMult(1, outCn, CV_32F);
-                                        bool biasOk = true;
-                                        for (int ioc = 0; ioc < outCn && biasOk; ioc++) {
-                                            float denom = alpha_val * inp_sc * wt_sc.at<float>(ioc);
-                                            if (std::abs(denom) < 1e-12f) { biasOk = false; break; }
-                                            int zp_correction = -inp_zp * (int)cv::sum(weights.row(ioc))[0];
-                                            if (!float_bias.empty() && float_bias.total() == (size_t)outCn) {
-                                                float b_val = 0.f;
-                                                if (float_bias.depth() == CV_32F)
-                                                    b_val = float_bias.at<float>(ioc);
-                                                else if (float_bias.depth() == CV_64F)
-                                                    b_val = (float)float_bias.at<double>(ioc);
-                                                bias.at<int>(ioc) = cvRound(gemm->beta * b_val / denom) + zp_correction;
-                                            } else {
-                                                bias.at<int>(ioc) = zp_correction;
-                                            }
-                                            outputMult.at<float>(ioc) = denom / out_sc_val;
-                                        }
-                                        if (biasOk) {
-                                            int firstInpDims = (int)netimpl->argData(gemm_a).shape.size();
-
-                                            MatMulInt8Params gp;
-                                            gp.name = gemm->name;
-                                            gp.num_output = outCn;
-                                            gp.inp_dims = firstInpDims;
-                                            gp.input_sc = inp_sc;
-                                            gp.input_zp = inp_zp;
-                                            gp.output_sc = out_sc_val;
-                                            gp.output_zp = out_zp_i;
-                                            gp.output_type = g_out_type;
-                                            gp.per_channel = per_channel;
-                                            gp.weights = weights;
-                                            gp.bias = bias;
-                                            gp.outputMultiplier = outputMult;
-                                            Ptr<MatMulInt8Layer> gemmInt8 = MatMulInt8Layer::create(gp);
-                                            gemmInt8->netimpl = netimpl;
-                                            fused_layer_idx = gemm_layer_idx;
-                                            newprog[gemm_layer_idx] = gemmInt8;
-                                            fused_inputs.assign(1, dq_a->inputs[0]);
-                                            removed_args.push_back(q_data_in);
-                                            removed_args.push_back(gemm_a);
-                                            removed_args.push_back(gemm_b);
-                                            newprog[dq_a_idx] = Ptr<LayerInfo>();
-                                            newprog[dq_b_idx] = Ptr<LayerInfo>();
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                // 9. DQ -> Gemm -> QL
+                int gemm_layer_idx = -1;
+                GemmLayer* gemm = 0;
+                if (getQdqPatternContext<GemmLayer>(layer_ptr, ninputs, inputs, producer_of,
+                                                    newprog, q_data_in, out_q,
+                                                    gemm_layer_idx, gemm) &&
+                    gemm->inputs.size() >= 2 && !gemm->trans_a) {
+                    Arg bias_arg = gemm->inputs.size() >= 3 ? gemm->inputs[2] : Arg();
+                    if (tryFuseLinearQDQ(gemm->name, gemm_layer_idx, gemm->inputs[0], gemm->inputs[1],
+                                         bias_arg, gemm->trans_b, gemm->alpha, gemm->beta, out_q,
+                                         q_data_in, Arg(), -1, producer_of, newprog, fused_out_dtypes,
+                                         fused_layer_idx, fused_inputs, removed_args)) {
+                        fused_out_dtype = out_q.dtype;
+                        break;
                     }
                 }
 
-                // Fuse DQ -> MaxPool -> QL into Pool2Int8 when scales/zps match.
-                {
+                // 10. DQ -> MaxPool -> QL
                 int pool_layer_idx = -1;
                 MaxPoolLayer* maxpool = 0;
                 if (getQdqPatternContext<MaxPoolLayer>(layer_ptr, ninputs, inputs, producer_of,
-                                                       newprog, q_data_in, out_scale, out_zp,
+                                                       newprog, q_data_in, out_q,
                                                        pool_layer_idx, maxpool) &&
                     maxpool->inputs.size() == 1) {
-                        Arg pool_in = maxpool->inputs[0];
-                        int dq_idx = producer_of.at(pool_in.idx);
-                        DequantizeLinearLayer* dq = getLayer<DequantizeLinearLayer>(newprog, dq_idx);
-                        const int pool_out_zp_type = netimpl->argData(out_zp).type;
-                        const bool pool_out_int8 = (pool_out_zp_type == CV_8S || pool_out_zp_type == CV_8U);
-                        const int pool_in_type = (dq && dq->inputs.size() >= 3 && netimpl->isConstArg(dq->inputs[2]))
-                            ? netimpl->argData(dq->inputs[2]).type
-                            : ((dq && !dq->inputs.empty()) ? netimpl->argData(dq->inputs[0]).type : -1);
-                        const bool pool_in_int8 = (pool_in_type == CV_8S || pool_in_type == CV_8U);
-                        if (dq && dq->inputs.size() >= 3 &&
-                            areDqArgsConst(dq) &&
-                            pool_in_int8 && pool_out_int8 &&
-                            usecounts.at(pool_in.idx) == 1) {
-                            float inp_sc = netimpl->argTensor(dq->inputs[1]).at<float>(0);
-                            const Mat& pool_zp_m = netimpl->argTensor(dq->inputs[2]);
-                            int inp_zp = pool_zp_m.depth() == CV_8U
-                                ? (int)pool_zp_m.at<uint8_t>(0)
-                                : (int)pool_zp_m.at<int8_t>(0);
-                            float out_sc = netimpl->argTensor(out_scale).at<float>(0);
-                            const Mat& pool_out_zp_m = netimpl->argTensor(out_zp);
-                            int out_zp_i = pool_out_zp_m.depth() == CV_8U
-                                ? (int)pool_out_zp_m.at<uint8_t>(0)
-                                : (int)pool_out_zp_m.at<int8_t>(0);
-                            if (std::abs(inp_sc - out_sc) < 1e-6f && inp_zp == out_zp_i) {
-                                Pool2Int8Params p;
-                                p.name = maxpool->name;
-                                p.kernel_shape = maxpool->kernel_shape;
-                                p.strides = maxpool->strides;
-                                p.pads = maxpool->pads;
-                                p.auto_pad = maxpool->auto_pad;
-                                p.ceil_mode = maxpool->ceil_mode;
-                                p.is_global_pooling = false;
-                                p.is_max_pool = true;
-                                p.input_sc = inp_sc;
-                                p.input_zp = inp_zp;
-                                p.output_sc = out_sc;
-                                p.output_zp = out_zp_i;
-                                Ptr<Pool2Int8Layer> poolInt8 = Pool2Int8Layer::create(p);
-                                poolInt8->netimpl = netimpl;
-                                fused_layer_idx = pool_layer_idx;
-                                newprog[pool_layer_idx] = poolInt8;
-                                fused_inputs.assign(1, dq->inputs[0]);
+                    Arg pool_in = maxpool->inputs[0];
+                    int dq_idx = producer_of.at(pool_in.idx);
+                    DequantizeLinearLayer* dq = getLayer<DequantizeLinearLayer>(newprog, dq_idx);
+                    if (dq && usecounts.at(pool_in.idx) == 1) {
+                        QParam in_q = extractDqQParam(dq, producer_of, newprog, fused_out_dtypes);
+                        if (in_q.matchesSameQuant(out_q)) {
+                            Pool2Int8Params p;
+                            p.name = maxpool->name;
+                            p.kernel_shape = maxpool->kernel_shape;
+                            p.strides = maxpool->strides;
+                            p.pads = maxpool->pads;
+                            p.auto_pad = maxpool->auto_pad;
+                            p.ceil_mode = maxpool->ceil_mode;
+                            p.is_global_pooling = false;
+                            p.is_max_pool = true;
+                            p.input_sc = in_q.scale;
+                            p.input_zp = in_q.zp;
+                            p.output_sc = out_q.scale;
+                            p.output_zp = out_q.zp;
+                            Ptr<Pool2Int8Layer> poolInt8 = Pool2Int8Layer::create(p);
+                            poolInt8->netimpl = netimpl;
+                            fused_layer_idx = pool_layer_idx;
+                            newprog[pool_layer_idx] = poolInt8;
+                            fused_inputs.assign(1, dq->inputs[0]);
+                            removed_args.push_back(q_data_in);
+                            removed_args.push_back(pool_in);
+                            newprog[dq_idx] = Ptr<LayerInfo>();
+                            fused_out_dtype = out_q.dtype;
+                            break;
+                        }
+                    }
+                }
+
+                // 11. DQ -> DataShuffling / Concat -> QL
+                {
+                    int shuffle_idx = -1;
+                    Layer* shuffle_layer = 0;
+                    if (getQdqPatternContext<Layer>(layer_ptr, ninputs, inputs, producer_of,
+                                                    newprog, q_data_in, out_q,
+                                                    shuffle_idx, shuffle_layer) &&
+                        shuffle_layer->isDataShuffling() && !shuffle_layer->inputs.empty()) {
+                        if (dynamic_cast<ConcatLayer*>(shuffle_layer)) {
+                            std::vector<int> dq_indices;
+                            std::vector<Arg> concat_inps;
+                            bool all_ok = true;
+                            for (const Arg& c_inp : shuffle_layer->inputs) {
+                                int dq_idx = producer_of.at(c_inp.idx);
+                                DequantizeLinearLayer* dq = getLayer<DequantizeLinearLayer>(newprog, dq_idx);
+                                if (!dq || usecounts.at(c_inp.idx) != 1 ||
+                                    !extractDqQParam(dq, producer_of, newprog, fused_out_dtypes).matchesSameQuant(out_q)) {
+                                    all_ok = false;
+                                    break;
+                                }
+                                dq_indices.push_back(dq_idx);
+                                concat_inps.push_back(dq->inputs[0]);
+                            }
+                            if (all_ok) {
+                                fused_layer_idx = shuffle_idx;
+                                fused_inputs.swap(concat_inps);
                                 removed_args.push_back(q_data_in);
-                                removed_args.push_back(pool_in);
+                                for (const Arg& c_inp : shuffle_layer->inputs)
+                                    removed_args.push_back(c_inp);
+                                for (int dq_idx : dq_indices)
+                                    newprog[dq_idx] = Ptr<LayerInfo>();
+                                fused_out_dtype = out_q.dtype;
+                                break;
+                            }
+                        } else {
+                            Arg shuffle_inp = shuffle_layer->inputs[0];
+                            int dq_idx = producer_of.at(shuffle_inp.idx);
+                            DequantizeLinearLayer* dq = getLayer<DequantizeLinearLayer>(newprog, dq_idx);
+                            if (dq && usecounts.at(shuffle_inp.idx) == 1 &&
+                                extractDqQParam(dq, producer_of, newprog, fused_out_dtypes).matchesSameQuant(out_q)) {
+                                fused_layer_idx = shuffle_idx;
+                                fused_inputs.assign(1, dq->inputs[0]);
+                                for (size_t si = 1; si < shuffle_layer->inputs.size(); si++)
+                                    fused_inputs.push_back(shuffle_layer->inputs[si]);
+                                removed_args.push_back(q_data_in);
+                                removed_args.push_back(shuffle_inp);
                                 newprog[dq_idx] = Ptr<LayerInfo>();
+                                fused_out_dtype = out_q.dtype;
                                 break;
                             }
                         }
                     }
                 }
 
-                // fuse DequantizeLinear -> DataShuffling/MaxPool -> QuantizeLinear
-                // when DQ and Q have same scale/zp, the op can work directly on int8 data.
-                // Uses Layer::isDataShuffling() to identify eligible layers.
-                {
-                    QuantizeLinearLayer* ql_shuffle = dynamic_cast<QuantizeLinearLayer*>(layer_ptr);
-                    if (ql_shuffle && ninputs == 3 && usecounts.at(inputs[0].idx) == 1) {
-                        Arg ql_data = inputs[0];
-                        Arg ql_scale = inputs[1];
-                        Arg ql_zp = inputs[2];
-                        int shuffle_idx = producer_of.at(ql_data.idx);
-                        Layer* shuffle_layer = (shuffle_idx >= 0 && !newprog[shuffle_idx].empty())
-                            ? (Layer*)newprog[shuffle_idx].get() : nullptr;
-
-                        bool is_shuffle = shuffle_layer && shuffle_layer->isDataShuffling();
-
-                        if (is_shuffle && shuffle_layer->inputs.size() >= 1 &&
-                            usecounts.at(ql_data.idx) == 1) {
-                            Arg shuffle_inp = shuffle_layer->inputs[0];
-                            int dq_idx = producer_of.at(shuffle_inp.idx);
-                            DequantizeLinearLayer* dq = getLayer<DequantizeLinearLayer>(newprog, dq_idx);
-
-                            if (dq && dq->inputs.size() >= 3 &&
-                                usecounts.at(shuffle_inp.idx) == 1) {
-                                float dq_sc = netimpl->argTensor(dq->inputs[1]).at<float>(0);
-                                float q_sc = netimpl->argTensor(ql_scale).at<float>(0);
-                                const Mat& dq_zp_m = netimpl->argTensor(dq->inputs[2]);
-                                const Mat& q_zp_m = netimpl->argTensor(ql_zp);
-
-                                int dq_zp = dq_zp_m.depth() == CV_8U
-                                    ? (int)dq_zp_m.at<uint8_t>(0) : (int)dq_zp_m.at<int8_t>(0);
-                                int q_zp = q_zp_m.depth() == CV_8U
-                                    ? (int)q_zp_m.at<uint8_t>(0) : (int)q_zp_m.at<int8_t>(0);
-
-                                int in_type = netimpl->argData(dq->inputs[0]).type;
-                                int out_type = !outputs.empty() ? netimpl->argData(outputs[0]).type : -1;
-                                bool in_int8 = (in_type == CV_8S || in_type == CV_8U);
-                                bool out_int8 = (out_type == CV_8S || out_type == CV_8U);
-
-                                if (in_int8 && out_int8 &&
-                                    std::abs(dq_sc - q_sc) < 1e-6f && dq_zp == q_zp) {
-                                    fused_layer_idx = shuffle_idx;
-                                    fused_inputs.assign(1, dq->inputs[0]);
-                                    for (size_t si = 1; si < shuffle_layer->inputs.size(); si++)
-                                        fused_inputs.push_back(shuffle_layer->inputs[si]);
-                                    removed_args.push_back(ql_data);
-                                    removed_args.push_back(shuffle_inp);
-                                    newprog[dq_idx] = Ptr<LayerInfo>();
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
-
+                // 12. Fuse adjacent INT8 activation LUT into producer INT8 layer.
                 ActivationLayerInt8* activ_int8 = dynamic_cast<ActivationLayerInt8*>(layer_ptr);
-                if (activ_int8 && ninputs == 1 &&
-                    usecounts.at(inputs[0].idx) == 1) {
+                if (activ_int8 && ninputs == 1 && usecounts.at(inputs[0].idx) == 1) {
                     Arg activ_inp = inputs[0];
                     int producer_idx = producer_of.at(activ_inp.idx);
                     if (producer_idx >= 0 && !newprog[producer_idx].empty()) {
@@ -1154,7 +1165,9 @@ struct ModelFusionQDQ
                         if (producer_layer &&
                             getInt8OutputParams(producer_layer, prod_sc, prod_zp) &&
                             prod_sc == activ_int8->input_sc &&
-                            prod_zp == activ_int8->input_zp) {
+                            prod_zp == activ_int8->input_zp &&
+                            activ_int8->output_sc == activ_int8->input_sc &&
+                            activ_int8->output_zp == activ_int8->input_zp) {
                             Ptr<ActivationLayer> activ_layer = layer.dynamicCast<ActivationLayer>();
                             if (producer_layer->setActivation(activ_layer)) {
                                 setInt8OutputParams(producer_layer,
@@ -1162,6 +1175,7 @@ struct ModelFusionQDQ
                                                     activ_int8->output_zp);
                                 fused_layer_idx = producer_idx;
                                 removed_args.push_back(activ_inp);
+                                fused_out_dtype = resolveArgDtype(activ_inp, producer_of, newprog, fused_out_dtypes);
                                 break;
                             }
                         }
@@ -1173,25 +1187,27 @@ struct ModelFusionQDQ
             if (fused_layer_idx >= 0) {
                 modified = true;
                 Layer* fused_layer = (Layer*)newprog[fused_layer_idx].get();
-                const std::vector<Arg>& final_outputs = override_outputs.empty() ? outputs : override_outputs;
-                fused_layer->outputs = final_outputs;
+                fused_layer->outputs = outputs;
                 if (!fused_inputs.empty())
                     fused_layer->inputs = fused_inputs;
-                for (const Arg& new_out: final_outputs)
+                for (const Arg& new_out : outputs) {
                     producer_of[new_out.idx] = fused_layer_idx;
-                for (const Arg& old_out: removed_args) {
+                    if (fused_out_dtype >= 0)
+                        fused_out_dtypes[new_out.idx] = fused_out_dtype;
+                }
+                for (const Arg& old_out : removed_args) {
                     usecounts.at(old_out.idx) = 0;
                     producer_of.at(old_out.idx) = -1;
                 }
             } else {
-                for (auto out: outputs)
+                for (auto out : outputs)
                     producer_of[out.idx] = (int)newprog.size();
                 newprog.push_back(layer);
             }
         }
 
-        for (size_t j = 0; j < newprog.size(); j++)
-        {
+        // Convert bare MaxPool operating directly on INT8 data into Pool2Int8.
+        for (size_t j = 0; j < newprog.size(); j++) {
             if (newprog[j].empty()) continue;
             MaxPoolLayer* maxpool = dynamic_cast<MaxPoolLayer*>(newprog[j].get());
             if (!maxpool || maxpool->inputs.size() != 1)
@@ -1221,16 +1237,9 @@ struct ModelFusionQDQ
                 if (l->inputs.empty()) { ql = nullptr; break; }
                 cur = producer_of.at(l->inputs[0].idx);
             }
-            if (!ql || ql->inputs.size() < 2 ||
-                !netimpl->isConstArg(ql->inputs[1]) ||
-                (ql->inputs.size() >= 3 && !netimpl->isConstArg(ql->inputs[2])))
+            QParam inp_q = extractQlQParam(ql);
+            if (!inp_q.valid)
                 continue;
-
-            float inp_sc = netimpl->argTensor(ql->inputs[1]).at<float>(0);
-            const Mat& inp_zp_m = ql->inputs.size() >= 3 ? netimpl->argTensor(ql->inputs[2]) : Mat();
-            int inp_zp = inp_zp_m.empty() ? 0 :
-                inp_zp_m.depth() == CV_8U ? (int)inp_zp_m.at<uint8_t>(0) :
-                (int)inp_zp_m.at<int8_t>(0);
 
             Pool2Int8Params p;
             p.name = maxpool->name;
@@ -1241,10 +1250,10 @@ struct ModelFusionQDQ
             p.auto_pad = maxpool->auto_pad;
             p.ceil_mode = maxpool->ceil_mode;
             p.is_max_pool = true;
-            p.input_sc = inp_sc;
-            p.input_zp = inp_zp;
-            p.output_sc = inp_sc;
-            p.output_zp = inp_zp;
+            p.input_sc = inp_q.scale;
+            p.input_zp = inp_q.zp;
+            p.output_sc = inp_q.scale;
+            p.output_zp = inp_q.zp;
             Ptr<Pool2Int8Layer> poolInt8 = Pool2Int8Layer::create(p);
             poolInt8->netimpl = netimpl;
             poolInt8->inputs = maxpool->inputs;
@@ -1254,15 +1263,13 @@ struct ModelFusionQDQ
         }
 
         // Fuse input QuantizeLinear into the first Conv2Int8 (float_input=true).
-        for (size_t j = 0; j < newprog.size(); j++)
-        {
+        for (size_t j = 0; j < newprog.size(); j++) {
             if (newprog[j].empty()) continue;
             Conv2Int8Layer* conv = dynamic_cast<Conv2Int8Layer*>(newprog[j].get());
             if (!conv || conv->inputs.empty() || conv->float_input || conv->int32_output)
                 continue;
 
             Arg conv_in0 = conv->inputs[0];
-
             size_t ql_idx = newprog.size();
             for (size_t k = 0; k < j; k++) {
                 if (newprog[k].empty()) continue;
@@ -1276,23 +1283,29 @@ struct ModelFusionQDQ
             }
             if (ql_idx >= newprog.size()) continue;
             QuantizeLinearLayer* ql = dynamic_cast<QuantizeLinearLayer*>(newprog[ql_idx].get());
-
-            if (ql->inputs.size() < 2) continue;
+            QParam ql_q = extractQlQParam(ql);
+            if (!ql_q.valid) continue;
             const Arg& ql_data = ql->inputs[0];
             if (netimpl->argKind(ql_data) != DNN_ARG_INPUT) continue;
+
+            if (ql_q.zp != conv->input_zp ||
+                std::abs(ql_q.scale - conv->input_sc) > 1e-6f * std::max(ql_q.scale, conv->input_sc))
+                continue;
+            if (!conv->outputs.empty()) {
+                auto dt_it = fused_out_dtypes.find(conv->outputs[0].idx);
+                if (dt_it != fused_out_dtypes.end() && ql_q.dtype != dt_it->second)
+                    continue;
+            }
+
             int ql_out_uc = 0;
             for (size_t k = 0; k < newprog.size(); k++) {
                 if (newprog[k].empty()) continue;
                 for (const Arg& a : newprog[k]->inputs)
                     if (a.idx == conv_in0.idx) ql_out_uc++;
             }
+            for (const Arg& go : graph->outputs())
+                if (go.idx == conv_in0.idx) ql_out_uc++;
             if (ql_out_uc != 1) continue;
-            if (!netimpl->isConstArg(ql->inputs[1])) continue;
-            if (ql->inputs.size() >= 3 && !netimpl->isConstArg(ql->inputs[2])) continue;
-            if (ql->inputs.size() >= 3) {
-                int zp_type = netimpl->argData(ql->inputs[2]).type;
-                if (zp_type != CV_8S && zp_type != CV_8U) continue;
-            }
 
             conv->float_input = true;
             conv->inputs[0] = ql_data;
@@ -1336,7 +1349,7 @@ struct ModelFusionQDQ
                     }
                 }
             }
-            size_t i, j = 0, newops = newprog.size();
+            size_t j = 0, newops = newprog.size();
             for (i = 0; i < newops; i++) {
                 if (!newprog[i].empty()) {
                     if (j < i)
