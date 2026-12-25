@@ -112,6 +112,64 @@ struct BlockLayoutTransformer
         return {cached, trlayer};
     }
 
+    // After transforming a subgraph we 'forget' all cached transformations,
+    // because they need to be redone in the outer graph and/or other subgraphs.
+    // However, we cannot remove the newly added arguments, because we need to properly
+    // assign memory buffers for them etc.
+    void forgetCached(size_t nargsBefore)
+    {
+        size_t nargsAfter = netimpl->args.size();
+        CV_Assert_N(nargsAfter == blockCache.size(), nargsAfter == nonblockCache.size());
+        for (size_t i = nargsBefore; i < nargsAfter; i++) {
+            Arg b = blockCache[i];
+            Arg nb = nonblockCache[i];
+            if (size_t(b.idx) < nargsBefore) {
+                nonblockCache[b.idx] = Arg();
+            }
+            if (size_t(nb.idx) < nargsBefore) {
+                blockCache[nb.idx] = Arg();
+            }
+        }
+    }
+
+    // The outputs of If, Loop and Scan are in the original layout, unless all branches of If
+    // give the output in block layout. Convert the other block outputs at the end of the subgraph.
+    void transformSubgraphOutputs(vector<PGraph>& subgraphs, bool allowBlock, vector<DataLayout>& outputLayouts)
+    {
+        size_t noutputs = subgraphs[0]->outputs().size();
+        vector<bool> keepBlock(noutputs, allowBlock);
+        for (const PGraph& subgraph : subgraphs) {
+            const vector<Arg>& outputs = subgraph->outputs();
+            CV_Assert(outputs.size() == noutputs);
+            for (size_t i = 0; i < noutputs; i++)
+                keepBlock[i] = keepBlock[i] && layouts.at(outputs[i].idx) == DATA_LAYOUT_BLOCK;
+        }
+        for (PGraph& subgraph : subgraphs) {
+            size_t nargsBefore = netimpl->args.size();
+            vector<Arg> outputs = subgraph->outputs();
+            vector<PLayer> prog = subgraph->prog();
+            bool changed = false;
+            for (size_t i = 0; i < noutputs; i++) {
+                if (keepBlock[i] || layouts.at(outputs[i].idx) != DATA_LAYOUT_BLOCK)
+                    continue;
+                auto p = getProperArg(outputs[i], false, netimpl->defaultC0);
+                outputs[i] = p.first;
+                if (p.second)
+                    prog.push_back(p.second);
+                changed = true;
+            }
+            if (changed) {
+                subgraph->setProg(prog);
+                subgraph->setOutputs(outputs);
+            }
+            forgetCached(nargsBefore);
+        }
+        for (size_t i = 0; i < noutputs; i++) {
+            if (keepBlock[i])
+                outputLayouts.at(i) = DATA_LAYOUT_BLOCK;
+        }
+    }
+
     void transformGraph(PGraph& g)
     {
         const vector<PLayer>& currProg = g->prog();
@@ -137,23 +195,8 @@ struct BlockLayoutTransformer
                     size_t nargsBefore = netimpl->args.size();
                     CV_Assert_N(nargsBefore == blockCache.size(), nargsBefore == nonblockCache.size());
                     transformGraph(subgraph);
-                    size_t nargsAfter = netimpl->args.size();
-                    CV_Assert_N(nargsAfter == blockCache.size(), nargsAfter == nonblockCache.size());
-                    // after transforming a subgraph we 'forget' all cached transformations,
-                    // because they need to be redone in the outer graph and/or other subgraphs.
-                    // however, we cannot remove the newly added arguments, because we need to properly
-                    // assign memory buffers for them etc.
-                    for (size_t i = nargsBefore; i < nargsAfter; i++) {
-                        Arg b = blockCache[i];
-                        Arg nb = nonblockCache[i];
-                        if (size_t(b.idx) < nargsBefore) {
-                            nonblockCache[b.idx] = Arg();
-                        }
-                        if (size_t(nb.idx) < nargsBefore) {
-                            blockCache[nb.idx] = Arg();
-                        }
-                    }
-                    nchanges += nargsAfter > nargsBefore;
+                    forgetCached(nargsBefore);
+                    nchanges += netimpl->args.size() > nargsBefore;
                 }
             }
 
@@ -172,6 +215,8 @@ struct BlockLayoutTransformer
                 for (size_t i = 0; i < noutputs; i++)
                     outputLayouts[i] = defaultLayout;
             }
+            if (subgraphs)
+                transformSubgraphOutputs(*subgraphs, op_name == "If" && !deviceOp, outputLayouts);
 
             newInputs.clear();
             bool changedInputs = false;
@@ -289,6 +334,7 @@ struct BlockLayoutTransformer
         size_t nops = prog.size();
         vector<int> producer(netimpl->args.size(), -1), consumer(netimpl->args.size(), -1);
         vector<Arg> hoisted(netimpl->args.size());
+        const vector<Arg>& graphOutputs = g->outputs();
         for (size_t i = 0; i < nops; i++) {
             vector<PGraph>* subgraphs = prog[i]->subgraphs();
             if (subgraphs) {
@@ -306,6 +352,11 @@ struct BlockLayoutTransformer
             TransformLayoutLayer* tr = dynamic_cast<TransformLayoutLayer*>(prog[i].get());
             if (!tr || tr->layout == DATA_LAYOUT_BLOCK ||
                 feedsResidualAdd(prog, consumer, tr->outputs[0]))
+                continue;
+            // The op stays before the conversion of a subgraph output, so that its own output
+            // can still be requested by name.
+            if (std::any_of(graphOutputs.begin(), graphOutputs.end(),
+                            [&](Arg out) { return out.idx == tr->outputs[0].idx; }))
                 continue;
             int tidx = (int)i;
             for (;;) {
