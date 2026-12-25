@@ -52,6 +52,34 @@ static const char native_separator = '\\';
 static const char native_separator = '/';
 #endif
 
+#if defined(_WIN32) && OPENCV_HAVE_FILESYSTEM_SUPPORT
+static thread_local Utf8PathScope* currentPath = nullptr;
+
+Utf8PathScope::Utf8PathScope(const std::string& path, const wchar_t* wide)
+    : path_(path.c_str()), wide_(wide), previous_(currentPath)
+{
+    currentPath = this;
+}
+
+Utf8PathScope::~Utf8PathScope()
+{
+    currentPath = previous_;
+}
+
+const wchar_t* Utf8PathScope::lookup(const char* path)
+{
+    if (!path || !*path)
+        return nullptr;
+    for (Utf8PathScope* p = currentPath; p; p = p->previous_)
+    {
+        // A codec may copy the filename. A nested bytes path masks an outer Unicode name.
+        if (std::strcmp(p->path_, path) == 0)
+            return p->wide_;
+    }
+    return nullptr;
+}
+#endif
+
 static inline
 bool isPathSeparator(char c)
 {

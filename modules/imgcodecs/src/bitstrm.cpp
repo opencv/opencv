@@ -83,7 +83,7 @@ bool  RBaseStream::open( const String& filename )
     close();
     allocate();
 
-    m_file = fopen( filename.c_str(), "rb" );
+    m_file = utils::fs::openFile( filename.c_str(), "rb" );
     if( m_file )
     {
         m_is_opened = true;
@@ -376,7 +376,7 @@ bool  WBaseStream::open( const String& filename )
     close();
     allocate();
 
-    m_file = fopen( filename.c_str(), "wb" );
+    m_file = utils::fs::openFile( filename.c_str(), "wb" );
     if( m_file )
     {
         m_is_opened = true;

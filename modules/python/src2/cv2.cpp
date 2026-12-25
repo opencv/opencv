@@ -15,6 +15,8 @@
 #include "opencv2/opencv_modules.hpp"
 #include "opencv2/core.hpp"
 #include "opencv2/core/utils/logger.hpp"
+#include "opencv2/core/utils/filesystem.private.hpp"
+#include <memory>
 
 #include "pyopencv_generated_include.h"
 
@@ -69,6 +71,51 @@ typedef std::vector<std::vector<KeyPoint> > vector_vector_KeyPoint;
 
 
 ///////////////////////////////////////////////////////////////////////////////////////
+
+// A PathLike can return either str or bytes. Resolve it once and keep its
+// Unicode spelling only for the synchronous imgcodecs call. Do not guess an
+// encoding from the bytes: C3 A9 can denote different names in UTF-8 and CP936.
+struct PyOpenCVImagePath
+{
+#if defined(_WIN32) && OPENCV_HAVE_FILESYSTEM_SUPPORT
+    std::unique_ptr<wchar_t, decltype(&PyMem_Free)> wide{nullptr, &PyMem_Free};
+#endif
+
+    bool convert(PyObject* obj, String& filename, const ArgInfo& info)
+    {
+#if defined(_WIN32) && OPENCV_HAVE_FILESYSTEM_SUPPORT
+        if (obj && obj != Py_None)
+        {
+#if ((PY_VERSION_HEX >= 0x03060000) && !defined(Py_LIMITED_API)) || (Py_LIMITED_API >= 0x03060000)
+            PyObject* path = PyOS_FSPath(obj);
+            if (!path)
+            {
+                failmsg("Expected '%s' to be a str or path-like object", info.name);
+                return false;
+            }
+            PySafeObject guard(path);
+#else
+            PyObject* path = obj;
+#endif
+            if (PyUnicode_Check(path))
+            {
+                wide.reset(PyUnicode_AsWideCharString(path, nullptr));
+                if (!wide)
+                    return false;
+            }
+            else if (PyBytes_Check(path))
+            {
+                char* raw = nullptr;
+                if (PyBytes_AsStringAndSize(path, &raw, nullptr) < 0)
+                    return false;  // Embedded NUL would truncate the filename.
+            }
+            // Already resolved above. Use the normal string conversion without /PATH.
+            return pyopencv_to_safe(path, filename, ArgInfo(info.name, 0));
+        }
+#endif
+        return pyopencv_to_safe(obj, filename, info);
+    }
+};
 
 static int convert_to_char(PyObject *o, char *dst, const ArgInfo& info)
 {
