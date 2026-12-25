@@ -16,6 +16,7 @@
 #include "layers_common.hpp"
 #include <opencv2/dnn/shape_utils.hpp>
 #include <opencv2/core/utility.hpp>
+#include <functional>
 
 // ONNX operator: GridSample
 // Spec: https://onnx.ai/onnx/operators/onnx__GridSample.html
@@ -474,9 +475,11 @@ public:
         const MatShape& g = inputs[1];
         if (x.size() == 4) {
             CV_Assert(g.size() == 4 && g[3] == 2);
+            CV_CheckEQ(g[0], x[0], "GridSample: grid batch dimension must match input batch");
             outputs.assign(1, MatShape({x[0], x[1], g[1], g[2]}));
         } else if (x.size() == 5) {
             CV_Assert(g.size() == 5 && g[4] == 3);
+            CV_CheckEQ(g[0], x[0], "GridSample: grid batch dimension must match input batch");
             outputs.assign(1, MatShape({x[0], x[1], g[1], g[2], g[3]}));
         } else {
             CV_Assert(x.size() == 4 || x.size() == 5);
@@ -502,11 +505,15 @@ public:
         std::vector<Mat> inputs, outputs;
         inputs_arr.getMatVector(inputs);
         outputs_arr.getMatVector(outputs);
+        CV_CheckEQ(inputs.size(), (size_t)2, "GridSample: exactly two inputs are required");
 
         const Mat& X = inputs[0];
         const Mat& G = inputs[1];
 
         CV_Assert((X.dims == 4 && G.dims == 4 && G.size[3] == 2) || (X.dims == 5 && G.dims == 5 && G.size[4] == 3));
+        CV_CheckEQ(G.size[0], X.size[0], "GridSample: grid batch dimension must match input batch");
+        CV_CheckEQ(X.channels(), 1, "GridSample: input must be single-channel");
+        CV_CheckEQ(G.channels(), 1, "GridSample: grid must be single-channel");
         const int N = X.size[0], C = X.size[1];
         const bool is3D = (X.dims == 5);
         const int D = is3D ? X.size[2] : 1;
@@ -516,45 +523,60 @@ public:
         const int Hout = is3D ? G.size[2] : G.size[1];
         const int Wout = is3D ? G.size[3] : G.size[2];
 
-        Mat Gf = G;
+        Mat Xc = X.isContinuous() ? X : X.clone();
+        Mat Gf;
         if (G.depth() != CV_32F) G.convertTo(Gf, CV_32F);
+        else Gf = G.isContinuous() ? G : G.clone();
 
         const float* Gptr = (const float*)Gf.data;
 
         CV_Assert(!outputs.empty());
-        int outType  = outputs[0].type();
+        const MatShape expectedOutShape = is3D ? MatShape({N, C, Dout, Hout, Wout})
+                                               : MatShape({N, C, Hout, Wout});
+        if (shape(outputs[0]) != expectedOutShape)
+            CV_Error(Error::StsBadSize, "GridSample: output shape must match expected shape");
+        CV_CheckTypeEQ(outputs[0].type(), X.type(), "GridSample: output type must match input type");
+        if (outputs[0].empty())
+            return;
 
-        Mat Ytmp = is3D ? Mat({N, C, Dout, Hout, Wout}, outType)
-                        : Mat({N, C, Hout, Wout}, outType);
-        Ytmp.setTo(Scalar(0));
+        auto overlaps = [](const Mat& a, const Mat& b) {
+            if (b.empty())
+                return false;
+            const uchar* aEnd = a.data + a.total() * a.elemSize();
+            const uchar* bEnd = b.data + b.total() * b.elemSize();
+            return std::less<const uchar*>()(a.data, bEnd) && std::less<const uchar*>()(b.data, aEnd);
+        };
+        const bool directOut = outputs[0].isContinuous() &&
+                               !overlaps(outputs[0], Xc) && !overlaps(outputs[0], Gf);
+        Mat Y = directOut ? outputs[0] : Mat(expectedOutShape, outputs[0].type());
 
-        switch (X.depth()) {
+        switch (Xc.depth()) {
         case CV_8U: {
-            const uchar* Xptr = X.ptr<uchar>();
-            uchar* Yptr = Ytmp.ptr<uchar>();
+            const uchar* Xptr = Xc.ptr<uchar>();
+            uchar* Yptr = Y.ptr<uchar>();
             if (is3D) gridSampleDispatch3D<uchar>(Xptr, Gptr, Yptr, N, C, D, H, W, Dout, Hout, Wout, align_corners, mode, padding);
             else gridSampleDispatch<uchar>(Xptr, Gptr, Yptr, N, C, H, W, Hout, Wout, align_corners, mode, padding, cubic_alpha);
             break;
         }
         case CV_16F: {
-            const hfloat* Xptr = X.ptr<hfloat>();
-            hfloat* Yptr = Ytmp.ptr<hfloat>();
+            const hfloat* Xptr = Xc.ptr<hfloat>();
+            hfloat* Yptr = Y.ptr<hfloat>();
             if (is3D) gridSampleDispatch3D<hfloat>(Xptr, Gptr, Yptr, N, C, D, H, W, Dout, Hout, Wout, align_corners, mode, padding);
             else gridSampleDispatch<hfloat>(Xptr, Gptr, Yptr, N, C, H, W, Hout, Wout, align_corners, mode, padding, cubic_alpha);
             break;
         }
 #ifdef CV_16BF
         case CV_16BF: {
-            const bfloat* Xptr = X.ptr<bfloat>();
-            bfloat* Yptr = Ytmp.ptr<bfloat>();
+            const bfloat* Xptr = Xc.ptr<bfloat>();
+            bfloat* Yptr = Y.ptr<bfloat>();
             if (is3D) gridSampleDispatch3D<bfloat>(Xptr, Gptr, Yptr, N, C, D, H, W, Dout, Hout, Wout, align_corners, mode, padding);
             else gridSampleDispatch<bfloat>(Xptr, Gptr, Yptr, N, C, H, W, Hout, Wout, align_corners, mode, padding, cubic_alpha);
             break;
         }
 #endif
         case CV_32F: {
-            const float* Xptr = X.ptr<float>();
-            float* Yptr = Ytmp.ptr<float>();
+            const float* Xptr = Xc.ptr<float>();
+            float* Yptr = Y.ptr<float>();
             if (is3D) gridSampleDispatch3D<float>(Xptr, Gptr, Yptr, N, C, D, H, W, Dout, Hout, Wout, align_corners, mode, padding);
             else gridSampleDispatch<float>(Xptr, Gptr, Yptr, N, C, H, W, Hout, Wout, align_corners, mode, padding, cubic_alpha);
             break;
@@ -563,7 +585,8 @@ public:
             CV_Error(Error::StsNotImplemented, "Unsupported input depth for GridSample");
         }
 
-        Ytmp.copyTo(outputs[0]);
+        if (!directOut)
+            Y.copyTo(outputs[0]);
     }
 };
 
