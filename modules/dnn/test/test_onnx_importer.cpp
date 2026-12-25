@@ -377,6 +377,48 @@ TEST_P(Test_ONNX_layers, DeformConv_mask_no_bias)
     testONNXModels("deform_conv_mask_no_bias", npy, 0, 0, false, false, 4);
 }
 
+TEST_P(Test_ONNX_layers, STFT_complex_onesided0)
+{
+    if (backend != DNN_BACKEND_OPENCV || target != DNN_TARGET_CPU)
+        throw SkipTestException("Only CPU is supported");
+    testONNXModels("stft_complex_onesided0", npy, 0, 0, false, false, 2);
+}
+
+TEST_P(Test_ONNX_layers, STFT_double_odd_window)
+{
+    if (backend != DNN_BACKEND_OPENCV || target != DNN_TARGET_CPU)
+        throw SkipTestException("Only CPU is supported");
+    testONNXModels("stft_double_odd_window", npy, 0, 0, false, false, 3);
+}
+
+// ONNX doesn't allow onesided=1 (the default) for a complex signal
+TEST_P(Test_ONNX_layers, STFT_complex_onesided_invalid)
+{
+    if (backend != DNN_BACKEND_OPENCV || target != DNN_TARGET_CPU)
+        throw SkipTestException("Only CPU is supported");
+    Net net = readNetFromONNX(_tf("models/stft_complex_onesided_invalid.onnx"));
+    ASSERT_FALSE(net.empty());
+    net.setInput(Mat(std::vector<int>{1, 16, 2}, CV_32F, Scalar(1)));
+    EXPECT_ANY_THROW(net.forward());
+}
+
+// A negative frame_length is an error, not a missing input. frame_length is a graph input here
+TEST_P(Test_ONNX_layers, STFT_negative_frame_length)
+{
+    if (backend != DNN_BACKEND_OPENCV || target != DNN_TARGET_CPU)
+        throw SkipTestException("Only CPU is supported");
+    Net net = readNetFromONNX(_tf("conformance/node/test_stft/model.onnx"));
+    ASSERT_FALSE(net.empty());
+    net.setInput(Mat(std::vector<int>{1, 128, 1}, CV_32F, Scalar(1)), "signal");
+    net.setInput(Mat(0, nullptr, CV_64S, Scalar(8)), "frame_step");
+    net.setInput(Mat(0, nullptr, CV_64S, Scalar(16)), "frame_length");
+    Mat out = net.forward();
+    EXPECT_EQ(out.shape(), MatShape({1, 15, 9, 2}));
+
+    net.setInput(Mat(0, nullptr, CV_64S, Scalar(-16)), "frame_length");
+    EXPECT_ANY_THROW(net.forward());
+}
+
 // Opset 20 removed DFT's axis attribute; with no axis input, the axis defaults to -2.
 TEST_P(Test_ONNX_layers, DFT_opset20_default_axis)
 {
