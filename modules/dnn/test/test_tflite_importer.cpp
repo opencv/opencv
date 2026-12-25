@@ -15,6 +15,8 @@ Test for TFLite models loading
 
 #ifdef OPENCV_TEST_DNN_TFLITE
 
+#include "../misc/tflite/schema_generated.h"
+
 namespace opencv_test { namespace {
 
 using namespace cv;
@@ -579,6 +581,63 @@ TEST(Test_TFLite_Importer, reject_out_of_range_tensor_index)
         std::string model = findDataFile(format("dnn/tflite/invalid_tensor_index_%d.tflite", idx));
         EXPECT_THROW(readNetFromTFLite(model), cv::Exception) << "output tensor index " << idx;
     }
+}
+
+// `type` is the serialized union tag, `table` selects which options table (if any) is written.
+static std::vector<uchar> makeSingleOpModel(opencv_tflite::BuiltinOperator opcode, opencv_tflite::BuiltinOptions type,
+                                            opencv_tflite::BuiltinOptions table)
+{
+    using namespace opencv_tflite;
+    flatbuffers::FlatBufferBuilder builder;
+    flatbuffers::Offset<void> options;
+    if (table == BuiltinOptions_AddOptions)
+        options = CreateAddOptions(builder, ActivationFunctionType_RELU).Union();
+    else if (table == BuiltinOptions_MulOptions)
+        options = CreateMulOptions(builder).Union();
+
+    auto shape = builder.CreateVector<int32_t>({1, 1, 1, 2});
+    auto x = CreateTensor(builder, shape, TensorType_FLOAT32, 0, builder.CreateString("x"));
+    auto y = CreateTensor(builder, shape, TensorType_FLOAT32, 0, builder.CreateString("y"));
+    auto out = CreateTensor(builder, shape, TensorType_FLOAT32, 0, builder.CreateString("out"));
+    const bool pool = opcode == BuiltinOperator_MAX_POOL_2D;
+    auto tensors = pool ? builder.CreateVector({x, out}) : builder.CreateVector({x, y, out});
+    auto inputs = pool ? builder.CreateVector<int32_t>({0}) : builder.CreateVector<int32_t>({0, 1});
+    auto outputs = builder.CreateVector<int32_t>({pool ? 1 : 2});
+    auto op = CreateOperator(builder, 0, inputs, outputs, type, options);
+    auto graph = CreateSubGraph(builder, tensors, inputs, outputs, builder.CreateVector({op}));
+    auto code = CreateOperatorCode(builder, (int8_t)opcode, 0, 1, opcode);
+    auto model = CreateModel(builder, 3, builder.CreateVector({code}), builder.CreateVector({graph}),
+                             0, builder.CreateVector({CreateBuffer(builder)}));
+    FinishModelBuffer(builder, model);
+    return std::vector<uchar>(builder.GetBufferPointer(), builder.GetBufferPointer() + builder.GetSize());
+}
+
+static std::vector<uchar> makeSingleOpModel(opencv_tflite::BuiltinOperator opcode, opencv_tflite::BuiltinOptions type)
+{
+    return makeSingleOpModel(opcode, type, type);
+}
+
+TEST(Test_TFLite_Importer, add_fused_activation)
+{
+    using namespace opencv_tflite;
+    for (auto type : {BuiltinOptions_NONE, BuiltinOptions_AddOptions})
+    {
+        Net net = readNetFromTFLite(makeSingleOpModel(BuiltinOperator_ADD, type));
+        net.setInput(Mat_<float>({1, 2, 1, 1}, {-3.f, 2.f}), "x");
+        net.setInput(Mat_<float>({1, 2, 1, 1}, {1.f, 1.f}), "y");
+        Mat_<float> expected({1, 2, 1, 1}, {type == BuiltinOptions_NONE ? -2.f : 0.f, 3.f});
+        normAssert(expected, net.forward());
+    }
+}
+
+TEST(Test_TFLite_Importer, reject_invalid_builtin_options)
+{
+    using namespace opencv_tflite;
+    EXPECT_THROW(readNetFromTFLite(makeSingleOpModel(BuiltinOperator_ADD, BuiltinOptions_MulOptions)), cv::Exception);
+    EXPECT_THROW(readNetFromTFLite(makeSingleOpModel(BuiltinOperator_MAX_POOL_2D, BuiltinOptions_NONE)), cv::Exception);
+    // Union tag and options table disagree
+    EXPECT_THROW(readNetFromTFLite(makeSingleOpModel(BuiltinOperator_ADD, BuiltinOptions_NONE, BuiltinOptions_AddOptions)), cv::Exception);
+    EXPECT_THROW(readNetFromTFLite(makeSingleOpModel(BuiltinOperator_ADD, BuiltinOptions_AddOptions, BuiltinOptions_NONE)), cv::Exception);
 }
 
 INSTANTIATE_TEST_CASE_P(/**/, Test_TFLite, dnnBackendsAndTargets());
