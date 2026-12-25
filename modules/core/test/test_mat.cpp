@@ -1497,6 +1497,40 @@ TEST(Core_Mat, issue4457_pass_null_ptr)
     ASSERT_ANY_THROW(cv::Mat mask(45, 45, CV_32F, 0));
 }
 
+TEST(Core_Mat, diag_index_out_of_range)
+{
+    Mat m = Mat::eye(3, 4, CV_8U);
+    EXPECT_EQ(Size(1, 3), m.diag(0).size());
+    EXPECT_EQ(Size(1, 1), m.diag(3).size());
+    EXPECT_EQ(Size(1, 1), m.diag(-2).size());
+    EXPECT_THROW(m.diag(4), cv::Exception);
+    EXPECT_THROW(m.diag(-3), cv::Exception);
+    EXPECT_THROW(m.diag(100), cv::Exception);
+
+    UMat um = m.getUMat(ACCESS_READ);
+    EXPECT_EQ(Size(1, 1), um.diag(3).size());
+    EXPECT_THROW(um.diag(4), cv::Exception);
+    EXPECT_THROW(um.diag(-3), cv::Exception);
+}
+
+TEST(Core_Mat, diag_of_empty_matrix)
+{
+    Mat m(0, 0, CV_8U);
+    EXPECT_TRUE(m.diag(0).empty());
+    EXPECT_THROW(m.diag(1), cv::Exception);
+    EXPECT_THROW(m.diag(-1), cv::Exception);
+
+    UMat um(0, 0, CV_8U);
+    EXPECT_TRUE(um.diag(0).empty());
+    EXPECT_THROW(um.diag(1), cv::Exception);
+    EXPECT_THROW(um.diag(-1), cv::Exception);
+
+    Mat eye;
+    EXPECT_NO_THROW(eye = Mat::eye(0, 0, CV_8U));
+    EXPECT_TRUE(eye.empty());
+    EXPECT_EQ(Scalar(0), trace(Mat(0, 0, CV_8U)));
+}
+
 TEST(Core_Mat, reshape_1942)
 {
     cv::Mat A = cv::Mat_<float>({2, 3}, {3.4884074f, 1.4159607f, 0.78737736f,  2.3456569f, -0.88010466f, 0.3009364f});
