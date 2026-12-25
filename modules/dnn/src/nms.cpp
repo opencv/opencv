@@ -14,13 +14,23 @@
 namespace cv { namespace dnn {
 CV__DNN_INLINE_NS_BEGIN
 
+void suppressIntegerBoxes(const std::vector<Rect>& boxes, const std::vector<float>& scores,
+                          float scoreThreshold, float threshold, int topK,
+                          std::vector<int>& indices);
+
 void NMSBoxes(const std::vector<Rect>& bboxes, const std::vector<float>& scores,
                           const float score_threshold, const float nms_threshold,
                           std::vector<int>& indices, const float eta, const int top_k)
 {
     CV_Assert_N(bboxes.size() == scores.size(), score_threshold >= 0,
         nms_threshold >= 0, eta > 0);
-    NMSFast_(bboxes, scores, score_threshold, nms_threshold, eta, top_k, indices, rectOverlap);
+    // Center pruning requires a threshold that remains at least one half.
+    if (bboxes.size() >= 64 && bboxes.size() <= static_cast<size_t>(std::numeric_limits<int>::max()) &&
+        (top_k <= 0 || top_k >= 64) &&
+        nms_threshold >= 0.5f && (eta >= 1.f || nms_threshold == 0.5f))
+        suppressIntegerBoxes(bboxes, scores, score_threshold, nms_threshold, top_k, indices);
+    else
+        NMSFast_(bboxes, scores, score_threshold, nms_threshold, eta, top_k, indices, rectOverlap);
 }
 
 void NMSBoxes(const std::vector<Rect2d>& bboxes, const std::vector<float>& scores,

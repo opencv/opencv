@@ -69,6 +69,116 @@ TEST(NMS, RotatedRectFullIntersect)
     ASSERT_EQ(indices[1], 1);
 }
 
+TEST(NMS, IntegerSpatialOrder)
+{
+    std::vector<Rect> boxes;
+    std::vector<int> expected;
+    for (int i = 0; i < 96; ++i)
+    {
+        // Interleave disjoint locations in score order and cross both axes.
+        Rect box((i * 37 % 96 - 48) * 17, (i % 3 - 1) * 19, 9, 7);
+        expected.push_back(static_cast<int>(boxes.size()));
+        boxes.push_back(box);
+        boxes.push_back(box + Point(1, 0));
+    }
+    std::vector<float> scores(boxes.size(), 1.f);
+    std::vector<int> result;
+    cv::dnn::NMSBoxes(boxes, scores, 0.f, 0.5f, result);
+    EXPECT_EQ(expected, result);
+
+    // Two empty boxes have stock overlap one even when widely separated.
+    boxes.push_back(Rect(-10000, 0, 0, 2));
+    expected.push_back(static_cast<int>(boxes.size()) - 1);
+    boxes.push_back(Rect(10000, 0, 0, 2));
+    scores.resize(boxes.size(), 1.f);
+    cv::dnn::NMSBoxes(boxes, scores, 0.f, 0.5f, result);
+    EXPECT_EQ(expected, result);
+
+    boxes.clear();
+    scores.clear();
+    cv::dnn::NMSBoxes(boxes, scores, 0.f, 0.5f, result);
+    EXPECT_TRUE(result.empty());
+}
+
+TEST(NMS, IntegerMixedSizes)
+{
+    std::vector<Rect> boxes;
+    for (int i = 0; i < 15; ++i)
+        boxes.emplace_back(16 + i % 5 * 40, 16 + i / 5 * 40, 32, 32);
+    // The enclosing box has low IoU with every small box.
+    boxes.emplace_back(0, 0, 256, 256);
+    for (int i = 0; i < 80; ++i)
+        boxes.push_back(boxes.front() + Point(i % 5 - 2, i / 5 % 5 - 2));
+    // Equality at the threshold must end the run without losing this box.
+    boxes.emplace_back(16, 16, 16, 32);
+    boxes.emplace_back(300, 0, 32, 32);
+    boxes.emplace_back(301, 0, 32, 32);
+    boxes.emplace_back(1, 0, 256, 256);
+
+    std::vector<int> indices;
+    const std::vector<float> scores(boxes.size(), 1.f);
+    cv::dnn::NMSBoxes(boxes, scores, 0.f, 0.5f, indices);
+    const std::vector<int> expected = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 96, 97};
+    EXPECT_EQ(expected, indices);
+}
+
+TEST(NMS, IntegerClusteredBoxes)
+{
+    std::vector<Rect> boxes;
+    for (int i = 0; i < 63; ++i)
+    {
+        if (i == 15)
+            boxes.emplace_back(0, 0, 2048, 2048);
+        boxes.emplace_back(2 + i % 8 * 14, 2 + i / 8 * 14, 12, 12);
+    }
+    // Switch from the fourth to the fifth retained box, then fill the last free location.
+    for (int i = 0; i < 234; ++i)
+        boxes.push_back(boxes[i < 117 ? 3 : 4] + Point(i % 3 - 1, i / 3 % 3 - 1));
+    boxes.emplace_back(100, 100, 12, 12);
+    boxes.emplace_back(101, 100, 12, 12);
+    boxes.emplace_back(200, 200, 12, 12);  // Tied, but outside the top 300.
+
+    std::vector<int> expected;
+    for (int i = 0; i < 64; ++i)
+        expected.push_back(i);
+    expected.push_back(298);
+
+    std::vector<int> indices;
+    std::vector<float> scores(boxes.size(), 0.75f);
+    cv::dnn::NMSBoxes(boxes, scores, 0.25f, 0.5f, indices, 1.f, 300);
+    EXPECT_EQ(expected, indices);
+
+    // Reuse the output when no scores, then only the last score, pass the cutoff.
+    cv::dnn::NMSBoxes(boxes, scores, 0.75f, 0.5f, indices, 1.f, 300);
+    EXPECT_TRUE(indices.empty());
+    scores.back() = 1.f;
+    cv::dnn::NMSBoxes(boxes, scores, 0.75f, 0.5f, indices, 1.f, 300);
+    EXPECT_EQ(std::vector<int>{300}, indices);
+}
+
+TEST(NMS, IntegerOverlappingSuppressors)
+{
+    std::vector<Rect> boxes;
+    for (int i = 0; i < 16; ++i)
+        boxes.emplace_back(96 + i * 48, 15, 30, 30);
+    boxes[0] = Rect(21, 15, 30, 30);
+    boxes[4] = Rect(9, 15, 30, 30);
+
+    // These proposals span 3x3 cells. Both boxes suppress the repeated
+    // proposal, then only the fifth and only the first suppress the next two.
+    boxes.resize(60, Rect(15, 15, 30, 30));
+    boxes.emplace_back(3, 15, 30, 30);
+    boxes.emplace_back(27, 15, 30, 30);
+    boxes.emplace_back(31, 15, 30, 30);  // IoU exactly 0.5 with box 0.
+    boxes.emplace_back(35, 15, 30, 30);  // Suppressed only by box 62.
+
+    std::vector<int> indices;
+    const std::vector<float> scores(boxes.size(), 1.f);
+    cv::dnn::NMSBoxes(boxes, scores, 0.f, 0.5f, indices);
+    const std::vector<int> expected = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 62};
+    EXPECT_EQ(expected, indices);
+}
+
 TEST(BatchedNMS, Accuracy)
 {
     //reference results obtained using tf.image.non_max_suppression with iou_threshold=0.5
