@@ -21,11 +21,14 @@ public:
         CV_Assert_N(params.has("kernel_size"), params.has("max_displacement"));
         max_displacement = params.get<int>("max_displacement");
         kernel = params.get<int>("kernel_size");
-        if (kernel % 2 == 0)
-            CV_Error(Error::StsNotImplemented, "Odd kernel size required.");
+        CV_CheckEQ(kernel % 2, 1, "Correlation layer 'kernel_size' must be a positive odd number");
 
         stride_1 = params.get<int>("stride_1", 1);
         stride_2 = params.get<int>("stride_2", 1);
+        CV_CheckGE(pad, 0, "Correlation layer 'pad' must be non-negative");
+        CV_CheckGE(max_displacement, 0, "Correlation layer 'max_displacement' must be non-negative");
+        CV_CheckGT(stride_1, 0, "Correlation layer 'stride_1' must be positive");
+        CV_CheckGT(stride_2, 0, "Correlation layer 'stride_2' must be positive");
     }
 
     virtual bool getMemoryShapes(const std::vector<MatShape> &inputs,
@@ -34,12 +37,22 @@ public:
                                  std::vector<MatShape> &internals) const CV_OVERRIDE
     {
         CV_Assert_N(inputs.size() == 2, inputs[0].size() == 4, inputs[1].size() == 4);
+        // finalize() sizes both rearranged buffers from inputs[0]
+        CV_Assert(inputs[0] == inputs[1]);
+        for (int i = 0; i < 4; i++)
+            CV_CheckGT(inputs[0][i], 0, "Correlation layer input dimensions must be positive");
 
-        int padded_height = inputs[0][2] + 2 * pad;
-        int padded_width  = inputs[0][3] + 2 * pad;
+        // rbot0, rbot1 and the output are indexed with int
+        int64_t padded_height = inputs[0][2] + 2 * (int64_t)pad;
+        int64_t padded_width  = inputs[0][3] + 2 * (int64_t)pad;
+        CV_Assert(padded_height <= INT_MAX / padded_width / ((int64_t)inputs[0][0] * inputs[0][1]));
 
         int kernel_radius = (kernel - 1) / 2;
-        int border_size = max_displacement + kernel_radius;
+        int64_t border_size = (int64_t)max_displacement + kernel_radius;
+
+        int64_t out_h = (padded_height - border_size * 2 + stride_1 - 1) / stride_1;
+        int64_t out_w = (padded_width - border_size * 2 + stride_1 - 1) / stride_1;
+        CV_Assert_N(out_h >= 1, out_w >= 1);
 
         int neighborhood_grid_radius = max_displacement / stride_2;
         int neighborhood_grid_width = neighborhood_grid_radius * 2 + 1;
@@ -50,16 +63,25 @@ public:
         outShape.push_back(num);
 
         int out_c = neighborhood_grid_width * neighborhood_grid_width;
+        CV_Assert((int64_t)num * out_c * out_h * out_w <= INT_MAX);
         outShape.push_back(out_c);
 
-        int out_h = ceil(static_cast<float>(padded_height - border_size * 2) / stride_1);
-        int out_w = ceil(static_cast<float>(padded_width - border_size * 2)  / stride_1);
-        CV_Assert_N(out_h >= 1, out_w >= 1);
-
-        outShape.push_back(out_h);
-        outShape.push_back(out_w);
+        outShape.push_back((int)out_h);
+        outShape.push_back((int)out_w);
         outputs.assign(1, outShape);
         return false;
+    }
+
+    void getTypes(const std::vector<MatType>& inputs,
+                  const int requiredOutputs,
+                  const int requiredInternals,
+                  std::vector<MatType>& outputs,
+                  std::vector<MatType>& internals) const CV_OVERRIDE
+    {
+        for (auto input : inputs)
+            CV_CheckTypeEQ(input, CV_32F, "Correlation layer supports only CV_32F inputs");
+        outputs.assign(requiredOutputs, CV_32F);
+        internals.assign(requiredInternals, CV_32F);
     }
 
     virtual void finalize(InputArrayOfArrays inputs_arr, OutputArrayOfArrays) CV_OVERRIDE
