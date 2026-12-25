@@ -1278,6 +1278,9 @@ struct ModelFusionQDQ
             QuantizeLinearLayer* ql = dynamic_cast<QuantizeLinearLayer*>(newprog[ql_idx].get());
 
             if (ql->inputs.size() < 2) continue;
+            // Conv2Int8's float-input path quantizes in FP32, so preserve the
+            // QuantizeLinear layer when its division precision is FP16.
+            if (ql->precision == 10) continue;
             const Arg& ql_data = ql->inputs[0];
             if (netimpl->argKind(ql_data) != DNN_ARG_INPUT) continue;
             int ql_out_uc = 0;
