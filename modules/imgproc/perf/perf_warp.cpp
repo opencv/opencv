@@ -223,7 +223,7 @@ PERF_TEST_P( TestRemap, map1_32fc2,
     SANITY_CHECK_NOTHING();
 }
 
-CV_ENUM(BorderModeCubic, BORDER_CONSTANT, BORDER_REPLICATE, BORDER_TRANSPARENT)
+CV_ENUM(BorderModeCubic, BORDER_CONSTANT, BORDER_REPLICATE, BORDER_TRANSPARENT, BORDER_REFLECT_101, BORDER_WRAP)
 typedef TestBaseWithParam< tuple<Size, BorderModeCubic, MatType> > TestWarpCubic;
 
 PERF_TEST_P( TestWarpCubic, remap_random_map,

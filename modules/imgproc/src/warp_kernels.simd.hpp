@@ -7041,6 +7041,54 @@ void remapLinearApproxInvoker_8UC4(const uint8_t *src_data, size_t src_step, int
 
 namespace {
 
+// The kernels clamp coordinates far outside the source, which keeps the result of a constant,
+// replicated or transparent border. Under a periodic border such a coordinate is first moved by whole
+// periods, which keeps the pixels it maps to. A far pixel is never an inlier, so only the border paths
+// call this. If any of the n <= BICUBIC_MAX_BATCH coordinates is far, warps the moved ones and returns
+// true. Not inlined, and it reaches the kernel through the dispatcher instead of taking its address, to
+// leave the code of the callers' inlier loops as it is without this.
+constexpr int BICUBIC_MAX_BATCH = 32;
+
+#ifdef _MSC_VER
+__declspec(noinline)
+#else
+__attribute__((noinline))
+#endif
+static bool
+bicubicFar(int type, const float* srcx, const float* srcy, int n, const void* src, size_t srcstep, Size size,
+           void* dst, const float* params, int borderType, const void* borderVal)
+{
+    const int border = borderType & ~BORDER_ISOLATED;
+    if (border != BORDER_REFLECT && border != BORDER_REFLECT_101 && border != BORDER_WRAP)
+        return false;
+
+    float rx[BICUBIC_MAX_BATCH], ry[BICUBIC_MAX_BATCH];
+    bool far = false;
+    auto reduce = [&](const float* coords, int len, float* reduced) {
+        const float lo = -static_cast<float>(len), hi = 2.f*len;  // within the limits of the kernels
+        const int period = border == BORDER_WRAP ? len : 2*(len - (border == BORDER_REFLECT_101));
+        for (int i = 0; i < n; i++) {
+            float v = coords[i];
+            if (!(v >= lo && v <= hi) && std::isfinite(v)) {
+                far = true;
+                if (period == 0) {  // one pixel, reflect-101: only the fraction reaches the weights
+                    v -= std::floor(v);
+                } else {
+                    v = std::fmod(v, static_cast<float>(period));
+                    if (v < 0)
+                        v += period;
+                }
+            }
+            reduced[i] = v;
+        }
+    };
+    reduce(srcx, size.width, rx);
+    reduce(srcy, size.height, ry);
+    if (far)
+        getBicubicWarpFunc_(type)(rx, ry, n, src, srcstep, size, dst, params, borderType, borderVal);
+    return far;
+}
+
 static CV_ALWAYS_INLINE void
 bicubicWeights(float alpha, float A, float& w0, float& w1, float& w2, float& w3)
 {
@@ -7101,10 +7149,10 @@ bicubicCoeffs(float xs0, float ys0,
 
 template<typename _Tp, typename _Fp>
 CV_DISABLE_UBSAN
-static void bicubicFetchPixels(const _Tp* src, size_t srcstep, Size size, int cn,
-                               const int32_t* tl_x, const int32_t* tl_y,
-                               int32_t* goodx, int row, _Fp* pixbuf, int len,
-                               int borderType, const _Tp* defVal)
+static CV_ALWAYS_INLINE void bicubicFetchPixelsInline(const _Tp* src, size_t srcstep, Size size, int cn,
+                                                      const int32_t* tl_x, const int32_t* tl_y,
+                                                      int32_t* goodx, int row, _Fp* pixbuf, int len,
+                                                      int borderType, const _Tp* defVal)
 {
     int width = size.width, height = size.height;
     srcstep /= sizeof(_Tp);
@@ -7200,6 +7248,15 @@ static void bicubicFetchPixels(const _Tp* src, size_t srcstep, Size size, int cn
             }
         }
     }
+}
+
+template<typename _Tp, typename _Fp>
+static void bicubicFetchPixels(const _Tp* src, size_t srcstep, Size size, int cn,
+                               const int32_t* tl_x, const int32_t* tl_y,
+                               int32_t* goodx, int row, _Fp* pixbuf, int len,
+                               int borderType, const _Tp* defVal)
+{
+    bicubicFetchPixelsInline(src, srcstep, size, cn, tl_x, tl_y, goodx, row, pixbuf, len, borderType, defVal);
 }
 
 #undef BICUBIC_UPDATE_ACC
@@ -7348,6 +7405,9 @@ static void bicubicRef(const float* srcx, const float* srcy, int len,
             }
             continue;
         } else {
+            if (bicubicFar(CV_MAKETYPE(DataType<chtype>::depth, NCHANNELS), &xs, &ys, 1, src, srcstep, size,
+                           dst, params, borderType, borderVal))
+                continue;
             acctype acc[NCHANNELS] = {};
             float wys[] = {wy0, wy1, wy2, wy3};
             const chtype* defVal = borderType == BORDER_TRANSPARENT ? dst : borderVal;
@@ -8318,14 +8378,23 @@ bicubicVec(const float* srcx, const float* srcy, int len,
             }
             continue;
         } else {
+            static_assert(BATCH <= BICUBIC_MAX_BATCH, "");
+            if (bicubicFar(CV_MAKETYPE(DataType<chtype>::depth, NCHANNELS), xptr, yptr, dlen, src, srcstep, size,
+                           dst, params, borderType, borderVal))
+                continue;
             const chtype* defVal = borderType == BORDER_TRANSPARENT ? dst : borderVal;
             vecfptype wys[4] = {wy0, wy1, wy2, wy3};
             vecbuftype V0, V1, V2, V3;
             acc_r = acc_g = acc_b = acc_a = v_setzero_<vecfptype>();
 
             for (int row = 0; row < 4; row++) {
-                bicubicFetchPixels((const chtype*)src, srcstep, size, NCHANNELS, tl_x, tl_y,
-                                    goodx, row, &pixbuf[0][0], BATCH, borderType, defVal);
+                // GCC inlines the fetch into the 8UC1 kernel only while that kernel is small enough
+                if constexpr (std::is_same_v<chtype, uint8_t> && NCHANNELS == 1)
+                    bicubicFetchPixelsInline((const chtype*)src, srcstep, size, NCHANNELS, tl_x, tl_y,
+                                             goodx, row, &pixbuf[0][0], BATCH, borderType, defVal);
+                else
+                    bicubicFetchPixels((const chtype*)src, srcstep, size, NCHANNELS, tl_x, tl_y,
+                                       goodx, row, &pixbuf[0][0], BATCH, borderType, defVal);
                 vecfptype wy = wys[row];
                 V0 = vx_load(&pixbuf[0][0]);
                 V1 = vx_load(&pixbuf[0][BATCH]);

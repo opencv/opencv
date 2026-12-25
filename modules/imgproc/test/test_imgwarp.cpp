@@ -1614,6 +1614,86 @@ INSTANTIATE_TEST_CASE_P(/**/, Imgproc_WarpPerspective_Nearest, testing::Combine(
     testing::Values(1, 2, 3, 4, 5, 9),
     testing::Values(BORDER_CONSTANT, BORDER_REPLICATE, BORDER_REFLECT_101, BORDER_WRAP, BORDER_TRANSPARENT)));
 
+// https://github.com/opencv/opencv/issues/31891
+// A periodic border repeats the source, so shifting a map by whole periods must not change the result,
+// however far outside the source the shifted coordinates are.
+typedef testing::TestWithParam<tuple<perf::MatType, int, Size> > Imgproc_Remap_Cubic_FarPeriodic;
+TEST_P(Imgproc_Remap_Cubic_FarPeriodic, accuracy)
+{
+    const int type = get<0>(GetParam()), borderType = get<1>(GetParam());
+    const Size ssize = get<2>(GetParam()), dsize(67, 19);
+    const auto period = [borderType](int len)
+    {
+        return borderType == BORDER_WRAP ? len : std::max(2*(len - (borderType == BORDER_REFLECT_101)), 1);
+    };
+
+    RNG& rng = theRNG();
+    Mat src(ssize, type);
+    rng.fill(src, RNG::UNIFORM, 0, 256);
+
+    Mat nearX(dsize, CV_32F), nearY(dsize, CV_32F), farX(dsize, CV_32F), farY(dsize, CV_32F);
+    for (int y = 0; y < dsize.height; y++)
+        for (int x = 0; x < dsize.width; x++)
+        {
+            // eighths are exact in float after the shift
+            nearX.at<float>(y, x) = rng.uniform(0, ssize.width*8) / 8.f;
+            nearY.at<float>(y, x) = rng.uniform(0, ssize.height*8) / 8.f;
+            // every third column stays inside the source, to mix both kinds within a vector
+            const bool isFar = x % 3 != 0;
+            farX.at<float>(y, x) = nearX.at<float>(y, x) + (isFar ? rng.uniform(-200, 200)*period(ssize.width) : 0);
+            farY.at<float>(y, x) = nearY.at<float>(y, x) + (isFar ? rng.uniform(-200, 200)*period(ssize.height) : 0);
+        }
+
+    Mat expected, dst;
+    remap(src, expected, nearX, nearY, INTER_CUBIC, borderType);
+    remap(src, dst, farX, farY, INTER_CUBIC, borderType);
+    EXPECT_EQ(0, cvtest::norm(expected, dst, NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Imgproc_Remap_Cubic_FarPeriodic, testing::Combine(
+    // CV_8UC2 and CV_16SC1 take the scalar kernels on every build
+    testing::Values(CV_8UC1, CV_8UC2, CV_8UC3, CV_8UC4, CV_16UC1, CV_16SC1, CV_32FC1, CV_32FC3),
+    testing::Values((int)BORDER_REFLECT, (int)BORDER_REFLECT_101, (int)BORDER_WRAP),
+    testing::Values(Size(1, 9), Size(9, 1), Size(7, 5), Size(40, 30))
+));
+
+// Cubic weights for the fraction 0.5 are exact in float, and so are the coordinates, which makes the
+// result of a perspective warp by a far translation computable from the source alone.
+typedef testing::TestWithParam<tuple<perf::MatType, int> > Imgproc_WarpPerspective_Cubic_FarPeriodic;
+TEST_P(Imgproc_WarpPerspective_Cubic_FarPeriodic, accuracy)
+{
+    const int type = get<0>(GetParam()), borderType = get<1>(GetParam());
+    const int cn = CV_MAT_CN(type);
+    const Size ssize(11, 7), dsize(67, 5);
+    Mat src(ssize, type);
+    theRNG().fill(src, RNG::UNIFORM, 0, 100);
+    src.convertTo(src, CV_32S);
+    src.convertTo(src, type);
+
+    const float weights[] = {-3/32.f, 19/32.f, 19/32.f, -3/32.f};
+    for (const int t : {40000, -40000})
+    {
+        Mat expected(dsize, CV_32FC(cn), Scalar::all(0)), dst;
+        for (int y = 0; y < dsize.height; y++)
+            for (int x = 0; x < dsize.width; x++)
+                for (int i = 0; i < 4; i++)
+                    for (int j = 0; j < 4; j++)
+                    {
+                        const int sy = borderInterpolate(y + t + i - 1, ssize.height, borderType);
+                        const int sx = borderInterpolate(x + t + j - 1, ssize.width, borderType);
+                        for (int c = 0; c < cn; c++)
+                            expected.ptr<float>(y, x)[c] += weights[i]*weights[j]*src.ptr<float>(sy, sx)[c];
+                    }
+        warpPerspective(src, dst, Matx33d(1, 0, t + 0.5, 0, 1, t + 0.5, 0, 0, 1), dsize,
+                        INTER_CUBIC | WARP_INVERSE_MAP, borderType);
+        EXPECT_LE(cvtest::norm(dst, expected, NORM_INF), 1e-3) << "translation " << t;
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Imgproc_WarpPerspective_Cubic_FarPeriodic, testing::Combine(
+    testing::Values(CV_32FC1, CV_32FC3, CV_32FC4),
+    testing::Values((int)BORDER_REFLECT, (int)BORDER_REFLECT_101, (int)BORDER_WRAP)));
+
 // https://github.com/opencv/opencv/issues/29589
 TEST(Imgproc_Warp, reject_nd_input)
 {
