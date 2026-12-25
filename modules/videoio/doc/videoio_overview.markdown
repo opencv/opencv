@@ -58,6 +58,23 @@ cap.open(filename, cv::CAP_MSMF);
 @sa cv::VideoCapture::open() , cv::VideoCapture::VideoCapture()
 
 
+AVFoundation BGRA output on macOS
+--------------------------------
+
+The macOS AVFoundation file capture backend supports an opt-in BGRA output mode. After opening a
+video file with cv::CAP_AVFOUNDATION, set cv::CAP_PROP_FOURCC to
+`cv::VideoWriter::fourcc('B', 'G', 'R', 'A')`.
+
+The backend returns `CV_8UC4` frames. For a C++ cv::Mat whose header can be replaced, and when no
+metadata rotation is required, the frame aliases the decoder's writable pixel buffer without an
+additional OpenCV-side copy. Each retained frame keeps its decoded buffer alive until the last
+reference to it is released, so retaining many frames can increase memory usage. References to the
+same frame share pixel storage; use cv::Mat::clone() when an independent copy is needed.
+
+Caller-provided storage, cv::UMat output, and frames requiring automatic metadata rotation still
+use a copy. The default BGR output mode is unchanged.
+
+
 How to enable backends
 ----------------------
 
