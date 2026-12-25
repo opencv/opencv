@@ -2,6 +2,7 @@
 // It is subject to the license terms in the LICENSE file found in the top-level directory
 // of this distribution and at http://opencv.org/license.html.
 #include "test_precomp.hpp"
+#include <cstring>
 #include <iomanip>
 #include <limits>
 #include "ref_reduce_arg.impl.hpp"
@@ -5668,6 +5669,145 @@ TEST_P(Core_PatchNaNs_FP8, all_byte_values)
 }
 
 INSTANTIATE_TEST_CASE_P(/**/, Core_PatchNaNs_FP8, testing::Values(CV_8F_E4M3FN, CV_8F_E4M3FNUZ));
+
+enum BinaryRowOp { BINARY_ROW_MUL, BINARY_ROW_SUB, BINARY_ROW_DIV, BINARY_ROW_ADD, BINARY_ROW_MIN,
+                   BINARY_ROW_MAX, BINARY_ROW_ABSDIFF, BINARY_ROW_AND };
+
+// rowGain: the operand is a 1 x size.width row (ordinary row broadcast, kernel width size.width*channels);
+// otherwise a 1x1 pixel (compact per-channel broadcast, kernel width channels).
+using Core_BinaryRow = testing::TestWithParam<std::tuple<int, int, Size, bool, bool, bool,
+                                                       std::tuple<int, double>, bool>>;
+
+TEST_P(Core_BinaryRow, matchesExpanded)
+{
+    const int depth = std::get<0>(GetParam());
+    const int channels = std::get<1>(GetParam());
+    const Size size = std::get<2>(GetParam());
+    const bool roi = std::get<3>(GetParam());
+    const bool inplace = std::get<4>(GetParam());
+    const bool reverse = std::get<5>(GetParam());
+    const int op = std::get<0>(std::get<6>(GetParam()));
+    const double scale = std::get<1>(std::get<6>(GetParam()));
+    const bool rowGain = std::get<7>(GetParam());
+    const int type = CV_MAKETYPE(depth, channels);
+    ASSERT_EQ(channels, CV_MAT_CN(type));
+    Mat srcStorage(size.height, size.width + int(roi), type);
+    Mat src = srcStorage.colRange(0, size.width);
+    Mat dstStorage(size.height, size.width + int(roi), type);
+    Mat dst = inplace ? src : dstStorage.colRange(0, size.width);
+    Mat gain(1, rowGain ? size.width : 1, type), reference;
+    if (op == BINARY_ROW_DIV)
+    {
+        theRNG().fill(src, RNG::UNIFORM, 1.0, 256.0);
+        theRNG().fill(gain, RNG::UNIFORM, 1.0, 16.0);
+    }
+    else
+    {
+        theRNG().fill(src, RNG::UNIFORM, -256.0, 256.0);
+        theRNG().fill(gain, RNG::UNIFORM, -16.0, 16.0);
+    }
+    const Mat expanded = cv::repeat(gain, size.height, size.width / gain.cols);
+    auto apply = [&](const Mat& operand, Mat& out)
+    {
+        const Mat& a = reverse ? operand : src;
+        const Mat& b = reverse ? src : operand;
+        switch (op)
+        {
+        case BINARY_ROW_MUL: cv::multiply(a, b, out, scale); break;
+        case BINARY_ROW_DIV: cv::divide(a, b, out, scale); break;
+        case BINARY_ROW_SUB: cv::subtract(a, b, out); break;
+        case BINARY_ROW_ADD: cv::add(a, b, out); break;
+        case BINARY_ROW_MIN: cv::min(a, b, out); break;
+        case BINARY_ROW_MAX: cv::max(a, b, out); break;
+        case BINARY_ROW_ABSDIFF: cv::absdiff(a, b, out); break;
+        default: cv::bitwise_and(a, b, out); break;
+        }
+    };
+    apply(expanded, reference);
+    apply(gain, dst);
+
+    for (int y = 0; y < size.height; ++y)
+        EXPECT_EQ(0, std::memcmp(reference.ptr(y), dst.ptr(y), size.width * dst.elemSize())) << y;
+}
+
+// Channel counts around the vector width and CV_CN_MAX, on sizes that exercise the row tail.
+INSTANTIATE_TEST_CASE_P(/**/, Core_BinaryRow,
+    testing::Combine(testing::Values(CV_8U, CV_16S, CV_16F), testing::Values(1, 3, 5, 9, 17, CV_CN_MAX),
+                     testing::Values(Size(1, 1), Size(7, 1), Size(9, 64), Size(65, 33)),
+                     testing::Bool(), testing::Bool(), testing::Bool(),
+                     testing::Values(std::make_tuple((int)BINARY_ROW_MUL, 1.0),
+                                     std::make_tuple((int)BINARY_ROW_MUL, -0.75),
+                                     std::make_tuple((int)BINARY_ROW_SUB, 1.0),
+                                     std::make_tuple((int)BINARY_ROW_DIV, 1.0),
+                                     std::make_tuple((int)BINARY_ROW_DIV, -0.75)),
+                     testing::Bool()));
+
+// One large image, only for the channel counts that keep its Mats small.
+INSTANTIATE_TEST_CASE_P(Large, Core_BinaryRow,
+    testing::Combine(testing::Values(CV_8U, CV_16S, CV_16F), testing::Values(1, 3),
+                     testing::Values(Size(257, 257)),
+                     testing::Bool(), testing::Bool(), testing::Bool(),
+                     testing::Values(std::make_tuple((int)BINARY_ROW_MUL, 1.0),
+                                     std::make_tuple((int)BINARY_ROW_MUL, -0.75),
+                                     std::make_tuple((int)BINARY_ROW_SUB, 1.0),
+                                     std::make_tuple((int)BINARY_ROW_DIV, 1.0),
+                                     std::make_tuple((int)BINARY_ROW_DIV, -0.75)),
+                     testing::Bool()));
+
+// The other operations served by the same compact-broadcast branch.
+INSTANTIATE_TEST_CASE_P(OtherOps, Core_BinaryRow,
+    testing::Combine(testing::Values(CV_8U, CV_16S, CV_16F), testing::Values(1, 5, CV_CN_MAX),
+                     testing::Values(Size(7, 1), Size(65, 33)),
+                     testing::Bool(), testing::Bool(), testing::Bool(),
+                     testing::Values(std::make_tuple((int)BINARY_ROW_ADD, 1.0),
+                                     std::make_tuple((int)BINARY_ROW_MIN, 1.0),
+                                     std::make_tuple((int)BINARY_ROW_MAX, 1.0),
+                                     std::make_tuple((int)BINARY_ROW_ABSDIFF, 1.0),
+                                     std::make_tuple((int)BINARY_ROW_AND, 1.0)),
+                     testing::Bool()));
+
+using Core_MultiplyHalfRow = testing::TestWithParam<std::tuple<int, bool, bool, double>>;
+
+TEST_P(Core_MultiplyHalfRow, bitExact)
+{
+    const int channels = std::get<0>(GetParam());
+    const bool roi = std::get<1>(GetParam());
+    const bool inplace = std::get<2>(GetParam());
+    const double scale = std::get<3>(GetParam());
+    const int type = CV_MAKETYPE(CV_16F, channels);
+    const Size size(65, 33);
+    Mat srcStorage(size.height, size.width + int(roi), type);
+    Mat src = srcStorage.colRange(0, size.width);
+    Mat dstStorage(size.height, size.width + int(roi), type);
+    Mat dst = inplace ? src : dstStorage.colRange(0, size.width);
+    Mat gain(1, 1, type), reference(size, type);
+
+    theRNG().fill(src, RNG::UNIFORM, -65504.0, 65504.0);
+    theRNG().fill(gain, RNG::UNIFORM, -2.0, 2.0);
+    gain.ptr<hfloat>()[0] = hfloat(-0.0f);
+    gain.ptr<hfloat>()[1] = hfloat(0.0f);
+
+    const hfloat* factors = gain.ptr<hfloat>();
+    for (int y = 0; y < size.height; ++y)
+    {
+        const hfloat* input = src.ptr<hfloat>(y);
+        hfloat* expected = reference.ptr<hfloat>(y);
+        for (int x = 0; x < size.width; ++x)
+            for (int c = 0; c < channels; ++c)
+            {
+                const int offset = x * channels + c;
+                expected[offset] = hfloat((float(factors[c]) * float(scale)) * float(input[offset]));
+            }
+    }
+
+    cv::multiply(src, gain, dst, scale);
+
+    for (int y = 0; y < size.height; ++y)
+        EXPECT_EQ(0, std::memcmp(reference.ptr(y), dst.ptr(y), size.width * dst.elemSize())) << y;
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_MultiplyHalfRow,
+    testing::Combine(testing::Values(5, 9, 16, 17), testing::Bool(), testing::Bool(), testing::Values(1.0, -0.75)));
 
 TEST(Core_Multiply, scale_simd_scalar_consistency)
 {

@@ -385,6 +385,64 @@ PERF_TEST_P_(BinaryOpTest, multiply)
     SANITY_CHECK_NOTHING();
 }
 
+using RowMultiply = perf::TestBaseWithParam<std::tuple<Size, int, perf::MatDepth, bool>>;
+
+PERF_TEST_P_(RowMultiply, multiply)
+{
+    const Size size = get<0>(GetParam());
+    const int channels = get<1>(GetParam());
+    const int depth = get<2>(GetParam());
+    const bool expanded = get<3>(GetParam());
+    const int type = CV_MAKETYPE(depth, channels);
+    Mat src(size, type), gain(1, 1, type), dst(size, type);
+    theRNG().fill(src, RNG::UNIFORM, 0.0, 16.0);
+    theRNG().fill(gain, RNG::UNIFORM, 1.0, 4.0);
+    const Mat operand = expanded ? cv::repeat(gain, size.height, size.width) : gain;
+
+    declare.in(src, operand).out(dst);
+    TEST_CYCLE() cv::multiply(src, operand, dst);
+    SANITY_CHECK_NOTHING();
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, RowMultiply,
+    testing::Combine(testing::Values(Size(320, 240), Size(1024, 768), Size(1920, 1080)),
+                     testing::Values(1, 2, 3, 4, 5, 9, 16), testing::Values(CV_8U, CV_16F), testing::Bool()));
+
+enum { ROW_ADD, ROW_SUB, ROW_MIN, ROW_MAX, ROW_ABSDIFF, ROW_AND, ROW_MUL, ROW_DIV };
+CV_ENUM(RowBroadcastOp, ROW_ADD, ROW_SUB, ROW_MIN, ROW_MAX, ROW_ABSDIFF, ROW_AND, ROW_MUL, ROW_DIV)
+
+using RowBroadcast = perf::TestBaseWithParam<std::tuple<RowBroadcastOp, perf::MatDepth, int>>;
+
+PERF_TEST_P_(RowBroadcast, row)
+{
+    const int op = get<0>(GetParam());
+    const int depth = get<1>(GetParam());
+    const int width = get<2>(GetParam());
+    const Size size(width, (1 << 20) / width);
+    Mat src(size, depth), row(1, width, depth), dst(size, depth);
+    theRNG().fill(src, RNG::UNIFORM, 1.0, 16.0);
+    theRNG().fill(row, RNG::UNIFORM, 1.0, 4.0);
+
+    declare.in(src, row).out(dst);
+    switch (op)
+    {
+    case ROW_ADD: TEST_CYCLE() cv::add(src, row, dst); break;
+    case ROW_SUB: TEST_CYCLE() cv::subtract(src, row, dst); break;
+    case ROW_MIN: TEST_CYCLE() cv::min(src, row, dst); break;
+    case ROW_MAX: TEST_CYCLE() cv::max(src, row, dst); break;
+    case ROW_ABSDIFF: TEST_CYCLE() cv::absdiff(src, row, dst); break;
+    case ROW_AND: TEST_CYCLE() cv::bitwise_and(src, row, dst); break;
+    case ROW_MUL: TEST_CYCLE() cv::multiply(src, row, dst); break;
+    default: TEST_CYCLE() cv::divide(src, row, dst); break;
+    }
+    SANITY_CHECK_NOTHING();
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, RowBroadcast,
+    testing::Combine(testing::Values(ROW_ADD, ROW_SUB, ROW_MIN, ROW_MAX, ROW_ABSDIFF, ROW_AND, ROW_MUL, ROW_DIV),
+                     testing::Values(CV_16F, CV_32F),
+                     testing::Values(5, 8, 9, 16, 17, 32, 33, 64, 65)));
+
 PERF_TEST_P_(BinaryOpTest, multiplyScale)
 {
     Size sz = get<0>(GetParam());
