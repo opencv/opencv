@@ -327,4 +327,111 @@ namespace opencv_test { namespace {
         EXPECT_EQ(dst.type(), src.type());
     }
 
+    static void bilateralFilter32fRef(const Mat& src, Mat& dst, int d, double sigmaColor, double sigmaSpace, int borderType)
+    {
+        const int cn = src.channels();
+        const int radius = (d <= 0) ? cvRound(sigmaSpace * 1.5) : std::max(d / 2, 1);
+        const double gaussColorCoeff = -0.5 / (sigmaColor * sigmaColor);
+        const double gaussSpaceCoeff = -0.5 / (sigmaSpace * sigmaSpace);
+
+        Mat temp;
+        cv::copyMakeBorder(src, temp, radius, radius, radius, radius, borderType);
+        dst.create(src.size(), src.type());
+
+        for (int y = 0; y < src.rows; ++y)
+        {
+            const float* centerRow = temp.ptr<float>(y + radius) + radius * cn;
+            float* dstRow = dst.ptr<float>(y);
+            for (int x = 0; x < src.cols; ++x)
+            {
+                const float* cptr = centerRow + x * cn;
+                double wsum = 0.0;
+                double sum[3] = {0.0, 0.0, 0.0};
+                for (int dy = -radius; dy <= radius; ++dy)
+                {
+                    const float* row = temp.ptr<float>(y + radius + dy) + (x + radius) * cn;
+                    for (int dx = -radius; dx <= radius; ++dx)
+                    {
+                        if (dx * dx + dy * dy > radius * radius)
+                            continue;
+                        const float* nptr = row + dx * cn;
+                        double diff = 0.0;
+                        for (int c = 0; c < cn; ++c)
+                            diff += std::abs(double(nptr[c]) - double(cptr[c]));
+                        double w = std::exp((dx * dx + dy * dy) * gaussSpaceCoeff + diff * diff * gaussColorCoeff);
+                        wsum += w;
+                        for (int c = 0; c < cn; ++c)
+                            sum[c] += nptr[c] * w;
+                    }
+                }
+                for (int c = 0; c < cn; ++c)
+                    dstRow[x * cn + c] = static_cast<float>(sum[c] / wsum);
+            }
+        }
+    }
+
+    typedef testing::TestWithParam<tuple<int, int> > BilateralFilter_32f_BorderRange;
+
+    TEST_P(BilateralFilter_32f_BorderRange, accuracy)
+    {
+        const int cn = get<0>(GetParam());
+        // 0: BORDER_CONSTANT narrow, 1: BORDER_CONSTANT extreme, 2: BORDER_CONSTANT uniform,
+        // 3: non-isolated ROI, 4: non-isolated ROI with far-away border outlier and small sigmaColor
+        const int mode = get<1>(GetParam());
+        const int type = CV_MAKETYPE(CV_32F, cn);
+        const int d = 5;
+        const int width = 123; // exercises 4x SIMD (>=64 on AVX512), 2x SIMD, and scalar tail
+        const int height = 16;
+        const double sigmaSpace = 5.0;
+        double sigmaColor = 10.0;
+        int borderType = BORDER_CONSTANT;
+
+        Mat canvas, src;
+        if (mode == 0)
+        {
+            src.create(height, width, type);
+            randu(src, Scalar::all(100.0), Scalar::all(101.0));
+        }
+        else if (mode == 1)
+        {
+            src.create(height, width, type);
+            randu(src, Scalar::all(1000.0), Scalar::all(1000.001));
+        }
+        else if (mode == 2)
+        {
+            src.create(height, width, type);
+            src.setTo(Scalar::all(100.0));
+            sigmaColor = 1000.0;
+        }
+        else if (mode == 3)
+        {
+            canvas = Mat::zeros(height + 16, width + 16, type);
+            src = canvas(Rect(8, 8, width, height));
+            randu(src, Scalar::all(100.0), Scalar::all(101.0));
+            borderType = BORDER_DEFAULT;
+        }
+        else
+        {
+            canvas = Mat(height + 16, width + 16, type, Scalar::all(1e6));
+            src = canvas(Rect(8, 8, width, height));
+            randu(src, Scalar::all(100.0), Scalar::all(101.0));
+            sigmaColor = 0.5;
+            borderType = BORDER_DEFAULT;
+        }
+
+        Mat dst, ref;
+        bilateralFilter(src, dst, d, sigmaColor, sigmaSpace, borderType);
+        bilateralFilter32fRef(src, ref, d, sigmaColor, sigmaSpace, borderType);
+
+        EXPECT_TRUE(checkRange(dst));
+        EXPECT_LE(cvtest::norm(dst, ref, NORM_INF), 1e-2);
+    }
+
+    INSTANTIATE_TEST_CASE_P(Imgproc, BilateralFilter_32f_BorderRange,
+                            testing::Combine(
+                                    testing::Values(1, 3),
+                                    testing::Values(0, 1, 2, 3, 4)
+                            )
+    );
+
 }} // namespace

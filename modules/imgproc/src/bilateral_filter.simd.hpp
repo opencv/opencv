@@ -514,6 +514,7 @@ public:
         int nlanes_4 = 4 * nlanes;
         v_float32 v_one = vx_setall_f32(1.f);
         v_float32 sindex = vx_setall_f32(scale_index);
+        v_float32 v_max_bins = vx_setall_f32((float)kExpNumBins);
 
 #endif
         for( i = range.start; i < range.end; i++ )
@@ -553,14 +554,14 @@ public:
                         v_float32 knan1 = v_not_nan(val1);
                         v_float32 knan2 = v_not_nan(val2);
                         v_float32 knan3 = v_not_nan(val3);
-                        v_float32 alpha0 = v_and(v_and(v_mul(v_absdiff(val0, rval0), sindex), v_not_nan(rval0)), knan0);
-                        v_float32 alpha1 = v_and(v_and(v_mul(v_absdiff(val1, rval1), sindex), v_not_nan(rval1)), knan1);
-                        v_float32 alpha2 = v_and(v_and(v_mul(v_absdiff(val2, rval2), sindex), v_not_nan(rval2)), knan2);
-                        v_float32 alpha3 = v_and(v_and(v_mul(v_absdiff(val3, rval3), sindex), v_not_nan(rval3)), knan3);
-                        v_int32 idx0 = v_min(v_trunc(alpha0), vx_setall_s32(kExpNumBins));
-                        v_int32 idx1 = v_min(v_trunc(alpha1), vx_setall_s32(kExpNumBins));
-                        v_int32 idx2 = v_min(v_trunc(alpha2), vx_setall_s32(kExpNumBins));
-                        v_int32 idx3 = v_min(v_trunc(alpha3), vx_setall_s32(kExpNumBins));
+                        v_float32 alpha0 = v_min(v_and(v_and(v_mul(v_absdiff(val0, rval0), sindex), v_not_nan(rval0)), knan0), v_max_bins);
+                        v_float32 alpha1 = v_min(v_and(v_and(v_mul(v_absdiff(val1, rval1), sindex), v_not_nan(rval1)), knan1), v_max_bins);
+                        v_float32 alpha2 = v_min(v_and(v_and(v_mul(v_absdiff(val2, rval2), sindex), v_not_nan(rval2)), knan2), v_max_bins);
+                        v_float32 alpha3 = v_min(v_and(v_and(v_mul(v_absdiff(val3, rval3), sindex), v_not_nan(rval3)), knan3), v_max_bins);
+                        v_int32 idx0 = v_trunc(alpha0);
+                        v_int32 idx1 = v_trunc(alpha1);
+                        v_int32 idx2 = v_trunc(alpha2);
+                        v_int32 idx3 = v_trunc(alpha3);
                         alpha0 = v_sub(alpha0, v_cvt_f32(idx0));
                         alpha1 = v_sub(alpha1, v_cvt_f32(idx1));
                         alpha2 = v_sub(alpha2, v_cvt_f32(idx2));
@@ -603,10 +604,10 @@ public:
                         v_float32 val1 = vx_load(ksptr + nlanes);
                         v_float32 knan0 = v_not_nan(val0);
                         v_float32 knan1 = v_not_nan(val1);
-                        v_float32 alpha0 = v_and(v_and(v_mul(v_absdiff(val0, rval0), sindex), rval0_not_nan), knan0);
-                        v_float32 alpha1 = v_and(v_and(v_mul(v_absdiff(val1, rval1), sindex), rval1_not_nan), knan1);
-                        v_int32 idx0 = v_min(v_trunc(alpha0), vx_setall_s32(kExpNumBins));
-                        v_int32 idx1 = v_min(v_trunc(alpha1), vx_setall_s32(kExpNumBins));
+                        v_float32 alpha0 = v_min(v_and(v_and(v_mul(v_absdiff(val0, rval0), sindex), rval0_not_nan), knan0), v_max_bins);
+                        v_float32 alpha1 = v_min(v_and(v_and(v_mul(v_absdiff(val1, rval1), sindex), rval1_not_nan), knan1), v_max_bins);
+                        v_int32 idx0 = v_trunc(alpha0);
+                        v_int32 idx1 = v_trunc(alpha1);
                         alpha0 = v_sub(alpha0, v_cvt_f32(idx0));
                         alpha1 = v_sub(alpha1, v_cvt_f32(idx1));
                         v_float32 w0 = v_and(v_mul(kweight, v_muladd(v_lut(this->expLUT + 1, idx0), alpha0, v_mul(v_lut(this->expLUT, idx0), v_sub(v_one, alpha0)))), knan0);
@@ -676,10 +677,10 @@ public:
 
                         v_float32 knan = v_and(v_and(v_not_nan(kb), v_not_nan(kg)), v_not_nan(kr));
                         v_float32 knan1 = v_and(v_and(v_not_nan(kb1), v_not_nan(kg1)), v_not_nan(kr1));
-                        v_float32 alpha = v_and(v_and(v_and(v_and(v_mul(v_add(v_add(v_absdiff(kb, rb), v_absdiff(kg, rg)), v_absdiff(kr, rr)), sindex), v_not_nan(rb)), v_not_nan(rg)), v_not_nan(rr)), knan);
-                        v_float32 alpha1 = v_and(v_and(v_and(v_and(v_mul(v_add(v_add(v_absdiff(kb1, rb1), v_absdiff(kg1, rg1)), v_absdiff(kr1, rr1)), sindex), v_not_nan(rb1)), v_not_nan(rg1)), v_not_nan(rr1)), knan1);
-                        v_int32 idx = v_min(v_trunc(alpha), vx_setall_s32(kExpNumBins));
-                        v_int32 idx1 = v_min(v_trunc(alpha1), vx_setall_s32(kExpNumBins));
+                        v_float32 alpha = v_min(v_and(v_and(v_and(v_and(v_mul(v_add(v_add(v_absdiff(kb, rb), v_absdiff(kg, rg)), v_absdiff(kr, rr)), sindex), v_not_nan(rb)), v_not_nan(rg)), v_not_nan(rr)), knan), v_max_bins);
+                        v_float32 alpha1 = v_min(v_and(v_and(v_and(v_and(v_mul(v_add(v_add(v_absdiff(kb1, rb1), v_absdiff(kg1, rg1)), v_absdiff(kr1, rr1)), sindex), v_not_nan(rb1)), v_not_nan(rg1)), v_not_nan(rr1)), knan1), v_max_bins);
+                        v_int32 idx = v_trunc(alpha);
+                        v_int32 idx1 = v_trunc(alpha1);
                         alpha = v_sub(alpha, v_cvt_f32(idx));
                         alpha1 = v_sub(alpha1, v_cvt_f32(idx1));
                         v_float32 w = v_and(v_mul(kweight, v_muladd(v_lut(this->expLUT + 1, idx), alpha, v_mul(v_lut(this->expLUT, idx), v_sub(v_one, alpha)))), knan);

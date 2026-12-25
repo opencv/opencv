@@ -240,14 +240,20 @@ static inline int bilateralFilter32FC3(int start, int end, const uchar* src_data
 // the algorithm is copied from imgproc/src/bilateral_filter.dispatch.cpp
 // in the function static void bilateralFilter_8u and bilateralFilter_32f
 int bilateralFilter(const uchar* src_data, size_t src_step, uchar* dst_data, size_t dst_step,
-                    int width, int height, int depth, int cn, int d, double sigma_color, double sigma_space, int border_type)
+                    int width, int height, int depth, int cn,
+                    int margin_left, int margin_top, int margin_right, int margin_bottom,
+                    int d, double sigma_color, double sigma_space, int border_type)
 {
     const int type = CV_MAKETYPE(depth, cn);
     if (type != CV_8UC1 && type != CV_8UC3 && type != CV_32FC1 && type != CV_32FC3)
         return CV_HAL_ERROR_NOT_IMPLEMENTED;
     if (type == CV_32FC1 && width * height > 1 << 20)
         return CV_HAL_ERROR_NOT_IMPLEMENTED;
-    if (src_data == dst_data || border_type & BORDER_ISOLATED)
+    if (src_data == dst_data || margin_left != 0 || margin_top != 0 || margin_right != 0 || margin_bottom != 0 ||
+        (border_type & BORDER_ISOLATED))
+        return CV_HAL_ERROR_NOT_IMPLEMENTED;
+    if (depth == CV_32F && border_type != BORDER_REPLICATE && border_type != BORDER_REFLECT &&
+        border_type != BORDER_REFLECT_101 && border_type != BORDER_WRAP)
         return CV_HAL_ERROR_NOT_IMPLEMENTED;
 
     sigma_color = sigma_color <= 0 ? 1 : sigma_color;
@@ -327,7 +333,7 @@ int bilateralFilter(const uchar* src_data, size_t src_step, uchar* dst_data, siz
         cv::rvv_hal::core::minMaxIdx(src_data, src_step, width * cn, height, CV_32F, &minValSrc, &maxValSrc, nullptr, nullptr, nullptr);
         if(std::abs(minValSrc - maxValSrc) < FLT_EPSILON)
         {
-            for (int i = 0; i < width; i++)
+            for (int i = 0; i < height; i++)
                 memcpy(dst_data + i * dst_step, src_data + i * src_step, width * size);
             return CV_HAL_ERROR_OK;
         }
