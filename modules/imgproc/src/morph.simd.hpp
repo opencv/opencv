@@ -445,6 +445,133 @@ typedef MorphVec<VMax<v_int16> > DilateVec16s;
 typedef MorphVec<VMin<v_float32> > ErodeVec32f;
 typedef MorphVec<VMax<v_float32> > DilateVec32f;
 
+// CV_16F is widened to float32 for the min/max and narrowed back; the result is exact.
+template<class VecUpdate> struct MorphRowVec16f
+{
+    MorphRowVec16f(int _ksize, int _anchor) : ksize(_ksize), anchor(_anchor) {}
+    int operator()(const uchar* _src, uchar* _dst, int width, int cn) const
+    {
+        CV_INSTRUMENT_REGION();
+
+        const hfloat* src = (const hfloat*)_src;
+        hfloat* dst = (hfloat*)_dst;
+        const int vl = VTraits<v_float32>::vlanes();
+        int i = 0, k, _ksize = ksize*cn;
+        width *= cn;
+        VecUpdate updateOp;
+
+        for( ; i <= width - 2*vl; i += 2*vl )
+        {
+            v_float32 s0 = vx_load_expand(src + i);
+            v_float32 s1 = vx_load_expand(src + i + vl);
+            for( k = cn; k < _ksize; k += cn )
+            {
+                s0 = updateOp(s0, vx_load_expand(src + i + k));
+                s1 = updateOp(s1, vx_load_expand(src + i + k + vl));
+            }
+            v_pack_store(dst + i, s0);
+            v_pack_store(dst + i + vl, s1);
+        }
+        if( i <= width - vl )
+        {
+            v_float32 s = vx_load_expand(src + i);
+            for( k = cn; k < _ksize; k += cn )
+                s = updateOp(s, vx_load_expand(src + i + k));
+            v_pack_store(dst + i, s);
+            i += vl;
+        }
+        return i - i % cn;
+    }
+
+    int ksize, anchor;
+};
+
+template<class VecUpdate> struct MorphColumnVec16f
+{
+    MorphColumnVec16f(int _ksize, int _anchor) : ksize(_ksize), anchor(_anchor) {}
+    int operator()(const uchar** _src, uchar* _dst, int dststep, int count, int width) const
+    {
+        CV_INSTRUMENT_REGION();
+
+        const hfloat** src = (const hfloat**)_src;
+        hfloat* dst = (hfloat*)_dst;
+        dststep /= (int)sizeof(hfloat);
+        const int vl = VTraits<v_float32>::vlanes();
+        int i = 0, k;
+        VecUpdate updateOp;
+
+        for( ; count > 0; count--, dst += dststep, src++ )
+        {
+            for( i = 0; i <= width - 2*vl; i += 2*vl )
+            {
+                v_float32 s0 = vx_load_expand(src[0] + i);
+                v_float32 s1 = vx_load_expand(src[0] + i + vl);
+                for( k = 1; k < ksize; k++ )
+                {
+                    s0 = updateOp(s0, vx_load_expand(src[k] + i));
+                    s1 = updateOp(s1, vx_load_expand(src[k] + i + vl));
+                }
+                v_pack_store(dst + i, s0);
+                v_pack_store(dst + i + vl, s1);
+            }
+            if( i <= width - vl )
+            {
+                v_float32 s = vx_load_expand(src[0] + i);
+                for( k = 1; k < ksize; k++ )
+                    s = updateOp(s, vx_load_expand(src[k] + i));
+                v_pack_store(dst + i, s);
+                i += vl;
+            }
+        }
+        return i;
+    }
+
+    int ksize, anchor;
+};
+
+template<class VecUpdate> struct MorphVec16f
+{
+    int operator()(uchar** _src, int nz, uchar* _dst, int width) const
+    {
+        CV_INSTRUMENT_REGION();
+
+        const hfloat** src = (const hfloat**)_src;
+        hfloat* dst = (hfloat*)_dst;
+        const int vl = VTraits<v_float32>::vlanes();
+        int i = 0, k;
+        VecUpdate updateOp;
+
+        for( ; i <= width - 2*vl; i += 2*vl )
+        {
+            v_float32 s0 = vx_load_expand(src[0] + i);
+            v_float32 s1 = vx_load_expand(src[0] + i + vl);
+            for( k = 1; k < nz; k++ )
+            {
+                s0 = updateOp(s0, vx_load_expand(src[k] + i));
+                s1 = updateOp(s1, vx_load_expand(src[k] + i + vl));
+            }
+            v_pack_store(dst + i, s0);
+            v_pack_store(dst + i + vl, s1);
+        }
+        if( i <= width - vl )
+        {
+            v_float32 s = vx_load_expand(src[0] + i);
+            for( k = 1; k < nz; k++ )
+                s = updateOp(s, vx_load_expand(src[k] + i));
+            v_pack_store(dst + i, s);
+            i += vl;
+        }
+        return i;
+    }
+};
+
+typedef MorphRowVec16f<VMin<v_float32> > ErodeRowVec16f;
+typedef MorphRowVec16f<VMax<v_float32> > DilateRowVec16f;
+typedef MorphColumnVec16f<VMin<v_float32> > ErodeColumnVec16f;
+typedef MorphColumnVec16f<VMax<v_float32> > DilateColumnVec16f;
+typedef MorphVec16f<VMin<v_float32> > ErodeVec16f;
+typedef MorphVec16f<VMax<v_float32> > DilateVec16f;
+
 #else
 
 typedef MorphRowNoVec ErodeRowVec8u;
@@ -459,6 +586,8 @@ typedef MorphRowNoVec ErodeRowVec16s;
 typedef MorphRowNoVec DilateRowVec16s;
 typedef MorphRowNoVec ErodeRowVec32f;
 typedef MorphRowNoVec DilateRowVec32f;
+typedef MorphRowNoVec ErodeRowVec16f;
+typedef MorphRowNoVec DilateRowVec16f;
 
 typedef MorphColumnNoVec ErodeColumnVec16u;
 typedef MorphColumnNoVec DilateColumnVec16u;
@@ -466,6 +595,8 @@ typedef MorphColumnNoVec ErodeColumnVec16s;
 typedef MorphColumnNoVec DilateColumnVec16s;
 typedef MorphColumnNoVec ErodeColumnVec32f;
 typedef MorphColumnNoVec DilateColumnVec32f;
+typedef MorphColumnNoVec ErodeColumnVec16f;
+typedef MorphColumnNoVec DilateColumnVec16f;
 
 typedef MorphNoVec ErodeVec8u;
 typedef MorphNoVec DilateVec8u;
@@ -475,6 +606,8 @@ typedef MorphNoVec ErodeVec16s;
 typedef MorphNoVec DilateVec16s;
 typedef MorphNoVec ErodeVec32f;
 typedef MorphNoVec DilateVec32f;
+typedef MorphNoVec ErodeVec16f;
+typedef MorphNoVec DilateVec16f;
 
 #endif
 
@@ -733,6 +866,8 @@ Ptr<BaseRowFilter> getMorphologyRowFilter(int op, int type, int ksize, int ancho
         if( depth == CV_16S )
             return makePtr<MorphRowFilter<MinOp<short>,
                                       ErodeRowVec16s> >(ksize, anchor);
+        if( depth == CV_16F )
+            return makePtr<MorphRowFilter<MinOp<hfloat>, ErodeRowVec16f> >(ksize, anchor);
         if( depth == CV_32F )
             return makePtr<MorphRowFilter<MinOp<float>,
                                       ErodeRowVec32f> >(ksize, anchor);
@@ -751,6 +886,8 @@ Ptr<BaseRowFilter> getMorphologyRowFilter(int op, int type, int ksize, int ancho
         if( depth == CV_16S )
             return makePtr<MorphRowFilter<MaxOp<short>,
                                       DilateRowVec16s> >(ksize, anchor);
+        if( depth == CV_16F )
+            return makePtr<MorphRowFilter<MaxOp<hfloat>, DilateRowVec16f> >(ksize, anchor);
         if( depth == CV_32F )
             return makePtr<MorphRowFilter<MaxOp<float>,
                                       DilateRowVec32f> >(ksize, anchor);
@@ -781,6 +918,8 @@ Ptr<BaseColumnFilter> getMorphologyColumnFilter(int op, int type, int ksize, int
         if( depth == CV_16S )
             return makePtr<MorphColumnFilter<MinOp<short>,
                                          ErodeColumnVec16s> >(ksize, anchor);
+        if( depth == CV_16F )
+            return makePtr<MorphColumnFilter<MinOp<hfloat>, ErodeColumnVec16f> >(ksize, anchor);
         if( depth == CV_32F )
             return makePtr<MorphColumnFilter<MinOp<float>,
                                          ErodeColumnVec32f> >(ksize, anchor);
@@ -799,6 +938,8 @@ Ptr<BaseColumnFilter> getMorphologyColumnFilter(int op, int type, int ksize, int
         if( depth == CV_16S )
             return makePtr<MorphColumnFilter<MaxOp<short>,
                                          DilateColumnVec16s> >(ksize, anchor);
+        if( depth == CV_16F )
+            return makePtr<MorphColumnFilter<MaxOp<hfloat>, DilateColumnVec16f> >(ksize, anchor);
         if( depth == CV_32F )
             return makePtr<MorphColumnFilter<MaxOp<float>,
                                          DilateColumnVec32f> >(ksize, anchor);
@@ -825,6 +966,8 @@ Ptr<BaseFilter> getMorphologyFilter(int op, int type, const Mat& kernel, Point a
             return makePtr<MorphFilter<MinOp<ushort>, ErodeVec16u> >(kernel, anchor);
         if( depth == CV_16S )
             return makePtr<MorphFilter<MinOp<short>, ErodeVec16s> >(kernel, anchor);
+        if( depth == CV_16F )
+            return makePtr<MorphFilter<MinOp<hfloat>, ErodeVec16f> >(kernel, anchor);
         if( depth == CV_32F )
             return makePtr<MorphFilter<MinOp<float>, ErodeVec32f> >(kernel, anchor);
         if( depth == CV_64F )
@@ -838,6 +981,8 @@ Ptr<BaseFilter> getMorphologyFilter(int op, int type, const Mat& kernel, Point a
             return makePtr<MorphFilter<MaxOp<ushort>, DilateVec16u> >(kernel, anchor);
         if( depth == CV_16S )
             return makePtr<MorphFilter<MaxOp<short>, DilateVec16s> >(kernel, anchor);
+        if( depth == CV_16F )
+            return makePtr<MorphFilter<MaxOp<hfloat>, DilateVec16f> >(kernel, anchor);
         if( depth == CV_32F )
             return makePtr<MorphFilter<MaxOp<float>, DilateVec32f> >(kernel, anchor);
         if( depth == CV_64F )
