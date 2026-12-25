@@ -49,7 +49,7 @@ cv.Canny(src, src, 50, 200, 3);
 // You can try more different parameters
 cv.HoughLinesP(src, lines, 1, Math.PI / 180, 2, 0, 0);
 // draw lines
-for (let i = 0; i < lines.rows; ++i) {
+for (let i = 0; i < lines.total(); ++i) {
     let startPoint = new cv.Point(lines.data32S[i * 4], lines.data32S[i * 4 + 1]);
     let endPoint = new cv.Point(lines.data32S[i * 4 + 2], lines.data32S[i * 4 + 3]);
     cv.line(dst, startPoint, endPoint, color);

@@ -54,7 +54,7 @@ let lineColor = new cv.Scalar(255, 0, 0);
 let circleColor = new cv.Scalar(255, 255, 255);
 cv.convexHull(cnt, hull, false, false);
 cv.convexityDefects(cnt, hull, defect);
-for (let i = 0; i < defect.rows; ++i) {
+for (let i = 0; i < defect.total(); ++i) {
     let start = new cv.Point(cnt.data32S[defect.data32S[i * 4] * 2],
                              cnt.data32S[defect.data32S[i * 4] * 2 + 1]);
     let end = new cv.Point(cnt.data32S[defect.data32S[i * 4 + 1] * 2],
