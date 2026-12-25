@@ -121,6 +121,101 @@ OCL_TEST_P(Filter2D, Mat)
     }
 }
 
+PARAM_TEST_CASE(Filter2D_Aliasing, MatDepth, int, BorderType)
+{
+    int type;
+    int ksize;
+    int borderType;
+    double tol;
+    Mat full;
+    Mat kernel;
+
+    virtual void SetUp()
+    {
+        type = CV_MAKE_TYPE(GET_PARAM(0), 1);
+        ksize = GET_PARAM(1);
+        borderType = GET_PARAM(2);
+        tol = (CV_MAT_DEPTH(type) == CV_8U) ? 1.0 : 1e-4;
+
+        RNG& globalRng = theRNG();
+        full.create(48, 48, type);
+        globalRng.fill(full, RNG::UNIFORM, 0, 255);
+
+        kernel.create(ksize, ksize, CV_32F);
+        globalRng.fill(kernel, RNG::UNIFORM, 0.0, 1.0);
+        cv::normalize(kernel, kernel, 1.0, 0.0, NORM_L1);
+    }
+};
+
+OCL_TEST_P(Filter2D_Aliasing, Inplace)
+{
+    Mat refFull;
+    OCL_OFF(cv::filter2D(full, refFull, -1, kernel, Point(-1, -1), 0, borderType));
+    UMat uFull;
+    full.copyTo(uFull);
+    OCL_ON(cv::filter2D(uFull, uFull, -1, kernel, Point(-1, -1), 0, borderType));
+    EXPECT_MAT_NEAR(refFull, uFull, tol);
+}
+
+OCL_TEST_P(Filter2D_Aliasing, InplaceDifferentDepth)
+{
+    if (CV_MAT_DEPTH(type) != CV_8U)
+        return;
+
+    Mat refF32;
+    OCL_OFF(cv::filter2D(full, refF32, CV_32F, kernel, Point(-1, -1), 0, borderType));
+    UMat uDiffDepth;
+    full.copyTo(uDiffDepth);
+    OCL_ON(cv::filter2D(uDiffDepth, uDiffDepth, CV_32F, kernel, Point(-1, -1), 0, borderType));
+    EXPECT_MAT_NEAR(refF32, uDiffDepth, 1e-4);
+}
+
+OCL_TEST_P(Filter2D_Aliasing, OverlappingROIs)
+{
+    const Rect srcRect(4, 4, 32, 32);
+    const Rect dstRect(8, 8, 32, 32);
+
+    Mat refOverlap;
+    OCL_OFF(cv::filter2D(full(srcRect), refOverlap, -1, kernel, Point(-1, -1), 0, borderType));
+
+    UMat uParent;
+    full.copyTo(uParent);
+    UMat uSrc = uParent(srcRect);
+    UMat uDst = uParent(dstRect);
+    EXPECT_EQ(uSrc.u, uDst.u);
+    OCL_ON(cv::filter2D(uSrc, uDst, -1, kernel, Point(-1, -1), 0, borderType));
+    EXPECT_MAT_NEAR(refOverlap, uDst, tol);
+}
+
+OCL_TEST_P(Filter2D_Aliasing, KernelAliasing)
+{
+    Mat ref;
+    OCL_OFF(cv::filter2D(full, ref, -1, kernel, Point(-1, -1), 0, borderType));
+
+    UMat uSrc, uKernelAsDst;
+    full.copyTo(uSrc);
+    kernel.copyTo(uKernelAsDst);
+    OCL_ON(cv::filter2D(uSrc, uKernelAsDst, -1, uKernelAsDst, Point(-1, -1), 0, borderType));
+    EXPECT_MAT_NEAR(ref, uKernelAsDst, tol);
+}
+
+OCL_TEST(Filter2D_InvalidBorder, Throws)
+{
+    UMat uErrSrc(16, 16, CV_8UC1, Scalar::all(1));
+    UMat uErrDst;
+    Mat k3 = Mat::ones(3, 3, CV_32F) / 9.0f;
+    EXPECT_THROW(cv::filter2D(uErrSrc, uErrDst, -1, k3, Point(-1, -1), 0, BORDER_TRANSPARENT), cv::Exception);
+}
+
+OCL_INSTANTIATE_TEST_CASE_P(ImageProc, Filter2D_Aliasing,
+                            Combine(
+                                Values(CV_8U, CV_32F),
+                                Values(3, 5),
+                                Values((BorderType)BORDER_REFLECT_101,
+                                       (BorderType)(BORDER_CONSTANT | BORDER_ISOLATED))
+                                )
+                           );
+
 OCL_INSTANTIATE_TEST_CASE_P(ImageProc, Filter2D,
                             Combine(
                                 Values(CV_8U, CV_16U, CV_32F),
