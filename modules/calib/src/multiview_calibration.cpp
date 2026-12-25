@@ -164,7 +164,7 @@ static void imagePointsArea (const std::vector<Size> &imageSize, const std::vect
             convexHull(img_pts, hull, true/*has to be clockwise*/, false/*indices*/);
             float area = 0;
             int j = hull.back();
-            // http://alienryderflex.com/polygon_area/
+            // https://alienryderflex.com/polygon_area/
             for (int i : hull) {
                 area += (image_pts_ptr[j*2] + image_pts_ptr[i*2])*(image_pts_ptr[j*2+1] - image_pts_ptr[i*2+1]);
                 j = i;
