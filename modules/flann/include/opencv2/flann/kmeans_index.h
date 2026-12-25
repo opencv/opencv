@@ -508,6 +508,12 @@ public:
         for (int i=0; i<trees_; ++i) {
             indices_[i] = new int[size_];
             load_value(stream, *indices_[i], size_);
+            // the tree leaves address the dataset through this array, so it has to stay in it
+            for (size_t j=0; j<size_; ++j) {
+                if ((indices_[i][j] < 0) || ((size_t)indices_[i][j] >= size_)) {
+                    FLANN_THROW(cv::Error::StsError, "Point index must be inside the dataset");
+                }
+            }
             load_tree(stream, root_[i], i);
         }
 
@@ -679,6 +685,11 @@ private:
         if (is_leaf) {
             int indices_offset;
             load_value(stream, indices_offset);
+            // findNN() reads node->size entries from indices_[num] + indices_offset
+            if ((indices_offset < 0) || ((size_t)indices_offset > size_) || (node->size < 0) ||
+                ((size_t)node->size > size_ - (size_t)indices_offset)) {
+                FLANN_THROW(cv::Error::StsError, "Leaf point range must be inside the index array");
+            }
             node->indices = indices_[num] + indices_offset;
         }
         else {
