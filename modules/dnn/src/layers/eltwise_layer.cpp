@@ -191,13 +191,17 @@ public:
                          std::vector<MatShape> &internals) const CV_OVERRIDE
     {
         CV_Assert(inputs.size() >= 2);
+        CV_Assert(coeffs.size() == 0 || coeffs.size() == inputs.size());
+        CV_Assert(op == SUM || coeffs.size() == 0);
         if (inputs[0].size() == 0){
+            for (size_t i = 1; i < inputs.size(); i++)
+                CV_Assert(inputs[i].size() == 0);  // all inputs must be 0-D scalars
+            channelsMode = ELTWISE_CHANNNELS_SAME;
+            outputChannels = 0;
             outputs.assign(1, inputs[0]);
             return false;
         }
         CV_Assert(inputs[0].size() >= 1);
-        CV_Assert(coeffs.size() == 0 || coeffs.size() == inputs.size());
-        CV_Assert(op == SUM || coeffs.size() == 0);
 
         int dims = inputs[0].size();
         // Number of channels in output shape is determined by the first input tensor.
@@ -205,6 +209,7 @@ public:
         int numChannels = (dims == 1) ? inputs[0][0] : inputs[0][1];
         for (size_t i = 1; i < inputs.size(); i++)
         {
+            CV_Assert(inputs[i].size() == (size_t)dims);  // all inputs have the same rank
             CV_Assert(inputs[0][0] == inputs[i][0]);  // batch sizes are equal
 
             int input_channels = (dims == 1) ? inputs[i][0] : inputs[i][1];
@@ -236,6 +241,21 @@ public:
         channelsMode = variableChannels ? channelsModeInput : ELTWISE_CHANNNELS_SAME;
         outputChannels = numChannels;
 
+        // For tensors with fewer than 4 dimensions the invoker flattens each input
+        // into a single plane (srcNumChannels is 1 and planeSize is derived from
+        // the output shape) and reads the first planeSize elements of each sample.
+        // Require matching shapes for those ranks, except for the all-ones spatial
+        // broadcast that forward() expands for SAME mode and for input_0_truncate
+        // of a wider input with a single sample, whose first planeSize elements are
+        // its leading channels (spatial dimensions are compared below).
+        if (dims < 4 && !(dims == 3 && channelsModeInput == ELTWISE_CHANNNELS_SAME))
+        {
+            for (size_t i = 1; i < inputs.size(); i++)
+                CV_Assert(inputs[i] == inputs[0] ||
+                          (channelsModeInput == ELTWISE_CHANNNELS_INPUT_0_TRUNCATE &&
+                           inputs[0][0] == 1 && inputs[i][1] > inputs[0][1]));
+        }
+
         outputs.assign(1, inputs[0]);
         outputs[0][(dims == 1) ? 0 : 1] = numChannels;
 
@@ -245,7 +265,8 @@ public:
             bool isVecFound = false;
             for (size_t i = 0; i < inputs.size(); i++)
             {
-                bool allOnes = isAllOnes(inputs[i], (dims != 1) ? 2 : 1, dims);
+                bool allOnes = (channelsModeInput == ELTWISE_CHANNNELS_SAME) &&
+                               isAllOnes(inputs[i], (dims != 1) ? 2 : 1, dims);
                 if (!allOnes && !isVecFound)
                 {
                     vecIdx = i;
@@ -370,7 +391,7 @@ public:
                     // Sort srcs and coefficients in the desc order by number of channels
                     for (int j = i; j >= 1; j--)
                     {
-                        if (std::min(self.outputChannels, p.srcs[j - 1]->size[1]) < std::min(self.outputChannels, p.srcs[j]->size[1]))
+                        if (std::min(self.outputChannels, p.srcNumChannels[j - 1]) < std::min(self.outputChannels, p.srcNumChannels[j]))
                         {
                             std::swap(p.srcs[j - 1], p.srcs[j]);
                             std::swap(p.srcNumChannels[j - 1], p.srcNumChannels[j]);
@@ -390,6 +411,17 @@ public:
 
             p.planeSize = dst.total(dst.dims >= 4 ? 2 : 1);
             CV_CheckEQ(dst.total(), dst.size[0] * p.channels * p.planeSize, "");
+
+            // operator() indexes every input as if it held at least the elements
+            // announced by its srcNumChannels entry, and the first input at the
+            // full output offset range. Verify buffer capacities before indexing.
+            for (int i = 0; i < nsrcs; i++)
+            {
+                if (i == 0)
+                    CV_Assert(p.srcs[0]->total() >= dst.total());
+                if (dst.size[0] > 0 && p.planeSize > 0)
+                    CV_Assert(p.srcs[i]->total() / p.planeSize / (size_t)dst.size[0] >= (size_t)p.srcNumChannels[i]);
+            }
 
             bool simpleCoeffs = true;
             if (op == SUM && !p.coeffs.empty())
