@@ -7455,4 +7455,44 @@ TEST(Layer_Test_ScatterND, IndexBoundsCheck)
     }
 }
 
+// ONNX graphs fused into Normalize divide by zero when the denominator is zero.
+TEST(Layer_Test_NormalizeBBox, zero_denominator)
+{
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    struct { const char* mode; float eps; Vec3f inp, ref; } cases[] = {
+        {"add_norm", -5.f, Vec3f(3, 4, 0), Vec3f(inf, inf, nan)},
+        {"add_norm", 0.f, Vec3f(0, 0, 0), Vec3f(nan, nan, nan)},
+        {"max_norm", 0.f, Vec3f(0, 0, 0), Vec3f(nan, nan, nan)},
+        {"max_sum", 0.f, Vec3f(0, 0, 0), Vec3f(nan, nan, nan)},
+        {"max_norm", 1e-40f, Vec3f(0, 0, 0), Vec3f(0, 0, 0)},
+    };
+    for (const auto& c : cases)
+    {
+        SCOPED_TRACE(cv::format("%s eps=%g", c.mode, c.eps));
+        LayerParams lp;
+        lp.type = "NormalizeBBox";
+        lp.name = "testLayer";
+        lp.set("eps", c.eps);
+        lp.set("eps_mode", c.mode);
+        lp.set("start_axis", 1);
+        lp.set("end_axis", 1);
+        Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+
+        // several spatial positions, to cover the vectorized division
+        const int width = 19;
+        Mat inp({1, 3, 1, width}, CV_32F);
+        for (int i = 0; i < 3 * width; i++)
+            inp.ptr<float>()[i] = c.inp[i / width];
+        std::vector<Mat> inputs(1, inp), outputs;
+        runLayer(layer, inputs, outputs);
+        ASSERT_EQ(outputs[0].total(), inp.total());
+        for (int i = 0; i < 3 * width; i++)
+        {
+            float out = outputs[0].ptr<float>()[i], ref = c.ref[i / width];
+            EXPECT_TRUE(cvIsNaN(ref) ? cvIsNaN(out) != 0 : out == ref) << "at " << i << ": " << out << " vs " << ref;
+        }
+    }
+}
+
 }} // namespace
