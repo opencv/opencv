@@ -105,10 +105,17 @@ public:
     }
 
 private:
-    template<typename Key, typename LessKey, typename EqualKey>
+    // NaN is ordered after all other values and is equal to NaN. operator< alone does not
+    // give std::sort() a strict weak ordering if there is a NaN.
+    template<typename T>
+    static bool lessValue(const T& a, const T& b)
+    {
+        return a < b || (a == a && b != b);
+    }
+
+    template<typename Key, typename LessKey>
     void sortAndGroupKeys(std::vector<std::pair<int, Key>>& keyed,
                           const LessKey& lessKey,
-                          const EqualKey& equalKey,
                           std::vector<int>& groupRepIndex,
                           std::vector<int>& firstJ,
                           std::vector<int64>& counts,
@@ -127,11 +134,12 @@ private:
             int start = pos;
             int minJ = keyed[pos].first;
             int64 cnt = 0;
-            while (pos < A && equalKey(keyed[start].second, keyed[pos].second)) {
+            // the keys are sorted, so a key that is not greater than the first one is equal to it
+            do {
                 inv[ keyed[pos].first ] = g;
                 minJ = std::min(minJ, keyed[pos].first);
                 ++cnt; ++pos;
-            }
+            } while (pos < A && !lessKey(keyed[start].second, keyed[pos].second));
             groupRepIndex.push_back(keyed[start].first);
             firstJ.push_back(minJ);
             counts.push_back(cnt);
@@ -172,9 +180,8 @@ private:
             for (int u = 0; u < A; ++u)
                 keyed[u] = {u, static_cast<WT>(inPtr[(size_t)u])};
 
-            auto lessPair = [](const WT& a, const WT& b){ return a < b; };
-            auto equalPair = [](const WT& a, const WT& b){ return a == b; };
-            sortAndGroupKeys(keyed, lessPair, equalPair, groupRepIndex, firstJ, counts, inv);
+            auto lessPair = [](const WT& a, const WT& b){ return lessValue(a, b); };
+            sortAndGroupKeys(keyed, lessPair, groupRepIndex, firstJ, counts, inv);
         }
         else
         {
@@ -200,24 +207,17 @@ private:
                 keyed[u] = {u, (size_t)u * S};
 
             auto lessLex = [&](size_t aoff, size_t boff){
-                const WT* pa = &flat[aoff];
-                const WT* pb = &flat[boff];
+                const WT* pa = flat.data() + aoff;
+                const WT* pb = flat.data() + boff;
                 for (size_t t = 0; t < S; ++t) {
-                    if (pa[t] < pb[t]) return true;
-                    if (pa[t] > pb[t]) return false;
+                    if (pa[t] == pb[t]) continue;
+                    if (lessValue(pa[t], pb[t])) return true;
+                    if (lessValue(pb[t], pa[t])) return false;
                 }
                 return false;
             };
-            auto equalLex = [&](size_t aoff, size_t boff){
-                const WT* pa = &flat[aoff];
-                const WT* pb = &flat[boff];
-                for (size_t t = 0; t < S; ++t) {
-                    if (pa[t] != pb[t]) return false;
-                }
-                return true;
-            };
 
-            sortAndGroupKeys(keyed, lessLex, equalLex, groupRepIndex, firstJ, counts, inv);
+            sortAndGroupKeys(keyed, lessLex, groupRepIndex, firstJ, counts, inv);
         }
 
         std::vector<int> order((int)groupRepIndex.size());
