@@ -293,4 +293,33 @@ TEST(DNN_ActivationCore, accuracy)
             }
 }
 
+// Ties such as 2.5 must round to even in the 8-wide loop just as cvRound does in the tail.
+typedef testing::TestWithParam<int> Layer_Test_Eltwise2Int8;
+TEST_P(Layer_Test_Eltwise2Int8, RoundHalfToEven)
+{
+    const int depth = GetParam();
+    LayerParams lp;
+    const float scales[] = {0.5f, 0.5f};
+    const int zeropoints[] = {0, 0};
+    lp.set("input_scales", DictValue::arrayReal(scales, 2));
+    lp.set("input_zeropoints", DictValue::arrayInt(zeropoints, 2));
+
+    const int n = 256 * 64;  // long enough for the 8-wide loop with many threads
+    Mat a(1, n, depth), b(1, n, depth, Scalar(0));
+    for (int i = 0; i < n; i++)
+    {
+        if (depth == CV_8U) a.at<uchar>(i) = (uchar)i;
+        else a.at<schar>(i) = (schar)(i - 128);
+    }
+
+    std::vector<Mat> inputs = {a, b}, outputs;
+    runLayer(LayerFactory::createLayerInstance("Eltwise2Int8", lp), inputs, outputs);
+
+    Mat a32, ref;
+    a.convertTo(a32, CV_32F, 0.5);
+    a32.convertTo(ref, depth);  // cvRound: half to even
+    EXPECT_EQ(0, cvtest::norm(outputs[0], ref, NORM_INF));
+}
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_Eltwise2Int8, Values(CV_8U, CV_8S));
+
 }} // namespace
