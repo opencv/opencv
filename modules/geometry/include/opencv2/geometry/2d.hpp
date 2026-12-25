@@ -593,7 +593,8 @@ CV_EXPORTS_W float intersectConvexConvex( InputArray p1, InputArray p2,
  *
  * The function calculates the ellipse that fits (in a least-squares sense) a set of 2D points best of
  * all. It returns the rotated rectangle in which the ellipse is inscribed. The first algorithm described by @cite Fitzgibbon95
- * is used. If it finds a hyperbola or a parabola, the result of @ref fitEllipseDirect is returned. Developer
+ * is used. If it finds a hyperbola or a parabola, the result of @ref fitEllipseDirect is returned. If all points
+ * are on one line, the result is a flat ellipse that ends at the outermost points. Developer
  * should keep in mind that it is possible that the returned ellipse/rotatedRect data contains negative indices,
  * due to the data points being close to the border of the containing Mat element.
  *

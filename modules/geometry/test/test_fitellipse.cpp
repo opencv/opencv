@@ -100,11 +100,35 @@ TEST(Imgproc_FitEllipse_HorizontalLine, accuracy) {
     vector<Point2f> pts({{-300, 100}, {-200, 100}, {-100, 100}, {0, 100}, {100, 100}, {200, 100}, {300, 100}});
     const RotatedRect el = fitEllipse(pts);
 
-    EXPECT_NEAR(el.center.x, -100, 100);
+    EXPECT_NEAR(el.center.x, 0, 1);
     EXPECT_NEAR(el.center.y, 100, 1);
     EXPECT_NEAR(el.size.width, 1, 1);
-    EXPECT_GE(el.size.height, 150);
+    EXPECT_NEAR(el.size.height, 600, 1);
     EXPECT_NEAR(el.angle, 90, 0.1);
+}
+
+// The coordinates are rounded, so for most directions the points are not exactly on one line
+TEST(Imgproc_FitEllipse_PointsOnLine, accuracy) {
+    for (const Point2f& center : {Point2f(0, 0), Point2f(200, 300)}) {
+        for (int angle = 0; angle < 180; angle++) {
+            for (int n = 5; n <= 7; n++) {
+                SCOPED_TRACE(cv::format("center (%g, %g), angle %d, %d points", center.x, center.y, angle, n));
+                const double c = cos(angle * CV_PI / 180), s = sin(angle * CV_PI / 180);
+                vector<Point2f> pts;
+                for (int i = 0; i < n; i++) {
+                    const double t = static_cast<double>(i) / (n - 1), dist = 10 * t * t - 5;
+                    pts.push_back(center + Point2f(static_cast<float>(dist * c), static_cast<float>(dist * s)));
+                }
+                const RotatedRect el = fitEllipse(pts);
+                const double el_angle = el.angle * CV_PI / 180;
+
+                EXPECT_LT(cv::norm(el.center - center), 1e-3);
+                EXPECT_LT(el.size.width, 1e-1);
+                EXPECT_NEAR(el.size.height, 10, 1e-3);
+                EXPECT_NEAR(c * cos(el_angle) + s * sin(el_angle), 0, 1e-3);
+            }
+        }
+    }
 }
 
 // The conic that fits the points best is not an ellipse in the next four tests
@@ -147,14 +171,18 @@ TEST(Imgproc_FitEllipse_Issue_26360, accuracy) {
     }
 }
 
+// Rounding errors decide whether the eigenvalues in fitEllipseDirect are complex here, so try many distances
 TEST(Imgproc_FitEllipse_ParallelLines, accuracy) {
-    vector<Point2f> pts;
-    for (int i = -10; i <= 10; i++) {
-        pts.push_back(Point2f(0.f, static_cast<float>(i)));
-        pts.push_back(Point2f(30.f, static_cast<float>(i)));
-    }
+    for (int distance = 5; distance <= 60; distance++) {
+        SCOPED_TRACE(cv::format("distance %d", distance));
+        vector<Point2f> pts;
+        for (int i = -10; i <= 10; i++) {
+            pts.push_back(Point2f(0.f, static_cast<float>(i)));
+            pts.push_back(Point2f(static_cast<float>(distance), static_cast<float>(i)));
+        }
 
-    EXPECT_LT(rms_algebraic_dist(pts, fitEllipse(pts)), 5e-2);
+        EXPECT_LT(rms_algebraic_dist(pts, fitEllipse(pts)), 5e-2);
+    }
 }
 
 // The points are on two lines that cross in their mean point, so the least squares problem is singular
@@ -175,6 +203,22 @@ TEST(Imgproc_FitEllipse_IdenticalPoints, accuracy) {
 
     EXPECT_EQ(Point2f(3, 4), ellipse.center);
     EXPECT_EQ(Size2f(0, 0), ellipse.size);
+}
+
+// Many ellipses go through three points, but the result must not depend on the global random number generator
+TEST(Imgproc_FitEllipse_ThreePoints, repeatability) {
+    const vector<Point2f> pts({{0, 0}, {30, 3}, {5, 40}, {0, 0}, {30, 3}, {5, 40}});
+
+    for (auto fit : {&fitEllipse, &fitEllipseAMS, &fitEllipseDirect}) {
+        theRNG().state = 1;
+        const RotatedRect el1 = fit(pts);
+        theRNG().state = 2;
+        const RotatedRect el2 = fit(pts);
+
+        EXPECT_EQ(el1.center, el2.center);
+        EXPECT_EQ(el1.size, el2.size);
+        EXPECT_EQ(el1.angle, el2.angle);
+    }
 }
 
 template<typename T>
