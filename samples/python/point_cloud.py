@@ -20,7 +20,7 @@ def main():
         sys.exit(1)
     path = sys.argv[1]
 
-    vertices, normals, _ = cv.loadPointCloud(path)
+    vertices = cv.loadPointCloud(path)[0]
     if vertices is None or len(vertices) == 0:
         print("Could not load a point cloud from", path)
         sys.exit(1)
