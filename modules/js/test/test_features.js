@@ -104,3 +104,20 @@ QUnit.test('Drawing', function(assert) {
   assert.equal(dst.rows, image.rows);
   assert.equal(dst.cols, 2 * image.cols);
 });
+
+QUnit.test('goodFeaturesToTrack', function(assert) {
+  let image = generateTestFrame();
+
+  let corners = new cv.Mat();
+  let mask = new cv.Mat();
+  cv.goodFeaturesToTrack(image, corners, 30, 0.3, 7, mask, 7);
+
+  // One 2-channel point per row, js_optical_flow_lucas_kanade.html relies on it.
+  assert.ok(corners.rows > 1);
+  assert.equal(corners.cols, 1);
+  assert.equal(corners.type(), cv.CV_32FC2);
+
+  corners.delete();
+  mask.delete();
+  image.delete();
+});
