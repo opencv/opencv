@@ -6204,6 +6204,325 @@ TEST(Layer_Test_ArrayFeatureExtractor, EmptyIndices)
     }
 }
 
+// ONNX-ML LinearClassifier and LinearRegressor. The expected values come from ONNX Runtime 1.32.
+static Ptr<Layer> createLinearClassifier(const std::string& postTransform,
+                                         const std::vector<float>& coefficients,
+                                         const std::vector<float>& intercepts,
+                                         const std::vector<int>& labels)
+{
+    LayerParams lp;
+    lp.type = "LinearClassifier";
+    lp.name = "testLinearClassifier";
+    lp.set("post_transform", postTransform);
+    lp.set("coefficients", DictValue::arrayReal(coefficients.data(), (int)coefficients.size()));
+    if (!intercepts.empty())
+        lp.set("intercepts", DictValue::arrayReal(intercepts.data(), (int)intercepts.size()));
+    if (!labels.empty())
+        lp.set("classlabels_ints", DictValue::arrayInt(labels.data(), (int)labels.size()));
+    return LayerFactory::createLayerInstance(lp.type, lp);
+}
+
+static Ptr<Layer> createLinearRegressor(const std::string& postTransform, int targets,
+                                        const std::vector<float>& coefficients,
+                                        const std::vector<float>& intercepts)
+{
+    LayerParams lp;
+    lp.type = "LinearRegressor";
+    lp.name = "testLinearRegressor";
+    lp.set("post_transform", postTransform);
+    lp.set("targets", targets);
+    lp.set("coefficients", DictValue::arrayReal(coefficients.data(), (int)coefficients.size()));
+    if (!intercepts.empty())
+        lp.set("intercepts", DictValue::arrayReal(intercepts.data(), (int)intercepts.size()));
+    return LayerFactory::createLayerInstance(lp.type, lp);
+}
+
+static void expectLabels(const Mat& labels, const std::vector<int64_t>& ref)
+{
+    ASSERT_EQ(CV_64S, labels.type());
+    ASSERT_EQ(ref.size(), labels.total());
+    for (size_t i = 0; i < ref.size(); i++)
+        EXPECT_EQ(ref[i], labels.ptr<int64_t>()[i]) << "sample " << i;
+}
+
+// 3 classes and 2 features: coefficients are [3, 2], one row per class
+static const std::vector<float> linearClassifierCoefficients{1.f, 0.5f, -1.f, 0.25f, 0.2f, -0.7f};
+static const std::vector<float> linearClassifierIntercepts{0.1f, -0.2f, 0.3f};
+static const std::vector<int> linearClassifierLabels{5, 6, 7};
+
+typedef testing::TestWithParam<std::string> Layer_Test_LinearClassifier_PostTransform;
+TEST_P(Layer_Test_LinearClassifier_PostTransform, Accuracy)
+{
+    const std::string postTransform = GetParam();
+    Ptr<Layer> layer = createLinearClassifier(postTransform, linearClassifierCoefficients,
+                                              linearClassifierIntercepts, linearClassifierLabels);
+    ASSERT_TRUE(layer);
+
+    std::vector<Mat> inputs{Mat_<float>({4, 2}, {1.f, 2.f, -1.f, -2.f, 0.f, 0.f, 0.5f, -3.f})}, outputs;
+    runLayer(layer, inputs, outputs);
+
+    Mat ref;
+    if (postTransform == "NONE")
+        ref = Mat_<float>({4, 3}, {2.1f, -0.7f, -0.9f, -1.9f, 0.3f, 1.5f,
+                                   0.1f, -0.2f, 0.3f, -0.9f, -1.45f, 2.5f});
+    else if (postTransform == "LOGISTIC")
+        ref = Mat_<float>({4, 3}, {0.8909032f, 0.3318123f, 0.2890505f, 0.1301084f, 0.5744425f, 0.8175744f,
+                                   0.5249792f, 0.4501660f, 0.5744425f, 0.2890505f, 0.1900016f, 0.9241418f});
+    else
+        ref = Mat_<float>({4, 3}, {0.9004165f, 0.0547544f, 0.0448291f, 0.0250068f, 0.2256868f, 0.7493064f,
+                                   0.3375845f, 0.2500888f, 0.4123267f, 0.0317047f, 0.0182920f, 0.9500033f});
+    ASSERT_EQ(outputs.size(), (size_t)2);
+    expectLabels(outputs[0], {5, 7, 7, 7});
+    ASSERT_EQ(CV_32F, outputs[1].type());
+    EXPECT_EQ(MatShape({4, 3}), outputs[1].shape());
+    EXPECT_LE(cvtest::norm(outputs[1], ref, NORM_INF), 1e-6);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_LinearClassifier_PostTransform, Values("NONE", "LOGISTIC", "SOFTMAX"));
+
+// All input types are converted to float; the output types do not depend on the input type
+typedef testing::TestWithParam<MatDepth> Layer_Test_LinearML_InputType;
+TEST_P(Layer_Test_LinearML_InputType, Accuracy)
+{
+    const int depth = GetParam();
+    Mat x;
+    Mat(Mat_<double>({2, 2}, {1, 2, 3, -4})).convertTo(x, depth);
+
+    Ptr<Layer> classifier = createLinearClassifier("NONE", linearClassifierCoefficients,
+                                                   linearClassifierIntercepts, linearClassifierLabels);
+    ASSERT_TRUE(classifier);
+    std::vector<Mat> inputs{x}, outputs;
+    runLayer(classifier, inputs, outputs);
+    ASSERT_EQ(outputs.size(), (size_t)2);
+    expectLabels(outputs[0], {5, 7});
+    ASSERT_EQ(CV_32F, outputs[1].type());
+    EXPECT_LE(cvtest::norm(outputs[1], Mat_<float>({2, 3}, {2.1f, -0.7f, -0.9f, 1.1f, -4.2f, 3.7f}), NORM_INF), 1e-6);
+
+    Ptr<Layer> regressor = createLinearRegressor("NONE", 1, {1.f, 0.5f}, {0.1f});
+    ASSERT_TRUE(regressor);
+    inputs.assign(1, x);
+    runLayer(regressor, inputs, outputs);
+    ASSERT_EQ(outputs.size(), (size_t)1);
+    ASSERT_EQ(CV_32F, outputs[0].type());
+    EXPECT_LE(cvtest::norm(outputs[0], Mat_<float>({2, 1}, {2.1f, 1.1f}), NORM_INF), 1e-6);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_LinearML_InputType, Values(CV_32F, CV_64F, CV_32S, CV_64S));
+
+// A 1D input [C] is one sample and gives the same output as [1, C], as in ONNX Runtime
+typedef testing::TestWithParam<int> Layer_Test_LinearML_InputDims;
+TEST_P(Layer_Test_LinearML_InputDims, Accuracy)
+{
+    const MatShape shape = GetParam() == 1 ? MatShape({2}) : MatShape({1, 2});
+    float data[] = {1.f, 2.f};
+    const Mat x(shape, CV_32F, data);
+
+    Ptr<Layer> classifier = createLinearClassifier("NONE", linearClassifierCoefficients,
+                                                   linearClassifierIntercepts, linearClassifierLabels);
+    ASSERT_TRUE(classifier);
+    std::vector<Mat> inputs{x}, outputs;
+    runLayer(classifier, inputs, outputs);
+    ASSERT_EQ(outputs.size(), (size_t)2);
+    EXPECT_EQ(MatShape({1}), outputs[0].shape());
+    expectLabels(outputs[0], {5});
+    ASSERT_EQ(MatShape({1, 3}), outputs[1].shape());
+    EXPECT_LE(cvtest::norm(outputs[1], Mat_<float>({1, 3}, {2.1f, -0.7f, -0.9f}), NORM_INF), 1e-6);
+
+    Ptr<Layer> regressor = createLinearRegressor("NONE", 2, {1.f, 0.5f, -2.f, 3.f}, {0.1f, 0.2f});
+    ASSERT_TRUE(regressor);
+    inputs.assign(1, x);
+    runLayer(regressor, inputs, outputs);
+    ASSERT_EQ(outputs.size(), (size_t)1);
+    ASSERT_EQ(MatShape({1, 2}), outputs[0].shape());
+    EXPECT_LE(cvtest::norm(outputs[0], Mat_<float>({1, 2}, {2.1f, 4.2f}), NORM_INF), 1e-6);
+}
+
+// A non-float input is converted in the internal buffer that the engine allocates
+TEST_P(Layer_Test_LinearML_InputDims, InternalBuffer)
+{
+    const MatShape shape = GetParam() == 1 ? MatShape({2}) : MatShape({1, 2});
+    double data[] = {1., 2.};
+    const std::vector<Mat> inputs{Mat(shape, CV_64F, data)};
+
+    std::vector<Ptr<Layer> > layers{
+        createLinearClassifier("NONE", linearClassifierCoefficients, linearClassifierIntercepts, linearClassifierLabels),
+        createLinearRegressor("NONE", 1, {1.f, 0.5f}, {0.1f})};
+    for (const Ptr<Layer>& layer : layers)
+    {
+        ASSERT_TRUE(layer);
+        SCOPED_TRACE(layer->type);
+        const int noutputs = layer->type == "LinearClassifier" ? 2 : 1;
+        std::vector<MatShape> outShapes, bufShapes;
+        std::vector<int> outTypes, bufTypes;
+        layer->getMemoryShapes({shape}, noutputs, outShapes, bufShapes);
+        layer->getTypes({CV_64F}, noutputs, (int)bufShapes.size(), outTypes, bufTypes);
+        ASSERT_EQ(bufShapes.size(), (size_t)1);
+        ASSERT_EQ(bufTypes.size(), (size_t)1);
+        ASSERT_EQ(CV_32F, bufTypes[0]);
+
+        std::vector<Mat> outputs, internals{Mat(bufShapes[0], bufTypes[0], Scalar(0))};
+        for (int i = 0; i < noutputs; i++)
+            outputs.push_back(Mat(outShapes[i], outTypes[i]));
+        layer->forward(inputs, outputs, internals);
+        EXPECT_EQ(1.f, internals[0].ptr<float>()[0]);
+        EXPECT_EQ(2.f, internals[0].ptr<float>()[1]);
+        EXPECT_NEAR(2.1f, outputs.back().ptr<float>()[0], 1e-6);
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_LinearML_InputDims, Values(1, 2));
+
+// Equal scores give the first class, as in ONNX Runtime and the ONNX reference implementation
+TEST(Layer_Test_LinearClassifier, Ties)
+{
+    Ptr<Layer> layer = createLinearClassifier("NONE", {1.f, 0.f, 1.f, 0.f}, {0.f, 0.f}, {4, 8});
+    ASSERT_TRUE(layer);
+    std::vector<Mat> inputs{Mat_<float>({2, 2}, {1.f, 2.f, -1.f, 0.f})}, outputs;
+    runLayer(layer, inputs, outputs);
+    ASSERT_EQ(outputs.size(), (size_t)2);
+    expectLabels(outputs[0], {4, 4});
+}
+
+// Class labels are int64 and can be outside the int32 range
+TEST(Layer_Test_LinearClassifier, Int64Labels)
+{
+    LayerParams lp;
+    lp.type = "LinearClassifier";
+    lp.name = "testLinearClassifier";
+    const std::vector<float> coefficients{1.f, 0.f, 0.f, 1.f};
+    const std::vector<int64_t> labels{3000000000LL, -3000000001LL};
+    lp.set("coefficients", DictValue::arrayReal(coefficients.data(), (int)coefficients.size()));
+    lp.set("classlabels_ints", DictValue::arrayInt(labels.data(), (int)labels.size()));
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+    std::vector<Mat> inputs{Mat_<float>({2, 2}, {2.f, 1.f, 1.f, 2.f})}, outputs;
+    runLayer(layer, inputs, outputs);
+    ASSERT_EQ(outputs.size(), (size_t)2);
+    expectLabels(outputs[0], {3000000000LL, -3000000001LL});
+}
+
+// An empty batch gives empty outputs
+TEST(Layer_Test_LinearClassifier, EmptyInput)
+{
+    Ptr<Layer> layer = createLinearClassifier("SOFTMAX", linearClassifierCoefficients,
+                                              linearClassifierIntercepts, linearClassifierLabels);
+    ASSERT_TRUE(layer);
+    std::vector<Mat> inputs{Mat(0, 2, CV_32F)}, outputs;
+    ASSERT_NO_THROW(runLayer(layer, inputs, outputs));
+    ASSERT_EQ(outputs.size(), (size_t)2);
+    EXPECT_EQ(MatShape({0}), outputs[0].shape());
+    EXPECT_EQ(MatShape({0, 3}), outputs[1].shape());
+}
+
+// A NaN score is not replaced by a valid probability, as in ONNX Runtime
+typedef testing::TestWithParam<std::string> Layer_Test_LinearClassifier_NaN;
+TEST_P(Layer_Test_LinearClassifier_NaN, Accuracy)
+{
+    Ptr<Layer> layer = createLinearClassifier(GetParam(), linearClassifierCoefficients,
+                                              linearClassifierIntercepts, linearClassifierLabels);
+    ASSERT_TRUE(layer);
+    Mat x(8, 2, CV_32F, Scalar(std::numeric_limits<float>::quiet_NaN()));
+    std::vector<Mat> inputs{x}, outputs;
+    runLayer(layer, inputs, outputs);
+    ASSERT_EQ(outputs.size(), (size_t)2);
+    ASSERT_EQ(MatShape({8, 3}), outputs[1].shape());
+    for (int i = 0; i < 8 * 3; i++)
+        EXPECT_TRUE(cvIsNaN(outputs[1].ptr<float>()[i])) << "i=" << i;
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_LinearClassifier_NaN, Values("NONE", "LOGISTIC", "SOFTMAX"));
+
+// A binary classifier with one row of coefficients is a valid model, so the error must be
+// "not implemented" and not an error about the attribute sizes
+typedef testing::TestWithParam<std::tuple<int, bool> > Layer_Test_LinearClassifier_OneRow;
+TEST_P(Layer_Test_LinearClassifier_OneRow, NotImplemented)
+{
+    const int C = std::get<0>(GetParam());
+    const std::vector<float> coefs(C, 0.5f), icpts(std::get<1>(GetParam()) ? 1 : 0, 0.1f);
+    try
+    {
+        Ptr<Layer> layer = createLinearClassifier("NONE", coefs, icpts, {3, 9});
+        ASSERT_TRUE(layer);
+        std::vector<Mat> inputs{Mat(1, C, CV_32F, Scalar(1))}, outputs;
+        runLayer(layer, inputs, outputs);
+        ADD_FAILURE() << "an exception is expected";
+    }
+    catch (const cv::Exception& e)
+    {
+        EXPECT_EQ(Error::StsNotImplemented, e.code) << e.what();
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_LinearClassifier_OneRow,
+                        Combine(/*features*/ Values(2, 3), /*intercept*/ Values(false, true)));
+
+// Cases where ONNX Runtime and the ONNX reference implementation disagree are rejected,
+// and so are attributes that do not match each other or the input
+TEST(Layer_Test_LinearClassifier, Unsupported)
+{
+    const std::vector<float>& coefs = linearClassifierCoefficients;
+    const std::vector<float>& icpts = linearClassifierIntercepts;
+    const std::vector<int>& labels = linearClassifierLabels;
+    EXPECT_THROW(createLinearClassifier("PROBIT", coefs, icpts, labels), cv::Exception);
+    EXPECT_THROW(createLinearClassifier("SOFTMAX_ZERO", coefs, icpts, labels), cv::Exception);
+    EXPECT_THROW(createLinearClassifier("NONE", coefs, icpts, {}), cv::Exception);
+    EXPECT_THROW(createLinearClassifier("NONE", coefs, icpts, {5, 6}), cv::Exception);
+    EXPECT_THROW(createLinearClassifier("NONE", coefs, {0.1f}, labels), cv::Exception);
+
+    // 3 input features, but the coefficients are for 2
+    Ptr<Layer> layer = createLinearClassifier("NONE", coefs, icpts, labels);
+    ASSERT_TRUE(layer);
+    std::vector<Mat> inputs{Mat_<float>({1, 3}, {1.f, 2.f, 3.f})}, outputs;
+    EXPECT_THROW(runLayer(layer, inputs, outputs), cv::Exception);
+}
+
+// 2 targets and 2 features: coefficients are [2, 2], one row per target
+TEST(Layer_Test_LinearRegressor, Accuracy)
+{
+    Ptr<Layer> layer = createLinearRegressor("NONE", 2, {1.f, 0.5f, -2.f, 3.f}, {0.1f, 0.2f});
+    ASSERT_TRUE(layer);
+    std::vector<Mat> inputs{Mat_<float>({4, 2}, {1.f, 2.f, -1.f, -2.f, 0.f, 0.f, 0.5f, -3.f})}, outputs;
+    runLayer(layer, inputs, outputs);
+    ASSERT_EQ(outputs.size(), (size_t)1);
+    ASSERT_EQ(CV_32F, outputs[0].type());
+    EXPECT_EQ(MatShape({4, 2}), outputs[0].shape());
+    EXPECT_LE(cvtest::norm(outputs[0], Mat_<float>({4, 2}, {2.1f, 4.2f, -1.9f, -3.8f, 0.1f, 0.2f, -0.9f, -9.8f}), NORM_INF), 1e-6);
+}
+
+// Intercepts are optional: no intercepts means zero intercepts, as in ONNX Runtime
+TEST(Layer_Test_LinearRegressor, NoIntercepts)
+{
+    Ptr<Layer> layer = createLinearRegressor("NONE", 1, {1.f, 0.5f}, {});
+    ASSERT_TRUE(layer);
+    std::vector<Mat> inputs{Mat_<float>({4, 2}, {1.f, 2.f, -1.f, -2.f, 0.f, 0.f, 0.5f, -3.f})}, outputs;
+    runLayer(layer, inputs, outputs);
+    ASSERT_EQ(outputs.size(), (size_t)1);
+    EXPECT_LE(cvtest::norm(outputs[0], Mat_<float>({4, 1}, {2.f, -2.f, 0.f, -1.f}), NORM_INF), 1e-6);
+}
+
+// An empty batch gives an empty output
+TEST(Layer_Test_LinearRegressor, EmptyInput)
+{
+    Ptr<Layer> layer = createLinearRegressor("NONE", 2, {1.f, 0.5f, -2.f, 3.f}, {0.1f, 0.2f});
+    ASSERT_TRUE(layer);
+    std::vector<Mat> inputs{Mat(0, 2, CV_32F)}, outputs;
+    ASSERT_NO_THROW(runLayer(layer, inputs, outputs));
+    ASSERT_EQ(outputs.size(), (size_t)1);
+    EXPECT_EQ(MatShape({0, 2}), outputs[0].shape());
+}
+
+TEST(Layer_Test_LinearRegressor, Unsupported)
+{
+    EXPECT_THROW(createLinearRegressor("LOGISTIC", 1, {1.f, 0.5f}, {0.1f}), cv::Exception);
+    EXPECT_THROW(createLinearRegressor("NONE", 2, {1.f, 0.5f, -2.f, 3.f}, {0.1f}), cv::Exception);
+    EXPECT_THROW(createLinearRegressor("NONE", 3, {1.f, 0.5f, -2.f, 3.f}, {}), cv::Exception);
+
+    Ptr<Layer> layer = createLinearRegressor("NONE", 1, {1.f, 0.5f}, {0.1f});
+    ASSERT_TRUE(layer);
+    std::vector<Mat> inputs{Mat_<float>({1, 3}, {1.f, 2.f, 3.f})}, outputs;
+    EXPECT_THROW(runLayer(layer, inputs, outputs), cv::Exception);
+}
+
 typedef testing::TestWithParam<int> Test_Col2Im_ShapeType;
 
 TEST_P(Test_Col2Im_ShapeType, EmptyInput)
