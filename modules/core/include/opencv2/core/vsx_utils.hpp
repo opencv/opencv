@@ -343,6 +343,12 @@ VSX_IMPL_1RG(vec_udword2, vec_float4,  xvcvspuxds, vec_ctulo)
 #define VSX_IMPL_CONVERT(rt, rg, fnm) \
 VSX_FINLINE(rt) fnm(const rg& a) { return __builtin_convertvector(a, rt); }
 
+// __builtin_convertvector is undefined for out of range values
+// when converting floating-point to integer, and clang has no built-in functions for these
+#define VSX_IMPL_1RG(rt, rg, opc, fnm) \
+VSX_FINLINE(rt) fnm(const rg& a)       \
+{ rt rs; __asm__ (#opc" %x0,%x1" : "=wa" (rs) : "wa" (a)); return rs; }
+
 #ifndef vec_permi
 // vec_xxpermdi is missing little-endian supports in clang 4 just like gcc4
 #   define vec_permi(a, b, c) vec_xxpermdi(b, a, (3 ^ (((c) & 1) << 1 | (c) >> 1)))
@@ -413,18 +419,18 @@ VSX_REDIRECT_1RG(vec_float4, vec_udword2, vec_ctfo, __builtin_vsx_xvcvuxdsp)
 // converts single and double precision to signed word
 #undef vec_cts
 VSX_REDIRECT_1RG(vec_int4,  vec_double2, vec_ctso, __builtin_vsx_xvcvdpsxws)
-VSX_IMPL_CONVERT(vec_int4,  vec_float4,  vec_cts)
+VSX_IMPL_1RG(vec_int4,  vec_float4,  xvcvspsxws, vec_cts)
 
 // converts single and double precision to unsigned word
 #undef vec_ctu
 VSX_REDIRECT_1RG(vec_uint4, vec_double2, vec_ctuo, __builtin_vsx_xvcvdpuxws)
-VSX_IMPL_CONVERT(vec_uint4, vec_float4,  vec_ctu)
+VSX_IMPL_1RG(vec_uint4, vec_float4,  xvcvspuxws, vec_ctu)
 
 // converts single and double precision to signed doubleword
 #ifdef vec_ctsl
 #   undef vec_ctsl
 #endif
-VSX_IMPL_CONVERT(vec_dword2, vec_double2, vec_ctsl)
+VSX_IMPL_1RG(vec_dword2, vec_double2, xvcvdpsxds, vec_ctsl)
 // __builtin_convertvector unable to convert, xvcvspsxds is missing on it
 VSX_FINLINE(vec_dword2) vec_ctslo(const vec_float4& a)
 { return vec_ctsl(vec_cvfo(a)); }
@@ -433,7 +439,7 @@ VSX_FINLINE(vec_dword2) vec_ctslo(const vec_float4& a)
 #ifdef vec_ctul
 #   undef vec_ctul
 #endif
-VSX_IMPL_CONVERT(vec_udword2, vec_double2, vec_ctul)
+VSX_IMPL_1RG(vec_udword2, vec_double2, xvcvdpuxds, vec_ctul)
 // __builtin_convertvector unable to convert, xvcvspuxds is missing on it
 VSX_FINLINE(vec_udword2) vec_ctulo(const vec_float4& a)
 { return vec_ctul(vec_cvfo(a)); }
