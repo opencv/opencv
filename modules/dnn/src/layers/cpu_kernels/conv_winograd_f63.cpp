@@ -19,10 +19,7 @@ enum { VEC_ALIGN = 32, DFT_TYPE = CV_32F }; // Memory alignment.
 int runWinograd63(InputArray _input, InputArray _fusedAddMat, OutputArray _output, const Ptr<FastConv>& conv,
                   int ntasks, float minval, float maxval, ActivationLayer* activ, bool ifMinMaxAct)
 {
-    const cv::dnn::Winofunc func =
-        conv->useFP16 ? cv::dnn::getWinofunc_F16()
-        : (conv->useAVX || conv->useAVX2 || conv->useNEON || conv->useRVV || conv->useSIMD128) ? cv::dnn::getWinofunc_F32()
-        : cv::dnn::Winofunc::empty();
+    const cv::dnn::Winofunc func = conv->winoFunc;
 
     if (!func.isGood())
         return 0;
@@ -140,7 +137,7 @@ int runWinograd63(InputArray _input, InputArray _fusedAddMat, OutputArray _outpu
                     }
                     else
                     {
-                        for (int i = 0; i < CONV_WINO_NATOMS; i++, inwptr += CONV_WINO_IBLOCK * CONV_WINO_ATOM * esz)
+                        for (int i = 0; i < CONV_WINO_NATOMS; i++, inwptr += (size_t)Cg * CONV_WINO_IBLOCK * CONV_WINO_ATOM * esz)
                             memset(inwptr, 0, CONV_WINO_ATOM * esz);
                     }
                 }

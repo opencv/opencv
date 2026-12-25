@@ -196,6 +196,22 @@ Ptr<FastConv> initFastConv(
     }
 #endif
 
+    // Resolve the Winograd kernel table once before packing weights so the
+    // weight-packing atom stride always matches the kernel executed by
+    // runWinograd63(). Re-computing the atom width from checkHardwareSupport()
+    // disagrees with cpu_baseline when AVX/AVX2/RVV are baseline flags and
+    // setUseOptimized(false) or OPENCV_CPU_DISABLE disables runtime flags,
+    // or when setUseOptimized() is toggled between forward() calls.
+    if (conv->conv_type == CONV_TYPE_WINOGRAD3X3)
+    {
+        const Winofunc winoFunc = conv->useFP16 ? getWinofunc_F16() : getWinofunc_F32();
+        const int expectedEsz = conv->useFP16 ? 2 : 4;
+        if (winoFunc.isGood() && winoFunc.esz == expectedEsz && CONV_WINO_AREA % winoFunc.natom == 0)
+            conv->winoFunc = winoFunc;
+        else
+            conv->conv_type = CONV_TYPE_GENERIC;
+    }
+
     float *srcWeights = (float *)weightsMat.data;
     if (conv->conv_type == CONV_TYPE_DEPTHWISE || conv->conv_type == CONV_TYPE_DEPTHWISE_REMAIN)
     {
@@ -247,18 +263,12 @@ Ptr<FastConv> initFastConv(
 
         const int CONV_WINO_KBLOCK = 4;
 
-#if CV_TRY_AVX || CV_TRY_AVX2
-        const int CONV_WINO_ATOM_F32 = (conv->useAVX || conv->useAVX2) ? 8 : 4;
-#elif CV_RVV
-        const int CONV_WINO_ATOM_F32 = (conv->useRVV && (int)__riscv_vsetvlmax_e32m1() >= 8) ? 8 : 4;
-#else
-        const int CONV_WINO_ATOM_F32 = 4;
-#endif
-        const int CONV_WINO_NATOMS_F32 = CONV_WINO_AREA / CONV_WINO_ATOM_F32; // for AVX2, it is 8, otherwise, it's 16.
+        const int CONV_WINO_ATOM_F32 = conv->winoFunc.natom;
+        const int CONV_WINO_NATOMS_F32 = CONV_WINO_AREA / CONV_WINO_ATOM_F32; // 8 for AVX/AVX2/RVV, 16 for NEON/SIMD128.
 
 #ifdef CONV_ARM_FP16
         // FP 16
-        const int CONV_WINO_ATOM_F16 = CONV_WINO_ATOM_F32 * 2;
+        const int CONV_WINO_ATOM_F16 = conv->winoFunc.natom;
         const int CONV_WINO_NATOMS_F16 = CONV_WINO_AREA / CONV_WINO_ATOM_F16;
 #endif
 
