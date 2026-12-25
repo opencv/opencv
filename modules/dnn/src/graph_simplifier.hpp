@@ -92,6 +92,7 @@ private:
 
     std::string fusedNodeOp;           // Operation name of resulting fused node.
     std::vector<int> fusedNodeInputs;  // Inputs of fused node.
+    std::vector<std::string> matchedTensorNames;  // Output tensor bound to each pattern node.
 };
 
 void simplifySubgraphs(const Ptr<ImportGraphWrapper>& net,
