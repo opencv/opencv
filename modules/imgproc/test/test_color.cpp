@@ -2101,6 +2101,45 @@ TEST_P(Imgproc_ColorBayerVNG_Codes, regression27225_small)
     EXPECT_EQ(0, countNonZero(diff.reshape(1) > 1));
 }
 
+TEST_P(Imgproc_ColorBayerVNG_Codes, regression27256_roi_and_aliased)
+{
+    const cv::ColorConversionCodes codeVNG = get<0>(GetParam());
+    cv::RNG& rng = cv::theRNG();
+
+    // 1. Overlapping caller-owned buffer (131 rows x 19 cols CV_8UC1 src and CV_8UC3 dst over one buffer, crossing 64-row strip boundary)
+    {
+        cv::Mat shared_buf(131, 19 * 3, CV_8UC1);
+        rng.fill(shared_buf, cv::RNG::UNIFORM, 0, 256);
+        cv::Mat src_detached = shared_buf(cv::Rect(0, 0, 19, 131)).clone();
+        cv::Mat dst_detached;
+        cv::cvtColor(src_detached, dst_detached, codeVNG);
+
+        cv::Mat src_aliased(131, 19, CV_8UC1, shared_buf.data, shared_buf.step);
+        cv::Mat dst_aliased(131, 19, CV_8UC3, shared_buf.data, shared_buf.step);
+        cv::cvtColor(src_aliased, dst_aliased, codeVNG);
+        EXPECT_EQ(cv::norm(dst_aliased, dst_detached, cv::NORM_INF), 0.0);
+    }
+
+    // 2. Non-contiguous input/output ROIs crossing strip boundary and exercising >= 2 parallel stripes (385x353 = 135905 >= 98304)
+    {
+        cv::Mat big_src(420, 420, CV_8UC1);
+        rng.fill(big_src, cv::RNG::UNIFORM, 0, 256);
+        cv::Mat src_roi = big_src(cv::Rect(7, 5, 385, 353));
+        cv::Mat big_dst_mt(420, 420, CV_8UC3, cv::Scalar::all(0));
+        cv::Mat dst_roi_mt = big_dst_mt(cv::Rect(3, 9, 385, 353));
+        cv::cvtColor(src_roi, dst_roi_mt, codeVNG);
+
+        int prev_threads = cv::getNumThreads();
+        cv::setNumThreads(1);
+        cv::Mat big_dst_st(420, 420, CV_8UC3, cv::Scalar::all(0));
+        cv::Mat dst_roi_st = big_dst_st(cv::Rect(3, 9, 385, 353));
+        cv::cvtColor(src_roi, dst_roi_st, codeVNG);
+        cv::setNumThreads(prev_threads);
+
+        EXPECT_EQ(cv::norm(dst_roi_mt, dst_roi_st, cv::NORM_INF), 0.0);
+    }
+}
+
 INSTANTIATE_TEST_CASE_P(/**/, Imgproc_ColorBayerVNG_Codes,
     testing::Values(
         make_tuple(cv::COLOR_BayerBG2BGR_VNG, cv::COLOR_BayerBG2BGR),
