@@ -1,6 +1,7 @@
 // This file is part of OpenCV project.
 // It is subject to the license terms in the LICENSE file found in the top-level directory
 // of this distribution and at http://opencv.org/license.html.
+// Copyright (C) 2026, Advanced Micro Devices, Inc., all rights reserved.
 
 // Shared, ISA-independent types of the 1D DFT/DCT engine (dxt.cpp + dxt.simd.hpp).
 //
@@ -48,7 +49,10 @@ enum DftStageMode
 {
     DFT_STAGE_SCALAR = 0,   // scalar reference loop (span < any vector width, no SIMD for this depth, ...)
     DFT_STAGE_FULL = 1,     // span >= VL: vector loop with back-off clamp (brief, section 5)
-    DFT_STAGE_SIMD128 = 2   // 128-bit lanes < span < VL (wide ISAs only): the same loop on 128-bit vectors
+    DFT_STAGE_SIMD128 = 2,  // 128-bit lanes < span < VL (wide ISAs only): the same loop on 128-bit vectors
+    DFT_STAGE_MULTI = 3     // span == VL/2 (wide ISAs only): one full-width vector holds the same legs of two
+                            // adjacent groups (span lanes each), twiddles repeated in both halves; an odd
+                            // last group runs as DFT_STAGE_SIMD128. Never used by a fused last stage.
 };
 
 enum { DFT_MAX_STAGES = 40 };

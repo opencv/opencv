@@ -1,6 +1,7 @@
 // This file is part of OpenCV project.
 // It is subject to the license terms in the LICENSE file found in the top-level directory
 // of this distribution and at http://opencv.org/license.html.
+// Copyright (C) 2026, Advanced Micro Devices, Inc., all rights reserved.
 
 // Kernels of the 1D DFT/DCT engine, compiled once per SIMD baseline (registered via
 // ocv_add_dispatched_file in modules/core/CMakeLists.txt). See dxt.hpp for the engine overview
@@ -22,6 +23,7 @@
 #include "dxt.hpp"
 #include <cmath>
 #include <cstring>
+#include <utility>
 
 namespace cv {
 CV_CPU_OPTIMIZATION_NAMESPACE_BEGIN
@@ -374,13 +376,70 @@ static void firstStage4_vec(const T* x, int M, const int* gtab, T* re, T* im, bo
         firstStage4_scalar(x, M, j, re + gtab[j], im + gtab[j], conjsign);
 }
 
+// firstStage8 writes each lane's 8 outputs as two rows of 4 values (re and im). The rows are taken
+// straight from the transposed registers and stored with 128/256-bit stores: no stack buffer, so
+// no store-to-load forwarding stalls. DftRowFast<VT> is true for the vector types that have a
+// direct row store (VL/4 rows per 4-channel chunk); other types keep the buffered path.
+template<typename VT> struct DftRowFast { enum { value = 0 }; };
+#if CV_SIMD512
+template<> struct DftRowFast<v_float32x16> { enum { value = 1 }; };
+template<int Q> inline void dftRow4(float* p, const v_float32x16& c)
+{ _mm_storeu_ps(p, _mm512_extractf32x4_ps(c.val, Q)); }
+#if CV_SIMD512_64F
+template<> struct DftRowFast<v_float64x8> { enum { value = 1 }; };
+template<int Q> inline void dftRow4(double* p, const v_float64x8& c)
+{ _mm256_storeu_pd(p, _mm512_extractf64x4_pd(c.val, Q)); }
+#endif
+#endif
+#if CV_SIMD256
+template<> struct DftRowFast<v_float32x8> { enum { value = 1 }; };
+template<int Q> inline void dftRow4(float* p, const v_float32x8& c)
+{ if constexpr (Q == 0) v_store_low(p, c); else v_store_high(p, c); }
+#if CV_SIMD256_64F
+template<> struct DftRowFast<v_float64x4> { enum { value = 1 }; };
+template<int Q> inline void dftRow4(double* p, const v_float64x4& c) { v_store(p, c); }
+#endif
+#endif
+#if CV_SIMD128
+template<> struct DftRowFast<v_float32x4> { enum { value = 1 }; };
+template<int Q> inline void dftRow4(float* p, const v_float32x4& c) { v_store(p, c); }
+#endif
+
+// 4-channel interleave in registers: a,b,c,d (one vector per output channel, lane-major) ->
+// r0..r3, the consecutive VL-element chunks of [a0 b0 c0 d0 a1 b1 c1 d1 ...]
+template<typename VT>
+static inline void dftInterleave4(const VT& a, const VT& b, const VT& c, const VT& d,
+                                  VT& r0, VT& r1, VT& r2, VT& r3)
+{
+    VT ac0, ac1, bd0, bd1;
+    v_zip(a, c, ac0, ac1);
+    v_zip(b, d, bd0, bd1);
+    v_zip(ac0, bd0, r0, r1);
+    v_zip(ac1, bd1, r2, r3);
+}
+
+// chunks lr/hr/li/hi hold the rows of lanes gl[0..RPC): for each lane store both halves of its re
+// row, then both halves of its im row, so the stores to one destination line stay back to back
+// (only declared where dftRow4 exists: on scalable RVV no fixed-width overload is available)
+#if CV_SIMD128 || CV_SIMD256 || CV_SIMD512
+template<typename T, typename VT, int... Q>
+static inline void dftStoreRows(const VT& lr, const VT& hr, const VT& li, const VT& hi,
+                                T* re, T* im, const int* gl, std::integer_sequence<int, Q...>)
+{
+    ((dftRow4<Q>(re + gl[Q], lr), dftRow4<Q>(re + gl[Q] + 4, hr),
+      dftRow4<Q>(im + gl[Q], li), dftRow4<Q>(im + gl[Q] + 4, hi)), ...);
+}
+#endif
+
 template<typename T, typename VT>
 static void firstStage8_vec(const T* x, int M, const int* gtab, T* re, T* im, bool conj)
 {
     const int VL = VTraits<VT>::vlanes();
     const VT zero = v_setall_((T)0), imsign = v_signmask_(conj, (T)0);
     const VT c = v_setall_((T)DftConst<T>::sin45);
-    T bufr[8*VTraits<VT>::max_nlanes], bufi[8*VTraits<VT>::max_nlanes];
+    // 64F: once the output (16*M values) passes 512 KB, the 64-byte rows scattered over it are
+    // written faster through the buffer
+    const bool rowStores = sizeof(T) == 4 || (size_t)M * 16 * sizeof(T) < ((size_t)512 << 10);
     int j = 0;
     for (; j + VL <= M; j += VL)
     {
@@ -400,6 +459,28 @@ static void firstStage8_vec(const T* x, int M, const int* gtab, T* re, T* im, bo
         VT t1r = v_mul(c, v_add(o1r, o1i)), t1i = v_mul(c, v_sub(o1i, o1r));
         VT t2r = o2i, t2i = v_sub(zero, o2r);
         VT t3r = v_mul(c, v_sub(o3i, o3r)), t3i = v_sub(zero, v_mul(c, v_add(o3r, o3i)));
+        if constexpr (DftRowFast<VT>::value)
+        {
+            if (rowStores)
+            {
+                // lane l's outputs 0..3 are row l of the lo transpose, 4..7 row l of the hi transpose;
+                // chunk k of a transpose holds the rows of lanes k*RPC .. k*RPC+RPC-1
+                constexpr int RPC = VTraits<VT>::max_nlanes/4;
+                using Seq = std::make_integer_sequence<int, RPC>;
+                VT lr0, lr1, lr2, lr3, hr0, hr1, hr2, hr3, li0, li1, li2, li3, hi0, hi1, hi2, hi3;
+                dftInterleave4(v_add(e0r, o0r), v_add(e1r, t1r), v_add(e2r, t2r), v_add(e3r, t3r), lr0, lr1, lr2, lr3);
+                dftInterleave4(v_sub(e0r, o0r), v_sub(e1r, t1r), v_sub(e2r, t2r), v_sub(e3r, t3r), hr0, hr1, hr2, hr3);
+                dftInterleave4(v_add(e0i, o0i), v_add(e1i, t1i), v_add(e2i, t2i), v_add(e3i, t3i), li0, li1, li2, li3);
+                dftInterleave4(v_sub(e0i, o0i), v_sub(e1i, t1i), v_sub(e2i, t2i), v_sub(e3i, t3i), hi0, hi1, hi2, hi3);
+                const int* g = gtab + j;
+                dftStoreRows(lr0, hr0, li0, hi0, re, im, g + 0*RPC, Seq{});
+                dftStoreRows(lr1, hr1, li1, hi1, re, im, g + 1*RPC, Seq{});
+                dftStoreRows(lr2, hr2, li2, hi2, re, im, g + 2*RPC, Seq{});
+                dftStoreRows(lr3, hr3, li3, hi3, re, im, g + 3*RPC, Seq{});
+                continue;
+            }
+        }
+        T bufr[8*VTraits<VT>::max_nlanes], bufi[8*VTraits<VT>::max_nlanes];
         // outputs 0..3 -> buf[0..4*VL), 4..7 -> buf[4*VL..8*VL) (lane-major within each half)
         v_store_interleave(bufr, v_add(e0r, o0r), v_add(e1r, t1r), v_add(e2r, t2r), v_add(e3r, t3r));
         v_store_interleave(bufi, v_add(e0i, o0i), v_add(e1i, t1i), v_add(e2i, t2i), v_add(e3i, t3i));
@@ -966,6 +1047,27 @@ inline v_float64 dft_vload(const double* p, const v_float64*) { return vx_load(p
 inline v_float64 dft_vsetall(double x, const v_float64*) { return vx_setall_f64(x); }
 #endif
 #endif
+// Two half-vectors <-> one vector (DFT_STAGE_MULTI): lo/hi are the addresses of the two halves.
+// Generic fallback so that every vector type instantiates; DFT_STAGE_MULTI is only planned when
+// 128-bit < VL, i.e. for the overloads below.
+template<typename V, typename T> inline V dft_vload2(const T*, const T*, const V*) { return V(); }
+template<typename V, typename T> inline void dft_vstore2(T*, T*, const V&) {}
+#if CV_SIMD256
+inline v_float32x8 dft_vload2(const float* lo, const float* hi, const v_float32x8*) { return v256_load_halves(lo, hi); }
+inline void dft_vstore2(float* lo, float* hi, const v_float32x8& v) { v_store_low(lo, v); v_store_high(hi, v); }
+#if CV_SIMD256_64F
+inline v_float64x4 dft_vload2(const double* lo, const double* hi, const v_float64x4*) { return v256_load_halves(lo, hi); }
+inline void dft_vstore2(double* lo, double* hi, const v_float64x4& v) { v_store_low(lo, v); v_store_high(hi, v); }
+#endif
+#endif
+#if CV_SIMD512
+inline v_float32x16 dft_vload2(const float* lo, const float* hi, const v_float32x16*) { return v512_load_halves(lo, hi); }
+inline void dft_vstore2(float* lo, float* hi, const v_float32x16& v) { v_store_low(lo, v); v_store_high(hi, v); }
+#if CV_SIMD512_64F
+inline v_float64x8 dft_vload2(const double* lo, const double* hi, const v_float64x8*) { return v512_load_halves(lo, hi); }
+inline void dft_vstore2(double* lo, double* hi, const v_float64x8& v) { v_store_low(lo, v); v_store_high(hi, v); }
+#endif
+#endif
 #define VLOAD(p) dft_vload((p), (const VT*)0)
 #define VSETALL(x) dft_vsetall((x), (const VT*)0)
 
@@ -977,56 +1079,80 @@ inline VT v_fma_n(const VT& a, T s, const VT& c) { return v_fma(a, dft_vsetall(s
 #define DFT_VCMUL(xr, xi, ar, ai, wr, wi) \
     { xr = v_sub(v_mul(ar, wr), v_mul(ai, wi)); xi = v_fma(ar, wi, v_mul(ai, wr)); }
 
-// the flat loop of the brief (section 5): clamp, body, branchless wrap
+// the flat loop of the brief (section 5): clamp, body, branchless wrap.
+// MULTI (DFT_STAGE_MULTI, VL == 2*span): each iteration handles two adjacent groups, one in each
+// half of the vectors; j stays 0 and the group stride is radix*span (gs).
 #define DFT_VLOOP_BEGIN(r) \
     int j = 0, base = 0; \
-    for (int t = 0; t < st.nsteps; t++) \
+    const int nsteps_ = MULTI ? st.ngroups/2 : st.nsteps; \
+    for (int t = 0; t < nsteps_; t++) \
     { \
-        j = std::min(j, L - VL);
+        if constexpr (!MULTI) j = std::min(j, L - VL);
 #define DFT_VLOOP_END(r) \
-        int nj = j + VL; \
-        int wrap = -(int)(nj >= L); \
-        base += ((r)*L) & wrap; \
-        j = nj & ~wrap; \
+        if constexpr (MULTI) { base += 2*(r)*L; } \
+        else \
+        { \
+            int nj = j + VL; \
+            int wrap = -(int)(nj >= L); \
+            base += ((r)*L) & wrap; \
+            j = nj & ~wrap; \
+        } \
     }
 
-template<typename T, typename VT>
+// ldv/ldtw/stv: data loads, twiddle loads, stores of a stage kernel. Plain full vectors, or in the
+// MULTI case the two half-vectors of the two groups (data: groups gs apart; twiddles: the same
+// `span` values in both halves).
+#define DFT_ACCESSORS \
+    const int gs = MULTI ? st.radix*L : 0; \
+    auto ldv = [&](const T* p, int i) -> VT { \
+        if constexpr (MULTI) return dft_vload2(p + i, p + i + gs, (const VT*)0); \
+        else return VLOAD(p + i); }; \
+    auto ldtw = [&](const T* p) -> VT { \
+        if constexpr (MULTI) return dft_vload2(p, p, (const VT*)0); \
+        else return VLOAD(p); }; \
+    auto stv = [&](T* p, int i, const VT& v) { \
+        if constexpr (MULTI) dft_vstore2(p + i, p + i + gs, v); \
+        else v_store(p + i, v); };
+
+template<typename T, typename VT, bool MULTI = false>
 void radix3_vec(const DftStage& st, const T* sre, const T* sim, T* dre, T* dim)
 {
     const T* twr = (const T*)st.tw_re; const T* twi = (const T*)st.tw_im;
     const int L = st.span, ts = st.tw_stride, VL = VTraits<VT>::vlanes();
     const VT s120 = VSETALL((T)DftConst<T>::sin120), half = VSETALL((T)0.5);
+    DFT_ACCESSORS
     DFT_VLOOP_BEGIN(3)
         int i0 = base + j, i1 = i0 + L, i2 = i1 + L;
-        VT x0r = VLOAD(sre + i0), x0i = VLOAD(sim + i0), x1r, x1i, x2r, x2i;
-        DFT_VCMUL(x1r, x1i, VLOAD(sre + i1), VLOAD(sim + i1), VLOAD(twr + j), VLOAD(twi + j));
-        DFT_VCMUL(x2r, x2i, VLOAD(sre + i2), VLOAD(sim + i2), VLOAD(twr + ts + j), VLOAD(twi + ts + j));
+        VT x0r = ldv(sre, i0), x0i = ldv(sim, i0), x1r, x1i, x2r, x2i;
+        DFT_VCMUL(x1r, x1i, ldv(sre, i1), ldv(sim, i1), ldtw(twr + j), ldtw(twi + j));
+        DFT_VCMUL(x2r, x2i, ldv(sre, i2), ldv(sim, i2), ldtw(twr + ts + j), ldtw(twi + ts + j));
         VT sr = v_add(x1r, x2r), si = v_add(x1i, x2i);
         VT dr = v_mul(s120, v_sub(x1r, x2r)), di = v_mul(s120, v_sub(x1i, x2i));
         VT mr = v_sub(x0r, v_mul(half, sr)), mi = v_sub(x0i, v_mul(half, si));
-        v_store(dre + i0, v_add(x0r, sr)); v_store(dim + i0, v_add(x0i, si));
-        v_store(dre + i1, v_add(mr, di)); v_store(dim + i1, v_sub(mi, dr));
-        v_store(dre + i2, v_sub(mr, di)); v_store(dim + i2, v_add(mi, dr));
+        stv(dre, i0, v_add(x0r, sr)); stv(dim, i0, v_add(x0i, si));
+        stv(dre, i1, v_add(mr, di)); stv(dim, i1, v_sub(mi, dr));
+        stv(dre, i2, v_sub(mr, di)); stv(dim, i2, v_add(mi, dr));
     DFT_VLOOP_END(3)
 }
 
-template<typename T, typename VT>
+template<typename T, typename VT, bool MULTI = false>
 void radix4_vec(const DftStage& st, const T* sre, const T* sim, T* dre, T* dim)
 {
     const T* twr = (const T*)st.tw_re; const T* twi = (const T*)st.tw_im;
     const int L = st.span, ts = st.tw_stride, VL = VTraits<VT>::vlanes();
+    DFT_ACCESSORS
     DFT_VLOOP_BEGIN(4)
         int i0 = base + j, i1 = i0 + L, i2 = i1 + L, i3 = i2 + L;
-        VT x0r = VLOAD(sre + i0), x0i = VLOAD(sim + i0), x1r, x1i, x2r, x2i, x3r, x3i;
-        DFT_VCMUL(x1r, x1i, VLOAD(sre + i1), VLOAD(sim + i1), VLOAD(twr + j), VLOAD(twi + j));
-        DFT_VCMUL(x2r, x2i, VLOAD(sre + i2), VLOAD(sim + i2), VLOAD(twr + ts + j), VLOAD(twi + ts + j));
-        DFT_VCMUL(x3r, x3i, VLOAD(sre + i3), VLOAD(sim + i3), VLOAD(twr + ts*2 + j), VLOAD(twi + ts*2 + j));
+        VT x0r = ldv(sre, i0), x0i = ldv(sim, i0), x1r, x1i, x2r, x2i, x3r, x3i;
+        DFT_VCMUL(x1r, x1i, ldv(sre, i1), ldv(sim, i1), ldtw(twr + j), ldtw(twi + j));
+        DFT_VCMUL(x2r, x2i, ldv(sre, i2), ldv(sim, i2), ldtw(twr + ts + j), ldtw(twi + ts + j));
+        DFT_VCMUL(x3r, x3i, ldv(sre, i3), ldv(sim, i3), ldtw(twr + ts*2 + j), ldtw(twi + ts*2 + j));
         VT y0r = v_add(x0r, x2r), y0i = v_add(x0i, x2i), y1r = v_sub(x0r, x2r), y1i = v_sub(x0i, x2i);
         VT y2r = v_add(x1r, x3r), y2i = v_add(x1i, x3i), y3r = v_sub(x1r, x3r), y3i = v_sub(x1i, x3i);
-        v_store(dre + i0, v_add(y0r, y2r)); v_store(dim + i0, v_add(y0i, y2i));
-        v_store(dre + i2, v_sub(y0r, y2r)); v_store(dim + i2, v_sub(y0i, y2i));
-        v_store(dre + i1, v_add(y1r, y3i)); v_store(dim + i1, v_sub(y1i, y3r));
-        v_store(dre + i3, v_sub(y1r, y3i)); v_store(dim + i3, v_add(y1i, y3r));
+        stv(dre, i0, v_add(y0r, y2r)); stv(dim, i0, v_add(y0i, y2i));
+        stv(dre, i2, v_sub(y0r, y2r)); stv(dim, i2, v_sub(y0i, y2i));
+        stv(dre, i1, v_add(y1r, y3i)); stv(dim, i1, v_sub(y1i, y3r));
+        stv(dre, i3, v_sub(y1r, y3i)); stv(dim, i3, v_add(y1i, y3r));
     DFT_VLOOP_END(4)
 }
 
@@ -1038,6 +1164,7 @@ void radix4Last_vec(const DftStage& st, const T* sre, const T* sim, T* dst, T rs
     const T* twr = (const T*)st.tw_re; const T* twi = (const T*)st.tw_im;
     const int L = st.span, ts = st.tw_stride, VL = VTraits<VT>::vlanes();
     const VT vrs = VSETALL(rs), vis = VSETALL(is);
+    constexpr bool MULTI = false;
     DFT_VLOOP_BEGIN(4)
         int i0 = base + j, i1 = i0 + L, i2 = i1 + L, i3 = i2 + L;
         VT x0r = VLOAD(sre + i0), x0i = VLOAD(sim + i0), x1r, x1i, x2r, x2i, x3r, x3i;
@@ -1059,31 +1186,32 @@ void radix4Last_vec(const DftStage& st, const T* sre, const T* sim, T* dst, T rs
 // go straight into the outputs. Peak live set is ~18 vectors (odd results 8 + even inputs 8 +
 // temporaries), so a couple of spills are expected on 16-register ISAs; still one pass over the
 // data instead of two radix-4 passes. LAST: fused interleave + scale into the user output.
-template<typename T, typename VT, bool LAST>
+template<typename T, typename VT, bool LAST, bool MULTI = false>
 void radix8_vec(const DftStage& st, const T* sre, const T* sim, T* dre, T* dim, T* dst, T rs, T is)
 {
     const T* twr = (const T*)st.tw_re; const T* twi = (const T*)st.tw_im;
     const int L = st.span, ts = st.tw_stride, VL = VTraits<VT>::vlanes();
     const VT c = VSETALL((T)DftConst<T>::sin45), nc = VSETALL((T)-DftConst<T>::sin45);
     const VT vrs = VSETALL(rs), vis = VSETALL(is);
+    DFT_ACCESSORS
     auto store = [&](int i, const VT& yr, const VT& yi)
     {
         if constexpr (LAST)
             v_store_interleave(dst + i*2, v_mul(yr, vrs), v_mul(yi, vis));
         else
         {
-            v_store(dre + i, yr); v_store(dim + i, yi);
+            stv(dre, i, yr); stv(dim, i, yi);
         }
     };
     DFT_VLOOP_BEGIN(8)
         int i0 = base + j, i1 = i0 + L, i2 = i1 + L, i3 = i2 + L, i4 = i3 + L, i5 = i4 + L, i6 = i5 + L, i7 = i6 + L;
         // odd legs: b1 = x1 + x5, b5 = x1 - x5, b3 = x3 + x7, b7 = x3 - x7
         VT x1r, x1i, x5r, x5i, x3r, x3i, x7r, x7i;
-        DFT_VCMUL(x1r, x1i, VLOAD(sre + i1), VLOAD(sim + i1), VLOAD(twr + j), VLOAD(twi + j));
-        DFT_VCMUL(x5r, x5i, VLOAD(sre + i5), VLOAD(sim + i5), VLOAD(twr + ts*4 + j), VLOAD(twi + ts*4 + j));
+        DFT_VCMUL(x1r, x1i, ldv(sre, i1), ldv(sim, i1), ldtw(twr + j), ldtw(twi + j));
+        DFT_VCMUL(x5r, x5i, ldv(sre, i5), ldv(sim, i5), ldtw(twr + ts*4 + j), ldtw(twi + ts*4 + j));
         VT b1r = v_add(x1r, x5r), b1i = v_add(x1i, x5i), b5r = v_sub(x1r, x5r), b5i = v_sub(x1i, x5i);
-        DFT_VCMUL(x3r, x3i, VLOAD(sre + i3), VLOAD(sim + i3), VLOAD(twr + ts*2 + j), VLOAD(twi + ts*2 + j));
-        DFT_VCMUL(x7r, x7i, VLOAD(sre + i7), VLOAD(sim + i7), VLOAD(twr + ts*6 + j), VLOAD(twi + ts*6 + j));
+        DFT_VCMUL(x3r, x3i, ldv(sre, i3), ldv(sim, i3), ldtw(twr + ts*2 + j), ldtw(twi + ts*2 + j));
+        DFT_VCMUL(x7r, x7i, ldv(sre, i7), ldv(sim, i7), ldtw(twr + ts*6 + j), ldtw(twi + ts*6 + j));
         VT b3r = v_add(x3r, x7r), b3i = v_add(x3i, x7i), b7r = v_sub(x3r, x7r), b7i = v_sub(x3i, x7i);
         // 4-point DFT of the odd legs: O0 = b1 + b3, O2 = b1 - b3, O1 = b5 - i*b7, O3 = b5 + i*b7;
         // O1*W8 = c*(s1r + i*s1i), O3*W8^3 = c*(s3r - i*s3i), O2*W8^2 = (o2i, -o2r)
@@ -1091,12 +1219,12 @@ void radix8_vec(const DftStage& st, const T* sre, const T* sim, T* dre, T* dim, 
         VT o1r = v_add(b5r, b7i), o1i = v_sub(b5i, b7r), o3r = v_sub(b5r, b7i), o3i = v_add(b5i, b7r);
         VT s1r = v_add(o1r, o1i), s1i = v_sub(o1i, o1r), s3r = v_sub(o3i, o3r), s3i = v_add(o3r, o3i);
         // even legs: a0 = x0 + x4, a4 = x0 - x4, a2 = x2 + x6, a6 = x2 - x6
-        VT x0r = VLOAD(sre + i0), x0i = VLOAD(sim + i0), x4r, x4i;
-        DFT_VCMUL(x4r, x4i, VLOAD(sre + i4), VLOAD(sim + i4), VLOAD(twr + ts*3 + j), VLOAD(twi + ts*3 + j));
+        VT x0r = ldv(sre, i0), x0i = ldv(sim, i0), x4r, x4i;
+        DFT_VCMUL(x4r, x4i, ldv(sre, i4), ldv(sim, i4), ldtw(twr + ts*3 + j), ldtw(twi + ts*3 + j));
         VT a0r = v_add(x0r, x4r), a0i = v_add(x0i, x4i), a4r = v_sub(x0r, x4r), a4i = v_sub(x0i, x4i);
         VT x2r, x2i, x6r, x6i;
-        DFT_VCMUL(x2r, x2i, VLOAD(sre + i2), VLOAD(sim + i2), VLOAD(twr + ts + j), VLOAD(twi + ts + j));
-        DFT_VCMUL(x6r, x6i, VLOAD(sre + i6), VLOAD(sim + i6), VLOAD(twr + ts*5 + j), VLOAD(twi + ts*5 + j));
+        DFT_VCMUL(x2r, x2i, ldv(sre, i2), ldv(sim, i2), ldtw(twr + ts + j), ldtw(twi + ts + j));
+        DFT_VCMUL(x6r, x6i, ldv(sre, i6), ldv(sim, i6), ldtw(twr + ts*5 + j), ldtw(twi + ts*5 + j));
         VT a2r = v_add(x2r, x6r), a2i = v_add(x2i, x6i), a6r = v_sub(x2r, x6r), a6i = v_sub(x2i, x6i);
         // E0 = a0 + a2 -> y0, y4; E2 = a0 - a2 -> y2, y6 (with O2*W8^2)
         VT e0r = v_add(a0r, a2r), e0i = v_add(a0i, a2i);
@@ -1115,20 +1243,21 @@ void radix8_vec(const DftStage& st, const T* sre, const T* sim, T* dre, T* dim, 
     DFT_VLOOP_END(8)
 }
 
-template<typename T, typename VT>
+template<typename T, typename VT, bool MULTI = false>
 void radix5_vec(const DftStage& st, const T* sre, const T* sim, T* dre, T* dim)
 {
     const T* twr = (const T*)st.tw_re; const T* twi = (const T*)st.tw_im;
     const int L = st.span, ts = st.tw_stride, VL = VTraits<VT>::vlanes();
     const T c5 = DftConst<T>::fft5_2, s1 = DftConst<T>::sin72, s2 = DftConst<T>::sin144;
     const VT quarter = VSETALL((T)0.25);
+    DFT_ACCESSORS
     DFT_VLOOP_BEGIN(5)
         int i0 = base + j, i1 = i0 + L, i2 = i1 + L, i3 = i2 + L, i4 = i3 + L;
-        VT x0r = VLOAD(sre + i0), x0i = VLOAD(sim + i0), x1r, x1i, x2r, x2i, x3r, x3i, x4r, x4i;
-        DFT_VCMUL(x1r, x1i, VLOAD(sre + i1), VLOAD(sim + i1), VLOAD(twr + j), VLOAD(twi + j));
-        DFT_VCMUL(x2r, x2i, VLOAD(sre + i2), VLOAD(sim + i2), VLOAD(twr + ts + j), VLOAD(twi + ts + j));
-        DFT_VCMUL(x3r, x3i, VLOAD(sre + i3), VLOAD(sim + i3), VLOAD(twr + ts*2 + j), VLOAD(twi + ts*2 + j));
-        DFT_VCMUL(x4r, x4i, VLOAD(sre + i4), VLOAD(sim + i4), VLOAD(twr + ts*3 + j), VLOAD(twi + ts*3 + j));
+        VT x0r = ldv(sre, i0), x0i = ldv(sim, i0), x1r, x1i, x2r, x2i, x3r, x3i, x4r, x4i;
+        DFT_VCMUL(x1r, x1i, ldv(sre, i1), ldv(sim, i1), ldtw(twr + j), ldtw(twi + j));
+        DFT_VCMUL(x2r, x2i, ldv(sre, i2), ldv(sim, i2), ldtw(twr + ts + j), ldtw(twi + ts + j));
+        DFT_VCMUL(x3r, x3i, ldv(sre, i3), ldv(sim, i3), ldtw(twr + ts*2 + j), ldtw(twi + ts*2 + j));
+        DFT_VCMUL(x4r, x4i, ldv(sre, i4), ldv(sim, i4), ldtw(twr + ts*3 + j), ldtw(twi + ts*3 + j));
         VT a1r = v_add(x1r, x4r), a1i = v_add(x1i, x4i), b1r = v_sub(x1r, x4r), b1i = v_sub(x1i, x4i);
         VT a2r = v_add(x2r, x3r), a2i = v_add(x2i, x3i), b2r = v_sub(x2r, x3r), b2i = v_sub(x2i, x3i);
         VT sar = v_add(a1r, a2r), sai = v_add(a1i, a2i);
@@ -1137,11 +1266,11 @@ void radix5_vec(const DftStage& st, const T* sre, const T* sim, T* dre, T* dim)
         VT v1r = v_fma_n(b1r, s1, v_mul(VSETALL(s2), b2r)), v1i = v_fma_n(b1i, s1, v_mul(VSETALL(s2), b2i));
         VT v2r = v_fma_n(b1r, s2, v_mul(VSETALL(-s1), b2r)), v2i = v_fma_n(b1i, s2, v_mul(VSETALL(-s1), b2i));
         VT pr = v_add(tr, ur), pi = v_add(ti, ui), qr = v_sub(tr, ur), qi = v_sub(ti, ui);
-        v_store(dre + i0, v_add(x0r, sar)); v_store(dim + i0, v_add(x0i, sai));
-        v_store(dre + i1, v_add(pr, v1i)); v_store(dim + i1, v_sub(pi, v1r));
-        v_store(dre + i4, v_sub(pr, v1i)); v_store(dim + i4, v_add(pi, v1r));
-        v_store(dre + i2, v_add(qr, v2i)); v_store(dim + i2, v_sub(qi, v2r));
-        v_store(dre + i3, v_sub(qr, v2i)); v_store(dim + i3, v_add(qi, v2r));
+        stv(dre, i0, v_add(x0r, sar)); stv(dim, i0, v_add(x0i, sai));
+        stv(dre, i1, v_add(pr, v1i)); stv(dim, i1, v_sub(pi, v1r));
+        stv(dre, i4, v_sub(pr, v1i)); stv(dim, i4, v_add(pi, v1r));
+        stv(dre, i2, v_add(qr, v2i)); stv(dim, i2, v_sub(qi, v2r));
+        stv(dre, i3, v_sub(qr, v2i)); stv(dim, i3, v_add(qi, v2r));
     DFT_VLOOP_END(5)
 }
 
@@ -1154,6 +1283,7 @@ void radixOdd_vec(const DftStage& st, const T* sre, const T* sim, T* dre, T* dim
     const T* cs = (const T*)st.cs; const T* sn = (const T*)st.sn;
     const int L = st.span, ts = st.tw_stride, VL = VTraits<VT>::vlanes(), r = st.radix, h = (r - 1)/2;
     T* ar = scratch; T* ai = ar + h*VL; T* br = ai + h*VL; T* bi = br + h*VL;
+    constexpr bool MULTI = false;
     DFT_VLOOP_BEGIN(r)
         int i0 = base + j;
         VT x0r = VLOAD(sre + i0), x0i = VLOAD(sim + i0);
@@ -1193,6 +1323,7 @@ void radixOdd_vec(const DftStage& st, const T* sre, const T* sim, T* dre, T* dim
 
 #undef DFT_VLOOP_BEGIN
 #undef DFT_VLOOP_END
+#undef DFT_ACCESSORS
 #undef DFT_VCMUL
 #undef VLOAD
 #undef VSETALL
@@ -1209,6 +1340,19 @@ void radix3_(const DftStage& st, const void* sre, const void* sim, void* dre, vo
         if (st.mode == DFT_STAGE_FULL)
         {
             radix3_vec<T, VT>(st, (const T*)sre, (const T*)sim, (T*)dre, (T*)dim);
+            return;
+        }
+        if (st.mode == DFT_STAGE_MULTI)
+        {
+            radix3_vec<T, VT, true>(st, (const T*)sre, (const T*)sim, (T*)dre, (T*)dim);
+            if (st.ngroups & 1)
+            {
+                // odd last group: the 128-bit kernel on a one-group copy of the stage
+                DftStage t = st;
+                const size_t off = (size_t)(st.ngroups - 1)*st.radix*st.span;
+                t.ngroups = 1; t.nsteps = (st.span + VTraits<VT128>::vlanes() - 1)/VTraits<VT128>::vlanes();
+                radix3_vec<T, VT128>(t, (const T*)sre + off, (const T*)sim + off, (T*)dre + off, (T*)dim + off);
+            }
             return;
         }
         if (st.mode == DFT_STAGE_SIMD128)
@@ -1232,6 +1376,19 @@ void radix4_(const DftStage& st, const void* sre, const void* sim, void* dre, vo
             radix4_vec<T, VT>(st, (const T*)sre, (const T*)sim, (T*)dre, (T*)dim);
             return;
         }
+        if (st.mode == DFT_STAGE_MULTI)
+        {
+            radix4_vec<T, VT, true>(st, (const T*)sre, (const T*)sim, (T*)dre, (T*)dim);
+            if (st.ngroups & 1)
+            {
+                // odd last group: the 128-bit kernel on a one-group copy of the stage
+                DftStage t = st;
+                const size_t off = (size_t)(st.ngroups - 1)*st.radix*st.span;
+                t.ngroups = 1; t.nsteps = (st.span + VTraits<VT128>::vlanes() - 1)/VTraits<VT128>::vlanes();
+                radix4_vec<T, VT128>(t, (const T*)sre + off, (const T*)sim + off, (T*)dre + off, (T*)dim + off);
+            }
+            return;
+        }
         if (st.mode == DFT_STAGE_SIMD128)
         {
             radix4_vec<T, VT128>(st, (const T*)sre, (const T*)sim, (T*)dre, (T*)dim);
@@ -1251,6 +1408,19 @@ void radix5_(const DftStage& st, const void* sre, const void* sim, void* dre, vo
         if (st.mode == DFT_STAGE_FULL)
         {
             radix5_vec<T, VT>(st, (const T*)sre, (const T*)sim, (T*)dre, (T*)dim);
+            return;
+        }
+        if (st.mode == DFT_STAGE_MULTI)
+        {
+            radix5_vec<T, VT, true>(st, (const T*)sre, (const T*)sim, (T*)dre, (T*)dim);
+            if (st.ngroups & 1)
+            {
+                // odd last group: the 128-bit kernel on a one-group copy of the stage
+                DftStage t = st;
+                const size_t off = (size_t)(st.ngroups - 1)*st.radix*st.span;
+                t.ngroups = 1; t.nsteps = (st.span + VTraits<VT128>::vlanes() - 1)/VTraits<VT128>::vlanes();
+                radix5_vec<T, VT128>(t, (const T*)sre + off, (const T*)sim + off, (T*)dre + off, (T*)dim + off);
+            }
             return;
         }
         if (st.mode == DFT_STAGE_SIMD128)
@@ -1318,6 +1488,19 @@ void radix8_(const DftStage& st, const void* sre, const void* sim, void* dre, vo
         if (st.mode == DFT_STAGE_FULL)
         {
             radix8_vec<T, VT, false>(st, (const T*)sre, (const T*)sim, (T*)dre, (T*)dim, 0, (T)0, (T)0);
+            return;
+        }
+        if (st.mode == DFT_STAGE_MULTI)
+        {
+            radix8_vec<T, VT, false, true>(st, (const T*)sre, (const T*)sim, (T*)dre, (T*)dim, 0, (T)0, (T)0);
+            if (st.ngroups & 1)
+            {
+                // odd last group: the 128-bit kernel on a one-group copy of the stage
+                DftStage t = st;
+                const size_t off = (size_t)(st.ngroups - 1)*st.radix*st.span;
+                t.ngroups = 1; t.nsteps = (st.span + VTraits<VT128>::vlanes() - 1)/VTraits<VT128>::vlanes();
+                radix8_vec<T, VT128, false>(t, (const T*)sre + off, (const T*)sim + off, (T*)dre + off, (T*)dim + off, 0, (T)0, (T)0);
+            }
             return;
         }
         if (st.mode == DFT_STAGE_SIMD128)
