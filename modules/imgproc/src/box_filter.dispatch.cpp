@@ -326,6 +326,26 @@ Ptr<FilterEngine> createBoxFilter(int srcType, int dstType, Size ksize,
 }
 
 
+static void adjustBoxFilter1DKernel(const Size& wsz, int borderTypeNI, bool normalize,
+                                    Size& ksize, Point& anchor)
+{
+    if (borderTypeNI != BORDER_CONSTANT && normalize)
+    {
+        if (wsz.height == 1 || wsz.width == 1)
+            anchor = normalizeAnchor(anchor, ksize);
+        if (wsz.height == 1)
+        {
+            ksize.height = 1;
+            anchor.y = 0;
+        }
+        if (wsz.width == 1)
+        {
+            ksize.width = 1;
+            anchor.x = 0;
+        }
+    }
+}
+
 void boxFilter(InputArray _src, OutputArray _dst, int ddepth,
                Size ksize, Point anchor,
                bool normalize, int borderType)
@@ -353,24 +373,18 @@ void boxFilter(InputArray _src, OutputArray _dst, int ddepth,
         ddepth = sdepth;
     _dst.create( src.size(), CV_MAKETYPE(ddepth, cn) );
     Mat dst = _dst.getMat();
-    if( borderType != BORDER_CONSTANT && normalize && (borderType & BORDER_ISOLATED) != 0 )
-    {
-        if( src.rows == 1 )
-            ksize.height = 1;
-        if( src.cols == 1 )
-            ksize.width = 1;
-    }
-
     Point ofs;
     Size wsz(src.cols, src.rows);
     if(!(borderType&BORDER_ISOLATED))
         src.locateROI( wsz, ofs );
 
+    borderType = (borderType&~BORDER_ISOLATED);
+
+    adjustBoxFilter1DKernel(wsz, borderType, normalize, ksize, anchor);
+
     CALL_HAL(boxFilter, cv_hal_boxFilter, src.ptr(), src.step, dst.ptr(), dst.step, src.cols, src.rows, sdepth, ddepth, cn,
              ofs.x, ofs.y, wsz.width - src.cols - ofs.x, wsz.height - src.rows - ofs.y, ksize.width, ksize.height,
-             anchor.x, anchor.y, normalize, borderType&~BORDER_ISOLATED);
-
-    borderType = (borderType&~BORDER_ISOLATED);
+             anchor.x, anchor.y, normalize, borderType);
 
     if(sdepth >= CV_32F && src.type() == dst.type() && (ksize.height <= 5 && ksize.width <= 5))
     {
@@ -421,16 +435,23 @@ void sqrBoxFilter(InputArray _src, OutputArray _dst, int ddepth,
     if( ddepth < 0 )
         ddepth = sdepth < CV_32F ? CV_32F : CV_64F;
 
-    if( borderType != BORDER_CONSTANT && normalize )
+    Point ofs;
+    Size wsz(size);
+    if( !(borderType & BORDER_ISOLATED) )
     {
-        if( size.height == 1 )
-            ksize.height = 1;
-        if( size.width == 1 )
-            ksize.width = 1;
+        if( _src.isUMat() )
+            _src.getUMat().locateROI( wsz, ofs );
+        else
+            _src.getMat().locateROI( wsz, ofs );
     }
+
+    const int borderTypeNI = borderType & ~BORDER_ISOLATED;
+    adjustBoxFilter1DKernel(wsz, borderTypeNI, normalize, ksize, anchor);
 
     CV_OCL_RUN(_dst.isUMat() && _src.dims() <= 2,
                ocl_boxFilter(_src, _dst, ddepth, ksize, anchor, borderType, normalize, true))
+
+    borderType = borderTypeNI;
 
     int sumDepth = CV_64F;
     if( sdepth == CV_8U )
@@ -448,9 +469,6 @@ void sqrBoxFilter(InputArray _src, OutputArray _dst, int ddepth,
 
     Ptr<FilterEngine> f = makePtr<FilterEngine>(Ptr<BaseFilter>(), rowFilter, columnFilter, Ptr<BaseRowColumnFilter>(),
                                                 srcType, dstType, sumType, borderType );
-    Point ofs;
-    Size wsz(src.cols, src.rows);
-    src.locateROI( wsz, ofs );
 
     f->apply( src, dst, wsz, ofs );
 }
