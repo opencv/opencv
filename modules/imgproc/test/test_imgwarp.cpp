@@ -790,6 +790,51 @@ INSTANTIATE_TEST_CASE_P(ImgProc, Imgproc_RemapRelative, testing::Combine(
 TEST(Imgproc_Remap, accuracy) { CV_RemapTest test; test.safe_run(); }
 TEST(Imgproc_GetRectSubPix, accuracy) { CV_GetRectSubPixTest test; test.safe_run(); }
 
+TEST(Imgproc_GetRectSubPix, exact_8u)
+{
+    const bool useIPP = cv::ipp::useIPP();
+    cv::ipp::setUseIPP(false);
+
+    RNG& rng = theRNG();
+    const Size sizes[] = { Size(1, 1), Size(7, 3), Size(16, 5), Size(21, 4), Size(33, 9), Size(70, 17) };
+    for (int cn = 1; cn <= 3; cn += 2)
+    {
+        Mat src(48, 96, CV_8UC(cn));
+        rng.fill(src, RNG::UNIFORM, 0, 256);
+        for (size_t si = 0; si < sizeof(sizes) / sizeof(sizes[0]); si++)
+        {
+            const Size sz = sizes[si];
+            for (int k = 0; k < 8; k++)
+            {
+                const int ix = rng.uniform(0, src.cols - sz.width - 1);
+                const int iy = rng.uniform(0, src.rows - sz.height - 1);
+                const Point2f center(ix + rng.uniform(0.f, 0.99f) + (sz.width - 1) * 0.5f,
+                                     iy + rng.uniform(0.f, 0.99f) + (sz.height - 1) * 0.5f);
+                Mat dst;
+                getRectSubPix(src, sz, center, dst);
+
+                const float x0 = center.x - (sz.width - 1) * 0.5f, y0 = center.y - (sz.height - 1) * 0.5f;
+                const int sx = cvFloor(x0), sy = cvFloor(y0);
+                const float a = x0 - sx, b = y0 - sy;
+                const int a11 = cvRound((1.f - a) * (1.f - b) * (1 << 16)), a12 = cvRound(a * (1.f - b) * (1 << 16));
+                const int a21 = cvRound((1.f - a) * b * (1 << 16)), a22 = cvRound(a * b * (1 << 16));
+                Mat ref(sz, src.type());
+                for (int y = 0; y < sz.height; y++)
+                {
+                    const uchar* s0 = src.ptr<uchar>(sy + y) + sx * cn;
+                    const uchar* s1 = src.ptr<uchar>(sy + y + 1) + sx * cn;
+                    uchar* d = ref.ptr<uchar>(y);
+                    for (int j = 0; j < sz.width * cn; j++)
+                        d[j] = (uchar)((s0[j] * a11 + s0[j + cn] * a12 + s1[j] * a21 + s1[j + cn] * a22 + (1 << 15)) >> 16);
+                }
+                EXPECT_EQ(0, cvtest::norm(dst, ref, NORM_INF)) << "cn=" << cn << " size=" << sz << " center=" << center;
+            }
+        }
+    }
+
+    cv::ipp::setUseIPP(useIPP);
+}
+
 //////////////////////////////////////////////////////////////////////////
 
 template <typename T, typename WT>
