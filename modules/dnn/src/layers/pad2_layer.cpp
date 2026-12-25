@@ -52,6 +52,9 @@ static void pad(const Mat& inp, const std::vector<int>& pads_, int mode_, const 
         tensorToScalar(value, inptype, &buf);
     }
 
+    if (out.total() == 0)
+        return;
+
     for (int i = 0; i < PAD_MAX_DIMS; i++) {
         inpshape[i] = outshape[i] = 1;
         pads[i] = pads[i + PAD_MAX_DIMS] = 0;
@@ -66,6 +69,12 @@ static void pad(const Mat& inp, const std::vector<int>& pads_, int mode_, const 
         // initialize lookup table along the corresponding axis
         int inpsz_i = inpshape_[i];
         int outsz_i = outshape_[i];
+        if (inpsz_i == 0) {
+            if (mode_ != BORDER_CONSTANT)
+                CV_Error(Error::StsBadArg, "Pad2: non-constant padding requires non-empty input dimensions");
+            tab[i+delta].assign(outsz_i, -1);
+            continue;
+        }
         tab[i+delta].resize(outsz_i);
         int* tab_i = tab[i+delta].data();
         int before = pads_[i];
@@ -100,7 +109,7 @@ static void pad(const Mat& inp, const std::vector<int>& pads_, int mode_, const 
         T val0 = *reinterpret_cast<T*>(vbuf.data); \
         T* outdata0 = (T*)out.data; \
         int p0 = pads[PAD_MAX_DIMS-1], p1 = pads[PAD_MAX_DIMS*2-1]; \
-        int p0_ = std::max(p0, 0), p1_ = std::max(p1, 0); \
+        int p0_ = std::min(std::max(p0, 0), sz4), p1_ = std::min(std::max(p1, 0), sz4); \
         for (int plane = r.start; plane < r.end; plane++) { \
             int plane_ = plane; \
             int i2 = plane_ % sz2; \
