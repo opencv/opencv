@@ -439,6 +439,12 @@ public:
         #undef CV_DNN_SRC_F
     }
 
+    // the depth the 'to' attribute names, or -1 when it is absent or exotic
+    int targetDepth() const
+    {
+        return hasToParam && !onnx_dtype::isExotic(toOnnxType_) ? toCvDepth_ : -1;
+    }
+
 private:
     bool hasToParam = false;
     int  toCvDepth_ = -1;
@@ -511,6 +517,12 @@ private:
 Ptr<Cast2Layer> Cast2Layer::create(const LayerParams& params)
 {
     return makePtr<Cast2LayerImpl>(params);
+}
+
+int cast2TargetDepth(const LayerInfo& layer)
+{
+    const Cast2LayerImpl* cast = dynamic_cast<const Cast2LayerImpl*>(&layer);
+    return cast ? cast->targetDepth() : -1;
 }
 
 }}  // namespace cv::dnn
