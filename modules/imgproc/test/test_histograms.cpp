@@ -250,6 +250,60 @@ INSTANTIATE_TEST_CASE_P(/*nothing*/, Imgproc_Hist_Calc_Parallel,
     )
 );
 
+TEST(Imgproc_Hist_Calc, fractional_bin_boundary_16u)
+{
+    int channels[] = {0};
+    int histSize[] = {10};
+    // 10.000005f places 1 just below the first bin edge, within the old rounding bias.
+    // In two-channel input, 9 makes an accidental read of the other channel visible.
+    float range[] = {0.f, 10.000005f};
+    const float* ranges[] = {range};
+    for (int cn = 1; cn <= 2; ++cn)
+    {
+        Mat src(1, 8, CV_16UC(cn), Scalar(1, 9));
+        Mat hist;
+        calcHist(&src, 1, channels, Mat(), hist, 1, histSize, ranges);
+        EXPECT_EQ(8.f, hist.at<float>(0)) << "cn=" << cn << ", hist=" << hist.t();
+        EXPECT_EQ(0.f, hist.at<float>(1)) << "cn=" << cn << ", hist=" << hist.t();
+    }
+}
+
+TEST(Imgproc_Hist_Calc, fractional_bin_boundary_32f)
+{
+    int channels[] = {0};
+    int histSize[] = {10};
+    float range[] = {0.f, 10.f};
+    const float* ranges[] = {range};
+    for (int cn = 1; cn <= 2; ++cn)
+    {
+        Mat src(1, 8, CV_32FC(cn), Scalar(0.9999995f, 9.f));
+        Mat hist;
+        calcHist(&src, 1, channels, Mat(), hist, 1, histSize, ranges);
+        EXPECT_EQ(8.f, hist.at<float>(0)) << "cn=" << cn << ", hist=" << hist.t();
+        EXPECT_EQ(0.f, hist.at<float>(1)) << "cn=" << cn << ", hist=" << hist.t();
+    }
+}
+
+TEST(Imgproc_Hist_Calc, nan_mask_consistency_32f)
+{
+    int channels[] = {0};
+    int histSize[] = {10};
+    // A range wider than the bin count keeps the unmasked call off the IPP path.
+    float range[] = {0.f, 20.f};
+    const float* ranges[] = {range};
+    for (int cn = 1; cn <= 2; ++cn)
+    {
+        Mat src(1, 8, CV_32FC(cn), Scalar(2.5f, 9.f));
+        src.ptr<float>()[0] = std::numeric_limits<float>::quiet_NaN();
+        Mat hist, masked;
+        calcHist(&src, 1, channels, Mat(), hist, 1, histSize, ranges);
+        // An all-ones mask selects the same samples through the CPU path.
+        calcHist(&src, 1, channels, Mat::ones(src.size(), CV_8U), masked, 1, histSize, ranges);
+        EXPECT_EQ(0, cv::norm(hist, masked, NORM_INF))
+            << "cn=" << cn << ", hist=" << hist.t() << ", masked=" << masked.t();
+    }
+}
+
 TEST(Imgproc_Hist_Calc, boundary_exclusion_1d_32f)
 {
     float vals[] = { 0.f, 63.999f, 64.f, 255.999f, 256.f, -0.001f, 1000.f, -1000.f };
