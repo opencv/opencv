@@ -4146,6 +4146,45 @@ TEST_P(Test_ONNX_layers, Resize1D) {
     testONNXModels("resize_1d_linear");
 }
 
+// Nearest upsampling as in the neck of YOLO models. A layer without a CUDA implementation sends
+// the whole graph to the CPU, which the output alone doesn't show.
+TEST_P(Test_ONNX_layers, Resize_nearest_CUDA)
+{
+    if (backend != DNN_BACKEND_CUDA)
+        throw SkipTestException("CUDA only, other backends are covered by Resize");
+
+    const std::vector<std::pair<std::string, bool> > models = {  // name, must run on CUDA
+        {"resize_opset11_torch1.6", true},
+        {"resize_nearest_int64", target == DNN_TARGET_CUDA},
+        {"resize_nearest_fractional_scales", false},  // these three would read other pixels on CUDA
+        {"resize_nearest_half_pixel", false},
+        {"resize_nearest_ceil", false},
+    };
+    for (const auto& model : models)
+    {
+        const std::string& name = model.first;
+        SCOPED_TRACE(name);
+        Net net = readNetFromONNX(_tf("models/" + name + ".onnx"), ENGINE_OPENCV);
+        net.setPreferableBackend(backend);
+        net.setPreferableTarget(target);
+        net.setInput(blobFromNPY(_tf("data/input_" + name + ".npy")));
+        Mat out = net.forward();
+        normAssert(blobFromNPY(_tf("data/output_" + name + ".npy")), out, "", default_l1, default_lInf);
+
+        int resizeLayers = 0;
+        for (const String& layerName : net.getLayerNames())
+        {
+            Ptr<Layer> layer = net.getLayer(net.getLayerId(layerName));
+            if (layer->type != "Resize2")
+                continue;
+            resizeLayers++;
+            if (model.second)
+                EXPECT_EQ(target, layer->preferableTarget) << "Resize ran on the CPU";
+        }
+        EXPECT_EQ(1, resizeLayers);
+    }
+}
+
 TEST_P(Test_ONNX_layers, MatMulAddFusion) {
     // New-engine CUDA MatMul/GEMM does not yet cover this fused variant; skip for now.
     if (backend == DNN_BACKEND_CUDA)

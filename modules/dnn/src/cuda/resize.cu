@@ -201,6 +201,10 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
     template void resize_nn<__half>(const Stream&, TensorSpan<__half>, TensorView<__half>, float, float, bool, bool);
 #endif
     template void resize_nn<float>(const Stream&, TensorSpan<float>, TensorView<float>, float, float, bool,bool);
+    template void resize_nn<int8_t>(const Stream&, TensorSpan<int8_t>, TensorView<int8_t>, float, float, bool, bool);
+    template void resize_nn<uint8_t>(const Stream&, TensorSpan<uint8_t>, TensorView<uint8_t>, float, float, bool, bool);
+    template void resize_nn<int32_t>(const Stream&, TensorSpan<int32_t>, TensorView<int32_t>, float, float, bool, bool);
+    template void resize_nn<int64_t>(const Stream&, TensorSpan<int64_t>, TensorView<int64_t>, float, float, bool, bool);
 
     template <class T, std::size_t CHANNELS_PER_ITER> static
     void launch_multichannel_resize_bilinear(const Stream& stream,
