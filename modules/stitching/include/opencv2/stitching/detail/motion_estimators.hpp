@@ -267,6 +267,11 @@ class CV_EXPORTS_W BundleAdjusterRay : public BundleAdjusterBase
 public:
     CV_WRAP BundleAdjusterRay() : BundleAdjusterBase(4, 3) {}
 
+protected:
+    bool estimate(const std::vector<ImageFeatures> &features,
+                  const std::vector<MatchesInfo> &pairwise_matches,
+                  std::vector<CameraParams> &cameras) CV_OVERRIDE;
+
 private:
     void setUpInitialCameraParams(const std::vector<CameraParams> &cameras) CV_OVERRIDE;
     void obtainRefinedCameraParams(std::vector<CameraParams> &cameras) const CV_OVERRIDE;
