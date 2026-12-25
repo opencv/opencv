@@ -40,6 +40,7 @@
 //M*/
 
 #include "test_precomp.hpp"
+#include <fstream>
 
 namespace opencv_test { namespace {
 
@@ -549,6 +550,49 @@ TEST(DenseOpticalFlow_Farneback, ReuseReleaseKeepsResult)
     algo->setFlags(OPTFLOW_FARNEBACK_REUSE_EXPANSION);
     algo->calc(frames[3], frames[4], flow);
     expectSameFlow(farnebackFlowWithoutReuse(frames[3], frames[4]), flow, "reuse back on");
+}
+
+TEST(Video_OpticalFlowIO, read_invalid_header)
+{
+    const std::string path = cv::tempfile(".flo");
+
+    Mat_<Point2f> flow(2, 3);
+    randu(flow, Scalar::all(-5), Scalar::all(5));
+    ASSERT_TRUE(writeOpticalFlow(path, flow));
+    Mat readBack = readOpticalFlow(path);
+    ASSERT_EQ(flow.size(), readBack.size());
+    EXPECT_EQ(0, cvtest::norm(flow, readBack, NORM_INF));
+
+    const float tag = 202021.25f;
+    struct Header { int width, height; };
+    const Header headers[] = { { 0, 3 }, { -2, 3 }, { 100000, 100000 }, { 3, 2 },
+                               // width * height * 8 overflows 64 bits for these
+                               { INT_MAX, INT_MAX }, { 1 << 30, 1 << 30 } };
+    for (const Header& h : headers)
+    {
+        std::ofstream f(path.c_str(), std::ios_base::binary);
+        f.write((const char*)&tag, sizeof(tag));
+        f.write((const char*)&h.width, sizeof(h.width));
+        f.write((const char*)&h.height, sizeof(h.height));
+        f.write((const char*)flow.ptr(), 4 * sizeof(float)); // much less data than the header claims
+        f.close();
+        EXPECT_TRUE(readOpticalFlow(path).empty()) << h.width << "x" << h.height;
+    }
+
+    {
+        std::ofstream f(path.c_str(), std::ios_base::binary);
+        f.write((const char*)&tag, sizeof(tag));
+        f.write("\x02\x00", 2); // header cut short
+    }
+    EXPECT_TRUE(readOpticalFlow(path).empty());
+
+    {
+        std::ofstream f(path.c_str(), std::ios_base::binary);
+        f.write((const char*)&tag, 2); // tag cut short
+    }
+    EXPECT_TRUE(readOpticalFlow(path).empty());
+
+    EXPECT_EQ(0, remove(path.c_str()));
 }
 
 }} // namespace

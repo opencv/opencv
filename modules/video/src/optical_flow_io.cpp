@@ -54,15 +54,29 @@ CV_EXPORTS_W Mat readOpticalFlow( const String& path )
     if ( !file.good() )
         return Mat(); // no file - return empty matrix
 
-    float tag;
+    float tag = 0.f;
     file.read((char*) &tag, sizeof(float));
-    if ( tag != FLOW_TAG_FLOAT )
+    if ( !file.good() || tag != FLOW_TAG_FLOAT )
         return Mat();
 
-    int width, height;
+    int width = 0, height = 0;
 
     file.read((char*) &width, 4);
     file.read((char*) &height, 4);
+    if ( !file.good() || width <= 0 || height <= 0 )
+        return Mat();
+
+    // check that the file holds all the flow data before allocating it;
+    // width * height * 8 can overflow 64 bits, so compare whole rows instead
+    const std::streampos dataStart = file.tellg();
+    file.seekg(0, std::ios_base::end);
+    const std::streampos dataEnd = file.tellg();
+    file.seekg(dataStart);
+    if ( !file.good() || dataStart < 0 || dataEnd < dataStart )
+        return Mat();
+    const std::streamoff rowSize = (std::streamoff)width * (std::streamoff)(2 * sizeof(float));
+    if ( (dataEnd - dataStart) / rowSize < height )
+        return Mat();
 
     flow.create(height, width);
 
