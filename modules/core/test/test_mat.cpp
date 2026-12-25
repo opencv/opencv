@@ -1316,6 +1316,64 @@ TEST(Core_Reduce, wide_sum_of_8bit_input)
     }
 }
 
+TEST(Core_Reduce, dim_of_1d_input)
+{
+    // a 1D input has a single axis, so dim 0 and dim -1 both reduce all of its elements,
+    // for Mat and for UMat (which takes the OpenCL path when it is available)
+    Mat src({4}, CV_32F);
+    for (int i = 0; i < 4; i++)
+        src.at<float>(i) = (float)(i + 1);
+    const struct { int op; float value; } cases[] = {
+        { REDUCE_SUM, 10.f }, { REDUCE_AVG, 2.5f }, { REDUCE_MAX, 4.f },
+        { REDUCE_MIN, 1.f }, { REDUCE_SUM2, 30.f }, { REDUCE_PROD, 24.f } };
+    for (const auto& c : cases)
+    {
+        for (int dim : { 0, -1 })
+        {
+            Mat dst;
+            reduce(src, dst, dim, c.op, CV_32F);
+            ASSERT_EQ(1u, dst.total()) << "op = " << c.op << ", dim = " << dim;
+            EXPECT_EQ(c.value, dst.ptr<float>()[0]) << "op = " << c.op << ", dim = " << dim;
+
+            UMat udst;
+            reduce(src.getUMat(ACCESS_READ), udst, dim, c.op, CV_32F);
+            Mat udstMat = udst.getMat(ACCESS_READ);
+            ASSERT_EQ(1u, udstMat.total()) << "UMat, op = " << c.op << ", dim = " << dim;
+            EXPECT_EQ(c.value, udstMat.ptr<float>()[0]) << "UMat, op = " << c.op << ", dim = " << dim;
+        }
+        for (int dim : { -2, 1 })
+        {
+            Mat dst;
+            EXPECT_THROW(reduce(src, dst, dim, c.op, CV_32F), cv::Exception) << "op = " << c.op << ", dim = " << dim;
+        }
+    }
+}
+
+TEST(Core_Reduce, dim_range_matches_nd_path)
+{
+    Mat src(2, 3, CV_32F);
+    for (int i = 0; i < 6; i++)
+        src.at<float>(i / 3, i % 3) = (float)(i + 1);
+
+    for (int op : { REDUCE_SUM, REDUCE_AVG, REDUCE_MAX, REDUCE_MIN, REDUCE_SUM2, REDUCE_PROD })
+    {
+        // a negative dim counts from the end, the same way for every op
+        for (int dim : { 0, 1 })
+        {
+            Mat expected, actual;
+            reduce(src, expected, dim, op);
+            reduce(src, actual, dim - 2, op);
+            ASSERT_EQ(expected.size(), actual.size()) << "op = " << op << ", dim = " << dim - 2;
+            EXPECT_EQ(0, cvtest::norm(expected, actual, NORM_INF)) << "op = " << op << ", dim = " << dim - 2;
+        }
+        for (int dim : { -3, 2, 5 })
+        {
+            Mat dst;
+            EXPECT_THROW(reduce(src, dst, dim, op), cv::Exception) << "op = " << op << ", dim = " << dim;
+        }
+    }
+}
+
 TEST(Core_Reduce, int8_signed_extremes)
 {
     for (int dim = 0; dim <= 1; dim++)
