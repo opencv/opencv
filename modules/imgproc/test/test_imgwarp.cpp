@@ -1640,6 +1640,149 @@ TEST(Imgproc_Resize, issue_26497)
     EXPECT_LE(maxv, 3.);
 }
 
+// CV_16F resize equals the float32 resize rounded to half: it accumulates in float, rounds once.
+static Mat halfToFloat(const Mat& m) { Mat f; m.convertTo(f, CV_32F); return f; }
+
+// The float32 reference runs the OpenCV kernels, which the IPP resize rounds differently.
+static void resizeFloatReference(const Mat& src, Mat& dst, Size dsize, int interpolation)
+{
+    const bool ipp = cv::ipp::useIPP();
+    cv::ipp::setUseIPP(false);
+    resize(halfToFloat(src), dst, dsize, 0, 0, interpolation);
+    cv::ipp::setUseIPP(ipp);
+    dst.convertTo(dst, CV_16F);
+}
+
+static void expectSameHalf(const Mat& expected, const Mat& actual)
+{
+    ASSERT_EQ(expected.size(), actual.size());
+    ASSERT_EQ(expected.type(), actual.type());
+    const Mat e = halfToFloat(expected).reshape(1), a = halfToFloat(actual).reshape(1);
+    int bad = 0;
+    for (int y = 0; y < e.rows && bad < 5; y++)
+        for (int x = 0; x < e.cols && bad < 5; x++)
+        {
+            const float ev = e.at<float>(y, x), av = a.at<float>(y, x);
+            if (!(ev == av || (cvIsNaN(ev) && cvIsNaN(av))))
+            {
+                ADD_FAILURE() << "(" << y << ", " << x << "): expected " << ev << ", got " << av;
+                bad++;
+            }
+        }
+}
+
+typedef tuple<int, int, int> Resize16FParams;  // interpolation, channels, geometry
+typedef testing::TestWithParam<Resize16FParams> Imgproc_Resize_16F;
+
+static void resize16FGeometry(int geometry, Size& ssize, Size& dsize)
+{
+    switch (geometry)
+    {
+    case 0: ssize = Size(37, 23); dsize = Size(83, 61); break;    // upscale
+    case 1: ssize = Size(97, 71); dsize = Size(41, 29); break;    // fractional downscale
+    case 2: ssize = Size(64, 48); dsize = Size(32, 24); break;    // 2x2 area blocks
+    case 3: ssize = Size(90, 60); dsize = Size(30, 20); break;    // integer 3x area blocks
+    default: ssize = Size(5, 3);  dsize = Size(130, 100); break;  // tiny source, wider than any tap window
+    }
+}
+
+TEST_P(Imgproc_Resize_16F, matches_float32)
+{
+    const int interpolation = get<0>(GetParam()), cn = get<1>(GetParam());
+    Size ssize, dsize;
+    resize16FGeometry(get<2>(GetParam()), ssize, dsize);
+
+    Mat src32(ssize, CV_32FC(cn)), src;
+    theRNG().fill(src32, RNG::UNIFORM, -300.f, 300.f);
+    src32.convertTo(src, CV_16F);
+
+    Mat expected, actual;
+    resizeFloatReference(src, expected, dsize, interpolation);
+
+    resize(src, actual, dsize, 0, 0, interpolation);
+    expectSameHalf(expected, actual);
+
+    // a strided ROI source and destination
+    Mat srcBig = Mat::zeros(ssize + Size(7, 5), src.type()), dstBig = Mat::zeros(dsize + Size(9, 3), src.type());
+    Mat srcRoi = srcBig(Rect(3, 2, ssize.width, ssize.height)), dstRoi = dstBig(Rect(4, 1, dsize.width, dsize.height));
+    src.copyTo(srcRoi);
+    resize(srcRoi, dstRoi, dsize, 0, 0, interpolation);
+    expectSameHalf(expected, dstRoi.clone());
+    EXPECT_EQ(0., cv::norm(halfToFloat(dstBig.row(0)), NORM_INF));  // outside the ROI stays untouched
+
+    // in place
+    Mat inplace = src.clone();
+    resize(inplace, inplace, dsize, 0, 0, interpolation);
+    expectSameHalf(expected, inplace);
+}
+
+TEST_P(Imgproc_Resize_16F, special_values)
+{
+    const int interpolation = get<0>(GetParam()), cn = get<1>(GetParam());
+    Size ssize, dsize;
+    resize16FGeometry(get<2>(GetParam()), ssize, dsize);
+
+    const float specials[] = { 0.f, -0.f, 65504.f, -65504.f, std::numeric_limits<float>::infinity(),
+                               -std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN(),
+                               6.1e-5f, 5.96e-8f, 1.f };
+    Mat src32(ssize, CV_32FC(cn));
+    RNG& rng = theRNG();
+    for (int i = 0; i < (int)src32.total()*cn; i++)
+        src32.ptr<float>()[i] = specials[rng.uniform(0, (int)(sizeof(specials)/sizeof(specials[0])))];
+    Mat src, expected, actual;
+    src32.convertTo(src, CV_16F);
+
+    resizeFloatReference(src, expected, dsize, interpolation);
+    resize(src, actual, dsize, 0, 0, interpolation);
+    expectSameHalf(expected, actual);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Imgproc_Resize_16F, testing::Combine(
+    testing::Values((int)INTER_NEAREST, (int)INTER_NEAREST_EXACT, (int)INTER_LINEAR, (int)INTER_LINEAR_EXACT,
+                    (int)INTER_CUBIC, (int)INTER_AREA, (int)INTER_LANCZOS4),
+    testing::Values(1, 2, 3, 4, 5, 9),
+    testing::Range(0, 5)));
+
+TEST(Imgproc_Resize_Half, linear_values)
+{
+    // 0, 1 at the pixel centres of two pixels: the four output pixels sample 0, 1/4, 3/4, 1
+    Mat src(1, 2, CV_16FC1), dst;
+    src.at<hfloat>(0, 0) = hfloat(0.f);
+    src.at<hfloat>(0, 1) = hfloat(1.f);
+    resize(src, dst, Size(4, 1), 0, 0, INTER_LINEAR);
+    ASSERT_EQ(CV_16FC1, dst.type());
+    const float expected[] = { 0.f, 0.25f, 0.75f, 1.f };
+    for (int x = 0; x < 4; x++)
+        EXPECT_EQ(expected[x], (float)dst.at<hfloat>(0, x)) << x;
+}
+
+TEST(Imgproc_Resize_Half, result_beyond_half_range)
+{
+    // the float sum 2*65504 is not representable: the output saturates to Inf as convertTo does
+    Mat src(2, 2, CV_16FC1, Scalar::all(65504)), dst;
+    src.at<hfloat>(0, 0) = hfloat(-65504.f);
+    src.at<hfloat>(1, 1) = hfloat(-65504.f);
+    resize(src, dst, Size(7, 7), 0, 0, INTER_CUBIC);
+    Mat expected;
+    resizeFloatReference(src, expected, Size(7, 7), INTER_CUBIC);
+    expectSameHalf(expected, dst);
+}
+
+TEST(Imgproc_Resize_Half, umat_falls_back_to_cpu)
+{
+    Mat src32(40, 50, CV_32FC3), src, expected, actual;
+    theRNG().fill(src32, RNG::UNIFORM, -100.f, 100.f);
+    src32.convertTo(src, CV_16F);
+    for (int interpolation : { (int)INTER_NEAREST, (int)INTER_LINEAR, (int)INTER_AREA })
+    {
+        resize(src, expected, Size(25, 20), 0, 0, interpolation);
+        UMat usrc = src.getUMat(ACCESS_READ), udst;
+        resize(usrc, udst, Size(25, 20), 0, 0, interpolation);
+        udst.copyTo(actual);
+        expectSameHalf(expected, actual);
+    }
+}
+
 TEST(Imgproc_getPerspectiveTransform, issue_26916)
 {
     double src_data[] = {320, 512, 960, 512, 0, 1024, 1280, 1024};

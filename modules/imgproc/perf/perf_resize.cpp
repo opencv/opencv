@@ -152,6 +152,66 @@ PERF_TEST_P(MatInfo_SizePair, resizeDownLinearNonExact,
 typedef tuple<MatType, Size, int> MatInfo_Size_Scale_t;
 typedef TestBaseWithParam<MatInfo_Size_Scale_t> MatInfo_Size_Scale;
 
+PERF_TEST_P(MatInfo_SizePair, resizeLinear16F,
+            testing::Combine
+                (
+                testing::Values( CV_16FC1, CV_16FC3, CV_16FC4 ),
+                testing::Values( Size_Size_t(szVGA, sz1080p), Size_Size_t(sz1080p, szVGA) )
+                )
+            )
+{
+    const int matType = get<0>(GetParam());
+    const Size from = get<0>(get<1>(GetParam())), to = get<1>(get<1>(GetParam()));
+
+    cv::Mat src(from, matType), dst(to, matType);
+    declare.in(src, WARMUP_RNG).out(dst);
+
+    TEST_CYCLE_MULTIRUN(10) resize(src, dst, to, 0, 0, INTER_LINEAR);
+
+    SANITY_CHECK_NOTHING();
+}
+
+PERF_TEST_P(MatInfo_SizePair, resizeCubic16F,
+            testing::Combine
+                (
+                testing::Values( CV_16FC1, CV_16FC3 ),
+                testing::Values( Size_Size_t(szVGA, sz1080p), Size_Size_t(sz1080p, szVGA) )
+                )
+            )
+{
+    const int matType = get<0>(GetParam());
+    const Size from = get<0>(get<1>(GetParam())), to = get<1>(get<1>(GetParam()));
+
+    cv::Mat src(from, matType), dst(to, matType);
+    declare.in(src, WARMUP_RNG).out(dst);
+
+    TEST_CYCLE_MULTIRUN(10) resize(src, dst, to, 0, 0, INTER_CUBIC);
+
+    SANITY_CHECK_NOTHING();
+}
+
+PERF_TEST_P(MatInfo_Size_Scale, resizeArea16F,
+            testing::Combine(
+                testing::Values( CV_16FC1, CV_16FC3, CV_16FC4 ),
+                testing::Values( szVGA, sz1080p ),
+                testing::Values( 2, 3 )
+                )
+            )
+{
+    const int matType = get<0>(GetParam());
+    Size from = get<1>(GetParam());
+    const int scale = get<2>(GetParam());
+    from.width = (from.width/scale)*scale;
+    from.height = (from.height/scale)*scale;
+
+    cv::Mat src(from, matType), dst(from.height/scale, from.width/scale, matType);
+    declare.in(src, WARMUP_RNG).out(dst);
+
+    TEST_CYCLE_MULTIRUN(10) resize(src, dst, dst.size(), 0, 0, INTER_AREA);
+
+    SANITY_CHECK_NOTHING();
+}
+
 PERF_TEST_P(MatInfo_Size_Scale, ResizeAreaFast,
             testing::Combine(
                 testing::Values(CV_8UC1, CV_8UC3, CV_8UC4, CV_16UC1, CV_16UC3, CV_16UC4),
