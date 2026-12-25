@@ -1473,4 +1473,35 @@ INSTANTIATE_TEST_CASE_P(/**/, Layer_Permute, Values(
     std::make_tuple(std::vector<int>{1, 8, 7, 8, 7, 96}, std::vector<int>{0, 1, 3, 2, 4, 5})
 ));
 
+using Layer_DepthSpace = TestBaseWithParam<tuple<std::string, std::vector<int>, int>>;
+PERF_TEST_P_(Layer_DepthSpace, depth_space) {
+    const std::string type = get<0>(GetParam());
+    const std::vector<int> shape = get<1>(GetParam());
+    const int blocksize = get<2>(GetParam());
+
+    Mat input(shape, CV_32F);
+    randu(input, -1.f, 1.f);
+
+    LayerParams lp;
+    lp.set("blocksize", blocksize);
+
+    Net net;
+    net.addLayerToPrev("testLayer", type, lp);
+    net.setPreferableBackend(DNN_BACKEND_OPENCV);
+    net.setPreferableTarget(DNN_TARGET_CPU);
+
+    net.setInput(input);
+    net.forward(); // warmup
+
+    TEST_CYCLE() net.forward();
+
+    SANITY_CHECK_NOTHING();
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Layer_DepthSpace, Values(
+    std::make_tuple("DepthToSpace", std::vector<int>{1, 48, 180, 320}, 4),
+    std::make_tuple("DepthToSpace", std::vector<int>{1, 256, 128, 128}, 2),
+    std::make_tuple("SpaceToDepth", std::vector<int>{1, 3, 640, 640}, 2)
+));
+
 } // namespace
