@@ -2125,6 +2125,70 @@ TEST(Core_SolvePoly, invalid_inputs)
     EXPECT_THROW(cv::solvePoly(zeroPoly, r), cv::Exception);
 }
 
+TEST(Core_FastAtan2, regression_31651)
+{
+    // Angles must remain within [0, 360).
+    float angle = cv::fastAtan2(-1e-7f, 1.0f);
+    EXPECT_GE(angle, 0.0f);
+    EXPECT_LT(angle, 360.0f);
+
+    // Small nonzero vectors should preserve their direction.
+    EXPECT_NEAR(45.0f,
+                cv::fastAtan2(1e-20f, 1e-20f), 0.3f);
+
+    EXPECT_NEAR(45.0f,
+                cv::fastAtan2(FLT_MIN, FLT_MIN), 0.3f);
+   // Check the branch where |y| > |x| for small inputs.
+   EXPECT_NEAR(63.43495f,
+                cv::fastAtan2(2e-20f, 1e-20f), 0.3f);
+    // Preserve the zero-vector behavior.
+    EXPECT_FLOAT_EQ(0.0f, cv::fastAtan2(0.0f, 0.0f));
+}
+
+TEST(Core_Phase, regression_31651)
+{
+    const int N = 128;
+    cv::Mat x(1, N, CV_32F);
+    cv::Mat y(1, N, CV_32F);
+
+    for (int i = 0; i < N; ++i)
+    {
+        if (i < 64)
+        {
+            x.at<float>(0, i) = 1.0f;
+            y.at<float>(0, i) = -1e-7f;
+        }
+        else if (i < 112)
+        {
+            const float value = i < 96 ? 1e-20f : FLT_MIN;
+            x.at<float>(0, i) = value;
+            y.at<float>(0, i) = value;
+        }
+        else
+        {
+            x.at<float>(0, i) = 1e-20f;
+            y.at<float>(0, i) = 2e-20f;
+        }
+    }
+
+    cv::Mat angles;
+    cv::phase(x, y, angles, true);
+
+    for (int i = 0; i < N; ++i)
+    {
+        float angle = angles.at<float>(0, i);
+
+        EXPECT_GE(angle, 0.0f) << "Index: " << i;
+        EXPECT_LT(angle, 360.0f) << "Index: " << i;
+
+        if (i >= 64)
+        {
+            const float expected = i < 112 ? 45.0f : 63.43495f;
+            EXPECT_NEAR(expected, angle, 0.3f) << "Index: " << i;
+        }
+    }
+}
+
 class Core_PhaseTest : public cvtest::BaseTest
 {
     int t;
