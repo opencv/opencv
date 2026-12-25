@@ -240,13 +240,47 @@ void cv::minEnclosingCircle( InputArray _points, Point2f& _center, float& _radiu
 namespace cv
 {
 
-static inline Point2f getOfs(float eps)
+static inline Point2f getOfs(RNG& rng, float eps)
 {
-    RNG& rng = theRNG();
-    return Point2f(rng.uniform(-eps, eps), rng.uniform(-eps, eps));
+    const float x = rng.uniform(-eps, eps);
+    const float y = rng.uniform(-eps, eps);
+    return Point2f(x, y);
 }
 
-static RotatedRect fitEllipseNoDirect( InputArray _points )
+// Points on one line don't define an ellipse, every ellipse that is squeezed onto the line fits them.
+// If no point is farther than eps from the line through the outermost points, sets box to the ellipse that ends at
+// these two points and is eps wide.
+static bool fitLineSegment( const Mat& _points, float eps, RotatedRect& box )
+{
+    std::vector<Point2f> points;
+    Mat(_points.checkVector(2), 1, CV_MAKETYPE(_points.depth(), 2), _points.data).convertTo(points, CV_32F);
+
+    const auto farthestFrom = [&points]( const Point2d& q )
+    {
+        Point2d res = q;
+        for( const Point2d p : points )
+            if( cv::norm(p - q) > cv::norm(res - q) )
+                res = p;
+        return res;
+    };
+    // for points on a line, the farthest point from any point is one of the two ends
+    const Point2d a = farthestFrom(points[0]), b = farthestFrom(a), ab = b - a;
+    const double length = cv::norm(ab);
+    if( !(length > eps) )
+        return false;
+    for( const Point2d p : points )
+        if( fabs(ab.cross(p - a)) > eps * length )
+            return false;
+
+    // the angle of an ellipse belongs to its shorter axis, which is perpendicular to the line
+    const double angle = atan2(ab.x, -ab.y) * 180 / CV_PI;
+    box = RotatedRect((a + b) * 0.5, Size2f(eps, (float)length), (float)fmod(angle + 180, 180));
+    return true;
+}
+
+// The fitted conic is not constrained to be an ellipse.
+// *isEllipse is set to false if it is a hyperbola or a parabola, the returned box is meaningless then.
+static RotatedRect fitEllipseNoDirect( InputArray _points, bool* isEllipse = nullptr )
 {
     CV_INSTRUMENT_REGION();
 
@@ -318,9 +352,13 @@ static RotatedRect fitEllipseNoDirect( InputArray _points )
     SVDecomp(A, w, u, vt);
     if(wd[0]*FLT_EPSILON > wd[4]) {
         float eps = (float)(s/(n*2)*1e-3);
+        if( fitLineSegment(points, eps, box) )
+            return box;
+
+        RNG rng((uint64)-1);
         for( i = 0; i < n; i++ )
         {
-            const Point2f p = ptsf_copy[i] + getOfs(eps);
+            const Point2f p = ptsf_copy[i] + getOfs(rng, eps);
             ptsf_copy[i] = p;
         }
 
@@ -376,10 +414,17 @@ static RotatedRect fitEllipseNoDirect( InputArray _points )
         t = gfp[2]/std::sin(-2.0 * rp[4]);
     else // ellipse is rotated by an integer multiple of pi/2
         t = gfp[1] - gfp[0];
-    rp[2] = fabs(gfp[0] + gfp[1] - t);
+    rp[2] = gfp[0] + gfp[1] - t;
+    rp[3] = gfp[0] + gfp[1] + t;
+    // both terms are positive for an ellipse, but one of them is negative for a hyperbola and zero for a parabola
+    const bool isOtherConic = rp[2] <= min_eps || rp[3] <= min_eps;
+    if( isEllipse )
+        *isEllipse = !isOtherConic;
+
+    rp[2] = fabs(rp[2]);
     if( rp[2] > min_eps )
         rp[2] = std::sqrt(2.0 / rp[2]);
-    rp[3] = fabs(gfp[0] + gfp[1] + t);
+    rp[3] = fabs(rp[3]);
     if( rp[3] > min_eps )
         rp[3] = std::sqrt(2.0 / rp[3]);
 
@@ -408,7 +453,12 @@ cv::RotatedRect cv::fitEllipse( InputArray _points )
 
     Mat points = _points.getMat();
     int n = points.checkVector(2);
-    return n == 5 ? fitEllipseDirect(points) : fitEllipseNoDirect(points);
+    if( n == 5 )
+        return fitEllipseDirect(points);
+
+    bool isEllipse = true;
+    const RotatedRect box = fitEllipseNoDirect(points, &isEllipse);
+    return isEllipse ? box : fitEllipseDirect(points);
 }
 
 cv::RotatedRect cv::fitEllipseAMS( InputArray _points )
@@ -457,12 +507,16 @@ cv::RotatedRect cv::fitEllipseAMS( InputArray _points )
     // first, try the original pointset.
     // if it's singular, try to shift the points a bit
     int iter = 0;
+    RNG rng((uint64)-1);
     for( iter = 0; iter < 2; iter++ )
     {
+        if( iter == 1 && fitLineSegment(points, eps, box) )
+            return box;
+
         for( i = 0; i < n; i++ )
         {
             Point2f p = is_float ? ptsf[i] : Point2f((float)ptsi[i].x, (float)ptsi[i].y);
-            const Point2f delta = getOfs(eps);
+            const Point2f delta = getOfs(rng, eps);
             const double px = (p.x + delta.x - c.x)*scale, py = (p.y + delta.y - c.y)*scale;
 
             A.at<double>(i,0) = px*px;
@@ -659,11 +713,15 @@ cv::RotatedRect cv::fitEllipseDirect( InputArray _points )
     // first, try the original pointset.
     // if it's singular, try to shift the points a bit
     int iter = 0;
+    RNG rng((uint64)-1);
     for( iter = 0; iter < 2; iter++ ) {
+        if( iter == 1 && fitLineSegment(points, eps, box) )
+            return box;
+
         for( i = 0; i < n; i++ )
         {
             Point2f p = is_float ? ptsf[i] : Point2f((float)ptsi[i].x, (float)ptsi[i].y);
-            const Point2f delta = getOfs(eps);
+            const Point2f delta = getOfs(rng, eps);
             double px = (p.x + delta.x - c.x)*scale, py = (p.y + delta.y - c.y)*scale;
 
             A.at<double>(i,0) = px*px;
@@ -698,7 +756,9 @@ cv::RotatedRect cv::fitEllipseDirect( InputArray _points )
         Ts=(-(DM(3,5)*DM(4,4)*DM(5,3)) + DM(3,4)*DM(4,5)*DM(5,3) + DM(3,5)*DM(4,3)*DM(5,4) - \
               DM(3,3)*DM(4,5)*DM(5,4)  - DM(3,4)*DM(4,3)*DM(5,5) + DM(3,3)*DM(4,4)*DM(5,5));
 
-        if (fabs(Ts) < DBL_EPSILON) {
+        // Ts is the determinant of the covariance matrix. It is zero for points on one line, up to rounding errors
+        const double trace = DM(3,3) + DM(4,4);
+        if (fabs(Ts) <= 1e-10 * trace * trace) {
             eps = (float)(s/(n*2)*1e-2);
             continue;
         }
@@ -729,7 +789,10 @@ cv::RotatedRect cv::fitEllipseDirect( InputArray _points )
         {
             double v0 = eVec.at<double>(i,0), v1 = eVec.at<double>(i,1), v2 = eVec.at<double>(i,2);
             double vnorm2 = v0*v0 + v1*v1 + v2*v2;
-            if (cond[i] > 1e-6 * vnorm2)
+            // If the eigenvalue is complex, this is not an eigenvector
+            const Matx31d v(v0, v1, v2);
+            const double residual = cv::norm(M*v - eVal.at<double>(i)*v);
+            if (cond[i] > 1e-6 * vnorm2 && residual < 1e-6 * std::sqrt(vnorm2) * cv::norm(M))
                 break;
         }
         eps = (float)(s/(n*2)*1e-2);
