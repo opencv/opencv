@@ -1359,13 +1359,53 @@ typedef VResizeNoVec VResizeLanczos4Vec_32f;
 
 #endif
 
+// 0 * Inf is NaN, so a floating-point source must not take the second tap of a linear pair at zero weight.
+// Left of the first source pixel that weight is always zero; inside it is zero only where a sample hits a
+// source column exactly.
+template<typename AT>
+static inline bool hasZeroSecondTap(const AT* alpha, int xmin, int xmax)
+{
+    // an int accumulator, unlike a bool one, lets the compiler vectorize this per-stripe scan
+    int found = 0;
+    for( int dx = xmin; dx < xmax; dx++ )
+        found |= alpha[dx*2+1] == 0;
+    return found != 0;
+}
+
 #if CV_SIMD128
 
 template<typename ST, typename DT, typename AT, typename DVT>
 struct HResizeLinearVec_X4
 {
     int operator()(const ST** src, DT** dst, int count, const int* xofs,
-        const AT* alpha, int, int, int cn, int, int xmax) const
+        const AT* alpha, int, int, int cn, int xmin, int xmax) const
+    {
+        if constexpr (std::is_floating_point<ST>::value)
+        {
+            if( alpha != checkedAlpha )
+            {
+                checkedAlpha = alpha;
+                skipZero = hasZeroSecondTap(alpha, xmin, xmax);
+            }
+            if( skipZero )
+                return interpolate<true>(src, dst, count, xofs, alpha, cn, xmax);
+        }
+        return interpolate<false>(src, dst, count, xofs, alpha, cn, xmax);
+    }
+
+private:
+    template<bool SKIP_ZERO>
+    static DVT secondTap(const DVT& s, const DVT& a)
+    {
+        const DVT t = v_mul(s, a);
+        if constexpr (SKIP_ZERO)
+            return v_and(t, v_ne(a, v_setzero_f32()));
+        else
+            return t;
+    }
+
+    template<bool SKIP_ZERO>
+    static int interpolate(const ST** src, DT** dst, int count, const int* xofs, const AT* alpha, int cn, int xmax)
     {
         const int nlanes = 4;
         const int len0 = xmax & -nlanes;
@@ -1392,8 +1432,8 @@ struct HResizeLinearVec_X4
                 DVT s1(S0[sx0+cn], S0[sx1+cn], S0[sx2+cn], S0[sx3+cn]);
                 DVT s0_u(S1[sx0], S1[sx1], S1[sx2], S1[sx3]);
                 DVT s1_u(S1[sx0+cn], S1[sx1+cn], S1[sx2+cn], S1[sx3+cn]);
-                v_store(&D1[dx], v_add(v_mul(s0_u, a_even), v_mul(s1_u, a_odd)));
-                v_store(&D0[dx], v_add(v_mul(s0, a_even), v_mul(s1, a_odd)));
+                v_store(&D1[dx], v_add(v_mul(s0_u, a_even), secondTap<SKIP_ZERO>(s1_u, a_odd)));
+                v_store(&D0[dx], v_add(v_mul(s0, a_even), secondTap<SKIP_ZERO>(s1, a_odd)));
             }
         }
         for( ; k < count; k++ )
@@ -1412,11 +1452,14 @@ struct HResizeLinearVec_X4
                 v_load_deinterleave(&alpha[dx*2], a_even, a_odd);
                 DVT s0(S[sx0], S[sx1], S[sx2], S[sx3]);
                 DVT s1(S[sx0+cn], S[sx1+cn], S[sx2+cn], S[sx3+cn]);
-                v_store(&D[dx], v_add(v_mul(s0, a_even), v_mul(s1, a_odd)));
+                v_store(&D[dx], v_add(v_mul(s0, a_even), secondTap<SKIP_ZERO>(s1, a_odd)));
             }
         }
         return dx;
     }
+
+    mutable const AT* checkedAlpha = nullptr;
+    mutable bool skipZero = false;
 };
 
 struct HResizeLinearVecU8_X4
@@ -1595,6 +1638,14 @@ typedef HResizeNoVec HResizeLinearVec_32f;
 typedef HResizeNoVec HResizeLinearVec_64f;
 
 
+#if defined(__GNUC__)
+#define CV_RESIZE_NOINLINE __attribute__((noinline))
+#elif defined(_MSC_VER)
+#define CV_RESIZE_NOINLINE __declspec(noinline)
+#else
+#define CV_RESIZE_NOINLINE
+#endif
+
 template<typename T, typename WT, typename AT, int ONE, class VecOp>
 struct HResizeLinear
 {
@@ -1606,11 +1657,57 @@ struct HResizeLinear
                     const int* xofs, const AT* alpha,
                     int swidth, int dwidth, int cn, int xmin, int xmax ) const
     {
-        int dx, k;
-        VecOp vecOp;
+        if constexpr (std::is_floating_point<T>::value)
+        {
+            if( alpha != checkedAlpha )
+            {
+                checkedAlpha = alpha;
+                skipZero = hasZeroSecondTap(alpha, xmin, xmax);
+            }
+        }
 
         int dx0 = vecOp(src, dst, count,
             xofs, alpha, swidth, dwidth, cn, xmin, xmax );
+
+        if constexpr (std::is_floating_point<T>::value)
+        {
+            if( skipZero )
+            {
+                interpolate<true>(src, dst, count, xofs, alpha, dwidth, cn, xmax, dx0);
+                return;
+            }
+        }
+
+        interpolate<false>(src, dst, count, xofs, alpha, dwidth, cn, xmax, dx0);
+
+        if constexpr (std::is_floating_point<T>::value)
+            copyLeftEdge(src, dst, count, xofs, std::min(xmin, xmax));
+    }
+
+private:
+    // The columns left of the first source pixel, where the loops above took the second tap at zero weight.
+    // Not inlined: in the caller it slows the interpolation loops down.
+    static CV_RESIZE_NOINLINE void copyLeftEdge(const T** src, WT** dst, int count, const int* xofs, int width)
+    {
+        for( int k = 0; k < count; k++ )
+            for( int dx = 0; dx < width; dx++ )
+                dst[k][dx] = WT(src[k][xofs[dx]]*ONE);
+    }
+
+    template<bool SKIP_ZERO>
+    static WT secondTap(T s, AT a)
+    {
+        if constexpr (SKIP_ZERO)
+            return a != 0 ? WT(s*a) : WT(0);
+        else
+            return WT(s*a);
+    }
+
+    template<bool SKIP_ZERO>
+    static void interpolate(const T** src, WT** dst, int count, const int* xofs, const AT* alpha,
+                            int dwidth, int cn, int xmax, int dx0)
+    {
+        int dx, k;
 
         for( k = 0; k <= count - 2; k+=2 )
         {
@@ -1620,8 +1717,8 @@ struct HResizeLinear
             {
                 int sx = xofs[dx];
                 WT a0 = alpha[dx*2], a1 = alpha[dx*2+1];
-                WT t0 = S0[sx]*a0 + S0[sx + cn]*a1;
-                WT t1 = S1[sx]*a0 + S1[sx + cn]*a1;
+                WT t0 = S0[sx]*a0 + secondTap<SKIP_ZERO>(S0[sx + cn], a1);
+                WT t1 = S1[sx]*a0 + secondTap<SKIP_ZERO>(S1[sx + cn], a1);
                 D0[dx] = t0; D1[dx] = t1;
             }
 
@@ -1639,14 +1736,20 @@ struct HResizeLinear
             for( dx = dx0; dx < xmax; dx++ )
             {
                 int sx = xofs[dx];
-                D[dx] = S[sx]*alpha[dx*2] + S[sx+cn]*alpha[dx*2+1];
+                D[dx] = S[sx]*alpha[dx*2] + secondTap<SKIP_ZERO>(S[sx+cn], alpha[dx*2+1]);
             }
 
             for( ; dx < dwidth; dx++ )
                 D[dx] = WT(S[xofs[dx]]*ONE);
         }
     }
+
+    VecOp vecOp;
+    mutable const AT* checkedAlpha = nullptr;
+    mutable bool skipZero = false;
 };
+
+#undef CV_RESIZE_NOINLINE
 
 
 template<typename T, typename WT, typename AT, class CastOp, class VecOp>
@@ -1662,6 +1765,16 @@ struct VResizeLinear
         const WT *S0 = src[0], *S1 = src[1];
         CastOp castOp;
         VecOp vecOp;
+
+        // At zero weight the other row is the result; 0 * Inf would make it NaN.
+        if constexpr (std::is_same<T, WT>::value)
+        {
+            if( b0 == 0 || b1 == 0 )
+            {
+                memcpy(dst, b1 == 0 ? S0 : S1, width*sizeof(T));
+                return;
+            }
+        }
 
         int x = vecOp(src, dst, beta, width);
         #if CV_ENABLE_UNROLLED
