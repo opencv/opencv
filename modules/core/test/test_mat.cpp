@@ -1565,7 +1565,7 @@ TEST_P(Core_ReduceAvgStripes, matches_double_average)
 INSTANTIATE_TEST_CASE_P(/**/, Core_ReduceAvgStripes,
     testing::Combine(testing::Values(0, 1),
                      testing::Values(CV_8UC1, CV_8UC3, CV_16UC1, CV_16SC3, CV_32SC1),
-                     testing::Values(1024, 1025, 9001)));
+                     testing::Values(1024, 1025, 20001)));
 
 // dst may be a part of src: no block may be written over values that are still to be summed
 typedef testing::TestWithParam<std::tuple<int, int> > Core_ReduceAvgOverlap;

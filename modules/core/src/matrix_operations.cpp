@@ -464,30 +464,32 @@ reduceC_( const Mat& srcmat, Mat& dstmat)
 typedef void (*ReduceFunc)( const Mat& src, Mat& dst );
 
 // REDUCE_AVG without a full-size temporary: blocks are summed into a small buffer and scaled into dst.
-// A block has at least 16 values, so convertTo() uses vector code as for the whole output.
 static void reduceAvg_( const Mat& src, Mat& dst, int dim, ReduceFunc sumFunc, int sumDepth )
 {
     const int cn = src.channels(), n = dim == 0 ? src.rows : src.cols, len = dim == 0 ? src.cols : src.rows;
-    const int minLen = std::max(16 / cn, 1), sumType = CV_MAKETYPE(sumDepth, cn);
-    // short row blocks slow down the SIMD row sums, so only long rows are split
-    const int blockLen = std::max((dim == 0 ? 8192 : 256) / cn, minLen);
-    // dim 0 uses the stripes of reduceR_()
-    const int nstripes = std::min(len / minLen, dim == 0 ? len*(int)src.elemSize1()/64 : len);
-    parallel_for_(Range(0, len), [&](const Range& range)
+    const int blockLen = std::max(8192 / cn, 1);
+    auto body = [&](const Range& range)
     {
         AutoBuffer<double, 1024> buf;
         for( int j = range.start; j < range.end; )
         {
             const Range r(j, range.end - j < 2*blockLen ? range.end : j + blockLen);
-            const bool whole = r.size() == len;
             buf.allocate((size_t)r.size()*cn + CV_MALLOC_ALIGN/sizeof(double));
-            Mat d = whole ? dst : dim == 0 ? dst.colRange(r) : dst.rowRange(r);
-            Mat sum(d.size(), sumType, alignPtr(buf.data(), CV_MALLOC_ALIGN));
-            sumFunc( whole ? src : dim == 0 ? src.colRange(r) : src.rowRange(r), sum );
+            Mat d = dim == 0 ? dst.colRange(r) : dst.rowRange(r);
+            Mat sum(d.size(), CV_MAKETYPE(sumDepth, cn), alignPtr(buf.data(), CV_MALLOC_ALIGN));
+            sumFunc( dim == 0 ? src.colRange(r) : src.rowRange(r), sum );
             sum.convertTo(d, d.type(), 1./n);
             j = r.end;
         }
-    }, std::max(nstripes, 1));
+    };
+    if( len < 2*blockLen )
+        body(Range(0, len)); // one block: sumFunc runs in parallel itself, with finer stripes
+    else
+    {
+        // at least 16 values per stripe, so convertTo() uses vector code as for the whole output
+        const int maxStripes = len / std::max(16 / cn, 1);
+        parallel_for_(Range(0, len), body, dim == 0 ? std::min(len*(int)src.elemSize1()/64, maxStripes) : maxStripes);
+    }
 }
 
 }
