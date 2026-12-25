@@ -5,6 +5,7 @@
 #include "precomp.hpp"
 #include "opencv2/core/mat.hpp"
 #include "opencl_kernels_core.hpp"
+#include "reduce_narrow.hpp"
 
 #define IPP_DISABLE_REDUCE 1
 #define IPP_DISABLE_SORT   0
@@ -1083,6 +1084,10 @@ void cv::reduce(InputArray _src, OutputArray _dst, int dim, int op, int dtype)
                 func = reduceSum2C32s64f;
         }
     }
+
+    // A few interleaved columns (per-channel statistics of a flattened image).
+    if( ReduceSumFunc narrow_func = getReduceRNarrow8uFunc(dim, sdepth, src, op, ddepth) )
+        func = (ReduceFunc)narrow_func;
 
     if( !func )
         CV_Error( cv::Error::StsUnsupportedFormat,
