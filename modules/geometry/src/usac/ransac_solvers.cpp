@@ -24,6 +24,30 @@ UsacParams::UsacParams() {
 }
 
 namespace usac {
+// Four-point solver (SOLVEPNP_LOP4P): early rejection of samples.
+// A sample is rejected before its pose is computed when m * s^2 > LOP4P_REJECT_FACTOR * t / f, where m is
+// the consistency measure of p4p::solveScales, s^2 the mean squared distance between the sample's four
+// unit rays, t the inlier threshold in pixels and f the focal length in pixels. Rejection saves the pose
+// computation (about 4 us against 0.2 us for m) and the verification of the model on all points.
+// Why this form: m * s^2 * f is in pixels, and for correct samples it is a few times the pixel noise
+// (median 2.4 times over the settings tried), so it can be compared with t. m alone grows more than
+// tenfold when the object is four times farther away.
+// Why the factor 3: with the settings used for LOP4P (see setParameters) on 11,520 synthetic scenes per
+// inlier threshold (3 sigma, and the default 8 px; four object shapes), the rotation errors were the same
+// within sampling noise for every factor from 1 to 10 and without rejection (scenes more than 5 degrees
+// off: 2.9-3.1% and 3.1-3.3%). The speed relative to P3P under the same settings was 1.6x and 1.7x at
+// factor 1, 1.6x and 1.5x at 3, 1.3x and 1.1x at 10, and 0.5x without rejection. 3 keeps most of the speed and
+// is not at the edge of the range.
+// With an inlier threshold of 3 sigma it rejects about 20% of correct samples (10% to 47% depending on the
+// setting, most where the object is small in the image relative to the noise; up to about half on
+// near-degenerate objects such as points on two lines) and about 98% of samples with one wrong
+// correspondence (78% to 100%). Measurements: modules/geometry/misc/p4p/README.md.
+static const double LOP4P_REJECT_FACTOR = 3;
+// Time of one estimation relative to the verification of one point, for SPRT. Measured: a rejected
+// sample costs about 50 point checks and an accepted one about 1200, so 300 matches an acceptance
+// rate of about a fifth. Values of 150, 300 and 1000 gave identical results in a test on 11,520 scenes.
+static const double LOP4P_EST_TO_VER_TIME = 300;
+
 int mergePoints (InputArray pts1_, InputArray pts2_, Mat &pts, bool ispnp);
 void setParameters (int flag, Ptr<Model> &params, EstimationMethod estimator, double thr,
                     int max_iters, double conf, bool mask_needed);
@@ -371,7 +395,13 @@ void UniversalRANSAC::initialize (int state, Ptr<MinimalSolver> &min_solver, Ptr
             _fo_solver = LarssonOptimizer::create(calib_points, K1, K2, params->getLevMarqIters(), false/*E*/);
     } else if (params->isPnP()) {
         degeneracy = makePtr<Degeneracy>();
-        if (min_sample_size == 3) {
+        if (params->getEstimator() == EstimationMethod::LOP4P) {
+            // the threshold is squared at this point; focal length in pixels from K
+            const double focal = 0.5 * (K1.at<double>(0, 0) + K1.at<double>(1, 1));
+            min_solver = LOP4PSolver::create(points, calib_points, K1,
+                                             LOP4P_REJECT_FACTOR * std::sqrt(threshold) / focal);
+            non_min_solver = DLSPnP::create(points, calib_points, K1);
+        } else if (min_sample_size == 3) {
             min_solver = P3PSolver::create(points, calib_points, K1);
             non_min_solver = DLSPnP::create(points, calib_points, K1);
         } else {
@@ -522,7 +552,8 @@ int UniversalRANSAC::getIndependentInliers (const Mat &model_, const std::vector
         // convert E to F
         model = Mat(Matx33d(K2).inv().t() * Matx33d(model) * Matx33d(K1).inv());
         sample_size = 5;
-    } else if (params->isPnP() || params->getEstimator() == EstimationMethod::AFFINE) sample_size = 3;
+    } else if (params->getEstimator() == EstimationMethod::LOP4P) sample_size = 4;  // 4-point samples
+    else if (params->isPnP() || params->getEstimator() == EstimationMethod::AFFINE) sample_size = 3;
     else
         CV_Error(cv::Error::StsNotImplemented, "Method for independent inliers is not implemented for this problem");
     if (num_inliers_ <= sample_size) return 0; // minimal sample size generates model
@@ -1222,6 +1253,14 @@ void setParameters (int flag, Ptr<Model> &params, EstimationMethod estimator, do
             params->setLOIterations(10);
         params->setLOIterativeIters(0);
         params->setFinalLSQ(3);
+    } else if (estimator == EstimationMethod::LOP4P) {
+        // No local optimization during the search; the final polish on all inliers stays on.
+        // Measured with this solver (misc/p4p/README.md): local optimization takes about 5.5 ms per call
+        // for 500 points, 4 times everything else together. Once the final polish is on, it lowers the
+        // rotation error that 95% of the scenes stay below by about 0.2 degrees and leaves the median and the
+        // mean unchanged.
+        params->setLocalOptimization(LocalOptimMethod::LOCAL_OPTIM_NULL);
+        params->setFinalLSQ(3);
     }
 
     params->maskRequired(mask_needed);
@@ -1278,13 +1317,12 @@ Mat findEssentialMat (InputArray points1, InputArray points2, InputArray cameraM
     return Mat();
 }
 
-bool solvePnPRansac( InputArray objectPoints, InputArray imagePoints,
+static bool solvePnPRansacWith( InputArray objectPoints, InputArray imagePoints,
        InputArray cameraMatrix, InputArray distCoeffs, OutputArray rvec, OutputArray tvec,
-       bool /*useExtrinsicGuess*/, int max_iters, float thr, double conf,
-       OutputArray inliers, int method) {
+       int max_iters, float thr, double conf, OutputArray inliers, int method,
+       EstimationMethod estimator) {
     Ptr<Model> params;
-    setParameters(method, params, cameraMatrix.empty() ? EstimationMethod ::P6P : EstimationMethod ::P3P,
-            thr, max_iters, conf, inliers.needed());
+    setParameters(method, params, estimator, thr, max_iters, conf, inliers.needed());
     Ptr<RansacOutput> ransac_output;
     if (run(params, imagePoints, objectPoints,
             ransac_output, cameraMatrix, noArray(), distCoeffs, noArray())) {
@@ -1302,6 +1340,23 @@ bool solvePnPRansac( InputArray objectPoints, InputArray imagePoints,
         return true;
     }
     return false;
+}
+
+bool solvePnPRansac( InputArray objectPoints, InputArray imagePoints,
+       InputArray cameraMatrix, InputArray distCoeffs, OutputArray rvec, OutputArray tvec,
+       bool /*useExtrinsicGuess*/, int max_iters, float thr, double conf,
+       OutputArray inliers, int method) {
+    return solvePnPRansacWith(objectPoints, imagePoints, cameraMatrix, distCoeffs, rvec, tvec,
+            max_iters, thr, conf, inliers, method,
+            cameraMatrix.empty() ? EstimationMethod ::P6P : EstimationMethod ::P3P);
+}
+
+bool solvePnPRansacLOP4P( InputArray objectPoints, InputArray imagePoints,
+       InputArray cameraMatrix, InputArray distCoeffs, OutputArray rvec, OutputArray tvec,
+       int max_iters, float thr, double conf, OutputArray inliers) {
+    CV_CheckFalse(cameraMatrix.empty(), "SOLVEPNP_LOP4P needs the camera matrix");
+    return solvePnPRansacWith(objectPoints, imagePoints, cameraMatrix, distCoeffs, rvec, tvec,
+            max_iters, thr, conf, inliers, USAC_DEFAULT, EstimationMethod ::LOP4P);
 }
 
 Mat estimateAffine2D(InputArray from, InputArray to, OutputArray mask, int method,
@@ -1423,6 +1478,9 @@ public:
             case (EstimationMethod::P6P):
                 avg_num_models = 1; model_est_to_ver_time = 300;
                 sample_size = 6; est_error = ErrorMetric ::RERPOJ; break;
+            case (EstimationMethod::LOP4P):
+                avg_num_models = 1; model_est_to_ver_time = LOP4P_EST_TO_VER_TIME;
+                sample_size = 4; est_error = ErrorMetric ::RERPOJ; break;
             case (EstimationMethod::PLANE):
                 avg_num_models = 1; model_est_to_ver_time = 100;
                 sample_size = 3; est_error = ErrorMetric ::POINT_TO_PLANE; break;
@@ -1436,7 +1494,8 @@ public:
             polisher = PolishingMethod::MAGSAC;
 
         // for PnP problem we can use only KNN graph
-        if (estimator_ == EstimationMethod::P3P || estimator_ == EstimationMethod::P6P) {
+        if (estimator_ == EstimationMethod::P3P || estimator_ == EstimationMethod::P6P ||
+            estimator_ == EstimationMethod::LOP4P) {
             polisher = LSQ_POLISHER;
             neighborsType = NeighborSearchMethod::NEIGH_FLANN_KNN;
             k_nearest_neighbors = 2;
@@ -1517,7 +1576,8 @@ public:
     bool isHomography () const override { return estimator == EstimationMethod::HOMOGRAPHY; }
     bool isEssential () const override { return estimator == EstimationMethod::ESSENTIAL; }
     bool isPnP() const override {
-        return estimator == EstimationMethod ::P3P || estimator == EstimationMethod ::P6P;
+        return estimator == EstimationMethod ::P3P || estimator == EstimationMethod ::P6P ||
+               estimator == EstimationMethod ::LOP4P;
     }
 };
 

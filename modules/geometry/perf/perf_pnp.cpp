@@ -156,4 +156,85 @@ PERF_TEST_P(PointsNum, SolvePnPRansac, testing::Values(5, 3*9, 7*13))
     SANITY_CHECK_NOTHING();
 }
 
+// Four-point solvers on the same 4 correspondences (no regression data: speed only).
+CV_ENUM(pnp4Algo, SOLVEPNP_P3P, SOLVEPNP_AP3P, SOLVEPNP_EPNP, SOLVEPNP_SQPNP, SOLVEPNP_LOP4P)
+typedef perf::TestBaseWithParam<pnp4Algo> PnP4Points;
+
+static void makeScene(int count, double outlierShare, std::vector<Point3f>& points3d,
+                      std::vector<Point2f>& points2d, Matx33d& K)
+{
+    RNG rng(0x4b1d);
+    K = Matx33d(800, 0, 320, 0, 800, 240, 0, 0, 1);
+    points3d.resize(count);
+    for (auto& X : points3d)
+        X = Point3f(rng.uniform(-1.f, 1.f), rng.uniform(-1.f, 1.f), rng.uniform(-1.f, 1.f));
+    const Vec3d rvec(0.3, -0.2, 0.5), tvec(0.1, -0.2, 6.0);
+    projectPoints(points3d, rvec, tvec, K, noArray(), points2d);
+    const int outliers = cvRound(count * outlierShare);
+    for (int i = 0; i < count; i++)
+    {
+        if (i < outliers)
+            points2d[i] = Point2f(rng.uniform(0.f, 640.f), rng.uniform(0.f, 480.f));
+        else
+            points2d[i] += Point2f((float)rng.gaussian(0.3), (float)rng.gaussian(0.3));
+    }
+}
+
+PERF_TEST_P(PnP4Points, solvePnP4Points, pnp4Algo::all())
+{
+    const int algo = GetParam();
+    std::vector<Point3f> points3d;
+    std::vector<Point2f> points2d;
+    Matx33d K;
+    makeScene(4, 0, points3d, points2d, K);
+    Mat rvec, tvec;
+    declare.in(points3d, points2d);
+
+    TEST_CYCLE_N(1000)
+    {
+        cv::solvePnP(points3d, points2d, K, noArray(), rvec, tvec, false, algo);
+    }
+    SANITY_CHECK_NOTHING();
+}
+
+PERF_TEST(PnP4Points, solveLOP4P)
+{
+    std::vector<Point3f> points3d;
+    std::vector<Point2f> points2d;
+    Matx33d K;
+    makeScene(4, 0, points3d, points2d, K);
+    Mat rvec, tvec;
+    declare.in(points3d, points2d);
+
+    TEST_CYCLE_N(1000)
+    {
+        cv::solveLOP4P(points3d, points2d, K, noArray(), rvec, tvec);
+    }
+    SANITY_CHECK_NOTHING();
+}
+
+// RANSAC with 30% outliers: USAC with P3P (USAC_DEFAULT) against USAC with the four-point solver.
+CV_ENUM(pnpRansacAlgo, USAC_DEFAULT, SOLVEPNP_LOP4P)
+typedef tuple<int, pnpRansacAlgo> PointsNum_RansacAlgo_t;
+typedef perf::TestBaseWithParam<PointsNum_RansacAlgo_t> PointsNum_RansacAlgo;
+
+PERF_TEST_P(PointsNum_RansacAlgo, solvePnPRansacOutliers,
+            testing::Combine(testing::Values(100, 1000), pnpRansacAlgo::all()))
+{
+    const int count = get<0>(GetParam()), algo = get<1>(GetParam());
+    std::vector<Point3f> points3d;
+    std::vector<Point2f> points2d;
+    Matx33d K;
+    makeScene(count, 0.3, points3d, points2d, K);
+    Mat rvec, tvec;
+    declare.in(points3d, points2d);
+
+    TEST_CYCLE()
+    {
+        cv::solvePnPRansac(points3d, points2d, K, noArray(), rvec, tvec, false, 1000, 2.f, 0.999,
+                           noArray(), algo);
+    }
+    SANITY_CHECK_NOTHING();
+}
+
 } // namespace

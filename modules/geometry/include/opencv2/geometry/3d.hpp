@@ -398,6 +398,8 @@ enum SolvePnPMethod {
                               //!<   - point 2: [ squareLength / 2, -squareLength / 2, 0]
                               //!<   - point 3: [-squareLength / 2, -squareLength / 2, 0]
     SOLVEPNP_SQPNP       = 6, //!< SQPnP: A Consistently Fast and Globally OptimalSolution to the Perspective-n-Point Problem @cite Terzakis2020SQPnP
+    SOLVEPNP_LOP4P       = 7, //!< Lehavi-Osserman: A polynomial formula for the perspective four points problem @cite lehavi2026p4p \n
+                              //!< Needs exactly 4 points (with solvePnPRansac: samples of 4 points, see @ref solveLOP4P).
 #ifndef CV_DOXYGEN
     SOLVEPNP_MAX_COUNT        //!< Used for count
 #endif
@@ -982,6 +984,7 @@ Check @ref tutorial_homography "the corresponding tutorial" for more details
 This function returns the rotation and the translation vectors that transform a 3D point expressed in the object
 coordinate frame to the camera coordinate frame, using different methods:
 - P3P methods (@ref SOLVEPNP_P3P, @ref SOLVEPNP_AP3P): need 4 input points to return a unique solution.
+- @ref SOLVEPNP_LOP4P Number of input points must be 4.
 - @ref SOLVEPNP_IPPE Input points must be >= 4 and object points must be coplanar.
 - @ref SOLVEPNP_IPPE_SQUARE Special case suitable for marker pose estimation.
 Number of input points must be 4. Object points must be defined in the following order:
@@ -1025,6 +1028,8 @@ More information about Perspective-n-Points is described in @ref calib3d_solvePn
    -   The minimum number of points is 4 in the general case. In the case of @ref SOLVEPNP_P3P and @ref SOLVEPNP_AP3P
        methods, it is required to use exactly 4 points (the first 3 points are used to estimate all the solutions
        of the P3P problem, the last one is used to retain the best solution that minimizes the reprojection error).
+   -   With @ref SOLVEPNP_LOP4P method, it is required to use exactly 4 points. With noisy points its typical pose is
+       more accurate than that of the three-point methods, and a grossly wrong pose is more frequent (see @ref solveLOP4P).
    -   With @ref SOLVEPNP_ITERATIVE method and `useExtrinsicGuess=true`, the minimum number of points is 3 (3 points
        are sufficient to compute a pose but there are up to 4 solutions). The initial solution should be close to the
        global solution to converge. The function returns true if some solution is found. User code is responsible for
@@ -1084,6 +1089,16 @@ makes the function resistant to outliers.
        is #SOLVEPNP_EPNP. Exceptions are:
          - if you choose #SOLVEPNP_P3P or #SOLVEPNP_AP3P, these methods will be used.
          - if the number of input points is equal to 4, #SOLVEPNP_P3P is used.
+   -   With #SOLVEPNP_LOP4P and more than 4 points, the function runs the USAC framework on samples of
+       4 points, with @ref solveLOP4P as the minimal solver. A sample is rejected before a pose is computed
+       when its consistency measure is more than 3 times `reprojectionError` (see @ref solveLOP4P). Unlike
+       with #USAC_DEFAULT, the search runs without local optimization, and the best pose is polished on all
+       its inliers at the end. In tests, local optimization took about 75% of the time of a call and lowered
+       the rotation error that 95% of the scenes stay below by about 0.2 degrees; the median and mean
+       errors were the same without it (see @ref calib3d_solvePnP).
+       This final polish needs OpenCV built with LAPACK or Eigen; without them the result is the best pose
+       of a 4-point sample, which is less accurate. The camera matrix is required, `useExtrinsicGuess` is
+       ignored, and USAC settings (`UsacParams`) are not available with this method.
    -   The method used to estimate the camera pose using all the inliers is defined by the
        flags parameters unless it is equal to #SOLVEPNP_P3P or #SOLVEPNP_AP3P. In this case,
        the method #SOLVEPNP_EPNP will be used instead.
@@ -1137,6 +1152,83 @@ CV_EXPORTS_W int solveP3P( InputArray objectPoints, InputArray imagePoints,
                            InputArray cameraMatrix, InputArray distCoeffs,
                            OutputArrayOfArrays rvecs, OutputArrayOfArrays tvecs,
                            int flags );
+
+/** @brief Finds an object pose \f$ {}^{c}\mathbf{T}_o \f$ from **4** 3D-2D point correspondences, and tells
+how consistent the four correspondences are with each other.
+
+@see @ref calib3d_solvePnP
+
+@param objectPoints Array of object points in the object coordinate space, 4x3 1-channel or
+1x4/4x1 3-channel. vector\<Point3f\> can be also passed here.
+@param imagePoints Array of corresponding image points, 4x2 1-channel or 1x4/4x1 2-channel.
+ vector\<Point2f\> can be also passed here.
+@param cameraMatrix Input camera intrinsic matrix \f$\cameramatrix{A}\f$ .
+@param distCoeffs Input vector of distortion coefficients
+\f$\distcoeffs\f$. If the vector is NULL/empty, the zero distortion coefficients are
+assumed.
+@param rvec Output rotation vector (see @ref Rodrigues ) that, together with tvec, brings points from
+the model coordinate system to the camera coordinate system. Released when no pose is found.
+@param tvec Output translation vector.
+@param depths Optional output: the depths (z coordinates in the camera frame) of the four points, 4x1 CV_64F.
+@return A measure, in pixels, of how consistent the four correspondences are (see below), or +infinity
+when no pose is found.
+
+The method is based on the paper of D. Lehavi and B. Osserman, "A polynomial formula for the
+perspective four points problem" (@cite lehavi2026p4p). It first finds the depths of the four points
+by explicit polynomial formulas, which reduces the problem to absolute orientation, refines the depths by
+three Gauss-Newton steps on the six distance equations, and then finds the pose from the depths (Kabsch's
+method). The polynomial part is evaluated for the four points at once in SIMD registers.
+
+The object points may be coplanar, and three of them may lie on one line. No pose is found when two object
+points coincide or all four lie on one line, since the pose is then not determined. The image rays of
+points 0 and 3 must not be orthogonal to the other rays, which holds for any field of view below 180 degrees.
+
+@par The consistency measure
+The paper's measure \f$m\f$ is the mismatch between the six squared distances of the object points and those
+of the points reconstructed by the polynomial formulas (before refinement), normalized for scale. This
+function returns \f$m\,s^2 f\f$, where \f$s^2 = \frac{1}{6}\sum_{i<j} |u_i - u_j|^2\f$ is the mean squared
+distance between the four unit viewing rays \f$u_i\f$ and \f$f\f$ is the mean of the two focal lengths of
+`cameraMatrix`, in pixels. With this scaling the value can be compared between cameras, between distances of
+the object, and with a threshold in pixels; \f$m\f$ alone grows more than tenfold when the object is four times
+farther away. With an identity camera matrix the value is in normalized image units.
+
+@par
+For correct correspondences whose image points have noise of standard deviation \f$\sigma\f$ per
+coordinate, the value is a few \f$\sigma\f$. In tests on synthetic data with points in a cube or on a
+square, the median was \f$2.4\,\sigma\f$: between \f$1.5\,\sigma\f$ and \f$3.5\,\sigma\f$ for every camera and
+distance in which the object was more than \f$100\,\sigma\f$ across in the image, and up to \f$8\,\sigma\f$ for
+smaller objects. It is larger for objects close to degenerate: \f$3\,\sigma\f$ for points on two planes, and
+\f$8\,\sigma\f$ for points on two lines, where many samples have three points on one line.
+The distribution has a long tail: a quarter of the correct samples were above \f$7\,\sigma\f$ and a
+tenth above \f$22\,\sigma\f$; such samples give less accurate poses. With one wrong correspondence the
+value is usually far larger (median \f$700\,\sigma\f$), but 5% of such samples were below \f$20\,\sigma\f$.
+
+@par Use in solvePnPRansac()
+With @ref SOLVEPNP_LOP4P, a sample is rejected before its pose is computed when its measure is more than
+3 times `reprojectionError`. With `reprojectionError` at \f$3\,\sigma\f$, this rejected 98% of the samples
+with one wrong correspondence (78% to 100%, depending on the scene) and 20% of the correct samples (10% to
+47%, most when the object is small in the image; about half for points on two lines); RANSAC draws other
+samples instead, and the results were the same as with P3P under the same USAC settings. The factor 3 is
+fixed. In tests on synthetic scenes, factors from 1 to 10 gave the same rotation errors (median, mean and
+the value 95% of the scenes stay below), and the smaller factors were faster. Since `reprojectionError` sets both the inlier test and
+this rejection, a larger value loosens both. For a different rule, call solveLOP4P() in your own RANSAC loop.
+
+@par Accuracy of a single solve
+With noisy image points, the typical pose of this method is more accurate than that of a three-point method,
+and a grossly wrong pose is more frequent. In tests on synthetic data (four points in a cube of side 2 at a
+distance of 4 to 8, focal length 800 pixels, noise of 0.5 pixels), the rotation error had a median of 0.42
+degrees and a mean of 5.6 degrees, and was below 24.5 degrees for 95% of the samples; for @ref SOLVEPNP_P3P
+the three values were 0.65, 1.6 and 4.6 degrees. Most of the grossly wrong poses are mirror images: the method
+chooses among the roots of its polynomials by the distances between the points, which are the same for an
+object and its mirror image, and from far away the two project to almost the same image points. A large
+measure warns of part of these cases, not of all of them. For one pose from four points, @ref SOLVEPNP_P3P
+and @ref SOLVEPNP_AP3P are the safer choice. In solvePnPRansac() a wrong pose from one sample costs one
+evaluation and does not change the result.
+ */
+CV_EXPORTS_W double solveLOP4P( InputArray objectPoints, InputArray imagePoints,
+                              InputArray cameraMatrix, InputArray distCoeffs,
+                              OutputArray rvec, OutputArray tvec,
+                              OutputArray depths = noArray() );
 
 /** @brief Refine a pose (the translation and the rotation that transform a 3D point expressed in the object coordinate frame
 to the camera coordinate frame) from a 3D-2D point correspondences and starting from an initial solution.
@@ -1210,6 +1302,7 @@ CV_EXPORTS_W void solvePnPRefineVVS( InputArray objectPoints, InputArray imagePo
 This function returns a list of all the possible solutions (a solution is a <rotation vector, translation vector>
 couple), depending on the number of input points and the chosen method:
 - P3P methods (@ref SOLVEPNP_P3P, @ref SOLVEPNP_AP3P): 3 or 4 input points. Number of returned solutions can be between 0 and 4 with 3 input points.
+- @ref SOLVEPNP_LOP4P 4 input points. Returns 0 or 1 solution.
 - @ref SOLVEPNP_IPPE Input points must be >= 4 and object points must be coplanar. Returns 2 solutions.
 - @ref SOLVEPNP_IPPE_SQUARE Special case suitable for marker pose estimation.
 Number of input points must be 4 and 2 solutions are returned. Object points must be defined in the following order:
@@ -1261,6 +1354,8 @@ More information is described in @ref calib3d_solvePnP
    -   The minimum number of points is 4 in the general case. In the case of @ref SOLVEPNP_P3P and @ref SOLVEPNP_AP3P
        methods, it is required to use exactly 4 points (the first 3 points are used to estimate all the solutions
        of the P3P problem, the last one is used to retain the best solution that minimizes the reprojection error).
+   -   With @ref SOLVEPNP_LOP4P method, it is required to use exactly 4 points. With noisy points its typical pose is
+       more accurate than that of the three-point methods, and a grossly wrong pose is more frequent (see @ref solveLOP4P).
    -   With @ref SOLVEPNP_ITERATIVE method and `useExtrinsicGuess=true`, the minimum number of points is 3 (3 points
        are sufficient to compute a pose but there are up to 4 solutions). The initial solution should be close to the
        global solution to converge.

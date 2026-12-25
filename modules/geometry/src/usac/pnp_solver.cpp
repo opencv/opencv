@@ -4,6 +4,7 @@
 
 #include "../precomp.hpp"
 #include "../usac.hpp"
+#include "../p4p.hpp"
 #include "../polynom_solver.h"
 #if defined(HAVE_EIGEN)
 #include <Eigen/Eigen>
@@ -410,6 +411,59 @@ public:
 };
 Ptr<P3PSolver> P3PSolver::create(const Mat &points_, const Mat &calib_norm_pts, const Mat &K) {
     return makePtr<P3PSolverImpl>(points_, calib_norm_pts, K);
+}
+
+class LOP4PSolverImpl : public LOP4PSolver {
+private:
+    /*
+     * points_mat: N x 5, u v x y z ((u, v) image point, (x, y, z) object point)
+     * calib_norm_points_mat: N x 3, K^-1 [u v 1]^T / ||K^-1 [u v 1]^T||
+     */
+    const Mat points_mat, calib_norm_points_mat;
+    const Matx33d K;
+    const double max_scaled_error;
+public:
+    LOP4PSolverImpl (const Mat &points_, const Mat &calib_norm_points_, const Mat &K_, double max_scaled_error_) :
+        points_mat(points_), calib_norm_points_mat(calib_norm_points_), K(K_), max_scaled_error(max_scaled_error_)
+    {
+        CV_DbgAssert(!points_mat.empty() && points_mat.isContinuous());
+        CV_DbgAssert(!calib_norm_points_mat.empty() && calib_norm_points_mat.isContinuous());
+    }
+
+    int estimate (const std::vector<int> &sample, std::vector<Mat> &models) const override {
+        const float * points = points_mat.ptr<float>();
+        const float * calib_norm_points = calib_norm_points_mat.ptr<float>();
+        Vec3d X[4], rays[4];
+        for (int i = 0; i < 4; i++) {
+            const int idx = 5*sample[i], c_idx = 3*sample[i];
+            X[i] = Vec3d(points[idx+2], points[idx+3], points[idx+4]);
+            rays[i] = Vec3d(calib_norm_points[c_idx], calib_norm_points[c_idx+1], calib_norm_points[c_idx+2]);
+        }
+        models.clear();
+        double scales[4];
+        // a sample with a mismatched point is rejected here, before the pose is computed
+        const double m = p4p::solveScales(X, rays, scales);
+        double s2 = 0;   // the rays are unit vectors: |q_i - q_j|^2 = 2 - 2 q_i.q_j
+        for (int i = 0; i < 4; i++)
+            for (int j = i + 1; j < 4; j++)
+                s2 += 2 - 2 * rays[i].dot(rays[j]);
+        if (!(m * (s2 / 6) <= max_scaled_error))   // also rejects NaN
+            return 0;
+        p4p::refineScales(X, rays, scales);
+        Matx33d R;
+        Vec3d t;
+        p4p::poseFromScales(X, rays, scales, R, t);
+        Matx34d P;
+        hconcat(K * R, K * t, P);
+        models.emplace_back(P);
+        return 1;
+    }
+    int getSampleSize() const override { return 4; }
+    int getMaxNumberOfSolutions () const override { return 1; }
+};
+Ptr<LOP4PSolver> LOP4PSolver::create(const Mat &points_, const Mat &calib_norm_pts, const Mat &K,
+                                 double max_scaled_error) {
+    return makePtr<LOP4PSolverImpl>(points_, calib_norm_pts, K, max_scaled_error);
 }
 }}
 

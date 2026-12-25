@@ -123,6 +123,10 @@ It requires 4 coplanar object points defined in the following order:
   - point 3: [-squareLength / 2, -squareLength / 2, 0]
 -   cv::SOLVEPNP_SQPNP Method is based on the paper "A Consistently Fast and Globally Optimal Solution to the
 Perspective-n-Point Problem" by G. Terzakis and M.Lourakis (@cite Terzakis2020SQPnP). It requires 3 or more points.
+-   cv::SOLVEPNP_LOP4P Method is based on the paper of D. Lehavi and B. Osserman "A polynomial formula for the
+perspective four points problem" (@cite lehavi2026p4p). It finds the depths of the four points by explicit
+polynomial formulas, then the pose by absolute orientation. It requires exactly four points, in any configuration
+(coplanar and three collinear points included), and also yields a consistency measure (see cv::solveLOP4P()).
 
 ## P3P
 
@@ -130,11 +134,29 @@ The cv::solveP3P() computes an object pose from exactly 3 3D-2D point correspond
 
 @note The solutions are sorted by reprojection errors (lowest to highest).
 
+## LOP4P
+
+The cv::solveLOP4P() computes an object pose from exactly 4 3D-2D point correspondences, and returns a measure, in
+pixels, of how consistent the four correspondences are with each other. The measure comes from the first part of the
+computation, which takes less than a tenth of the time of the whole pose. This makes the method suited to RANSAC:
+samples containing a mismatched point can be rejected cheaply.
+
+For correct correspondences the measure is a few times the image noise, and it is usually far larger when one
+correspondence is wrong; cv::solveLOP4P() describes its distribution. No pose is found when two object points
+coincide or all four lie on one line.
+
+As a single solve on four noisy points, the method typically gives a more accurate pose than cv::SOLVEPNP_P3P, and
+gives a grossly wrong pose more often (most of these are mirror images of the object, which have the same distances
+between the points); cv::solveLOP4P() has the numbers. For one pose from four points cv::SOLVEPNP_P3P and
+cv::SOLVEPNP_AP3P are the safer choice. The method is meant for cv::solvePnPRansac(), where its result matches
+that of P3P in less time (see below).
+
 ## PnP
 
 The cv::solvePnP() returns the rotation and the translation vectors that transform a 3D point expressed in the object
 coordinate frame to the camera coordinate frame, using different methods:
 - P3P methods (cv::SOLVEPNP_P3P, cv::SOLVEPNP_AP3P): need 4 input points to return a unique solution.
+- cv::SOLVEPNP_LOP4P Number of input points must be 4.
 - cv::SOLVEPNP_IPPE Input points must be >= 4 and object points must be coplanar.
 - cv::SOLVEPNP_IPPE_SQUARE Special case suitable for marker pose estimation.
 Number of input points must be 4. Object points must be defined in the following order:
@@ -153,6 +175,27 @@ Currently, only cv::SOLVEPNP_P3P, cv::SOLVEPNP_AP3P, cv::SOLVEPNP_IPPE, cv::SOLV
 ## RANSAC PnP
 
 The cv::solvePnPRansac() computes the object pose wrt. the camera frame using a RANSAC scheme to deal with outliers.
+
+With cv::SOLVEPNP_LOP4P and more than 4 points, cv::solvePnPRansac() runs the USAC framework with samples of 4 points
+and cv::solveLOP4P() as the minimal solver:
+- A sample is rejected before a pose is computed when its consistency measure is more than 3 times
+  `reprojectionError`. The factor 3 is fixed; `reprojectionError`, `iterationsCount` and `confidence` are the
+  parameters users control.
+- The search runs without USAC's local optimization, and the best pose is polished on all its inliers at the end.
+- In tests on 69,120 synthetic scenes (500 points in a cube, on a square, on two skew lines or on two planes, each
+  about 2 units across, focal lengths of 400 to 3200 pixels, distances of 3 to 24, 30% to 70% outliers, noise of
+  0.5 or 2 pixels, `reprojectionError` three times the noise) a call took 1.3 ms on average, against 8.0 ms for
+  cv::USAC_DEFAULT (P3P with local optimization), and 6 to 7 times less on each shape.
+  The rotation error had the same median (0.1 degrees) and the same mean (0.9 degrees) with both, and was below
+  3.0 degrees in 95% of the scenes, against 2.8 degrees for cv::USAC_DEFAULT. The mean is far above the median
+  because the pose is more than 5 degrees off in about 3% of the scenes, with either method; these are scenes in
+  which the object is small in the image.
+- The difference at 95% is the effect of local optimization, which took 75% of the time of a call with
+  cv::USAC_DEFAULT. P3P without local optimization had the same errors as cv::SOLVEPNP_LOP4P, on each of the
+  four shapes, and took 1.6 times as long.
+- The final polish needs OpenCV built with LAPACK or Eigen. Without them the result is the best pose of a 4-point
+  sample, which is less accurate (in the tests: a median rotation error of 0.6 degrees, against 0.1 with the polish).
+- The camera matrix is required, and `useExtrinsicGuess` is ignored.
 
 More information can be found in @cite Zuliani2014RANSACFD
 
