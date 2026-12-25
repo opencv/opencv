@@ -4489,4 +4489,23 @@ TEST(Test_ONNX_importer, read_bool_tensor_int32_graph)
     EXPECT_EQ(out.ptr<bool>()[1], true);
     EXPECT_EQ(out.ptr<bool>()[2], false);
 }
+
+TEST(Test_ONNX_importer, conv_pad_planned_again)
+{
+    if (externalEngineForced())
+        applyTestTag(CV_TEST_TAG_DNN_SKIP_PARSER);
+
+    Net net = readNetFromONNX(findDataFile("dnn/onnx/models/conv_pad.onnx"));
+    Mat x(std::vector<int>{1, 8, 3, 4}, CV_32F), ref(std::vector<int>{1, 8, 5, 6}, CV_32F, Scalar(0));
+    randu(x, -1, 1);
+    Mat(2 * x).copyTo(ref(std::vector<Range>{Range::all(), Range::all(), Range(1, 4), Range(1, 5)}));
+    for (bool useTF32 : {true, false})
+    {
+        SCOPED_TRACE(useTF32);
+        net.enableTF32(useTF32);  // a change makes the net plan its graph again
+        net.setInput(x);
+        normAssert(ref, net.forward());
+    }
+}
+
 }} // namespace
