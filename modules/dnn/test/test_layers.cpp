@@ -6118,6 +6118,107 @@ TEST(Layer_Test_Binarizer_NaN, DefaultThreshold)
     EXPECT_EQ(0, cvtest::norm(outputs[0], Mat_<float>({1, 3}, {0.f, 0.f, 1.f}), NORM_INF));
 }
 
+static Ptr<Layer> createDepthSpaceLayer(const String& type, const DictValue& blocksize, const String& mode = "DCR")
+{
+    LayerParams lp;
+    lp.type = type;
+    lp.name = "testDepthSpace";
+    lp.set("blocksize", blocksize);
+    lp.set("mode", mode);
+    return LayerFactory::createLayerInstance(type, lp);
+}
+
+static Mat runDepthSpace(const String& type, const DictValue& blocksize, const String& mode, const Mat& input)
+{
+    std::vector<Mat> inputs{input}, outputs;
+    runLayer(createDepthSpaceLayer(type, blocksize, mode), inputs, outputs);
+    return outputs[0];
+}
+
+TEST(Layer_Test_DepthSpaceOps, RoundTrip)
+{
+    Mat input({2, 36, 3, 5}, CV_32F);
+    randu(input, -1.f, 1.f);
+    for (const char* mode : {"DCR", "CRD"})
+    for (int blocksize : {1, 2, 3, 6})
+    {
+        SCOPED_TRACE(testing::Message() << "mode=" << mode << " blocksize=" << blocksize);
+        Mat up = runDepthSpace("DepthToSpace", DictValue(blocksize), mode, input);
+        ASSERT_EQ(MatShape({2, 36 / (blocksize * blocksize), 3 * blocksize, 5 * blocksize}), up.shape());
+        Mat down = runDepthSpace("SpaceToDepth", DictValue(blocksize), mode, up);
+        ASSERT_EQ(input.shape(), down.shape());
+        EXPECT_EQ(0, cvtest::norm(input, down, NORM_INF));
+    }
+}
+
+TEST(Layer_Test_DepthSpaceOps, InvalidBlocksize)
+{
+    const Mat input({1, 4, 4, 4}, CV_32F, Scalar(0));
+    const struct { DictValue blocksize; const char* error; } cases[] = {
+        {DictValue(0), "blocksize must be positive"},
+        {DictValue(-1), "blocksize must be positive"},
+        {DictValue(INT_MIN), "blocksize must be positive"},
+        {DictValue(46341), "blocksize * blocksize must fit in int"},
+        {DictValue(65536), "blocksize * blocksize must fit in int"},  // the square is 0 modulo 2^32
+        {DictValue(INT_MAX), "blocksize * blocksize must fit in int"},
+        {DictValue(2.0), "blocksize must be an integer"},
+        {DictValue("2"), "blocksize must be an integer"},
+    };
+    for (const char* type : {"DepthToSpace", "SpaceToDepth"})
+    for (const auto& c : cases)
+    {
+        SCOPED_TRACE(testing::Message() << type << " blocksize=" << c.blocksize);
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(runDepthSpace(type, c.blocksize, "CRD", input), c.error);
+    }
+}
+
+TEST(Layer_Test_DepthSpaceOps, NegativeInputShape)
+{
+    for (const char* type : {"DepthToSpace", "SpaceToDepth"})
+    for (int axis = 0; axis < 4; axis++)
+    for (int value : {-4, INT_MIN})  // multiples of 4, so the divisibility checks pass
+    {
+        MatShape input({4, 4, 4, 4});
+        input[axis] = value;
+        SCOPED_TRACE(testing::Message() << type << " input=" << toString(input));
+        Ptr<Layer> layer = createDepthSpaceLayer(type, DictValue(2));
+        std::vector<MatShape> outputs, internals;
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(layer->getMemoryShapes({input}, 1, outputs, internals), "input dimensions must not be negative");
+    }
+}
+
+// The shapes are too large to allocate, so only the shape inference is called
+TEST(Layer_Test_DepthSpaceOps, OutputShapeBounds)
+{
+    const int maxBlock = 46340;  // the largest value with a square that fits in int
+    const struct { const char* type; int blocksize; MatShape input, output; const char* error; } cases[] = {
+        {"DepthToSpace", 2, MatShape({1, 4, INT_MAX / 2, INT_MAX / 2}), MatShape({1, 1, INT_MAX - 1, INT_MAX - 1}), 0},
+        {"DepthToSpace", maxBlock, MatShape({1, maxBlock * maxBlock, 1, 1}), MatShape({1, 1, maxBlock, maxBlock}), 0},
+        {"SpaceToDepth", 2, MatShape({1, INT_MAX / 4, 2, 2}), MatShape({1, INT_MAX - 3, 1, 1}), 0},
+        {"SpaceToDepth", maxBlock, MatShape({1, 1, maxBlock, maxBlock}), MatShape({1, maxBlock * maxBlock, 1, 1}), 0},
+        {"DepthToSpace", 2, MatShape({1, 4, INT_MAX / 2 + 1, 1}), MatShape(), "output height must fit in int"},
+        {"DepthToSpace", 2, MatShape({1, 4, 1, INT_MAX / 2 + 1}), MatShape(), "output width must fit in int"},
+        {"SpaceToDepth", 2, MatShape({1, INT_MAX / 4 + 1, 2, 2}), MatShape(), "output depth must fit in int"},
+        // these products are small positive numbers modulo 2^32
+        {"DepthToSpace", 4, MatShape({1, 16, (1 << 30) + 1, 1}), MatShape(), "output height must fit in int"},
+        {"DepthToSpace", 4, MatShape({1, 16, 1, (1 << 30) + 1}), MatShape(), "output width must fit in int"},
+        {"SpaceToDepth", 2, MatShape({1, (1 << 30) + 1, 2, 2}), MatShape(), "output depth must fit in int"},
+    };
+    for (const auto& c : cases)
+    {
+        SCOPED_TRACE(testing::Message() << c.type << " blocksize=" << c.blocksize << " input=" << toString(c.input));
+        Ptr<Layer> layer = createDepthSpaceLayer(c.type, DictValue(c.blocksize));
+        std::vector<MatShape> outputs, internals;
+        if (c.error)
+        {
+            CV_TEST_EXPECT_EXCEPTION_MESSAGE(layer->getMemoryShapes({c.input}, 1, outputs, internals), c.error);
+            continue;
+        }
+        layer->getMemoryShapes({c.input}, 1, outputs, internals);
+        EXPECT_EQ(c.output, outputs[0]);
+    }
+}
+
 // ONNX-ML ArrayFeatureExtractor: 2D indices are flattened, negative indices count from the end,
 // and a 1D input gives a [1, number of indices] output
 TEST(Layer_Test_ArrayFeatureExtractor, Accuracy)
