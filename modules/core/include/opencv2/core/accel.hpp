@@ -87,6 +87,23 @@ CV_EXPORTS Device getDevice(const UMat& m);
 //! blocks until the work the calling thread queued on @p device has finished; throws the device's first error
 CV_EXPORTS void synchronize(const Device& device);
 
+/** @brief Wraps a Linux dma-buf (a camera frame, a decoder output) into a UMat on @p device, without copying.
+
+@p fd stays the caller's and may be closed after the call. The producer must have finished writing.
+The image starts @p offset bytes into the buffer, rows @p step bytes apart; outputs of the same size
+and type written to it land in the buffer. Throws when @p device cannot import dma-bufs. */
+CV_EXPORTS UMat wrapDmaBuf(const Device& device, int fd, Size size, int type,
+                           size_t step = Mat::AUTO_STEP, size_t offset = 0);
+
+/** @brief Exports the memory of @p m as a dma-buf: a new file descriptor that the caller closes.
+
+It covers the whole buffer; m.offset and m.step locate @p m in it. The calling thread's work on @p m
+has finished when this returns. Memory the device cannot export as it is gets copied on the first
+export, and the old memory is kept until @p m is released, so the buffer's memory can double. Throws
+while a Mat view of @p m is open, for a UMat from wrapDmaBuf() (share its own fd instead), and when
+the device cannot export its memory. */
+CV_EXPORTS int exportDmaBuf(const UMat& m);
+
 //! @}
 
 }} // namespace cv::accel
