@@ -55,7 +55,7 @@ private:
 #endif
 
         bool haveBackendCPU_FP16 = false;
-#if defined(__arm64__) && __arm64__
+#if defined(__arm64__) || defined(__aarch64__)
         haveBackendCPU_FP16 = true;
 #endif
 
