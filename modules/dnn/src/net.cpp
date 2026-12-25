@@ -520,6 +520,7 @@ void Net::enableKVCache()
 void Net::disableKVCache()
 {
     CV_Assert(impl);
+    impl->useKVCache = false;
     impl->kvCacheManager = KVCacheManager();
 }
 
