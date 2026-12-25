@@ -51,7 +51,7 @@ hull = cv.convexHull(cnt,returnPoints = False)
 defects = cv.convexityDefects(cnt,hull)
 
 for i in range(defects.shape[0]):
-    s,e,f,d = defects[i,0]
+    s,e,f,d = defects[i]
     start = tuple(cnt[s][0])
     end = tuple(cnt[e][0])
     far = tuple(cnt[f][0])
