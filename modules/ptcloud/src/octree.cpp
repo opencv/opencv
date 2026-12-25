@@ -49,22 +49,31 @@ bool OctreeNode::empty() const
 }
 
 
-bool OctreeNode::isPointInBound(const Point3f& _point) const
+static bool isPointInCube(const Point3f& origin, double size, const Point3f& _point)
 {
+    if (size <= 0)
+    {
+        return false;
+    }
     Point3f eps;
-    eps.x = std::max(std::abs(_point.x), std::abs(this->origin.x));
-    eps.y = std::max(std::abs(_point.y), std::abs(this->origin.y));
-    eps.z = std::max(std::abs(_point.z), std::abs(this->origin.z));
+    eps.x = std::max(std::abs(_point.x), std::abs(origin.x));
+    eps.y = std::max(std::abs(_point.y), std::abs(origin.y));
+    eps.z = std::max(std::abs(_point.z), std::abs(origin.z));
     eps *= std::numeric_limits<float>::epsilon();
     Point3f ptEps = _point + eps;
-    Point3f upPt = this->origin + eps + Point3f {(float)this->size, (float)this->size, (float)this->size};
+    Point3f upPt = origin + eps + Point3f {(float)size, (float)size, (float)size};
 
-    return (ptEps.x >= this->origin.x) &&
-           (ptEps.y >= this->origin.y) &&
-           (ptEps.z >= this->origin.z) &&
+    return (ptEps.x >= origin.x) &&
+           (ptEps.y >= origin.y) &&
+           (ptEps.z >= origin.z) &&
            (_point.x <= upPt.x) &&
            (_point.y <= upPt.y) &&
            (_point.z <= upPt.z);
+}
+
+bool OctreeNode::isPointInBound(const Point3f& _point) const
+{
+    return isPointInCube(this->origin, this->size, _point);
 }
 
 struct Octree::Impl
@@ -153,17 +162,16 @@ bool Octree::insertPoint(const Point3f& point, const Point3f &color)
 
 bool Octree::Impl::insertPoint(const Point3f& point, const Point3f &color)
 {
+    if (!isPointInCube(this->origin, this->size, point))
+    {
+        return false;
+    }
+
     size_t depthMask = (size_t)(1ULL << (this->maxDepth - 1));
 
     if(this->rootNode.empty())
     {
         this->rootNode = new OctreeNode( 0, this->size, this->origin, -1);
-    }
-
-    bool pointInBoundFlag = this->rootNode->isPointInBound(point);
-    if(this->rootNode->depth == 0 && !pointInBoundFlag)
-    {
-        return false;
     }
 
     OctreeKey key((size_t)floor((point.x - this->origin.x) / this->resolution),
@@ -307,15 +315,16 @@ bool Octree::empty() const
 
 bool Octree::isPointInBound(const Point3f& _point) const
 {
-    if (p->rootNode.empty())
-    {
-        return false;
-    }
-    return p->rootNode->isPointInBound(_point);
+    return isPointInCube(p->origin, p->size, _point);
 }
 
 bool Octree::deletePoint(const Point3f& point)
 {
+    if (p->rootNode.empty())
+    {
+        return false;
+    }
+
     OctreeKey key = OctreeKey((size_t)floor((point.x - this->p->origin.x) / p->resolution),
                               (size_t)floor((point.y - this->p->origin.y) / p->resolution),
                               (size_t)floor((point.z - this->p->origin.z) / p->resolution));
@@ -363,6 +372,10 @@ bool Octree::deletePoint(const Point3f& point)
             abs(point.z - node->pointList[ctr].z) < eps)
         {
             node->pointList.erase(node->pointList.begin() + ctr);
+            if (ctr < node->colorList.size())
+            {
+                node->colorList.erase(node->colorList.begin() + ctr);
+            }
         }
         else
         {
@@ -547,7 +560,7 @@ int Octree::radiusNNSearch(const Point3f& query, float radius, OutputArray point
                         {
                             Point3f pt = child->pointList[j];
                             Point3f col;
-                            if (!child->colorList.empty())
+                            if (j < child->colorList.size())
                             {
                                 col = child->colorList[j];
                             }
@@ -641,7 +654,7 @@ void OctreeNode::KNNSearchRecurse(const Point3f& query, const int K,
                 {
                     Point3f pt = child->pointList[i];
                     Point3f col { };
-                    if (child->colorList.empty())
+                    if (i < child->colorList.size())
                     {
                         col = child->colorList[i];
                     }
