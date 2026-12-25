@@ -57,6 +57,9 @@ MatShape convInferShape(const MatShape& inpShape, const MatShape& wshape,
 {
     bool blockLayout = (inpShape.layout == DATA_LAYOUT_BLOCK);
     int ndims = inpShape.dims;
+    CV_CheckGE(ndims, 3 + int(blockLayout), "convInferShape: input rank is too small");
+    CV_CheckLE(ndims, (int)MatShape::MAX_DIMS, "convInferShape: input rank is too large");
+    CV_CheckLE(wshape.dims, (int)MatShape::MAX_DIMS, "convInferShape: weights rank is too large");
     size_t nspatialdims = (size_t)(ndims - 2 - int(blockLayout));
     MatShape outshape = inpShape;
     int kshape[MatShape::MAX_DIMS];
@@ -74,11 +77,15 @@ MatShape convInferShape(const MatShape& inpShape, const MatShape& wshape,
 
     if (ngroups == 0 || wshape.empty()) {
         outshape[1] = inpShape[1];
-    } else if (blockLayout) {
-        int C0 = inpShape[ndims-1];
-        outshape[1] = (wshape[0] + C0 - 1)/C0;
     } else {
-        outshape[1] = wshape[0];
+        CV_CheckGT(wshape[0], 0, "convInferShape: the number of output channels must be positive");
+        if (blockLayout) {
+            int C0 = inpShape[ndims-1];
+            CV_CheckGT(C0, 0, "convInferShape: block size must be positive");
+            outshape[1] = (int)(((int64_t)wshape[0] + C0 - 1)/C0);
+        } else {
+            outshape[1] = wshape[0];
+        }
     }
 
     CV_Assert(strides.empty() || strides.size() == nspatialdims);
@@ -87,15 +94,18 @@ MatShape convInferShape(const MatShape& inpShape, const MatShape& wshape,
     CV_Assert(pads.empty() || pads.size() == nspatialdims*2);
 
     for (size_t i = 0; i < nspatialdims; i++) {
-        int inpsz = inpShape[i+2], k_i = kshape[i];
-        int stride = strides.empty() ? 1 : strides[i];
-        int dilation = dilations.empty() ? 1 : dilations[i];
-        int outsz;
+        // 64-bit arithmetic: none of the expressions below can overflow for 'int' parameters
+        int64_t inpsz = inpShape[i+2], k_i = kshape[i];
+        int64_t stride = strides.empty() ? 1 : strides[i];
+        int64_t dilation = dilations.empty() ? 1 : dilations[i];
+        CV_Assert(inpsz >= 0 && k_i > 0 && stride > 0 && dilation > 0);
+        int64_t outsz;
         if (autoPad == AUTO_PAD_NONE || autoPad == AUTO_PAD_VALID) {
-            int pad0 = 0, pad = 0;
+            int64_t pad0 = 0, pad = 0;
             if (!pads.empty()) {
+                CV_Assert(pads[i] >= 0 && pads[i + nspatialdims] >= 0);
                 pad0 = pads[i];
-                pad = pads[i] + pads[i + nspatialdims];
+                pad = pad0 + pads[i + nspatialdims];
             }
             outsz = (inpsz + pad - 1 - dilation * (k_i - 1) + (ceilMode ? stride - 1 : 0)) / stride + 1;
             // ONNX: with ceil_mode a sliding window that starts in the right/bottom
@@ -108,7 +118,9 @@ MatShape convInferShape(const MatShape& inpShape, const MatShape& wshape,
             else
                 outsz = (inpsz - 1)/stride + 1;
         }
-        outshape[i + 2] = outsz;
+        if (outsz < 0 || outsz > INT_MAX)
+            CV_Error(Error::StsOutOfRange, "convInferShape: output size is out of range");
+        outshape[i + 2] = (int)outsz;
     }
 
     if (blockLayout) {
