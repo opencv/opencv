@@ -162,9 +162,12 @@ bool pyopencv_to(PyObject* o, Mat& m, const ArgInfo& info)
         return false;
     }
 
-    // int64 is numpy's default int dtype: narrow for CV_32S APIs, but only losslessly.
-    if( type == CV_64S && int64ArrayFitsInt32(oarr) )
+    // int64 is numpy's default int dtype: narrow for CV_32S APIs, but only losslessly and
+    // unless the process asked for exact dtypes.
+    bool narrowedInt64 = false;
+    if( type == CV_64S && !useExactNumpyDtypes() && int64ArrayFitsInt32(oarr) )
     {
+        narrowedInt64 = true;
         needcopy = needcast = true;
         new_typenum = NPY_INT;
         type = CV_32S;
@@ -236,6 +239,16 @@ bool pyopencv_to(PyObject* o, Mat& m, const ArgInfo& info)
 
     if (needcopy)
     {
+        if (info.outputarg && narrowedInt64)
+        {
+            failmsg("Output array %s is int64, which the function narrows to int32 by default, so it "
+                    "cannot be written in place. If the result is int32, pass an int32 array. If the "
+                    "result is int64, call cv2.setUseExactNumpyDtypes(True) to write into it; the flag "
+                    "is process-wide and keeps every int64 input at int64, which functions that "
+                    "require int32 reject", info.name);
+            return false;
+        }
+
         if (info.outputarg)
         {
             failmsg("Layout of the output array %s is incompatible with cv::Mat", info.name);
