@@ -66,6 +66,7 @@ public:
         CV_Assert(!params.has("across_spatial") || !params.has("end_axis"));
         endAxis = params.get<int>("end_axis", acrossSpatial ? -1 : startAxis);
         CV_Assert(pnorm > 0);
+        validateScaleBlob();
     }
 
     virtual bool supportBackend(int backendId) CV_OVERRIDE
@@ -89,8 +90,9 @@ public:
                          std::vector<MatShape> &internals) const CV_OVERRIDE
     {
         CV_Assert(inputs.size() == 1);
+        CV_CheckFalse(inputs[0].empty(), "NormalizeBBox: input shape must not be empty");
         Layer::getMemoryShapes(inputs, requiredOutputs, outputs, internals);
-        internals.resize(1, inputs[0]);
+        internals.assign(1, inputs[0]);
         internals[0][0] = 1;  // Batch size.
         return true;
     }
@@ -107,30 +109,18 @@ public:
     }
 
 #ifdef HAVE_OPENCL
-    bool forward_ocl(InputArrayOfArrays inputs_, OutputArrayOfArrays outputs_, OutputArrayOfArrays internals_)
+    bool forward_ocl(InputArrayOfArrays inputs_, OutputArrayOfArrays outputs_, OutputArrayOfArrays internals_,
+                     size_t num, size_t numPlanes, size_t planeSize)
     {
         std::vector<UMat> inputs;
         std::vector<UMat> outputs;
         std::vector<UMat> internals;
 
-        if (inputs_.depth() == CV_16F)
-            return false;
-
         inputs_.getUMatVector(inputs);
         outputs_.getUMatVector(outputs);
         internals_.getUMatVector(internals);
 
-        CV_Assert(inputs.size() == 1 && outputs.size() == 1);
-        CV_Assert(inputs[0].total() == outputs[0].total());
-
-        const UMat& inp0 = inputs[0];
         UMat& buffer = internals[0];
-        const int normStartAxis = normalize_axis(startAxis, inp0.dims);
-        const int normEndAxis = normalize_axis(endAxis, inp0.dims);
-
-        size_t num = total(shape(inp0.size), 0, normStartAxis);
-        size_t numPlanes = total(shape(inp0.size), normStartAxis, normEndAxis + 1);
-        size_t planeSize = inp0.total() / (num * numPlanes);
         MatShape s = shape(1, inputs[0].total());
         UMat inp = inputs[0].reshape(1, s.size(), &s[0]).reshape(1, num);
         UMat out = outputs[0].reshape(1, s.size(), &s[0]).reshape(1, num);
@@ -176,7 +166,6 @@ public:
                 else
                 {
                     // _scale: _channels x 1
-                    CV_Assert(scale.total() == numPlanes);
                     repeat(scale, 1, dst.cols, buffer);
                     multiply(dst, buffer, dst);
                 }
@@ -191,35 +180,28 @@ public:
         CV_TRACE_FUNCTION();
         CV_TRACE_ARG_VALUE(name, "name", name.c_str());
 
-        CV_OCL_RUN(IS_DNN_OPENCL_TARGET(preferableTarget),
-                   forward_ocl(inputs_arr, outputs_arr, internals_arr))
-
         if (inputs_arr.depth() == CV_16F)
         {
             forward_fallback(inputs_arr, outputs_arr, internals_arr);
             return;
         }
 
+        size_t num = 0, numPlanes = 0, planeSize = 0;
+        validateForwardArgs(inputs_arr, outputs_arr, internals_arr, num, numPlanes, planeSize);
+
+        CV_OCL_RUN(IS_DNN_OPENCL_TARGET(preferableTarget),
+                   forward_ocl(inputs_arr, outputs_arr, internals_arr, num, numPlanes, planeSize))
+
         std::vector<Mat> inputs, outputs, internals;
         inputs_arr.getMatVector(inputs);
         outputs_arr.getMatVector(outputs);
         internals_arr.getMatVector(internals);
 
-        CV_Assert(inputs.size() == 1 && outputs.size() == 1);
-        CV_Assert(inputs[0].total() == outputs[0].total());
-
-        const Mat& inp0 = inputs[0];
         Mat& buffer = internals[0];
-        const int normStartAxis = normalize_axis(startAxis, inp0.dims);
-        const int normEndAxis = normalize_axis(endAxis, inp0.dims);
 
-        const float* inpData = inp0.ptr<float>();
+        const float* inpData = inputs[0].ptr<float>();
         float* outData = outputs[0].ptr<float>();
 
-        size_t num = total(inp0, 0, normStartAxis);
-        size_t numPlanes = total(inp0, normStartAxis, normEndAxis + 1);
-        CV_Assert(num * numPlanes != 0);
-        size_t planeSize = inp0.total() / (num * numPlanes);
         for (size_t n = 0; n < num; ++n)
         {
             Mat src = Mat(numPlanes, planeSize, CV_32F, (void*)inpData);
@@ -258,7 +240,6 @@ public:
                 else
                 {
                     // _scale: _channels x 1
-                    CV_Assert(scale.total() == numPlanes);
                     repeat(scale, 1, dst.cols, buffer);
                     multiply(dst, buffer, dst);
                 }
@@ -332,6 +313,56 @@ public:
 
 
 private:
+    void validateScaleBlob() const
+    {
+        if (blobs.empty())
+            return;
+        CV_CheckEQ(blobs.size(), (size_t)1, "NormalizeBBox: expected at most one scale blob");
+        CV_CheckFalse(blobs[0].empty(), "NormalizeBBox: scale blob must not be empty");
+        CV_CheckTypeEQ(blobs[0].type(), CV_32F, "NormalizeBBox: scale blob must be CV_32F");
+        CV_CheckTrue(blobs[0].isContinuous(), "NormalizeBBox: scale blob must be continuous");
+    }
+
+    // The contract shared by the OpenCL and CPU paths. It only reads the array headers and runs
+    // before CV_OCL_RUN, so rejected arguments never reach an OpenCL operation. On return the
+    // input is split into num x numPlanes x planeSize elements around the normalized axes.
+    void validateForwardArgs(InputArrayOfArrays inputs, InputArrayOfArrays outputs, InputArrayOfArrays internals,
+                             size_t& num, size_t& numPlanes, size_t& planeSize) const
+    {
+        CV_Assert(inputs.total() == 1 && outputs.total() == 1);
+        CV_CheckFalse(internals.empty(), "NormalizeBBox: internal buffer is missing");
+        CV_CheckTypeEQ(inputs.type(0), CV_32F, "NormalizeBBox: input must be CV_32F");
+        CV_CheckTypeEQ(outputs.type(0), CV_32F, "NormalizeBBox: output must be CV_32F");
+        CV_CheckEQ(inputs.total(0), outputs.total(0), "NormalizeBBox: input and output sizes must match");
+        CV_CheckTrue(inputs.isContinuous(0), "NormalizeBBox: input must be continuous");
+        CV_CheckTrue(outputs.isContinuous(0), "NormalizeBBox: output must be continuous");
+
+        const int dims = inputs.dims(0);
+        MatShape inpShape(dims);
+        inputs.sizend(inpShape.data(), 0);
+        const int normStartAxis = normalize_axis(startAxis, dims);
+        const int normEndAxis = normalize_axis(endAxis, dims);
+        CV_CheckLE(normStartAxis, normEndAxis, "NormalizeBBox: start axis must not exceed end axis");
+
+        // Mat::total() and the continuity flag are 64-bit products that may wrap: a header with
+        // dims {2147418113, 1718039348, 5} is continuous and has total() == 4. Bound the product
+        // before every multiplication, so that all partial products below fit into int.
+        int elems = 1;
+        for (int i = 0; i < dims; ++i)
+        {
+            CV_CheckGT(inpShape[i], 0, "NormalizeBBox: input dimensions must be positive");
+            CV_CheckLE(inpShape[i], INT_MAX / elems, "NormalizeBBox: input element count must fit into int");
+            elems *= inpShape[i];
+        }
+        num = total(inpShape, 0, normStartAxis);
+        numPlanes = total(inpShape, normStartAxis, normEndAxis + 1);
+        planeSize = total(inpShape, normEndAxis + 1, dims);
+
+        validateScaleBlob();
+        if (!blobs.empty() && blobs[0].total() != 1)
+            CV_CheckEQ(blobs[0].total(), numPlanes, "NormalizeBBox: scale blob must have one element or one per channel");
+    }
+
     int startAxis, endAxis;
 };
 
