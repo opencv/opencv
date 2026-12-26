@@ -1841,4 +1841,21 @@ INSTANTIATE_TEST_CASE_P(/* */, Core_Arith_Regression24163,
     )
 );
 
+TEST(Core_partition, empty_input)
+{
+    std::vector<int> empty, labels(3, 7);
+    int nclasses = cv::partition(empty, labels, std::equal_to<int>());
+    EXPECT_EQ(0, nclasses);
+    EXPECT_TRUE(labels.empty());
+
+    std::vector<int> values = {1, 2, 1, 3, 2};
+    nclasses = cv::partition(values, labels, std::equal_to<int>());
+    EXPECT_EQ(3, nclasses);
+    EXPECT_EQ(labels[0], labels[2]);
+    EXPECT_EQ(labels[1], labels[4]);
+    EXPECT_NE(labels[0], labels[1]);
+    EXPECT_NE(labels[0], labels[3]);
+    EXPECT_NE(labels[1], labels[3]);
+}
+
 }} // namespace

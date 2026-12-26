@@ -538,13 +538,13 @@ partition( const std::vector<_Tp>& vec, std::vector<int>& labels,
           _EqPredicate predicate=_EqPredicate())
 {
     int i, j, N = (int)vec.size();
-    const _Tp* _vec = &vec[0];
+    const _Tp* _vec = vec.data();
 
     const int PARENT=0;
     const int RANK=1;
 
     std::vector<int> _nodes(N*2);
-    int (*nodes)[2] = (int(*)[2])&_nodes[0];
+    int (*nodes)[2] = (int(*)[2])_nodes.data();
 
     // The first O(N) pass: create N single-vertex trees
     for(i = 0; i < N; i++)
