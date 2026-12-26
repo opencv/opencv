@@ -38,14 +38,14 @@ public:
 #ifdef HAVE_CUDA
         if (backendId == DNN_BACKEND_CUDA) {
             Net::Impl* netimpl_ = getNetImpl(this);
-            if (!netimpl_ || this->inputs.size() != 2 || this->outputs.size() != 1 || !blobs.empty())
+            if (!netimpl_ || this->inputs.size() != 2 || this->outputs.size() != 1)
                 return false;
             for (const Arg& a : this->inputs) {
                 const int t = netimpl_->argData(a).type;
                 if (t >= 0 && t != CV_32F)
                     return false;
             }
-            return true;
+            return netimpl_->argData(this->inputs[0]).shape.dims <= CSL_MAX_TENSOR_RANK;
         }
 #endif
         return backendId == DNN_BACKEND_OPENCV;

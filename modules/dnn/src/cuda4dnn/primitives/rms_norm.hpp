@@ -34,7 +34,6 @@ namespace cv { namespace dnn { namespace cuda4dnn {
             CV_UNUSED(workspace);
             CV_Assert(inputs.size() == 2 && outputs.size() == 1);
 
-            /* the kernel needs only these two sizes, so the input may have more than CSL_MAX_TENSOR_RANK axes */
             const MatShape shape = inputs[0].shape();
             const int norm_axis = normalize_axis(axis, shape.dims);
             const std::size_t loops = total(shape, 0, norm_axis);
