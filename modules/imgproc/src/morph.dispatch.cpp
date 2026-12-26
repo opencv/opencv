@@ -1086,8 +1086,8 @@ static bool ocl_morphologyEx(InputArray _src, OutputArray _dst, int op,
                              int borderType, const Scalar& borderValue)
 {
     _dst.createSameSize(_src, _src.type());
-    bool submat = _dst.isSubmatrix();
     UMat temp;
+    bool submat = _dst.isSubmatrix() && _src.getUMat().u != _dst.getUMat().u;
     _OutputArray _temp = submat ? _dst : _OutputArray(temp);
 
     switch( op )
