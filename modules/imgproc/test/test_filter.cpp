@@ -935,7 +935,7 @@ TEST(Imgproc_Erode, accuracy)
 
                     Mat kernel;
                     if (shape == -1)
-                        kernel = (Mat_<uchar>(3, 3) << 1, 0, 1, 0, 1, 0, 0, 1, 1);
+                        kernel = Mat_<uchar>({3, 3}, {1, 0, 1, 0, 1, 0, 0, 1, 1});
                     else
                         kernel = getStructuringElement(shape, Size(3, 3), anchor);
 
