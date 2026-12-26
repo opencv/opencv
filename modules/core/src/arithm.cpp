@@ -84,30 +84,6 @@ static inline bool noOclType(int depth)
     return depth == CV_16BF || depth == CV_Bool || depth == CV_8F_E4M3FN || depth == CV_8F_E4M3FNUZ;
 }
 
-// Allocate an OpenCL destination matching src1/dstType. With a mask, preserve existing pixels when
-// migrating a sole-owner foreign UMat to OpenCL, and decline OpenCL only if create(like) must keep
-// the foreign buffer (shared/ROI/fixedSize or foreign-backed Mat).
-static bool prepareOclDst(OutputArray _dst, const UMat& src1, int dstType, bool haveMask, UMat& dst)
-{
-    const bool reallocate = haveMask && (!_dst.sameSize(src1) || _dst.type() != dstType);
-    Mat savedForeignDst;
-    if (haveMask && !reallocate && cv::oclHasForeignBuffer(_dst))
-    {
-        if (!_dst.isUMat() || _dst.fixedSize() ||
-            cv::willKeepUMat(_dst.getUMatRef(), src1.shape(), dstType, true))
-            return false;
-        _dst.getUMatRef().copyTo(savedForeignDst);
-    }
-    if (!_dst.create(src1, src1.shape(), dstType))
-        return false;
-    dst = _dst.getUMat();
-    if (reallocate)
-        dst.setTo(0.);
-    else if (!savedForeignDst.empty())
-        savedForeignDst.copyTo(dst);
-    return true;
-}
-
 static bool ocl_binary_op(InputArray _src1, InputArray _src2, OutputArray _dst,
                           InputArray _mask, bool bitwise, int oclop, bool haveScalar )
 {
@@ -123,17 +99,8 @@ static bool ocl_binary_op(InputArray _src1, InputArray _src2, OutputArray _dst,
             (noOclType(srcdepth) && !bitwise))
         return false;
 
-    if( haveMask )
-    {
-        int mtype = _mask.type();
-        if( !((mtype == CV_8UC1 || mtype == CV_8SC1 || mtype == CV_Bool) && _mask.sameSize(_src1)) )
-            return false;
-    }
-
     char opts[1024];
-    const bool reuseDst = canReuseOclDst(_dst, _src1, srctype);
-    int kercn = haveMask || haveScalar ? cn
-              : ocl::predictOptimalVectorWidth(_src1, _src2, reuseDst ? _dst : noArray());
+    int kercn = haveMask || haveScalar ? cn : ocl::predictOptimalVectorWidth(_src1, _src2, _dst);
     int scalarcn = kercn == 3 ? 4 : kercn;
     int rowsPerWI = d.isIntel() ? 4 : 1;
 
@@ -155,32 +122,8 @@ static bool ocl_binary_op(InputArray _src1, InputArray _src2, OutputArray _dst,
     if (k.empty())
         return false;
 
-    double buf[4] = {0,0,0,0};
-    if( haveScalar && oclop != OCL_OP_NOT )
-    {
-        Mat src2sc = _src2.getMat();
-        convertAndUnrollScalar(src2sc, srctype, (uchar*)buf, 1);
-    }
-
-    UMat src1 = _src1.getUMat(), src2, mask;
-    if (cv::oclHasForeignBuffer(src1))
-        return false;
-    if( !haveScalar )
-    {
-        src2 = _src2.getUMat();
-        if (cv::oclHasForeignBuffer(src2))
-            return false;
-    }
-    if( haveMask )
-    {
-        mask = _mask.getUMat();
-        if (cv::oclHasForeignBuffer(mask))
-            return false;
-    }
-
-    UMat dst;
-    if (!prepareOclDst(_dst, src1, srctype, haveMask, dst))
-        return false;
+    UMat src1 = _src1.getUMat(), src2;
+    UMat dst = _dst.getUMat(), mask = _mask.getUMat();
 
     ocl::KernelArg src1arg = ocl::KernelArg::ReadOnlyNoSize(src1, cn, kercn);
     ocl::KernelArg dstarg = haveMask ? ocl::KernelArg::ReadWrite(dst, cn, kercn) :
@@ -190,6 +133,14 @@ static bool ocl_binary_op(InputArray _src1, InputArray _src2, OutputArray _dst,
     if( haveScalar )
     {
         size_t esz = CV_ELEM_SIZE1(srctype)*scalarcn;
+        double buf[4] = {0,0,0,0};
+
+        if( oclop != OCL_OP_NOT )
+        {
+            Mat src2sc = _src2.getMat();
+            convertAndUnrollScalar(src2sc, srctype, (uchar*)buf, 1);
+        }
+
         ocl::KernelArg scalararg = ocl::KernelArg(ocl::KernelArg::CONSTANT, 0, 0, 0, buf, esz);
 
         if( !haveMask )
@@ -199,6 +150,7 @@ static bool ocl_binary_op(InputArray _src1, InputArray _src2, OutputArray _dst,
     }
     else
     {
+        src2 = _src2.getUMat();
         ocl::KernelArg src2arg = ocl::KernelArg::ReadOnlyNoSize(src2, cn, kercn);
 
         if( !haveMask )
@@ -221,9 +173,7 @@ static bool ocl_binary_op(InputArray _src1, InputArray _src2, OutputArray _dst,
 static bool bitwise_op_ocl(InputArray _src1, InputArray _src2, OutputArray _dst,
                            InputArray _mask, int oclop)
 {
-    if (_src1.empty() || _src2.empty())
-        return false;
-    if (cv::oclHasForeignBuffer(_src1) || cv::oclHasForeignBuffer(_src2) || cv::oclHasForeignBuffer(_mask))
+    if (oclHasForeignBuffer(_src1) || oclHasForeignBuffer(_src2) || oclHasForeignBuffer(_mask))
         return false;
 
     const _InputArray *psrc1 = &_src1, *psrc2 = &_src2;
@@ -242,9 +192,27 @@ static bool bitwise_op_ocl(InputArray _src1, InputArray _src2, OutputArray _dst,
             return false;
         haveScalar = true;
     }
+    const bool reallocate = !_mask.empty() && (!_dst.sameSize(*psrc1) || _dst.type() != type1);
+    _dst.create(*psrc1, psrc1->shape(), type1);
+    if (reallocate)
+        _dst.setTo(0.);
     return ocl_binary_op(*psrc1, *psrc2, _dst, _mask, true, oclop, haveScalar);
 }
 #endif  // HAVE_OPENCL
+
+static void bitwise_op(ew::TOp op, int oclop, InputArray a, InputArray b, OutputArray c, InputArray mask)
+{
+    if (c.isUMat() && (c.getObj() == a.getObj() || c.getObj() == b.getObj()))
+    {
+        const UMat old = c.getUMat();
+        bitwise_op(op, oclop, c.getObj() == a.getObj() ? _InputArray(old) : a,
+                   c.getObj() == b.getObj() ? _InputArray(old) : b, c, mask);
+        return;
+    }
+    CV_OCL_RUN((a.isUMat() || b.isUMat() || c.isUMat()) && a.dims() <= 2 && b.dims() <= 2,
+               bitwise_op_ocl(a, b, c, mask, oclop))
+    arithm_op(op, a, b, c, mask, -1, /*oclop=*/-1, /*muldiv=*/false);
+}
 
 }
 
@@ -254,34 +222,31 @@ static bool bitwise_op_ocl(InputArray _src1, InputArray _src2, OutputArray _dst,
 void cv::bitwise_and(InputArray a, InputArray b, OutputArray c, InputArray mask)
 {
     CV_INSTRUMENT_REGION();
-
-    CV_OCL_RUN((a.isUMat() || b.isUMat() || c.isUMat()) && a.dims() <= 2 && b.dims() <= 2,
-               bitwise_op_ocl(a, b, c, mask, OCL_OP_AND))
-    arithm_op(ew::OP_AND, a, b, c, mask, -1, /*oclop=*/-1, /*muldiv=*/false);
+    bitwise_op(ew::OP_AND, OCL_OP_AND, a, b, c, mask);
 }
 
 void cv::bitwise_or(InputArray a, InputArray b, OutputArray c, InputArray mask)
 {
     CV_INSTRUMENT_REGION();
-
-    CV_OCL_RUN((a.isUMat() || b.isUMat() || c.isUMat()) && a.dims() <= 2 && b.dims() <= 2,
-               bitwise_op_ocl(a, b, c, mask, OCL_OP_OR))
-    arithm_op(ew::OP_OR, a, b, c, mask, -1, /*oclop=*/-1, /*muldiv=*/false);
+    bitwise_op(ew::OP_OR, OCL_OP_OR, a, b, c, mask);
 }
 
 void cv::bitwise_xor(InputArray a, InputArray b, OutputArray c, InputArray mask)
 {
     CV_INSTRUMENT_REGION();
-
-    CV_OCL_RUN((a.isUMat() || b.isUMat() || c.isUMat()) && a.dims() <= 2 && b.dims() <= 2,
-               bitwise_op_ocl(a, b, c, mask, OCL_OP_XOR))
-    arithm_op(ew::OP_XOR, a, b, c, mask, -1, /*oclop=*/-1, /*muldiv=*/false);
+    bitwise_op(ew::OP_XOR, OCL_OP_XOR, a, b, c, mask);
 }
 
 void cv::bitwise_not(InputArray a, OutputArray c, InputArray mask)
 {
     CV_INSTRUMENT_REGION();
 
+    if (c.isUMat() && c.getObj() == a.getObj())
+    {
+        const UMat old = c.getUMat();
+        bitwise_not(old, c, mask);
+        return;
+    }
     // CV_Bool has no OpenCL type and needs a logical NOT, so it always uses the CPU kernel
     CV_OCL_RUN((a.isUMat() || c.isUMat()) && a.dims() <= 2 && a.depth() != CV_Bool,
                bitwise_op_ocl(a, a, c, mask, OCL_OP_NOT))
@@ -341,7 +306,7 @@ static int coerceTypes(int depth1, int depth2, bool muldiv)
 }
 
 static bool ocl_arithm_op(InputArray _src1, InputArray _src2, OutputArray _dst,
-                          InputArray _mask, int dtype, int wtype,
+                          InputArray _mask, int wtype,
                           void* usrdata, int oclop,
                           bool haveScalar )
 {
@@ -358,7 +323,7 @@ static bool ocl_arithm_op(InputArray _src1, InputArray _src2, OutputArray _dst,
         return false;
 #endif
 
-    int ddepth = CV_MAT_DEPTH(dtype), wdepth = std::max(CV_32S, CV_MAT_DEPTH(wtype));
+    int dtype = _dst.type(), ddepth = CV_MAT_DEPTH(dtype), wdepth = std::max(CV_32S, CV_MAT_DEPTH(wtype));
     if (!doubleSupport)
         wdepth = std::min(wdepth, CV_32F);
 
@@ -370,9 +335,7 @@ static bool ocl_arithm_op(InputArray _src1, InputArray _src2, OutputArray _dst,
     if (noOclType(depth1) || noOclType(depth2) || noOclType(ddepth) || noOclType(wdepth))
         return false;
 
-    const bool reuseDst = canReuseOclDst(_dst, _src1, dtype);
-    int kercn = haveMask || haveScalar ? cn
-              : ocl::predictOptimalVectorWidth(_src1, _src2, reuseDst ? _dst : noArray());
+    int kercn = haveMask || haveScalar ? cn : ocl::predictOptimalVectorWidth(_src1, _src2, _dst);
     int scalarcn = kercn == 3 ? 4 : kercn, rowsPerWI = d.isIntel() ? 4 : 1;
 
     char cvtstr[4][50], opts[1024];
@@ -410,33 +373,8 @@ static bool ocl_arithm_op(InputArray _src1, InputArray _src2, OutputArray _dst,
     if (k.empty())
         return false;
 
-    double buf[4] = {0,0,0,0};
-    if( haveScalar )
-    {
-        Mat src2sc = _src2.getMat();
-        if( !src2sc.empty() )
-            convertAndUnrollScalar(src2sc, wtype, (uchar*)buf, 1);
-    }
-
-    UMat src1 = _src1.getUMat(), src2, mask;
-    if (cv::oclHasForeignBuffer(src1))
-        return false;
-    if( !haveScalar )
-    {
-        src2 = _src2.getUMat();
-        if (cv::oclHasForeignBuffer(src2))
-            return false;
-    }
-    if( haveMask )
-    {
-        mask = _mask.getUMat();
-        if (cv::oclHasForeignBuffer(mask))
-            return false;
-    }
-
-    UMat dst;
-    if (!prepareOclDst(_dst, src1, dtype, haveMask, dst))
-        return false;
+    UMat src1 = _src1.getUMat(), src2;
+    UMat dst = _dst.getUMat(), mask = _mask.getUMat();
 
     ocl::KernelArg src1arg = ocl::KernelArg::ReadOnlyNoSize(src1, cn, kercn);
     ocl::KernelArg dstarg = haveMask ? ocl::KernelArg::ReadWrite(dst, cn, kercn) :
@@ -446,6 +384,11 @@ static bool ocl_arithm_op(InputArray _src1, InputArray _src2, OutputArray _dst,
     if( haveScalar )
     {
         size_t esz = CV_ELEM_SIZE1(wtype)*scalarcn;
+        double buf[4]={0,0,0,0};
+        Mat src2sc = _src2.getMat();
+
+        if( !src2sc.empty() )
+            convertAndUnrollScalar(src2sc, wtype, (uchar*)buf, 1);
         ocl::KernelArg scalararg = ocl::KernelArg(ocl::KernelArg::CONSTANT, 0, 0, 0, buf, esz);
 
         if( !haveMask )
@@ -463,6 +406,7 @@ static bool ocl_arithm_op(InputArray _src1, InputArray _src2, OutputArray _dst,
     }
     else
     {
+        src2 = _src2.getUMat();
         ocl::KernelArg src2arg = ocl::KernelArg::ReadOnlyNoSize(src2, cn, kercn);
 
         if( !haveMask )
@@ -504,12 +448,13 @@ static bool arithm_op_ocl(InputArray _src1, InputArray _src2, OutputArray _dst,
     CV_UNUSED(dtype); CV_UNUSED(oclop); CV_UNUSED(muldiv); CV_UNUSED(usrdata);
     return false;
 #else
-    if (cv::oclHasForeignBuffer(_src1) || cv::oclHasForeignBuffer(_src2) || cv::oclHasForeignBuffer(_mask))
+    if (oclHasForeignBuffer(_src1) || oclHasForeignBuffer(_src2) || oclHasForeignBuffer(_mask))
         return false;
 
     const _InputArray *psrc1 = &_src1, *psrc2 = &_src2;
     _InputArray::KindFlag kind1 = psrc1->kind(), kind2 = psrc2->kind();
     bool haveMask = !_mask.empty();
+    bool reallocate = false;
     int type1 = psrc1->type(), depth1 = CV_MAT_DEPTH(type1), cn = CV_MAT_CN(type1);
     int type2 = psrc2->type(), depth2 = CV_MAT_DEPTH(type2), cn2 = CV_MAT_CN(type2);
     int wtype, dims1 = psrc1->dims(), dims2 = psrc2->dims();
@@ -532,6 +477,7 @@ static bool arithm_op_ocl(InputArray _src1, InputArray _src2, OutputArray _dst,
                 return false;
             haveScalar = true;
         }
+        _dst.create(*psrc1, psrc1->shape(), type1);
         return ocl_binary_op(*psrc1, *psrc2, _dst, _mask, false, oclop, haveScalar);
     }
 
@@ -618,9 +564,14 @@ static bool arithm_op_ocl(InputArray _src1, InputArray _src2, OutputArray _dst,
     {
         int mtype = _mask.type();
         CV_Assert((mtype == CV_8UC1 || mtype == CV_8SC1 || mtype == CV_Bool) && _mask.sameSize(*psrc1));
+        reallocate = !_dst.sameSize(*psrc1) || _dst.type() != dtype;
     }
 
-    return ocl_arithm_op(*psrc1, *psrc2, _dst, _mask, dtype, wtype, usrdata, oclop, haveScalar);
+    _dst.create(*psrc1, psrc1->shape(), dtype);
+    if (reallocate)
+        _dst.setTo(0.);
+
+    return ocl_arithm_op(*psrc1, *psrc2, _dst, _mask, wtype, usrdata, oclop, haveScalar);
 #endif
 }
 
@@ -683,6 +634,15 @@ static void arithm_op(ew::TOp op, InputArray src1, InputArray src2, OutputArray 
         return;
     }
 
+    if (dst.isUMat() && (dst.getObj() == src1.getObj() || dst.getObj() == src2.getObj()))
+    {
+        // dst.create() may give the UMat a new buffer: read the old one through a header of its own
+        const UMat old = dst.getUMat();
+        arithm_op(op, dst.getObj() == src1.getObj() ? _InputArray(old) : src1,
+                  dst.getObj() == src2.getObj() ? _InputArray(old) : src2, dst, mask, dtype, oclop, muldiv, params);
+        return;
+    }
+
     // UMat -> classic OpenCL kernel. It declines (false) when OpenCL can't apply (no device, dims>2, a
     // broadcast, cn>4 masked, ...) - then the CPU engine below handles it (mapping the UMat via getMat).
     // oclop < 0 is a sentinel: the caller (e.g. cv::compare) already ran its own OpenCL path, so this
@@ -733,10 +693,6 @@ static void arithm_op(ew::TOp op, InputArray src1, InputArray src2, OutputArray 
     // header copy (increfs, keeping the old data alive) of the sources in that case only.
     const void* dstObj = (dst.kind() == _InputArray::MAT) ? dst.getObj() : nullptr;
     const bool aliased = dstObj && (dstObj == src1.getObj() || dstObj == src2.getObj());
-    UMat ukeep;
-    if (dst.isUMat() && dst.getObj() &&
-        (dst.getObj() == src1.getObj() || dst.getObj() == src2.getObj() || dst.getObj() == mask.getObj()))
-        ukeep = dst.getUMat();
     Mat m1loc, m2loc, mloc;
     auto asMat = [&](InputArray a, Mat& loc) -> const Mat* {
         if (a.kind() == _InputArray::MAT && !aliased) return (const Mat*)a.getObj();
@@ -878,10 +834,6 @@ static void unary_op(ew::TOp op, InputArray src, OutputArray dst, InputArray mas
     // an explicit dtype change.
     const void* dstObj = (dst.kind() == _InputArray::MAT) ? dst.getObj() : nullptr;
     const bool aliased = dstObj && src.kind() == _InputArray::MAT && dstObj == src.getObj();
-    UMat ukeep;
-    if (dst.isUMat() && dst.getObj() &&
-        (dst.getObj() == src.getObj() || (haveMask && dst.getObj() == mask.getObj())))
-        ukeep = dst.getUMat();
     Mat sloc, mloc;
     const Mat* psrc = (src.kind() == _InputArray::MAT && !aliased) ? (const Mat*)src.getObj()
                                                                    : &(sloc = src.getMat());
@@ -1056,7 +1008,7 @@ static double getMaxVal(int depth)
 
 static bool ocl_compare(InputArray _src1, InputArray _src2, OutputArray _dst, int op, bool haveScalar)
 {
-    if (cv::oclHasForeignBuffer(_src1) || cv::oclHasForeignBuffer(_src2))
+    if (oclHasForeignBuffer(_src1) || oclHasForeignBuffer(_src2))
         return false;
 
     const ocl::Device& dev = ocl::Device::getDefault();
@@ -1065,8 +1017,6 @@ static bool ocl_compare(InputArray _src1, InputArray _src2, OutputArray _dst, in
             type2 = _src2.type(), depth2 = CV_MAT_DEPTH(type2);
 
     if (!doubleSupport && depth1 == CV_64F)
-        return false;
-    if (noOclType(depth1))
         return false;
 
     // the integer scalar path below works in int; let the CPU handle the wider 5.x integer depths
@@ -1093,9 +1043,7 @@ static bool ocl_compare(InputArray _src1, InputArray _src2, OutputArray _dst, in
         }
     }
 
-    const bool reuseDst = canReuseOclDst(_dst, _src1, CV_8UC(cn));
-    int kercn = haveScalar ? cn : ocl::predictOptimalVectorWidth(_src1, _src2, reuseDst ? _dst : noArray());
-    int rowsPerWI = dev.isIntel() ? 4 : 1;
+    int kercn = haveScalar ? cn : ocl::predictOptimalVectorWidth(_src1, _src2, _dst), rowsPerWI = dev.isIntel() ? 4 : 1;
     // Workaround for bug with "?:" operator in AMD OpenCL compiler
     if (depth1 >= CV_16U)
         kercn = 1;
@@ -1120,12 +1068,16 @@ static bool ocl_compare(InputArray _src1, InputArray _src2, OutputArray _dst, in
     if (k.empty())
         return false;
 
-    double buf[4] = { 0, 0, 0, 0 };
-    bool constFill = false;
-    int fillVal = 0;
+    UMat src1 = _src1.getUMat();
+    _dst.create(_src1, _src1.shape(), CV_8UC(cn));
+    UMat dst = _dst.getUMat();
+
     if (haveScalar)
     {
+        size_t esz = CV_ELEM_SIZE1(type1) * scalarcn;
+        double buf[4] = { 0, 0, 0, 0 };
         Mat src2 = _src2.getMat();
+
         if( depth1 > CV_32S )
             convertAndUnrollScalar( src2, depth1, (uchar *)buf, kercn );
         else
@@ -1133,56 +1085,24 @@ static bool ocl_compare(InputArray _src1, InputArray _src2, OutputArray _dst, in
             double fval = 0;
             getConvertFunc(depth2, CV_64F)(src2.ptr(), 1, 0, 1, (uchar *)&fval, 1, Size(1, 1), 0);
             if( fval < getMinVal(depth1) )
+                return dst.setTo(Scalar::all(op == CMP_GT || op == CMP_GE || op == CMP_NE ? 255 : 0)), true;
+
+            if( fval > getMaxVal(depth1) )
+                return dst.setTo(Scalar::all(op == CMP_LT || op == CMP_LE || op == CMP_NE ? 255 : 0)), true;
+
+            int ival = cvRound(fval);
+            if( fval != ival )
             {
-                constFill = true;
-                fillVal = (op == CMP_GT || op == CMP_GE || op == CMP_NE) ? 255 : 0;
+                if( op == CMP_LT || op == CMP_GE )
+                    ival = cvCeil(fval);
+                else if( op == CMP_LE || op == CMP_GT )
+                    ival = cvFloor(fval);
+                else
+                    return dst.setTo(Scalar::all(op == CMP_NE ? 255 : 0)), true;
             }
-            else if( fval > getMaxVal(depth1) )
-            {
-                constFill = true;
-                fillVal = (op == CMP_LT || op == CMP_LE || op == CMP_NE) ? 255 : 0;
-            }
-            else
-            {
-                int ival = cvRound(fval);
-                if( fval != ival )
-                {
-                    if( op == CMP_LT || op == CMP_GE )
-                        ival = cvCeil(fval);
-                    else if( op == CMP_LE || op == CMP_GT )
-                        ival = cvFloor(fval);
-                    else
-                    {
-                        constFill = true;
-                        fillVal = (op == CMP_NE) ? 255 : 0;
-                    }
-                }
-                if( !constFill )
-                    convertAndUnrollScalar(Mat(1, 1, CV_32S, &ival), depth1, (uchar *)buf, kercn);
-            }
+            convertAndUnrollScalar(Mat(1, 1, CV_32S, &ival), depth1, (uchar *)buf, kercn);
         }
-    }
 
-    UMat src1 = _src1.getUMat(), src2;
-    if (cv::oclHasForeignBuffer(src1))
-        return false;
-    if (!haveScalar)
-    {
-        src2 = _src2.getUMat();
-        if (cv::oclHasForeignBuffer(src2))
-            return false;
-    }
-
-    if (!_dst.create(src1, src1.shape(), CV_8UC(cn)))
-        return false;
-    UMat dst = _dst.getUMat();
-
-    if (haveScalar)
-    {
-        if (constFill)
-            return dst.setTo(Scalar::all(fillVal)), true;
-
-        size_t esz = CV_ELEM_SIZE1(type1) * scalarcn;
         ocl::KernelArg scalararg = ocl::KernelArg(ocl::KernelArg::CONSTANT, 0, 0, 0, buf, esz);
 
         k.args(ocl::KernelArg::ReadOnlyNoSize(src1, cn, kercn),
@@ -1190,6 +1110,8 @@ static bool ocl_compare(InputArray _src1, InputArray _src2, OutputArray _dst, in
     }
     else
     {
+        UMat src2 = _src2.getUMat();
+
         k.args(ocl::KernelArg::ReadOnlyNoSize(src1),
                ocl::KernelArg::ReadOnlyNoSize(src2),
                ocl::KernelArg::WriteOnly(dst, cn, kercn));
@@ -1241,6 +1163,14 @@ void cv::compare(InputArray _src1, InputArray _src2, OutputArray _dst, int op)
         haveScalar = is_src2_scalar && !is_src1_scalar;
     }
     CV_UNUSED(haveScalar);   // consumed by CV_OCL_RUN only - a no-op without OpenCL
+
+    if (_dst.isUMat() && (_dst.getObj() == _src1.getObj() || _dst.getObj() == _src2.getObj()))
+    {
+        const UMat old = _dst.getUMat();    // as in arithm_op
+        compare(_dst.getObj() == _src1.getObj() ? _InputArray(old) : _src1,
+                _dst.getObj() == _src2.getObj() ? _InputArray(old) : _src2, _dst, op);
+        return;
+    }
 
     // OpenCL handles only the same-size and array-op-scalar forms; a broadcast between two arrays of
     // different size falls through to the CPU engine.
@@ -1643,7 +1573,7 @@ static InRangeFunc getInRangeFunc(int depth)
 static bool ocl_inRange( InputArray _src, InputArray _lowerb,
                          InputArray _upperb, OutputArray _dst )
 {
-    if (cv::oclHasForeignBuffer(_src) || cv::oclHasForeignBuffer(_lowerb) || cv::oclHasForeignBuffer(_upperb))
+    if (oclHasForeignBuffer(_src) || oclHasForeignBuffer(_lowerb) || oclHasForeignBuffer(_upperb))
         return false;
 
     const ocl::Device & d = ocl::Device::getDefault();
@@ -1679,12 +1609,10 @@ static bool ocl_inRange( InputArray _src, InputArray _lowerb,
             haveScalar = lbScalar && ubScalar;
 
     if ( (!doubleSupport && sdepth == CV_64F) ||
-         (!haveScalar && (sdepth != ldepth || sdepth != udepth)) ||
-         noOclType(sdepth) )
+         (!haveScalar && (sdepth != ldepth || sdepth != udepth)) )
         return false;
 
-    const bool reuseDst = canReuseOclDst(_dst, _src, CV_8UC1);
-    int kercn = haveScalar ? cn : std::max(std::min(ocl::predictOptimalVectorWidth(_src, _lowerb, _upperb, reuseDst ? _dst : noArray()), 4), cn);
+    int kercn = haveScalar ? cn : std::max(std::min(ocl::predictOptimalVectorWidth(_src, _lowerb, _upperb, _dst), 4), cn);
     if (kercn % cn != 0)
         kercn = cn;
     int colsPerWI = kercn / cn;
@@ -1697,14 +1625,14 @@ static bool ocl_inRange( InputArray _src, InputArray _lowerb,
     if (ker.empty())
         return false;
 
-    UMat src = _src.getUMat(), lscalaru, uscalaru;
-    if (cv::oclHasForeignBuffer(src))
-        return false;
+    _dst.create(_src, _src.shape(), CV_8UC1);
+    UMat src = _src.getUMat(), dst = _dst.getUMat(), lscalaru, uscalaru;
+    Mat lscalar, uscalar;
 
-    if (haveScalar)
+    if (lbScalar && ubScalar)
     {
-        Mat lscalar = _lowerb.getMat();
-        Mat uscalar = _upperb.getMat();
+        lscalar = _lowerb.getMat();
+        uscalar = _upperb.getMat();
 
         size_t esz = src.elemSize();
         size_t blocksize = 36;
@@ -1733,28 +1661,21 @@ static bool ocl_inRange( InputArray _src, InputArray _lowerb,
 
         lscalar.convertTo(lscalar, stype);
         uscalar.convertTo(uscalar, stype);
-        lscalar.copyTo(lscalaru);
-        uscalar.copyTo(uscalaru);
-        if (cv::oclHasForeignBuffer(lscalaru) || cv::oclHasForeignBuffer(uscalaru))
-            return false;
     }
     else
     {
         lscalaru = _lowerb.getUMat();
         uscalaru = _upperb.getUMat();
-        if (cv::oclHasForeignBuffer(lscalaru) || cv::oclHasForeignBuffer(uscalaru))
-            return false;
     }
-
-    if (!_dst.create(src, src.shape(), CV_8UC1))
-        return false;
-    UMat dst = _dst.getUMat();
 
     ocl::KernelArg srcarg = ocl::KernelArg::ReadOnlyNoSize(src),
             dstarg = ocl::KernelArg::WriteOnly(dst, 1, colsPerWI);
 
     if (haveScalar)
     {
+        lscalar.copyTo(lscalaru);
+        uscalar.copyTo(uscalaru);
+
         ker.args(srcarg, dstarg, ocl::KernelArg::PtrReadOnly(lscalaru),
                ocl::KernelArg::PtrReadOnly(uscalaru), rowsPerWI);
     }
@@ -1780,15 +1701,21 @@ void cv::inRange(InputArray _src, InputArray _lowerb,
         CV_Error( cv::Error::StsNotImplemented,
                  "inRange: CV_Bool and CV_8F inputs are not supported, convert the input to another type first");
 
+    if (_dst.isUMat() && (_dst.getObj() == _src.getObj() || _dst.getObj() == _lowerb.getObj() ||
+                          _dst.getObj() == _upperb.getObj()))
+    {
+        const UMat old = _dst.getUMat();    // as in arithm_op
+        inRange(_dst.getObj() == _src.getObj() ? _InputArray(old) : _src,
+                _dst.getObj() == _lowerb.getObj() ? _InputArray(old) : _lowerb,
+                _dst.getObj() == _upperb.getObj() ? _InputArray(old) : _upperb, _dst);
+        return;
+    }
+
     CV_OCL_RUN(_src.dims() <= 2 && _lowerb.dims() <= 2 &&
                _upperb.dims() <= 2 && OCL_PERFORMANCE_CHECK(_dst.isUMat()),
                ocl_inRange(_src, _lowerb, _upperb, _dst))
 
     _InputArray::KindFlag skind = _src.kind(), lkind = _lowerb.kind(), ukind = _upperb.kind();
-    UMat ukeep;
-    if (_dst.isUMat() && _dst.getObj() &&
-        (_dst.getObj() == _src.getObj() || _dst.getObj() == _lowerb.getObj() || _dst.getObj() == _upperb.getObj()))
-        ukeep = _dst.getUMat();
     Mat src = _src.getMat(), lb = _lowerb.getMat(), ub = _upperb.getMat();
 
     bool lbScalar = false, ubScalar = false;

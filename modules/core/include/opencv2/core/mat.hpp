@@ -523,24 +523,16 @@ public:
     void create(int dims, const int* size, int type, int i=-1, bool allowTransposed=false, _OutputArray::DepthMask fixedDepthMask=static_cast<_OutputArray::DepthMask>(0)) const;
     void create(const MatShape& shape, int type, int i=-1, bool allowTransposed=false, _OutputArray::DepthMask fixedDepthMask=static_cast<_OutputArray::DepthMask>(0)) const;
     void createSameSize(const _InputArray& arr, int mtype) const;
-    /** @brief Creates the output as create(shape, type, i) does, in the memory that holds @p like.
+    /** @brief create(shape, type, i) in the memory that holds @p like.
 
-    For a UMat output (or element @p i of a vector of UMats) and a UMat @p like: when the output's data is on
-    another accelerator or comes from another allocator, it is released and allocated again where @p like's data
-    is, so a result stays where it was computed. An output that already matches @p shape and @p type stays where
-    it is when it is a region of a larger UMat or another UMat or Mat shares its data, so they see the result, and
-    so does a fixed-size output; a resized or retyped submatrix detaches and follows @p like. Any other output is
-    created as create(shape, type, i) creates it.
-
-    @param like Reference array whose accelerator or allocator the output follows when applicable.
-    @param shape Target shape of the created array.
-    @param type Target element type (e.g. `CV_8UC3`).
-    @param i Optional element index when the output is a vector of arrays (`-1` for a single array).
-    @return `true` if the resulting output resides in @p like's memory (or is an ordinary host Mat compatible with
-    a non-accelerator @p like); `false` if the output could not be placed in @p like's memory (leaving an existing
-    UMat buffer untouched).
-    */
-    bool create(const _InputArray& like, const MatShape& shape, int type, int i=-1) const;
+    A UMat output on another device or from another allocator moves there, with its content if it already has this
+    shape and type. Such an output stays where it is when another header or a Mat uses its data: they see the result
+    only there.
+    @param like an input of the operation; only a UMat has an effect
+    @param shape shape of the output
+    @param type type of the output
+    @param i the element of an output that is a vector of UMats, -1 for a single output */
+    void create(const _InputArray& like, const MatShape& shape, int type, int i=-1) const;
 
     void fit(Size sz, int type, int i=-1, bool allowTransposed=false, _OutputArray::DepthMask fixedDepthMask=static_cast<_OutputArray::DepthMask>(0)) const;
     void fit(int rows, int cols, int type, int i=-1, bool allowTransposed=false, _OutputArray::DepthMask fixedDepthMask=static_cast<_OutputArray::DepthMask>(0)) const;

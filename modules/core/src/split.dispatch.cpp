@@ -184,7 +184,7 @@ void split(const Mat& src, Mat* mv)
 
 static bool ocl_split( InputArray _m, OutputArrayOfArrays _mv )
 {
-    if (_m.empty() || cv::oclHasForeignBuffer(_m))
+    if (oclHasForeignBuffer(_m))
         return false;
 
     int type = _m.type(), depth = CV_MAT_DEPTH(type), cn = CV_MAT_CN(type),
@@ -206,41 +206,15 @@ static bool ocl_split( InputArray _m, OutputArrayOfArrays _mv )
     if (k.empty())
         return false;
 
-    UMat src = _m.getUMat();
-    if (cv::oclHasForeignBuffer(src))
-        return false;
-    int aliasIdx = -1;
-    if (_m.isUMat())
-    {
-        const std::vector<UMat>& outVec = _mv.getUMatVecRef();
-        for (size_t i = 0; i < outVec.size(); ++i)
-        {
-            if (_m.getObj() == &outVec[i])
-            {
-                // Resizing _mv would invalidate _m's pointer on CPU fallback; let CPU split handle it.
-                if (outVec.size() != (size_t)cn)
-                    return false;
-                aliasIdx = static_cast<int>(i);
-                break;
-            }
-        }
-    }
-    Size size = src.size();
+    Size size = _m.size();
     _mv.create(cn, 1, depth);
     for (int i = 0; i < cn; ++i)
-    {
-        if (!_mv.create(src, src.shape(), depth, i))
-        {
-            if (aliasIdx >= 0 && !_mv.fixedSize())
-                _mv.getUMatVecRef()[aliasIdx] = src;
-            return false;
-        }
-    }
+        _mv.create(_m, _m.shape(), depth, i);
 
     std::vector<UMat> dst;
     _mv.getUMatVector(dst);
 
-    int argidx = k.set(0, ocl::KernelArg::ReadOnly(src));
+    int argidx = k.set(0, ocl::KernelArg::ReadOnly(_m.getUMat()));
     for (int i = 0; i < cn; ++i)
         argidx = k.set(argidx, ocl::KernelArg::WriteOnlyNoSize(dst[i]));
     k.set(argidx, rowsPerWI);
@@ -251,16 +225,16 @@ static bool ocl_split( InputArray _m, OutputArrayOfArrays _mv )
 
 #endif
 
-void split(InputArray _m, OutputArrayOfArrays _mv)
+void split(InputArray _src, OutputArrayOfArrays _mv)
 {
     CV_INSTRUMENT_REGION();
 
+    // _src may be an element of _mv, which create() replaces
+    const UMat um = _src.isUMat() ? _src.getUMat() : UMat();
+    const _InputArray _m = um.empty() ? _src : _InputArray(um);
     CV_OCL_RUN(_m.dims() <= 2 && _mv.isUMatVector(),
                ocl_split(_m, _mv))
 
-    UMat keepSrc;
-    if (_m.isUMat())
-        keepSrc = _m.getUMat();
     Mat m = _m.getMat();
     if( m.empty() )
     {

@@ -1494,4 +1494,86 @@ TEST(UMat, copyTo_across_allocators)
     EXPECT_EQ(0, cvtest::norm(src, back, NORM_INF));
 }
 
+// The output is also an input and gets a new buffer: the call has to read the old one.
+class UMatInPlace : public testing::TestWithParam<bool>     // with and without OpenCL
+{
+protected:
+    bool useOpenCL;
+    virtual void SetUp() { useOpenCL = cv::ocl::useOpenCL(); cv::ocl::setUseOpenCL(GetParam()); }
+    virtual void TearDown() { cv::ocl::setUseOpenCL(useOpenCL); }
+};
+
+TEST_P(UMatInPlace, output_of_another_type)
+{
+    typedef void (*Call)(InputArray u, InputArray v, OutputArray dst);
+    const Call calls[] = {
+        [](InputArray u, InputArray, OutputArray dst) { cv::convertScaleAbs(u, dst, 2, 1); },
+        [](InputArray u, InputArray v, OutputArray dst) { cv::add(u, v, dst, noArray(), CV_32F); },
+        [](InputArray u, InputArray v, OutputArray dst) { cv::add(v, u, dst, noArray(), CV_32F); },
+        [](InputArray u, InputArray v, OutputArray dst) { cv::compare(u, v, dst, CMP_LT); },
+        [](InputArray u, InputArray v, OutputArray dst) { cv::compare(v, u, dst, CMP_LT); },
+        [](InputArray u, InputArray, OutputArray dst) { cv::inRange(u, Scalar(-50), Scalar(50), dst); },
+        [](InputArray u, InputArray v, OutputArray dst) { cv::inRange(v, u, Mat(30, 40, CV_16SC1, Scalar(90)), dst); }
+    };
+    Mat a(30, 40, CV_16SC1), b(30, 40, CV_16SC1), expected;
+    randu(a, -100, 100);
+    randu(b, -100, 100);
+    for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++)
+    {
+        SCOPED_TRACE(i);
+        UMat u, v;
+        a.copyTo(u);
+        b.copyTo(v);
+        calls[i](a, b, expected);
+        calls[i](u, v, u);
+        EXPECT_MAT_NEAR(u, expected, 0);
+    }
+}
+
+TEST_P(UMatInPlace, split_and_merge)
+{
+    Mat src(30, 40, CV_8UC3);
+    randu(src, 0, 256);
+    std::vector<Mat> planes;
+    cv::split(src, planes);
+    for (int n = 3; n > 0; n -= 2)      // split() has to grow a vector of one
+    {
+        std::vector<UMat> v(n);
+        src.copyTo(v[0]);
+        cv::split(v[0], v);
+        ASSERT_EQ(planes.size(), v.size());
+        for (size_t i = 0; i < v.size(); i++)
+            EXPECT_MAT_NEAR(v[i], planes[i], 0);
+        cv::merge(v, v[0]);
+        EXPECT_MAT_NEAR(v[0], src, 0);
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(UMat, UMatInPlace, testing::Bool());
+
+#ifdef HAVE_OPENCL
+// A new output is 0 where the mask is 0, as for a Mat.
+TEST(UMat, masked_bitwise_clears_a_new_output)
+{
+    if (!cv::ocl::useOpenCL())
+        throw SkipTestException("OpenCL is not available");
+    const Mat ones(64, 64, CV_8UC1, Scalar(255));
+    Mat mask(ones.size(), CV_8UC1, Scalar(0)), expected;
+    mask(Rect(8, 8, 16, 16)).setTo(Scalar(255));
+    cv::bitwise_and(ones, ones, expected, mask);
+
+    BufferPoolController* pool = cv::ocl::getOpenCLAllocator()->getBufferPoolController();
+    const size_t limit = pool->getMaxReservedSize();
+    pool->setMaxReservedSize(1 << 20);
+    UMat u, umask, old, dst;
+    ones.copyTo(u);
+    mask.copyTo(umask);
+    ones.copyTo(old);
+    old.release();      // the pool gives this buffer to dst
+    cv::bitwise_and(u, u, dst, umask);
+    pool->setMaxReservedSize(limit);
+    EXPECT_MAT_NEAR(dst, expected, 0);
+}
+#endif
+
 } } // namespace opencv_test::ocl
