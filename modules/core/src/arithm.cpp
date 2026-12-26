@@ -173,6 +173,9 @@ static bool ocl_binary_op(InputArray _src1, InputArray _src2, OutputArray _dst,
 static bool bitwise_op_ocl(InputArray _src1, InputArray _src2, OutputArray _dst,
                            InputArray _mask, int oclop)
 {
+    if (oclHasForeignBuffer(_src1) || oclHasForeignBuffer(_src2) || oclHasForeignBuffer(_mask))
+        return false;
+
     const _InputArray *psrc1 = &_src1, *psrc2 = &_src2;
     _InputArray::KindFlag kind1 = psrc1->kind(), kind2 = psrc2->kind();
     int type1 = psrc1->type(), type2 = psrc2->type();
@@ -189,10 +192,27 @@ static bool bitwise_op_ocl(InputArray _src1, InputArray _src2, OutputArray _dst,
             return false;
         haveScalar = true;
     }
-    _dst.createSameSize(*psrc1, type1);
+    const bool reallocate = !_mask.empty() && (!_dst.sameSize(*psrc1) || _dst.type() != type1);
+    _dst.create(*psrc1, psrc1->shape(), type1);
+    if (reallocate)
+        _dst.setTo(0.);
     return ocl_binary_op(*psrc1, *psrc2, _dst, _mask, true, oclop, haveScalar);
 }
 #endif  // HAVE_OPENCL
+
+static void bitwise_op(ew::TOp op, int oclop, InputArray a, InputArray b, OutputArray c, InputArray mask)
+{
+    if (c.isUMat() && (c.getObj() == a.getObj() || c.getObj() == b.getObj()))
+    {
+        const UMat old = c.getUMat();
+        bitwise_op(op, oclop, c.getObj() == a.getObj() ? _InputArray(old) : a,
+                   c.getObj() == b.getObj() ? _InputArray(old) : b, c, mask);
+        return;
+    }
+    CV_OCL_RUN((a.isUMat() || b.isUMat() || c.isUMat()) && a.dims() <= 2 && b.dims() <= 2,
+               bitwise_op_ocl(a, b, c, mask, oclop))
+    arithm_op(op, a, b, c, mask, -1, /*oclop=*/-1, /*muldiv=*/false);
+}
 
 }
 
@@ -202,34 +222,31 @@ static bool bitwise_op_ocl(InputArray _src1, InputArray _src2, OutputArray _dst,
 void cv::bitwise_and(InputArray a, InputArray b, OutputArray c, InputArray mask)
 {
     CV_INSTRUMENT_REGION();
-
-    CV_OCL_RUN((a.isUMat() || b.isUMat() || c.isUMat()) && a.dims() <= 2 && b.dims() <= 2,
-               bitwise_op_ocl(a, b, c, mask, OCL_OP_AND))
-    arithm_op(ew::OP_AND, a, b, c, mask, -1, /*oclop=*/-1, /*muldiv=*/false);
+    bitwise_op(ew::OP_AND, OCL_OP_AND, a, b, c, mask);
 }
 
 void cv::bitwise_or(InputArray a, InputArray b, OutputArray c, InputArray mask)
 {
     CV_INSTRUMENT_REGION();
-
-    CV_OCL_RUN((a.isUMat() || b.isUMat() || c.isUMat()) && a.dims() <= 2 && b.dims() <= 2,
-               bitwise_op_ocl(a, b, c, mask, OCL_OP_OR))
-    arithm_op(ew::OP_OR, a, b, c, mask, -1, /*oclop=*/-1, /*muldiv=*/false);
+    bitwise_op(ew::OP_OR, OCL_OP_OR, a, b, c, mask);
 }
 
 void cv::bitwise_xor(InputArray a, InputArray b, OutputArray c, InputArray mask)
 {
     CV_INSTRUMENT_REGION();
-
-    CV_OCL_RUN((a.isUMat() || b.isUMat() || c.isUMat()) && a.dims() <= 2 && b.dims() <= 2,
-               bitwise_op_ocl(a, b, c, mask, OCL_OP_XOR))
-    arithm_op(ew::OP_XOR, a, b, c, mask, -1, /*oclop=*/-1, /*muldiv=*/false);
+    bitwise_op(ew::OP_XOR, OCL_OP_XOR, a, b, c, mask);
 }
 
 void cv::bitwise_not(InputArray a, OutputArray c, InputArray mask)
 {
     CV_INSTRUMENT_REGION();
 
+    if (c.isUMat() && c.getObj() == a.getObj())
+    {
+        const UMat old = c.getUMat();
+        bitwise_not(old, c, mask);
+        return;
+    }
     // CV_Bool has no OpenCL type and needs a logical NOT, so it always uses the CPU kernel
     CV_OCL_RUN((a.isUMat() || c.isUMat()) && a.dims() <= 2 && a.depth() != CV_Bool,
                bitwise_op_ocl(a, a, c, mask, OCL_OP_NOT))
@@ -431,6 +448,9 @@ static bool arithm_op_ocl(InputArray _src1, InputArray _src2, OutputArray _dst,
     CV_UNUSED(dtype); CV_UNUSED(oclop); CV_UNUSED(muldiv); CV_UNUSED(usrdata);
     return false;
 #else
+    if (oclHasForeignBuffer(_src1) || oclHasForeignBuffer(_src2) || oclHasForeignBuffer(_mask))
+        return false;
+
     const _InputArray *psrc1 = &_src1, *psrc2 = &_src2;
     _InputArray::KindFlag kind1 = psrc1->kind(), kind2 = psrc2->kind();
     bool haveMask = !_mask.empty();
@@ -457,7 +477,7 @@ static bool arithm_op_ocl(InputArray _src1, InputArray _src2, OutputArray _dst,
                 return false;
             haveScalar = true;
         }
-        _dst.createSameSize(*psrc1, type1);
+        _dst.create(*psrc1, psrc1->shape(), type1);
         return ocl_binary_op(*psrc1, *psrc2, _dst, _mask, false, oclop, haveScalar);
     }
 
@@ -547,7 +567,7 @@ static bool arithm_op_ocl(InputArray _src1, InputArray _src2, OutputArray _dst,
         reallocate = !_dst.sameSize(*psrc1) || _dst.type() != dtype;
     }
 
-    _dst.createSameSize(*psrc1, dtype);
+    _dst.create(*psrc1, psrc1->shape(), dtype);
     if (reallocate)
         _dst.setTo(0.);
 
@@ -611,6 +631,15 @@ static void arithm_op(ew::TOp op, InputArray src1, InputArray src2, OutputArray 
         dst.release();
         if (dtype >= 0)
             dst.create(0, 0, dtype);
+        return;
+    }
+
+    if (dst.isUMat() && (dst.getObj() == src1.getObj() || dst.getObj() == src2.getObj()))
+    {
+        // dst.create() may give the UMat a new buffer: read the old one through a header of its own
+        const UMat old = dst.getUMat();
+        arithm_op(op, dst.getObj() == src1.getObj() ? _InputArray(old) : src1,
+                  dst.getObj() == src2.getObj() ? _InputArray(old) : src2, dst, mask, dtype, oclop, muldiv, params);
         return;
     }
 
@@ -981,6 +1010,9 @@ static double getMaxVal(int depth)
 
 static bool ocl_compare(InputArray _src1, InputArray _src2, OutputArray _dst, int op, bool haveScalar)
 {
+    if (oclHasForeignBuffer(_src1) || oclHasForeignBuffer(_src2))
+        return false;
+
     const ocl::Device& dev = ocl::Device::getDefault();
     bool doubleSupport = dev.doubleFPConfig() > 0;
     int type1 = _src1.type(), depth1 = CV_MAT_DEPTH(type1), cn = CV_MAT_CN(type1),
@@ -1039,8 +1071,7 @@ static bool ocl_compare(InputArray _src1, InputArray _src2, OutputArray _dst, in
         return false;
 
     UMat src1 = _src1.getUMat();
-    Size size = src1.size();
-    _dst.create(size, CV_8UC(cn));
+    _dst.create(_src1, _src1.shape(), CV_8UC(cn));
     UMat dst = _dst.getUMat();
 
     if (haveScalar)
@@ -1134,6 +1165,14 @@ void cv::compare(InputArray _src1, InputArray _src2, OutputArray _dst, int op)
         haveScalar = is_src2_scalar && !is_src1_scalar;
     }
     CV_UNUSED(haveScalar);   // consumed by CV_OCL_RUN only - a no-op without OpenCL
+
+    if (_dst.isUMat() && (_dst.getObj() == _src1.getObj() || _dst.getObj() == _src2.getObj()))
+    {
+        const UMat old = _dst.getUMat();    // as in arithm_op
+        compare(_dst.getObj() == _src1.getObj() ? _InputArray(old) : _src1,
+                _dst.getObj() == _src2.getObj() ? _InputArray(old) : _src2, _dst, op);
+        return;
+    }
 
     // OpenCL handles only the same-size and array-op-scalar forms; a broadcast between two arrays of
     // different size falls through to the CPU engine.
@@ -1536,6 +1575,9 @@ static InRangeFunc getInRangeFunc(int depth)
 static bool ocl_inRange( InputArray _src, InputArray _lowerb,
                          InputArray _upperb, OutputArray _dst )
 {
+    if (oclHasForeignBuffer(_src) || oclHasForeignBuffer(_lowerb) || oclHasForeignBuffer(_upperb))
+        return false;
+
     const ocl::Device & d = ocl::Device::getDefault();
     _InputArray::KindFlag skind = _src.kind(), lkind = _lowerb.kind(), ukind = _upperb.kind();
     Size ssize = _src.size(), lsize = _lowerb.size(), usize = _upperb.size();
@@ -1585,7 +1627,7 @@ static bool ocl_inRange( InputArray _src, InputArray _lowerb,
     if (ker.empty())
         return false;
 
-    _dst.create(ssize, CV_8UC1);
+    _dst.create(_src, _src.shape(), CV_8UC1);
     UMat src = _src.getUMat(), dst = _dst.getUMat(), lscalaru, uscalaru;
     Mat lscalar, uscalar;
 
@@ -1660,6 +1702,16 @@ void cv::inRange(InputArray _src, InputArray _lowerb,
     if (!getInRangeFunc(_src.depth()))
         CV_Error( cv::Error::StsNotImplemented,
                  "inRange: CV_Bool and CV_8F inputs are not supported, convert the input to another type first");
+
+    if (_dst.isUMat() && (_dst.getObj() == _src.getObj() || _dst.getObj() == _lowerb.getObj() ||
+                          _dst.getObj() == _upperb.getObj()))
+    {
+        const UMat old = _dst.getUMat();    // as in arithm_op
+        inRange(_dst.getObj() == _src.getObj() ? _InputArray(old) : _src,
+                _dst.getObj() == _lowerb.getObj() ? _InputArray(old) : _lowerb,
+                _dst.getObj() == _upperb.getObj() ? _InputArray(old) : _upperb, _dst);
+        return;
+    }
 
     CV_OCL_RUN(_src.dims() <= 2 && _lowerb.dims() <= 2 &&
                _upperb.dims() <= 2 && OCL_PERFORMANCE_CHECK(_dst.isUMat()),

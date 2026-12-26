@@ -30,6 +30,9 @@ BinaryFunc getConvertScaleFunc(int sdepth, int ddepth)
 
 static bool ocl_convertScaleAbs( InputArray _src, OutputArray _dst, double alpha, double beta )
 {
+    if (oclHasForeignBuffer(_src))
+        return false;
+
     const ocl::Device & d = ocl::Device::getDefault();
 
     int type = _src.type(), depth = CV_MAT_DEPTH(type), cn = CV_MAT_CN(type);
@@ -37,7 +40,7 @@ static bool ocl_convertScaleAbs( InputArray _src, OutputArray _dst, double alpha
     if (!doubleSupport && depth == CV_64F)
         return false;
 
-    _dst.createSameSize(_src, CV_8UC(cn));
+    _dst.create(_src, _src.shape(), CV_8UC(cn));
     int kercn = 1;
     if (d.isIntel())
     {
@@ -87,6 +90,13 @@ static bool ocl_convertScaleAbs( InputArray _src, OutputArray _dst, double alpha
 void convertScaleAbs(InputArray _src, OutputArray _dst, double alpha, double beta)
 {
     CV_INSTRUMENT_REGION();
+
+    if (_dst.isUMat() && _dst.getObj() == _src.getObj())
+    {
+        const UMat old = _src.getUMat();    // _dst.create() may give the UMat a new buffer
+        convertScaleAbs(old, _dst, alpha, beta);
+        return;
+    }
 
     CV_OCL_RUN(_src.dims() <= 2 && _dst.isUMat(),
                ocl_convertScaleAbs(_src, _dst, alpha, beta))

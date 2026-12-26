@@ -222,7 +222,7 @@ static bool ocl_merge( InputArrayOfArrays _mv, OutputArray _dst )
     {
         int itype = src[i].type(), icn = CV_MAT_CN(itype), idepth = CV_MAT_DEPTH(itype),
                 esz1 = CV_ELEM_SIZE1(idepth);
-        if (src[i].dims > 2)
+        if (src[i].dims > 2 || oclHasForeignBuffer(src[i]))
             return false;
 
         CV_Assert(size == src[i].size() && depth == idepth);
@@ -253,7 +253,7 @@ static bool ocl_merge( InputArrayOfArrays _mv, OutputArray _dst )
     if (k.empty())
         return false;
 
-    _dst.create(size, CV_MAKE_TYPE(depth, dcn));
+    _dst.create(src[0], src[0].shape(), CV_MAKE_TYPE(depth, dcn));
     UMat dst = _dst.getUMat();
 
     int argidx = 0;
@@ -272,11 +272,14 @@ void merge(InputArrayOfArrays _mv, OutputArray _dst)
 {
     CV_INSTRUMENT_REGION();
 
-    CV_OCL_RUN(_mv.isUMatVector() && _dst.isUMat(),
-               ocl_merge(_mv, _dst))
+    std::vector<UMat> umv;      // _dst may be one of the planes, and create() may give it a new buffer
+    if (_mv.isUMatVector())
+        _mv.getUMatVector(umv);
+    CV_OCL_RUN(!umv.empty() && _dst.isUMat(),
+               ocl_merge(umv, _dst))
 
     std::vector<Mat> mv;
-    _mv.getMatVector(mv);
+    (umv.empty() ? _mv : _InputArray(umv)).getMatVector(mv);
     merge(!mv.empty() ? &mv[0] : 0, mv.size(), _dst);
 }
 

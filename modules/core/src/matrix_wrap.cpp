@@ -4,6 +4,7 @@
 
 #include "precomp.hpp"
 #include "opencv2/core/mat.hpp"
+#include "opencv2/core/accel.hpp"
 
 namespace cv {
 
@@ -1939,6 +1940,44 @@ Mat _OutputArray::reinterpret(int mtype) const
 void _OutputArray::createSameSize(const _InputArray& arr, int mtype) const
 {
     create(arr.shape(), mtype);
+}
+
+void _OutputArray::create(const _InputArray& like, const MatShape& shape, int mtype, int i) const
+{
+    const _InputArray::KindFlag k = kind();
+    const UMat ref = like.isUMat() ? like.getUMat() : UMat();
+    if (!ref.u || shape.dims <= 0 || fixedSize() || fixedType() ||
+        !((k == _InputArray::UMAT && i < 0) ||
+          (k == _InputArray::STD_VECTOR_UMAT && i >= 0 && i < (int)((const std::vector<UMat>*)obj)->size())))
+    {
+        create(shape, mtype, i);
+        return;
+    }
+    UMat& m = getUMatRef(i);
+    const accel::Device device = accel::getDevice(ref);
+    if (m.u ? m.u->currAllocator == ref.u->currAllocator && accel::getDevice(m) == device
+            : m.allocator == ref.allocator && device.empty())
+    {
+        if (device.empty())
+            create(shape, mtype, i);
+        else
+            m.createOn(device, shape, mtype);
+        return;
+    }
+    const int size0 = shape.dims > 0 ? shape[0] : 1, size1 = shape.dims > 1 ? shape[1] : 1;
+    const bool fits = !m.empty() && m.type() == CV_MAT_TYPE(mtype) && (m.shape() == shape ||    // as create() decides
+        (k == _InputArray::UMAT && m.dims <= 2 && shape.dims <= 2 && m.rows == size0 && m.cols == size1));
+    if (fits && (m.u->urefcount > 1 || m.u->refcount > 0 || (m.u->flags & UMatData::USER_ALLOCATED) != 0))
+        return;     // another header, or the Mat under this one, sees the result only here
+    UMat moved;
+    moved.allocator = ref.allocator;
+    moved.usageFlags = m.usageFlags;
+    moved.createOn(device, shape, mtype);   // create() without a device
+    if (fits && (!moved.u || moved.u->currAllocator != ref.u->currAllocator || accel::getDevice(moved) != device))
+        return;     // allocation did not land where ref is; keep m as is
+    if (fits)
+        m.copyTo(moved);    // a masked call keeps the pixels outside its mask
+    m = moved;
 }
 
 void _OutputArray::fit(Size _sz, int mtype, int i,

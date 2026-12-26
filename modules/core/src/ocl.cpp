@@ -7698,4 +7698,9 @@ uint64 Timer::durationNS() const
 
 }} // namespace
 
+bool cv::oclHasForeignBuffer(InputArray arr)
+{
+    return arr.isUMat() && ocl::isForeignBuffer(static_cast<const UMat*>(arr.getObj())->u);
+}
+
 #endif // HAVE_OPENCL

@@ -564,6 +564,11 @@ CV_EXPORTS void releaseTlsStorageThread();
 
 int cv_snprintf(char* buf, int len, const char* fmt, ...);
 int cv_vsnprintf(char* buf, int len, const char* fmt, va_list args);
+
+#ifdef HAVE_OPENCL
+//! whether @p arr is a UMat without an OpenCL buffer. OpenCL paths decline it before they create their output.
+bool oclHasForeignBuffer(InputArray arr);
+#endif
 }
 
 #endif  // BUILD_PLUGIN

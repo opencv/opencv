@@ -984,6 +984,145 @@ TEST_F(Core_Accel, opencl_image_declines_device_memory)
     cv::ocl::setUseOpenCL(prev);
 }
 
+static bool onOpenCL(const UMat& u)
+{
+    return u.u && u.u->currAllocator == cv::ocl::getOpenCLAllocator();
+}
+
+// OpenCL cannot read a device's memory: such a call must not touch an output that is also its input. When the inputs
+// are OpenCL's, the output moves to them.
+TEST_F(Core_Accel, opencl_calls_with_device_memory)
+{
+    if (!cv::ocl::useOpenCL())
+        throw SkipTestException("OpenCL is not available");
+    typedef void (*Call)(InputArray a, InputArray b, OutputArray dst);
+    const Call calls[] = {
+        [](InputArray a, InputArray, OutputArray dst) { cv::convertScaleAbs(a, dst, 2, -100); },
+        [](InputArray a, InputArray b, OutputArray dst) { cv::add(a, b, dst, noArray(), CV_32F); },
+        [](InputArray a, InputArray b, OutputArray dst) { cv::min(a, b, dst); },
+        [](InputArray a, InputArray b, OutputArray dst) { cv::compare(a, b, dst, CMP_GT); },
+        [](InputArray a, InputArray, OutputArray dst) { cv::inRange(a, Scalar(64), Scalar(192), dst); },
+        [](InputArray a, InputArray, OutputArray dst) { a.getUMat().convertTo(dst, CV_32F, 2, -5); },
+        [](InputArray a, InputArray b, OutputArray dst)
+        { cv::merge(std::vector<UMat>{a.getUMat(), b.getUMat()}, dst); }
+    };
+    const accel::Device d = emuDevice(EMU_DISCRETE);
+    const Mat a = randomMat(Size(37, 29), CV_16SC1), b = randomMat(Size(37, 29), CV_16SC1);
+    for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++)
+    {
+        SCOPED_TRACE(i);
+        Mat expected;
+        calls[i](a, b, expected);
+
+        UMat u = a.upload(d);
+        calls[i](u, b.upload(d), u);
+        EXPECT_EQ(0, cvtest::norm(expected, toHost(u), NORM_INF)) << "in place on the device";
+
+        UMat ua, ub, dst = Mat(Mat::zeros(expected.size(), expected.type())).upload(d);
+        a.copyTo(ua);
+        b.copyTo(ub);
+        calls[i](ua, ub, dst);
+        EXPECT_TRUE(onOpenCL(dst));
+        EXPECT_EQ(0, cvtest::norm(expected, toHost(dst), NORM_INF)) << "into a device output";
+    }
+
+    UMat u = a.upload(d);
+    u.convertTo(u, CV_32F, 2, -5);
+    Mat expected;
+    a.convertTo(expected, CV_32F, 2, -5);
+    EXPECT_EQ(0, cvtest::norm(expected, toHost(u), NORM_INF)) << "convertTo in place on the device";
+}
+
+TEST_F(Core_Accel, opencl_split_with_device_outputs)
+{
+    if (!cv::ocl::useOpenCL())
+        throw SkipTestException("OpenCL is not available");
+    const accel::Device d = emuDevice(EMU_DISCRETE);
+    const Mat src = randomMat(Size(37, 29), CV_8UC2), zeros = Mat::zeros(src.size(), CV_8UC1);
+    std::vector<Mat> planes;
+    cv::split(src, planes);
+
+    std::vector<UMat> v(2);
+    src.copyTo(v[0]);
+    v[1] = zeros.upload(d);
+    cv::split(v[0], v);
+    EXPECT_TRUE(onOpenCL(v[1])) << "a device output moves";
+    EXPECT_EQ(0, cvtest::norm(planes[0], toHost(v[0]), NORM_INF));
+    EXPECT_EQ(0, cvtest::norm(planes[1], toHost(v[1]), NORM_INF));
+
+    UMat other = zeros.upload(d);
+    src.copyTo(v[0]);
+    v[1] = other;
+    cv::split(v[0], v);
+    EXPECT_EQ(0, cvtest::norm(planes[0], toHost(v[0]), NORM_INF));
+    EXPECT_EQ(0, cvtest::norm(planes[1], toHost(other), NORM_INF)) << "one with another header stays";
+}
+
+// A moved output keeps the pixels outside the mask. One whose data is used elsewhere gets the result where it is.
+TEST_F(Core_Accel, opencl_masked_outputs)
+{
+    if (!cv::ocl::useOpenCL())
+        throw SkipTestException("OpenCL is not available");
+    typedef void (*Call)(InputArray a, InputArray b, OutputArray dst, InputArray mask);
+    const Call calls[] = {
+        [](InputArray a, InputArray b, OutputArray dst, InputArray mask) { cv::add(a, b, dst, mask); },
+        [](InputArray a, InputArray b, OutputArray dst, InputArray mask) { cv::bitwise_and(a, b, dst, mask); }
+    };
+    const accel::Device d = emuDevice(EMU_DISCRETE);
+    const Size size(37, 29);
+    const Mat a = randomMat(size, CV_8UC1), b = randomMat(size, CV_8UC1), old = randomMat(size, CV_8UC1);
+    Mat mask(size, CV_8UC1, Scalar(0));
+    mask(Rect(5, 4, 15, 12)).setTo(Scalar(255));
+    UMat ua, ub, umask;
+    a.copyTo(ua);
+    b.copyTo(ub);
+    mask.copyTo(umask);
+    for (int i = 0; i < 2; i++)
+    {
+        SCOPED_TRACE(i);
+        Mat expected = old.clone(), host = old.clone();
+        calls[i](a, b, expected, mask);
+
+        UMat alone = old.upload(d), shared = old.upload(d), other = shared;
+        calls[i](ua, ub, alone, umask);
+        EXPECT_TRUE(onOpenCL(alone));
+        EXPECT_EQ(0, cvtest::norm(expected, toHost(alone), NORM_INF));
+
+        calls[i](ua, ub, shared, umask);
+        EXPECT_EQ(d, accel::getDevice(shared));
+        EXPECT_EQ(0, cvtest::norm(expected, toHost(other), NORM_INF)) << "another header";
+
+        UMat overHost;
+        {
+            struct OpenCLGuard {
+                bool prev;
+                explicit OpenCLGuard(bool enable) : prev(cv::ocl::useOpenCL()) { cv::ocl::setUseOpenCL(enable); }
+                ~OpenCLGuard() { cv::ocl::setUseOpenCL(prev); }
+            } oclOff(false);
+            overHost = host.getUMat(ACCESS_RW);
+        }
+        calls[i](ua, ub, overHost, umask);
+        overHost.release();
+        EXPECT_EQ(0, cvtest::norm(expected, host, NORM_INF)) << "the Mat under the output";
+    }
+}
+
+TEST_F(Core_Accel, create_next_to_a_device_input)
+{
+    const accel::Device d = emuDevice(EMU_DISCRETE);
+    const Mat old = randomMat(Size(21, 13), CV_8UC3);
+    const UMat like = old.upload(d);
+    std::vector<UMat> outs(2);
+    old.copyTo(outs[1]);
+    for (int i = 0; i < 2; i++)
+    {
+        _OutputArray(outs).create(like, like.shape(), like.type(), i);
+        EXPECT_EQ(d, accel::getDevice(outs[i]));
+        EXPECT_EQ(like.size(), outs[i].size());
+    }
+    EXPECT_EQ(0, cvtest::norm(old, toHost(outs[1]), NORM_INF)) << "an output that fits keeps its content";
+}
+
 TEST_F(Core_Accel, each_thread_has_its_own_stream)
 {
     const accel::Device d = emuDevice(EMU_DISCRETE);
