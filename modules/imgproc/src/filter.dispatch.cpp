@@ -938,6 +938,8 @@ static bool ocl_sepFilter2D_SinglePass(InputArray _src, OutputArray _dst,
     //CV_Assert(src.u != dst.u && "Inplace processing is not allowed with UMat");
     if (src.u == dst.u)
     {
+        if (src.isSubmatrix())
+            return false;
         CV_LOG_ONCE_WARNING(NULL, "sepFilter2D: inplace arguments are not allowed for non-inplace operations. Performance impact warning.");
         src = src.clone();
     }
@@ -946,7 +948,7 @@ static bool ocl_sepFilter2D_SinglePass(InputArray _src, OutputArray _dst,
     Point origin;
     src.locateROI(wholeSize, origin);
 
-    k.args(ocl::KernelArg::PtrReadOnly(src), (int)src_step, origin.x, origin.y,
+    k.args(ocl::KernelArg::PtrReadOnly(src), (int)src.step, origin.x, origin.y,
            wholeSize.height, wholeSize.width, ocl::KernelArg::WriteOnly(dst),
            static_cast<float>(delta * (1u << (2 * shift_bits))));
 
@@ -1020,7 +1022,7 @@ bool ocl_sepFilter2D(
             kernelY.cols <= 21 && kernelX.cols <= 21 &&
             imgSize.width > optimizedSepFilterLocalWidth + anchor.x &&
             imgSize.height > optimizedSepFilterLocalHeight + anchor.y &&
-            (!(borderType & BORDER_ISOLATED) || _src.offset() == 0) &&
+            (!(borderType & BORDER_ISOLATED) || !_src.isSubmatrix()) &&
             anchor == Point(kernelX.cols >> 1, kernelY.cols >> 1) &&
             OCL_PERFORMANCE_CHECK(d.isIntel()),  // TODO FIXIT
             ocl_sepFilter2D_SinglePass(
@@ -1094,7 +1096,7 @@ bool ocl_sepFilter2D_BitExact(
             kernelY.cols <= 21 && kernelX.cols <= 21 &&
             imgSize.width > optimizedSepFilterLocalWidth + anchor.x &&
             imgSize.height > optimizedSepFilterLocalHeight + anchor.y &&
-            (!(borderType & BORDER_ISOLATED) || _src.offset() == 0) &&
+            (!(borderType & BORDER_ISOLATED) || !_src.isSubmatrix()) &&
             anchor == Point(kernelX.cols >> 1, kernelY.cols >> 1) &&
             OCL_PERFORMANCE_CHECK(d.isIntel()),  // TODO FIXIT
             ocl_sepFilter2D_SinglePass(

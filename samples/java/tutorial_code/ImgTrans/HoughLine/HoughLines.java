@@ -66,9 +66,11 @@ class HoughLinesRun {
         //! [hough_lines_p]
         //! [draw_lines_p]
         // Draw the lines
-        for (int x = 0; x < linesP.rows(); x++) {
-            double[] l = linesP.get(x, 0);
-            Imgproc.line(cdstP, new Point(l[0], l[1]), new Point(l[2], l[3]), new Scalar(0, 0, 255), 3, Imgproc.LINE_AA, 0);
+        int[] linesPData = new int[(int) (linesP.total() * linesP.channels())];
+        linesP.get(0, 0, linesPData);
+        for (int i = 0; i < linesP.total(); i++) {
+            Imgproc.line(cdstP, new Point(linesPData[i * 4], linesPData[i * 4 + 1]),
+                    new Point(linesPData[i * 4 + 2], linesPData[i * 4 + 3]), new Scalar(0, 0, 255), 3, Imgproc.LINE_AA, 0);
         }
         //! [draw_lines_p]
 

@@ -7,6 +7,7 @@ import org.opencv.core.Mat;
 import org.opencv.core.MatOfPoint;
 import org.opencv.core.Point;
 import org.opencv.core.Scalar;
+import org.opencv.geometry.Geometry;
 import org.opencv.highgui.HighGui;
 import org.opencv.imgcodecs.Imgcodecs;
 import org.opencv.imgproc.Imgproc;
@@ -115,7 +116,7 @@ class IntroductionToPCA {
 
         for (int i = 0; i < contours.size(); i++) {
             // Calculate the area of each contour
-            double area = Imgproc.contourArea(contours.get(i));
+            double area = Geometry.contourArea(contours.get(i));
             // Ignore contours that are too small or too large
             if (area < 1e2 || 1e5 < area)
                 continue;

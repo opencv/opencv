@@ -261,7 +261,8 @@ void loadMesh(const String &filename, OutputArray vertices, OutputArrayOfArrays 
 
     if (texCoords.needed())
     {
-        if (nTexCoords)
+        // a decoder that stops on an error can leave nTexCoords set without any texture coordinates
+        if (nTexCoords && !vec_texCoords.empty())
         {
             CV_Assert(!texCoords.fixedType() || (texCoords.type() == CV_MAKE_TYPE(CV_32F, nTexCoords)));
 

@@ -107,14 +107,14 @@ class CornerSubPix {
                 blockSize, gradientSize, useHarrisDetector, k);
 
         /// Draw corners detected
-        System.out.println("** Number of corners detected: " + corners.rows());
+        System.out.println("** Number of corners detected: " + corners.total());
         int[] cornersData = new int[(int) (corners.total() * corners.channels())];
         corners.get(0, 0, cornersData);
         int radius = 4;
-        Mat matCorners = new Mat(corners.rows(), 2, CvType.CV_32F);
+        Mat matCorners = new Mat((int) corners.total(), 2, CvType.CV_32F);
         float[] matCornersData = new float[(int) (matCorners.total() * matCorners.channels())];
         matCorners.get(0, 0, matCornersData);
-        for (int i = 0; i < corners.rows(); i++) {
+        for (int i = 0; i < corners.total(); i++) {
             Imgproc.circle(copy, new Point(cornersData[i * 2], cornersData[i * 2 + 1]), radius,
                     new Scalar(rng.nextInt(256), rng.nextInt(256), rng.nextInt(256)), Imgproc.FILLED);
             matCornersData[i * 2] = cornersData[i * 2];
@@ -135,7 +135,7 @@ class CornerSubPix {
 
         /// Write them down
         matCorners.get(0, 0, matCornersData);
-        for (int i = 0; i < corners.rows(); i++) {
+        for (int i = 0; i < corners.total(); i++) {
             System.out.println(
                     " -- Refined Corner [" + i + "]  (" + matCornersData[i * 2] + "," + matCornersData[i * 2 + 1] + ")");
         }

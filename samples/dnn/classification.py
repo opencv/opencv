@@ -20,6 +20,13 @@ def help():
         '''
     )
 
+def str_bool(value):
+    if value.lower() in ('yes', 'true', 't', 'y', '1'):
+        return True
+    if value.lower() in ('no', 'false', 'f', 'n', '0'):
+        return False
+    raise argparse.ArgumentTypeError('Expected a boolean value (true/false or 1/0).')
+
 def get_args_parser(func_args):
     backends = ("default", "openvino", "opencv", "vkcom", "cuda")
     targets = ("cpu", "opencl", "opencl_fp16", "ncs2_vpu", "hddl_vpu", "vulkan", "cuda", "cuda_fp16")
@@ -29,8 +36,8 @@ def get_args_parser(func_args):
                         help='An optional path to file with preprocessing parameters.')
     parser.add_argument('--input',
                         help='Path to input image or video file. Skip this argument to capture frames from a camera.')
-    parser.add_argument('--crop', type=bool, default=False,
-                        help='Center crop the image.')
+    parser.add_argument('--crop', type=str_bool, default=False,
+                        help='Center crop the image (true/false or 1/0).')
     parser.add_argument('--backend', default="default", type=str, choices=backends,
                     help="Choose one of computation backends: "
                          "default: automatically (by default), "

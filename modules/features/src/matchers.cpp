@@ -435,14 +435,21 @@ void DescriptorMatcher::DescriptorCollection::set( const std::vector<Mat>& descr
 
     int dim = -1;
     int type = -1;
+    for( size_t i = 0; i < imageCount; i++ )
+    {
+        if( !descriptors[i].empty() )
+        {
+            dim = descriptors[i].cols;
+            type = descriptors[i].type();
+            break;
+        }
+    }
     startIdxs[0] = 0;
     for( size_t i = 1; i < imageCount; i++ )
     {
         int s = 0;
         if( !descriptors[i-1].empty() )
         {
-            dim = descriptors[i-1].cols;
-            type = descriptors[i-1].type();
             s = descriptors[i-1].rows;
         }
         startIdxs[i] = startIdxs[i-1] + s;
@@ -1156,6 +1163,7 @@ void BFMatcher::radiusMatchImpl( InputArray _queryDescriptors, std::vector<std::
         std::sort( matches[qIdx0].begin(), matches[qIdx0].end() );
         qIdx0++;
     }
+    matches.resize(qIdx0);
 }
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////////

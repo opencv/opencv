@@ -593,6 +593,59 @@ TEST(Features2d_DescriptorMatcher_FlannBased, knnMatch_replaces_output)
         }
     }
 }
+
+TEST(Features2d_DescriptorMatcher_FlannBased, knnMatch_with_empty_train_descriptors)
+{
+    float queryData[] = {0.f, 0.f};
+    float trainData[] = {0.f, 0.f, 10.f, 10.f};
+
+    Mat query(1, 2, CV_32F, queryData);
+    Mat train(2, 2, CV_32F, trainData);
+
+    Ptr<DescriptorMatcher> matcher = FlannBasedMatcher::create();
+    matcher->add(vector<Mat>{Mat(), train});
+
+    vector<vector<DMatch> > matches;
+    matcher->knnMatch(query, matches, 1);
+
+    ASSERT_EQ((size_t)1, matches.size());
+    ASSERT_EQ((size_t)1, matches[0].size());
+
+    EXPECT_EQ(1, matches[0][0].imgIdx);
+    EXPECT_EQ(0, matches[0][0].trainIdx);
+    EXPECT_EQ(0.f, matches[0][0].distance);
+}
+
+TEST(Features2d_DescriptorMatcher_FlannBased, knnMatch_preserves_image_indices_with_empty_train_descriptors)
+{
+    float queryData[] = {0.f, 0.f};
+    float firstTrainData[] = {100.f, 100.f};
+    float lastTrainData[] = {0.f, 0.f, 10.f, 10.f};
+
+    Mat query(1, 2, CV_32F, queryData);
+    Mat firstTrain(1, 2, CV_32F, firstTrainData);
+    Mat lastTrain(2, 2, CV_32F, lastTrainData);
+
+    vector<vector<Mat> > trainCollections;
+    trainCollections.push_back(vector<Mat>{Mat(), Mat(), lastTrain});
+    trainCollections.push_back(vector<Mat>{firstTrain, Mat(), lastTrain});
+
+    const int expectedImageIndices[] = {2, 2};
+    for (size_t i = 0; i < trainCollections.size(); i++)
+    {
+        Ptr<DescriptorMatcher> matcher = FlannBasedMatcher::create();
+        matcher->add(trainCollections[i]);
+
+        vector<vector<DMatch> > matches;
+        matcher->knnMatch(query, matches, 1);
+
+        ASSERT_EQ((size_t)1, matches.size()) << "collection " << i;
+        ASSERT_EQ((size_t)1, matches[0].size()) << "collection " << i;
+        EXPECT_EQ(expectedImageIndices[i], matches[0][0].imgIdx) << "collection " << i;
+        EXPECT_EQ(0, matches[0][0].trainIdx) << "collection " << i;
+        EXPECT_EQ(0.f, matches[0][0].distance) << "collection " << i;
+    }
+}
 #endif
 
 TEST(Features2d_DescriptorMatcher, knnMatch_empty_clears_output)
@@ -823,6 +876,73 @@ TEST(Features2d_BFMatcher_CrossCheck, issue_22093_mask_ocl)
     vector<DMatch> matchesMasked;
     EXPECT_NO_THROW(matcher->match(query, matchesMasked, masks));
     ASSERT_FALSE(matchesMasked.empty());
+}
+
+TEST(Features2d_BFMatcher, radiusMatchCompactResultByDistance)
+{
+    float queryData[3][2] = {
+        {100.f, 0.f},
+        {0.f,   0.f},
+        {200.f, 0.f}
+    };
+    float trainData[2][2] = {
+        {1.5f, 0.f},
+        {0.5f, 0.f}
+    };
+    Mat query(3, 2, CV_32F, queryData);
+    Mat train(2, 2, CV_32F, trainData);
+
+    BFMatcher matcher(NORM_L2);
+    vector<vector<DMatch> > compactMatches;
+    matcher.radiusMatch(query, train, compactMatches, 2.0f, noArray(), true /*compactResult*/);
+
+    ASSERT_EQ(compactMatches.size(), 1u);
+    ASSERT_EQ(compactMatches[0].size(), 2u);
+    EXPECT_EQ(compactMatches[0][0].queryIdx, 1);
+    EXPECT_EQ(compactMatches[0][0].trainIdx, 1);
+    EXPECT_NEAR(compactMatches[0][0].distance, 0.5f, 1e-5f);
+    EXPECT_EQ(compactMatches[0][1].queryIdx, 1);
+    EXPECT_EQ(compactMatches[0][1].trainIdx, 0);
+    EXPECT_NEAR(compactMatches[0][1].distance, 1.5f, 1e-5f);
+
+    vector<vector<DMatch> > fullMatches;
+    matcher.radiusMatch(query, train, fullMatches, 2.0f, noArray(), false /*compactResult*/);
+    ASSERT_EQ(fullMatches.size(), 3u);
+    EXPECT_TRUE(fullMatches[0].empty());
+    EXPECT_EQ(fullMatches[1].size(), 2u);
+    EXPECT_TRUE(fullMatches[2].empty());
+}
+
+TEST(Features2d_BFMatcher, radiusMatchCompactResultByMask)
+{
+    Mat query = Mat::zeros(3, 2, CV_32F);
+    float trainData[2][2] = {
+        {0.25f, 0.f},
+        {0.75f, 0.f}
+    };
+    Mat train(2, 2, CV_32F, trainData);
+
+    uchar maskData[3][2] = {
+        {0, 0},
+        {1, 1},
+        {0, 0}
+    };
+    Mat mask(3, 2, CV_8UC1, maskData);
+
+    BFMatcher matcher(NORM_L2);
+    vector<vector<DMatch> > matches;
+    matcher.radiusMatch(query, train, matches, 1.0f, mask, true /*compactResult*/);
+
+    ASSERT_EQ(matches.size(), 1u);
+    ASSERT_EQ(matches[0].size(), 2u);
+    EXPECT_EQ(matches[0][0].queryIdx, 1);
+    EXPECT_EQ(matches[0][0].trainIdx, 0);
+    EXPECT_EQ(matches[0][1].queryIdx, 1);
+    EXPECT_EQ(matches[0][1].trainIdx, 1);
+
+    Mat zeroMask = Mat::zeros(3, 2, CV_8UC1);
+    matcher.radiusMatch(query, train, matches, 1.0f, zeroMask, true /*compactResult*/);
+    EXPECT_TRUE(matches.empty());
 }
 
 }} // namespace

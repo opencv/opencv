@@ -2,6 +2,7 @@ import org.opencv.core.Core;
 import org.opencv.core.Mat;
 import org.opencv.core.MatOfPoint2f;
 import org.opencv.core.Point;
+import org.opencv.geometry.Geometry;
 import org.opencv.highgui.HighGui;
 import org.opencv.imgcodecs.Imgcodecs;
 import org.opencv.imgproc.Imgproc;
@@ -30,7 +31,7 @@ class GeometricTransforms {
         //! [Set your 3 points to calculate the  Affine Transform]
 
         //! [Get the Affine Transform]
-        Mat warpMat = Imgproc.getAffineTransform( new MatOfPoint2f(srcTri), new MatOfPoint2f(dstTri) );
+        Mat warpMat = Geometry.getAffineTransform( new MatOfPoint2f(srcTri), new MatOfPoint2f(dstTri) );
         //! [Get the Affine Transform]
 
         //! [Apply the Affine Transform just found to the src image]
@@ -48,7 +49,7 @@ class GeometricTransforms {
         //! [Compute a rotation matrix with respect to the center of the image]
 
         //! [Get the rotation matrix with the specifications above]
-        Mat rotMat = Imgproc.getRotationMatrix2D( center, angle, scale );
+        Mat rotMat = Geometry.getRotationMatrix2D( center, angle, scale );
         //! [Get the rotation matrix with the specifications above]
 
         //! [Rotate the warped image]

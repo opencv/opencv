@@ -54,7 +54,7 @@ img = cv.imread('blox.jpg')
 gray = cv.cvtColor(img,cv.COLOR_BGR2GRAY)
 
 corners = cv.goodFeaturesToTrack(gray,25,0.01,10)
-corners = np.int0(corners)
+corners = np.int32(corners)
 
 for i in corners:
     x,y = i.ravel()

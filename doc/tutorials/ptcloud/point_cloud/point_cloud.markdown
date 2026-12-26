@@ -29,15 +29,19 @@ Currently supported formats are:
 - [.OBJ](https://en.wikipedia.org/wiki/Wavefront_.obj_file) (supported keys are v(which is responsible for point position), vn(normal coordinates) and f(faces of a mesh), other keys are ignored)
 - [.PLY](https://en.wikipedia.org/wiki/PLY_(file_format)) (all encoding types(ascii and byte) are supported with limitation to only float type for data)
 
+In the snippets below, `teapot.obj` stands for any triangulated .OBJ file of your own. The complete
+sample `samples/python/point_cloud.py` takes the path of such a file as its argument:
+`python point_cloud.py teapot.obj`.
+
 @code{.py}
-vertices, normals = cv2.loadPointCloud("teapot.obj")
+vertices, normals, _ = cv2.loadPointCloud("teapot.obj")
 @endcode
 
-Function `cv::loadPointCloud` returns vector of points of float (`cv::Point3f`) and vector of their normals(if specified in source file).
+Function `cv::loadPointCloud` returns vector of points of float (`cv::Point3f`), vector of their normals and vector of their colors (if specified in source file).
 To visualize it you can use functions from viz3d module and it is needed to reinterpret data into another format
 
 @code{.py}
-vertices = np.squeeze(vertices, axis=1)
+vertices = vertices.reshape(-1, 3)
 
 color = [1.0, 1.0, 0.0]
 colors = np.tile(color, (vertices.shape[0], 1))
@@ -56,7 +60,7 @@ Result will be:
 For additional info grid can be added
 
 @code{.py}
-vertices, normals = cv2.loadPointCloud("teapot.obj")
+vertices, normals, _ = cv2.loadPointCloud("teapot.obj")
 @endcode
 
 ![](teapot_grid.jpg)
@@ -66,10 +70,13 @@ For that we use special functions to load mesh data and display it.
 Here for now only .OBJ files are supported and they should be triangulated before processing (triangulation - process of breaking faces into triangles).
 
 @code{.py}
-vertices, indices = cv2.loadMesh("../data/teapot.obj")
-vertices = np.squeeze(vertices, axis=1)
+vertices, indices = cv2.loadMesh("teapot.obj")[:2]
+vertices = vertices.reshape(-1, 3)
+# showMesh2 takes one vertex per row, grouped in triangles, so expand the faces
+triangles = np.concatenate([np.asarray(face).ravel() for face in indices])
+mesh = np.float32(vertices[triangles])
 
-cv2.viz3d.showMesh("window", "mesh", vertices, indices)
+cv2.viz3d.showMesh2("window", "mesh", mesh)
 @endcode
 
 ![](teapot_mesh.jpg)

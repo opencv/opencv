@@ -4001,6 +4001,25 @@ TEST(Core_MeanStdDev, regression_multichannel)
     }
 }
 
+TEST(Core_MeanStdDev, four_channels_without_mean)
+{
+    uchar pixels[] = { 1, 2, 3, 4, 3, 6, 9, 12 };
+    Mat src(1, 2, CV_8UC4, pixels);
+    Scalar sd;
+    meanStdDev(src, noArray(), sd);
+    EXPECT_EQ(Scalar(1, 2, 3, 4), sd);
+}
+
+TEST(Core_MeanStdDev, four_channels_zero_mask)
+{
+    Mat src(1, 2, CV_8UC4, Scalar::all(42));
+    Mat mask = Mat::zeros(src.size(), CV_8U);
+    Scalar m = Scalar::all(-1), sd = Scalar::all(-1);
+    meanStdDev(src, m, sd, mask);
+    EXPECT_EQ(Scalar::all(0), m);
+    EXPECT_EQ(Scalar::all(0), sd);
+}
+
 TEST(Core_MeanStdDev, bool_input)
 {
     uchar src_buf[] = { 0, 1, 0, 255, 1, 0 };   // any non-zero byte means true
@@ -4011,11 +4030,14 @@ TEST(Core_MeanStdDev, bool_input)
     Scalar m, sd;
     meanStdDev(src, m, sd);
     EXPECT_EQ(0.5, m[0]);
-    EXPECT_EQ(0.5, sd[0]);
+    EXPECT_NEAR(0.5, sd[0], 1e-12);
 
+    // an all-ones mask selects every element, so it must reproduce the unmasked result
     Mat mask(1, 6, CV_8U, Scalar(1));
-    EXPECT_THROW(cv::mean(src, mask), cv::Exception);
-    EXPECT_THROW(meanStdDev(src, m, sd, mask), cv::Exception);
+    EXPECT_EQ(0.5, cv::mean(src, mask)[0]);
+    meanStdDev(src, m, sd, mask);
+    EXPECT_EQ(0.5, m[0]);
+    EXPECT_NEAR(0.5, sd[0], 1e-12);
 }
 
 // Related issue : https://github.com/opencv/opencv/issues/26861
@@ -5286,46 +5308,87 @@ TEST_P(Core_MaskTypeTest, Norm)
     EXPECT_EQ((double)20*cn, cv::norm(a, b, NORM_L1, mask));
 }
 
+// 17 mask entries are 255 and 3 are 1. Pixels under them hold 2 and 4, so a kernel that only
+// accepts one of the two values gets a different mean: the right answer is 2.3, stddev sqrt(0.51).
+static const uchar meanMaskData[9*4] = {
+    255, 255, 255,   0, 1, 255,   0, 255,   0,
+    0, 255,   0,   0, 255, 255, 255, 255,   0,
+    0,   0,   0, 1,   0, 255,   0, 1, 255,
+    0,   0, 255,   0, 255, 255, 255,   0, 255
+};
+
+static Mat makeMeanMaskSrc(int type)
+{
+    Mat src8u(Size(9, 4), CV_8UC1);
+    for (int i = 0; i < 9*4; i++)
+        src8u.data[i] = meanMaskData[i] == 255 ? 2 : meanMaskData[i] == 1 ? 4 : 1;
+    Mat plane, src;
+    src8u.convertTo(plane, CV_MAT_DEPTH(type));
+    std::vector<Mat> planes(CV_MAT_CN(type), plane);
+    merge(planes, src);
+    return src;
+}
+
+// CV_8UC1, CV_8UC4 and CV_32FC1 are the types HALs such as RVV take over for masked mean/meanStdDev
+static const int meanMaskSrcTypes[] = { CV_16UC1, CV_8UC1, CV_8UC4, CV_32FC1 };
+
 TEST_P(Core_MaskTypeTest, Mean)
 {
-    int mask_type = GetParam();
-    Size sz(9, 4);
-    Mat a(sz, CV_16UC1, Scalar::all(1));
-    uchar mask_[9*4] = {
-        255, 255, 255,   0, 1, 255,   0, 255,   0,
-        0, 255,   0,   0, 255, 255, 255, 255,   0,
-        0,   0,   0, 1,   0, 255,   0, 1, 255,
-        0,   0, 255,   0, 255, 255, 255,   0, 255
-    };
-    Mat mask(sz, mask_type, mask_);
-    a.setTo(2, mask);
-
-    Scalar result = cv::mean(a, mask);
-    EXPECT_NEAR(result[0], 2, 1e-6);
+    Mat mask(Size(9, 4), GetParam(), (void*)meanMaskData);
+    for (int type : meanMaskSrcTypes)
+    {
+        SCOPED_TRACE(typeToString(type));
+        Scalar result = cv::mean(makeMeanMaskSrc(type), mask);
+        for (int c = 0; c < CV_MAT_CN(type); c++)
+            EXPECT_NEAR(result[c], 2.3, 1e-6) << "channel " << c;
+    }
 }
 
 TEST_P(Core_MaskTypeTest, MeanStdDev)
 {
-    int mask_type = GetParam();
-    Size sz(9, 4);
-    Mat a(sz, CV_16UC1, Scalar::all(1));
-    uchar mask_[9*4] = {
-        255, 255, 255,   0, 1, 255,   0, 255,   0,
-        0, 255,   0,   0, 255, 255, 255, 255,   0,
-        0,   0,   0, 1,   0, 255,   0, 1, 255,
-        0,   0, 255,   0, 255, 255, 255,   0, 255
-    };
-    Mat mask(sz, mask_type, mask_);
-    a.setTo(2, mask);
-
-    Scalar m, stddev;
-    cv::meanStdDev(a, m, stddev, mask);
-
-    EXPECT_NEAR(m[0], 2, 1e-6);
-    EXPECT_NEAR(stddev[0], 0, 1e-6);
+    Mat mask(Size(9, 4), GetParam(), (void*)meanMaskData);
+    for (int type : meanMaskSrcTypes)
+    {
+        SCOPED_TRACE(typeToString(type));
+        Scalar m, stddev;
+        cv::meanStdDev(makeMeanMaskSrc(type), m, stddev, mask);
+        for (int c = 0; c < CV_MAT_CN(type); c++)
+        {
+            EXPECT_NEAR(m[c], 2.3, 1e-6) << "channel " << c;
+            EXPECT_NEAR(stddev[c], std::sqrt(0.51), 1e-6) << "channel " << c;
+        }
+    }
 }
 
 INSTANTIATE_TEST_CASE_P(/**/, Core_MaskTypeTest, MaskType::all());
+
+typedef testing::TestWithParam<Size> Core_LUT_8UC1;
+
+TEST_P(Core_LUT_8UC1, accuracy_inplace)
+{
+    const Size sz = GetParam();
+
+    Mat input(sz, CV_8UC1);
+    randu(input, 0, 256);
+    Mat table(1, 256, CV_8UC1);
+    randu(table, 0, 256);
+
+    Mat gt(sz, CV_8UC1);
+    for (int i = 0; i < sz.height; i++)
+        for (int j = 0; j < sz.width; j++)
+            gt.at<uchar>(i, j) = table.at<uchar>(input.at<uchar>(i, j));
+
+    Mat output;
+    cv::LUT(input, table, output);
+    EXPECT_EQ(0, cv::norm(output, gt, cv::NORM_INF));
+
+    const uchar* data = input.data;
+    cv::LUT(input, table, input);
+    ASSERT_EQ(data, input.data);
+    EXPECT_EQ(0, cv::norm(input, gt, cv::NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_LUT_8UC1, testing::Values(Size(117, 113), Size(499, 33)));
 
 // https://github.com/opencv/opencv/issues/28557
 TEST(Core_Arithm, mul_overflow_28557)
@@ -5448,28 +5511,6 @@ TEST(Core_Arithm, inRange_unsupported_depth_30153)
             cv::Mat src(4, 4, CV_MAKETYPE(depth, cn), cv::Scalar::all(0)), dst;
             EXPECT_THROW(cv::inRange(src, cv::Scalar::all(0), cv::Scalar::all(1), dst), cv::Exception);
             EXPECT_THROW(cv::inRange(src, src, src, dst), cv::Exception);
-        }
-    }
-}
-
-TEST(Core_Arithm, sum_unsupported_depth)
-{
-    for (int depth : {CV_Bool})
-    {
-        for (int cn : {1, 3})
-        {
-            if (depth == CV_Bool && cn == 1)
-                continue; // single-channel CV_Bool is supported by cv::sum
-            cv::Mat src(4, 4, CV_MAKETYPE(depth, cn), cv::Scalar::all(0));
-            try
-            {
-                cv::sum(src);
-                ADD_FAILURE() << "cv::sum did not throw for " << cv::typeToString(src.type());
-            }
-            catch (const cv::Exception& e)
-            {
-                EXPECT_NE(std::string::npos, e.err.find(cv::typeToString(src.type()))) << e.err;
-            }
         }
     }
 }
@@ -5839,5 +5880,191 @@ TEST(Core_ScaleAdd, bool_reports_its_own_name)
     EXPECT_NE(std::string::npos, msg.find("scaleAdd")) << msg;
     EXPECT_EQ(std::string::npos, msg.find("addWeighted")) << msg;
 }
+
+TEST(Core_ExpLog, regression_31309)
+{
+    struct IPPStateGuard
+    {
+        bool prev;
+        IPPStateGuard() : prev(cv::ipp::useIPP()) {}
+        ~IPPStateGuard() { cv::ipp::setUseIPP(prev); }
+    } guard;
+
+    const int depths[] = { CV_32F, CV_64F };
+    const Size sizes[] = { Size(17, 13), Size(640, 480) };
+
+    for (int di = 0; di < 2; ++di)
+    {
+        const int depth = depths[di];
+        const double tol = (depth == CV_32F) ? 1e-4 : 1e-11;
+
+        for (int si = 0; si < 2; ++si)
+        {
+            const Size sz = sizes[si];
+            Mat storage(sz.height + 4, sz.width + 7, depth);
+            theRNG().fill(storage, RNG::UNIFORM, 0.5, 4.0);
+
+            const Mat mats[] = {
+                storage(Rect(0, 0, sz.width, sz.height)).clone(),
+                storage(Rect(3, 2, sz.width, sz.height))
+            };
+
+            for (int mi = 0; mi < 2; ++mi)
+            {
+                const Mat& src = mats[mi];
+                Mat dst(sz, depth);
+
+                const bool ippSeq[] = { true, false, true };
+                for (int pi = 0; pi < 3; ++pi)
+                {
+                    cv::ipp::setUseIPP(ippSeq[pi]);
+
+                    dst.setTo(Scalar::all(-12345.0));
+                    cv::exp(src, dst);
+                    double maxRelErrExp = 0.0;
+                    for (int r = 0; r < sz.height; ++r)
+                    {
+                        for (int c = 0; c < sz.width; ++c)
+                        {
+                            const double s = (depth == CV_32F) ? (double)src.at<float>(r, c) : src.at<double>(r, c);
+                            const double d = (depth == CV_32F) ? (double)dst.at<float>(r, c) : dst.at<double>(r, c);
+                            const double ref = std::exp(s);
+                            maxRelErrExp = std::max(maxRelErrExp, std::fabs(d - ref) / std::max(1.0, ref));
+                        }
+                    }
+                    EXPECT_LE(maxRelErrExp, tol)
+                        << "exp depth=" << depth << " sz=" << sz << " roi=" << mi << " ipp=" << ippSeq[pi];
+
+                    dst.setTo(Scalar::all(-12345.0));
+                    cv::log(src, dst);
+                    double maxRelErrLog = 0.0;
+                    for (int r = 0; r < sz.height; ++r)
+                    {
+                        for (int c = 0; c < sz.width; ++c)
+                        {
+                            const double s = (depth == CV_32F) ? (double)src.at<float>(r, c) : src.at<double>(r, c);
+                            const double d = (depth == CV_32F) ? (double)dst.at<float>(r, c) : dst.at<double>(r, c);
+                            const double ref = std::log(s);
+                            maxRelErrLog = std::max(maxRelErrLog, std::fabs(d - ref) / std::max(1.0, std::fabs(ref)));
+                        }
+                    }
+                    EXPECT_LE(maxRelErrLog, tol)
+                        << "log depth=" << depth << " sz=" << sz << " roi=" << mi << " ipp=" << ippSeq[pi];
+                }
+            }
+        }
+    }
+}
+
+// CV_Bool reductions must agree with a CV_8U matrix holding the same 0/1 bytes.
+typedef testing::TestWithParam< tuple<int, int> > Core_BoolReductions;
+
+TEST_P(Core_BoolReductions, match_uchar_reference)
+{
+    const int len = get<0>(GetParam());
+    const int cn  = get<1>(GetParam());
+    SCOPED_TRACE(cv::format("len=%d cn=%d", len, cn));
+
+    cv::RNG& rng = cv::theRNG();
+    cv::Mat b(1, len, CV_MAKETYPE(CV_Bool, cn));
+    cv::Mat u(1, len, CV_MAKETYPE(CV_8U, cn));
+    for (int i = 0; i < len * cn; i++)
+    {
+        const uchar v = (uchar)rng.uniform(0, 2);
+        b.data[i] = v;
+        u.data[i] = v;
+    }
+    cv::Mat mask(1, len, CV_8U);
+    for (int i = 0; i < len; i++)
+        mask.data[i] = (uchar)(rng.uniform(0, 2) ? 255 : 0);
+
+    const cv::Scalar sb = cv::sum(b), su = cv::sum(u);
+    for (int c = 0; c < cn; c++)
+        EXPECT_DOUBLE_EQ(su[c], sb[c]) << "sum, channel " << c;
+
+    for (int withMask = 0; withMask < 2; withMask++)
+    {
+        const cv::Mat m = withMask ? mask : cv::Mat();
+        const cv::Scalar mb = cv::mean(b, m), mu = cv::mean(u, m);
+        cv::Scalar eb, db, eu, du;
+        cv::meanStdDev(b, eb, db, m);
+        cv::meanStdDev(u, eu, du, m);
+        for (int c = 0; c < cn; c++)
+        {
+            EXPECT_DOUBLE_EQ(mu[c], mb[c]) << "mean, mask=" << withMask << ", channel " << c;
+            EXPECT_DOUBLE_EQ(eu[c], eb[c]) << "meanStdDev mean, mask=" << withMask << ", channel " << c;
+            // Not exact: different accumulation paths, and the square root amplifies a
+            // few-ULP variance difference to about its own square root.
+            EXPECT_NEAR(du[c], db[c], 1e-12) << "meanStdDev stddev, mask=" << withMask << ", channel " << c;
+        }
+    }
+}
+
+// Lengths cover the vector body, the scalar tail and the partial-sum block boundary.
+INSTANTIATE_TEST_CASE_P(/**/, Core_BoolReductions, testing::Combine(
+    testing::Values(1, 7, 8, 127, 1000, (1 << 15) + 1),
+    testing::Values(1, 2, 3, 4)));
+
+// Regression guard for the existing single-channel countNonZero fast path, which this patch moves.
+TEST(Core_BoolReductionsUniform, equal_elements_have_no_deviation)
+{
+    for (int len : {1, 64, 100000})
+        for (int val = 0; val <= 1; val++)
+        {
+            SCOPED_TRACE(cv::format("len=%d val=%d", len, val));
+            cv::Mat b(1, len, CV_BoolC1, cv::Scalar(val));
+            EXPECT_DOUBLE_EQ((double)val * len, cv::sum(b)[0]);
+            EXPECT_DOUBLE_EQ((double)val, cv::mean(b)[0]);
+            cv::Scalar mu, sd;
+            cv::meanStdDev(b, mu, sd);
+            EXPECT_DOUBLE_EQ((double)val, mu[0]);
+            // 1e-7, not 1e-15: the true variance is zero, so a few-ULP residue of order 1e-16
+            // becomes order 1e-8 once the square root is taken.
+            EXPECT_NEAR(0.0, sd[0], 1e-7) << "equal elements have no deviation";
+        }
+}
+
+// A Mat wrapping an external buffer skips saturate_cast<bool>, so a CV_Bool byte can hold any
+// value; sum, mean and meanStdDev must read it as one, like norm and countNonZero.
+TEST(Core_BoolReductionsRaw, non_canonical_bytes_count_as_one)
+{
+    for (int len : {1, 7, 64, 1000})
+        for (int cn : {1, 2, 3, 4})
+            for (uchar raw : {(uchar)1, (uchar)2, (uchar)127, (uchar)255})
+            {
+                SCOPED_TRACE(cv::format("len=%d cn=%d raw=%d", len, cn, (int)raw));
+                std::vector<uchar> buf((size_t)len * cn, raw);
+                cv::Mat b(1, len, CV_BoolC(cn), buf.data());
+
+                cv::Scalar s = cv::sum(b);
+                cv::Scalar mu, sd;
+                cv::meanStdDev(b, mu, sd);
+                for (int k = 0; k < cn; k++)
+                {
+                    EXPECT_DOUBLE_EQ((double)len, s[k]) << "channel " << k;
+                    EXPECT_DOUBLE_EQ(1.0, mu[k]) << "channel " << k;
+                    EXPECT_NEAR(0.0, sd[k], 1e-7) << "channel " << k;
+                }
+                EXPECT_DOUBLE_EQ((double)len * cn, cv::norm(b, cv::NORM_L1))
+                    << "sum must agree with norm on the same bytes";
+            }
+}
+
+typedef testing::TestWithParam<int> Core_Rotate_invalidCode;
+
+TEST_P(Core_Rotate_invalidCode, throws)
+{
+    const int code = GetParam();
+    Mat src(2, 3, CV_8UC1, Scalar(1));
+    Mat dst(2, 3, CV_8UC1, Scalar(7));
+    EXPECT_THROW(cv::rotate(src, dst, code), cv::Exception);
+    EXPECT_THROW(cv::rotate(Mat(), dst, code), cv::Exception);
+    EXPECT_EQ(0, cvtest::norm(dst, Mat(2, 3, CV_8UC1, Scalar(7)), NORM_INF));
+
+    UMat usrc = src.getUMat(ACCESS_READ), udst;
+    EXPECT_THROW(cv::rotate(usrc, udst, code), cv::Exception);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_Rotate_invalidCode, testing::Values(-1, 3, 100));
 
 }} // namespace

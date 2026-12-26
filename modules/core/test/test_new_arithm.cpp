@@ -436,14 +436,14 @@ TEST(Core_EW_AddSub, saturation_s64_u64)
 {
     {
         const int64_t mx = INT64_MAX, mn = INT64_MIN;
-        const int64_t a[]    = { mx, mn, mx, mn, 0,  -1,     mx,     mx, mn, 12345 };
-        const int64_t b[]    = { 1,  -1, mx, mn, mn, mx,     -1,     mn, mx, -54321 };
-        const int64_t rsum[] = { mx, mn, mx, mn, mn, mx - 1, mx - 1, -1, -1, -41976 };
-        const int64_t rdif[] = { mx - 1, mn + 1, 0, 0, mx, mn, mx, mx, mn, 66666 };
-        Mat A(1, 10, CV_64S, (void*)a), B(1, 10, CV_64S, (void*)b), sum, dif;
+        const int64_t a[]    = { mx, mn, mx, mn, 0,  -1,     mx,     mx, mn, 12345,  mx, mn, -12345, 0 };
+        const int64_t b[]    = { 1,  -1, mx, mn, mn, mx,     -1,     mn, mx, -54321, 0,  0,  0,      0 };
+        const int64_t rsum[] = { mx, mn, mx, mn, mn, mx - 1, mx - 1, -1, -1, -41976, mx, mn, -12345, 0 };
+        const int64_t rdif[] = { mx - 1, mn + 1, 0, 0, mx, mn, mx, mx, mn, 66666, mx, mn, -12345, 0 };
+        Mat A(1, 14, CV_64S, (void*)a), B(1, 14, CV_64S, (void*)b), sum, dif;
         cv::add(A, B, sum);
         cv::subtract(A, B, dif);
-        for (int i = 0; i < 10; i++)
+        for (int i = 0; i < 14; i++)
         {
             EXPECT_EQ(rsum[i], sum.at<int64_t>(i)) << "add s64 case " << i;
             EXPECT_EQ(rdif[i], dif.at<int64_t>(i)) << "sub s64 case " << i;
@@ -540,6 +540,112 @@ TEST(Core_EW_AddSub, mixed_depth_s64_u64_exact)
             EXPECT_EQ(udif[i], dif.at<uint64_t>(i)) << "sub u64 - u32 case " << i;
         }
     }
+}
+
+TEST(Core_EW_Compile, hal_exp_log_runtime_fallback)
+{
+    struct IPPStateGuard
+    {
+        bool prev;
+        IPPStateGuard() : prev(cv::ipp::useIPP()) {}
+        ~IPPStateGuard() { cv::ipp::setUseIPP(prev); }
+    } guard;
+
+    const TOp ops[] = { OP_EXP, OP_LOG };
+    const int depths[] = { CV_32F, CV_64F };
+    const bool ippSeq[] = { true, false, true };
+
+    for (int oi = 0; oi < 2; ++oi)
+    {
+        const TOp op = ops[oi];
+        for (int di = 0; di < 2; ++di)
+        {
+            const int depth = depths[di];
+            const double tol = (depth == CV_32F) ? 1e-4 : 1e-11;
+
+            // Compile expressions once with IPP enabled, then execute across runtime IPP toggles.
+            cv::ipp::setUseIPP(true);
+
+            TExpr exprMat;
+            int ia = exprMat.addInput(depth);
+            int io = exprMat.addOutput(depth);
+            exprMat.addInsn(op, ia, 0, 0, io);
+            exprMat.compile();
+
+            TExpr exprConst;
+            int ic = exprConst.addConst(depth, Scalar(2.25), 1);
+            int isrc = exprConst.addInput(depth); // shape driver (s0x==0 on ic row kernel)
+            int it = exprConst.addTemp(depth);
+            int ico = exprConst.addOutput(depth);
+            exprConst.addInsn(op, ic, 0, 0, it);
+            exprConst.addInsn(OP_ADD, it, isrc, 0, ico);
+            exprConst.compile();
+
+            Mat src(7, 13, depth);
+            theRNG().fill(src, RNG::UNIFORM, 0.5, 3.0);
+            Mat driver(7, 13, depth, Scalar::all(0.0));
+
+            const double cval = (op == OP_EXP) ? std::exp(2.25) : std::log(2.25);
+
+            for (int pi = 0; pi < 3; ++pi)
+            {
+                cv::ipp::setUseIPP(ippSeq[pi]);
+
+                Mat outMat(src.size(), depth, Scalar::all(-12345.0));
+                exprMat.exec(&src, &outMat);
+
+                Mat outConst(driver.size(), depth, Scalar::all(-12345.0));
+                exprConst.exec(&driver, &outConst);
+
+                for (int r = 0; r < src.rows; ++r)
+                {
+                    for (int c = 0; c < src.cols; ++c)
+                    {
+                        const double s = (depth == CV_32F) ? (double)src.at<float>(r, c) : src.at<double>(r, c);
+                        const double d = (depth == CV_32F) ? (double)outMat.at<float>(r, c) : outMat.at<double>(r, c);
+                        const double dc = (depth == CV_32F) ? (double)outConst.at<float>(r, c) : outConst.at<double>(r, c);
+                        const double ref = (op == OP_EXP) ? std::exp(s) : std::log(s);
+                        EXPECT_LE(std::fabs(d - ref), tol * std::max(1.0, std::fabs(ref)));
+                        EXPECT_LE(std::fabs(dc - cval), tol * std::max(1.0, std::fabs(cval)));
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST(Core_EW_MulDiv, result_64f_is_computed_in_64f)
+{
+    const int W = 37;   // odd width: SIMD body + scalar tail both covered
+    Mat dst;
+
+    // 65535*65535 needs more digits than CV_32F has
+    Mat a(1, W, CV_16U, Scalar(65535));
+    cv::multiply(a, a, dst, 1, CV_64F);
+    EXPECT_EQ(CV_64F, dst.type());
+    EXPECT_EQ(0, cv::norm(dst, Mat(1, W, CV_64F, Scalar(65535.0 * 65535.0)), NORM_INF));
+
+    // 1/3 has no exact value, so a CV_32F calculation gives different digits
+    for (int depth : {CV_8U, CV_16U, CV_32F})
+    {
+        Mat one(1, W, depth, Scalar(1)), three(1, W, depth, Scalar(3));
+        cv::divide(one, three, dst, 1, CV_64F);
+        EXPECT_EQ(CV_64F, dst.type());
+        EXPECT_EQ(0, cv::norm(dst, Mat(1, W, CV_64F, Scalar(1.0 / 3.0)), NORM_INF)) << "depth=" << depth;
+    }
+
+    // dividing by zero gives 0 for integer inputs, even though the calculation runs in CV_64F
+    for (int depth : {CV_8U, CV_16U})
+    {
+        Mat five(1, W, depth, Scalar(5)), zero(1, W, depth, Scalar(0));
+        cv::divide(five, zero, dst, 1, CV_64F);
+        EXPECT_EQ(0, cv::countNonZero(dst)) << "depth=" << depth;
+    }
+
+    // and it gives infinity for float inputs
+    Mat five32f(1, W, CV_32F, Scalar(5)), zero32f(1, W, CV_32F, Scalar(0));
+    cv::divide(five32f, zero32f, dst, 1, CV_64F);
+    EXPECT_EQ(W, cv::countNonZero(dst == std::numeric_limits<double>::infinity()));
 }
 
 }} // namespace

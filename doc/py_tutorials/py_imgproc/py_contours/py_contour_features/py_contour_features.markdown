@@ -154,7 +154,7 @@ the rectangle. It is obtained by the function **cv.boxPoints()**
 @code{.py}
 rect = cv.minAreaRect(cnt)
 box = cv.boxPoints(rect)
-box = np.int0(box)
+box = np.int32(box)
 cv.drawContours(img,[box],0,(0,0,255),2)
 @endcode
 Both the rectangles are shown in a single image. Green rectangle shows the normal bounding rect. Red

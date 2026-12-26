@@ -1,6 +1,7 @@
 // This file is part of OpenCV project.
 // It is subject to the license terms in the LICENSE file found in the top-level directory
 // of this distribution and at http://opencv.org/license.html.
+// Copyright (C) 2026, Intel Corporation, all rights reserved.
 #include "perf_precomp.hpp"
 
 namespace opencv_test {
@@ -240,6 +241,132 @@ PERF_TEST_P(Size_MatType_dx_dy_Border3x3ROI, scharrViaSobelFilter,
     TEST_CYCLE() Sobel(src, dst, ddepth, dx, dy, -1, 1, 0, border);
 
     SANITY_CHECK(dst);
+}
+
+/**************** Sobel / Scharr: source/destination depth pairs and scale ********************/
+
+// BORDER_DEFAULT (== BORDER_REFLECT_101) is the border of the depth-pair tests below.
+CV_ENUM(BorderTypeDeriv, BORDER_REPLICATE, BORDER_CONSTANT, BORDER_DEFAULT)
+
+typedef tuple<MatType, MatType> SrcDstDepth;   // source depth, destination depth
+
+// Source -> destination depth pairs with destination depth >= source depth.
+#define DERIV_SRC_DST_DEPTHS SrcDstDepth(CV_8U, CV_8U),  SrcDstDepth(CV_8U, CV_16S),  SrcDstDepth(CV_8U, CV_32F), \
+                             SrcDstDepth(CV_16S, CV_16S), SrcDstDepth(CV_16S, CV_32F), SrcDstDepth(CV_32F, CV_32F)
+
+typedef tuple<Size, SrcDstDepth, tuple<int, int>, BorderTypeDeriv, bool, int> Size_SrcDst_dx_dy_Border_scale_ksize_t;
+class Size_SrcDst_dx_dy_Border_scale_ksize : public perf::TestBaseWithParam<Size_SrcDst_dx_dy_Border_scale_ksize_t>
+{
+protected:
+    void runSobel()
+    {
+        Size size = get<0>(GetParam());
+        int sdepth = get<0>(get<1>(GetParam()));
+        int ddepth = get<1>(get<1>(GetParam()));
+        int dx = get<0>(get<2>(GetParam()));
+        int dy = get<1>(get<2>(GetParam()));
+        int border = get<3>(GetParam());
+        bool scaled = get<4>(GetParam());   // false: scale 1, delta 0; true: scale 1.333, delta 2
+        int ksize = get<5>(GetParam());
+        double scale = scaled ? 1.333 : 1.0;
+        double delta = scaled ? 2.0 : 0.0;
+
+        Mat src(size, sdepth);
+        Mat dst(size, ddepth);
+
+        declare.in(src, WARMUP_RNG).out(dst);
+
+        TEST_CYCLE() cv::Sobel(src, dst, ddepth, dx, dy, ksize, scale, delta, border);
+
+        SANITY_CHECK_NOTHING();
+    }
+};
+
+// Scharr's kernel is fixed 3x3, so it has no ksize slot.
+typedef tuple<Size, SrcDstDepth, tuple<int, int>, BorderTypeDeriv, bool> Size_SrcDst_dx_dy_Border_scale_t;
+class Size_SrcDst_dx_dy_Border_scale : public perf::TestBaseWithParam<Size_SrcDst_dx_dy_Border_scale_t>
+{
+protected:
+    void runScharr()
+    {
+        Size size = get<0>(GetParam());
+        int sdepth = get<0>(get<1>(GetParam()));
+        int ddepth = get<1>(get<1>(GetParam()));
+        int dx = get<0>(get<2>(GetParam()));
+        int dy = get<1>(get<2>(GetParam()));
+        int border = get<3>(GetParam());
+        bool scaled = get<4>(GetParam());   // false: scale 1, delta 0; true: scale 1.333, delta 2
+        double scale = scaled ? 1.333 : 1.0;
+        double delta = scaled ? 2.0 : 0.0;
+
+        Mat src(size, sdepth);
+        Mat dst(size, ddepth);
+
+        declare.in(src, WARMUP_RNG).out(dst);
+
+        TEST_CYCLE() cv::Scharr(src, dst, ddepth, dx, dy, scale, delta, border);
+
+        SANITY_CHECK_NOTHING();
+    }
+};
+
+// 16S and 32F sources (destination = source depth) at small sizes.
+// (2,2) is not swept: its row/column passes are the ones of (2,0)/(0,2).
+PERF_TEST_P(Size_SrcDst_dx_dy_Border_scale_ksize, sobelFilter_srcType,
+    testing::Combine(
+        testing::Values(FILTER_SRC_SIZES),
+        testing::Values(SrcDstDepth(CV_16S, CV_16S), SrcDstDepth(CV_32F, CV_32F)),
+        testing::Values(make_tuple(0, 1), make_tuple(1, 0), make_tuple(1, 1), make_tuple(0, 2), make_tuple(2, 0)),
+        testing::Values((int)BORDER_REPLICATE, (int)BORDER_CONSTANT),
+        testing::Bool(),
+        testing::Values(3, 5)
+    )
+)
+{
+    runSobel();
+}
+
+// All source/destination depth pairs at 1080p, default border.
+PERF_TEST_P(Size_SrcDst_dx_dy_Border_scale_ksize, sobelFilter_depthPairs,
+    testing::Combine(
+        testing::Values(sz1080p),
+        testing::Values(DERIV_SRC_DST_DEPTHS),
+        testing::Values(make_tuple(1, 0), make_tuple(2, 0), make_tuple(0, 1), make_tuple(0, 2)),
+        testing::Values((int)BORDER_DEFAULT),
+        testing::Bool(),
+        testing::Values(3, 5)
+    )
+)
+{
+    runSobel();
+}
+
+// 16S and 32F sources (destination = source depth) at small sizes.
+PERF_TEST_P(Size_SrcDst_dx_dy_Border_scale, scharrFilter_srcType,
+    testing::Combine(
+        testing::Values(FILTER_SRC_SIZES),
+        testing::Values(SrcDstDepth(CV_16S, CV_16S), SrcDstDepth(CV_32F, CV_32F)),
+        testing::Values(make_tuple(0, 1), make_tuple(1, 0)),
+        testing::Values((int)BORDER_REPLICATE, (int)BORDER_CONSTANT),
+        testing::Bool()
+    )
+)
+{
+    runScharr();
+}
+
+// All source/destination depth pairs at 1080p, default border.
+PERF_TEST_P(Size_SrcDst_dx_dy_Border_scale, scharrFilter_depthPairs,
+    testing::Combine(
+        testing::Values(sz1080p),
+        testing::Values(DERIV_SRC_DST_DEPTHS),
+        testing::Values(make_tuple(1, 0), make_tuple(0, 1)),
+        testing::Values((int)BORDER_DEFAULT),
+        testing::Bool()
+    )
+)
+{
+    runScharr();
 }
 
 } // namespace
