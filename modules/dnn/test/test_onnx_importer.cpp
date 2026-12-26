@@ -2861,6 +2861,7 @@ TEST_P(Test_ONNX_layers, Quantized_Sigmoid)
 TEST_P(Test_ONNX_layers, Quantized_MaxPool)
 {
     testONNXModels("quantized_maxpool");
+    testONNXModels("quantized_maxpool_float_output");
 }
 
 TEST_P(Test_ONNX_layers, Quantized_AvgPool)

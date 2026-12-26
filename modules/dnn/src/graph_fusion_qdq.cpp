@@ -1217,6 +1217,8 @@ struct ModelFusionQDQ
             while (cur >= 0 && !newprog[cur].empty()) {
                 ql = dynamic_cast<QuantizeLinearLayer*>(newprog[cur].get());
                 if (ql) break;
+                // after DequantizeLinear the data is float, so MaxPool must stay float too
+                if (dynamic_cast<DequantizeLinearLayer*>(newprog[cur].get())) break;
                 Layer* l = (Layer*)newprog[cur].get();
                 if (l->inputs.empty()) { ql = nullptr; break; }
                 cur = producer_of.at(l->inputs[0].idx);
