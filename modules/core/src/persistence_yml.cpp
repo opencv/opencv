@@ -145,7 +145,7 @@ public:
                    c != '(' && c != ')' && c != '/' && c != '+' && c != ';' )
                     need_quote = 1;
 
-                if( !cv_isalnum(c) && (!cv_isprint(c) || c == '\\' || c == '\'' || c == '\"') )
+                if( !cv_isalnum(c) && (!cv_isprint(c) || c == '\\' || c == '\"') )
                 {
                     *data++ = '\\';
                     if( cv_isprint(c) )
@@ -158,7 +158,7 @@ public:
                         *data++ = 't';
                     else
                     {
-                        snprintf( data, sizeof(buf) - (data - buf), "x%02x", c );
+                        snprintf( data, sizeof(buf) - (data - buf), "x%02x", (uchar)c );
                         data += 3;
                     }
                 }
@@ -616,30 +616,47 @@ public:
                     else if( c == '\\' )
                     {
                         d = *++ptr;
-                        if( d == '\'' )
+                        // \' is not a YAML escape; accepted so files from older OpenCV still load
+                        if( d == '\"' || d == '\\' || d == '\'' || d == '/' || d == ' ' || d == '\t' )
                             buf[len++] = d;
-                        else if( d == '\"' || d == '\\' || d == '\'' )
-                            buf[len++] = d;
-                        else if( d == 'n' )
-                            buf[len++] = '\n';
-                        else if( d == 'r' )
-                            buf[len++] = '\r';
+                        // the emitter uses strlen, so a NUL read here cannot be written back
+                        else if( d == '0' )
+                            buf[len++] = '\0';
+                        else if( d == 'a' )
+                            buf[len++] = '\a';
+                        else if( d == 'b' )
+                            buf[len++] = '\b';
                         else if( d == 't' )
                             buf[len++] = '\t';
-                        else if( d == 'x' || (cv_isdigit(d) && d < '8') )
+                        else if( d == 'n' )
+                            buf[len++] = '\n';
+                        else if( d == 'v' )
+                            buf[len++] = '\v';
+                        else if( d == 'f' )
+                            buf[len++] = '\f';
+                        else if( d == 'r' )
+                            buf[len++] = '\r';
+                        else if( d == 'e' )
+                            buf[len++] = (char)0x1b;
+                        else if( d == 'N' )
+                            len += fs::encodeUtf8(0x85u, buf + len);
+                        else if( d == '_' )
+                            len += fs::encodeUtf8(0xA0u, buf + len);
+                        else if( d == 'L' )
+                            len += fs::encodeUtf8(0x2028u, buf + len);
+                        else if( d == 'P' )
+                            len += fs::encodeUtf8(0x2029u, buf + len);
+                        // \xNN, \uNNNN and \UNNNNNNNN name a code point, stored UTF-8 encoded
+                        else if( d == 'x' || d == 'u' || d == 'U' )
                         {
-                            int val, is_hex = d == 'x';
-                            c = ptr[3];
-                            ptr[3] = '\0';
-                            val = (int)strtol( ptr + is_hex, &endptr, is_hex ? 8 : 16 );
-                            ptr[3] = c;
-                            if( endptr == ptr + is_hex )
-                                buf[len++] = 'x';
-                            else
-                            {
-                                buf[len++] = (char)val;
-                                ptr = endptr;
-                            }
+                            const int digitCount = d == 'x' ? 2 : d == 'u' ? 4 : 8;
+                            char* digits = ptr + 1;
+                            len += fs::parseUnicodeEscape(fs, digits, digitCount, buf + len);
+                            ptr = digits - 1; // The string loop advances ptr before reading.
+                        }
+                        else
+                        {
+                            CV_PARSE_ERROR_CPP( "Invalid escape sequence" );
                         }
                     }
                     else

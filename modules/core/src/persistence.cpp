@@ -17,6 +17,73 @@ namespace cv
 namespace fs
 {
 
+int encodeUtf8(uint32_t codepoint, char* out)
+{
+    int len = 0;
+    if (codepoint <= 0x7Fu)
+        out[len++] = (char)codepoint;
+    else if (codepoint <= 0x7FFu)
+    {
+        out[len++] = (char)(0xC0u | (codepoint >> 6));
+        out[len++] = (char)(0x80u | (codepoint & 0x3Fu));
+    }
+    else if (codepoint <= 0xFFFFu)
+    {
+        out[len++] = (char)(0xE0u | (codepoint >> 12));
+        out[len++] = (char)(0x80u | ((codepoint >> 6) & 0x3Fu));
+        out[len++] = (char)(0x80u | (codepoint & 0x3Fu));
+    }
+    else
+    {
+        out[len++] = (char)(0xF0u | (codepoint >> 18));
+        out[len++] = (char)(0x80u | ((codepoint >> 12) & 0x3Fu));
+        out[len++] = (char)(0x80u | ((codepoint >> 6) & 0x3Fu));
+        out[len++] = (char)(0x80u | (codepoint & 0x3Fu));
+    }
+    return len;
+}
+
+static uint32_t parseHexDigits(FileStorage_API* fs, char*& ptr, int digitCount)
+{
+    uint32_t value = 0;
+    for (int k = 0; k < digitCount; ++k, ++ptr)
+    {
+        CV_PERSISTENCE_CHECK_END_OF_BUFFER_BUG_CPP();
+        const char hex = *ptr;
+        uint32_t digit = 0;
+        if (cv_isdigit(hex))
+            digit = (uint32_t)(hex - '0');
+        else if ('a' <= hex && hex <= 'f')
+            digit = (uint32_t)(hex - 'a') + 10u;
+        else if ('A' <= hex && hex <= 'F')
+            digit = (uint32_t)(hex - 'A') + 10u;
+        else
+            CV_PARSE_ERROR_CPP("Invalid Unicode escape sequence");
+        value = (value << 4) | digit;
+    }
+    return value;
+}
+
+int parseUnicodeEscape(FileStorage_API* fs, char*& ptr, int digitCount, char* out)
+{
+    uint32_t codepoint = parseHexDigits(fs, ptr, digitCount);
+    // A \u escape represents a UTF-16 code unit. Combine a high surrogate with its low half.
+    if (digitCount == 4 && 0xD800u <= codepoint && codepoint <= 0xDBFFu)
+    {
+        if (ptr[0] != '\\' || ptr[1] != 'u')
+            CV_PARSE_ERROR_CPP("Invalid Unicode surrogate pair");
+        ptr += 2;
+        const uint32_t low = parseHexDigits(fs, ptr, 4);
+        if (low < 0xDC00u || low > 0xDFFFu)
+            CV_PARSE_ERROR_CPP("Invalid Unicode surrogate pair");
+        codepoint = 0x10000u + ((codepoint - 0xD800u) << 10) + (low - 0xDC00u);
+    }
+    else if ((0xD800u <= codepoint && codepoint <= 0xDFFFu) || codepoint > 0x10FFFFu)
+        CV_PARSE_ERROR_CPP("Invalid Unicode code point");
+
+    return encodeUtf8(codepoint, out);
+}
+
 int strcasecmp(const char* s1, const char* s2)
 {
     const char* dummy="";
