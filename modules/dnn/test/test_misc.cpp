@@ -879,6 +879,128 @@ static void testForwardOutputsArePrivate(EngineType engine)
     normAssert(dup[0], dup[1]);
 }
 
+// CUDA runs the first forward() after a change op by op, records a CUDA Graph in the second and replays it from the
+// third on, so every new weight is checked on three of them.
+class Net_SetParam : public DNNTestLayer
+{
+protected:
+    static Net readGraph(const std::string& model)
+    {
+        const EngineType engine = static_cast<EngineType>(cv::utils::getConfigurationParameterSizeT(
+                "OPENCV_FORCE_DNN_ENGINE", ENGINE_AUTO));
+        if (engine != ENGINE_AUTO && engine != ENGINE_OPENCV)
+            throw SkipTestException("Test requires OpenCV new graph engine");
+        return readNetFromONNX(findDataFile("dnn/onnx/models/" + model), ENGINE_OPENCV);
+    }
+
+    static Net classicNet(const std::string& type, const std::vector<Mat>& blobs)
+    {
+        LayerParams lp;
+        lp.blobs = blobs;
+        lp.set("constB", true);  // the rest is for Gemm
+        lp.set("constC", blobs.size() == 2);
+        lp.set("have_bias", blobs.size() == 2);
+        lp.set("real_ndims_C", 1);
+        Net net;
+        net.addLayerToPrev("layer", type, lp);
+        return net;
+    }
+
+    static Mat evalCpuRef(const std::function<Net()>& makeNet, const std::string& output, int numParam,
+                          const Mat& x, const Mat& param)
+    {
+        Net refNet = makeNet();
+        refNet.setPreferableBackend(DNN_BACKEND_OPENCV);
+        refNet.setPreferableTarget(DNN_TARGET_CPU);
+        refNet.setParam(output, numParam, param.clone());
+        refNet.setInput(x);
+        return refNet.forward().clone();
+    }
+
+    Mat start(Net& net, const std::vector<int>& inpShape)
+    {
+        if (backend != DNN_BACKEND_CUDA && (backend != DNN_BACKEND_OPENCV || target != DNN_TARGET_CPU))
+            throw SkipTestException("Tests setParam() on the CPU and CUDA");
+        net.setPreferableBackend(backend);
+        net.setPreferableTarget(target);
+        Mat x(inpShape, CV_32F);
+        randu(x, -1.f, 1.f);
+        net.setInput(x);
+        return x;
+    }
+
+    void checkForwards(Net& net, const Mat& ref, const std::string& what, int cudaOp = DNN_BACKEND_CUDA)
+    {
+        for (int i = 1; i <= 3; i++)
+            normAssert(ref, net.forward(), format("%s, forward #%d", what.c_str(), i).c_str(), default_l1, default_lInf);
+        if (backend == DNN_BACKEND_CUDA && net.getMainGraph())
+        {
+            EXPECT_EQ(cudaOp, net.getMainGraph()->opBackend(0)) << what;
+        }
+    }
+
+    // Mutate the weight in place in the Mat already held by the net and verify against fresh CPU refs.
+    void testWeight(const std::function<Net()>& makeNet, const std::string& output,
+                    const std::vector<int>& inpShape, const std::vector<int>& shape)
+    {
+        Net net = makeNet();
+        const Mat x = start(net, inpShape);
+        const String layer = net.getLayerNames()[0];
+        Mat w(shape, CV_32F);
+        randu(w, -0.25f, 0.25f);
+        net.setParam(output, 0, w);
+        const Mat ref1 = evalCpuRef(makeNet, output, 0, x, w);
+        normAssert(ref1, net.forward(), "initial weight", default_l1, default_lInf);
+
+        w *= 2;
+        const Mat ref2 = evalCpuRef(makeNet, output, 0, x, w);
+        ASSERT_GT(cvtest::norm(ref1, ref2, NORM_INF), 1e-3);
+        net.setParam(output, 0, w);
+        checkForwards(net, ref2, "set by output name");
+
+        w *= 2;
+        const Mat ref3 = evalCpuRef(makeNet, output, 0, x, w);
+        ASSERT_GT(cvtest::norm(ref2, ref3, NORM_INF), 1e-3);
+        net.setParam(net.getLayerId(layer), 0, w);
+        checkForwards(net, ref3, "set by layer id");
+    }
+
+    // CUDA has no kernel for a bias of one element, so v == 2 moves the op to the CPU and v == 3 moves it back.
+    void testBias(const std::function<Net()>& makeNet, const std::string& output,
+                  const std::vector<int>& inpShape, int n)
+    {
+        Net net = makeNet();
+        const Mat x = start(net, inpShape);
+        const int layerId = net.getLayerId(net.getLayerNames()[0]);
+        ASSERT_GE(layerId, 0);
+        const Mat b0(std::vector<int>{n}, CV_32F, Scalar(0));
+        net.setParam(output, 1, b0);
+        normAssert(evalCpuRef(makeNet, output, 1, x, b0), net.forward(), "initial bias", default_l1, default_lInf);
+        for (int v = 1; v <= 3; v++)
+        {
+            const Mat b(std::vector<int>{v == 2 ? 1 : n}, CV_32F, Scalar(v));
+            const Mat ref = evalCpuRef(makeNet, output, 1, x, b);
+            if (v == 1)
+                net.setParam(output, 1, b);
+            else
+                net.setParam(layerId, 1, b);
+            checkForwards(net, ref, format("bias of %d", v), v == 2 ? DNN_BACKEND_OPENCV : DNN_BACKEND_CUDA);
+        }
+    }
+};
+
+TEST_P(Net_SetParam, Gemm) { testWeight([]() { return readGraph("gemm_no_transB.onnx"); }, "output", {2, 10}, {10, 3}); }
+TEST_P(Net_SetParam, MatMul) { testWeight([]() { return readGraph("matmul_3d_init.onnx"); }, "output", {5, 2, 3}, {5, 3, 4}); }
+TEST_P(Net_SetParam, Conv) { testWeight([]() { return readGraph("conv_asymmetric_pads.onnx"); }, "conv2d_2", {1, 2, 3, 4}, {3, 2, 3, 3}); }
+TEST_P(Net_SetParam, GemmBias) { testBias([]() { return readGraph("linear.onnx"); }, "3", {2, 3}, 4); }
+TEST_P(Net_SetParam, ClassicGemm) { testWeight([]() { return classicNet("Gemm", {Mat(8, 6, CV_32F, Scalar(0))}); }, "layer", {3, 8}, {8, 6}); }
+TEST_P(Net_SetParam, ClassicMatMul) { testWeight([]() { return classicNet("MatMul", {Mat(8, 6, CV_32F, Scalar(0))}); }, "layer", {3, 8}, {8, 6}); }
+TEST_P(Net_SetParam, ClassicGemmBias)
+{
+    testBias([]() { return classicNet("Gemm", {Mat(8, 6, CV_32F, Scalar(0.1)), Mat(std::vector<int>{6}, CV_32F, Scalar(0))}); }, "layer", {3, 8}, 6);
+}
+INSTANTIATE_TEST_CASE_P(/**/, Net_SetParam, dnnBackendsAndTargets());
+
 typedef testing::TestWithParam<EngineType> Net_ForwardOutputsArePrivate;
 TEST_P(Net_ForwardOutputsArePrivate, Accuracy)
 {
