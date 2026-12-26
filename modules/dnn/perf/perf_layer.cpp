@@ -342,7 +342,7 @@ PERF_TEST_P_(Layer_Slice, Slice3D_Aligned)
     test_slice_chain(8, 512, 512, 40);
 }
 
-struct Layer_Permute : public TestBaseWithParam<tuple<Backend, Target> >
+struct Layer_Permute_CUDA : public TestBaseWithParam<tuple<Backend, Target> >
 {
     // A chain of Permute + ReLU pairs keeps the host-device copies of the input and the output from
     // dominating the timed forward().
@@ -383,12 +383,12 @@ struct Layer_Permute : public TestBaseWithParam<tuple<Backend, Target> >
     }
 };
 
-PERF_TEST_P_(Layer_Permute, Transpose4D_HeadSwap)
+PERF_TEST_P_(Layer_Permute_CUDA, Transpose4D_HeadSwap)
 {
     test_permute(MatShape{8, 512, 12, 64}, {0, 2, 1, 3});
 }
 
-PERF_TEST_P_(Layer_Permute, Transpose3D_Batched)
+PERF_TEST_P_(Layer_Permute_CUDA, Transpose3D_Batched)
 {
     test_permute(MatShape{48, 256, 256}, {0, 2, 1});
 }
@@ -1168,7 +1168,7 @@ PERF_TEST_P_(Layer_RMSNorm, RMSNorm)
 
 
 INSTANTIATE_TEST_CASE_P(/**/, Layer_Slice, dnnBackendsAndTargets(false, false));
-INSTANTIATE_TEST_CASE_P(/**/, Layer_Permute, dnnBackendsAndTargets(false, false));
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Permute_CUDA, dnnBackendsAndTargets(false, false));
 INSTANTIATE_TEST_CASE_P(/**/, Layer_Scale, dnnBackendsAndTargets(false, false));
 INSTANTIATE_TEST_CASE_P(/**/, Layer_NaryEltwise, testing::Values(std::make_tuple(DNN_BACKEND_OPENCV, DNN_TARGET_CPU)));
 #ifdef HAVE_CUDA

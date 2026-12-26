@@ -273,7 +273,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
          * all the leading singleton axes and merge the trailing unsliced axes into one, or
          * zero if there are no trailing unsliced axes. The latter is handled separately.
          */
-        if (rank == 2 && offsets[0] != 0 && offsets[1] == 0)
+        if (rank == 2 && offsets[0] != 0 && offsets[1] == 0 && inShape[1] == outShape[1])
         {
             auto stride = inShape[1];
             auto sliced_input = View<T>(input.get() + offsets[0] * stride, output.size());

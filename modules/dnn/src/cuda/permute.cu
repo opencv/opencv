@@ -352,7 +352,8 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
             /* use the more efficient transpose kernel */
             launch_transpose<T>(stream, output, input, 1, inShape[1], outShape[1]);
         }
-        else if (rank == 3 && order[0] == 0 && order[1] == 2 && order[2] == 1)
+        else if (rank == 3 && order[0] == 0 && order[1] == 2 && order[2] == 1 &&
+                 std::min(inShape[1], inShape[2]) >= 32)
         {
             launch_transpose<T>(stream, output, input, inShape[0], inShape[2], outShape[2]);
         }

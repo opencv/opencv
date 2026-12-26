@@ -806,66 +806,11 @@ TEST_P(Test_Permute_Int, random)
     }
 }
 
-TEST_P(Test_Permute_Int, keep_last_axis)
-{
-    int matType = get<0>(GetParam());
-    tuple<Backend, Target> backend_target = get<1>(GetParam());
-    Backend backend = get<0>(backend_target);
-    Target target = get<1>(backend_target);
-
-    std::vector<int> inShape{2, 3, 4, 8};
-    Mat input(inShape, matType);
-    fillRandom(input, matType, backend);
-    std::vector<int> order{0, 2, 1, 3};
-
-    Net net;
-    LayerParams lp;
-    lp.type = "Permute";
-    lp.name = "testLayer";
-    lp.set("order", DictValue::arrayInt<int*>(&order[0], order.size()));
-    net.addLayerToPrev(lp.name, lp.type, lp);
-
-    net.setInput(input);
-    net.setPreferableBackend(backend);
-    net.setPreferableTarget(target);
-
-    Mat re = net.forward();
-    ASSERT_EQ(re.depth(), matType);
-    ASSERT_EQ(re.size.dims, 4);
-    ASSERT_EQ(re.size[0], 2);
-    ASSERT_EQ(re.size[1], 4);
-    ASSERT_EQ(re.size[2], 3);
-    ASSERT_EQ(re.size[3], 8);
-
-    std::vector<int> inIndices(4);
-    std::vector<int> reIndices(4);
-    for (int i0 = 0; i0 < input.size[0]; ++i0)
-    {
-        inIndices[0] = i0;
-        reIndices[0] = i0;
-        for (int i1 = 0; i1 < input.size[1]; ++i1)
-        {
-            inIndices[1] = i1;
-            reIndices[2] = i1;
-            for (int i2 = 0; i2 < input.size[2]; ++i2)
-            {
-                inIndices[2] = i2;
-                reIndices[1] = i2;
-                for (int i3 = 0; i3 < input.size[3]; ++i3)
-                {
-                    inIndices[3] = i3;
-                    reIndices[3] = i3;
-                    EXPECT_EQ(getValueAt(re, reIndices.data()), getValueAt(input, inIndices.data()));
-                }
-            }
-        }
-    }
-}
-
 INSTANTIATE_TEST_CASE_P(/**/, Test_Permute_Int, Combine(
     testing::Values(
         std::make_tuple(std::vector<int>{3, 4, 5}, std::vector<int>{0, 2, 1}),
         std::make_tuple(std::vector<int>{2, 3, 4, 5}, std::vector<int>{0, 2, 3, 1}),
+        std::make_tuple(std::vector<int>{2, 3, 4, 8}, std::vector<int>{0, 2, 1, 3}),
         std::make_tuple(std::vector<int>{2, 3, 4, 5, 6}, std::vector<int>{0, 1, 3, 4, 2}),
         std::make_tuple(std::vector<int>{1, 2, 3, 4, 5, 6}, std::vector<int>{0, 1, 3, 2, 4, 5})
     ),
@@ -1199,6 +1144,43 @@ TEST_P(Test_Slice_Int, aligned_last_axis)
     ASSERT_EQ(out.size[1], gt.size[1]);
     ASSERT_EQ(out.size[2], gt.size[2]);
     ASSERT_EQ(out.size[3], gt.size[3]);
+    for (int i = 0; i < out.total(); ++i)
+        EXPECT_EQ(getValueAt(out, i), getValueAt(gt, i));
+}
+
+TEST_P(Test_Slice_Int, offset_rows_truncated_cols)
+{
+    int matType = get<0>(GetParam());
+    tuple<Backend, Target> backend_target = get<1>(GetParam());
+    Backend backend = get<0>(backend_target);
+    Target target = get<1>(backend_target);
+
+    std::vector<int> inputShape{6, 16};
+    std::vector<int> begin{1, 0};
+    std::vector<int> end{5, 12};
+    Mat input(inputShape, matType);
+    fillRandom(input, matType, backend);
+
+    std::vector<Range> range{Range(begin[0], end[0]), Range(begin[1], end[1])};
+
+    Net net;
+    LayerParams lp;
+    lp.type = "Slice";
+    lp.name = "testLayer";
+    lp.set("begin", DictValue::arrayInt<int*>(&begin[0], 2));
+    lp.set("end", DictValue::arrayInt<int*>(&end[0], 2));
+    net.addLayerToPrev(lp.name, lp.type, lp);
+
+    net.setInput(input);
+    net.setPreferableBackend(backend);
+    net.setPreferableTarget(target);
+    Mat out = net.forward();
+
+    Mat gt = input(range).clone();
+    ASSERT_EQ(out.depth(), matType);
+    ASSERT_EQ(out.size.dims, 2);
+    ASSERT_EQ(out.size[0], gt.size[0]);
+    ASSERT_EQ(out.size[1], gt.size[1]);
     for (int i = 0; i < out.total(); ++i)
         EXPECT_EQ(getValueAt(out, i), getValueAt(gt, i));
 }
