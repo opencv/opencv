@@ -235,4 +235,32 @@ TEST(AttentionOnnxAiLayer, Guard_RejectsNonBroadcastableMask)
     EXPECT_ANY_THROW(net.forward());
 }
 
+typedef testing::TestWithParam<MatDepth> AttentionOnnxAiLayer_IntMask;
+
+// All keys are equal, so the output is the mean of the values that the mask keeps: here 0, 2, ..., 66.
+TEST_P(AttentionOnnxAiLayer_IntMask, Accuracy)
+{
+    const int S = 67, D = ATTN_NUM_HEADS * ATTN_HEAD_SIZE;
+    Mat value(std::vector<int>{1, S, D}, CV_32F), keep(std::vector<int>{1, 1, 1, S}, CV_8U), mask;
+    for (int i = 0; i < S; i++)
+    {
+        keep.ptr()[i] = i % 2 == 0;
+        for (int j = 0; j < D; j++)
+            value.ptr<float>(0, i)[j] = (float)i;
+    }
+    keep.convertTo(mask, GetParam());
+
+    Net net = makeMaskedAttentionNet();
+    net.setInput(Mat(std::vector<int>{1, S, D}, CV_32F, Scalar(0.1f)), "query");
+    net.setInput(Mat(std::vector<int>{1, S, D}, CV_32F, Scalar(0.1f)), "key");
+    net.setInput(value, "value");
+    net.setInput(mask, "attn_mask");
+    Mat out = net.forward();
+    Mat ref(out.dims, out.size.p, CV_32F, Scalar(33));
+    normAssert(ref, out, "", 1e-4, 1e-3);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, AttentionOnnxAiLayer_IntMask,
+    testing::Values(CV_Bool, CV_8U, CV_8S, CV_16U, CV_16S, CV_32S, CV_64S, CV_64U));
+
 }} // namespace opencv_test::(anonymous)
