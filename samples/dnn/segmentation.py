@@ -222,8 +222,6 @@ def main(func_args=None):
             net.printPerfProfile()
 
             numClasses = score.shape[1]
-            height = score.shape[2]
-            width = score.shape[3]
             # Draw segmentation
             if not colors:
                 # Generate colors
@@ -231,8 +229,9 @@ def main(func_args=None):
                 for i in range(1, numClasses):
                     colors.append((colors[i - 1] + np.random.randint(0, 256, [3], np.uint8)) / 2)
             classIds = np.argmax(score[0], axis=0)
-            segm = np.stack([colors[idx] for idx in classIds.flatten()])
-            segm = segm.reshape(height, width, 3)
+            # Only the background color is uint8 in the generated palette.
+            palette = colors if classIds.any() else colors[:1]
+            segm = np.asarray(palette)[classIds]
 
             segm = cv.resize(segm, (frameWidth, frameHeight), interpolation=cv.INTER_NEAREST)
             frame = (0.1 * frame + 0.9 * segm).astype(np.uint8)
