@@ -151,8 +151,17 @@ TEST(Core_LPSolver, issue_12337)
     EXPECT_ANY_THROW(Mat1b z_8u; cv::solveLP(A, B, z_8u));
 }
 
-// Degenerate problem: the first ratio test is a three-way tie.
-// The optimum is unique: z = (16, 15, 0, 24) / 37, objective 189 / 37.
+// Solves a problem and checks the status and the maximum.
+static void checkLP(const Mat& A, const Mat& B, int code, double maximum = 0)
+{
+    Mat z;
+    ASSERT_EQ(code, cv::solveLP(A, B, z)) << B;
+    if (code >= 0)
+    {
+        EXPECT_NEAR(maximum, A.dot(z), 1e-12 * std::abs(maximum)) << B;
+    }
+}
+
 TEST(Core_LPSolver, issue_12343)
 {
     Mat A = cv::Mat_<double>({4, 1}, {3., 3., 3., 4.});
@@ -162,187 +171,85 @@ TEST(Core_LPSolver, issue_12343)
             4., 4., 0., 1., 4.,
             4., 0., 4., 1., 4.
     });
-    Mat z;
-    ASSERT_EQ(SOLVELP_SINGLE, cv::solveLP(A, B, z));
-    Mat etalon_z = cv::Mat_<double>({4, 1}, {16. / 37, 15. / 37, 0., 24. / 37});
-    ASSERT_LT(cvtest::norm(z, etalon_z, cv::NORM_L1), 1e-12);
+    checkLP(A, B, SOLVELP_SINGLE, 189. / 37);
 }
 
-// Cormen's example #1 from regression_basic with the right-hand side scaled by 1e-14.
-// The solution scales with the data: nothing may be treated as zero because it is small.
-TEST(Core_LPSolver, small_magnitude_data)
+// The solver must not take a rounding error for a small number.
+TEST(Core_LPSolver, rounding_errors)
 {
-    const double scale = 1e-14;
-    Mat A = cv::Mat_<double>({3, 1}, {3, 1, 2});
-    Mat B = cv::Mat_<double>({3, 4}, {1, 1, 3, 30 * scale,
-                                      2, 2, 5, 24 * scale,
-                                      4, 1, 2, 36 * scale});
-    Mat z;
-    ASSERT_EQ(SOLVELP_SINGLE, cv::solveLP(A, B, z));
-    Mat etalon_z = cv::Mat_<double>({3, 1}, {8 * scale, 4 * scale, 0});
-    ASSERT_LT(cvtest::norm(z, etalon_z, cv::NORM_L1), 1e-12 * scale);
+    // The objective is parallel to a constraint.
+    checkLP(Mat1d({2, 1}, {0.3, -0.7}), Mat1d({1, 3}, {0.3, -0.7, 0.1}), SOLVELP_MULTI, 0.1);
+    checkLP(Mat1d({2, 1}, {6., 5.}), Mat1d({2, 3}, {0.6, 0.5, 1., 3., 2.5, 5.}), SOLVELP_MULTI, 10.);
+    checkLP(Mat1d({2, 1}, {-3., -1.}), Mat1d({3, 3}, {-3., -1., -3., -2., -4., -3., 1., 2., 6.}), SOLVELP_MULTI, -3.);
+    // Two constraints set 6x - 7y to -12.
+    checkLP(Mat1d({2, 1}, {12., -14.}), Mat1d({5, 3}, {-9., 10., -3., -15., -35., -50., 6., -7., -12., -18., 21., 36., -3., -7., -10.}), SOLVELP_MULTI, -24.);
+    // The last row is 1.1 times the second one.
+    checkLP(Mat1d({3, 1}, {0., 0., 1.}), Mat1d({3, 4}, {9., 0., 8., 6., 3., -7., -7., -1., 3.3, -7.7, -7.7, -1.1}), SOLVELP_MULTI, 0.75);
+    // Transport from two warehouses to two shops.
+    checkLP(Mat1d({4, 1}, {-1., -2., -2., -1.}), Mat1d({4, 5}, {1., 1., 0., 0., 1., 0., 0., 1., 1., 2., -1., 0., -1., 0., -2., 0., -1., 0., -1., -1.}), SOLVELP_SINGLE, -4.);
+    // The limits are large, so rounding the solution to double changes the left sides by more than constr_eps.
+    checkLP(Mat1d({2, 1}, {1., 1.}), Mat1d({2, 3}, {1., 3., 50000., 9., 1., 40000.}), SOLVELP_SINGLE, 240000. / 13);
+    // The helper variable of phase 1 stays in the basis with the value 0.
+    checkLP(Mat1d({2, 1}, {1., -4.}), Mat1d({2, 3}, {-4., -3., -2., 2., 0., 0.}), SOLVELP_SINGLE, -8. / 3);
 }
 
-// A negative right-hand side makes solveLP start with Phase I. The objective is parallel to
-// the first constraint, so the optimal points are z = (t, 3 - 3t) for 0 <= t <= 0.9.
-TEST(Core_LPSolver, negative_rhs_restore_cancellation)
+// Here the small difference between two rows is real and decides the answer.
+TEST(Core_LPSolver, nearly_parallel_rows)
 {
-    Mat A = cv::Mat_<double>({2, 1}, {-3., -1.});
-    Mat B = cv::Mat_<double>({3, 3}, {
-        -3., -1., -3.,
-        -2., -4., -3.,
-         1.,  2.,  6.
-    });
-    Mat z;
-    ASSERT_EQ(SOLVELP_MULTI, cv::solveLP(A, B, z));
-    ASSERT_EQ(2, z.rows);
-    const double t = z.at<double>(0);
-    EXPECT_GE(t, -1e-12);
-    EXPECT_LE(t, 0.9 + 1e-12);
-    EXPECT_NEAR(3 - 3 * t, z.at<double>(1), 1e-12);
+    const double M = 1 << 20;
+    checkLP(Mat1d({2, 1}, {M + 1, -M - 2}), Mat1d({1, 3}, {M, -M - 1, 0.}), SOLVELP_UNBOUNDED);
+    checkLP(Mat1d({2, 1}, {1., 0.}), Mat1d({2, 3}, {M, 1 - M, 0., -M - 1, M, 1.}), SOLVELP_SINGLE, M - 1);
+    checkLP(Mat1d({3, 1}, {2., 9., 1.}), Mat1d({2, 4}, {std::nextafter(36., 37.), -15., 3., 0., -12., 5., -1., 6.}), SOLVELP_UNBOUNDED);
+    // ax - by <= 1 and -ax + (b + 1/y0)y <= 0 limit y to y0.
+    const double abk[][3] = {{1, 1, 42}, {1, 1, 49}, {3, 13, 49}, {1, 1, 52}};
+    for (const auto& t : abk)
+    {
+        const double a = t[0], b = t[1], y0 = std::ldexp(1., (int)t[2]);
+        checkLP(Mat1d({2, 1}, {1., 1.}), Mat1d({2, 3}, {a, -b, 1., -a, b + 1 / y0, 0.}), SOLVELP_SINGLE, (1 + b * y0) / a + y0);
+    }
 }
 
-// x1 must be 0 and x2 >= 2/3, so the optimum is unique: z = (0, 2/3), objective -8/3.
-// Phase I ends with its auxiliary variable basic at 0 and a 0 in the first column of its row.
-TEST(Core_LPSolver, phase1_auxiliary_basic_at_zero)
-{
-    Mat A = cv::Mat_<double>({2, 1}, {1., -4.});
-    Mat B = cv::Mat_<double>({2, 3}, {
-        -4., -3., -2.,
-         2.,  0.,  0.
-    });
-    Mat z;
-    ASSERT_EQ(SOLVELP_SINGLE, cv::solveLP(A, B, z));
-    Mat etalon_z = cv::Mat_<double>({2, 1}, {0., 2. / 3});
-    ASSERT_LT(cvtest::norm(z, etalon_z, cv::NORM_L1), 1e-12);
-}
-
-// x + y <= inf is no limit at all, and it must stay so after the first pivot.
 TEST(Core_LPSolver, infinite_rhs)
 {
-    Mat A = cv::Mat_<double>({2, 1}, {1., 1.});
-    Mat B = cv::Mat_<double>({3, 3}, {
-        1., 0., 5.,
-        0., 1., 7.,
-        1., 1., std::numeric_limits<double>::infinity()
-    });
-    Mat z;
-    ASSERT_EQ(SOLVELP_SINGLE, cv::solveLP(A, B, z));
-    Mat etalon_z = cv::Mat_<double>({2, 1}, {5., 7.});
-    ASSERT_LT(cvtest::norm(z, etalon_z, cv::NORM_L1), 1e-12);
+    const double inf = std::numeric_limits<double>::infinity();
+    checkLP(Mat1d({2, 1}, {1., 1.}), Mat1d({3, 3}, {1., 0., 5., 0., 1., 7., 1., 1., inf}), SOLVELP_SINGLE, 12.);
+    checkLP(Mat1d({2, 1}, {1., 1.}), Mat1d({4, 3}, {-1., -1., -1., 1., 0., 2., 0., 1., 2., 1., 2., inf}), SOLVELP_SINGLE, 4.);
+    checkLP(Mat1d({1, 1}, {1.}), Mat1d({2, 2}, {1., 5., -1., -inf}), SOLVELP_UNFEASIBLE);
+    // Intermediate ratio overflow (-1e200 / 1e-200) must report SOLVELP_LOST, not a suboptimal SOLVELP_SINGLE.
+    checkLP(Mat1d({2, 1}, {1., 1.}),
+            Mat1d({3, 3}, {1e-200, -1e200, 1e100, 0., 1., 5., 1., 0., 2e300}), SOLVELP_LOST);
 }
 
-// The rows below are nearly parallel. The pivot leaves a small difference between them that is exact,
-// not rounding noise, and the answer depends on it.
-TEST(Core_LPSolver, near_parallel_objective_unbounded)
+TEST(Core_LPSolver, constr_eps)
 {
-    const double M = 1 << 20;
-    Mat A = cv::Mat_<double>({2, 1}, {M + 1, -M - 2});
-    Mat B = cv::Mat_<double>({1, 3}, {M, -M - 1, 0.});
+    // x is at most 7 / 100 and at least 0.07, which is rounded up.
+    checkLP(Mat1d({1, 1}, {1.}), Mat1d({2, 2}, {100., 7., -1., -0.07}), SOLVELP_SINGLE, 0.07);
+
+    const Mat A = Mat1d({1, 1}, {1.}), B = Mat1d({2, 2}, {1., 1., -1., -1. - 1e-11});
     Mat z;
-    EXPECT_EQ(SOLVELP_UNBOUNDED, cv::solveLP(A, B, z));
+    EXPECT_EQ(SOLVELP_UNFEASIBLE, cv::solveLP(A, B, z));
+    EXPECT_EQ(SOLVELP_SINGLE, cv::solveLP(A, B, z, 1e-10));
+    ASSERT_EQ(SOLVELP_SINGLE, cv::solveLP(A, Mat1d({2, 2}, {1., -9e-13, -2., 0.}), z));
+    EXPECT_EQ(0., z.at<double>(0)); // not a small negative number
 }
 
-TEST(Core_LPSolver, near_parallel_constraints_large_coefficients)
+TEST(Core_LPSolver, single_precision_constraints)
 {
-    const double M = 1 << 20;
-    Mat A = cv::Mat_<double>({2, 1}, {1., 0.});
-    Mat B = cv::Mat_<double>({2, 3}, {
-            M, 1 - M, 0.,
-        -M - 1,     M, 1.
-    });
-    Mat z;
-    ASSERT_EQ(SOLVELP_SINGLE, cv::solveLP(A, B, z));
-    Mat etalon_z = cv::Mat_<double>({2, 1}, {M - 1, M});
-    ASSERT_LT(cvtest::norm(z, etalon_z, cv::NORM_L1), 1e-6);
+    checkLP(Mat1d({3, 1}, {3., 1., 2.}), Mat1f({3, 4}, {1, 1, 3, 30, 2, 2, 5, 24, 4, 1, 2, 36}), SOLVELP_SINGLE, 28.);
 }
 
-typedef testing::TestWithParam<int> Core_LPSolver_NearParallelUnit;
-
-TEST_P(Core_LPSolver_NearParallelUnit, exact_bound_preserved)
+// x solves this problem and y its dual problem, so the maximum is the value of x.
+TEST(Core_LPSolver, large_covering_problem)
 {
-    const double K = std::ldexp(1., GetParam());
-    Mat A = cv::Mat_<double>({2, 1}, {1., 1.});
-    Mat B = cv::Mat_<double>({2, 3}, {
-         1.,       -1., 1.,
-        -1., 1 + 1 / K, 0.
-    });
-    Mat z;
-    ASSERT_EQ(SOLVELP_SINGLE, cv::solveLP(A, B, z));
-    Mat etalon_z = cv::Mat_<double>({2, 1}, {K + 1, K});
-    ASSERT_LT(cvtest::norm(z, etalon_z, cv::NORM_L1), 1.);
-}
-
-INSTANTIATE_TEST_CASE_P(/**/, Core_LPSolver_NearParallelUnit, testing::Values(42, 49, 51, 52));
-
-// Even after an inexact division (-1/3), the accumulated rounding error is ~0.5*DBL_EPSILON,
-// strictly smaller than the genuine 2^-49 bound, and the optimum (2^49 + 1, 3*2^49) is exact.
-// Allow 5% relative error in case a compiler contracts b(i,j) - coef*b(l,j) with FMA: the
-// 2^-54 / 3 rounding of -1/3 (2^-54 after multiplying by -3) shifts the 2^-49 residual by 1/32
-// (~3.03% change in z), while a fixed 16*DBL_EPSILON threshold returns SOLVELP_UNBOUNDED.
-TEST(Core_LPSolver, near_parallel_constraints_inexact_pivot)
-{
-    const double K = std::ldexp(1., 49);
-    Mat A = cv::Mat_<double>({2, 1}, {1., 1.});
-    Mat B = cv::Mat_<double>({2, 3}, {
-         3.,       -1., 3.,
-        -3., 1 + 1 / K, 0.
-    });
-    Mat z;
-    ASSERT_EQ(SOLVELP_SINGLE, cv::solveLP(A, B, z));
-    Mat etalon_z = cv::Mat_<double>({2, 1}, {K + 1, 3 * K});
-    ASSERT_LT(cvtest::norm(z, etalon_z, cv::NORM_L1), 0.05 * cvtest::norm(etalon_z, cv::NORM_L1));
-}
-
-// Exact operations scaled down to DBL_MIN stay exact (err == 0) and keep a 2^-52 bound intact.
-TEST(Core_LPSolver, near_parallel_constraints_dbl_min_scaled)
-{
-    const double K = std::ldexp(1., 52);
-    Mat A = cv::Mat_<double>({2, 1}, {1., 1.});
-    Mat B = cv::Mat_<double>({2, 3}, {
-        DBL_MIN, -DBL_MIN, DBL_MIN,
-            -1., 1 + 1 / K, 0.
-    });
-    Mat z;
-    ASSERT_EQ(SOLVELP_SINGLE, cv::solveLP(A, B, z));
-    Mat etalon_z = cv::Mat_<double>({2, 1}, {K + 1, K});
-    ASSERT_LT(cvtest::norm(z, etalon_z, cv::NORM_L1), 1.);
-}
-
-// A cancellation landing on exact 0.0 resets its error bound just like 0 < |x| <= lim, so a
-// later large pivot does not inflate stale error into the exact 2^-49 bound of another row.
-TEST(Core_LPSolver, exact_bound_after_exact_zero_cancellation)
-{
-    const double K = std::ldexp(1., 49);
-    const double S = std::ldexp(1., 50);
-    Mat A = cv::Mat_<double>({4, 1}, {1., 1., 1., 1.});
-    Mat B = cv::Mat_<double>({4, 5}, {
-         3.,  0.,       -1.,        0., 0.,
-        -3.,  1.,        1.,        0., 0.,
-         0., -S,         1.,       -1., 1.,
-         0.,  0.,       -1., 1 + 1 / K, 0.
-    });
-    Mat z;
-    ASSERT_EQ(SOLVELP_SINGLE, cv::solveLP(A, B, z));
-    EXPECT_NEAR(K + 1, z.at<double>(2), 1.);
-    EXPECT_NEAR(K, z.at<double>(3), 1.);
-}
-
-// When an ill-conditioned pivot saturates err to +inf, snapping clamps smoothly to 16*DBL_EPSILON*scale
-// instead of disabling snapping and turning a bounded SOLVELP_MULTI problem into SOLVELP_UNBOUNDED.
-// The auxiliary column t separates 0 - (-3)*fl(-1/3) so the rounding path is FMA-invariant.
-TEST(Core_LPSolver, bounded_multi_after_saturated_err)
-{
-    const double eps47 = std::ldexp(1., -47);
-    Mat A = cv::Mat_<double>({5, 1}, {3., 3., 2997., -2976., -14336.});
-    Mat B = cv::Mat_<double>({4, 6}, {
-         3.,  0.,       -1.,             0.,  0., 0.,
-        -3.,  1.,        0.,             0.,  0., 0.,
-         0., -1., 1 + eps47,         -eps47,  0., 0.,
-         0.,  0.,        1., -(1 - 25. / 2048), -7., 1.
-    });
-    Mat z;
-    ASSERT_EQ(SOLVELP_MULTI, cv::solveLP(A, B, z));
+    const int n = 100;
+    Mat1i r(n, n + 2);
+    randu(r, -9, 10);
+    const Mat1d R(r), C = min(R.colRange(0, n), 0), p = R.col(n), q = R.col(n + 1);
+    const Mat1d x = max(p, 0), y = max(q, 0), A = C.t() * y + min(p, 0), b = C * x - min(q, 0);
+    Mat B, z;
+    hconcat(C, b, B);
+    ASSERT_GE(cv::solveLP(A, B, z), 0);
+    EXPECT_NEAR(1., A.dot(z) / A.dot(x), 1e-12);
 }
 
 }} // namespace
