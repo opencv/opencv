@@ -617,6 +617,8 @@ static bool ocl_morph3x3_8UC1( InputArray _src, OutputArray _dst, InputArray _ke
         return false;
     UMat dst = _dst.getUMat();
     UMat extraMat = _extraMat.getUMat();
+    if (haveExtraMat && extraMat.u == dst.u)
+        extraMat = extraMat.clone();
 
     int idxArg = k.set(0, ocl::KernelArg::PtrReadOnly(src));
     idxArg = k.set(idxArg, (int)src.step);
@@ -769,6 +771,8 @@ static bool ocl_morphSmall( InputArray _src, OutputArray _dst, InputArray _kerne
     }
 
     UMat extraMat = _extraMat.getUMat();
+    if (haveExtraMat && extraMat.u == dst.u)
+        extraMat = extraMat.clone();
 
     int idxArg = kernel.set(0, ocl::KernelArg::PtrReadOnly(source));
     idxArg = kernel.set(idxArg, (int)source.step);
