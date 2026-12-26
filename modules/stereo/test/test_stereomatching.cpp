@@ -952,6 +952,29 @@ TEST(Calib3d_StereoSGBM, deterministic) {
 
 }
 
+typedef testing::TestWithParam<int> Calib3d_StereoSGBM_3Way;
+
+// Two bars in a flat scene. The right one matches only at disparity d-1. The left one matches a bit worse at d than at d-12,
+// but the change from d-1 to d costs only P1 and the change from d-1 to d-12 costs P2, so d is the best disparity.
+TEST_P(Calib3d_StereoSGBM_3Way, small_disparity_change)
+{
+    const int numDisparities = GetParam(), x = numDisparities + 40, P1 = 5, P2 = 20;
+    for (int d = 14; d < numDisparities - 2; d++)
+    {
+        Mat left(40, numDisparities + 60, CV_8U, Scalar(0)), right = left.clone(), disp;
+        left.colRange(x + 3, x + 6) = 128;
+        right.colRange(x + 3 - (d - 1), x + 6 - (d - 1)) = 128;
+        left.colRange(x - 1, x + 2) = 255;
+        right.colRange(x - 1 - d, x + 2 - d) = 175;
+        right.colRange(x - 1 - (d - 12), x + 2 - (d - 12)) = 255;
+
+        StereoSGBM::create(0, numDisparities, 1, P1, P2, 0, 0, 0, 0, 0, StereoSGBM::MODE_SGBM_3WAY)->compute(left, right, disp);
+        EXPECT_NEAR(d, disp.at<short>(20, x - 3)/(double)StereoMatcher::DISP_SCALE, 0.5);
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(/*nothing*/, Calib3d_StereoSGBM_3Way, testing::Values(48, 80, 112));
+
 /* < cost type, x2 is past the last column (otherwise it is before the first one) > */
 typedef tuple < int, bool > ValidateDisparity_Params_t;
 
