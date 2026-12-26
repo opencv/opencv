@@ -85,6 +85,30 @@ TEST(CUDA_BruteForceNonLocalMeans, Regression)
     EXPECT_MAT_NEAR(gray_gold, dgray, 1);
 }
 
+TEST(CUDA_BruteForceNonLocalMeans, ReflectBeyondImage)
+{
+    if (cv::cuda::getCudaEnabledDeviceCount() <= 0)
+        throw SkipTestException("No CUDA device available");
+
+    using cv::cuda::GpuMat;
+
+    for (cv::Size size : {cv::Size(4, 5), cv::Size(1, 5), cv::Size(5, 1)})
+    {
+        for (int borderType : {cv::BORDER_REFLECT, cv::BORDER_REFLECT_101})
+        {
+            SCOPED_TRACE(cv::format("%dx%d, border type %d", size.width, size.height, borderType));
+            const cv::Mat src = randomMat(size, CV_8UC1, 0, 255);
+            cv::Mat padded;  // the filter reaches 7 + 1 pixels far
+            cv::copyMakeBorder(src, padded, 8, 8, 8, 8, borderType);
+
+            GpuMat dst, gold;
+            cv::cuda::nonLocalMeans(GpuMat(src), dst, 150, 15, 3, borderType);
+            cv::cuda::nonLocalMeans(GpuMat(padded), gold, 150, 15, 3, borderType);
+            EXPECT_MAT_NEAR(gold(cv::Rect(8, 8, size.width, size.height)), dst, 0);
+        }
+    }
+}
+
 ////////////////////////////////////////////////////////
 // Fast Force Non local means
 
