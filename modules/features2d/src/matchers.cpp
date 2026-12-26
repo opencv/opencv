@@ -45,6 +45,7 @@
 #endif
 #include <limits>
 #include "opencl_kernels_features2d.hpp"
+#include "matchers_test.hpp"
 
 #if defined(HAVE_EIGEN) && EIGEN_WORLD_VERSION == 2
 #  if defined(_MSC_VER)
@@ -61,6 +62,68 @@
 
 namespace cv
 {
+
+#ifdef OPENCV_FEATURES2D_TEST_HOOKS
+namespace features2d { namespace test {
+static thread_local BFMatcherOclObserver* currentBFMatcherOclObserver = NULL;
+static thread_local bool bfMatcherOclCallbackActive = false;
+
+BFMatcherOclObserver* setBFMatcherOclObserver(BFMatcherOclObserver* observer)
+{
+    if (bfMatcherOclCallbackActive)
+    {
+        if (currentBFMatcherOclObserver)
+            currentBFMatcherOclObserver->callbackFailed = true;
+        CV_Error(Error::StsError, "BFMatcher OpenCL test observer cannot be changed from its callback");
+    }
+
+    BFMatcherOclObserver* previous = currentBFMatcherOclObserver;
+    currentBFMatcherOclObserver = observer;
+    return previous;
+}
+
+static void recordBFMatcherOclEvent(BFMatcherOclKernel kernel, int kercn)
+{
+    BFMatcherOclObserver* observer = currentBFMatcherOclObserver;
+    if (!observer)
+        return;
+    if (bfMatcherOclCallbackActive || !observer->callback)
+    {
+        observer->callbackFailed = true;
+        return;
+    }
+
+    BFMatcherOclEvent event;
+    event.kernel = kernel;
+    event.kercn = kercn;
+    bfMatcherOclCallbackActive = true;
+    try
+    {
+        observer->callback(&event, observer->userData);
+    }
+    catch (...)
+    {
+        observer->callbackFailed = true;
+    }
+    bfMatcherOclCallbackActive = false;
+}
+
+static bool forceBFMatcherCrossCheckFallback()
+{
+    return currentBFMatcherOclObserver && currentBFMatcherOclObserver->forceCrossCheckFallback;
+}
+
+static void assertBFMatcherNotInOclObserverCallback()
+{
+    if (bfMatcherOclCallbackActive)
+    {
+        if (currentBFMatcherOclObserver)
+            currentBFMatcherOclObserver->callbackFailed = true;
+        CV_Error(Error::StsError, "BFMatcher must not be called from its OpenCL test observer callback");
+    }
+}
+}} // namespace features2d::test
+#endif
 
 /////////////////////// ocl functions for BFMatcher ///////////////////////////
 
@@ -128,7 +191,12 @@ static bool ocl_matchSingle(InputArray query, InputArray train,
     idx = k.set(idx, utrain.cols);
     idx = k.set(idx, (int)(uquery.step / sizeof(float)));
 
-    return k.run(2, globalSize, localSize, false);
+    const bool launched = k.run(2, globalSize, localSize, false);
+#ifdef OPENCV_FEATURES2D_TEST_HOOKS
+    if (launched)
+        features2d::test::recordBFMatcherOclEvent(features2d::test::BF_MATCH, kercn);
+#endif
+    return launched;
 }
 
 static bool ocl_matchConvert(const Mat &trainIdx, const Mat &distance, std::vector< std::vector<DMatch> > &matches)
@@ -228,7 +296,12 @@ static bool ocl_knnMatchSingle(InputArray query, InputArray train, UMat &trainId
     idx = k.set(idx, utrain.cols);
     idx = k.set(idx, (int)(uquery.step / sizeof(float)));
 
-    return k.run(2, globalSize, localSize, false);
+    const bool launched = k.run(2, globalSize, localSize, false);
+#ifdef OPENCV_FEATURES2D_TEST_HOOKS
+    if (launched)
+        features2d::test::recordBFMatcherOclEvent(features2d::test::BF_KNN_MATCH, kercn);
+#endif
+    return launched;
 }
 
 static bool ocl_knnMatchConvert(const Mat &trainIdx, const Mat &distance, std::vector< std::vector<DMatch> > &matches, bool compactResult)
@@ -341,7 +414,12 @@ static bool ocl_radiusMatchSingle(InputArray query, InputArray train,
     idx = k.set(idx, (int)(uquery.step / sizeof(float)));
     idx = k.set(idx, (int)(trainIdx.step / sizeof(int)));
 
-    return k.run(2, globalSize, localSize, false);
+    const bool launched = k.run(2, globalSize, localSize, false);
+#ifdef OPENCV_FEATURES2D_TEST_HOOKS
+    if (launched)
+        features2d::test::recordBFMatcherOclEvent(features2d::test::BF_RADIUS_MATCH, kercn);
+#endif
+    return launched;
 }
 
 static bool ocl_radiusMatchConvert(const Mat &trainIdx, const Mat &distance, const Mat &_nMatches,
@@ -815,8 +893,12 @@ static bool ocl_matchWithCrossCheckSinglePass(InputArray query, InputArray train
     idx = k.set(idx, utrain.cols);
     idx = k.set(idx, (int)(uquery.step / sizeof(float)));
 
-    if (!k.run(2, globalSize, localSize, false))
+    const bool launched = k.run(2, globalSize, localSize, false);
+    if (!launched)
         return false;
+#ifdef OPENCV_FEATURES2D_TEST_HOOKS
+    features2d::test::recordBFMatcherOclEvent(features2d::test::BF_CROSS_CHECK_MATCH, kercn);
+#endif
 
     Mat fwdIdxCPU = fwdIdx.getMat(ACCESS_READ);
     Mat fwdDistCPU = fwdDist.getMat(ACCESS_READ);
@@ -857,7 +939,11 @@ static bool ocl_matchWithCrossCheck(InputArray query, InputArray train,
 
     ocl::Device devDef = ocl::Device::getDefault();
 
-    if (devDef.isExtensionSupported("cl_khr_int64_base_atomics"))
+    if (devDef.isExtensionSupported("cl_khr_int64_base_atomics")
+#ifdef OPENCV_FEATURES2D_TEST_HOOKS
+        && !features2d::test::forceBFMatcherCrossCheckFallback()
+#endif
+        )
     {
         if (ocl_matchWithCrossCheckSinglePass(query, train, matches, dstType))
             return true;
@@ -902,6 +988,9 @@ static bool ocl_matchWithCrossCheck(InputArray query, InputArray train,
 void BFMatcher::knnMatchImpl( InputArray _queryDescriptors, std::vector<std::vector<DMatch> >& matches, int knn,
                              InputArrayOfArrays _masks, bool compactResult )
 {
+#ifdef OPENCV_FEATURES2D_TEST_HOOKS
+    features2d::test::assertBFMatcherNotInOclObserverCallback();
+#endif
     int trainDescType = trainDescCollection.empty() ? utrainDescCollection[0].type() : trainDescCollection[0].type();
     CV_Assert( _queryDescriptors.type() == trainDescType );
 
@@ -933,7 +1022,7 @@ void BFMatcher::knnMatchImpl( InputArray _queryDescriptors, std::vector<std::vec
     Size trainDescSize = trainDescCollection.empty() ? utrainDescCollection[0].size() : trainDescCollection[0].size();
     int trainDescOffset = trainDescCollection.empty() ? (int)utrainDescCollection[0].offset : 0;
 
-    if ( ocl::isOpenCLActivated() && _queryDescriptors.isUMat() && _queryDescriptors.dims()<=2 && trainDescVectorSize == 1 &&
+    if ( ocl::isOpenCLActivated() && (normType == NORM_L1 || normType == NORM_L2) && _queryDescriptors.isUMat() && _queryDescriptors.dims()<=2 && trainDescVectorSize == 1 &&
         _queryDescriptors.type() == CV_32FC1 && _queryDescriptors.offset() == 0 && trainDescOffset == 0 &&
         trainDescSize.width == _queryDescriptors.size().width && masks.size() == 1 && masks[0].total() == 0 )
     {
@@ -1047,6 +1136,9 @@ static bool ocl_radiusMatch(InputArray query, InputArray _train, std::vector< st
 void BFMatcher::radiusMatchImpl( InputArray _queryDescriptors, std::vector<std::vector<DMatch> >& matches,
                                 float maxDistance, InputArrayOfArrays _masks, bool compactResult )
 {
+#ifdef OPENCV_FEATURES2D_TEST_HOOKS
+    features2d::test::assertBFMatcherNotInOclObserverCallback();
+#endif
     int trainDescType = trainDescCollection.empty() ? utrainDescCollection[0].type() : trainDescCollection[0].type();
     CV_Assert( _queryDescriptors.type() == trainDescType );
 
@@ -1075,7 +1167,7 @@ void BFMatcher::radiusMatchImpl( InputArray _queryDescriptors, std::vector<std::
     Size trainDescSize = trainDescCollection.empty() ? utrainDescCollection[0].size() : trainDescCollection[0].size();
     int trainDescOffset = trainDescCollection.empty() ? (int)utrainDescCollection[0].offset : 0;
 
-    if ( ocl::isOpenCLActivated() && _queryDescriptors.isUMat() && _queryDescriptors.dims()<=2 && trainDescVectorSize == 1 &&
+    if ( ocl::isOpenCLActivated() && (normType == NORM_L1 || normType == NORM_L2) && _queryDescriptors.isUMat() && _queryDescriptors.dims()<=2 && trainDescVectorSize == 1 &&
         _queryDescriptors.type() == CV_32FC1 && _queryDescriptors.offset() == 0 && trainDescOffset == 0 &&
         trainDescSize.width == _queryDescriptors.size().width && masks.size() == 1 && masks[0].total() == 0 )
     {
