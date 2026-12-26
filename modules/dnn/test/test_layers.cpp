@@ -6750,6 +6750,137 @@ TEST(Layer_Test_IsInf, NoDetection)
         EXPECT_EQ(outputs[0].ptr<uchar>()[i], 0) << "index " << i;
 }
 
+TEST(Layer_Test_NormalizeBBox, OnnxInputTypeBounds)
+{
+    // End-to-end ONNX entry point (direct LpNormalization and fused ReduceL2->Div):
+    // reuse existing opencv_extra models for benign FP32 controls and rewrite only input "x" elem_type.
+    const struct { const char* relpath; std::vector<uchar> marker; float expected; } onnxModels[] = {
+        {"dnn/onnx/conformance/node/test_l2normalization_axis_0/model.onnx",
+         {0x0a, 0x01, 'x', 0x12, 0x12, 0x0a, 0x10, 0x08, 0x01}, 1.f},
+        {"dnn/onnx/models/reduceL2_subgraph.onnx",
+         {0x0a, 0x01, 'x', 0x12, 0x16, 0x0a, 0x14, 0x08, 0x01}, 0.5f},
+    };
+    const Mat fp32Input(MatShape{1, 4, 8, 8}, CV_32F, Scalar(2.f));
+    for (const auto& m : onnxModels)
+    {
+        SCOPED_TRACE(m.relpath);
+        const std::string modelPath = findDataFile(m.relpath);
+        Net okNet = readNetFromONNX(modelPath, ENGINE_OPENCV);
+        okNet.setInput(fp32Input);
+        Mat okOut = okNet.forward();
+        ASSERT_EQ(okOut.shape(), fp32Input.shape());
+        ASSERT_EQ(okOut.type(), CV_32F);
+        normAssert(okOut, Mat(MatShape{1, 4, 8, 8}, CV_32F, Scalar(m.expected)), "", 1e-5, 1e-5);
+
+        std::ifstream ifs(modelPath, std::ios::binary);
+        ASSERT_TRUE(ifs.good());
+        std::vector<char> raw((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        auto it = std::search(raw.begin(), raw.end(), m.marker.begin(), m.marker.end(),
+                              [](char a, uchar b) { return static_cast<uchar>(a) == b; });
+        ASSERT_NE(it, raw.end());
+        const size_t elemTypeOffset = static_cast<size_t>(std::distance(raw.begin(), it)) + m.marker.size() - 1;
+
+        for (uchar elemType : {uchar(3), uchar(2), uchar(7), uchar(11)})  // INT8, UINT8, INT64, DOUBLE
+        {
+            SCOPED_TRACE(cv::format("elem_type=%u", static_cast<unsigned>(elemType)));
+            std::vector<char> mutated = raw;
+            mutated[elemTypeOffset] = static_cast<char>(elemType);
+            Net badNet = readNetFromONNX(mutated.data(), mutated.size(), ENGINE_OPENCV);
+            badNet.setInput(fp32Input);
+            CV_TEST_EXPECT_EXCEPTION_MESSAGE(badNet.forward(), "NormalizeBBox: input must be CV_32F");
+        }
+    }
+}
+
+TEST(Layer_Test_NormalizeBBox, GetTypesValidation)
+{
+    LayerParams lp;
+    lp.set("p", 2.0f);
+    lp.set("eps", 0.0f);
+    lp.set("start_axis", 1);
+    lp.set("end_axis", 1);
+    Ptr<Layer> layer = NormalizeBBoxLayer::create(lp);
+
+    std::vector<cv::dnn::MatType> outTypes, intTypes;
+    for (const std::vector<cv::dnn::MatType>& badArity :
+         {std::vector<cv::dnn::MatType>{}, std::vector<cv::dnn::MatType>{CV_32F, CV_32F}})
+    {
+        SCOPED_TRACE(cv::format("arity=%zu", badArity.size()));
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(
+            layer->getTypes(badArity, 1, 1, outTypes, intTypes),
+            "NormalizeBBox: exactly one input is required");
+    }
+
+    layer->preferableTarget = DNN_TARGET_CPU;
+    EXPECT_NO_THROW(layer->getTypes({CV_32F}, 1, 1, outTypes, intTypes));
+    EXPECT_EQ(outTypes, std::vector<cv::dnn::MatType>{CV_32F});
+    EXPECT_EQ(intTypes, std::vector<cv::dnn::MatType>{CV_32F});
+    EXPECT_NO_THROW(layer->getTypes({CV_32F}, 2, 0, outTypes, intTypes));
+    EXPECT_EQ(outTypes, (std::vector<cv::dnn::MatType>{CV_32F, CV_32F}));
+    EXPECT_TRUE(intTypes.empty());
+
+    for (int badType : {CV_8S, CV_8U, CV_16U, CV_16S, CV_32S, CV_64F, CV_64S, CV_16F, CV_16BF, CV_Bool, CV_32FC2})
+    {
+        SCOPED_TRACE(cv::format("cpu type=%s", typeToString(badType).c_str()));
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(
+            layer->getTypes({badType}, 1, 1, outTypes, intTypes),
+            "NormalizeBBox: input must be CV_32F");
+    }
+
+    layer->preferableTarget = DNN_TARGET_OPENCL_FP16;
+    for (int okType : {CV_32F, CV_16F})
+    {
+        SCOPED_TRACE(cv::format("ocl_fp16 ok=%s", typeToString(okType).c_str()));
+        EXPECT_NO_THROW(layer->getTypes({okType}, 1, 1, outTypes, intTypes));
+        EXPECT_EQ(outTypes, std::vector<cv::dnn::MatType>{okType});
+        EXPECT_EQ(intTypes, std::vector<cv::dnn::MatType>{okType});
+    }
+    for (int badType : {CV_8S, CV_8U, CV_64F, CV_64S, CV_32S, CV_16BF, CV_16FC2, CV_32FC2})
+    {
+        SCOPED_TRACE(cv::format("ocl_fp16 bad=%s", typeToString(badType).c_str()));
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(
+            layer->getTypes({badType}, 1, 1, outTypes, intTypes),
+            "NormalizeBBox: input must be CV_32F or CV_16F");
+    }
+}
+
+TEST(Layer_Test_NormalizeBBox, NetAndRunLayerTypeBounds)
+{
+    LayerParams lp;
+    lp.set("p", 2.0f);
+    lp.set("eps", 0.0f);
+    lp.set("start_axis", 1);
+    lp.set("end_axis", 1);
+
+    auto runNet = [&](const Mat& inp) {
+        Net net;
+        int id = net.addLayer("norm", "NormalizeBBox", lp);
+        net.connect(0, 0, id, 0);
+        net.setInput(inp);
+        return net.forward();
+    };
+
+    float d0[] = {3.f, 0.f, 4.f, 0.f};
+    float e0[] = {0.6f, 0.f, 0.8f, 0.f};
+    normAssert(Mat(MatShape{1, 2, 2}, CV_32F, e0), runNet(Mat(MatShape{1, 2, 2}, CV_32F, d0).clone()), "", 1e-5, 1e-5);
+
+    for (int badType : {CV_8S, CV_8U, CV_64S, CV_64F, CV_16F, CV_32FC2})
+    {
+        SCOPED_TRACE(cv::format("net type=%s", typeToString(badType).c_str()));
+        Mat bad(MatShape{1, 4, 8, 8}, badType, Scalar::all(1));
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(runNet(bad), "NormalizeBBox: input must be CV_32F");
+    }
+
+    for (int badType : {CV_8S, CV_8U})
+    {
+        SCOPED_TRACE(cv::format("runLayer type=%s", typeToString(badType).c_str()));
+        std::vector<Mat> inputs{Mat(MatShape{1, 4, 8, 8}, badType, Scalar::all(1))}, outputs;
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(
+            runLayer(NormalizeBBoxLayer::create(lp), inputs, outputs),
+            "NormalizeBBox: input must be CV_32F");
+    }
+}
+
 TEST(Test_TensorScatter, DefaultWriteIndices)
 {
     const int shape_past[] = {2, 3, 4};
