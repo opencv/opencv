@@ -565,6 +565,59 @@ TEST_F(fisheyeTest, undistortAndDistortImage)
         cv::imwrite(combine(datasets_repository_path, "new_distortion.png"), image_projected);
 }
 
+// Map of a single pixel that looks phi radians off the fisheye axis: the ray is (-sin(phi), 0, cos(phi)).
+static void mapRayAtAngle(const cv::Matx33d& K, const cv::Vec4d& D, double phi, int m1type, cv::Mat& map1, cv::Mat& map2)
+{
+    const cv::Vec3d rvec(0, phi, 0);
+    const cv::Matx33d P(300, 0, 0,
+                        0, 300, 0,
+                        0, 0, 1);
+    cv::fisheye::initUndistortRectifyMap(K, D, rvec, P, cv::Size(1, 1), m1type, map1, map2);
+}
+
+TEST_F(fisheyeTest, initUndistortRectifyMapBeyond90Degrees)
+{
+    const cv::Matx33d camK(300, 0, 640,
+                        0, 300, 480,
+                        0, 0, 1);
+    const cv::Vec4d dist(0.02, -0.003, 0.0002, 0);  // theta_d grows up to 180 degrees
+    for (double degrees : {30.0, 100.0, 170.0})
+    {
+        const double phi = degrees * CV_PI / 180;
+        const double t2 = phi * phi;
+        const double theta_d = phi * (1 + dist[0]*t2 + dist[1]*t2*t2 + dist[2]*t2*t2*t2 + dist[3]*t2*t2*t2*t2);
+        cv::Mat mapx, mapy;
+        mapRayAtAngle(camK, dist, phi, CV_32FC1, mapx, mapy);
+        EXPECT_NEAR(mapx.at<float>(0, 0), 640 - 300 * theta_d, 1e-3) << degrees;
+        EXPECT_NEAR(mapy.at<float>(0, 0), 480, 1e-3) << degrees;
+    }
+}
+
+TEST_F(fisheyeTest, initUndistortRectifyMapPastMonotonicAngle)
+{
+    // With the fixture's D, theta_d peaks at about 93 degrees; a ray at 115 degrees would fold back into the image.
+    const double phi = 115 * CV_PI / 180;
+    cv::Mat mapx, mapy;
+    mapRayAtAngle(this->K, this->D, phi, CV_32FC1, mapx, mapy);
+    EXPECT_TRUE(std::isinf(mapx.at<float>(0, 0)));
+    EXPECT_TRUE(std::isinf(mapy.at<float>(0, 0)));
+
+    // The fixed-point map must point outside the image too, so remap gives the border value.
+    cv::Mat map1, map2;
+    mapRayAtAngle(this->K, this->D, phi, CV_16SC2, map1, map2);
+    const cv::Vec2s xy = map1.at<cv::Vec2s>(0, 0);
+    EXPECT_FALSE(cv::Rect(0, 0, imageSize.width, imageSize.height).contains(cv::Point(xy[0], xy[1])))
+        << xy[0] << ", " << xy[1];
+
+    cv::Mat src(imageSize, CV_8UC1, cv::Scalar(255)), dst;
+    cv::remap(src, dst, map1, map2, cv::INTER_LINEAR, cv::BORDER_CONSTANT, cv::Scalar(0));
+    EXPECT_EQ(0, dst.at<uchar>(0, 0));
+
+    // Rays before the peak are still mapped.
+    mapRayAtAngle(this->K, this->D, 80 * CV_PI / 180, CV_32FC1, mapx, mapy);
+    EXPECT_TRUE(std::isfinite(mapx.at<float>(0, 0)));
+}
+
 TEST_F(fisheyeTest, jacobians)
 {
     int n = 10;
