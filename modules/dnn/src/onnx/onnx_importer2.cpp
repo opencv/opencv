@@ -87,6 +87,9 @@ static Mat getMatFromTensor2(const opencv_onnx::TensorProto& tensor_proto,
 {
     Mat m = getMatFromTensor(tensor_proto, false, base_path, cache);
     m.size.dims = m.dims = (int)tensor_proto.dims_size();
+    // Strings are not loaded. A 0D Mat has one element, so a string scalar becomes an empty 1D Mat.
+    if (!m.data && m.dims == 0)
+        m.size.dims = m.dims = 1;
     return m;
 }
 

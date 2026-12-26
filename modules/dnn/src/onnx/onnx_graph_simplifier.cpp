@@ -2078,6 +2078,8 @@ int dataType2cv(int dt)
 Mat getMatFromTensor(const opencv_onnx::TensorProto& tensor_proto, bool uint8ToInt8,
                      const std::string base_path, ExternalDataCache* cache)
 {
+    CV_CheckLE(tensor_proto.dims_size(), (int)MatShape::MAX_DIMS, "DNN/ONNX: tensor rank exceeds MatShape::MAX_DIMS");
+
     if (tensor_proto.raw_data().empty() && tensor_proto.float_data().empty() &&
         tensor_proto.double_data().empty() && tensor_proto.int64_data().empty() &&
         tensor_proto.int32_data().empty() && tensor_proto.uint64_data().empty() &&
@@ -2092,8 +2094,9 @@ Mat getMatFromTensor(const opencv_onnx::TensorProto& tensor_proto, bool uint8ToI
         bool genuinely_empty = false;
         for (int d = 0; d < tensor_proto.dims_size(); d++)
             if (tensor_proto.dims(d) == 0) { genuinely_empty = true; break; }
-        if (type >= 0 && genuinely_empty)
+        if (type >= 0)
         {
+            CV_CheckTrue(genuinely_empty, "DNN/ONNX: tensor payload is smaller than its declared shape");
             std::vector<int> shape(tensor_proto.dims().begin(), tensor_proto.dims().end());
             return Mat(shape, type);
         }
@@ -2181,7 +2184,7 @@ Mat getMatFromTensor(const opencv_onnx::TensorProto& tensor_proto, bool uint8ToI
             blob.create((int)sizes.size(), sizes.data(), CV_16FC1);
             const int32_t* intdata = (const int32_t*)tensor_proto.int32_data().data();
             uint16_t* dst = (uint16_t*)blob.data;
-            for (size_t i = 0; i < sz; i++)
+            for (size_t i = 0; i < total_elems; i++)
                 dst[i] = (uint16_t)(intdata[i] & 0xFFFF);
         }
         else
