@@ -47,6 +47,7 @@ public:
                          std::vector<MatShape> &internals) const CV_OVERRIDE
     {
         CV_CheckEQ(inputs.size(), 1ull, "Hardmax: one input is expected");
+        CV_CheckGE(inputs[0].dims, 0, "Hardmax: the input is missing");
         outputs.resize(1);
         outputs[0] = inputs[0];
         return false;
@@ -74,6 +75,10 @@ public:
 
         const int normAxis = normalize_axis(axis, src.dims);
         MatShape shape(src.size.p, src.size.p + src.dims);
+
+        // Without elements there is no maximum to mark, and dst may have a smaller buffer from an earlier run
+        if (src.total() == 0)
+            return;
 
         // Prepare output
         memset(dst.ptr(), 0, dst.total() * dst.elemSize());
