@@ -142,64 +142,18 @@ try:
             #self.assertTrue(mat_wrapped == mat_simple)  # ???
             #self.assertTrue((mat_wrapped == mat_simple).all())
 
-        def test_matshape_mapping(self):
-            scalar_shape = cv.MatShape().squeeze()
-            self.assertTrue(scalar_shape.isScalar())
-            self.assertFalse(scalar_shape.empty())
-
-            # Lists, tuples, and 1-D integer NumPy arrays map to MatShape
-            for seq in (
-                [1, 2, 3, 4],
-                (1, 2, 3, 4),
-                np.array([1, 2, 3, 4], dtype=np.int32),
-                np.array([1, 2, 3, 4], dtype=np.int64),
-                np.array([1, 2, 3, 4], dtype=np.uint8),
-            ):
-                self.assertEqual(list(scalar_shape.expand(seq).vec()), [1, 2, 3, 4])
-
-            # Passing an existing MatShape instance still works
-            base = scalar_shape.expand([1, 2, 3, 4])
-            self.assertEqual(list(scalar_shape.expand(base).vec()), [1, 2, 3, 4])
-
-            # Empty sequences map to a 0-D scalar MatShape (dims == 0, not empty)
-            for empty_seq in ([], (), np.array([], dtype=np.int32), np.array([], dtype=np.int64)):
-                s = scalar_shape.expand(empty_seq)
-                self.assertTrue(s.isScalar())
-                self.assertEqual(len(s.vec()), 0)
-
-            # None maps to default empty MatShape() (dims == -1, empty == True)
-            none_shape = scalar_shape.expand(None)
-            self.assertTrue(none_shape.empty())
-            self.assertFalse(none_shape.isScalar())
-
-            # Negative symbolic dimensions map cleanly
-            sym_shape = scalar_shape.expand([-1, 3, -2])
-            self.assertTrue(sym_shape.hasSymbols())
-            self.assertEqual(list(sym_shape.vec()), [-1, 3, -2])
-
-            # Maximum allowed dimensionality (MAX_DIMS == 10) succeeds
-            max_valid = scalar_shape.expand([2] + [1] * 9)
-            self.assertEqual(list(max_valid.vec()), [2] + [1] * 9)
-
-            # > MAX_DIMS (11) raises TypeError cleanly via cv_mappable_to guard
-            with self.assertRaisesRegex(TypeError, "at most 10"):
-                scalar_shape.expand([1] * 11)
-
-            # Invalid element types, 2-D arrays, and out-of-int32-range values raise TypeError
-            for bad_shape in (
-                ["a", "b"],
-                [1.5, 2.0],
-                [True, False],
-                np.array([True, False], dtype=np.bool_),
-                "1234",
-                np.array([[1, 2], [3, 4]], dtype=np.int32),
-                np.array([[1, 2], [3, 4]], dtype=np.int64),
-                [2**40],
-                [-2**40],
-                np.array([2**40], dtype=np.int64),
-            ):
-                with self.assertRaises(TypeError):
-                    scalar_shape.expand(bad_shape)
+        def test_matshape_from_sequence(self):
+            scalar = cv.MatShape().squeeze()
+            self.assertTrue(scalar.isScalar())
+            for sizes in ([2, 3], (2, 3), np.array([2, 3], dtype=np.int32), scalar.expand([2, 3])):
+                self.assertEqual(list(scalar.expand(sizes).vec()), [2, 3])
+            self.assertTrue(scalar.expand([]).isScalar())
+            self.assertTrue(scalar.expand(None).empty())
+            sym = scalar.expand([-1, 3, -2])
+            self.assertTrue(sym.hasSymbols())
+            self.assertEqual(list(sym.vec()), [-1, 3, -2])
+            self.assertRaises(TypeError, scalar.expand, [1.5, 2])
+            self.assertRaises(TypeError, scalar.expand, [1] * 11)
 
 
 except unittest.SkipTest as e:

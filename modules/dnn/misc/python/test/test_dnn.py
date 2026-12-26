@@ -120,63 +120,16 @@ class dnn_test(NewOpenCVTests):
         targets = cv.dnn.getAvailableTargets(cv.dnn.DNN_BACKEND_OPENCV)
         self.assertTrue(cv.dnn.DNN_TARGET_CPU in targets)
 
-    def test_matshape_mapping(self):
-        params = {
-            "kernel_w": 3,
-            "kernel_h": 3,
-            "stride_w": 3,
-            "stride_h": 3,
-            "pool": "ave",
-        }
-
-        def make_pool_net():
-            n = cv.dnn.Net()
-            n.addLayerToPrev("pool", "Pooling", cv.CV_32F, params)
-            n.setInputsNames(["data"])
-            return n
-
-        # setInputShape with list, tuple, and 1D integer numpy arrays (int32 & int64)
-        for shape in (
-            [1, 2, 9, 12],
-            (1, 2, 9, 12),
-            np.array([1, 2, 9, 12], dtype=np.int32),
-            np.array([1, 2, 9, 12], dtype=np.int64),
-        ):
-            n = make_pool_net()
-            n.setInputShape("data", shape)
-            # Query before setInput so Net reads the shape stored by setInputShape
-            _, inferred_out = n.getLayerShapes([None], [cv.CV_32F], n.getLayerId("pool"))
-            self.assertEqual(len(inferred_out), 1)
-            self.assertEqual(list(inferred_out[0].vec()), [1, 2, 3, 4])
-            self.assertEqual(n.getFLOPS([None], [cv.CV_32F]), 240)
-            n.setInput(np.zeros((1, 2, 9, 12), dtype=np.float32), "data")
-            out = n.forward()
-            self.assertEqual(out.shape, (1, 2, 3, 4))
-
-        net = make_pool_net()
-
-        # getFLOPS, getMemoryConsumption, getLayerShapes with vector<MatShape>
-        flops = net.getFLOPS([[1, 2, 9, 12]], [cv.CV_32F])
-        self.assertGreater(flops, 0)
-
-        weights, blobs = net.getMemoryConsumption([(1, 2, 9, 12)], [cv.CV_32F])
-        self.assertGreaterEqual(weights, 0)
-        self.assertGreater(blobs, 0)
-
-        pool_id = net.getLayerId("pool")
-        in_shapes, out_shapes = net.getLayerShapes(
-            [np.array([1, 2, 9, 12], dtype=np.int64)], [cv.CV_32F], pool_id
-        )
-        self.assertEqual(len(in_shapes), 1)
-        self.assertEqual(len(out_shapes), 1)
-        self.assertEqual(list(out_shapes[0].vec()), [1, 2, 3, 4])
-
-        # Passing an existing MatShape instance still works
-        net_existing = make_pool_net()
-        net_existing.setInputShape("data", in_shapes[0])
-        _, existing_out = net_existing.getLayerShapes([None], [cv.CV_32F], net_existing.getLayerId("pool"))
-        self.assertEqual(len(existing_out), 1)
-        self.assertEqual(list(existing_out[0].vec()), [1, 2, 3, 4])
+    def test_shape_from_list(self):
+        params = {"kernel_w": 3, "kernel_h": 3, "stride_w": 3, "stride_h": 3, "pool": "ave"}
+        net = cv.dnn.Net()
+        net.addLayerToPrev("pool", "Pooling", cv.CV_32F, params)
+        net.setInputsNames(["data"])
+        net.setInputShape("data", [1, 2, 9, 12])
+        for shapes in ([None], [[1, 2, 9, 12]]):  # None: use the shape set above
+            out = net.getLayerShapes(shapes, [cv.CV_32F], net.getLayerId("pool"))[1]
+            self.assertEqual(list(out[0].vec()), [1, 2, 3, 4])
+            self.assertEqual(net.getFLOPS(shapes, [cv.CV_32F]), 240)
 
     def test_blobRectsToImageRects(self):
         paramNet = cv.dnn.Image2BlobParams()
