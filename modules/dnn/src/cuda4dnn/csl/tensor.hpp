@@ -18,6 +18,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <type_traits>
 #include <array>
 #include <functional>
@@ -56,6 +57,80 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
     /** if the \p axis is a negative index, the equivalent positive index is returned; otherwise, returns \p axis */
     CUDA4DNN_HOST_DEVICE constexpr std::size_t clamp_axis(int axis, std::size_t rank) {
         return axis < 0 ? axis + rank : axis;
+    }
+
+    namespace detail {
+        template <class ForwardItr>
+        inline std::size_t checked_shape_product(
+            ForwardItr start, ForwardItr end, std::size_t max_elems,
+            Error::Code overflow_code, const char* overflow_msg)
+        {
+            /* an empty shape has one element too */
+            if (max_elems == 0) {
+                CV_Error(overflow_code, overflow_msg);
+            }
+
+            std::size_t total = 1;
+            for (auto it = start; it != end; ++it) {
+                if (!(*it > 0)) {
+                    CV_Error(Error::StsBadArg, "invalid axis size");
+                }
+                const auto dim64 = static_cast<std::uint64_t>(*it);
+                if (dim64 > static_cast<std::uint64_t>(max_elems) ||
+                    total > max_elems / static_cast<std::size_t>(dim64)) {
+                    CV_Error(overflow_code, overflow_msg);
+                }
+                total *= static_cast<std::size_t>(dim64);
+            }
+            return total;
+        }
+
+        template <class ForwardItr>
+        inline std::size_t validate_reshape_shape(
+            ForwardItr start, ForwardItr end, std::size_t cur_size)
+        {
+            using ItrValueType = typename std::iterator_traits<ForwardItr>::value_type;
+
+            /* the user may leave at most one axis size for deduction by specifying -1 */
+            auto sizes_to_deduce = std::count_if(start, end, [](ItrValueType x) {
+                return static_cast<std::int64_t>(x) == -1;
+            });
+            if (sizes_to_deduce > 1) {
+                CV_Error(Error::StsBadArg, "only one axis size can be deduced");
+            }
+
+            /* sizes must be positive numbers with the exception of -1 */
+            auto invalid_sizes = std::count_if(start, end, [](ItrValueType x) {
+                return !(x > 0 || static_cast<std::int64_t>(x) == -1);
+            });
+            if (invalid_sizes) {
+                CV_Error(Error::StsBadArg, "invalid axis size");
+            }
+
+            /* compute the product of known positive axes without signed or unsigned overflow */
+            std::size_t known_total = 1;
+            for (auto it = start; it != end; ++it) {
+                if (static_cast<std::int64_t>(*it) == -1) {
+                    continue;
+                }
+                const auto dim64 = static_cast<std::uint64_t>(*it);
+                if (dim64 > static_cast<std::uint64_t>(cur_size) ||
+                    known_total > cur_size / static_cast<std::size_t>(dim64)) {
+                    CV_Error(Error::StsBadArg, "new axes do not preserve the tensor element count");
+                }
+                known_total *= static_cast<std::size_t>(dim64);
+            }
+
+            if (sizes_to_deduce == 1) {
+                CV_CheckEQ(cur_size % known_total, std::size_t{ 0 }, "cannot be reshaped");
+                return cur_size / known_total;
+            }
+
+            if (known_total != cur_size) {
+                CV_Error(Error::StsBadArg, "new axes do not preserve the tensor element count");
+            }
+            return 0;
+        }
     }
 
     /** @brief multi-dimensional contiguous non-copyable GPU tensor
@@ -108,7 +183,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
          */
         size_type size() const noexcept {
             CV_Assert(!empty());
-            return std::accumulate(std::begin(shape), std::end(shape), 1, std::multiplies<size_type>());
+            return std::accumulate(std::begin(shape), std::end(shape), size_type{ 1 }, std::multiplies<size_type>());
         }
 
         /** returns the rank of the tensor
@@ -161,7 +236,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
             CV_Assert(axis_end <= rank());
             auto start = std::begin(shape) + axis_start;
             auto end = std::begin(shape) + axis_end;
-            return std::accumulate(start, end, 1, std::multiplies<size_type>());
+            return std::accumulate(start, end, size_type{ 1 }, std::multiplies<size_type>());
         }
 
         /** returns an std::vector containing axis lengths starting from axis zero
@@ -210,8 +285,9 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
             if (start != end) {
                 CV_Assert(std::distance(start, end) <= CSL_MAX_TENSOR_RANK);
 
-                using ItrValueType = typename std::iterator_traits<ForwardItr>::value_type;
-                auto total = std::accumulate(start, end, 1, std::multiplies<ItrValueType>());
+                const auto total = detail::checked_shape_product(
+                    start, end, std::numeric_limits<size_type>::max() / sizeof(value_type),
+                    Error::StsBadArg, "tensor shape overflows size_t");
                 data.reset(total);
 
                 shape.assign(start, end);
@@ -272,37 +348,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
         ::type reshape_(ForwardItr start, ForwardItr end) {
             CV_Assert(start != end);
 
-            using ItrValueType = typename std::iterator_traits<ForwardItr>::value_type;
-
-            /* the user may leave at most one axis size for deduction by specifying -1 */
-            auto sizes_to_deduce = std::count(start, end, -1);
-            if (sizes_to_deduce > 1) { CV_Error(Error::StsBadArg, "only one axis size can be deduced"); }
-
-            /* sizes must be positive numbers with the exception of -1 */
-            auto invalid_sizes = std::count_if(start, end, [](ItrValueType x) {
-                return !(x > 0 || x == -1);
-            });
-            if (invalid_sizes) { CV_Error(Error::StsBadArg, "invalid axis size"); }
-
-            /* compute the total number of elements in the new tensor */
-            size_type unknown_size = 0;
-            auto total = std::accumulate(start, end, 1, std::multiplies<ItrValueType>());
-            if (total < 0) {
-                /* there is an unknown size */
-                CV_CheckEQ(size() % std::abs(total), static_cast<size_type>(0), "cannot be reshaped"); // must be divisible
-                if (std::abs(total) <= size()) {
-                    unknown_size = size() / std::abs(total);
-                    total = size();
-                }
-                /* Edge case: if `total` is already more than size(), skip the deduction as it's impossible
-                ** Since `total` is negative, the size check which follows will fail and throw an error
-                */
-            }
-
-            /* the number of elements before and after reshape must be exactly same */
-            if (total != size()) {
-                CV_Error(Error::StsBadArg, "new axes do not preserve the tensor element count");
-            }
+            const auto unknown_size = detail::validate_reshape_shape(start, end, size());
 
             /* copy shape from given iterator and reshape -1 with deduced value */
             shape.resize(std::distance(start, end));
@@ -496,7 +542,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
          */
         size_type size() const noexcept {
             CV_Assert(!empty());
-            return std::accumulate(std::begin(shape), std::end(shape), 1, std::multiplies<size_type>());
+            return std::accumulate(std::begin(shape), std::end(shape), size_type{ 1 }, std::multiplies<size_type>());
         }
 
         /** returns the rank of the span
@@ -549,7 +595,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
             CV_Assert(axis_end <= rank());
             auto start = std::begin(shape) + axis_start;
             auto end = std::begin(shape) + axis_end;
-            return std::accumulate(start, end, 1, std::multiplies<size_type>());
+            return std::accumulate(start, end, size_type{ 1 }, std::multiplies<size_type>());
         }
 
         /** returns an std::vector containing axis lengths starting from axis zero
@@ -603,37 +649,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
             CV_Assert(start != end);
             CV_Assert(std::distance(start, end) <= rank());
 
-            using ItrValueType = typename std::iterator_traits<ForwardItr>::value_type;
-
-            /* the user may leave at most one axis size for deduction by specifying -1 */
-            auto sizes_to_deduce = std::count(start, end, -1);
-            if (sizes_to_deduce > 1) { CV_Error(Error::StsBadArg, "only one axis size can be deduced"); }
-
-            /* sizes must be positive numbers with the exception of -1 */
-            auto invalid_sizes = std::count_if(start, end, [](ItrValueType x) {
-                return !(x > 0 || x == -1);
-            });
-            if (invalid_sizes) { CV_Error(Error::StsBadArg, "invalid axis size"); }
-
-            /* compute the total number of elements in the new tensor */
-            size_type unknown_size = 0;
-            auto total = std::accumulate(start, end, 1, std::multiplies<ItrValueType>());
-            if (total < 0) {
-                /* there is an unknown size */
-                CV_CheckEQ(size() % std::abs(total), static_cast<size_type>(0), "cannot be reshaped"); // must be divisible
-                if (std::abs(total) <= size()) {
-                    unknown_size = size() / std::abs(total);
-                    total = size();
-                }
-                /* Edge case: if `total` is already more than size(), skip the deduction as it's impossible
-                ** Since `total` is negative, the size check which follows will fail and throw an error
-                */
-            }
-
-            /* the number of elements before and after reshape must be exactly same */
-            if (total != size()) {
-               CV_Error(Error::StsBadArg, "new axes do not preserve the tensor element count");
-            }
+            const auto unknown_size = detail::validate_reshape_shape(start, end, size());
 
             /* copy shape from given iterator and reshape -1 with deduced value */
             shape.resize(std::distance(start, end));
@@ -773,20 +789,10 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
             auto cur_size = size();
             CV_Assert(offset < cur_size);
 
-            using ItrValueType = typename std::iterator_traits<ForwardItr>::value_type;
-
-            /* sizes must be positive numbers */
-            auto invalid_sizes = std::count_if(start, end, [](ItrValueType x) {
-                return !(x > 0);
-            });
-            if (invalid_sizes) { CV_Error(Error::StsBadArg, "invalid axis size"); }
-
-            /* the number of elements must be equal to the new size */
+            /* the number of elements must not exceed the remaining span size */
             auto max_size = (cur_size - offset);
-            auto total = std::accumulate(start, end, 1, std::multiplies<ItrValueType>());
-            if (total > max_size) {
-                CV_Error(Error::StsBadArg, "axis lengths lead to OOB accesses");
-            }
+            detail::checked_shape_product(
+                start, end, max_size, Error::StsBadArg, "axis lengths lead to OOB accesses");
 
             TensorSpan temp;
             temp.shape.assign(start, end);
@@ -798,11 +804,11 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
         typename std::enable_if<cxx_utils::is_forward_iterator<ForwardItr>::value, TensorSpan>
             ::type subspan(size_type offset, ForwardItr start, ForwardItr end) const {
             if (start != end) {
-                subspan_(start, end);
+                return subspan_(offset, start, end);
             }
             else {
                 size_type one = 1;
-                subspan_(&one, &one + 1);
+                return subspan_(offset, &one, &one + 1);
             }
         }
 
@@ -882,7 +888,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
 
         /** creates a subview of a tensor (or span or view); refer to subview method for more details */
         template <class... Args>
-        TensorView(TensorView other, size_type offset, Args&&... args) noexcept
+        TensorView(TensorView other, size_type offset, Args&&... args)
             : TensorView(other.subview(offset, std::forward<Args>(args)...)) { }
 
         TensorView& operator=(const TensorView&) = default;
@@ -902,7 +908,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
          */
         size_type size() const noexcept {
             CV_Assert(!empty());
-            return std::accumulate(std::begin(shape), std::end(shape), 1, std::multiplies<size_type>());
+            return std::accumulate(std::begin(shape), std::end(shape), size_type{ 1 }, std::multiplies<size_type>());
         }
 
         /** returns the rank of the view
@@ -955,7 +961,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
             CV_Assert(axis_end <= rank());
             auto start = std::begin(shape) + axis_start;
             auto end = std::begin(shape) + axis_end;
-            return std::accumulate(start, end, 1, std::multiplies<size_type>());
+            return std::accumulate(start, end, size_type{ 1 }, std::multiplies<size_type>());
         }
 
         /** returns an std::vector containing axis lengths starting from axis zero
@@ -995,37 +1001,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
         ::type reshape_(ForwardItr start, ForwardItr end) {
             CV_Assert(start != end);
 
-            using ItrValueType = typename std::iterator_traits<ForwardItr>::value_type;
-
-            /* the user may leave at most one axis size for deduction by specifying -1 */
-            auto sizes_to_deduce = std::count(start, end, -1);
-            if (sizes_to_deduce > 1) { CV_Error(Error::StsBadArg, "only one axis size can be deduced"); }
-
-            /* sizes must be positive numbers with the exception of -1 */
-            auto invalid_sizes = std::count_if(start, end, [](ItrValueType x) {
-                return !(x > 0 || x == -1);
-            });
-            if (invalid_sizes) { CV_Error(Error::StsBadArg, "invalid axis size"); }
-
-            /* compute the total number of elements in the new tensor */
-            size_type unknown_size = 0;
-            auto total = std::accumulate(start, end, 1, std::multiplies<ItrValueType>());
-            if (total < 0) {
-                /* there is an unknown size */
-                CV_CheckEQ(size() % std::abs(total), static_cast<size_type>(0), "cannot be reshaped"); // must be divisible
-                if (std::abs(total) <= size()) {
-                    unknown_size = size() / std::abs(total);
-                    total = size();
-                }
-                /* Edge case: if `total` is already more than size(), skip the deduction as it's impossible
-                ** Since `total` is negative, the size check which follows will fail and throw an error
-                */
-            }
-
-            /* the number of elements before and after reshape must be exactly same */
-            if (total != size()) {
-                CV_Error(Error::StsBadArg, "new axes do not preserve the tensor element count");
-            }
+            const auto unknown_size = detail::validate_reshape_shape(start, end, size());
 
             /* copy shape from given iterator and reshape -1 with deduced value */
             shape.resize(std::distance(start, end));
@@ -1168,20 +1144,10 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
             auto cur_size = size();
             CV_Assert(offset < cur_size);
 
-            using ItrValueType = typename std::iterator_traits<ForwardItr>::value_type;
-
-            /* sizes must be positive numbers */
-            auto invalid_sizes = std::count_if(start, end, [](ItrValueType x) {
-                return !(x > 0);
-            });
-            if (invalid_sizes) { CV_Error(Error::StsBadArg, "invalid axis size"); }
-
-            /* the number of elements must be equal to the new size */
+            /* the number of elements must not exceed the remaining view size */
             auto max_size = (cur_size - offset);
-            auto total = std::accumulate(start, end, 1, std::multiplies<ItrValueType>());
-            if (total > max_size) {
-                CV_Error(Error::StsBadArg, "axes lengths lead to OOB accesses");
-            }
+            detail::checked_shape_product(
+                start, end, max_size, Error::StsBadArg, "axes lengths lead to OOB accesses");
 
             TensorView temp;
             temp.shape.assign(start, end);
@@ -1193,11 +1159,11 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
         typename std::enable_if<cxx_utils::is_forward_iterator<ForwardItr>::value, TensorView>
             ::type subview(size_type offset, ForwardItr start, ForwardItr end) const {
             if (start != end) {
-                subview_(offset, start, end);
+                return subview_(offset, start, end);
             }
             else {
                 size_type one = 1;
-                subview_(offset, &one, &one + 1);
+                return subview_(offset, &one, &one + 1);
             }
         }
 

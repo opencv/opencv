@@ -84,7 +84,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
             if (count == 0)
                 count = size_in_bytes_ / sizeof(T);
 
-            if (count * sizeof(T) > size_in_bytes_)
+            if (count > size_in_bytes_ / sizeof(T))
                 CV_Error(Error::StsNoMem, "memory not sufficient");
 
             return Span<T>(static_cast<DevicePtr<T>>(ptr), count);
@@ -93,10 +93,9 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
         /** creates a TensorSpan<T> of the given shape from the workspace memory */
         template <class T, class ForwardItr>
         TensorSpan<T> get_tensor_span(ForwardItr shape_begin, ForwardItr shape_end) const {
-            using ItrValueType = typename std::iterator_traits<ForwardItr>::value_type;
-            auto required_size = std::accumulate(shape_begin, shape_end, 1, std::multiplies<ItrValueType>());
-            if (required_size * sizeof(T) > size_in_bytes_)
-                CV_Error(Error::StsNoMem, "memory not sufficient");
+            detail::checked_shape_product(
+                shape_begin, shape_end, size_in_bytes_ / sizeof(T),
+                Error::StsNoMem, "memory not sufficient");
             return TensorSpan<T>(static_cast<DevicePtr<T>>(ptr), shape_begin, shape_end);
         }
 
@@ -129,8 +128,9 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
         /** allocates a TensorSpan<T> of the given shape from the workspace memory */
         template <class T, class ForwardItr>
         TensorSpan<T> get_tensor_span(ForwardItr start, ForwardItr end) {
-            using ItrValueType = typename std::iterator_traits<ForwardItr>::value_type;
-            auto required_size = std::accumulate(start, end, 1, std::multiplies<ItrValueType>());
+            const std::size_t required_size = detail::checked_shape_product(
+                start, end, bytes_remaining / sizeof(T),
+                Error::StsNoMem, "memory not sufficient");
             return TensorSpan<T>(accquire<T>(required_size).data(), start, end);
         }
 
@@ -148,9 +148,11 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
             if (count == 0)
                 count = bytes_remaining / sizeof(T);
 
-            auto blocks256 = (count * sizeof(T) + 255) / 256;
-            if (bytes_remaining < blocks256 * 256)
+            /* bytes_remaining is a multiple of 256, so a request that fits still does after rounding up */
+            if (count > bytes_remaining / sizeof(T))
                 CV_Error(Error::StsNoMem, "out of workspace memory");
+
+            auto blocks256 = (count * sizeof(T) + 255) / 256;
 
             bytes_remaining -= blocks256 * 256;
             current = static_cast<DevicePtr<std::int8_t>>(current) + blocks256 * 256;
