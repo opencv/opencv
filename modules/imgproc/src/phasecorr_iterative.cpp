@@ -143,7 +143,15 @@ cv::Point2d
     Mat L2U;
     const int L2Usize = 223;  // empirically determined optimal constant
     resize(L2, L2U, {L2Usize, L2Usize}, 0, 0, INTER_LINEAR);
-    const Point2d L2Umid(L2U.cols / 2, L2U.rows / 2);
+    // INTER_LINEAR maps the centre of source pixel i to (i + 0.5) * scale - 0.5.
+    // For an even L2, the sampled peak lies half a pixel past the geometric centre.
+    const double scale = static_cast<double>(L2Usize) / L2size;
+    // As in reduceL2size, a full peak neighbourhood needs at least 3 samples.
+    // Leave the original centre for smaller crops where resize clamps the border.
+    const bool even = L2size >= 3 && L2size % 2 == 0;
+    const double origin = (L2Usize - 1) * 0.5 + (even ? 0.5 * scale : 0.0);
+    const Point2d L2Uorigin(origin, origin);
+    const Point2d L2Ustart(std::round(origin), std::round(origin));
 
     // run the iterative refinement algorithm using the specified L1 ratio
     // gradually decrease L1 ratio if convergence is not achieved
@@ -151,7 +159,7 @@ cv::Point2d
     const double L1ratioStep = 0.025;
     for (double L1ratio = L1ratioBase; getL1size(L2U.cols, L1ratio) > 0; L1ratio -= L1ratioStep)
     {
-        Point2d L2Upeak = L2Umid;  // reset the accumulated L2U peak position
+        Point2d L2Upeak = L2Ustart;  // reset the accumulated L2U peak position
         const int L1size = getL1size(L2U.cols, L1ratio);  // calculate the current L1 size
         const Point2d L1mid(L1size / 2, L1size / 2);  // update the L1 mid position
 
@@ -178,8 +186,7 @@ cv::Point2d
             if (accuracyReached(L1peak, L1mid))
                 // return the refined subpixel image shift
                 return Point2d(L3peak) - L3mid +
-                       (L2Upeak - L2Umid + L1peak - L1mid) /
-                           (static_cast<double>(L2Usize) / L2size);
+                       (L2Upeak - L2Uorigin + L1peak - L1mid) / scale;
         }
     }
 

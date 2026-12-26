@@ -116,6 +116,27 @@ TEST(Imgproc_PhaseCorrelationIterative, 64x64_float32_accuracy)
     EXPECT_NEAR(ipcShift.y, yShift, 0.2);
 }
 
+TEST(Imgproc_PhaseCorrelationIterative, even_neighborhood)
+{
+    Mat src = Mat::zeros(64, 64, CV_64F);
+    src.at<double>(29, 23) = 1.;
+    for (const Point& shift : {Point(0, 0), Point(4, -2), Point(-3, 5)})
+    {
+        Mat dst = Mat::zeros(src.size(), src.type());
+        dst.at<double>(29 + shift.y, 23 + shift.x) = 1.;
+        for (int size : {2, 4, 7, 8, 10})
+        {
+            for (int iters : {0, 10})
+            {
+                const Point2d actual = phaseCorrelateIterative(src, dst, size, iters);
+                const double tolerance = size == 2 ? 1e-2 : 1e-3;
+                EXPECT_NEAR(shift.x, actual.x, tolerance);
+                EXPECT_NEAR(shift.y, actual.y, tolerance);
+            }
+        }
+    }
+}
+
 TEST(Imgproc_PhaseCorrelationIterative, 0x0_image)
 {
     ASSERT_ANY_THROW(TestPhaseCorrelationIterative(Size(0, 0), 1));
