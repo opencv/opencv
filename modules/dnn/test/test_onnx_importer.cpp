@@ -3926,6 +3926,96 @@ TEST(Test_ONNX_Importer, ExpandRejectsEmptyConstantRank1)
                                      "constant 1D input must have a shape");
 }
 
+namespace constant_fill_fixture {
+using namespace onnx_fixture;
+
+// NodeProto.attribute with AttributeProto name=1 and type=20; `value` is the encoded value field.
+static std::string attr(const std::string& name, const std::string& value, int type)
+{
+    return bytesField(5, bytesField(1, name) + value + varintField(20, type));
+}
+
+static std::string tensorAttr(const std::string& name, const std::vector<int>& dims, const std::vector<float>& values)
+{
+    return attr(name, bytesField(5, tensor("", dims, FLOAT, floats(values))), 4);
+}
+
+static std::string shapeTensor(const std::vector<int64_t>& dims)
+{
+    std::string out = tensor("shape", {(int)dims.size()}, INT64, "");
+    for (int64_t dim : dims)
+        out += varintField(7, dim);  // TensorProto.int64_data
+    return out;
+}
+
+// y = x + <opType>(shape), so the folded 2x3 constant can be read through forward().
+// `fields` adds serialized NodeProto fields (attributes, outputs) to the fill node.
+static std::string model(const std::string& opType, const std::string& fields,
+                         const std::string& shape = shapeTensor({2, 3}),
+                         const std::vector<std::string>& inputs = {"shape"})
+{
+    Model m;
+    m.graphName = "constant_fill";
+    m.inputName = "x"; m.outputName = "y";
+    m.inputType = m.outputType = FLOAT;
+    m.inputDims = m.outputDims = {2, 3};
+    m.initializers.emplace_back("shape", shape);
+    return serialize(m, {
+        node(opType, inputs, "filled", "fill") + fields,
+        node("Add", {"x", "filled"}, "y", "add"),
+    });
+}
+
+}  // namespace constant_fill_fixture
+
+TEST(Test_ONNX_Importer, ConstantFillValues)
+{
+    using namespace constant_fill_fixture;
+    const struct { std::string onnx; float value; } cases[] = {
+        {model("ConstantOfShape", ""), 0.f},
+        {model("ConstantOfShape", tensorAttr("value", {1}, {2.5f})), 2.5f},
+        {model("ConstantOfShape", tensorAttr("value", {1, 1, 1}, {-1.25f})), -1.25f},
+        {model("ConstantFill", attr("value", varintField(3, 4), 2)), 4.f},
+        {model("ConstantFill", attr("value", varint((2 << 3) | 5) + floats({1.5f}), 1)), 1.5f},
+        // INT8 and fractional FLOAT shape initializers keep importing through the MatShape conversion.
+        {model("ConstantOfShape", "", tensor("shape", {2}, INT8, bytes({2, 3}))), 0.f},
+        {model("ConstantOfShape", "", tensor("shape", {2}, FLOAT, floats({2.4f, 3.f}))), 0.f},
+    };
+    for (const auto& c : cases)
+    {
+        SCOPED_TRACE(c.value);
+        Net net = readNetFromONNX(c.onnx.data(), c.onnx.size());
+        net.setPreferableBackend(DNN_BACKEND_OPENCV);
+        net.setInput(Mat::zeros(2, 3, CV_32F));
+        const Mat out = net.forward();
+        ASSERT_EQ(shape(2, 3), shape(out));
+        normAssert(Mat(2, 3, CV_32F, Scalar(c.value)), out, "", 0.0, 0.0);
+    }
+}
+
+TEST(Test_ONNX_Importer, ConstantFillRejectedInputs)
+{
+    using namespace constant_fill_fixture;
+    const struct { std::string onnx; const char* msg; } cases[] = {
+        {model("ConstantOfShape", "", shapeTensor({2, 3}), {"shape", "shape"}), "requires 1 input"},
+        {model("ConstantOfShape", bytesField(2, "extra")), "requires 1 output"},
+        {model("ConstantOfShape", tensorAttr("value", {1}, {1.f}) + tensorAttr("extra", {1}, {2.f})), "single value tensor"},
+        {model("ConstantOfShape", tensorAttr("value", {0}, {})), "value tensor must have 1 element"},
+        {model("ConstantOfShape", tensorAttr("value", {2}, {1.f, 2.f})), "value tensor must have 1 element"},
+        // Legal in ONNX (scalar and empty outputs), but not supported by this importer.
+        {model("ConstantOfShape", "", shapeTensor({})), "scalar output (empty shape tensor) is unsupported"},
+        {model("ConstantOfShape", "", shapeTensor({0, 2})), "supports only positive shape dimensions"},
+        {model("ConstantOfShape", "", shapeTensor({1 << 30, 1 << 30, 2})), "size overflows addressable memory"},
+        // 4 * 536838145 * 536903681 * 16 bytes = 2^64 + 64, which wraps an unchecked size_t product.
+        {model("ConstantOfShape", "", shapeTensor({536838145, 536903681, 16})), "size overflows addressable memory"},
+    };
+    for (const auto& c : cases)
+    {
+        SCOPED_TRACE(c.msg);
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(readNetFromONNX(c.onnx.data(), c.onnx.size()), c.msg);
+    }
+}
+
 TEST(Test_ONNX_Importer, QuantizationScaleTypes)
 {
     using namespace onnx_fixture;
