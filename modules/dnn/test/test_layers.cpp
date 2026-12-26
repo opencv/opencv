@@ -2698,6 +2698,118 @@ INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_GlobalPoolingBlock, testing::Combine(
     testing::Bool()),
     GlobalPoolingParamName());
 
+typedef DNNTestLayer Layer_Test_GlobalPooling_CUDA;
+
+static std::vector<Mat> runPooling(LayerParams lp, const Mat& input, bool useMax, bool withIndices, Backend backend, Target target)
+{
+    lp.name = "pool";
+    lp.type = "Pooling";
+    lp.set("pool", useMax ? "MAX" : "AVE");
+    Net net;
+    net.addLayerToPrev(lp.name, lp.type, lp);
+    if (!withIndices)
+    {
+        LayerParams identity;  // uses only the first output, so max pooling does not compute indices
+        net.addLayerToPrev("identity", "Identity", identity);
+    }
+    net.setPreferableBackend(backend);
+    net.setPreferableTarget(target);
+    net.setInput(input);
+    std::vector<Mat> outs;
+    if (withIndices)
+        net.forward(outs, lp.name);
+    else
+        outs.push_back(net.forward().clone());
+    if (backend == DNN_BACKEND_CUDA)
+    {
+        Ptr<dnn::Layer> l = net.getLayer(net.getLayerId(lp.name));
+        EXPECT_TRUE(l->supportBackend(backend));
+        EXPECT_EQ(target, l->preferableTarget);
+    }
+    return outs;
+}
+
+TEST_P(Layer_Test_GlobalPooling_CUDA, accuracy)
+{
+    if (backend != DNN_BACKEND_CUDA)
+        throw SkipTestException("CUDA-only test");
+
+    LayerParams lp;
+    lp.set("global_pooling", true);
+    const std::vector<std::vector<int> > shapes = {
+        {1, 5, 1, 3}, {2, 16, 8, 8},                                          // 8 threads for a plane
+        {3, 5, 9, 15}, {2, 8, 3, 5, 7}, {1, 16, 14, 14}, {1, 1040, 20, 20},  // 32
+        {1, 8, 17, 17}, {1, 8, 28, 28}, {2, 4, 300}                           // 256
+    };
+    for (const std::vector<int>& shape : shapes)
+    {
+        for (bool useMax : {false, true})
+        {
+            const int nplanes = shape[0] * shape[1];
+            Mat input(shape, CV_32F), ref;
+            randu(input, -2.f, 2.f);
+            Mat planes = input.reshape(1, nplanes);
+            SCOPED_TRACE(format("%d planes of %d elements, max=%d", nplanes, planes.cols, (int)useMax));
+            cv::reduce(planes, ref, 1, useMax ? REDUCE_MAX : REDUCE_AVG);
+            // In every second plane one element is NaN (varying both even and odd vector lanes).
+            for (int i = 0; useMax && i < nplanes; i += 2)
+                planes.at<float>(i, (i / 2) * 97 % planes.cols) = std::numeric_limits<float>::quiet_NaN();
+
+            const Mat out = runPooling(lp, input, useMax, false, backend, target)[0].reshape(1, nplanes);
+            for (int i = 0; i < nplanes; i++)
+            {
+                if (useMax && i % 2 == 0)
+                    EXPECT_TRUE(cvIsNaN(out.at<float>(i))) << "plane " << i;
+                else
+                    EXPECT_NEAR(ref.at<float>(i), out.at<float>(i), default_lInf) << "plane " << i;
+            }
+        }
+    }
+}
+
+// These are not reductions of all spatial axes with one output
+TEST_P(Layer_Test_GlobalPooling_CUDA, otherModes)
+{
+    if (backend != DNN_BACKEND_CUDA)
+        throw SkipTestException("CUDA-only test");
+
+    Mat input({2, 8, 16, 24}, CV_32F);
+    randu(input, -2.f, 2.f);
+    // Distinct tie-free values per plane so argmax indices match exactly on both FP32 and FP16
+    Mat distinct({2, 4, 16, 16}, CV_32F);
+    for (int n = 0; n < 2; n++)
+        for (int c = 0; c < 4; c++)
+            for (int idx = 0; idx < 256; idx++)
+                distinct.ptr<float>(n, c)[idx] = static_cast<float>((idx * 7 + n * 13 + c * 5) % 256) - 10.f;
+
+    LayerParams all, same, height;
+    all.set("global_pooling", true);
+    same.set("global_pooling", true);
+    same.set("pad_mode", "SAME");
+    height.set("global_pooling_h", true);
+    height.set("global_pooling_w", false);
+    height.set("kernel_w", 2);
+    height.set("stride_h", 1);
+    height.set("stride_w", 24);  // the output is 1x1 here too
+    height.set("ceil_mode", false);
+
+    const std::vector<Mat> refIdx = runPooling(all, distinct, true, true, DNN_BACKEND_OPENCV, DNN_TARGET_CPU);
+    const std::vector<Mat> outIdx = runPooling(all, distinct, true, true, backend, target);
+    ASSERT_EQ(2u, outIdx.size());
+    normAssert(refIdx[0], outIdx[0], "global_max_values", default_l1, default_lInf);
+    normAssert(refIdx[1], outIdx[1], "global_max_indices", 0, 0);
+
+    for (bool useMax : {false, true})
+    {
+        normAssert(runPooling(same, input, useMax, false, DNN_BACKEND_OPENCV, DNN_TARGET_CPU)[0],
+                   runPooling(same, input, useMax, false, backend, target)[0], "", default_l1, default_lInf);
+        normAssert(runPooling(height, input, useMax, false, DNN_BACKEND_OPENCV, DNN_TARGET_CPU)[0],
+                   runPooling(height, input, useMax, false, backend, target)[0], "", default_l1, default_lInf);
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_GlobalPooling_CUDA, dnnBackendsAndTargets(false, false, true, false, true, false, false, false));
+
 // Normalization of rows whose mean is large against their spread. E[x^2] - E[x]^2 in float loses
 // the variance there; each layer is compared with an FP64 computation from the same input.
 static Mat normRowsRef64F(const Mat& x, int rows, int len, double eps, Mat* invStdDev = NULL)

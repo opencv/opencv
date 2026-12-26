@@ -480,6 +480,38 @@ PERF_TEST_P_(Layer_LayerNorm, LayerNorm_Large)
     test_layer({1, 512, 768});
 }
 
+typedef TestBaseWithParam<tuple<std::vector<int>, std::string, tuple<Backend, Target> > > Layer_GlobalPooling;
+PERF_TEST_P_(Layer_GlobalPooling, pool)
+{
+    Mat input(get<0>(GetParam()), CV_32F);
+    randu(input, -1.f, 1.f);
+
+    LayerParams lp, identity;
+    lp.type = "Pooling";
+    lp.name = "testLayer";
+    lp.set("pool", get<1>(GetParam()));
+    lp.set("global_pooling", true);
+    Net net;
+    net.addLayerToPrev(lp.name, lp.type, lp);
+    net.addLayerToPrev("identity", "Identity", identity);  // uses only the first output, so max pooling does not compute indices
+    net.setInput(input);
+    net.setPreferableBackend(get<0>(get<2>(GetParam())));
+    net.setPreferableTarget(get<1>(get<2>(GetParam())));
+    net.forward();  // warmup
+
+    TEST_CYCLE() net.forward();
+
+    SANITY_CHECK_NOTHING();
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Layer_GlobalPooling, testing::Combine(
+    testing::Values(std::vector<int>{1, 2048, 7, 7}, std::vector<int>{32, 1280, 7, 7}, std::vector<int>{1, 512, 28, 28},
+                    std::vector<int>{1, 32, 112, 112}, std::vector<int>{64, 256, 16, 16}, std::vector<int>{4, 256, 112, 112},
+                    std::vector<int>{4, 256, 129, 129}),
+    testing::Values("ave", "max"),
+    dnnBackendsAndTargets(false, false)
+));
+
 struct Layer_GatherElements : public TestBaseWithParam<tuple<Backend, Target> >
 {
     void test_layer(const std::vector<int>& data_shape, const std::vector<int>& indices_shape, int axis = 0)
