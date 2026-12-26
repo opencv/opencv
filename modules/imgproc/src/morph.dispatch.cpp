@@ -666,6 +666,8 @@ static bool ocl_morphSmall( InputArray _src, OutputArray _dst, InputArray _kerne
 
     const char * const borderMap[] = { "BORDER_CONSTANT", "BORDER_REPLICATE",
                                        "BORDER_REFLECT", 0, "BORDER_REFLECT_101" };
+    if (borderType < 0 || borderType >= (int)(sizeof(borderMap) / sizeof(borderMap[0])) || !borderMap[borderType])
+        return false;
     size_t globalsize[2] = { (size_t)size.width, (size_t)size.height };
 
     UMat src = _src.getUMat();
