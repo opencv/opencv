@@ -8,6 +8,7 @@
 
 #include "limits.hpp"
 #include "math.hpp"
+#include "vector_traits.hpp"
 
 #include "../cuda4dnn/csl/stream.hpp"
 #include "../cuda4dnn/csl/span.hpp"
@@ -97,68 +98,6 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
             metadata.reduction_count = reduction_count;
         }
 
-        static inline bool is_contiguous_inner(const ReduceSumNdMetadata& metadata) {
-            return metadata.reduction_segment_count == 1 &&
-                   metadata.reduction_segment_strides[0] == 1 &&
-                   (metadata.output_segment_count == 0 ||
-                    (metadata.output_segment_count == 1 &&
-                     metadata.output_segment_strides[0] == metadata.reduction_count));
-        }
-
-        template <int GroupSize>
-        __device__ __forceinline__ unsigned int subwarp_mask() {
-            static_assert(GroupSize >= 1 && GroupSize <= csl::device::GPU_WARP_SIZE &&
-                          (GroupSize & (GroupSize - 1)) == 0,
-                          "GroupSize must be a power of two <= GPU_WARP_SIZE");
-            constexpr unsigned int group_bits = static_cast<unsigned int>((1ull << GroupSize) - 1ull);
-            const unsigned int lane_base =
-                threadIdx.x & static_cast<unsigned int>(csl::device::GPU_WARP_SIZE - GroupSize);
-            return group_bits << lane_base;
-        }
-
-        enum class InnerKernel { SUBWARP, WARP, BLOCK };
-
-        // Picks the kernel of a contiguous reduction of `output_count` rows, `reduction_count` elements each.
-        // The sum and min/max launchers share these cutoffs.
-        static inline InnerKernel select_inner_kernel(std::int64_t output_count, std::int64_t reduction_count) {
-            if (reduction_count <= 64)
-                return InnerKernel::SUBWARP;
-            // With few rows, a long one needs the 256 threads of a block. With many rows, a block per row is slower
-            // on GPUs that cannot run all of these blocks at once.
-            return output_count >= 1024 || reduction_count <= 256 ? InnerKernel::WARP : InnerKernel::BLOCK;
-        }
-
-        static inline int contiguous_inner_grid(std::int64_t output_count, int block_size,
-                                                int group_size, int max_blocks) {
-            const int groups_per_block = block_size / group_size;
-            const std::int64_t blocks = (output_count + groups_per_block - 1) / groups_per_block;
-            return static_cast<int>(std::min<std::int64_t>(max_blocks, blocks));
-        }
-
-        template <typename T>
-        __device__ __forceinline__ T shfl_down_value(T v, unsigned delta,
-                                                     int width = csl::device::GPU_WARP_SIZE,
-                                                     unsigned int mask = 0xffffffffu) {
-            return csl::device::WARP_SHFL_DOWN(v, delta, width, mask);
-        }
-        template <>
-        __device__ __forceinline__ int8_t shfl_down_value<int8_t>(int8_t v, unsigned delta, int width, unsigned int mask) {
-            return static_cast<int8_t>(csl::device::WARP_SHFL_DOWN(static_cast<int>(v), delta, width, mask));
-        }
-        template <>
-        __device__ __forceinline__ uint8_t shfl_down_value<uint8_t>(uint8_t v, unsigned delta, int width, unsigned int mask) {
-            return static_cast<uint8_t>(csl::device::WARP_SHFL_DOWN(static_cast<int>(v), delta, width, mask));
-        }
-        template <>
-        __device__ __forceinline__ int64_t shfl_down_value<int64_t>(int64_t v, unsigned delta, int width, unsigned int mask) {
-            return static_cast<int64_t>(csl::device::WARP_SHFL_DOWN(static_cast<long long>(v), delta, width, mask));
-        }
-        template <>
-        __device__ __forceinline__ __half shfl_down_value<__half>(__half v, unsigned delta, int width, unsigned int mask) {
-            return __ushort_as_half(static_cast<unsigned short>(
-                csl::device::WARP_SHFL_DOWN(static_cast<unsigned int>(__half_as_ushort(v)), delta, width, mask)));
-        }
-
         template <typename T>
         struct SumState {
             T sum{};
@@ -242,21 +181,19 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         }
 
         template <typename T, typename TAccum>
-        __device__ __forceinline__ T FinalizeReduceSum(TAccum sum, TAccum inv_norm, std::int64_t count, bool mean, std::true_type) {
-            CV_UNUSED(inv_norm);
+        __device__ __forceinline__ T FinalizeReduceSum(TAccum sum, std::int64_t count, bool mean, std::true_type) {
             return CastReduceSumResult<T>(mean ? sum / static_cast<TAccum>(count) : sum);
         }
 
         template <typename T, typename TAccum>
-        __device__ __forceinline__ T FinalizeReduceSum(TAccum sum, TAccum inv_norm, std::int64_t, bool, std::false_type) {
+        __device__ __forceinline__ T FinalizeReduceSum(TAccum sum, std::int64_t count, bool mean, std::false_type) {
+            const TAccum inv_norm = mean ? static_cast<TAccum>(1.0 / static_cast<double>(count)) : TAccum(1);
             return static_cast<T>(sum * inv_norm);
         }
 
         template <typename T, int BlockSize>
-        __global__ void reduce_sum_nd_kernel(const T* input, T* output, ReduceSumNdMetadata metadata,
-                                             bool mean, double inv_norm_f64) {
+        __global__ void reduce_sum_nd_kernel(const T* input, T* output, ReduceSumNdMetadata metadata, bool mean) {
             using TAccum = typename std::conditional<std::is_integral<T>::value, double, typename accumulation_type<T>::type>::type;
-            const TAccum inv_norm = static_cast<TAccum>(inv_norm_f64);
             __shared__ BlockReduceStorage<SumState<TAccum>, BlockSize> reduce_storage;
             __shared__ std::int64_t input_base;
 
@@ -274,30 +211,32 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
 
                 const SumState<TAccum> block_sum = block_reduce<BlockSize>(reduce_storage, thread_sum, MergeSumState<TAccum>{});
                 if (threadIdx.x == 0)
-                    output[output_index] = FinalizeReduceSum<T>(block_sum.Result(), inv_norm, metadata.reduction_count, mean, std::is_integral<T>{});
+                    output[output_index] = FinalizeReduceSum<T>(block_sum.Result(), metadata.reduction_count, mean, std::is_integral<T>{});
                 __syncthreads();
             }
         }
 
-        template <typename T, typename TAccum, int VecWidth, typename IndexT>
-        struct SumRowLoader {
-            static __device__ __forceinline__ TAccum load(const T* row, IndexT count, int tid, int stride) {
-                TAccum acc{};
-                for (IndexT r = tid; r < count; r += stride)
-                    acc += static_cast<TAccum>(row[r]);
-                return acc;
-            }
-        };
+        enum class RowOp { SUM, MIN, MAX };
 
-        template <typename IndexT>
-        struct SumRowLoader<float, float, 4, IndexT> {
-            static __device__ __forceinline__ float load(const float* row, IndexT count, int tid, int stride) {
-                const IndexT vec_count = count >> 2;
-                const float4* row4 = reinterpret_cast<const float4*>(row);
-                float acc = 0.0f;
-                for (IndexT i = tid; i < vec_count; i += stride) {
-                    const float4 v = row4[i];
-                    acc += (v.x + v.y) + (v.z + v.w);
+        // NaN wins in min and max, as in cuDNN
+        template <RowOp Op>
+        __device__ __forceinline__ float combine(float a, float b) {
+            if (Op == RowOp::SUM)
+                return a + b;
+            return (Op == RowOp::MAX ? b > a : b < a) || isnan(b) ? b : a;
+        }
+
+        template <typename T, RowOp Op, int N>
+        struct RowAccumulator {
+            static __device__ __forceinline__ float run(const T* row, unsigned int row_size, int thread, int stride) {
+                using vector_type = csl::device::get_vector_type_t<T, N>;
+                const auto* vectors = reinterpret_cast<const vector_type*>(row);
+                float acc = Op == RowOp::SUM ? 0.f : Op == RowOp::MAX ? -INFINITY : INFINITY;
+                for (unsigned int i = thread; i < row_size / N; i += stride) {
+                    vector_type vec;
+                    csl::device::v_load(vec, vectors[i]);
+                    for (int k = 0; k < N; k++)
+                        acc = combine<Op>(acc, static_cast<float>(vec.data[k]));
                 }
                 return acc;
             }
@@ -310,175 +249,137 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
                 __ushort_as_half(static_cast<unsigned short>(raw >> 16)));
         }
 
-        template <typename IndexT>
-        struct SumRowLoader<__half, float, 8, IndexT> {
-            static __device__ __forceinline__ float load(const __half* row, IndexT count, int tid, int stride) {
-                const IndexT vec_count = count >> 3;
-                const uint4* row8 = reinterpret_cast<const uint4*>(row);
-                float acc = 0.0f;
-                for (IndexT i = tid; i < vec_count; i += stride) {
-                    const uint4 raw = row8[i];
-                    const float2 f0 = __half22float2(unpack_half2(raw.x));
-                    const float2 f1 = __half22float2(unpack_half2(raw.y));
-                    const float2 f2 = __half22float2(unpack_half2(raw.z));
-                    const float2 f3 = __half22float2(unpack_half2(raw.w));
-                    acc += ((f0.x + f0.y) + (f1.x + f1.y)) + ((f2.x + f2.y) + (f3.x + f3.y));
+        template <RowOp Op>
+        struct RowAccumulator<__half, Op, 8> {
+            static __device__ __forceinline__ float run(const __half* row, unsigned int row_size, int thread, int stride) {
+                const uint4* vectors = reinterpret_cast<const uint4*>(row);
+                const unsigned int vec_count = row_size >> 3;
+                if (Op == RowOp::SUM) {
+                    float acc = 0.f;
+                    for (unsigned int i = thread; i < vec_count; i += stride) {
+                        const uint4 raw = vectors[i];
+                        const float2 f0 = __half22float2(unpack_half2(raw.x));
+                        const float2 f1 = __half22float2(unpack_half2(raw.y));
+                        const float2 f2 = __half22float2(unpack_half2(raw.z));
+                        const float2 f3 = __half22float2(unpack_half2(raw.w));
+                        acc += ((f0.x + f0.y) + (f1.x + f1.y)) + ((f2.x + f2.y) + (f3.x + f3.y));
+                    }
+                    return acc;
+                }
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800) && (CUDART_VERSION >= 11000)
+                __half2 acc2 = __float2half2_rn(Op == RowOp::MAX ? -INFINITY : INFINITY);
+                auto hcomb = [](__half2 a, __half2 b) { return Op == RowOp::MAX ? __hmax2_nan(a, b) : __hmin2_nan(a, b); };
+                for (unsigned int i = thread; i < vec_count; i += stride) {
+                    const uint4 raw = vectors[i];
+                    const __half2 v2 = hcomb(
+                        hcomb(unpack_half2(raw.x), unpack_half2(raw.y)),
+                        hcomb(unpack_half2(raw.z), unpack_half2(raw.w)));
+                    acc2 = hcomb(acc2, v2);
+                }
+                return combine<Op>(__low2float(acc2), __high2float(acc2));
+#else
+                float acc = Op == RowOp::MAX ? -INFINITY : INFINITY;
+                for (unsigned int i = thread; i < vec_count; i += stride) {
+                    const uint4 raw = vectors[i];
+                    const unsigned int words[4] = { raw.x, raw.y, raw.z, raw.w };
+                    for (int k = 0; k < 4; k++) {
+                        const float2 f = __half22float2(unpack_half2(words[k]));
+                        acc = combine<Op>(combine<Op>(acc, f.x), f.y);
+                    }
                 }
                 return acc;
-            }
-        };
-
-        template <typename IndexT>
-        struct SumRowLoader<__half, float, 4, IndexT> {
-            static __device__ __forceinline__ float load(const __half* row, IndexT count, int tid, int stride) {
-                const IndexT vec_count = count >> 2;
-                const uint2* row4 = reinterpret_cast<const uint2*>(row);
-                float acc = 0.0f;
-                for (IndexT i = tid; i < vec_count; i += stride) {
-                    const uint2 raw = row4[i];
-                    const float2 f0 = __half22float2(unpack_half2(raw.x));
-                    const float2 f1 = __half22float2(unpack_half2(raw.y));
-                    acc += (f0.x + f0.y) + (f1.x + f1.y);
-                }
-                return acc;
+#endif
             }
         };
 #endif
 
-        // Contiguous inner reduction of short rows: one sub-warp or warp (GroupSize lanes) per output plane,
-        // zero barriers and zero shared memory.
-        template <typename T, int GroupSize, int BlockSize, int VecWidth>
-        __global__ void reduce_sum_inner_group_kernel(const T* input, T* output,
-                                                      std::int64_t output_count, int reduction_count,
-                                                      bool mean, double inv_norm_f64) {
-            using TAccum = typename std::conditional<std::is_integral<T>::value, double, typename accumulation_type<T>::type>::type;
-            const TAccum inv_norm = static_cast<TAccum>(inv_norm_f64);
-            constexpr int kGroupsPerBlock = BlockSize / GroupSize;
-            const int lane = threadIdx.x & (GroupSize - 1);
-            const int group_in_block = threadIdx.x / GroupSize;
-            const std::int64_t total_groups = static_cast<std::int64_t>(gridDim.x) * kGroupsPerBlock;
-            const std::int64_t row_stride = static_cast<std::int64_t>(reduction_count);
+        // Every row is contiguous. GroupSize threads share a row: a part of a warp, a warp or the whole block.
+        template <typename T, RowOp Op, int GroupSize, int N>
+        __global__ void reduce_rows_kernel(const T* input, T* output, std::int64_t rows, unsigned int row_size, float scale) {
+            constexpr int block_size = 256, warp_size = csl::device::GPU_WARP_SIZE;
+            constexpr int width = GroupSize < warp_size ? GroupSize : warp_size;
+            __shared__ float warp_results[block_size / warp_size];
 
-            const unsigned int mask = subwarp_mask<GroupSize>();
-            for (std::int64_t o = static_cast<std::int64_t>(blockIdx.x) * kGroupsPerBlock + group_in_block;
-                 o < output_count; o += total_groups) {
-                const T* row = input + o * row_stride;
-                TAccum acc = SumRowLoader<T, TAccum, VecWidth, int>::load(row, reduction_count, lane, GroupSize);
-                for (int delta = GroupSize >> 1; delta > 0; delta >>= 1)
-                    acc += csl::device::WARP_SHFL_DOWN(acc, delta, GroupSize, mask);
-                if (lane == 0)
-                    output[o] = FinalizeReduceSum<T>(acc, inv_norm, row_stride, mean, std::is_integral<T>{});
-            }
-        }
+            const int thread = threadIdx.x % GroupSize, lane = threadIdx.x % width;
+            const unsigned int mask = (0xffffffffu >> (warp_size - width)) << (threadIdx.x % warp_size - lane);
+            const std::int64_t groups = block_size / GroupSize;
+            for (std::int64_t row = blockIdx.x * groups + threadIdx.x / GroupSize; row < rows; row += gridDim.x * groups) {
+                float acc = RowAccumulator<T, Op, N>::run(input + row * row_size, row_size, thread, GroupSize);
+                for (int delta = width / 2; delta > 0; delta /= 2)
+                    acc = combine<Op>(acc, csl::device::WARP_SHFL_DOWN(acc, delta, width, mask));
 
-        // Contiguous inner reduction of long rows: one block per output plane, vectorized loads,
-        // 1 barrier via warp shuffle.
-        template <typename T, int BlockSize, int VecWidth>
-        __global__ void reduce_sum_inner_block_kernel(const T* input, T* output,
-                                                      std::int64_t output_count, std::int64_t reduction_count,
-                                                      bool mean, double inv_norm_f64) {
-            using TAccum = typename std::conditional<std::is_integral<T>::value, double, typename accumulation_type<T>::type>::type;
-            const TAccum inv_norm = static_cast<TAccum>(inv_norm_f64);
-            constexpr int kNumWarps = BlockSize / csl::device::GPU_WARP_SIZE;
-            __shared__ TAccum warp_sums[kNumWarps];
-
-            const int lane = threadIdx.x & (csl::device::GPU_WARP_SIZE - 1);
-            const int warp_id = threadIdx.x >> 5;
-
-            for (std::int64_t o = blockIdx.x; o < output_count; o += gridDim.x) {
-                const T* row = input + o * reduction_count;
-                TAccum acc = SumRowLoader<T, TAccum, VecWidth, std::int64_t>::load(row, reduction_count, threadIdx.x, BlockSize);
-                for (int delta = csl::device::GPU_WARP_SIZE >> 1; delta > 0; delta >>= 1)
-                    acc += csl::device::WARP_SHFL_DOWN(acc, delta);
-                if (lane == 0)
-                    warp_sums[warp_id] = acc;
-                __syncthreads();
-
-                if (warp_id == 0) {
-                    TAccum val = (lane < kNumWarps) ? warp_sums[lane] : TAccum{};
-                    for (int delta = kNumWarps >> 1; delta > 0; delta >>= 1)
-                        val += csl::device::WARP_SHFL_DOWN(val, delta);
+                if (GroupSize > warp_size) {
                     if (lane == 0)
-                        output[o] = FinalizeReduceSum<T>(val, inv_norm, reduction_count, mean, std::is_integral<T>{});
-                }
-                if (o + gridDim.x < output_count)
+                        warp_results[thread / warp_size] = acc;
                     __syncthreads();
+                    if (thread == 0) {
+                        for (int warp = 1; warp < block_size / warp_size; warp++)
+                            acc = combine<Op>(acc, warp_results[warp]);
+                    }
+                    __syncthreads();
+                }
+                if (thread == 0)
+                    output[row] = static_cast<T>(acc * scale);
             }
         }
 
-        template <class T, int VecWidth>
-        static void launch_reduce_sum_inner(const Stream& stream, Span<T> output, View<T> input,
-                                            std::int64_t output_count, std::int64_t reduction_count,
-                                            bool mean, double inv_norm) {
-            constexpr int block_size = 256;
-            constexpr int max_blocks = 65535;
-            const InnerKernel kernel = select_inner_kernel(output_count, reduction_count);
-            if (kernel == InnerKernel::SUBWARP) {
-                constexpr int group_size = 8;
-                const int grid_size = contiguous_inner_grid(output_count, block_size, group_size, max_blocks);
-                reduce_sum_inner_group_kernel<T, group_size, block_size, VecWidth><<<grid_size, block_size, 0, stream.get()>>>(
-                    input.data().get(), output.data().get(), output_count, static_cast<int>(reduction_count), mean, inv_norm);
-            } else if (kernel == InnerKernel::WARP) {
-                constexpr int group_size = csl::device::GPU_WARP_SIZE;
-                const int grid_size = contiguous_inner_grid(output_count, block_size, group_size, max_blocks);
-                reduce_sum_inner_group_kernel<T, group_size, block_size, VecWidth><<<grid_size, block_size, 0, stream.get()>>>(
-                    input.data().get(), output.data().get(), output_count, static_cast<int>(reduction_count), mean, inv_norm);
-            } else {
-                const int grid_size = static_cast<int>(std::min<std::int64_t>(max_blocks, output_count));
-                reduce_sum_inner_block_kernel<T, block_size, VecWidth><<<grid_size, block_size, 0, stream.get()>>>(
-                    input.data().get(), output.data().get(), output_count, reduction_count, mean, inv_norm);
-            }
+        template <typename T, RowOp Op, int N>
+        static void launch_reduce_rows_n(const Stream& stream, Span<T> output, View<T> input,
+                                         std::int64_t rows, unsigned int row_size, float scale) {
+            // Few long rows need a block each. With many rows, a GPU cannot run a block for each at the same time.
+            const int group_size = row_size <= 64 ? 8 : rows >= 1024 || row_size <= 256 ? 32 : 256;
+            const auto kernel = group_size == 8  ? reduce_rows_kernel<T, Op, 8, N>
+                              : group_size == 32 ? reduce_rows_kernel<T, Op, 32, N>
+                                                 : reduce_rows_kernel<T, Op, 256, N>;
+            const int grid_size = static_cast<int>(std::min<std::int64_t>(65535, (rows * group_size + 255) / 256));
+            kernel<<<grid_size, 256, 0, stream.get()>>>(input.data().get(), output.data().get(), rows, row_size, scale);
         }
 
-        // Returns false if the type has no kernel for contiguous rows
-        template <class T>
-        struct ContiguousSumDispatcher {
-            static bool run(const Stream& stream, Span<T> output, View<T> input,
-                            std::int64_t output_count, std::int64_t reduction_count, bool mean, double inv_norm) {
-                launch_reduce_sum_inner<T, 1>(stream, output, input, output_count, reduction_count, mean, inv_norm);
-                return true;
-            }
-        };
-
-        // INT64 is added up as double, so with values above 2^53 the result depends on the order of the additions.
-        // Keep the order of reduce_sum_nd_kernel.
-        template <>
-        struct ContiguousSumDispatcher<std::int64_t> {
-            static bool run(const Stream&, Span<std::int64_t>, View<std::int64_t>,
-                            std::int64_t, std::int64_t, bool, double) {
-                return false;
-            }
-        };
-
-        template <>
-        struct ContiguousSumDispatcher<float> {
-            static bool run(const Stream& stream, Span<float> output, View<float> input,
-                            std::int64_t output_count, std::int64_t reduction_count, bool mean, double inv_norm) {
-                const std::uintptr_t addr = reinterpret_cast<std::uintptr_t>(input.data().get());
-                if ((addr & 15u) == 0u && (reduction_count & 3) == 0)
-                    launch_reduce_sum_inner<float, 4>(stream, output, input, output_count, reduction_count, mean, inv_norm);
+        template <RowOp Op, class T>
+        struct RowVecDispatcher {
+            static void run(const Stream& stream, Span<T> output, View<T> input,
+                            std::int64_t rows, unsigned int row_size, float scale) {
+                if (row_size % 4 == 0 && is_address_aligned<T>(input, 4))
+                    launch_reduce_rows_n<T, Op, 4>(stream, output, input, rows, row_size, scale);
                 else
-                    launch_reduce_sum_inner<float, 1>(stream, output, input, output_count, reduction_count, mean, inv_norm);
-                return true;
+                    launch_reduce_rows_n<T, Op, 1>(stream, output, input, rows, row_size, scale);
             }
         };
 
 #if !defined(__CUDA_ARCH__) || (__CUDA_ARCH__ >= 530)
-        template <>
-        struct ContiguousSumDispatcher<__half> {
-            static bool run(const Stream& stream, Span<__half> output, View<__half> input,
-                            std::int64_t output_count, std::int64_t reduction_count, bool mean, double inv_norm) {
+        template <RowOp Op>
+        struct RowVecDispatcher<Op, __half> {
+            static void run(const Stream& stream, Span<__half> output, View<__half> input,
+                            std::int64_t rows, unsigned int row_size, float scale) {
                 const std::uintptr_t addr = reinterpret_cast<std::uintptr_t>(input.data().get());
-                if ((addr & 15u) == 0u && (reduction_count & 7) == 0)
-                    launch_reduce_sum_inner<__half, 8>(stream, output, input, output_count, reduction_count, mean, inv_norm);
-                else if ((addr & 7u) == 0u && (reduction_count & 3) == 0)
-                    launch_reduce_sum_inner<__half, 4>(stream, output, input, output_count, reduction_count, mean, inv_norm);
+                if ((addr & 15u) == 0u && (row_size & 7u) == 0u)
+                    launch_reduce_rows_n<__half, Op, 8>(stream, output, input, rows, row_size, scale);
+                else if ((addr & 7u) == 0u && (row_size & 3u) == 0u)
+                    launch_reduce_rows_n<__half, Op, 4>(stream, output, input, rows, row_size, scale);
                 else
-                    launch_reduce_sum_inner<__half, 1>(stream, output, input, output_count, reduction_count, mean, inv_norm);
-                return true;
+                    launch_reduce_rows_n<__half, Op, 1>(stream, output, input, rows, row_size, scale);
             }
         };
 #endif
+
+        // Integers keep the kernels for any axes: they are added up as double, where another order can change the result
+        template <RowOp Op, class T>
+        static bool reduce_rows(const Stream&, Span<T>, View<T>, const ReduceSumNdMetadata&, double, std::true_type) { return false; }
+
+        // Returns false if the reduced axes are not a single contiguous inner block
+        template <RowOp Op, class T>
+        static bool reduce_rows(const Stream& stream, Span<T> output, View<T> input, const ReduceSumNdMetadata& metadata,
+                                double scale, std::false_type) {
+            const std::int64_t rows = metadata.output_count, row_size = metadata.reduction_count;
+            if (metadata.reduction_segment_count != 1 || metadata.reduction_segment_strides[0] != 1 ||
+                (metadata.output_segment_count != 0 &&
+                 (metadata.output_segment_count != 1 || metadata.output_segment_strides[0] != row_size)) ||
+                row_size > std::numeric_limits<int>::max())
+                return false;
+
+            RowVecDispatcher<Op, T>::run(stream, output, input, rows, static_cast<unsigned int>(row_size), static_cast<float>(scale));
+            return true;
+        }
 
         template <class T>
         static void reduce_nd(const Stream& stream, Span<T> output, View<T> input,
@@ -493,18 +394,15 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
             if (output_count == 0 || reduction_count == 0)
                 return;
 
-            // Precompute reciprocal once on host to avoid per-plane FP64 division on GPU.
-            const double inv_norm = mean ? (1.0 / static_cast<double>(reduction_count)) : 1.0;
-
-            if (is_contiguous_inner(metadata) &&
-                ContiguousSumDispatcher<T>::run(stream, output, input, output_count, reduction_count, mean, inv_norm))
+            if (reduce_rows<RowOp::SUM>(stream, output, input, metadata, mean ? 1.0 / static_cast<double>(reduction_count) : 1.0,
+                                        std::is_integral<T>{}))
                 return;
 
             constexpr int block_size = 256;
             constexpr int max_blocks = 65535;
             const int grid_size = static_cast<int>(std::min<std::int64_t>(max_blocks, output_count));
             reduce_sum_nd_kernel<T, block_size><<<grid_size, block_size, 0, stream.get()>>>(
-                input.data().get(), output.data().get(), metadata, mean, inv_norm);
+                input.data().get(), output.data().get(), metadata, mean);
         }
     }
 
@@ -521,67 +419,6 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
     }
 
     namespace detail {
-        // The larger or the smaller of two values. float and __half have their own versions below, which propagate NaN.
-        template <typename T, bool IsMax>
-        __device__ __forceinline__ T minmax_combine(T acc, T v) {
-            static_assert(std::is_integral<T>::value, "a floating-point type needs a version that propagates NaN");
-            return (IsMax ? (v > acc) : (v < acc)) ? v : acc;
-        }
-
-        template <bool IsMax>
-        __device__ __forceinline__ float minmax_combine_f32(float acc, float v) {
-#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800) && (CUDART_VERSION >= 11000)
-            float result;
-            if (IsMax)
-                asm("max.NaN.f32 %0, %1, %2;" : "=f"(result) : "f"(acc), "f"(v));
-            else
-                asm("min.NaN.f32 %0, %1, %2;" : "=f"(result) : "f"(acc), "f"(v));
-            return result;
-#else
-            return ((IsMax ? (v > acc) : (v < acc)) || isnan(v)) ? v : acc;
-#endif
-        }
-
-        template <>
-        __device__ __forceinline__ float minmax_combine<float, true>(float acc, float v) {
-            return minmax_combine_f32<true>(acc, v);
-        }
-
-        template <>
-        __device__ __forceinline__ float minmax_combine<float, false>(float acc, float v) {
-            return minmax_combine_f32<false>(acc, v);
-        }
-
-#if !defined(__CUDA_ARCH__) || (__CUDA_ARCH__ >= 530)
-        template <bool IsMax>
-        __device__ __forceinline__ __half minmax_combine_f16(__half acc, __half v) {
-#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800) && (CUDART_VERSION >= 11000)
-            return IsMax ? __hmax_nan(acc, v) : __hmin_nan(acc, v);
-#else
-            const float fa = __half2float(acc);
-            const float fv = __half2float(v);
-            return ((IsMax ? (fv > fa) : (fv < fa)) || isnan(fv)) ? v : acc;
-#endif
-        }
-
-        template <>
-        __device__ __forceinline__ __half minmax_combine<__half, true>(__half acc, __half v) {
-            return minmax_combine_f16<true>(acc, v);
-        }
-
-        template <>
-        __device__ __forceinline__ __half minmax_combine<__half, false>(__half acc, __half v) {
-            return minmax_combine_f16<false>(acc, v);
-        }
-
-#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800) && (CUDART_VERSION >= 11000)
-        template <bool IsMax>
-        __device__ __forceinline__ __half2 minmax_combine_f16x2(__half2 acc, __half2 v) {
-            return IsMax ? __hmax2_nan(acc, v) : __hmin2_nan(acc, v);
-        }
-#endif
-#endif
-
         // max/min accumulate no rounding error, so they keep T and track a running best value per thread.
         template <typename T, bool IsMax>
         struct MinMaxState {
@@ -589,229 +426,13 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
             bool has_value{false};
 
             __device__ __forceinline__ void Add(T v) {
-                if (!has_value) {
+                if (!has_value || (IsMax ? (v > value) : (v < value)) || v != v) {
                     value = v;
                     has_value = true;
-                } else {
-                    value = minmax_combine<T, IsMax>(value, v);
                 }
             }
             __device__ __forceinline__ T Result() const { return value; }
         };
-
-        template <typename T, bool IsMax>
-        __device__ __forceinline__ T warp_reduce_minmax(
-            T val, int width, int lane, int valid_count,
-            unsigned int mask = 0xffffffffu) {
-            for (int delta = width >> 1; delta > 0; delta >>= 1) {
-                const T other_val = shfl_down_value(val, delta, width, mask);
-                if (lane + delta < valid_count)
-                    val = minmax_combine<T, IsMax>(val, other_val);
-            }
-            return val;
-        }
-
-        template <typename T, bool IsMax, int VecWidth, typename IndexT>
-        struct MinMaxRowLoader {
-            static __device__ __forceinline__ T load(
-                const T* row, IndexT count, int tid, int stride, int& valid_threads) {
-                valid_threads = (count < static_cast<IndexT>(stride)) ? static_cast<int>(count) : stride;
-                if (tid >= valid_threads)
-                    return T{};
-                T acc = row[tid];
-                for (IndexT r = tid + stride; r < count; r += stride)
-                    acc = minmax_combine<T, IsMax>(acc, row[r]);
-                return acc;
-            }
-        };
-
-        template <bool IsMax, typename IndexT>
-        struct MinMaxRowLoader<float, IsMax, 4, IndexT> {
-            static __device__ __forceinline__ float load(
-                const float* row, IndexT count, int tid, int stride, int& valid_threads) {
-                const IndexT vec_count = count >> 2;
-                valid_threads = (vec_count < static_cast<IndexT>(stride)) ? static_cast<int>(vec_count) : stride;
-                if (tid >= valid_threads)
-                    return 0.0f;
-                const float4* row4 = reinterpret_cast<const float4*>(row);
-                const float4 first = row4[tid];
-                float acc = minmax_combine_f32<IsMax>(
-                    minmax_combine_f32<IsMax>(first.x, first.y),
-                    minmax_combine_f32<IsMax>(first.z, first.w));
-                for (IndexT i = tid + stride; i < vec_count; i += stride) {
-                    const float4 v = row4[i];
-                    const float v_best = minmax_combine_f32<IsMax>(
-                        minmax_combine_f32<IsMax>(v.x, v.y),
-                        minmax_combine_f32<IsMax>(v.z, v.w));
-                    acc = minmax_combine_f32<IsMax>(acc, v_best);
-                }
-                return acc;
-            }
-        };
-
-#if !defined(__CUDA_ARCH__) || (__CUDA_ARCH__ >= 530)
-        template <bool IsMax, typename IndexT>
-        struct MinMaxRowLoader<__half, IsMax, 8, IndexT> {
-            static __device__ __forceinline__ __half load(
-                const __half* row, IndexT count, int tid, int stride, int& valid_threads) {
-                const IndexT vec_count = count >> 3;
-                valid_threads = (vec_count < static_cast<IndexT>(stride)) ? static_cast<int>(vec_count) : stride;
-                if (tid >= valid_threads)
-                    return __half{};
-                const uint4* row8 = reinterpret_cast<const uint4*>(row);
-#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800) && (CUDART_VERSION >= 11000)
-                const uint4 first = row8[tid];
-                __half2 acc2 = minmax_combine_f16x2<IsMax>(
-                    minmax_combine_f16x2<IsMax>(unpack_half2(first.x), unpack_half2(first.y)),
-                    minmax_combine_f16x2<IsMax>(unpack_half2(first.z), unpack_half2(first.w)));
-                for (IndexT i = tid + stride; i < vec_count; i += stride) {
-                    const uint4 raw = row8[i];
-                    const __half2 v2 = minmax_combine_f16x2<IsMax>(
-                        minmax_combine_f16x2<IsMax>(unpack_half2(raw.x), unpack_half2(raw.y)),
-                        minmax_combine_f16x2<IsMax>(unpack_half2(raw.z), unpack_half2(raw.w)));
-                    acc2 = minmax_combine_f16x2<IsMax>(acc2, v2);
-                }
-                return minmax_combine_f16<IsMax>(__low2half(acc2), __high2half(acc2));
-#else
-                const uint4 first = row8[tid];
-                const float2 a0 = __half22float2(unpack_half2(first.x));
-                const float2 a1 = __half22float2(unpack_half2(first.y));
-                const float2 a2 = __half22float2(unpack_half2(first.z));
-                const float2 a3 = __half22float2(unpack_half2(first.w));
-                float acc = minmax_combine_f32<IsMax>(
-                    minmax_combine_f32<IsMax>(minmax_combine_f32<IsMax>(a0.x, a0.y), minmax_combine_f32<IsMax>(a1.x, a1.y)),
-                    minmax_combine_f32<IsMax>(minmax_combine_f32<IsMax>(a2.x, a2.y), minmax_combine_f32<IsMax>(a3.x, a3.y)));
-                for (IndexT i = tid + stride; i < vec_count; i += stride) {
-                    const uint4 raw = row8[i];
-                    const float2 f0 = __half22float2(unpack_half2(raw.x));
-                    const float2 f1 = __half22float2(unpack_half2(raw.y));
-                    const float2 f2 = __half22float2(unpack_half2(raw.z));
-                    const float2 f3 = __half22float2(unpack_half2(raw.w));
-                    const float v_best = minmax_combine_f32<IsMax>(
-                        minmax_combine_f32<IsMax>(minmax_combine_f32<IsMax>(f0.x, f0.y), minmax_combine_f32<IsMax>(f1.x, f1.y)),
-                        minmax_combine_f32<IsMax>(minmax_combine_f32<IsMax>(f2.x, f2.y), minmax_combine_f32<IsMax>(f3.x, f3.y)));
-                    acc = minmax_combine_f32<IsMax>(acc, v_best);
-                }
-                return __float2half(acc);
-#endif
-            }
-        };
-
-        template <bool IsMax, typename IndexT>
-        struct MinMaxRowLoader<__half, IsMax, 4, IndexT> {
-            static __device__ __forceinline__ __half load(
-                const __half* row, IndexT count, int tid, int stride, int& valid_threads) {
-                const IndexT vec_count = count >> 2;
-                valid_threads = (vec_count < static_cast<IndexT>(stride)) ? static_cast<int>(vec_count) : stride;
-                if (tid >= valid_threads)
-                    return __half{};
-                const uint2* row4 = reinterpret_cast<const uint2*>(row);
-#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800) && (CUDART_VERSION >= 11000)
-                const uint2 first = row4[tid];
-                __half2 acc2 = minmax_combine_f16x2<IsMax>(unpack_half2(first.x), unpack_half2(first.y));
-                for (IndexT i = tid + stride; i < vec_count; i += stride) {
-                    const uint2 raw = row4[i];
-                    acc2 = minmax_combine_f16x2<IsMax>(
-                        acc2, minmax_combine_f16x2<IsMax>(unpack_half2(raw.x), unpack_half2(raw.y)));
-                }
-                return minmax_combine_f16<IsMax>(__low2half(acc2), __high2half(acc2));
-#else
-                const uint2 first = row4[tid];
-                const float2 a0 = __half22float2(unpack_half2(first.x));
-                const float2 a1 = __half22float2(unpack_half2(first.y));
-                float acc = minmax_combine_f32<IsMax>(
-                    minmax_combine_f32<IsMax>(a0.x, a0.y),
-                    minmax_combine_f32<IsMax>(a1.x, a1.y));
-                for (IndexT i = tid + stride; i < vec_count; i += stride) {
-                    const uint2 raw = row4[i];
-                    const float2 f0 = __half22float2(unpack_half2(raw.x));
-                    const float2 f1 = __half22float2(unpack_half2(raw.y));
-                    const float v_best = minmax_combine_f32<IsMax>(
-                        minmax_combine_f32<IsMax>(f0.x, f0.y),
-                        minmax_combine_f32<IsMax>(f1.x, f1.y));
-                    acc = minmax_combine_f32<IsMax>(acc, v_best);
-                }
-                return __float2half(acc);
-#endif
-            }
-        };
-
-        template <bool IsMax, typename IndexT>
-        struct MinMaxRowLoader<__half, IsMax, 1, IndexT> {
-            static __device__ __forceinline__ __half load(
-                const __half* row, IndexT count, int tid, int stride, int& valid_threads) {
-                valid_threads = (count < static_cast<IndexT>(stride)) ? static_cast<int>(count) : stride;
-                if (tid >= valid_threads)
-                    return __half{};
-#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800) && (CUDART_VERSION >= 11000)
-                __half acc = row[tid];
-                for (IndexT r = tid + stride; r < count; r += stride)
-                    acc = minmax_combine_f16<IsMax>(acc, row[r]);
-                return acc;
-#else
-                float acc = __half2float(row[tid]);
-                for (IndexT r = tid + stride; r < count; r += stride)
-                    acc = minmax_combine_f32<IsMax>(acc, __half2float(row[r]));
-                return __float2half(acc);
-#endif
-            }
-        };
-#endif
-
-        template <typename T, bool IsMax, int GroupSize, int BlockSize, int VecWidth>
-        __global__ void reduce_minmax_inner_group_kernel(const T* input, T* output,
-                                                         std::int64_t output_count, int reduction_count) {
-            constexpr int kGroupsPerBlock = BlockSize / GroupSize;
-            const int lane = threadIdx.x & (GroupSize - 1);
-            const int group_in_block = threadIdx.x / GroupSize;
-            const std::int64_t total_groups = static_cast<std::int64_t>(gridDim.x) * kGroupsPerBlock;
-            const std::int64_t row_stride = static_cast<std::int64_t>(reduction_count);
-
-            const unsigned int mask = subwarp_mask<GroupSize>();
-            for (std::int64_t o = static_cast<std::int64_t>(blockIdx.x) * kGroupsPerBlock + group_in_block;
-                 o < output_count; o += total_groups) {
-                const T* row = input + o * row_stride;
-                int valid_lanes = GroupSize;
-                T val = MinMaxRowLoader<T, IsMax, VecWidth, int>::load(row, reduction_count, lane, GroupSize, valid_lanes);
-                val = warp_reduce_minmax<T, IsMax>(val, GroupSize, lane, valid_lanes, mask);
-                if (lane == 0)
-                    output[o] = val;
-            }
-        }
-
-        template <typename T, bool IsMax, int BlockSize, int VecWidth>
-        __global__ void reduce_minmax_inner_block_kernel(const T* input, T* output,
-                                                         std::int64_t output_count, std::int64_t reduction_count) {
-            constexpr int kNumWarps = BlockSize / csl::device::GPU_WARP_SIZE;
-            __shared__ BlockReduceStorage<T, kNumWarps> warp_storage;
-            T* warp_vals = reinterpret_cast<T*>(warp_storage.bytes);
-
-            const int lane = threadIdx.x & (csl::device::GPU_WARP_SIZE - 1);
-            const int warp_id = threadIdx.x >> 5;
-            const int warp_base = warp_id * csl::device::GPU_WARP_SIZE;
-
-            for (std::int64_t o = blockIdx.x; o < output_count; o += gridDim.x) {
-                const T* row = input + o * reduction_count;
-                int valid_threads = BlockSize;
-                T val = MinMaxRowLoader<T, IsMax, VecWidth, std::int64_t>::load(row, reduction_count, threadIdx.x, BlockSize, valid_threads);
-                const int rem = valid_threads - warp_base;
-                const int warp_valid = (rem <= 0) ? 0 : ((rem < csl::device::GPU_WARP_SIZE) ? rem : csl::device::GPU_WARP_SIZE);
-                val = warp_reduce_minmax<T, IsMax>(val, csl::device::GPU_WARP_SIZE, lane, warp_valid);
-                if (lane == 0 && warp_valid > 0)
-                    warp_vals[warp_id] = val;
-                __syncthreads();
-
-                if (warp_id == 0) {
-                    const int valid_warps = (valid_threads + csl::device::GPU_WARP_SIZE - 1) / csl::device::GPU_WARP_SIZE;
-                    T wval = (lane < valid_warps) ? warp_vals[lane] : T{};
-                    wval = warp_reduce_minmax<T, IsMax>(wval, kNumWarps, lane, valid_warps);
-                    if (lane == 0)
-                        output[o] = wval;
-                }
-                if (o + gridDim.x < output_count)
-                    __syncthreads();
-            }
-        }
 
         template <typename T, bool IsMax>
         struct MergeMinMaxState {
@@ -847,65 +468,6 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
             }
         }
 
-        template <class T, bool IsMax, int VecWidth>
-        static void launch_reduce_minmax_inner(const Stream& stream, Span<T> output, View<T> input,
-                                               std::int64_t output_count, std::int64_t reduction_count) {
-            constexpr int block_size = 256;
-            constexpr int max_blocks = 65535;
-            const InnerKernel kernel = select_inner_kernel(output_count, reduction_count);
-            if (kernel == InnerKernel::SUBWARP) {
-                constexpr int group_size = 8;
-                const int grid_size = contiguous_inner_grid(output_count, block_size, group_size, max_blocks);
-                reduce_minmax_inner_group_kernel<T, IsMax, group_size, block_size, VecWidth><<<grid_size, block_size, 0, stream.get()>>>(
-                    input.data().get(), output.data().get(), output_count, static_cast<int>(reduction_count));
-            } else if (kernel == InnerKernel::WARP) {
-                constexpr int group_size = csl::device::GPU_WARP_SIZE;
-                const int grid_size = contiguous_inner_grid(output_count, block_size, group_size, max_blocks);
-                reduce_minmax_inner_group_kernel<T, IsMax, group_size, block_size, VecWidth><<<grid_size, block_size, 0, stream.get()>>>(
-                    input.data().get(), output.data().get(), output_count, static_cast<int>(reduction_count));
-            } else {
-                const int grid_size = static_cast<int>(std::min<std::int64_t>(max_blocks, output_count));
-                reduce_minmax_inner_block_kernel<T, IsMax, block_size, VecWidth><<<grid_size, block_size, 0, stream.get()>>>(
-                    input.data().get(), output.data().get(), output_count, reduction_count);
-            }
-        }
-
-        template <class T, bool IsMax>
-        struct ContiguousMinMaxDispatcher {
-            static void run(const Stream& stream, Span<T> output, View<T> input,
-                            std::int64_t output_count, std::int64_t reduction_count) {
-                launch_reduce_minmax_inner<T, IsMax, 1>(stream, output, input, output_count, reduction_count);
-            }
-        };
-
-        template <bool IsMax>
-        struct ContiguousMinMaxDispatcher<float, IsMax> {
-            static void run(const Stream& stream, Span<float> output, View<float> input,
-                            std::int64_t output_count, std::int64_t reduction_count) {
-                const std::uintptr_t addr = reinterpret_cast<std::uintptr_t>(input.data().get());
-                if ((addr & 15u) == 0u && (reduction_count & 3) == 0)
-                    launch_reduce_minmax_inner<float, IsMax, 4>(stream, output, input, output_count, reduction_count);
-                else
-                    launch_reduce_minmax_inner<float, IsMax, 1>(stream, output, input, output_count, reduction_count);
-            }
-        };
-
-#if !defined(__CUDA_ARCH__) || (__CUDA_ARCH__ >= 530)
-        template <bool IsMax>
-        struct ContiguousMinMaxDispatcher<__half, IsMax> {
-            static void run(const Stream& stream, Span<__half> output, View<__half> input,
-                            std::int64_t output_count, std::int64_t reduction_count) {
-                const std::uintptr_t addr = reinterpret_cast<std::uintptr_t>(input.data().get());
-                if ((addr & 15u) == 0u && (reduction_count & 7) == 0)
-                    launch_reduce_minmax_inner<__half, IsMax, 8>(stream, output, input, output_count, reduction_count);
-                else if ((addr & 7u) == 0u && (reduction_count & 3) == 0)
-                    launch_reduce_minmax_inner<__half, IsMax, 4>(stream, output, input, output_count, reduction_count);
-                else
-                    launch_reduce_minmax_inner<__half, IsMax, 1>(stream, output, input, output_count, reduction_count);
-            }
-        };
-#endif
-
         template <class T, bool IsMax>
         static void reduce_minmax_nd(const Stream& stream, Span<T> output, View<T> input,
                                      const std::vector<std::int64_t>& dims, const std::vector<std::int64_t>& axes) {
@@ -919,10 +481,8 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
             if (output_count == 0 || reduction_count == 0)
                 return;
 
-            if (is_contiguous_inner(metadata)) {
-                ContiguousMinMaxDispatcher<T, IsMax>::run(stream, output, input, output_count, reduction_count);
+            if (reduce_rows<IsMax ? RowOp::MAX : RowOp::MIN>(stream, output, input, metadata, 1.0, std::is_integral<T>{}))
                 return;
-            }
 
             constexpr int block_size = 256;
             constexpr int max_blocks = 65535;

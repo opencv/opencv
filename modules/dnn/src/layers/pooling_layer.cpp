@@ -401,42 +401,18 @@ public:
         outputs_.getUMatVector(outputs);
         MatShape input_shape = cv::dnn::shape(inputs[0]);
 
-        // Global average/max pooling reduces all spatial axes to 1x...x1. Route to ReduceOp
-        // (contiguous-inner warp/block reduction) instead of cuDNN pooling when all spatial axes
-        // are global, single-output, and unpadded (getPoolingKernelParams already rejects non-zero pads).
-        if (globalPooling && !computeMaxIdx && inputs.size() == 1 && outputs.size() == 1 &&
-            (type == AVE || type == MAX) &&
-            (padMode.empty() || padMode == "VALID") &&
-            IS_DNN_CUDA_TARGET(preferableTarget))
+        // Global pooling is a reduction of all spatial axes. With SAME padding they keep their size.
+        if (globalPooling && !computeMaxIdx && padMode != "SAME")
         {
-            const MatShape output_shape = cv::dnn::shape(outputs[0]);
-            const int expectedDepth = (preferableTarget == DNN_TARGET_CUDA_FP16) ? CV_16F : CV_32F;
-            const int nspatial = input_shape.dims - 2;
-            bool canUseReduce = nspatial >= 1 &&
-                                nspatial <= (int)isGlobalPooling.size() &&
-                                output_shape.dims == input_shape.dims &&
-                                inputs[0].depth() == expectedDepth &&
-                                outputs[0].depth() == expectedDepth &&
-                                input_shape[0] > 0 && input_shape[1] > 0 &&
-                                output_shape[0] == input_shape[0] && output_shape[1] == input_shape[1];
-            for (int i = 0; canUseReduce && i < nspatial; i++)
+            std::vector<std::int64_t> axes;
+            for (int i = 2; i < input_shape.dims; i++)
             {
-                canUseReduce = isGlobalPooling[isGlobalPooling.size() - nspatial + i] &&
-                               input_shape[2 + i] > 0 &&
-                               output_shape[2 + i] == 1;
+                if (isGlobalPooling[isGlobalPooling.size() - input_shape.dims + i])
+                    axes.push_back(i);
             }
-
-            if (canUseReduce)
-            {
-                std::vector<std::int64_t> axes;
-                axes.reserve(nspatial);
-                for (int i = 0; i < nspatial; i++)
-                    axes.push_back(2 + i);
-                return make_cuda_node<cuda4dnn::ReduceOp>(
-                    preferableTarget, std::move(context->stream),
-                    type == AVE ? cuda4dnn::ReduceOpType::MEAN : cuda4dnn::ReduceOpType::MAX,
-                    std::move(axes), false);
-            }
+            if (!axes.empty() && (int)axes.size() == input_shape.dims - 2)
+                return make_cuda_node<cuda4dnn::ReduceOp>(preferableTarget, std::move(context->stream),
+                    type == AVE ? cuda4dnn::ReduceOpType::MEAN : cuda4dnn::ReduceOpType::MAX, std::move(axes), false);
         }
 
         /* storing max indices is a special case and we deal with it separately */
