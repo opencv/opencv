@@ -258,6 +258,51 @@ PERF_TEST_P_(Layer_Slice, FastNeuralStyle_eccv16)
     test_slice<4>(inputShape, begin, end);
 }
 
+// Concat along axis 1: n inputs of [batch, 16, 7, 7], or one of [batch, 256, 57, 57] and n - 1 of [batch, 1, 57, 57]
+typedef TestBaseWithParam<tuple<int, int, bool, tuple<Backend, Target> > > Layer_Concat;
+PERF_TEST_P_(Layer_Concat, concat)
+{
+    const int n = get<0>(GetParam()), batch = get<1>(GetParam());
+    const bool uneven = get<2>(GetParam());
+
+    Net net;
+    LayerParams lp;
+    lp.type = "Concat";
+    lp.name = "testLayer";
+    lp.set("axis", 1);
+    const int id = net.addLayerToPrev(lp.name, lp.type, lp);
+    std::vector<String> names(n);
+    for (int i = 0; i < n; i++)
+    {
+        names[i] = format("input%d", i);
+        if (i > 0)
+            net.connect(0, i, id, i);
+    }
+    net.setInputsNames(names);
+    for (int i = 0; i < n; i++)
+    {
+        const int side = uneven ? 57 : 7, channels = !uneven ? 16 : i == 0 ? 256 : 1;
+        Mat input({batch, channels, side, side}, CV_32F);
+        randu(input, -1.f, 1.f);
+        net.setInput(input, names[i]);
+    }
+    net.enableFusion(false);  // fusion can remove the layer
+    net.setPreferableBackend(get<0>(get<3>(GetParam())));
+    net.setPreferableTarget(get<1>(get<3>(GetParam())));
+    net.forward();  // warmup
+
+    TEST_CYCLE() net.forward();
+
+    SANITY_CHECK_NOTHING();
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Concat, testing::Combine(
+    testing::Values(1, 2, 8, 32, 64, 96),
+    testing::Values(1, 4),
+    testing::Bool(),
+    dnnBackendsAndTargets(false, false)
+));
+
 using Layer_Scatter = TestBaseWithParam<tuple<std::vector<int>, std::string, int, tuple<Backend, Target>>>;
 PERF_TEST_P_(Layer_Scatter, scatter) {
     std::vector<int> shape = get<0>(GetParam());
