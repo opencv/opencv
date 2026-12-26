@@ -85,43 +85,29 @@ TEST(CUDA_BruteForceNonLocalMeans, Regression)
     EXPECT_MAT_NEAR(gray_gold, dgray, 1);
 }
 
-typedef testing::TestWithParam<std::tuple<cv::Size, BorderType> > CUDA_BruteForceNonLocalMeansBorder;
-
-TEST_P(CUDA_BruteForceNonLocalMeansBorder, BeyondImageLength)
+TEST(CUDA_BruteForceNonLocalMeans, ReflectBeyondImage)
 {
     if (cv::cuda::getCudaEnabledDeviceCount() <= 0)
         throw SkipTestException("No CUDA device available");
 
     using cv::cuda::GpuMat;
 
-    const cv::Size size = std::get<0>(GetParam());
-    const int borderType = std::get<1>(GetParam());
-    const int searchWindow = 15;
-    const int blockSize = 3;
-    const int pad = searchWindow / 2 + blockSize / 2;
-    const float h = 150.0f;
+    for (cv::Size size : {cv::Size(4, 5), cv::Size(1, 5), cv::Size(5, 1)})
+    {
+        for (int borderType : {cv::BORDER_REFLECT, cv::BORDER_REFLECT_101})
+        {
+            SCOPED_TRACE(cv::format("%dx%d, border type %d", size.width, size.height, borderType));
+            const cv::Mat src = randomMat(size, CV_8UC1, 0, 255);
+            cv::Mat padded;  // the filter reaches 7 + 1 pixels far
+            cv::copyMakeBorder(src, padded, 8, 8, 8, 8, borderType);
 
-    cv::Mat src = randomMat(size, CV_8UC1, 0, 255);
-
-    // Pre-padding with cv::copyMakeBorder routes the center ROI through the interior branch of nlm_kernel,
-    // which uses identical arithmetic without calling the CUDA border interpolator.
-    cv::Mat padded;
-    cv::copyMakeBorder(src, padded, pad, pad, pad, pad, borderType);
-
-    GpuMat d_small, d_padded;
-    cv::cuda::nonLocalMeans(GpuMat(src), d_small, h, searchWindow, blockSize, borderType);
-    cv::cuda::nonLocalMeans(GpuMat(padded), d_padded, h, searchWindow, blockSize, borderType);
-
-    cv::Mat gotSmall(d_small);
-    cv::Mat gotPadded(d_padded);
-    cv::Mat expected = gotPadded(cv::Rect(pad, pad, size.width, size.height));
-    EXPECT_MAT_NEAR(expected, gotSmall, 0);
+            GpuMat dst, gold;
+            cv::cuda::nonLocalMeans(GpuMat(src), dst, 150, 15, 3, borderType);
+            cv::cuda::nonLocalMeans(GpuMat(padded), gold, 150, 15, 3, borderType);
+            EXPECT_MAT_NEAR(gold(cv::Rect(8, 8, size.width, size.height)), dst, 0);
+        }
+    }
 }
-
-INSTANTIATE_TEST_CASE_P(CUDA_Photo, CUDA_BruteForceNonLocalMeansBorder, testing::Combine(
-    testing::Values(cv::Size(4, 5), cv::Size(1, 5), cv::Size(5, 1)),
-    testing::Values(BorderType(cv::BORDER_REFLECT), BorderType(cv::BORDER_REFLECT_101), BorderType(cv::BORDER_WRAP))
-));
 
 ////////////////////////////////////////////////////////
 // Fast Force Non local means

@@ -46,7 +46,6 @@
 #include "saturate_cast.hpp"
 #include "vec_traits.hpp"
 #include "vec_math.hpp"
-#include "detail/border_interpolate_detail.hpp"
 
 /** @file
  * @deprecated Use @ref cudev instead.
@@ -265,6 +264,31 @@ namespace cv { namespace cuda { namespace device
         int last_row;
         int last_col;
     };
+
+    //////////////////////////////////////////////////////////////
+    // The index that cv::borderInterpolate() returns, for any distance from the image
+
+    __device__ __forceinline__ int brdReflect101Index(int i, int len)
+    {
+        if (len <= 1)
+            return 0;
+        const unsigned ulen = static_cast<unsigned>(len);
+        const unsigned period = 2u * (ulen - 1u);
+        const unsigned u = i < 0 ? (0u - static_cast<unsigned>(i)) : static_cast<unsigned>(i);
+        const unsigned m = u % period;
+        return static_cast<int>(m < ulen ? m : period - m);
+    }
+
+    __device__ __forceinline__ int brdReflectIndex(int i, int len)
+    {
+        if (len <= 1)
+            return 0;
+        const unsigned ulen = static_cast<unsigned>(len);
+        const unsigned period = 2u * ulen;
+        const unsigned u = i < 0 ? ~static_cast<unsigned>(i) : static_cast<unsigned>(i);
+        const unsigned m = u % period;
+        return static_cast<int>(m < ulen ? m : period - 1u - m);
+    }
 
     //////////////////////////////////////////////////////////////
     // BrdReflect101
@@ -546,17 +570,17 @@ namespace cv { namespace cuda { namespace device
 
         __device__ __forceinline__ int idx_col_low(int x) const
         {
-            return brdWrapIndex(x, width);
+            return (x >= 0) * x + (x < 0) * (x - ((x - width + 1) / width) * width);
         }
 
         __device__ __forceinline__ int idx_col_high(int x) const
         {
-            return brdWrapIndex(x, width);
+            return (x < width) * x + (x >= width) * (x % width);
         }
 
         __device__ __forceinline__ int idx_col(int x) const
         {
-            return brdWrapIndex(x, width);
+            return idx_col_high(idx_col_low(x));
         }
 
         template <typename T> __device__ __forceinline__ D at_low(int x, const T* data) const
@@ -586,17 +610,17 @@ namespace cv { namespace cuda { namespace device
 
         __device__ __forceinline__ int idx_row_low(int y) const
         {
-            return brdWrapIndex(y, height);
+            return (y >= 0) * y + (y < 0) * (y - ((y - height + 1) / height) * height);
         }
 
         __device__ __forceinline__ int idx_row_high(int y) const
         {
-            return brdWrapIndex(y, height);
+            return (y < height) * y + (y >= height) * (y % height);
         }
 
         __device__ __forceinline__ int idx_row(int y) const
         {
-            return brdWrapIndex(y, height);
+            return idx_row_high(idx_row_low(y));
         }
 
         template <typename T> __device__ __forceinline__ D at_low(int y, const T* data, size_t step) const
@@ -633,32 +657,32 @@ namespace cv { namespace cuda { namespace device
 
         __device__ __forceinline__ int idx_row_low(int y) const
         {
-            return brdWrapIndex(y, height);
+            return (y >= 0) ? y : (y - ((y - height + 1) / height) * height);
         }
 
         __device__ __forceinline__ int idx_row_high(int y) const
         {
-            return brdWrapIndex(y, height);
+            return (y < height) ? y : (y % height);
         }
 
         __device__ __forceinline__ int idx_row(int y) const
         {
-            return brdWrapIndex(y, height);
+            return idx_row_high(idx_row_low(y));
         }
 
         __device__ __forceinline__ int idx_col_low(int x) const
         {
-            return brdWrapIndex(x, width);
+            return (x >= 0) ? x : (x - ((x - width + 1) / width) * width);
         }
 
         __device__ __forceinline__ int idx_col_high(int x) const
         {
-            return brdWrapIndex(x, width);
+            return (x < width) ? x : (x % width);
         }
 
         __device__ __forceinline__ int idx_col(int x) const
         {
-            return brdWrapIndex(x, width);
+            return idx_col_high(idx_col_low(x));
         }
 
         template <typename T> __device__ __forceinline__ D at(int y, int x, const T* data, size_t step) const
