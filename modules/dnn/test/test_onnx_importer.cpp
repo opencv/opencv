@@ -2745,6 +2745,14 @@ TEST_P(Test_ONNX_layers, LayerNorm_External_Data)
     testONNXModels("layer_norm_external_data", npy);
 }
 
+// ENGINE_ORT and ENGINE_OPENVINO hand the file to their runtime without parsing it, so neither
+// the mapping nor the bounds check below is reached.
+static bool externalEngineForced()
+{
+    const int engine = (int)cv::utils::getConfigurationParameterSizeT("OPENCV_FORCE_DNN_ENGINE", cv::dnn::ENGINE_AUTO);
+    return engine == cv::dnn::ENGINE_ORT || engine == cv::dnn::ENGINE_OPENVINO;
+}
+
 TEST_P(Test_ONNX_layers, LayerNorm_External_Data_Unaligned)
 {
     if (externalEngineForced())
@@ -2948,6 +2956,73 @@ TEST_P(Test_ONNX_layers, PriorBox_ONNX)
         lInf = 0.0005;
     }
     normAssert(out, ref, "", l1, lInf);
+}
+
+TEST_P(Test_ONNX_layers, Reduce_CUDA_long_rows)
+{
+    if (backend != DNN_BACKEND_CUDA || externalEngineForced())
+        throw SkipTestException("CUDA and the graph engine of OpenCV only");
+
+    const auto run = [&](const std::string& model, const Mat& input)
+    {
+        Net net = readNetFromONNX(_tf(model), ENGINE_OPENCV);
+        net.setPreferableBackend(backend);
+        net.setPreferableTarget(target);
+        net.setInput(input);
+        Mat out = net.forward().clone();
+        EXPECT_EQ(backend, net.getMainGraph()->opBackend(0));
+        return out;
+    };
+
+    for (int length : {49, 196, 400})  // 8, 32 and 256 threads for a row
+    {
+        SCOPED_TRACE(length);
+        Mat input({3, 2, 1, length}, CV_32F), row({1, 1, length}, CV_32F), ref;
+        randu(input, -0.1f, 0.1f);
+        randu(row, -1.f, 1.f);
+        cv::reduce(input.reshape(1, 6), ref, 1, REDUCE_SUM);
+        normAssert(ref, run("models/reduce_sum.onnx", input).reshape(1, 6), "", default_l1, default_lInf);
+        cv::reduce(row.reshape(1, 1), ref, 1, REDUCE_MIN);
+        normAssert(ref, run("conformance/node/test_reduce_min_default_axes_keepdims_example/model.onnx", row).reshape(1, 1),
+                   "", default_l1, default_lInf);
+        // Contiguous-row REDUCE_MIN must propagate NaN too
+        Mat rowNan = row.clone();
+        rowNan.ptr<float>()[length - 1] = std::numeric_limits<float>::quiet_NaN();
+        EXPECT_TRUE(cvIsNaN(run("conformance/node/test_reduce_min_default_axes_keepdims_example/model.onnx", rowNan).at<float>(0)));
+    }
+
+    // Axis 1 of 4 uses the kernel for any axes. NaN wins at the start, in the middle and at the end.
+    const int nanAt[] = {0, 259, 299};
+    Mat input(std::vector<int>{1, 300, 4, 1}, CV_32F, Scalar(1));
+    for (int i = 0; i < 3; i++)
+        input.ptr<float>(0, nanAt[i])[i] = std::numeric_limits<float>::quiet_NaN();
+    const Mat out = run("models/reduce_max_axis_1.onnx", input).reshape(1, 1);
+    for (int i = 0; i < 4; i++)
+        EXPECT_EQ(i < 3, cvIsNaN(out.at<float>(i)) != 0) << "column " << i;
+
+    // Also test REDUCE_MIN middle-axis NaN propagation on the generic kernel
+    Net minNet = readNetFromONNX(_tf("models/reduce_max_axis_1.onnx"), ENGINE_OPENCV);
+    Ptr<Graph> minGraph = minNet.getMainGraph();
+    const Arg minInArg = minGraph->inputs()[0];
+    LayerParams minLp;
+    minLp.name = "reduce_min";
+    minLp.type = "Reduce2";
+    minLp.set("reduce", "MIN");
+    minLp.set("keepdims", true);
+    const int minAxis = 1;
+    minLp.set("axes", DictValue::arrayInt(&minAxis, 1));
+    Ptr<LayerInfo> minOp = LayerFactory::createLayerInstance(minLp.type, minLp);
+    minOp->inputs = {minInArg};
+    minOp->netimpl = minNet.getImpl();
+    minGraph->setProg({});
+    minGraph->setOutputs({minGraph->append(minOp, "min_out")});
+    minNet.setPreferableBackend(backend);
+    minNet.setPreferableTarget(target);
+    minNet.setInput(input);
+    const Mat minOut = minNet.forward().reshape(1, 1);
+    EXPECT_EQ(backend, minGraph->opBackend(0));
+    for (int i = 0; i < 4; i++)
+        EXPECT_EQ(i < 3, cvIsNaN(minOut.at<float>(i)) != 0) << "min column " << i;
 }
 
 INSTANTIATE_TEST_CASE_P(/*nothing*/, Test_ONNX_layers, dnnBackendsAndTargets());

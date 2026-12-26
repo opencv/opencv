@@ -480,84 +480,37 @@ PERF_TEST_P_(Layer_LayerNorm, LayerNorm_Large)
     test_layer({1, 512, 768});
 }
 
-#ifdef HAVE_CUDA
-typedef tuple<std::vector<int>, std::string, tuple<Backend, Target> > CudaGlobalPoolPerfParams;
-typedef TestBaseWithParam<CudaGlobalPoolPerfParams> Layer_CUDA_GlobalPooling;
-
-PERF_TEST_P_(Layer_CUDA_GlobalPooling, pool)
+typedef TestBaseWithParam<tuple<std::vector<int>, std::string, tuple<Backend, Target> > > Layer_GlobalPooling;
+PERF_TEST_P_(Layer_GlobalPooling, pool)
 {
-    const std::vector<int> inShape = get<0>(GetParam());
-    const std::string poolType = get<1>(GetParam());
-    const int backendId = get<0>(get<2>(GetParam()));
-    const int targetId = get<1>(get<2>(GetParam()));
-    if (backendId != DNN_BACKEND_CUDA)
-        throw SkipTestException("CUDA-only perf test");
-
-    Mat input(inShape, CV_32F);
+    Mat input(get<0>(GetParam()), CV_32F);
     randu(input, -1.f, 1.f);
 
-    Net net;
-    LayerParams lp;
+    LayerParams lp, identity;
     lp.type = "Pooling";
-    lp.name = "global_pool";
-    lp.set("pool", poolType);
+    lp.name = "testLayer";
+    lp.set("pool", get<1>(GetParam()));
     lp.set("global_pooling", true);
+    Net net;
     net.addLayerToPrev(lp.name, lp.type, lp);
-    // Attach a single-output consumer so MAX pooling runs in 1-output mode (computeMaxIdx=false)
-    LayerParams idLp;
-    net.addLayerToPrev("out", "Identity", idLp);
-
+    net.addLayerToPrev("identity", "Identity", identity);  // uses only the first output, so max pooling does not compute indices
     net.setInput(input);
-    net.setPreferableBackend(backendId);
-    net.setPreferableTarget(targetId);
+    net.setPreferableBackend(get<0>(get<2>(GetParam())));
+    net.setPreferableTarget(get<1>(get<2>(GetParam())));
+    net.forward();  // warmup
 
-    {
-        Mat out = net.forward();
-        ASSERT_FALSE(out.empty());
-    }
-
-    TEST_CYCLE()
-    {
-        Mat out = net.forward();
-    }
+    TEST_CYCLE() net.forward();
 
     SANITY_CHECK_NOTHING();
 }
 
-INSTANTIATE_TEST_CASE_P(/**/, Layer_CUDA_GlobalPooling, testing::Combine(
-    testing::Values(
-        std::vector<int>{1, 64, 1, 1},
-        std::vector<int>{1, 16, 56, 56},
-        std::vector<int>{1, 32, 112, 112},
-        std::vector<int>{1, 256, 14, 14},
-        std::vector<int>{1, 512, 28, 28},
-        std::vector<int>{8, 64, 56, 56},
-        std::vector<int>{1, 512, 7, 7},
-        std::vector<int>{1, 1280, 7, 7},
-        std::vector<int>{1, 2048, 7, 7},
-        std::vector<int>{8, 2048, 7, 7},
-        std::vector<int>{32, 1280, 7, 7},
-        std::vector<int>{64, 256, 16, 16},
-        std::vector<int>{1, 256, 64},
-        std::vector<int>{1, 64, 4, 7, 7},
-        std::vector<int>{4, 256, 20, 20},
-        std::vector<int>{16, 256, 28, 28},
-        std::vector<int>{4, 256, 112, 112},
-        std::vector<int>{4, 256, 129, 129},
-        std::vector<int>{4, 256, 160, 160}
-    ),
-    testing::Values(std::string("ave"), std::string("max")),
-    dnnBackendsAndTargets(
-        /*withInferenceEngine=*/false,
-        /*obsolete_withHalide=*/false,
-        /*withCpuOCV=*/false,
-        /*withVkCom=*/false,
-        /*withCUDA=*/true,
-        /*withNgraph=*/false,
-        /*withWebnn=*/false,
-        /*withCann=*/false)
+INSTANTIATE_TEST_CASE_P(/**/, Layer_GlobalPooling, testing::Combine(
+    testing::Values(std::vector<int>{1, 2048, 7, 7}, std::vector<int>{32, 1280, 7, 7}, std::vector<int>{1, 512, 28, 28},
+                    std::vector<int>{1, 32, 112, 112}, std::vector<int>{64, 256, 16, 16}, std::vector<int>{4, 256, 112, 112},
+                    std::vector<int>{4, 256, 129, 129}),
+    testing::Values("ave", "max"),
+    dnnBackendsAndTargets(false, false)
 ));
-#endif // HAVE_CUDA
 
 struct Layer_GatherElements : public TestBaseWithParam<tuple<Backend, Target> >
 {
