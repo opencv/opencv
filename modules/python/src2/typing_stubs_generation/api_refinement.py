@@ -184,8 +184,12 @@ def make_dtype_preserving(*arg_names: str) -> Callable[[NamespaceNode, SymbolNam
                            for name in arg_names]
             found_arg_names.update(name for name, i in zip(arg_names, arg_indices)
                                    if i is not None)
-            if overload.return_type is None \
-                    or not _is_matlike(overload.return_type.type_node):
+            if overload.return_type is None:
+                continue
+            return_type_node = _refine_returned_array(
+                overload.return_type.type_node, array_node
+            )
+            if return_type_node is None:
                 continue
             if None in arg_indices:
                 continue
@@ -212,7 +216,7 @@ def make_dtype_preserving(*arg_names: str) -> Callable[[NamespaceNode, SymbolNam
                         overload.arguments[i].default_value
                     )
                 function.overloads.insert(idx, FunctionNode.Overload(
-                    arguments, FunctionNode.RetType(array_node)
+                    arguments, FunctionNode.RetType(return_type_node)
                 ))
                 idx += 1
 
@@ -224,6 +228,26 @@ def make_dtype_preserving(*arg_names: str) -> Callable[[NamespaceNode, SymbolNam
                 )
 
     return _make_dtype_preserving
+
+
+def _refine_returned_array(type_node: TypeNode,
+                           array_node: TypeNode) -> Optional[TypeNode]:
+    """Return the return type with the MatLike array replaced by array_node.
+
+    The returned array can be the return type itself or an item of a returned
+    tuple, e.g. tuple[Point, MatLike] of the FontFace putText overload.
+    Returns None if the return type has no MatLike array.
+    """
+    if _is_matlike(type_node):
+        return array_node
+    if isinstance(type_node, TupleTypeNode):
+        items = list(type_node.items)
+        matlike_indices = [i for i, item in enumerate(items) if _is_matlike(item)]
+        if matlike_indices:
+            for i in matlike_indices:
+                items[i] = array_node
+            return TupleTypeNode(type_node.ctype_name, items)
+    return None
 
 
 def convert_returned_scalar_to_tuple(root: NamespaceNode) -> None:

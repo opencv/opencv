@@ -50,7 +50,8 @@ _PREDEFINED_TYPES = (
     TypeVarTypeNode(
         "NumPyScalarT",
         constraints=("numpy.uint8", "numpy.int8", "numpy.uint16", "numpy.int16",
-                     "numpy.int32", "numpy.float16", "numpy.float32",
+                     "numpy.int32", "numpy.uint32", "numpy.uint64",
+                     "numpy.float16", "numpy.float32",
                      "numpy.float64",
                      "numpy.integer[_typing.Any] | numpy.floating[_typing.Any]")
     ),

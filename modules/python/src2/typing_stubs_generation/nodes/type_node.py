@@ -530,14 +530,13 @@ class TypeVarTypeNode(TypeNode):
     ```python
     TypeVarTypeNode("NumPyScalarT", constraints=("numpy.uint8", "numpy.float32"))
     ```
-    Constraints (or the bound) are written as strings, so they are never
+    Constraints are written as strings, so they are never
     evaluated in runtime.
     """
-    def __init__(self, ctype_name: str, bound: Optional[str] = None,
+    def __init__(self, ctype_name: str,
                  constraints: Sequence[str] = (),
                  required_modules: Tuple[str, ...] = ()) -> None:
         super().__init__(ctype_name, required_modules)
-        self.bound = bound
         self.constraints = tuple(constraints)
 
     @property
@@ -560,8 +559,6 @@ class TypeVarTypeNode(TypeNode):
     @property
     def definition(self) -> str:
         args = [f'"{c}"' for c in self.constraints]
-        if self.bound is not None:
-            args.append(f'bound="{self.bound}"')
         return f'_typing.TypeVar("{self.typename}"' + "".join(f", {a}" for a in args) + ")"
 
 
