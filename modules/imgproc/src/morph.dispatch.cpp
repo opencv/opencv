@@ -919,7 +919,7 @@ static bool ocl_morphOp(InputArray _src, OutputArray _dst, InputArray _kernel,
     _dst.create(src.size(), src.type());
     UMat dst = _dst.getUMat();
 
-    if (iterations == 1 && src.u != dst.u)
+    if (iterations == 1 && src.u != dst.u && (!haveExtraMat || extraMat.u != dst.u))
     {
         Size wholesize;
         Point ofs;
@@ -936,6 +936,9 @@ static bool ocl_morphOp(InputArray _src, OutputArray _dst, InputArray _kernel,
 
         return kernels[0].run(2, globalThreads, localThreads, false);
     }
+
+    if (haveExtraMat && extraMat.u == dst.u)
+        extraMat = extraMat.clone();
 
     for (int i = 0; i < iterations; i++)
     {
