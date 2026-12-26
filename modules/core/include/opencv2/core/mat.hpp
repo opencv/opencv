@@ -109,6 +109,7 @@ CV_EXPORTS std::string layoutToString(DataLayout layout);
 struct CV_EXPORTS_W_SIMPLE MatShape
 {
     enum {MAX_DIMS=10};
+    CV_WRAP_MAPPABLE(std::vector<int>)
 
     MatShape();
     explicit MatShape(size_t dims, const int* sizes=nullptr, DataLayout layout=DATA_LAYOUT_UNKNOWN, int C=0);
@@ -180,7 +181,7 @@ struct CV_EXPORTS_W_SIMPLE MatShape
 
     size_t total() const; // returns the total number of elements in the tensor (including padding elements, i.e. the method ignores 'C' in the case of block layout). Returns 1 for scalar tensors. Returns 0 for empty shapes.
 
-    std::vector<int> vec() const;
+    CV_WRAP std::vector<int> vec() const;
     std::string str() const;
 
     int dims;

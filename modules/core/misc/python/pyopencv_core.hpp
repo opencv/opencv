@@ -22,6 +22,18 @@ static PyObject* pycvMakeTypeCh(PyObject*, PyObject *value) {
     return PyInt_FromLong(CV_MAKETYPE(depth, channels));
 }
 
+static bool cv_mappable_to(const std::vector<int>& src, cv::MatShape& dst)
+{
+    if (src.size() > (size_t)cv::MatShape::MAX_DIMS)
+    {
+        failmsg("Expected MatShape with at most %d dimensions, got %llu",
+                (int)cv::MatShape::MAX_DIMS, (unsigned long long)src.size());
+        return false;
+    }
+    dst = cv::MatShape(src.size(), src.data());
+    return true;
+}
+
 #define CV_DLPACK_CAPSULE_NAME "dltensor"
 #define CV_DLPACK_USED_CAPSULE_NAME "used_dltensor"
 

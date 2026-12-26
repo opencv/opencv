@@ -1122,7 +1122,7 @@ class CppHeaderParser(object):
                 if not token:
                     block_head += " " + l
                     block_head = block_head.strip()
-                    if len(block_head) > 0 and block_head[-1] == ')' and block_head.startswith('CV_ENUM_FLAGS('):
+                    if len(block_head) > 0 and block_head[-1] == ')' and block_head.startswith(('CV_ENUM_FLAGS(', 'CV_WRAP_MAPPABLE(')):
                         l = ''
                         token = ';'
                     else:
