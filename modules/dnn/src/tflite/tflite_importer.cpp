@@ -47,7 +47,15 @@ private:
     Mat parseTensor(const Tensor& tensor);
 
     typedef void (TFLiteImporter::*TFLiteImporterNodeParser)(const Operator&, const std::string&, LayerParams&);
-    typedef std::map<std::string, TFLiteImporterNodeParser> DispatchMap;
+
+    // Parser of an operator and the input contract that validateOperatorInputs() checks before it.
+    struct DispatchEntry
+    {
+        TFLiteImporterNodeParser parser;
+        size_t minInputs;  // number of inputs the parser reads unconditionally
+        int optionalSlot;  // the only input that may be omitted (-1), or -1 if there is none
+    };
+    typedef std::map<std::string, DispatchEntry> DispatchMap;
 
     const DispatchMap dispatch;
     static DispatchMap buildDispatchMap();
@@ -84,6 +92,8 @@ private:
                         const std::string& name, const std::pair<int, int>& inpId, int dtype);
     int addFlattenLayer(int axis, int end_axis, const std::string& name, const std::pair<int, int>& inpId, int dtype);
     int addConstLayer(const Mat& data, const std::string& name);
+
+    void validateOperatorInputs(const Operator& op, const std::string& opcode, const DispatchEntry& entry) const;
 
     inline bool isInt8(const Operator& op);
     inline void getQuantParams(const Operator& op, float& inpScale, int& inpZero, float& outScale, int& outZero);
@@ -303,10 +313,13 @@ void TFLiteImporter::populateNet()
 
         try
         {
+            DispatchMap::const_iterator iter = dispatch.find(type);
+            if (iter == dispatch.end())
+                CV_Error(Error::StsNotImplemented, "Unsupported operator type " + type);
+
+            validateOperatorInputs(*op, type, iter->second);
+
             if (type == "DEQUANTIZE") {
-                CV_CheckGE(static_cast<size_t>(op_inputs->size()), size_t(1),
-                           "DNN/TFLite: DEQUANTIZE operator requires an input");
-                CV_CheckNE(op_inputs->Get(0), -1, "DNN/TFLite: DEQUANTIZE input must not be omitted");
                 // Convert from FP16 to FP32
                 Mat data = allTensors[op_inputs->Get(0)];
                 if (!data.empty()) {
@@ -320,11 +333,7 @@ void TFLiteImporter::populateNet()
                 }
             }
 
-            DispatchMap::const_iterator iter = dispatch.find(type);
-            if (iter == dispatch.end())
-                CV_Error(Error::StsNotImplemented, "Unsupported operator type " + type);
-
-            CALL_MEMBER_FN(*this, iter->second)(*op, type, layerParams);
+            CALL_MEMBER_FN(*this, iter->second.parser)(*op, type, layerParams);
         }
         catch (const cv::Exception& e)
         {
@@ -347,38 +356,126 @@ void TFLiteImporter::populateNet()
 
 TFLiteImporter::DispatchMap TFLiteImporter::buildDispatchMap()
 {
-    static DispatchMap dispatch;
-    if (!dispatch.empty())
-        return dispatch;
-
-    dispatch["CONV_2D"] = &TFLiteImporter::parseConvolution;
-    dispatch["DEPTHWISE_CONV_2D"] = &TFLiteImporter::parseDWConvolution;
-    dispatch["ADD"] = dispatch["MUL"] = dispatch["SUB"] =
-        dispatch["SQRT"] = dispatch["DIV"] = dispatch["NEG"] =
-        dispatch["RSQRT"] = dispatch["SQUARED_DIFFERENCE"] =
-        dispatch["MAXIMUM"] = dispatch["MINIMUM"]= &TFLiteImporter::parseEltwise;
-    dispatch["RELU"] = dispatch["PRELU"] = dispatch["HARD_SWISH"] =
-        dispatch["LOGISTIC"] = dispatch["LEAKY_RELU"] = &TFLiteImporter::parseActivation;
-    dispatch["MAX_POOL_2D"] = dispatch["AVERAGE_POOL_2D"] = &TFLiteImporter::parsePooling;
-    dispatch["MaxPoolingWithArgmax2D"] = &TFLiteImporter::parsePoolingWithArgmax;
-    dispatch["MaxUnpooling2D"] = &TFLiteImporter::parseUnpooling;
-    dispatch["PAD"] = &TFLiteImporter::parsePadding;
-    dispatch["RESHAPE"] = &TFLiteImporter::parseReshape;
-    dispatch["CONCATENATION"] = &TFLiteImporter::parseConcat;
-    dispatch["PACK"] = &TFLiteImporter::parsePack;
-    dispatch["RESIZE_BILINEAR"] = dispatch["RESIZE_NEAREST_NEIGHBOR"] = &TFLiteImporter::parseResize;
-    dispatch["Convolution2DTransposeBias"] = &TFLiteImporter::parseDeconvolution;
-    dispatch["QUANTIZE"] = &TFLiteImporter::parseQuantize;
-    dispatch["DEQUANTIZE"] = &TFLiteImporter::parseDequantize;
-    dispatch["SPLIT"] = &TFLiteImporter::parseSplit;
-    dispatch["FULLY_CONNECTED"] = &TFLiteImporter::parseFullyConnected;
-    dispatch["SOFTMAX"] = &TFLiteImporter::parseSoftmax;
-    dispatch["CAST"] = &TFLiteImporter::parseCast;
-    dispatch["TFLite_Detection_PostProcess"] = &TFLiteImporter::parseDetectionPostProcess;
-    dispatch["TRANSPOSE"] = &TFLiteImporter::parseTranspose;
-    dispatch["STRIDED_SLICE"] = &TFLiteImporter::parseStridedSlice;
-    dispatch["REDUCE_MAX"] = dispatch["MEAN"] = dispatch["SUM"] = &TFLiteImporter::parseReduce;
+    // {operator, {parser, minInputs, optionalSlot}}. The map is complete once initialized and is
+    // never modified, so concurrent imports can read it.
+    static const DispatchMap dispatch = {
+        {"CONV_2D", {&TFLiteImporter::parseConvolution, 2, 2}},
+        {"DEPTHWISE_CONV_2D", {&TFLiteImporter::parseDWConvolution, 2, 2}},
+        {"ADD", {&TFLiteImporter::parseEltwise, 2, -1}},
+        {"MUL", {&TFLiteImporter::parseEltwise, 2, -1}},
+        {"SUB", {&TFLiteImporter::parseEltwise, 2, -1}},
+        {"SQRT", {&TFLiteImporter::parseEltwise, 1, -1}},
+        {"DIV", {&TFLiteImporter::parseEltwise, 2, -1}},
+        {"NEG", {&TFLiteImporter::parseEltwise, 1, -1}},
+        {"RSQRT", {&TFLiteImporter::parseEltwise, 1, -1}},
+        {"SQUARED_DIFFERENCE", {&TFLiteImporter::parseEltwise, 2, -1}},
+        {"MAXIMUM", {&TFLiteImporter::parseEltwise, 2, -1}},
+        {"MINIMUM", {&TFLiteImporter::parseEltwise, 2, -1}},
+        {"RELU", {&TFLiteImporter::parseActivation, 1, -1}},
+        {"PRELU", {&TFLiteImporter::parseActivation, 2, -1}},
+        {"HARD_SWISH", {&TFLiteImporter::parseActivation, 1, -1}},
+        {"LOGISTIC", {&TFLiteImporter::parseActivation, 1, -1}},
+        {"LEAKY_RELU", {&TFLiteImporter::parseActivation, 1, -1}},
+        {"MAX_POOL_2D", {&TFLiteImporter::parsePooling, 1, -1}},
+        {"AVERAGE_POOL_2D", {&TFLiteImporter::parsePooling, 1, -1}},
+        {"MaxPoolingWithArgmax2D", {&TFLiteImporter::parsePoolingWithArgmax, 1, -1}},
+        {"MaxUnpooling2D", {&TFLiteImporter::parseUnpooling, 2, -1}},
+        {"PAD", {&TFLiteImporter::parsePadding, 2, -1}},
+        {"RESHAPE", {&TFLiteImporter::parseReshape, 1, 1}},
+        {"CONCATENATION", {&TFLiteImporter::parseConcat, 1, -1}},
+        {"PACK", {&TFLiteImporter::parsePack, 1, -1}},
+        {"RESIZE_BILINEAR", {&TFLiteImporter::parseResize, 2, -1}},
+        {"RESIZE_NEAREST_NEIGHBOR", {&TFLiteImporter::parseResize, 2, -1}},
+        {"Convolution2DTransposeBias", {&TFLiteImporter::parseDeconvolution, 2, 2}},
+        {"QUANTIZE", {&TFLiteImporter::parseQuantize, 1, -1}},
+        {"DEQUANTIZE", {&TFLiteImporter::parseDequantize, 1, -1}},
+        {"SPLIT", {&TFLiteImporter::parseSplit, 2, -1}},
+        {"FULLY_CONNECTED", {&TFLiteImporter::parseFullyConnected, 2, 2}},
+        {"SOFTMAX", {&TFLiteImporter::parseSoftmax, 1, -1}},
+        {"CAST", {&TFLiteImporter::parseCast, 1, -1}},
+        {"TFLite_Detection_PostProcess", {&TFLiteImporter::parseDetectionPostProcess, 3, -1}},
+        {"TRANSPOSE", {&TFLiteImporter::parseTranspose, 2, -1}},
+        {"STRIDED_SLICE", {&TFLiteImporter::parseStridedSlice, 4, -1}},
+        {"REDUCE_MAX", {&TFLiteImporter::parseReduce, 2, -1}},
+        {"MEAN", {&TFLiteImporter::parseReduce, 2, -1}},
+        {"SUM", {&TFLiteImporter::parseReduce, 2, -1}},
+    };
     return dispatch;
+}
+
+static void getScalarQuantParams(const Tensor* tensor, float& scale, int& zeroPoint,
+                                 const std::string& opcode, const char* role)
+{
+    CV_Assert(tensor);
+    const QuantizationParameters* quant = tensor->quantization();
+    if (!quant)
+    {
+        CV_Error(Error::StsError,
+                 cv::format("DNN/TFLite: %s %s tensor is missing quantization parameters",
+                            opcode.c_str(), role));
+    }
+    const auto* scales = quant->scale();
+    if (!scales)
+    {
+        CV_Error(Error::StsError,
+                 cv::format("DNN/TFLite: %s %s tensor is missing quantization scale",
+                            opcode.c_str(), role));
+    }
+    if (scales->size() != 1)
+    {
+        CV_Error(Error::StsError,
+                 cv::format("DNN/TFLite: %s %s tensor quantization scale must have 1 element",
+                            opcode.c_str(), role));
+    }
+    const auto* zeroPoints = quant->zero_point();
+    if (!zeroPoints)
+    {
+        CV_Error(Error::StsError,
+                 cv::format("DNN/TFLite: %s %s tensor is missing quantization zero_point",
+                            opcode.c_str(), role));
+    }
+    if (zeroPoints->size() != 1)
+    {
+        CV_Error(Error::StsError,
+                 cv::format("DNN/TFLite: %s %s tensor quantization zero_point must have 1 element",
+                            opcode.c_str(), role));
+    }
+    scale = scales->Get(0);
+    const int64_t zp = zeroPoints->Get(0);
+    if (zp < static_cast<int64_t>(std::numeric_limits<int>::min()) ||
+        zp > static_cast<int64_t>(std::numeric_limits<int>::max()))
+    {
+        CV_Error(Error::StsOutOfRange,
+                 cv::format("DNN/TFLite: %s %s tensor quantization zero_point out of int range",
+                            opcode.c_str(), role));
+    }
+    zeroPoint = static_cast<int>(zp);
+}
+
+void TFLiteImporter::validateOperatorInputs(const Operator& op, const std::string& opcode,
+                                            const DispatchEntry& entry) const {
+    // Checks the arity of an operator and that only its optional slot is omitted (-1), so that a
+    // parser may read inputs below minInputs without further checks. populateNet() has already
+    // rejected every other negative index and every index outside the tensor table.
+    const auto op_inputs = op.inputs();
+    CV_Assert(op_inputs);
+    const size_t numInputs = static_cast<size_t>(op_inputs->size());
+    if (numInputs < entry.minInputs) {
+        CV_Error(Error::StsError, cv::format("DNN/TFLite: %s operator requires at least %zu input(s)",
+                                             opcode.c_str(), entry.minInputs));
+    }
+    for (size_t i = 0; i < numInputs; ++i) {
+        const int idx = op_inputs->Get(static_cast<flatbuffers::uoffset_t>(i));
+        if (idx == -1 && entry.optionalSlot >= 0 && i == static_cast<size_t>(entry.optionalSlot))
+            continue;  // Omitted optional input
+        if (idx < 0) {
+            // Inputs below minInputs of an operator with an optional input are called "required"
+            // to tell them from it.
+            const bool required = entry.optionalSlot >= 0 && i < entry.minInputs;
+            CV_Error(Error::StsError, cv::format("DNN/TFLite: %s %sinput %zu must not be omitted",
+                                                 opcode.c_str(), required ? "required " : "", i));
+        }
+    }
 }
 
 void TFLiteImporter::addLayer(LayerParams& layerParams, const Operator& op) {
@@ -388,8 +485,8 @@ void TFLiteImporter::addLayer(LayerParams& layerParams, const Operator& op) {
     // Collect input blobs
     if (layerParams.blobs.empty()) {
         for (int idx : *op_inputs) {
-            if (layerIds.find(idx) != layerIds.end()) {
-                continue;  // Output from a different layer
+            if (idx < 0 || layerIds.find(idx) != layerIds.end()) {
+                continue;  // Omitted optional input or output from a different layer
             }
             Mat blob = allTensors[idx];
             layerParams.blobs.push_back(blob.u ? blob : blob.clone());  // some tensors are owned by OpenCV
@@ -423,8 +520,8 @@ void TFLiteImporter::addLayer(LayerParams& layerParams, const Operator& op) {
     int i = 0;
     std::vector<DataLayout> inpLayouts;
     for (int idx : *op_inputs) {
-        if (layerIds.find(idx) == layerIds.end()) {
-            continue;  // Const input
+        if (idx < 0 || layerIds.find(idx) == layerIds.end()) {
+            continue;  // Omitted optional input or const input
         }
         inpLayouts.push_back(layouts[idx]);
 
@@ -461,7 +558,8 @@ void TFLiteImporter::parseConvolution(const Operator& op, const std::string& opc
     layerParams.type = "Convolution";
 
     int inpId = op.inputs()->Get(0);
-    if (layouts[inpId] == DNN_LAYOUT_UNKNOWN && modelTensors->Get(inpId)->shape()->size() == 4)
+    const Tensor* inpTensor = modelTensors->Get(inpId);
+    if (layouts[inpId] == DNN_LAYOUT_UNKNOWN && inpTensor && inpTensor->shape() && inpTensor->shape()->size() == 4)
     {
         int permId = addPermuteLayer({0, 3, 1, 2}, layerParams.name + "/permute_input", layerIds[inpId], isInt8(op) ? CV_8S : CV_32F);  // NHWC -> NCHW
         layerIds[inpId] = std::make_pair(permId, 0);
@@ -478,6 +576,9 @@ void TFLiteImporter::parseConvolution(const Operator& op, const std::string& opc
     // Get filter size
     int filterIdx = op.inputs()->Get(1);
     Mat filter = allTensors[filterIdx];
+    if (filter.dims != 4 || filter.empty()) {
+        CV_Error(Error::StsError, "DNN/TFLite: convolution filter must be a non-empty 4D constant tensor");
+    }
     int oc = filter.size[0];
     int kh = filter.size[1];
     int kw = filter.size[2];
@@ -490,7 +591,7 @@ void TFLiteImporter::parseConvolution(const Operator& op, const std::string& opc
     // Fill convolutions blobs here because of two reasons:
     // 1. Kernel transposition
     // 2. Extra blob with kernel scales in case of INT8 mode
-    bool hasBias = op.inputs()->size() > 2;
+    bool hasBias = op.inputs()->size() > 2 && op.inputs()->Get(2) != -1;
     layerParams.blobs.resize(1 + (int)hasBias + (int)isInt8);
     if (hasBias) {
         Mat bias = allTensors[op.inputs()->Get(2)];
@@ -501,12 +602,18 @@ void TFLiteImporter::parseConvolution(const Operator& op, const std::string& opc
     transposeND(filter, {0, 3, 1, 2}, layerParams.blobs[0]);
 
     if (isInt8) {
+        CV_CheckTrue(hasBias, "DNN/TFLite: INT8 convolution requires a bias tensor");
         float inpScale, outScale;
         int inpZero, outZero;
         getQuantParams(op, inpScale, inpZero, outScale, outZero);
 
         layerParams.blobs[2] = Mat(oc, 1, CV_32F);
-        auto filterScales = modelTensors->Get(filterIdx)->quantization()->scale();
+        const Tensor* filterTensor = modelTensors->Get(filterIdx);
+        CV_Assert(filterTensor);
+        const QuantizationParameters* filterQuant = filterTensor->quantization();
+        CV_CheckTrue(filterQuant != nullptr, "DNN/TFLite: INT8 convolution filter is missing quantization parameters");
+        auto filterScales = filterQuant->scale();
+        CV_CheckTrue(filterScales != nullptr, "DNN/TFLite: INT8 convolution filter is missing quantization scale");
         if (filterScales->size() == 1) {
             layerParams.blobs[2].setTo(inpScale * filterScales->Get(0) / outScale);
         } else {
@@ -516,13 +623,11 @@ void TFLiteImporter::parseConvolution(const Operator& op, const std::string& opc
             }
         }
 
-        if (hasBias) {
-            Mat bias = layerParams.blobs[1].reshape(1, oc);
-            Mat weights_2d = layerParams.blobs[0].reshape(1, oc);
-            for (int i = 0; i < oc; i++)
-            {
-                bias.at<int>(i) -= inpZero * (cv::sum(weights_2d.row(i))[0]);
-            }
+        Mat bias = layerParams.blobs[1].reshape(1, oc);
+        Mat weights_2d = layerParams.blobs[0].reshape(1, oc);
+        for (int i = 0; i < oc; i++)
+        {
+            bias.at<int>(i) -= inpZero * (cv::sum(weights_2d.row(i))[0]);
         }
     }
     addLayer(layerParams, op);
@@ -541,6 +646,9 @@ void TFLiteImporter::parseDWConvolution(const Operator& op, const std::string& o
 
     int filterIdx = op.inputs()->Get(1);
     Mat filter = allTensors[filterIdx];
+    if (filter.dims != 4 || filter.empty()) {
+        CV_Error(Error::StsError, "DNN/TFLite: depthwise convolution filter must be a non-empty 4D constant tensor");
+    }
     int kh = filter.size[1];
     int kw = filter.size[2];
     int oc = filter.size[3];
@@ -554,7 +662,7 @@ void TFLiteImporter::parseDWConvolution(const Operator& op, const std::string& o
     // Fill convolutions blobs here because of two reasons:
     // 1. Kernel transposition
     // 2. Extra blob with kernel scales in case of INT8 mode
-    bool hasBias = op.inputs()->size() > 2;
+    bool hasBias = op.inputs()->size() > 2 && op.inputs()->Get(2) != -1;
     layerParams.blobs.resize(1 + (int)hasBias + (int)isInt8);
     if (hasBias) {
         Mat bias = allTensors[op.inputs()->Get(2)];
@@ -564,12 +672,18 @@ void TFLiteImporter::parseDWConvolution(const Operator& op, const std::string& o
     transposeND(filter, {3, 0, 1, 2}, layerParams.blobs[0]);
 
     if (isInt8) {
+        CV_CheckTrue(hasBias, "DNN/TFLite: INT8 depthwise convolution requires a bias tensor");
         float inpScale, outScale;
         int inpZero, outZero;
         getQuantParams(op, inpScale, inpZero, outScale, outZero);
 
         layerParams.blobs[2] = Mat(oc, 1, CV_32F);
-        auto filterScales = modelTensors->Get(filterIdx)->quantization()->scale();
+        const Tensor* filterTensor = modelTensors->Get(filterIdx);
+        CV_Assert(filterTensor);
+        const QuantizationParameters* filterQuant = filterTensor->quantization();
+        CV_CheckTrue(filterQuant != nullptr, "DNN/TFLite: INT8 depthwise convolution filter is missing quantization parameters");
+        auto filterScales = filterQuant->scale();
+        CV_CheckTrue(filterScales != nullptr, "DNN/TFLite: INT8 depthwise convolution filter is missing quantization scale");
         if (filterScales->size() == 1) {
             layerParams.blobs[2].setTo(inpScale * filterScales->Get(0) / outScale);
         } else {
@@ -579,13 +693,11 @@ void TFLiteImporter::parseDWConvolution(const Operator& op, const std::string& o
             }
         }
 
-        if (hasBias) {
-            Mat bias = layerParams.blobs[1].reshape(1, oc);
-            Mat weights_2d = layerParams.blobs[0].reshape(1, oc);
-            for (int i = 0; i < oc; i++)
-            {
-                bias.at<int>(i) -= inpZero * (cv::sum(weights_2d.row(i))[0]);
-            }
+        Mat bias = layerParams.blobs[1].reshape(1, oc);
+        Mat weights_2d = layerParams.blobs[0].reshape(1, oc);
+        for (int i = 0; i < oc; i++)
+        {
+            bias.at<int>(i) -= inpZero * (cv::sum(weights_2d.row(i))[0]);
         }
     }
     addLayer(layerParams, op);
@@ -620,23 +732,23 @@ void TFLiteImporter::parseEltwise(const Operator& op, const std::string& opcode,
     ActivationFunctionType activ = ActivationFunctionType_NONE;
     layerParams.type = isOpInt8 ? "Eltwise" : "NaryEltwise";
     if (opcode == "ADD") {
-        auto options = reinterpret_cast<const AddOptions*>(op.builtin_options());
-        activ = options->fused_activation_function();
+        if (auto options = op.builtin_options_as_AddOptions())
+            activ = options->fused_activation_function();
         layerParams.set("operation", "sum");
     }
     else if (opcode == "MUL") {
-        auto options = reinterpret_cast<const MulOptions*>(op.builtin_options());
-        activ = options->fused_activation_function();
+        if (auto options = op.builtin_options_as_MulOptions())
+            activ = options->fused_activation_function();
         layerParams.set("operation", "mul");
     }
     else if (opcode == "DIV") {
-        auto options = reinterpret_cast<const DivOptions*>(op.builtin_options());
-        activ = options->fused_activation_function();
+        if (auto options = op.builtin_options_as_DivOptions())
+            activ = options->fused_activation_function();
         layerParams.set("operation", "div");
     }
     else if (opcode == "SUB" && !isOpInt8) {
-        auto options = reinterpret_cast<const SubOptions*>(op.builtin_options());
-        activ = options->fused_activation_function();
+        if (auto options = op.builtin_options_as_SubOptions())
+            activ = options->fused_activation_function();
         layerParams.set("operation", "sub");
     }
     else if (opcode == "NEG") {
@@ -663,18 +775,24 @@ void TFLiteImporter::parseEltwise(const Operator& op, const std::string& opcode,
 
     if (isOpInt8) {
         const Tensor* out = modelTensors->Get(op.outputs()->Get(0));
-        float outScale = out->quantization()->scale()->Get(0);
-        int outZero = out->quantization()->zero_point()->Get(0);
+        float outScale = 0.0f;
+        int outZero = 0;
+        getScalarQuantParams(out, outScale, outZero, opcode, "output");
+        if (outScale == 0.0f) {
+            CV_Error(Error::StsError, cv::format("DNN/TFLite: %s output quantization scale must be non-zero",
+                                                 opcode.c_str()));
+        }
 
         const size_t numInps = op.inputs()->size();
         std::vector<float> inputScales(numInps);
         std::vector<int> inputZeros(numInps);
         std::vector<float> coeffs(numInps);
-        float offset = outZero;
-        for (int i = 0; i < numInps; ++i) {
-            const Tensor* inp = modelTensors->Get(op.inputs()->Get(i));
-            float inpScale = inp->quantization()->scale()->Get(0);
-            int inpZero = inp->quantization()->zero_point()->Get(0);
+        float offset = static_cast<float>(outZero);
+        for (size_t i = 0; i < numInps; ++i) {
+            const Tensor* inp = modelTensors->Get(op.inputs()->Get(static_cast<flatbuffers::uoffset_t>(i)));
+            float inpScale = 0.0f;
+            int inpZero = 0;
+            getScalarQuantParams(inp, inpScale, inpZero, opcode, "input");
             inputScales[i] = inpScale;
             inputZeros[i] = inpZero;
             coeffs[i] = inpScale / outScale;
@@ -690,15 +808,20 @@ void TFLiteImporter::parseEltwise(const Operator& op, const std::string& opcode,
     }
 
     // Force all inputs to be in graph, not as blobs
+    const int firstInputIdx = op.inputs()->Get(0);
     for (int idx : *op.inputs()) {
         if (layerIds.find(idx) != layerIds.end()) {
             continue;  // Output from a different layer
         }
         Mat blob = allTensors[idx];
-        if (layouts[op.inputs()->Get(0)] == DNN_LAYOUT_NHWC && blob.dims == 1) {
+        if (layouts[firstInputIdx] == DNN_LAYOUT_NHWC && blob.dims == 1) {
             blob = blob.reshape(1, {1, (int)blob.total(), 1, 1});
         }
-        int constId = addConstLayer(blob, modelTensors->Get(idx)->name()->str());
+        const Tensor* tensor = modelTensors->Get(idx);
+        CV_Assert(tensor);
+        const auto tensorName = tensor->name();
+        CV_Assert(tensorName);
+        int constId = addConstLayer(blob, tensorName->str());
         layerIds[idx] = std::make_pair(constId, 0);
     }
 
@@ -793,15 +916,17 @@ void TFLiteImporter::parseUnpooling(const Operator& op, const std::string& opcod
 }
 
 void TFLiteImporter::parseReshape(const Operator& op, const std::string& opcode, LayerParams& layerParams) {
-    DataLayout inpLayout = layouts[op.inputs()->Get(0)];
+    const int inpIdx = op.inputs()->Get(0);
+    DataLayout inpLayout = layouts[inpIdx];
 
     layerParams.type = "Reshape";
     std::vector<int> shape;
-    if (op.inputs()->size() > 1) {
+    if (op.inputs()->size() > 1 && op.inputs()->Get(1) != -1) {
         shape = allTensors[op.inputs()->Get(1)];
     } else {
         auto options = op.builtin_options_as_ReshapeOptions();
         CV_Assert(options);
+        CV_Assert(options->new_shape());
         shape.assign(options->new_shape()->begin(), options->new_shape()->end());
     }
 
@@ -814,9 +939,9 @@ void TFLiteImporter::parseReshape(const Operator& op, const std::string& opcode,
             // Permute to NCHW entire data and reshape to given a shape
             std::vector<int> order = {0, 2, 3, 1};
             const std::string name = layerParams.name + "/permute";
-            auto inpId = layerIds[op.inputs()->Get(0)];
+            auto inpId = layerIds[inpIdx];
             int permId = addPermuteLayer(order, name, inpId, isInt8(op) ? CV_8S : CV_32F);  // NCHW -> NHWC
-            layerIds[op.inputs()->Get(0)] = std::make_pair(permId, 0);
+            layerIds[inpIdx] = std::make_pair(permId, 0);
             layouts[op.outputs()->Get(0)] = DNN_LAYOUT_NCHW;
         }
     }
@@ -855,7 +980,11 @@ void TFLiteImporter::parseConcat(const Operator& op, const std::string& opcode, 
             transposeND(blob, {0, 3, 1, 2}, nchwBlob);
             blob = nchwBlob;
         }
-        int constId = addConstLayer(blob, modelTensors->Get(idx)->name()->str());
+        const Tensor* tensor = modelTensors->Get(idx);
+        CV_Assert(tensor);
+        const auto tensorName = tensor->name();
+        CV_Assert(tensorName);
+        int constId = addConstLayer(blob, tensorName->str());
         layerIds[idx] = std::make_pair(constId, 0);
     }
     addLayer(layerParams, op);
@@ -880,13 +1009,19 @@ void TFLiteImporter::parsePack(const Operator& op, const std::string& opcode, La
     std::map<int, std::pair<int, int> > originLayerIds;
     for (int inp : op_inputs) {
         auto inpId = layerIds[inp];
-        int dims = modelTensors->Get(inp)->shape()->size();
+        const Tensor* inpTensor = modelTensors->Get(inp);
+        CV_Assert(inpTensor);
+        const auto inpShape = inpTensor->shape();
+        CV_Assert(inpShape);
+        const auto inpName = inpTensor->name();
+        CV_Assert(inpName);
+        int dims = inpShape->size();
 
         std::vector<int> shape{1, -1};
         if (axis == dims) {
             std::swap(shape[0], shape[1]);
         }
-        const auto name = modelTensors->Get(inp)->name()->str() + "/reshape";
+        const auto name = inpName->str() + "/reshape";
         int reshapeId = addReshapeLayer(shape, axis == dims ? dims - 1 : axis, 1,
                                         name, inpId, isInt8(op) ? CV_8S : CV_32F);
 
@@ -1057,6 +1192,9 @@ void TFLiteImporter::parseDeconvolution(const Operator& op, const std::string& o
     // Get filter size
     int filterIdx = op.inputs()->Get(1);
     Mat filter = allTensors[filterIdx];
+    if (filter.dims != 4 || filter.empty()) {
+        CV_Error(Error::StsError, "DNN/TFLite: deconvolution filter must be a non-empty 4D constant tensor");
+    }
     int oc = filter.size[0];
     int kh = filter.size[1];
     int kw = filter.size[2];
@@ -1388,6 +1526,7 @@ bool TFLiteImporter::isInt8(const Operator& op) {
 void TFLiteImporter::getQuantParams(const Operator& op, float& inpScale, int& inpZero, float& outScale, int& outZero) {
     const Tensor* inp = modelTensors->Get(op.inputs()->Get(0));
     const Tensor* out = modelTensors->Get(op.outputs()->Get(0));
+    CV_Assert(inp && out);
     inpScale = outScale = inpZero = outZero = 0;
     if (inp->quantization()) {
         if (inp->quantization()->scale()) {
