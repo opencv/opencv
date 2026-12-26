@@ -1563,7 +1563,7 @@ double cv::threshold( InputArray _src, OutputArray _dst, double thresh, double m
             {
                 int v = type == THRESH_BINARY ? (ithresh >= SHRT_MAX ? 0 : imaxval) :
                 type == THRESH_BINARY_INV ? (ithresh >= SHRT_MAX ? imaxval : 0) :
-                /*type == THRESH_TRUNC ? imaxval :*/ 0;
+                type == THRESH_TRUNC ? imaxval : 0;
                 dst.setTo(v);
             }
             else
@@ -1714,7 +1714,7 @@ double cv::thresholdWithMask( InputArray _src, InputOutputArray _dst, InputArray
             {
                 int v = type == THRESH_BINARY ? (ithresh >= SHRT_MAX ? 0 : imaxval) :
                 type == THRESH_BINARY_INV ? (ithresh >= SHRT_MAX ? imaxval : 0) :
-                /*type == THRESH_TRUNC ? imaxval :*/ 0;
+                type == THRESH_TRUNC ? imaxval : 0;
                 dst.setTo(v, mask);
             }
             else
