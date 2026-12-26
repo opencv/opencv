@@ -108,7 +108,12 @@ public:
         c[0] = -b[29]*b[20]*b[12]+b[29]*b[7]*b[25]+b[16]*b[33]*b[12]-b[16]*b[7]*b[38]+b[3]*b[20]*b[38]-b[3]*b[25]*b[33];
 
         std::vector<Complex<double> > roots;
-        solvePoly(coeffs, roots);
+        // The polynomial vanishes for degenerate samples, e.g. when the camera did not move
+        // or points repeat. Every z is a root then, so use z = 0.
+        if (norm(coeffs.colRange(1, coeffs.cols), NORM_INF) <= DBL_EPSILON)
+            roots.push_back(Complex<double>(0, 0));
+        else
+            solvePoly(coeffs, roots);
 
         std::vector<double> xs, ys, zs;
         int count = 0;

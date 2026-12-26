@@ -492,5 +492,31 @@ TEST(Geometry_SampsonDistance, invalid_inputs)
     EXPECT_THROW(cv::sampsonDistance(pt3d, pts_2x3, F), cv::Exception);
 }
 
+TEST(Calib3d_FindEssentialMat, still_camera)
+{
+    const Matx33d K(500, 0, 320, 0, 500, 240, 0, 0, 1);
+    const int methods[] = { RANSAC, LMEDS };
+    std::vector<Point2f> pts(60);
+    RNG& rng = theRNG();
+    for (Point2f& p : pts)
+        p = Point2f(rng.uniform(0.f, 640.f), rng.uniform(0.f, 480.f));
+
+    for (int method : methods)
+    {
+        SCOPED_TRACE(method);
+        Mat E, mask;
+        ASSERT_NO_THROW(E = findEssentialMat(pts, pts, K, method, 0.999, 1.0, 1000, mask));
+        ASSERT_EQ(Size(3, 3), E.size());
+        EXPECT_EQ((int)pts.size(), countNonZero(mask));
+
+        // Without rotation E = [t]x, and points that did not move fit any t
+        EXPECT_LE(cvtest::norm(E, Mat(-E.t()), NORM_INF), 1e-9);
+        Mat w;
+        SVD::compute(E, w);
+        EXPECT_NEAR(w.at<double>(0), w.at<double>(1), 1e-9);
+        EXPECT_NEAR(w.at<double>(2), 0, 1e-9);
+    }
+}
+
 }} // namespace
 /* End of file. */
