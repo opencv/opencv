@@ -4146,6 +4146,12 @@ TEST_P(Test_ONNX_layers, Resize1D) {
     testONNXModels("resize_1d_linear");
 }
 
+TEST_P(Test_ONNX_layers, Resize1DAfterConv1d) {
+    // Conv1d followed by a rank-3 Resize with constant scales [1, 1, 2] and antialias.
+    // The Conv1d output can be in block layout, so this checks the 1-D Resize on that input.
+    testONNXModels("resize_1d_after_conv1d");
+}
+
 TEST_P(Test_ONNX_layers, MatMulAddFusion) {
     // New-engine CUDA MatMul/GEMM does not yet cover this fused variant; skip for now.
     if (backend == DNN_BACKEND_CUDA)

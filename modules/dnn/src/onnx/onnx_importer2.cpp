@@ -2241,6 +2241,34 @@ Arg ONNXImporter2::resolveConstThroughIdentity(Arg arg)
     return arg;
 }
 
+// Rank-3 Resize drops the ROI input, so tf_crop_and_resize with a non-constant ROI is rejected.
+static void checkRank3ResizeROI(const LayerParams& layerParams)
+{
+    CV_CheckFalse(layerParams.get<bool>("dynamic_roi", false),
+                  "ONNX/Resize: tf_crop_and_resize with a non-constant ROI is not supported for rank-3 input");
+}
+
+// Three constant scales of Resize describe a rank-3 NCW input only if no "axes" attribute
+// selects a subset of the axes (opset 18) and the input rank, when the model declares it, is 3.
+static bool isFullRankNCWScales(const LayerParams& layerParams, const Net::Impl* netimpl, const Arg& input)
+{
+    if (layerParams.has("axes"))
+    {
+        const DictValue& axes = layerParams.get("axes");
+        if (axes.size() != 3)
+            return false;
+        for (int i = 0; i < 3; i++)
+        {
+            const int axis = axes.get<int>(i);
+            if (axis < -3 || axis >= 3 || normalize_axis(axis, 3) != i)
+                return false;
+        }
+    }
+    // Unknown rank (-1) is accepted only without "axes": three scales without "axes" imply rank 3.
+    const int rank = netimpl->args.at(input.idx).shape.dims;
+    return rank == 3 || (rank < 0 && !layerParams.has("axes"));
+}
+
 void ONNXImporter2::parseResize2(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
 {
     int ninputs = node_proto.input_size();
@@ -2315,6 +2343,17 @@ void ONNXImporter2::parseResize2(LayerParams& layerParams, const opencv_onnx::No
         layerParams.set("zoom_factor_x", scales.at<float>(3));
         ninputs = 1;
     }
+    else if (scales.total() == 3 && isFullRankNCWScales(layerParams, netimpl, node_inputs[0]))  // rank-3 NCW: 1-D resize of the W axis (Resize2 folds a unit H axis)
+    {
+        CV_CheckEQ(scales.type(), CV_32F, "Scales should have 32F type");
+        CV_CheckEQ(scales.at<float>(0), 1.f, "ONNX/Resize: scaling of the N axis is not supported");
+        CV_CheckEQ(scales.at<float>(1), 1.f, "ONNX/Resize: scaling of the C axis is not supported");
+        checkRank3ResizeROI(layerParams);
+        layerParams.set("zoom_factor_y", 1.f);
+        layerParams.set("zoom_factor_x", scales.at<float>(2));
+        layerParams.set("is_1d", true);
+        ninputs = 1;
+    }
     else if (ninputs >= 4)  // opset-11 [x, roi, scales, sizes] or opset-13: input = [X, "", "", sizes]
     {
         Arg sizesArg = node_inputs[3];
@@ -2339,8 +2378,10 @@ void ONNXImporter2::parseResize2(LayerParams& layerParams, const opencv_onnx::No
             }
             else  // rank-3 NCW: 1-D resize of the W axis (Resize2 folds a unit H axis)
             {
+                checkRank3ResizeROI(layerParams);
                 layerParams.set("width", shapes.at<int>(2));
                 layerParams.set("height", 1);
+                layerParams.set("is_1d", true);
             }
             ninputs = 1;
         }
