@@ -4278,6 +4278,8 @@ namespace fisheye
 
     /** @brief Estimates new camera intrinsic matrix for undistortion or rectification.
 
+    The function throws cv::Exception with code cv::Error::StsOutOfRange if neither image axis has two.
+
     @param K Camera intrinsic matrix \f$\cameramatrix{K}\f$.
     @param image_size Size of the image
     @param D Input vector of distortion coefficients \f$\distcoeffsfisheye\f$.
@@ -4288,7 +4290,6 @@ namespace fisheye
     length. Balance is in range of [0, 1].
     @param new_size the new size
     @param fov_scale Divisor for new focal length.
-    @throws cv::Exception with code cv::Error::StsOutOfRange if neither image axis has two
     valid undistorted edge midpoints.
      */
     CV_EXPORTS_W void estimateNewCameraMatrixForUndistortRectify(InputArray K, InputArray D, const Size &image_size, InputArray R,
