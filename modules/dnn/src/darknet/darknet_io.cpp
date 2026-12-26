@@ -69,8 +69,14 @@
 #include "../precomp.hpp"
 #include <opencv2/dnn/shape_utils.hpp>
 
+#include <cerrno>
+#include <cfloat>
+#include <climits>
+#include <cmath>
+#include <cstdlib>
 #include <iostream>
 #include <fstream>
+#include <istream>
 #include <sstream>
 
 #include "darknet_io.hpp"
@@ -372,7 +378,7 @@ namespace cv {
                     fused_layer_names.push_back(last_layer);
                 }
 
-                void setConcat(int number_of_inputs, int *input_indexes)
+                void setConcat(const std::vector<std::string>& bottom_names)
                 {
                     cv::dnn::LayerParams concat_param;
                     concat_param.name = "Concat-name";
@@ -385,14 +391,22 @@ namespace cv {
                     lp.layer_name = layer_name;
                     lp.layer_type = concat_param.type;
                     lp.layerParams = concat_param;
-                    for (int i = 0; i < number_of_inputs; ++i)
-                        lp.bottom_indexes.push_back(fused_layer_names.at(input_indexes[i]));
+                    lp.bottom_indexes = bottom_names;
 
                     last_layer = layer_name;
                     net->layers.push_back(lp);
 
                     layer_id++;
                     fused_layer_names.push_back(last_layer);
+                }
+
+                void setConcat(int number_of_inputs, int *input_indexes)
+                {
+                    std::vector<std::string> bottom_names;
+                    bottom_names.reserve(number_of_inputs);
+                    for (int i = 0; i < number_of_inputs; ++i)
+                        bottom_names.push_back(fused_layer_names.at(input_indexes[i]));
+                    setConcat(bottom_names);
                 }
 
                 void setIdentity(int bottom_index)
@@ -416,7 +430,7 @@ namespace cv {
                     fused_layer_names.push_back(last_layer);
                 }
 
-                void setSlice(int input_index, int split_size, int group_id)
+                std::string setSlice(int input_index, int split_size, int group_id, bool isDarknetLayer = true)
                 {
                     int begin[] = {0, split_size * group_id, 0, 0};
                     cv::dnn::DictValue paramBegin = cv::dnn::DictValue::arrayInt(begin, 4);
@@ -435,7 +449,9 @@ namespace cv {
 
                     layer_id++;
                     last_layer = lp.layer_name;
-                    fused_layer_names.push_back(last_layer);
+                    if (isDarknetLayer)
+                        fused_layer_names.push_back(last_layer);
+                    return lp.layer_name;
                 }
 
                 void setReorg(int stride)
@@ -661,6 +677,48 @@ namespace cv {
                 return dst;
             }
 
+            // Darknet accepts a numeric prefix in each comma-separated field.
+            static bool parseNumber(const char* token, int& value)
+            {
+                char* end;
+                errno = 0;
+                const long number = std::strtol(token, &end, 10);
+                if (end == token || errno == ERANGE || number < INT_MIN || number > INT_MAX)
+                    return false;
+                value = static_cast<int>(number);
+                return true;
+            }
+
+            static bool parseNumber(const char* token, float& value)
+            {
+                char* end;
+                errno = 0;
+                double number = std::strtod(token, &end);
+                bool parsed = end != token;
+                int parseErrno = errno;
+                if (*end == '.')
+                {
+                    // Same retry as FileStorage::Impl::strtod() in core persistence.cpp:
+                    // a comma-decimal LC_NUMERIC stops at '.', so parse again with ','.
+                    std::string retry(token);
+                    const size_t dot = end - token;
+                    retry[dot] = ',';
+                    char* retryEnd;
+                    errno = 0;
+                    const double retryNumber = std::strtod(retry.c_str(), &retryEnd);
+                    if (retryEnd > retry.c_str() + dot)
+                    {
+                        number = retryNumber;
+                        parsed = true;
+                        parseErrno = errno;
+                    }
+                }
+                if (!parsed || parseErrno == ERANGE || !std::isfinite(number) || std::fabs(number) > FLT_MAX)
+                    return false;
+                value = static_cast<float>(number);
+                return number == 0 || value != 0;
+            }
+
             template<typename T>
             std::vector<T> getNumbers(const std::string &src)
             {
@@ -668,12 +726,56 @@ namespace cv {
                 std::stringstream ss(src);
 
                 for (std::string str; std::getline(ss, str, ',');) {
-                    std::stringstream line(str);
                     T val;
-                    line >> val;
+                    if (!parseNumber(str.c_str(), val))
+                        CV_Error(cv::Error::StsParseError, "Invalid numeric value in list: " + src);
                     dst.push_back(val);
                 }
                 return dst;
+            }
+
+            static int getFromLayer(const std::map<std::string, std::string>& params,
+                                    int layers_counter)
+            {
+                const std::string value = getParam<std::string>(params, "from", "");
+                const std::vector<int> indices = getNumbers<int>(value);
+                if (indices.size() != 1)
+                    CV_Error(Error::StsParseError, "Invalid 'from' layer index: " + value);
+
+                int from = indices[0];
+                if (from < 0)
+                    from += layers_counter;
+                if (from < 0 || from >= layers_counter)
+                    CV_Error(Error::StsParseError, "'from' layer index is out of range: " + value);
+                return from;
+            }
+
+            static void updateSpatialShape(MatShape& shape, int kernel_size,
+                                           int stride, int64_t total_padding)
+            {
+                const int64_t outHeight =
+                    (static_cast<int64_t>(shape[1]) - kernel_size + total_padding) / stride + 1;
+                const int64_t outWidth =
+                    (static_cast<int64_t>(shape[2]) - kernel_size + total_padding) / stride + 1;
+                CV_Assert(outHeight > 0 && outHeight <= INT_MAX && outWidth > 0 && outWidth <= INT_MAX);
+                shape[1] = static_cast<int>(outHeight);
+                shape[2] = static_cast<int>(outWidth);
+            }
+
+            // total() multiplies in int. Checking the product after each step keeps it
+            // below INT_MAX * INT_MAX, so the 64-bit product cannot overflow either.
+            static int getCheckedTotal(const MatShape& shape)
+            {
+                int64_t elems = 1;
+                for (size_t i = 0; i < shape.size(); ++i)
+                {
+                    if (shape[i] < 0)
+                        CV_Error(Error::StsParseError, "Negative layer dimension");
+                    elems *= shape[i];
+                    if (elems > INT_MAX)
+                        CV_Error(Error::StsParseError, "Layer size does not fit int");
+                }
+                return static_cast<int>(elems);
             }
 
             bool ReadDarknetFromCfgStream(std::istream &ifile, NetParameter *net)
@@ -719,8 +821,9 @@ namespace cv {
                     }
                 }
 
-                std::string anchors = net->layers_cfg[net->layers_cfg.size() - 1]["anchors"];
-                std::vector<float> vec = getNumbers<float>(anchors);
+                if (net->layers_cfg.empty())
+                    CV_Error(cv::Error::StsParseError, "Darknet cfg has no layers");
+
                 std::map<std::string, std::string> &net_params = net->net_cfg;
                 net->width = getParam(net_params, "width", 416);
                 net->height = getParam(net_params, "height", 416);
@@ -732,6 +835,8 @@ namespace cv {
                 tensor_shape[1] = net->height;
                 tensor_shape[2] = net->width;
                 net->out_channels_vec.resize(net->layers_cfg.size());
+                net->out_height_vec.resize(net->layers_cfg.size());
+                net->out_width_vec.resize(net->layers_cfg.size());
 
                 layers_counter = -1;
 
@@ -763,14 +868,13 @@ namespace cv {
                         CV_Assert(stride > 0);
                         CV_Assert(kernel_size > 0 && filters > 0);
                         CV_Assert(tensor_shape[0] > 0);
-                        CV_Assert(tensor_shape[0] % groups == 0);
+                        CV_Assert(groups > 0 && tensor_shape[0] % groups == 0);
 
                         setParams.setConvolution(kernel_size, padding, stride, filters, tensor_shape[0],
                             groups, batch_normalize);
 
                         tensor_shape[0] = filters;
-                        tensor_shape[1] = (tensor_shape[1] - kernel_size + 2 * padding) / stride + 1;
-                        tensor_shape[2] = (tensor_shape[2] - kernel_size + 2 * padding) / stride + 1;
+                        updateSpatialShape(tensor_shape, kernel_size, stride, int64_t(2) * padding);
                     }
                     else if (layer_type == "connected")
                     {
@@ -781,8 +885,7 @@ namespace cv {
 
                         setParams.setFullyConnected(output, batch_normalize);
 
-                        if(layers_counter && tensor_shape[1] > 1)
-                            net->out_channels_vec[layers_counter-1] = total(tensor_shape);
+                        (void)getCheckedTotal(tensor_shape);
 
                         tensor_shape[0] = output;
                         tensor_shape[1] = 1;
@@ -792,14 +895,14 @@ namespace cv {
                     {
                         int kernel_size = getParam<int>(layer_params, "size", 2);
                         int stride = getParam<int>(layer_params, "stride", 2);
+                        CV_Assert(kernel_size > 0);
                         int padding = getParam<int>(layer_params, "padding", kernel_size - 1);
                         // Cannot divide 0
                         CV_Assert(stride > 0);
 
                         setParams.setMaxpool(kernel_size, padding, stride);
 
-                        tensor_shape[1] = (tensor_shape[1] - kernel_size + padding) / stride + 1;
-                        tensor_shape[2] = (tensor_shape[2] - kernel_size + padding) / stride + 1;
+                        updateSpatialShape(tensor_shape, kernel_size, stride, padding);
                     }
                     else if (layer_type == "avgpool")
                     {
@@ -832,35 +935,67 @@ namespace cv {
                         std::string bottom_layers = getParam<std::string>(layer_params, "layers", "");
                         CV_Assert(!bottom_layers.empty());
                         int groups = getParam<int>(layer_params, "groups", 1);
+                        if (groups <= 0)
+                            CV_Error(Error::StsParseError, cv::format("Route layer groups must be positive: %d", groups));
                         std::vector<int> layers_vec = getNumbers<int>(bottom_layers);
 
-                        tensor_shape[0] = 0;
                         for (size_t k = 0; k < layers_vec.size(); ++k) {
                             layers_vec[k] = layers_vec[k] >= 0 ? layers_vec[k] : (layers_vec[k] + layers_counter);
-                            CV_Assert(layers_vec[k] >= 0 && static_cast<size_t>(layers_vec[k]) < net->out_channels_vec.size());
-                            tensor_shape[0] += net->out_channels_vec[layers_vec[k]];
+                            // only the layers before this route exist when it is built
+                            if (layers_vec[k] < 0 || layers_vec[k] >= layers_counter)
+                                CV_Error(Error::StsParseError, "Route layer index is out of range: " + bottom_layers);
                         }
+                        // As in Darknet, the route output takes its height and width from the first routed layer
+                        tensor_shape[1] = net->out_height_vec[layers_vec[0]];
+                        tensor_shape[2] = net->out_width_vec[layers_vec[0]];
 
+                        tensor_shape[0] = 0;
                         if (groups > 1)
                         {
                             int group_id = getParam<int>(layer_params, "group_id", 0);
-                            tensor_shape[0] /= groups;
-                            int split_size = tensor_shape[0] / layers_vec.size();
+                            if (group_id < 0 || group_id >= groups)
+                                CV_Error(Error::StsParseError,
+                                    cv::format("Route layer group_id (%d) is out of range for groups (%d)", group_id, groups));
+
+                            // As in Darknet make_route_layer / forward_route_layer, slice each input
+                            // from its own channel count and record the concatenated slice width.
+                            std::vector<int> slice_sizes;
+                            slice_sizes.reserve(layers_vec.size());
                             for (size_t k = 0; k < layers_vec.size(); ++k)
-                                setParams.setSlice(layers_vec[k], split_size, group_id);
-
-                            if (layers_vec.size() > 1)
                             {
-                                // layer ids in layers_vec - inputs of Slice layers
-                                // after adding offset to layers_vec: layer ids - outputs of Slice layers
-                                for (size_t k = 0; k < layers_vec.size(); ++k)
-                                    layers_vec[k] += layers_vec.size();
+                                const int src_channels = net->out_channels_vec[layers_vec[k]];
+                                if (src_channels % groups != 0)
+                                    CV_Error(Error::StsParseError,
+                                        cv::format("Route layer input channels (%d) must be a positive multiple of groups (%d)",
+                                                   src_channels, groups));
+                                const int src_slice = src_channels / groups;
+                                if (tensor_shape[0] > INT_MAX - src_slice)
+                                    CV_Error(Error::StsParseError, "Route layer output channels overflow int range");
+                                tensor_shape[0] += src_slice;
+                                slice_sizes.push_back(src_slice);
+                            }
 
-                                setParams.setConcat(layers_vec.size(), layers_vec.data());
+                            if (layers_vec.size() == 1)
+                            {
+                                setParams.setSlice(layers_vec[0], slice_sizes[0], group_id, true);
+                            }
+                            else
+                            {
+                                std::vector<std::string> slice_names;
+                                slice_names.reserve(layers_vec.size());
+                                for (size_t k = 0; k < layers_vec.size(); ++k)
+                                    slice_names.push_back(setParams.setSlice(layers_vec[k], slice_sizes[k], group_id, false));
+                                setParams.setConcat(slice_names);
                             }
                         }
                         else
                         {
+                            for (size_t k = 0; k < layers_vec.size(); ++k)
+                            {
+                                const int outChannels = net->out_channels_vec[layers_vec[k]];
+                                CV_Assert(tensor_shape[0] <= INT_MAX - outChannels);
+                                tensor_shape[0] += outChannels;
+                            }
                             if (layers_vec.size() == 1)
                                 setParams.setIdentity(layers_vec.at(0));
                             else
@@ -869,16 +1004,24 @@ namespace cv {
                     }
                     else if (layer_type == "dropout" || layer_type == "cost")
                     {
+                        // Both only forward the output of the preceding layer, so neither can be the first layer
+                        if (layers_counter == 0)
+                            CV_Error(Error::StsParseError, "'" + layer_type + "' layer cannot be the first layer of a Darknet model");
                         setParams.setIdentity(layers_counter-1);
                     }
                     else if (layer_type == "reorg")
                     {
                         int stride = getParam<int>(layer_params, "stride", 2);
                         // Cannot divide 0
-                        CV_Assert(stride > 0);
-                        tensor_shape[0] = tensor_shape[0] * (stride * stride);
-                        tensor_shape[1] = tensor_shape[1] / stride;
-                        tensor_shape[2] = tensor_shape[2] / stride;
+                        CV_Assert(stride > 0 && stride <= INT_MAX / stride);
+                        const int strideSquared = stride * stride;
+                        CV_Assert(tensor_shape[0] > 0 && tensor_shape[0] <= INT_MAX / strideSquared);
+                        const int outHeight = tensor_shape[1] / stride;
+                        const int outWidth = tensor_shape[2] / stride;
+                        CV_Assert(outHeight > 0 && outWidth > 0);
+                        tensor_shape[0] *= strideSquared;
+                        tensor_shape[1] = outHeight;
+                        tensor_shape[2] = outWidth;
 
                         setParams.setReorg(stride);
                     }
@@ -896,43 +1039,39 @@ namespace cv {
                         CV_Assert(!anchors_values.empty());
                         std::vector<float> anchors_vec = getNumbers<float>(anchors_values);
 
-                        CV_Assert(classes > 0 && num_of_anchors > 0 && (num_of_anchors * 2) == anchors_vec.size());
+                        CV_Assert(classes > 0 && num_of_anchors > 0 && num_of_anchors <= INT_MAX / 2 && (num_of_anchors * 2) == anchors_vec.size());
 
                         setParams.setPermute(false);
                         setParams.setRegion(thresh, coords, classes, num_of_anchors, classfix, softmax, softmax_tree, anchors_vec.data());
                     }
                     else if (layer_type == "shortcut")
                     {
-                        std::string bottom_layer = getParam<std::string>(layer_params, "from", "");
                         float alpha = getParam<float>(layer_params, "alpha", 1);
                         float beta = getParam<float>(layer_params, "beta", 0);
                         if (beta != 0)
                             CV_Error(Error::StsNotImplemented, "Non-zero beta");
-                        CV_Assert(!bottom_layer.empty());
-                        int from = std::atoi(bottom_layer.c_str());
-
-                        from = from < 0 ? from + layers_counter : from;
+                        const int from = getFromLayer(layer_params, layers_counter);
                         setParams.setShortcut(from, alpha);
                     }
                     else if (layer_type == "scale_channels")
                     {
-                        std::string bottom_layer = getParam<std::string>(layer_params, "from", "");
-                        CV_Assert(!bottom_layer.empty());
-                        int from = std::atoi(bottom_layer.c_str());
-                        from = from < 0 ? from + layers_counter : from;
+                        const int from = getFromLayer(layer_params, layers_counter);
                         setParams.setScaleChannels(from);
+                        // The per-channel scales are broadcast over the 'from' layer, which sets the output size
+                        tensor_shape[1] = net->out_height_vec[from];
+                        tensor_shape[2] = net->out_width_vec[from];
                     }
                     else if (layer_type == "sam")
                     {
-                        std::string bottom_layer = getParam<std::string>(layer_params, "from", "");
-                        CV_Assert(!bottom_layer.empty());
-                        int from = std::atoi(bottom_layer.c_str());
-                        from = from < 0 ? from + layers_counter : from;
+                        const int from = getFromLayer(layer_params, layers_counter);
                         setParams.setSAM(from);
                     }
                     else if (layer_type == "upsample")
                     {
                         int scaleFactor = getParam<int>(layer_params, "stride", 1);
+                        CV_Assert(scaleFactor > 0);
+                        CV_Assert(tensor_shape[1] > 0 && tensor_shape[2] > 0 &&
+                                  tensor_shape[1] <= INT_MAX / scaleFactor && tensor_shape[2] <= INT_MAX / scaleFactor);
                         setParams.setUpsample(scaleFactor);
                         tensor_shape[1] = tensor_shape[1] * scaleFactor;
                         tensor_shape[2] = tensor_shape[2] * scaleFactor;
@@ -954,7 +1093,7 @@ namespace cv {
                         CV_Assert(!mask_values.empty());
                         std::vector<int> mask_vec = getNumbers<int>(mask_values);
 
-                        CV_Assert(classes > 0 && num_of_anchors > 0 && (num_of_anchors * 2) == anchors_vec.size());
+                        CV_Assert(classes > 0 && num_of_anchors > 0 && num_of_anchors <= INT_MAX / 2 && (num_of_anchors * 2) == anchors_vec.size());
 
                         setParams.setPermute(false);
                         setParams.setYolo(classes, mask_vec, anchors_vec, thresh, nms_threshold, scale_x_y, new_coords);
@@ -968,6 +1107,8 @@ namespace cv {
                         setParams.setActivation(activation);
 
                     net->out_channels_vec[layers_counter] = tensor_shape[0];
+                    net->out_height_vec[layers_counter] = tensor_shape[1];
+                    net->out_width_vec[layers_counter] = tensor_shape[2];
                 }
 
                 return true;
@@ -979,9 +1120,11 @@ namespace cv {
                 ifile.read(reinterpret_cast<char *>(&major_ver), sizeof(int32_t));
                 ifile.read(reinterpret_cast<char *>(&minor_ver), sizeof(int32_t));
                 ifile.read(reinterpret_cast<char *>(&revision), sizeof(int32_t));
+                if (!ifile)
+                    return false;
 
                 uint64_t seen;
-                if ((major_ver * 10 + minor_ver) >= 2) {
+                if ((static_cast<int64_t>(major_ver) * 10 + minor_ver) >= 2) {
                     ifile.read(reinterpret_cast<char *>(&seen), sizeof(uint64_t));
                 }
                 else {
@@ -989,6 +1132,8 @@ namespace cv {
                     ifile.read(reinterpret_cast<char *>(&iseen), sizeof(int32_t));
                     seen = iseen;
                 }
+                if (!ifile)
+                    return false;
                 bool transpose = (major_ver > 1000) || (minor_ver > 1000);
                 if(transpose)
                     CV_Error(cv::Error::StsNotImplemented, "Transpose the weights (except for convolutional) is not implemented");
@@ -1035,7 +1180,7 @@ namespace cv {
 
                             CV_Assert(filters>0);
 
-                            int sizes_weights[] = { filters, total(tensor_shape) };
+                            int sizes_weights[] = { filters, getCheckedTotal(tensor_shape) };
                             weightsBlob.create(2, sizes_weights, CV_32F);
                         }
                         CV_Assert(weightsBlob.isContinuous());
@@ -1052,6 +1197,8 @@ namespace cv {
                             ifile.read(reinterpret_cast<char *>(stdData_mat.ptr<float>()), sizeof(float)*filters);
                         }
                         ifile.read(reinterpret_cast<char *>(weightsBlob.ptr<float>()), sizeof(float)*weightsBlob.total());
+                        if (!ifile)
+                            return false;
 
                         // set conv/connected weights
                         std::vector<cv::Mat> layer_blobs;
@@ -1073,6 +1220,17 @@ namespace cv {
                             setParams.setLayerBlobs(cv_layers_counter, bn_blobs);
                         }
                     }
+                    if (layer_type == "route")
+                    {
+                        int groups = getParam<int>(layer_params, "groups", 1);
+                        if (groups > 1)
+                        {
+                            std::string bottom_layers = getParam<std::string>(layer_params, "layers", "");
+                            std::vector<int> layers_vec = getNumbers<int>(bottom_layers);
+                            if (layers_vec.size() > 1)
+                                cv_layers_counter += static_cast<int>(layers_vec.size());  // For per-input Slice layers.
+                        }
+                    }
                     if (layer_type == "region" || layer_type == "yolo")
                     {
                         ++cv_layers_counter;  // For permute.
@@ -1082,10 +1240,9 @@ namespace cv {
                     if (activation != "linear")
                         ++cv_layers_counter;  // For ReLU, Swish, Mish, Sigmoid, etc
 
-                    if(!darknet_layers_counter)
-                        tensor_shape.resize(1);
-
                     tensor_shape[0] = net->out_channels_vec[darknet_layers_counter];
+                    tensor_shape[1] = net->out_height_vec[darknet_layers_counter];
+                    tensor_shape[2] = net->out_width_vec[darknet_layers_counter];
                 }
                 return true;
             }
