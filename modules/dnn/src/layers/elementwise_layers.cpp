@@ -133,6 +133,8 @@ public:
             size_t stripeSize = (planeSize + nstripes - 1)/nstripes;
             size_t stripeStart = r.start*stripeSize;
             size_t stripeEnd = std::min(r.end*stripeSize, planeSize);
+            if (stripeStart >= stripeEnd)
+                return;
 
             for( int i = 0; i < nsamples; i++ )
             {
@@ -240,6 +242,12 @@ public:
     {
         CV_TRACE_FUNCTION();
 
+        // Every input has its own output, on the OpenCL and on the CPU path.
+        CV_CheckEQ(inputs_arr.total(), outputs_arr.total(),
+                   "DNN/ElementWise: the number of inputs and outputs must match");
+
+        func.validateInputs(inputs_arr);
+
         CV_OCL_RUN(IS_DNN_OPENCL_TARGET(this->preferableTarget),
                    func.applyOCL(inputs_arr, outputs_arr, internals_arr))
 
@@ -259,6 +267,10 @@ public:
             Mat &dst = outputs[i];
             CV_Assert_N(src.size == dst.size, src.type() == dst.type(),
                       src.isContinuous(), dst.isContinuous(), src.type() == CV_32F);
+
+            // Nothing to compute; also keeps PBody from offsetting null or past-the-end pointers.
+            if (src.total() == 0)
+                continue;
 
             const int nstripes = getNumThreads();
             PBody body(func, src, dst, nstripes);
@@ -318,6 +330,8 @@ static String oclGetTMacro(const UMat &m)
 struct BaseFunctor
 {
     void finalize() {}
+
+    void validateInputs(InputArrayOfArrays) const {}
 
     bool tryFuse(Ptr<dnn::Layer>&) { return false; }
 
@@ -3167,6 +3181,19 @@ struct ExpFunctor : public BaseDefaultFunctor<ExpFunctor>
 template<>
 const char* const ExpFunctor::BaseDefaultFunctor<ExpFunctor>::ocl_kernel_name = "ExpForward";
 
+// True for a shape without elements. Unlike total(), this cannot overflow int.
+static inline bool isEmptyShape(const int* sz, int dims)
+{
+    if (dims <= 0)
+        return true;
+    for (int d = 0; d < dims; ++d)
+    {
+        if (sz[d] == 0)
+            return true;
+    }
+    return false;
+}
+
 struct ChannelsPReLUFunctor : public BaseFunctor
 {
     typedef ChannelsPReLULayer Layer;
@@ -3192,13 +3219,28 @@ struct ChannelsPReLUFunctor : public BaseFunctor
                backendId == DNN_BACKEND_CANN;
     }
 
+    void validateInputs(InputArrayOfArrays inputs) const
+    {
+        const int ninputs = (int)inputs.total();
+        for (int i = 0; i < ninputs; i++)
+        {
+            int sz[CV_MAX_DIM];
+            const int dims = inputs.sizend(sz, i);
+            if (isEmptyShape(sz, dims))
+                continue;
+            const int outCn = dims > 1 ? sz[1] : sz[0];
+            CV_CheckEQ(scale.total(), (size_t)outCn,
+                       "DNN/PReLU: slope count must match the input channel count");
+        }
+    }
+
     void apply(const float* srcptr, float* dstptr, int stripeStart, int len, size_t planeSize, int cn0, int cn1) const
     {
         CV_UNUSED(stripeStart);
         CV_Assert(scale.isContinuous() && scale.type() == CV_32F);
 
         const float* scaleptr = scale.ptr<float>();
-        CV_Assert( 0 <= cn0 && cn0 < cn1 && cn1 <= (int)scale.total() );
+        CV_Assert(0 <= cn0 && cn0 < cn1 && static_cast<size_t>(cn1) <= scale.total());
 
         for( int cn = cn0; cn < cn1; cn++, srcptr += planeSize, dstptr += planeSize )
         {
@@ -3241,13 +3283,26 @@ struct ChannelsPReLUFunctor : public BaseFunctor
 
         inps.getUMatVector(inputs);
         outs.getUMatVector(outputs);
-        String buildopt = oclGetTMacro(inputs[0]);
+        CV_Assert(inputs.size() == outputs.size());
+        if (inputs.empty())
+            return true;
+
+        // The kernels index with int; let the CPU path handle larger tensors.
+        for (const UMat& src : inputs)
+        {
+            if (src.total() > static_cast<size_t>(INT_MAX))
+                return false;
+        }
 
         for (size_t i = 0; i < inputs.size(); i++)
         {
             UMat& src = inputs[i];
             UMat& dst = outputs[i];
+            if (src.total() == 0)
+                continue;
 
+            // An empty input yields a default CV_8U UMat, so the type comes from this input.
+            String buildopt = oclGetTMacro(src);
             ocl::Kernel kernel(oclKernelName.c_str(), ocl::dnn::activations_oclsrc, buildopt);
             kernel.set(0, (int)src.total());
             kernel.set(1, (int)src.size[1]);
@@ -3344,17 +3399,42 @@ struct PReLUFunctor : public ChannelsPReLUFunctor
                backendId == DNN_BACKEND_INFERENCE_ENGINE_NGRAPH;
     }
 
+    void validateInputs(InputArrayOfArrays inputs) const
+    {
+        const int ninputs = (int)inputs.total();
+        for (int i = 0; i < ninputs; i++)
+        {
+            int sz[CV_MAX_DIM];
+            const int dims = inputs.sizend(sz, i);
+            if (isEmptyShape(sz, dims))
+                continue;
+            // The slope holds exactly one [C, H, W] sample that every sample of the batch shares.
+            // A larger slope (for example [N, C, H, W] with N > 1) would silently use only its first
+            // sample on the CPU and, through the shared kernel index, on OpenCL, so reject it.
+            const int outCn = dims > 1 ? sz[1] : sz[0];
+            size_t sampleSize = static_cast<size_t>(outCn);
+            for (int d = 2; d < dims; ++d)
+            {
+                const size_t dim = static_cast<size_t>(sz[d]);
+                CV_Assert(sampleSize <= std::numeric_limits<size_t>::max() / dim);
+                sampleSize *= dim;
+            }
+            CV_CheckEQ(scale.total(), sampleSize,
+                       "DNN/PReLU: scale must hold exactly one [C, H, W] sample shared by the batch");
+        }
+    }
+
     void apply(const float* srcptr, float* dstptr, int stripeStart, int len, size_t planeSize, int cn0, int cn1) const
     {
-        CV_UNUSED(stripeStart);
         CV_Assert(scale.isContinuous() && scale.type() == CV_32F);
 
         if (stripeStart < 0)
             CV_Error(Error::StsNotImplemented, "PReLUFunctor requires stripe offset parameter");
 
-        const float* scaleptr = scale.ptr<float>() + cn0 * planeSize + stripeStart;
-        for( int cn = cn0; cn < cn1; cn++, srcptr += planeSize, dstptr += planeSize, scaleptr += planeSize )
+        const float* scaleBase = scale.ptr<float>() + stripeStart;
+        for( int cn = cn0; cn < cn1; cn++, srcptr += planeSize, dstptr += planeSize )
         {
+            const float* scaleptr = scaleBase + static_cast<size_t>(cn) * planeSize;
             int i = 0;
         #if CV_SIMD128
             v_float32x4 z = v_setzero_f32();
@@ -3828,6 +3908,9 @@ Ptr<Layer> ChannelsPReLULayer::create(const LayerParams& params)
 {
     CV_Assert(params.blobs.size() == 1);
     Mat scale = params.blobs[0];
+    CV_CheckFalse(scale.empty(), "DNN/PReLU: scale blob must not be empty");
+    CV_CheckTypeEQ(scale.type(), CV_32F, "DNN/PReLU: scale blob must have type CV_32F");
+    CV_CheckTrue(scale.isContinuous(), "DNN/PReLU: scale blob must be continuous");
     float slope = *scale.ptr<float>();
     if (scale.total() == 1 || countNonZero(scale != slope) == 0)
     {
