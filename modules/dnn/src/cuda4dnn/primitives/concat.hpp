@@ -36,33 +36,26 @@ namespace cv { namespace dnn { namespace cuda4dnn {
             const std::vector<cv::Ptr<BackendWrapper>>& outputs,
             csl::Workspace& workspace) override
         {
-            CV_UNUSED(workspace);
             CV_Assert(outputs.size() == 1);
 
             auto output_wrapper = outputs[0].dynamicCast<wrapper_type>();
-            if (output_wrapper->getShape().total() == 0)
-                return;
-
             auto output = output_wrapper->getSpan();
 
-            if (zero_padding)
+            if(zero_padding)
             {
                 auto output_shape = output_wrapper->getShape();
 
                 kernels::fill<T>(stream, output, 0.0);
 
                 std::size_t output_concat_axis_offset = 0;
-                for (std::size_t i = 0; i < inputs.size(); i++)
+                for (int i = 0; i < inputs.size(); i++)
                 {
                     auto input_wrapper = inputs[i].dynamicCast<wrapper_type>();
-                    if (input_wrapper->getShape().total() == 0)
-                        continue;
-
                     auto input = input_wrapper->getView();
                     auto input_shape = input_wrapper->getShape();
 
                     std::vector<std::size_t> offsets(input_shape.size());
-                    for (std::size_t j = 0; j < offsets.size(); j++)
+                    for (int j = 0; j < offsets.size(); j++)
                         offsets[j] = (output_shape[j] - input_shape[j]) / 2;
                     offsets[concat_axis] = output_concat_axis_offset;
 
@@ -74,14 +67,13 @@ namespace cv { namespace dnn { namespace cuda4dnn {
             else
             {
                 std::vector<csl::TensorView<T>> views;
-                views.reserve(inputs.size());
-                for (std::size_t i = 0; i < inputs.size(); i++)
+                for (int i = 0; i < inputs.size(); i++)
                 {
                     auto input_wrapper = inputs[i].dynamicCast<wrapper_type>();
                     if (input_wrapper->getShape().total() != 0)
                         views.push_back(input_wrapper->getView());
                 }
-                kernels::concat_all<T>(stream, output, concat_axis, views);
+                kernels::concat<T>(stream, output, concat_axis, views);
             }
         }
 
@@ -94,24 +86,12 @@ namespace cv { namespace dnn { namespace cuda4dnn {
             CV_Assert(outputs.size() == 1);
 
             auto output = csl::spanOf<T>(outputs[0]);
-
-            if (!zero_padding)
-            {
-                // the engine leaves an empty input unallocated; it adds nothing to the concat
-                std::vector<csl::TensorView<T>> views;
-                views.reserve(inputs.size());
-                for (const UMat& input : inputs)
-                {
-                    if (!input.empty())
-                        views.push_back(csl::viewOf<T>(input));
-                }
-                kernels::concat_all<T>(stream, output, concat_axis, views);
-                return;
-            }
-
             const MatShape output_shape = cv::dnn::shape(outputs[0]);
-            kernels::fill<T>(stream, output, 0.0);
 
+            if (zero_padding)
+                kernels::fill<T>(stream, output, 0.0);
+
+            std::vector<csl::TensorView<T>> views;
             std::size_t output_axis_offset = 0;
             for (size_t i = 0; i < inputs.size(); i++)
             {
@@ -120,14 +100,23 @@ namespace cv { namespace dnn { namespace cuda4dnn {
                     continue;
 
                 auto input = csl::viewOf<T>(inputs[i]);
-                const MatShape input_shape = cv::dnn::shape(inputs[i]);
-                std::vector<std::size_t> offsets(input_shape.dims);
-                for (int j = 0; j < input_shape.dims; j++)
-                    offsets[j] = (output_shape[j] - input_shape[j]) / 2;
-                offsets[concat_axis] = output_axis_offset;
-                kernels::concat_with_offsets(stream, output, input, offsets);
+                if (zero_padding)
+                {
+                    const MatShape input_shape = cv::dnn::shape(inputs[i]);
+                    std::vector<std::size_t> offsets(input_shape.dims);
+                    for (int j = 0; j < input_shape.dims; j++)
+                        offsets[j] = (output_shape[j] - input_shape[j]) / 2;
+                    offsets[concat_axis] = output_axis_offset;
+                    kernels::concat_with_offsets(stream, output, input, offsets);
+                }
+                else
+                {
+                    views.push_back(input);
+                }
                 output_axis_offset += input.get_axis_size(concat_axis);
             }
+            if (!zero_padding)
+                kernels::concat<T>(stream, output, concat_axis, views);
         }
 
     private:

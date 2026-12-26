@@ -29,94 +29,54 @@ using namespace cv::dnn::cuda4dnn::csl::device;
 namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
 
     namespace raw {
-        /* All pieces of a launch share one grid. Piece p owns the blocks [first[p], first[p + 1]), as many
-         * as its own size needs, so a small piece next to a large one leaves no block idle. */
-        template <std::size_t MaxPieces>
-        struct concat_piece_blocks {
-            std::uint32_t first[MaxPieces + 1];
-
-            /* the piece which the current block belongs to */
-            __device__ std::uint32_t piece() const {
-                std::uint32_t begin = 0, end = MaxPieces;
-                while (end - begin > 1) {
-                    const std::uint32_t mid = (begin + end) / 2;
-                    if (first[mid] <= blockIdx.x)
-                        begin = mid;
-                    else
-                        end = mid;
-                }
-                return begin;
-            }
-
-            /* the first index of the current thread in piece p, and its distance to the next one */
-            __device__ std::uint32_t start(std::uint32_t p) const { return (blockIdx.x - first[p]) * blockDim.x + threadIdx.x; }
-            __device__ std::uint32_t stride(std::uint32_t p) const { return (first[p + 1] - first[p]) * blockDim.x; }
+        template <class T>
+        struct concat_input {
+            DevicePtr<const T> data;
+            std::uint32_t output_offset;
+            int vector_size;        /* number of elements that are copied at once */
+            fast_divmod row_size;   /* in vectors */
+            std::uint32_t first_block, num_blocks;
         };
 
-        /* outer == 1: contiguous copy per piece with no division */
-        template <class T, std::size_t MaxPieces>
-        struct concat_pieces_outer1_t {
-            DevicePtr<const T> src[MaxPieces];
-            std::uint32_t offset[MaxPieces];
-            std::uint32_t size[MaxPieces];
-        };
+        template <class T, std::size_t N>
+        __device__ void copy_rows(DevicePtr<T> output, std::uint32_t rows, std::uint32_t output_row_size, const concat_input<T>& input) {
+            using vector_type = get_vector_type_t<T, N>;
 
-        /* sizes and offsets are expressed in V-element vectors */
-        template <class T, std::size_t V, std::size_t MaxPieces>
-        __global__ void concat_pieces_outer1(
-            DevicePtr<T> output,
-            concat_pieces_outer1_t<T, MaxPieces> pieces, concat_piece_blocks<MaxPieces> blocks)
-        {
-            using vector_type = get_vector_type_t<T, V>;
-            const std::uint32_t p = blocks.piece();
-            const std::uint32_t stride = blocks.stride(p);
-            const std::uint32_t size_v = pieces.size[p];
-            const std::uint32_t offset_v = pieces.offset[p];
-            const auto* src = vector_type::get_pointer(pieces.src[p]);
-            auto* dst = vector_type::get_pointer(output);
+            auto input_vPtr = vector_type::get_pointer(input.data);
+            auto output_vPtr = vector_type::get_pointer(output + input.output_offset);
+            const std::uint32_t size = rows * input.row_size.d_, stride = input.num_blocks * blockDim.x;
+            for (std::uint32_t i = (blockIdx.x - input.first_block) * blockDim.x + threadIdx.x; i < size; i += stride) {
+                int row, col;
+                input.row_size.divmod(i, row, col);
 
-            for (std::uint32_t i = blocks.start(p); i < size_v; i += stride)
-            {
                 vector_type vec;
-                v_load(vec, src[i]);
-                v_store(dst[offset_v + i], vec);
+                v_load(vec, input_vPtr[i]);
+                v_store(output_vPtr[row * (output_row_size / N) + col], vec);
             }
         }
 
-        /* outer > 1: piece p copies `outer` blocks of size_dm[p].d_ vectors
-         * (each vector holding V elements) to offset[p] + b * block_stride_v in the output */
-        template <class T, std::size_t MaxPieces>
-        struct concat_pieces_general_t {
-            DevicePtr<const T> src[MaxPieces];
-            std::uint32_t offset[MaxPieces];
-            fast_divmod size_dm[MaxPieces];
-        };
-
-        template <class T, std::size_t V, std::size_t MaxPieces>
-        __global__ void concat_pieces_general(
-            DevicePtr<T> output, std::uint32_t outer, std::uint32_t block_stride_v,
-            concat_pieces_general_t<T, MaxPieces> pieces, concat_piece_blocks<MaxPieces> blocks)
+        /* Each input has its own blocks, as many as its size needs, so a small input next to a large one leaves no block idle. */
+        template <class T, std::size_t MaxInputs>
+        __global__ void concat(DevicePtr<T> output, std::uint32_t rows, std::uint32_t output_row_size,
+            array<concat_input<T>, MaxInputs> inputs, int num_inputs)
         {
-            using vector_type = get_vector_type_t<T, V>;
-            const std::uint32_t p = blocks.piece();
-            const std::uint32_t stride = blocks.stride(p);
-            const fast_divmod size_dm = pieces.size_dm[p];
-            const std::uint32_t size_v = size_dm.d_;
-            const std::uint32_t offset_v = pieces.offset[p];
-            const auto* src = vector_type::get_pointer(pieces.src[p]);
-            auto* dst = vector_type::get_pointer(output);
-
-            const std::uint32_t total = outer * size_v;
-            for (std::uint32_t i = blocks.start(p); i < total; i += stride)
-            {
-                int b = 0, rem = 0;
-                size_dm.divmod(static_cast<int>(i), b, rem);
-                vector_type vec;
-                v_load(vec, src[i]);
-                v_store(dst[static_cast<std::uint32_t>(b) * block_stride_v + offset_v + static_cast<std::uint32_t>(rem)], vec);
+            int p = 0;
+            for (int end = num_inputs; end - p > 1; ) {
+                const int mid = (p + end) / 2;
+                if (inputs[mid].first_block <= blockIdx.x)
+                    p = mid;
+                else
+                    end = mid;
             }
-        }
 
+            const concat_input<T> input = inputs[p];
+            if (input.vector_size == 4)
+                copy_rows<T, 4>(output, rows, output_row_size, input);
+            else if (input.vector_size == 2)
+                copy_rows<T, 2>(output, rows, output_row_size, input);
+            else
+                copy_rows<T, 1>(output, rows, output_row_size, input);
+        }
         template <class T, std::size_t Rank>
         __global__ void concat_with_offsets(
             Span<T> output, array<size_type, Rank> out_strides, array<index_type, Rank> out_offset,
@@ -136,6 +96,76 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
             }
         }
     }
+
+    template <class T>
+    void concat(const Stream& stream, TensorSpan<T> output, std::size_t axis, const std::vector<TensorView<T>>& inputs)
+    {
+        /* a row is what one input adds for one index of the axes before the concat axis; size_range() would multiply in int */
+        std::size_t rows = 1, inner_size = 1;
+        for (std::size_t i = 0; i < axis; i++)
+            rows *= output.get_axis_size(i);
+        for (std::size_t i = axis + 1; i < output.rank(); i++)
+            inner_size *= output.get_axis_size(i);
+        const std::size_t output_row_size = output.get_axis_size(axis) * inner_size;
+        std::size_t output_offset = 0;
+
+        if (rows * output_row_size > static_cast<std::size_t>(std::numeric_limits<index_type>::max()))
+        {
+            /* too large for the 32-bit indices of the kernel */
+            CV_Assert(rows == 1);
+            for (const TensorView<T>& input : inputs)
+            {
+                const std::size_t row_size = input.get_axis_size(axis) * inner_size;
+                CV_Assert(output_offset + row_size <= output_row_size);
+                memcpy<T>(output.get() + output_offset, input.get(), row_size, stream);
+                output_offset += row_size;
+            }
+            return;
+        }
+
+        constexpr std::size_t max_inputs = 64;  /* 2.5 KB of the 4 KB for kernel arguments */
+        constexpr std::size_t block_size = 256, max_blocks = 1024;
+        for (std::size_t first = 0; first < inputs.size(); first += max_inputs)
+        {
+            const std::size_t num_inputs = std::min(inputs.size() - first, max_inputs);
+            array<raw::concat_input<T>, max_inputs> args = {};
+            std::size_t num_blocks = 0;
+            for (std::size_t i = 0; i < num_inputs; i++)
+            {
+                const TensorView<T>& input = inputs[first + i];
+                const std::size_t row_size = input.get_axis_size(axis) * inner_size;
+                CV_Assert(output_offset + row_size <= output_row_size);
+
+                const auto is_aligned = [&](std::size_t N) {
+                    return row_size % N == 0 && output_offset % N == 0 && (rows == 1 || output_row_size % N == 0) &&
+                        is_address_aligned<T>(output, N) && is_address_aligned<T>(input, N);
+                };
+                const std::size_t N = is_aligned(4) ? 4 : is_aligned(2) ? 2 : 1;
+                args[i].data = input.get();
+                args[i].output_offset = output_offset;
+                args[i].vector_size = N;
+                args[i].row_size = fast_divmod(static_cast<int>(row_size / N));
+                args[i].first_block = num_blocks;
+                args[i].num_blocks = std::min((rows * row_size / N + block_size - 1) / block_size, max_blocks);
+                num_blocks += args[i].num_blocks;
+                output_offset += row_size;
+            }
+
+            auto kernel = raw::concat<T, max_inputs>;
+            auto policy = execution_policy(dim3(num_blocks), dim3(block_size), stream);
+            launch_kernel(kernel, policy, output.get(), rows, output_row_size, args, num_inputs);
+        }
+    }
+
+#if !defined(__CUDA_ARCH__) || (__CUDA_ARCH__ >= 530)
+    template void concat(const Stream&, TensorSpan<__half>, std::size_t, const std::vector<TensorView<__half>>&);
+#endif
+    template void concat(const Stream&, TensorSpan<float>, std::size_t, const std::vector<TensorView<float>>&);
+    template void concat(const Stream&, TensorSpan<int8_t>, std::size_t, const std::vector<TensorView<int8_t>>&);
+    template void concat(const Stream&, TensorSpan<uint8_t>, std::size_t, const std::vector<TensorView<uint8_t>>&);
+    template void concat(const Stream&, TensorSpan<int32_t>, std::size_t, const std::vector<TensorView<int32_t>>&);
+    template void concat(const Stream&, TensorSpan<int64_t>, std::size_t, const std::vector<TensorView<int64_t>>&);
+    template void concat(const Stream&, TensorSpan<bool>, std::size_t, const std::vector<TensorView<bool>>&);
 
     template <class T, std::size_t Rank> static
     void launch_concat_with_offsets(
@@ -264,163 +294,5 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
     template void concat_with_offsets(const Stream&, TensorSpan<int32_t>, TensorView<int32_t>, std::vector<std::size_t>);
     template void concat_with_offsets(const Stream&, TensorSpan<int64_t>, TensorView<int64_t>, std::vector<std::size_t>);
     template void concat_with_offsets(const Stream&, TensorSpan<bool>, TensorView<bool>, std::vector<std::size_t>);
-
-    constexpr std::size_t CONCAT_MAX_PIECES = 64;
-
-    template <class T, std::size_t V> static
-    void launch_concat_pieces(
-        const Stream& stream,
-        DevicePtr<T> output,
-        std::size_t outer,
-        std::size_t block_stride,
-        const DevicePtr<const T>* srcs,
-        const std::size_t* elem_sizes,
-        const std::size_t* elem_offsets,
-        int npieces)
-    {
-        using piece_blocks = raw::concat_piece_blocks<CONCAT_MAX_PIECES>;
-        static_assert(sizeof(raw::concat_pieces_outer1_t<T, CONCAT_MAX_PIECES>) + sizeof(piece_blocks) <= 2048 &&
-                      sizeof(raw::concat_pieces_general_t<T, CONCAT_MAX_PIECES>) + sizeof(piece_blocks) <= 2560,
-                      "the pieces must fit well within the 4096-byte CUDA kernel parameter limit");
-
-        constexpr std::size_t block_size = 256, max_blocks_per_piece = 1024;
-        piece_blocks blocks;
-        std::uint32_t total_blocks = 0;
-        for (int k = 0; k < npieces; k++)
-        {
-            const std::size_t vecs = outer * (elem_sizes[k] / V);
-            blocks.first[k] = total_blocks;
-            total_blocks += static_cast<std::uint32_t>(std::min((vecs + block_size - 1) / block_size, max_blocks_per_piece));
-        }
-        std::fill(blocks.first + npieces, blocks.first + CONCAT_MAX_PIECES + 1, total_blocks);
-        auto policy = execution_policy(dim3(total_blocks), dim3(static_cast<unsigned int>(block_size)), stream);
-
-        if (outer == 1)
-        {
-            raw::concat_pieces_outer1_t<T, CONCAT_MAX_PIECES> pieces = {};
-            for (int k = 0; k < npieces; k++)
-            {
-                pieces.src[k] = srcs[k];
-                pieces.offset[k] = static_cast<std::uint32_t>(elem_offsets[k] / V);
-                pieces.size[k] = static_cast<std::uint32_t>(elem_sizes[k] / V);
-            }
-            auto kernel = raw::concat_pieces_outer1<T, V, CONCAT_MAX_PIECES>;
-            launch_kernel(kernel, policy, output, pieces, blocks);
-            return;
-        }
-
-        raw::concat_pieces_general_t<T, CONCAT_MAX_PIECES> pieces;
-        for (int k = 0; k < npieces; k++)
-        {
-            pieces.src[k] = srcs[k];
-            pieces.offset[k] = static_cast<std::uint32_t>(elem_offsets[k] / V);
-            pieces.size_dm[k] = fast_divmod(static_cast<int>(elem_sizes[k] / V));
-        }
-        for (int k = npieces; k < static_cast<int>(CONCAT_MAX_PIECES); k++)
-        {
-            pieces.src[k] = DevicePtr<const T>(nullptr);
-            pieces.offset[k] = 0;
-        }
-
-        auto kernel = raw::concat_pieces_general<T, V, CONCAT_MAX_PIECES>;
-        launch_kernel(kernel, policy, output,
-                      static_cast<std::uint32_t>(outer),
-                      static_cast<std::uint32_t>(block_stride / V),
-                      pieces, blocks);
-    }
-
-    template <class T>
-    void concat_all(const Stream& stream, TensorSpan<T> output, std::size_t axis, const std::vector<TensorView<T>>& inputs)
-    {
-        CV_Assert(axis < output.rank());
-
-        // The output may have more than INT_MAX elements
-        std::size_t outer = 1, inner = 1;
-        for (std::size_t d = 0; d < output.rank(); d++)
-        {
-            if (d < axis)
-                outer *= output.get_axis_size(static_cast<int>(d));
-            else if (d > axis)
-                inner *= output.get_axis_size(static_cast<int>(d));
-        }
-        const std::size_t output_axis_size = output.get_axis_size(static_cast<int>(axis));
-        const std::size_t block_stride = output_axis_size * inner;
-
-        // Validate every input before launching any batch so invalid shapes cannot cause partial OOB writes
-        std::size_t total_axis_size = 0;
-        for (std::size_t i = 0; i < inputs.size(); i++)
-        {
-            const TensorView<T>& input = inputs[i];
-            CV_Assert(input.rank() == output.rank());
-            for (std::size_t d = 0; d < output.rank(); d++)
-            {
-                if (d != axis)
-                    CV_Assert(input.get_axis_size(static_cast<int>(d)) == output.get_axis_size(static_cast<int>(d)));
-            }
-            const std::size_t input_axis_size = input.get_axis_size(static_cast<int>(axis));
-            CV_Assert(input_axis_size <= output_axis_size - total_axis_size);
-            total_axis_size += input_axis_size;
-        }
-        CV_Assert(total_axis_size == output_axis_size);
-
-        // The kernels index the whole output with index_type. When it does not fit, copy the inputs one by one.
-        if (outer * block_stride > static_cast<std::size_t>(std::numeric_limits<index_type>::max()))
-        {
-            CV_Assert(outer == 1);
-            DevicePtr<T> dst = output.get();
-            for (const TensorView<T>& input : inputs)
-            {
-                const std::size_t piece_size = input.get_axis_size(static_cast<int>(axis)) * inner;
-                memcpy<T>(dst, input.get(), piece_size, stream);
-                dst += piece_size;
-            }
-            return;
-        }
-
-        const bool out_v4 = block_stride % 4 == 0 && is_fully_aligned<T>(output, 4);
-        const bool out_v2 = block_stride % 2 == 0 && is_fully_aligned<T>(output, 2);
-
-        DevicePtr<const T> srcs[CONCAT_MAX_PIECES];
-        std::size_t elem_sizes[CONCAT_MAX_PIECES];
-        std::size_t elem_offsets[CONCAT_MAX_PIECES];
-
-        std::size_t axis_offset = 0;
-        for (std::size_t first = 0; first < inputs.size(); first += CONCAT_MAX_PIECES)
-        {
-            const int n = static_cast<int>(std::min<std::size_t>(inputs.size() - first, CONCAT_MAX_PIECES));
-            bool v4 = out_v4;
-            bool v2 = out_v2;
-            for (int k = 0; k < n; k++)
-            {
-                const TensorView<T>& input = inputs[first + k];
-                const std::size_t input_axis_size = input.get_axis_size(static_cast<int>(axis));
-                const std::size_t piece_size = input_axis_size * inner;
-                const std::size_t piece_offset = axis_offset * inner;
-                srcs[k] = input.get();
-                elem_sizes[k] = piece_size;
-                elem_offsets[k] = piece_offset;
-                v4 = v4 && piece_size % 4 == 0 && piece_offset % 4 == 0 && is_fully_aligned<T>(input, 4);
-                v2 = v2 && piece_size % 2 == 0 && piece_offset % 2 == 0 && is_fully_aligned<T>(input, 2);
-                axis_offset += input_axis_size;
-            }
-
-            if (v4)
-                launch_concat_pieces<T, 4>(stream, output.get(), outer, block_stride, srcs, elem_sizes, elem_offsets, n);
-            else if (v2)
-                launch_concat_pieces<T, 2>(stream, output.get(), outer, block_stride, srcs, elem_sizes, elem_offsets, n);
-            else
-                launch_concat_pieces<T, 1>(stream, output.get(), outer, block_stride, srcs, elem_sizes, elem_offsets, n);
-        }
-    }
-
-#if !defined(__CUDA_ARCH__) || (__CUDA_ARCH__ >= 530)
-    template void concat_all(const Stream&, TensorSpan<__half>, std::size_t, const std::vector<TensorView<__half>>&);
-#endif
-    template void concat_all(const Stream&, TensorSpan<float>, std::size_t, const std::vector<TensorView<float>>&);
-    template void concat_all(const Stream&, TensorSpan<int8_t>, std::size_t, const std::vector<TensorView<int8_t>>&);
-    template void concat_all(const Stream&, TensorSpan<uint8_t>, std::size_t, const std::vector<TensorView<uint8_t>>&);
-    template void concat_all(const Stream&, TensorSpan<int32_t>, std::size_t, const std::vector<TensorView<int32_t>>&);
-    template void concat_all(const Stream&, TensorSpan<int64_t>, std::size_t, const std::vector<TensorView<int64_t>>&);
-    template void concat_all(const Stream&, TensorSpan<bool>, std::size_t, const std::vector<TensorView<bool>>&);
 
 }}}} /* namespace cv::dnn::cuda4dnn::kernels */
