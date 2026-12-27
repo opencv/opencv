@@ -238,6 +238,7 @@ TEST(AttentionOnnxAiLayer, Guard_RejectsNonBroadcastableMask)
 typedef testing::TestWithParam<MatDepth> AttentionOnnxAiLayer_IntMask;
 
 // All keys are equal, so the output is the mean of the values that the mask keeps: here 0, 2, ..., 66.
+// The masked values are 101, 103, ..., 165, so the mean is not 33 if the mask is ignored.
 TEST_P(AttentionOnnxAiLayer_IntMask, Accuracy)
 {
     const int S = 67, D = ATTN_NUM_HEADS * ATTN_HEAD_SIZE;
@@ -246,7 +247,7 @@ TEST_P(AttentionOnnxAiLayer_IntMask, Accuracy)
     {
         keep.ptr()[i] = i % 2 == 0;
         for (int j = 0; j < D; j++)
-            value.ptr<float>(0, i)[j] = (float)i;
+            value.ptr<float>(0, i)[j] = (float)(i % 2 == 0 ? i : i + 100);
     }
     keep.convertTo(mask, GetParam());
 
