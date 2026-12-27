@@ -801,6 +801,23 @@ bool PngDecoder::readFromStreamOrBuffer(void* buffer, size_t num_bytes)
     return true;
 }
 
+// Check that the input holds num_bytes more bytes, without consuming them.
+bool PngDecoder::hasRemainingBytes(size_t num_bytes)
+{
+    if (!m_f)
+        return num_bytes <= m_buf.total() * m_buf.elemSize() - m_buf_pos;
+
+    // Seeking drops the stdio buffer, so do not check small sizes. If the offset
+    // or the position does not fit in a long, leave the check to fread().
+    if (num_bytes <= 65536 || num_bytes - 1 > static_cast<size_t>(LONG_MAX))
+        return true;
+    const long pos = ftell(m_f);
+    if (pos < 0)
+        return true;
+    const bool found = fseek(m_f, static_cast<long>(num_bytes - 1), SEEK_CUR) == 0 && fgetc(m_f) != EOF;
+    return fseek(m_f, pos, SEEK_SET) == 0 && found;
+}
+
 uint32_t PngDecoder::read_chunk(Chunk& chunk, bool skipIDATPayload)
 {
     unsigned char size_id[8];
@@ -859,6 +876,11 @@ uint32_t PngDecoder::read_chunk(Chunk& chunk, bool skipIDATPayload)
             return 0;
         }
     }
+
+    // The length comes from the file. Do not allocate memory for a chunk that
+    // is longer than the rest of the input.
+    if (!hasRemainingBytes(size - 8))
+        return 0;
 
     chunk.p.resize(size);
     memcpy(chunk.p.data(), size_id, 8);
