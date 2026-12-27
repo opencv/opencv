@@ -2905,9 +2905,29 @@ static int computeResizeAreaTabImpl( int ssize, int dsize, int cn, double scale,
     return k;
 }
 
-static int computeResizeAreaTab( int ssize, int dsize, int cn, double scale, DecimateAlpha* tab )
+static int computeResizeAreaTab( int ssize, int dsize, int cn, double inv_scale, DecimateAlpha* tab )
 {
-    return computeResizeAreaTabImpl<false>(ssize, dsize, cn, scale, tab, nullptr, nullptr, nullptr);
+    const double scale = 1./inv_scale;
+    if (scale >= 1)
+        return computeResizeAreaTabImpl<false>(ssize, dsize, cn, scale, tab, nullptr, nullptr, nullptr);
+
+    // Keep the two-tap INTER_AREA weights on the enlarging axis.
+    int k = 0;
+    for (int dx = 0; dx < dsize; ++dx)
+    {
+        int sx = cvFloor(dx * scale);
+        float fx = (float)((dx + 1) - (sx + 1) * inv_scale);
+        fx = fx <= 0 ? 0.f : fx - cvFloor(fx);
+        if (sx >= ssize - 1)
+        {
+            sx = ssize - 1;
+            fx = 0.f;
+        }
+        tab[k++] = {sx * cn, dx * cn, 1.f - fx};
+        if (fx > 0.f)
+            tab[k++] = {(sx + 1) * cn, dx * cn, fx};
+    }
+    return k;
 }
 
 #ifdef HAVE_OPENCL
@@ -3484,12 +3504,12 @@ private:
     int iscale_x, iscale_y;
 };
 
-// INTER_AREA at a non-integer decimation factor.
+// INTER_AREA for fractional decimation or mixed-axis scaling.
 class AreaKernel CV_FINAL : public ResizeKernel
 {
 public:
-    AreaKernel(int _type, Size _ssize, Size _dsize, double scale_x, double scale_y)
-        : ResizeKernel(_type, _ssize, _dsize, std::max(scale_x, 1.)*std::max(scale_y, 1.))
+    AreaKernel(int _type, Size _ssize, Size _dsize, double inv_scale_x, double inv_scale_y)
+        : ResizeKernel(_type, _ssize, _dsize, std::max(1./inv_scale_x, 1.)*std::max(1./inv_scale_y, 1.))
     {
         static ResizeAreaFunc area_tab[CV_DEPTH_MAX] =
         {
@@ -3501,12 +3521,13 @@ public:
         func = area_tab[CV_MAT_DEPTH(type)];
         CV_Assert( func != 0 );
 
-        buf.allocate(((size_t)ssize.width + ssize.height)*2);
+        const size_t xcapacity = (size_t)std::max(ssize.width, dsize.width)*2;
+        buf.allocate(xcapacity + (size_t)std::max(ssize.height, dsize.height)*2);
         xtab = buf.data();
-        ytab = xtab + (size_t)ssize.width*2;
+        ytab = xtab + xcapacity;
 
-        xtab_size = computeResizeAreaTab(ssize.width, dsize.width, cn, scale_x, xtab);
-        ytab_size = computeResizeAreaTab(ssize.height, dsize.height, 1, scale_y, ytab);
+        xtab_size = computeResizeAreaTab(ssize.width, dsize.width, cn, inv_scale_x, xtab);
+        ytab_size = computeResizeAreaTab(ssize.height, dsize.height, 1, inv_scale_y, ytab);
 
         tabofsBuf.allocate(dsize.height + 1);
         tabofs = tabofsBuf.data();
@@ -3873,13 +3894,12 @@ ResizeKernel* createResizeKernel(KernelSlot& slot, int type, Size ssize, size_t 
         (classicCoord || params.coordMode == ResizeCoord::HALF_PIXEL))
         interpolation = INTER_AREA;
 
-    // true "area" interpolation is only implemented for the case (scale_x >= 1 && scale_y >= 1).
-    // In other cases it is emulated using some variant of bilinear interpolation
-    if (interpolation == INTER_AREA && scale_x >= 1 && scale_y >= 1)
+    // Use area averaging whenever at least one axis shrinks.
+    if (interpolation == INTER_AREA && (scale_x > 1 || scale_y > 1 || is_area_fast))
     {
         if (is_area_fast)
             return slot.emplace<AreaFastKernel>(type, ssize, srcStep, dsize, iscale_x, iscale_y);
-        return slot.emplace<AreaKernel>(type, ssize, dsize, scale_x, scale_y);
+        return slot.emplace<AreaKernel>(type, ssize, dsize, inv_scale_x, inv_scale_y);
     }
 
     // INTER_AREA keeps its own decimation geometry; every other kernel reads its coordinates here.

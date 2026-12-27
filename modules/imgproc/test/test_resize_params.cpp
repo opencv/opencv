@@ -369,7 +369,7 @@ static AxisTaps areaAxis(const AxisGeom& g)
     return t;
 }
 
-// INTER_AREA growing either axis: linear between the cells around each output's right edge.
+// INTER_AREA on a growing axis: linear between the cells around each output's right edge.
 static AxisTaps areaGrowAxis(const AxisGeom& g)
 {
     const double scale = 1./g.invScale;
@@ -534,12 +534,11 @@ static void checkAgainstReference(const Mat& src, const Mat& dst, const ResizePa
         return;
     }
 
-    const bool shrinks = gx.invScale <= 1 && gy.invScale <= 1;
     AxisTaps tx, ty;
     if (interp == INTER_AREA)
     {
-        tx = shrinks ? areaAxis(gx) : areaGrowAxis(gx);
-        ty = shrinks ? areaAxis(gy) : areaGrowAxis(gy);
+        tx = gx.invScale <= 1 ? areaAxis(gx) : areaGrowAxis(gx);
+        ty = gy.invScale <= 1 ? areaAxis(gy) : areaGrowAxis(gy);
     }
     else
     {
