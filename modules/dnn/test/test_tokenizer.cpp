@@ -23,6 +23,14 @@ TEST(Tokenizer_BPE, Tokenizer_GPT2_Tokens) {
     EXPECT_EQ(tokens, expected);
 }
 
+TEST(Tokenizer_BPE, GPT2_EmptyDecode) {
+    Tokenizer tok = Tokenizer::load(_tf("gpt2/config.json"));
+    const auto tokens = tok.encode("");
+    ASSERT_TRUE(tokens.empty());
+    EXPECT_THROW(tok.decode({-1}), cv::Exception);
+    EXPECT_EQ("", tok.decode(tokens));
+}
+
 // load() must keep accepting the model directory, not only the config.json path.
 TEST(Tokenizer_BPE, Tokenizer_LoadFromDirectory) {
     std::vector<int> expected = {31373, 995};
