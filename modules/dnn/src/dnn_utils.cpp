@@ -280,6 +280,29 @@ void blobFromImagesNCHW(const std::vector<UMat>& images, UMat& blob_, const Imag
     CV_Error(Error::StsNotImplemented, "blobFromImagesNCHW is not implemented for UMat inputs");
 }
 
+// Applies mean subtraction and scaling. The image may share its data with the user's input,
+// so the results are written to a separate buffer.
+template<class Tmat>
+static void normalizeImage(Tmat& image, const Scalar& mean, const Scalar& scalefactor, int ddepth)
+{
+    Tmat dst;
+    if (image.depth() == CV_8U && ddepth == CV_32F)
+    {
+        image.convertTo(dst, CV_32F);
+        image = dst;
+    }
+    if (mean != Scalar())
+    {
+        subtract(image, mean, dst);
+        image = dst;
+    }
+    if (scalefactor != Scalar::all(1.0))
+    {
+        multiply(image, scalefactor, dst);
+        image = dst;
+    }
+}
+
 template<class Tmat>
 void blobFromImagesWithParamsImpl(InputArrayOfArrays images_, Tmat& blob_, const Image2BlobParams& param)
 {
@@ -384,12 +407,7 @@ void blobFromImagesWithParamsImpl(InputArrayOfArrays images_, Tmat& blob_, const
             for (size_t i = 0; i < nimages; i++)
             {
                 Tmat& image = images[i];
-                if (image.depth() == CV_8U && param.ddepth == CV_32F)
-                    image.convertTo(image, CV_32F);
-                if (mean != Scalar())
-                    subtract(image, mean, image);
-                if (scalefactor != Scalar::all(1.0))
-                    multiply(image, scalefactor, image);
+                normalizeImage(image, mean, scalefactor, param.ddepth);
 
                 CV_Assert(image.depth() == blob_.depth());
                 nch = image.channels();
@@ -416,12 +434,7 @@ void blobFromImagesWithParamsImpl(InputArrayOfArrays images_, Tmat& blob_, const
             for (size_t i = 0; i < nimages; i++)
             {
                 Tmat& image = images[i];
-                if (image.depth() == CV_8U && param.ddepth == CV_32F)
-                    image.convertTo(image, CV_32F);
-                if (mean != Scalar())
-                    subtract(image, mean, image);
-                if (scalefactor != Scalar::all(1.0))
-                    multiply(image, scalefactor, image);
+                normalizeImage(image, mean, scalefactor, param.ddepth);
 
                 CV_Assert(image.depth() == blob_.depth());
                 nch = image.channels();
@@ -442,12 +455,7 @@ void blobFromImagesWithParamsImpl(InputArrayOfArrays images_, Tmat& blob_, const
         for (size_t i = 0; i < nimages; i++)
         {
             Tmat& image = images[i];
-            if (image.depth() == CV_8U && param.ddepth == CV_32F)
-                image.convertTo(image, CV_32F);
-            if (mean != Scalar())
-                subtract(image, mean, image);
-            if (scalefactor != Scalar::all(1.0))
-                multiply(image, scalefactor, image);
+            normalizeImage(image, mean, scalefactor, param.ddepth);
 
             CV_Assert(image.depth() == blob_.depth());
             CV_Assert(image.channels() == image0.channels());

@@ -478,6 +478,52 @@ TEST(blobFromImagesWithParams_4ch, multi_image)
     EXPECT_EQ(0, cvtest::norm(2 * blob0, blob1, NORM_INF));
 }
 
+typedef testing::TestWithParam<tuple<int, DataLayout, bool> > blobFromImageWithParams_InputUnchanged;
+
+TEST_P(blobFromImageWithParams_InputUnchanged, Accuracy)
+{
+    const int cn = get<0>(GetParam());
+    const DataLayout layout = get<1>(GetParam());
+    const bool useUMat = get<2>(GetParam());
+
+    // Floating-point input which already has the requested size
+    Mat img(4, 5, CV_32FC(cn));
+    randu(img, 0, 255);
+    const Mat original = img.clone();
+
+    Image2BlobParams param;
+    param.scalefactor = Scalar::all(1.0 / 255);
+    param.mean = Scalar::all(10);
+    param.datalayout = layout;
+
+    Mat first, second, after;
+    if (useUMat)
+    {
+        UMat uimg, ublob;
+        img.copyTo(uimg);
+        blobFromImageWithParams(uimg, ublob, param);
+        ublob.copyTo(first);
+        blobFromImageWithParams(uimg, ublob, param);
+        ublob.copyTo(second);
+        uimg.copyTo(after);
+    }
+    else
+    {
+        blobFromImageWithParams(img, first, param);
+        blobFromImageWithParams(img, second, param);
+        after = img;
+    }
+
+    EXPECT_EQ(0, cvtest::norm(original, after, NORM_INF));
+    EXPECT_EQ(0, cvtest::norm(first, second, NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, blobFromImageWithParams_InputUnchanged, Combine(
+    Values(1, 3, 4),
+    Values(DNN_LAYOUT_NCHW, DNN_LAYOUT_NHWC),
+    testing::Bool()
+));
+
 TEST(readNet, Regression)
 {
     Net net = readNet(findDataFile("dnn/onnx/models/squeezenet.onnx", false));
