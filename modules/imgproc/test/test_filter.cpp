@@ -1160,6 +1160,133 @@ TEST(Imgproc_Filter2D, dftFilter2d_regression_13179)
     EXPECT_LE(cvtest::norm(filtered, expected, cv::NORM_INF), 2);
 }
 
+template <typename T>
+static void medianBlurRefImpl(const Mat& src, Mat& dst, int ksize)
+{
+    const int cn = src.channels();
+    const int radius = ksize / 2;
+    const size_t mid = static_cast<size_t>(ksize) * static_cast<size_t>(ksize) / 2;
+    std::vector<T> window(static_cast<size_t>(ksize) * static_cast<size_t>(ksize));
+
+    for (int y = 0; y < src.rows; ++y)
+    {
+        T* drow = dst.ptr<T>(y);
+        for (int x = 0; x < src.cols; ++x)
+        {
+            for (int c = 0; c < cn; ++c)
+            {
+                size_t idx = 0;
+                for (int dy = -radius; dy <= radius; ++dy)
+                {
+                    const int sy = std::min(std::max(y + dy, 0), src.rows - 1);
+                    const T* srow = src.ptr<T>(sy);
+                    for (int dx = -radius; dx <= radius; ++dx)
+                    {
+                        const int sx = std::min(std::max(x + dx, 0), src.cols - 1);
+                        window[idx++] = srow[sx * cn + c];
+                    }
+                }
+                std::nth_element(window.begin(), window.begin() + static_cast<std::ptrdiff_t>(mid), window.end());
+                drow[x * cn + c] = window[mid];
+            }
+        }
+    }
+}
+
+static Mat medianBlurReference(const Mat& src, int ksize)
+{
+    Mat dst(src.size(), src.type());
+    switch (src.depth())
+    {
+    case CV_8U:  medianBlurRefImpl<uchar>(src, dst, ksize); break;
+    case CV_16U: medianBlurRefImpl<ushort>(src, dst, ksize); break;
+    case CV_16S: medianBlurRefImpl<short>(src, dst, ksize); break;
+    case CV_32F: medianBlurRefImpl<float>(src, dst, ksize); break;
+    default:     CV_Error(cv::Error::StsUnsupportedFormat, "Unsupported depth");
+    }
+    return dst;
+}
+
+TEST(Imgproc_MedianBlur, accuracy)
+{
+    const int sortNetTypes[] = { CV_8UC1, CV_8UC3, CV_8UC4, CV_16UC1, CV_16UC3, CV_16SC1, CV_32FC1, CV_32FC3 };
+    const int sortNetKsizes[] = { 1, 3, 5 };
+    const int largeTypes[] = { CV_8UC1, CV_8UC3, CV_8UC4 };
+    const int largeKsizes[] = { 7, 9, 17 };
+
+    RNG rng(0x24957A11);
+    auto fillRandom = [&rng](Mat& img)
+    {
+        const int depth = img.depth();
+        if (depth == CV_8U)
+            rng.fill(img, RNG::UNIFORM, 0, 256);
+        else if (depth == CV_16U)
+            rng.fill(img, RNG::UNIFORM, 0, 65536);
+        else if (depth == CV_16S)
+            rng.fill(img, RNG::UNIFORM, -32768, 32768);
+        else
+            rng.fill(img, RNG::UNIFORM, -10.0, 10.0);
+    };
+
+    for (int type : sortNetTypes)
+    {
+        Mat src(23, 29, type);
+        fillRandom(src);
+        for (int ksize : sortNetKsizes)
+        {
+            SCOPED_TRACE(testing::Message()
+                << "type=" << typeToString(type)
+                << " ksize=" << ksize);
+
+            const Mat expected = medianBlurReference(src, ksize);
+
+            Mat actual;
+            cv::medianBlur(src, actual, ksize);
+            EXPECT_MAT_NEAR(expected, actual, 0.0);
+
+            Mat inplace = src.clone();
+            cv::medianBlur(inplace, inplace, ksize);
+            EXPECT_MAT_NEAR(expected, inplace, 0.0);
+        }
+    }
+
+    for (int type : largeTypes)
+    {
+        Mat src(23, 29, type);
+        fillRandom(src);
+        for (int ksize : largeKsizes)
+        {
+            SCOPED_TRACE(testing::Message()
+                << "type=" << typeToString(type)
+                << " ksize=" << ksize);
+
+            const Mat expected = medianBlurReference(src, ksize);
+
+            Mat actual;
+            cv::medianBlur(src, actual, ksize);
+            EXPECT_MAT_NEAR(expected, actual, 0.0);
+
+            Mat inplace = src.clone();
+            cv::medianBlur(inplace, inplace, ksize);
+            EXPECT_MAT_NEAR(expected, inplace, 0.0);
+        }
+    }
+
+    // Verify BORDER_REPLICATE | BORDER_ISOLATED ignores pixels outside a submatrix ROI.
+    Mat parent(25, 31, CV_8UC3, Scalar::all(255));
+    const Rect roiRect(3, 2, 13, 17);
+    rng.fill(parent(roiRect), RNG::UNIFORM, 0, 100);
+    Mat roi = parent(roiRect);
+    for (int ksize : { 3, 5, 7 })
+    {
+        SCOPED_TRACE(testing::Message() << "roi ksize=" << ksize);
+        const Mat expected = medianBlurReference(roi, ksize);
+        Mat actual;
+        cv::medianBlur(roi, actual, ksize);
+        EXPECT_MAT_NEAR(expected, actual, 0.0);
+    }
+}
+
 TEST(Imgproc_MedianBlur, hires_regression_13409)
 {
     Mat src(2048, 2048, CV_8UC1), dst_hires, dst_ref;
