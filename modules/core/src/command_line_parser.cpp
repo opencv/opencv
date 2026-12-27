@@ -460,20 +460,20 @@ void CommandLineParser::printMessage() const
 
 std::vector<String> CommandLineParser::Impl::split_range_string(const String& _str, char fs, char ss) const
 {
-    String str = _str;
     std::vector<String> vec;
     String word = "";
     bool begin = false;
 
-    while (!str.empty())
+    for (size_t i = 0; i < _str.size(); ++i)
     {
-        if (str[0] == fs)
+        char ch = _str[i];
+        if (ch == fs)
         {
             if (begin == true)
             {
                 throw cv::Exception(cv::Error::StsParseError,
                          String("error in split_range_string(")
-                         + str
+                         + _str
                          + String(", ")
                          + String(1, fs)
                          + String(", ")
@@ -484,16 +484,14 @@ std::vector<String> CommandLineParser::Impl::split_range_string(const String& _s
             }
             begin = true;
             word = "";
-            str = str.substr(1, str.length() - 1);
         }
-
-        if (str[0] == ss)
+        else if (ch == ss)
         {
             if (begin == false)
             {
                 throw cv::Exception(cv::Error::StsParseError,
                          String("error in split_range_string(")
-                         + str
+                         + _str
                          + String(", ")
                          + String(1, fs)
                          + String(", ")
@@ -505,19 +503,17 @@ std::vector<String> CommandLineParser::Impl::split_range_string(const String& _s
             begin = false;
             vec.push_back(word);
         }
-
-        if (begin == true)
+        else if (begin == true)
         {
-            word = word + str[0];
+            word += ch;
         }
-        str = str.substr(1, str.length() - 1);
     }
 
     if (begin == true)
     {
         throw cv::Exception(cv::Error::StsParseError,
                  String("error in split_range_string(")
-                 + str
+                 + _str
                  + String(", ")
                  + String(1, fs)
                  + String(", ")
