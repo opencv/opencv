@@ -79,7 +79,8 @@ public:
     static bool foldScaleOp(Layer* self, int slot, float scale)
     {
         SoftMaxLayerImpl* l = static_cast<SoftMaxLayerImpl*>(self);
-        if (slot != 0 || l->logSoftMax)
+        // The kernel subtracts the input maximum before scaling. A negative scale reverses the order.
+        if (slot != 0 || l->logSoftMax || scale < 0.f)
             return false;
         l->scale *= scale;
         return true;
