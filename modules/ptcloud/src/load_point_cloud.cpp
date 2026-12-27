@@ -330,28 +330,54 @@ void saveMesh(const String &filename, InputArray vertices, InputArrayOfArrays in
     }
 
     std::vector<std::vector<int32_t>> vec_indices;
-    CV_Assert(indices.depth() == CV_32S);
-    if (indices.kind() == _InputArray::KindFlag::STD_VECTOR_VECTOR ||
-        indices.kind() == _InputArray::KindFlag::STD_VECTOR_MAT)
+    if (!indices.empty())
     {
-        std::vector<Mat> mat_indices;
-        indices.getMatVector(mat_indices);
-        vec_indices.resize(mat_indices.size());
-        for (size_t i = 0; i < mat_indices.size(); ++i)
+        _InputArray::KindFlag kind = indices.kind();
+        if (kind == _InputArray::KindFlag::STD_VECTOR_VECTOR ||
+            kind == _InputArray::KindFlag::STD_VECTOR_MAT)
         {
-            mat_indices[i].copyTo(vec_indices[i]);
-        }
-    }
-    else
-    {
-        CV_Assert(indices.channels() == 3);
-        std::vector<Vec3i>& vec = *(std::vector<Vec3i>*)indices.getObj();
-        vec_indices.resize(vec.size());
-        for (size_t i = 0; i < vec.size(); ++i)
-        {
-            for (int j = 0; j < 3; j++)
+            std::vector<Mat> mat_indices;
+            indices.getMatVector(mat_indices);
+            vec_indices.resize(mat_indices.size());
+            for (size_t i = 0; i < mat_indices.size(); ++i)
             {
-                vec_indices[i].push_back(vec[i][j]);
+                if (mat_indices[i].empty())
+                    continue;
+                CV_Assert(mat_indices[i].depth() == CV_32S);
+                Mat mi = mat_indices[i].isContinuous() ? mat_indices[i] : mat_indices[i].clone();
+                const int* ptr = mi.ptr<int>();
+                vec_indices[i].assign(ptr, ptr + mi.total() * mi.channels());
+            }
+        }
+        else
+        {
+            Mat mat_indices = indices.getMat();
+            CV_Assert(mat_indices.depth() == CV_32S);
+            if (mat_indices.channels() == 3)
+            {
+                if (!mat_indices.isContinuous())
+                    mat_indices = mat_indices.clone();
+                Mat flat = mat_indices.reshape(3, 1);
+                const int nfaces = flat.cols;
+                vec_indices.resize(nfaces);
+                const Vec3i* ptr = flat.ptr<Vec3i>();
+                for (int i = 0; i < nfaces; ++i)
+                {
+                    vec_indices[i] = { ptr[i][0], ptr[i][1], ptr[i][2] };
+                }
+            }
+            else if (mat_indices.channels() == 1 && mat_indices.dims == 2 && mat_indices.cols >= 3)
+            {
+                vec_indices.resize(mat_indices.rows);
+                for (int i = 0; i < mat_indices.rows; ++i)
+                {
+                    const int* row = mat_indices.ptr<int>(i);
+                    vec_indices[i].assign(row, row + mat_indices.cols);
+                }
+            }
+            else
+            {
+                CV_Error(Error::StsBadArg, "Unsupported indices format: expected CV_32SC3, 2D MxK CV_32SC1 (K >= 3), or vector of index arrays");
             }
         }
     }
@@ -361,16 +387,26 @@ void saveMesh(const String &filename, InputArray vertices, InputArrayOfArrays in
     if (!texCoords.empty())
     {
         nTexCoords = texCoords.channels();
-    }
-    if (nTexCoords == 2)
-    {
-        // extend by 3rd zero channel
-        vec_texCoords.resize(texCoords.total());
-        cv::mixChannels(texCoords, vec_texCoords, {0, 0, 1, 1, -1, 2});
-    }
-    if (nTexCoords == 3)
-    {
-        texCoords.copyTo(vec_texCoords);
+        CV_Assert(texCoords.depth() == CV_32F && (nTexCoords == 2 || nTexCoords == 3));
+        Mat tc = texCoords.getMat();
+        if (!tc.isContinuous())
+            tc = tc.clone();
+        const int ntc = static_cast<int>(tc.total());
+        if (nTexCoords == 2)
+        {
+            // extend by 3rd zero channel
+            const Point2f* src = tc.ptr<Point2f>();
+            vec_texCoords.resize(ntc);
+            for (int i = 0; i < ntc; ++i)
+            {
+                vec_texCoords[i] = Point3f(src[i].x, src[i].y, 0.f);
+            }
+        }
+        else if (nTexCoords == 3)
+        {
+            const Point3f* src = tc.ptr<Point3f>();
+            vec_texCoords.assign(src, src + ntc);
+        }
     }
 
     encoder->writeData(vec_vertices, vec_normals, vec_rgb, vec_texCoords, nTexCoords, vec_indices);
