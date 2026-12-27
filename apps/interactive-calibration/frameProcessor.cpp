@@ -85,8 +85,8 @@ bool CalibProcessor::detectAndParseChAruco(const cv::Mat &frame)
     if(currentCharucoCorners.total() > 3) {
         float centerX = 0, centerY = 0;
         for (int i = 0; i < currentCharucoCorners.size[0]; i++) {
-            centerX += currentCharucoCorners.at<float>(i, 0);
-            centerY += currentCharucoCorners.at<float>(i, 1);
+            centerX += currentCharucoCorners.at<cv::Point2f>(i).x;
+            centerY += currentCharucoCorners.at<cv::Point2f>(i).y;
         }
         centerX /= currentCharucoCorners.size[0];
         centerY /= currentCharucoCorners.size[0];
@@ -411,7 +411,7 @@ void ShowProcessor::drawGridPoints(const cv::Mat &frame)
     else
         for(std::vector<cv::Mat>::iterator it = mCalibdata->allCharucoCorners.begin(); it != mCalibdata->allCharucoCorners.end(); ++it)
             for(int i = 0; i < (*it).size[0]; i++)
-                cv::circle(frame, cv::Point((int)(*it).at<float>(i, 0), (int)(*it).at<float>(i, 1)),
+                cv::circle(frame, cv::Point((int)(*it).at<cv::Point2f>(i).x, (int)(*it).at<cv::Point2f>(i).y),
                            POINT_SIZE, cv::Scalar(0, 255, 0), 1, cv::LINE_AA);
 }
 
