@@ -175,7 +175,7 @@ void integrateTsdfVolumeUnit(
     InputArray _depth, InputArray _pixNorms, InputArray _volume);
 
 void integrateTsdfVolumeUnit(
-    const VolumeSettings& settings, const Matx44f& volumePose, const Matx44f& cameraPose,
+    const VolumeSettings& settings, VolumeType volumeType, const Matx44f& volumePose, const Matx44f& cameraPose,
     InputArray _depth, InputArray _pixNorms, InputArray _volume);
 
 
