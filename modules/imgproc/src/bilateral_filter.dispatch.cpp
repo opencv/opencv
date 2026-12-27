@@ -148,6 +148,66 @@ static bool ocl_bilateralFilter_8u(InputArray _src, OutputArray _dst, int d,
     size_t globalsize[2] = { (size_t)dst.cols / sizeDiv, (size_t)dst.rows };
     return k.run(2, globalsize, NULL, false);
 }
+
+static bool ocl_bilateralFilter_32f(InputArray _src, OutputArray _dst, int d,
+                                    double sigma_color, double sigma_space,
+                                    int borderType)
+{
+    CV_INSTRUMENT_REGION();
+
+    int type = _src.type(), depth = CV_MAT_DEPTH(type), cn = CV_MAT_CN(type);
+    if (depth != CV_32F || (cn != 1 && cn != 3))
+        return false;
+
+    int baseBorder = borderType & ~BORDER_ISOLATED;
+    if (baseBorder != BORDER_REPLICATE && baseBorder != BORDER_REFLECT &&
+        baseBorder != BORDER_WRAP && baseBorder != BORDER_REFLECT_101)
+        return false;
+
+    UMat src = _src.getUMat(), dst = _dst.getUMat();
+    if (src.u == dst.u)
+        return false;
+    if (src.isSubmatrix() && !(borderType & BORDER_ISOLATED))
+        return false;
+
+    if ((src.step % sizeof(float)) != 0 || (src.offset % sizeof(float)) != 0 ||
+        (dst.step % sizeof(float)) != 0 || (dst.offset % sizeof(float)) != 0)
+        return false;
+
+    double gauss_color_coeff = -0.5 / (sigma_color * sigma_color);
+    double gauss_space_coeff = -0.5 / (sigma_space * sigma_space);
+    int radius = bilateralRadius(d, sigma_space);
+
+    int src_step_f = (int)(src.step / sizeof(float));
+    int src_offset_f = (int)(src.offset / sizeof(float));
+    int dst_step_f = (int)(dst.step / sizeof(float));
+    int dst_offset_f = (int)(dst.offset / sizeof(float));
+
+    ocl::Kernel k("bilateral_32f", ocl::imgproc::bilateral_oclsrc,
+                  format("-D BILATERAL_32F -D radius=%d -D cn=%d -D BORDER_MODE=%d -D float_t=%s",
+                         radius, cn, baseBorder, ocl::typeToStr(CV_32FC(cn))));
+    if (k.empty())
+        return false;
+
+    k.args(ocl::KernelArg::PtrReadOnly(src), src_step_f, src_offset_f,
+           ocl::KernelArg::PtrWriteOnly(dst), dst_step_f, dst_offset_f,
+           dst.rows, dst.cols,
+           (float)gauss_color_coeff, (float)gauss_space_coeff);
+
+    size_t globalsize[2] = { (size_t)dst.cols, (size_t)dst.rows };
+    return k.run(2, globalsize, NULL, false);
+}
+static bool ocl_bilateralFilter(InputArray _src, OutputArray _dst, int d,
+                                double sigma_color, double sigma_space,
+                                int borderType)
+{
+    int depth = CV_MAT_DEPTH(_src.type());
+    if (depth == CV_8U)
+        return ocl_bilateralFilter_8u(_src, _dst, d, sigma_color, sigma_space, borderType);
+    if (depth == CV_32F)
+        return ocl_bilateralFilter_32f(_src, _dst, d, sigma_color, sigma_space, borderType);
+    return false;
+}
 #endif
 
 
@@ -330,7 +390,7 @@ void bilateralFilter( InputArray _src, OutputArray _dst, int d,
     }
 
     CV_OCL_RUN(_src.dims() <= 2 && _dst.isUMat(),
-               ocl_bilateralFilter_8u(_src, _dst, d, sigmaColor, sigmaSpace, borderType))
+               ocl_bilateralFilter(_src, _dst, d, sigmaColor, sigmaSpace, borderType))
 
     Mat src = _src.getMat(), dst = _dst.getMat();
 
