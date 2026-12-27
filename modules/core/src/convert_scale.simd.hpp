@@ -431,6 +431,8 @@ DEF_CVT_SCALEBOOL2_FUNC(8b64s, int64_t, double)
 DEF_CVT_SCALEBOOL2_FUNC(8b64f, double, double)
 DEF_CVT_SCALEBOOL2_FUNC(8b16f, hfloat, float)
 DEF_CVT_SCALEBOOL2_FUNC(8b16bf, bfloat, float)
+DEF_CVT_SCALEBOOL2_FUNC(8b8fe4m3, fp8_t, double)
+DEF_CVT_SCALEBOOL2_FUNC(8b8fe4m3u, fp8a_t, double)
 
 // FP8 src -> CV_8U abs|scale|shift (scalar)
 #define DEF_CVT_SCALE_ABS_SCALAR_FUNC(suffix, stype) \
@@ -795,7 +797,7 @@ BinaryFunc getConvertScaleFunc(int sdepth_, int ddepth_)
         ddepth == CV_8F_E4M3FN ? (
             sdepth == CV_8U ? cvtScale8u8fe4m3 :
             sdepth == CV_8S ? cvtScale8s8fe4m3 :
-            sdepth == CV_Bool ? cvtScale8u8fe4m3 : // bool stored as 0/1 byte -> reuse uchar path
+            sdepth == CV_Bool ? cvtScale8b8fe4m3 :
             sdepth == CV_16U ? cvtScale16u8fe4m3 :
             sdepth == CV_16S ? cvtScale16s8fe4m3 :
             sdepth == CV_32U ? cvtScale32u8fe4m3 :
@@ -812,7 +814,7 @@ BinaryFunc getConvertScaleFunc(int sdepth_, int ddepth_)
         ddepth == CV_8F_E4M3FNUZ ? (
             sdepth == CV_8U ? cvtScale8u8fe4m3u :
             sdepth == CV_8S ? cvtScale8s8fe4m3u :
-            sdepth == CV_Bool ? cvtScale8u8fe4m3u : // bool stored as 0/1 byte -> reuse uchar path
+            sdepth == CV_Bool ? cvtScale8b8fe4m3u :
             sdepth == CV_16U ? cvtScale16u8fe4m3u :
             sdepth == CV_16S ? cvtScale16s8fe4m3u :
             sdepth == CV_32U ? cvtScale32u8fe4m3u :
