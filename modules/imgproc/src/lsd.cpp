@@ -993,8 +993,8 @@ double LineSegmentDetectorImpl::rect_nfa(const rect& rec) const
         else
             right_limit = get_limit(ordered_y[3], y, srstep);
 
-        int x_start = (int) std::max(0.0, std::ceil(left_limit));
-        int x_end = (int) std::min(static_cast<double>(img_width - 1), std::floor(right_limit));
+        int x_start = (int) std::max(0.0, std::min(static_cast<double>(img_width - 1), std::ceil(left_limit)));
+        int x_end = (int) std::max(0.0, std::min(static_cast<double>(img_width - 1), std::floor(right_limit)));
         for(int x = x_start; x <= x_end; ++x) {
 
             ++total_pts;
