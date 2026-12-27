@@ -76,6 +76,24 @@ PERF_TEST_P( TestStereoCorrespSGBM, DISABLED_TooLongInDebug_SGBM, Combine(Values
     SANITY_CHECK(dst, .01, ERROR_RELATIVE);
 }
 
+// Exercise the short, aggregate-recovery, and wide paths on the same stereo pair.
+typedef TestBaseWithParam<int> StereoSGBMPrecision;
+PERF_TEST_P(StereoSGBMPrecision, compute, Values(3, 5, 25))
+{
+    const int block = GetParam(), p1 = 24 * block * block;
+    Mat left(128, 320, CV_8UC3), right(left.size(), left.type()), disparity;
+    RNG rng(0x6732);
+    rng.fill(left, RNG::UNIFORM, 0, 256);
+    rng.fill(right, RNG::UNIFORM, 0, 256);
+    const int shift = 7;
+    left.colRange(shift, left.cols).copyTo(right.colRange(0, right.cols - shift));
+    Ptr<StereoSGBM> matcher = StereoSGBM::create(0, 64, block, p1, 4*p1, 1, 63, 10);
+    TEST_CYCLE() matcher->compute(left, right, disparity);
+    ASSERT_EQ(CV_16SC1, disparity.type());
+    EXPECT_LE(std::abs(disparity.at<short>(64, 160) - shift * StereoMatcher::DISP_SCALE), 1);
+    SANITY_CHECK_NOTHING();
+}
+
 typedef tuple<Size, int> BMParams;
 typedef TestBaseWithParam<BMParams> TestStereoCorrespBM;
 

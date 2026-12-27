@@ -486,6 +486,7 @@ public:
  disp2cost also has the same size as img1 (or img2).
  It contains the minimum current cost, used to find the best disparity, corresponding to the minimal cost.
  */
+template<bool repairAggregate = false>
 static void computeDisparitySGBM( const Mat& img1, const Mat& img2,
                                  Mat& disp1, const StereoSGBMParams& params )
 {
@@ -519,6 +520,8 @@ static void computeDisparitySGBM( const Mat& img1, const Mat& img2,
     BufferSGBM mem(width1, Da, Dlra, img1.channels(), width, height, params);
     mem.initCBuf((CostType)P2); // add P2 to every C(x,y). it saves a few operations in the inner loops
 
+    std::vector<int> repaired(repairAggregate ? D : 0);
+    std::vector<int> wideRightCost(repairAggregate ? width : 0);
     for( int pass = 1; pass <= npasses; pass++ )
     {
         int x1, y1, x2, y2, dx, dy;
@@ -818,6 +821,8 @@ static void computeDisparitySGBM( const Mat& img1, const Mat& img2,
 
             if( pass == npasses )
             {
+                if constexpr (repairAggregate)
+                    std::fill(wideRightCost.begin(), wideRightCost.end(), INT_MAX);
                 x = 0;
 #if (CV_SIMD || CV_SIMD_SCALABLE)
                 v_int16 v_inv_dist = vx_setall_s16((DispType)INVALID_DISP_SCALED);
@@ -841,16 +846,18 @@ static void computeDisparitySGBM( const Mat& img1, const Mat& img2,
                     CostType minS = MAX_COST;
                     short bestDisp = -1;
 
+                    // The old row's horizontal slot is free after the forward scan.
+                    const uchar rightID = repairAggregate ? 1 - lrID : lrID;
                     if( npasses == 1 )
                     {
-                        CostType* Lr_p0 = mem.getLr(lrID, x + 1);
+                        CostType* Lr_p0 = mem.getLr(rightID, x + 1);
                         Lr_p0[-1] = Lr_p0[D] = MAX_COST;
-                        CostType* Lr_p = mem.getLr(lrID, x);
+                        CostType* Lr_p = mem.getLr(rightID, x);
 
                         const CostType* Cp = C + x*Da;
 
                         d = 0;
-                        int delta0 = P2 + *mem.getMinLr(lrID, x + 1);
+                        int delta0 = P2 + *mem.getMinLr(rightID, x + 1);
                         int minL0 = MAX_COST;
 #if (CV_SIMD || CV_SIMD_SCALABLE)
                         v_int16 _P1 = vx_setall_s16((short)P1);
@@ -888,7 +895,7 @@ static void computeDisparitySGBM( const Mat& img1, const Mat& img2,
                                 bestDisp = (short)d;
                             }
                         }
-                        *mem.getMinLr(lrID, x) = (CostType)minL0;
+                        *mem.getMinLr(rightID, x) = (CostType)minL0;
                     }
                     else
                     {
@@ -914,28 +921,97 @@ static void computeDisparitySGBM( const Mat& img1, const Mat& img2,
                         }
                     }
 
-                    for( d = 0; d < D; d++ )
+                    int minimum = minS;
+                    bool allExact = false;
+                    const CostType* forward = repairAggregate ? mem.getLr(lrID, x) : nullptr;
+                    const CostType* reverse = repairAggregate ? mem.getLr(rightID, x) : nullptr;
+                    const auto exactAt = [&](int i) {
+                        return int(forward[i]) + forward[i + Dlra] + forward[i + 2 * Dlra] +
+                               forward[i + 3 * Dlra] + reverse[i];
+                    };
+
+                    if constexpr (repairAggregate)
                     {
-                        if( Sp[d]*(100 - uniquenessRatio) < minS*100 && std::abs(bestDisp - d) > 1 )
-                            break;
+                        // A clipped lane can change the winner or the uniqueness decision
+                        // only in these cases. The four forward paths are still available.
+                        allExact = minS == MAX_COST || MAX_COST * (100 - uniquenessRatio) < minS * 100;
+                        if (allExact)
+                        {
+                            for (d = 0; d < D; ++d)
+                                repaired[d] = exactAt(d);
+                            bestDisp = short(std::min_element(repaired.begin(), repaired.end()) - repaired.begin());
+                            minimum = repaired[bestDisp];
+                        }
                     }
-                    if( d < D )
-                        continue;
-                    d = bestDisp;
-                    int _x2 = x + minX1 - d - minD;
-                    if( mem.disp2cost[_x2] > minS )
+
+                    if constexpr (repairAggregate)
                     {
-                        mem.disp2cost[_x2] = (CostType)minS;
-                        mem.disp2ptr[_x2] = (DispType)(d + minD);
+                        if (!allExact && uniquenessRatio < 100)
+                        {
+                            const auto factor = 100 - uniquenessRatio;
+                            const int limit = (minimum * 100 + factor - 1) / factor;
+                            const auto anyBelow = [limit](const short* begin, const short* end) {
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+                                const v_int16 threshold = vx_setall_s16(short(limit));
+                                const int lanes = VTraits<v_int16>::vlanes();
+                                for (; end - begin >= lanes; begin += lanes)
+                                    if (v_check_any(v_lt(vx_load(begin), threshold)))
+                                        return true;
+#endif
+                                return std::any_of(begin, end, [limit](short cost) { return cost < limit; });
+                            };
+                            if (anyBelow(Sp, Sp + std::max(0, bestDisp - 1)) ||
+                                anyBelow(Sp + std::min(D, bestDisp + 2), Sp + D))
+                                continue;
+                        }
+                        else
+                        {
+                            for (d = 0; d < D; ++d)
+                            {
+                                const int cost = allExact ? repaired[d] : Sp[d];
+                                if (cost * (100 - uniquenessRatio) < minimum * 100 && std::abs(bestDisp - d) > 1)
+                                    break;
+                            }
+                            if (d < D)
+                                continue;
+                        }
+                    }
+                    else
+                    {
+                        for (d = 0; d < D; ++d)
+                            if (Sp[d] * (100 - uniquenessRatio) < minS * 100 && std::abs(bestDisp - d) > 1)
+                                break;
+                        if (d < D)
+                            continue;
+                    }
+                    d = bestDisp;
+                    const int rightX = x + minX1 - d - minD;
+                    if constexpr (repairAggregate)
+                    {
+                        if (wideRightCost[rightX] > minimum)
+                        {
+                            wideRightCost[rightX] = minimum;
+                            mem.disp2ptr[rightX] = (DispType)(d + minD);
+                        }
+                    }
+                    else if( mem.disp2cost[rightX] > minS )
+                    {
+                        mem.disp2cost[rightX] = minS;
+                        mem.disp2ptr[rightX] = (DispType)(d + minD);
                     }
 
                     if( 0 < d && d < D-1 )
                     {
-                        // do subpixel quadratic interpolation:
-                        //   fit parabola into (x1=d-1, y1=Sp[d-1]), (x2=d, y2=Sp[d]), (x3=d+1, y3=Sp[d+1])
-                        //   then find minimum of the parabola.
-                        int denom2 = std::max(Sp[d-1] + Sp[d+1] - 2*Sp[d], 1);
-                        d = d*DISP_SCALE + ((Sp[d-1] - Sp[d+1])*DISP_SCALE + denom2)/(denom2*2);
+                        int before = Sp[d-1], after = Sp[d+1];
+                        if constexpr (repairAggregate)
+                        {
+                            if (before == MAX_COST)
+                                before = exactAt(d - 1);
+                            if (after == MAX_COST)
+                                after = exactAt(d + 1);
+                        }
+                        int denom2 = std::max(before + after - 2*minimum, 1);
+                        d = d*DISP_SCALE + ((before - after)*DISP_SCALE + denom2)/(denom2*2);
                     }
                     else
                         d *= DISP_SCALE;
@@ -965,6 +1041,8 @@ static void computeDisparitySGBM( const Mat& img1, const Mat& img2,
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////
+#include "sgbm_wide.hpp"
+
 struct CalcVerticalSums: public ParallelLoopBody
 {
     CalcVerticalSums(const Mat& _img1, const Mat& _img2, const StereoSGBMParams& params, const BufferSGBM &mem_)
@@ -2221,6 +2299,8 @@ public:
             computeDisparity3WaySGBM<4>( left, right, disp, params );
         else if(params.mode==MODE_HH4)
             computeDisparitySGBM_HH4( left, right, disp, params );
+        else if (params.mode == MODE_SGBM)
+            dispatchSGBM(left, right, disp, params);
         else
             computeDisparitySGBM( left, right, disp, params );
 
