@@ -973,6 +973,26 @@ TEST_P(Calib3d_StereoSGBM_3Way, small_disparity_change)
     }
 }
 
+// The same from top to bottom. In the upper three rows the pattern matches only at d-1. In the lower three it matches at d-12 and,
+// a bit darker, at d. A path from the top must prefer d, because the change from d-1 costs only P1.
+TEST_P(Calib3d_StereoSGBM_3Way, small_disparity_change_between_rows)
+{
+    const int numDisparities = GetParam(), x = numDisparities + 30, P1 = 5, P2 = 20;
+    uchar data[] = {100, 222, 121, 178, 241, 91, 95, 180, 228, 57, 28};
+    const Mat pattern(1, 11, CV_8U, data), darker = pattern - 20;
+    for (int d = 14; d < numDisparities - 2; d++)
+    {
+        Mat left(40, numDisparities + 60, CV_8U, Scalar(0)), right = left.clone(), disp;
+        repeat(pattern, 6, 1, left(Rect(x, 0, 11, 6)));
+        repeat(pattern, 3, 1, right(Rect(x - (d - 1), 0, 11, 3)));
+        repeat(darker, 3, 1, right(Rect(x - d, 3, 11, 3)));
+        repeat(pattern, 3, 1, right(Rect(x - (d - 12), 3, 11, 3)));
+
+        StereoSGBM::create(0, numDisparities, 1, P1, P2, 0, 0, 0, 0, 0, StereoSGBM::MODE_SGBM_3WAY)->compute(left, right, disp);
+        EXPECT_NEAR(d, disp.at<short>(4, x + 5)/(double)StereoMatcher::DISP_SCALE, 0.5);
+    }
+}
+
 INSTANTIATE_TEST_CASE_P(/*nothing*/, Calib3d_StereoSGBM_3Way, testing::Values(48, 80, 112));
 
 /* < cost type, x2 is past the last column (otherwise it is before the first one) > */
