@@ -326,8 +326,6 @@ bool GifDecoder::lzwDecode() {
     const int colorTableSize = clearCode;
     int lzwTableSize = exitCode;
     auto clear = [&]() {
-        lzwExtraTable.clear();
-        lzwExtraTable.resize(lzwMaxSize + 1);
         // reset the code size, the same as that in the initialization part
         lzwCodeSize  = lzwMinCodeSize + 1;
         lzwTableSize = exitCode;
