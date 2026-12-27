@@ -3,6 +3,8 @@
 // of this distribution and at http://opencv.org/license.html.
 
 #include "test_precomp.hpp"
+#include <opencv2/core/utils/filesystem.hpp>
+#include <fstream>
 
 namespace opencv_test { namespace  {
 
@@ -13,6 +15,27 @@ static String _tf(TString filename) {
     if(len > 0 && basetestdir[len-1] != '/' && basetestdir[len-1] != '\\')
         return (basetestdir + "/dnn/llm") + filename;
     return (basetestdir + "dnn/llm/") + filename;
+}
+
+class Tokenizer_BPE_SpecialTokens : public testing::Test {
+protected:
+    const std::string dir = cv::tempfile();
+    void TearDown() override { cv::utils::fs::remove_all(dir); }
+};
+
+TEST_F(Tokenizer_BPE_SpecialTokens, OverlappingSpecialTokens) {
+    ASSERT_TRUE(cv::utils::fs::createDirectory(dir));
+    std::ofstream(dir + "/config.json") << R"({"method":"BPE"})";
+    const std::string shorter = R"({"id":1,"content":"<tag>","special":true})";
+    const std::string longer = R"({"id":2,"content":"<tag>!","special":true})";
+    for (bool reverse : {false, true}) {
+        SCOPED_TRACE(reverse ? "longer first" : "shorter first");
+        std::ofstream(dir + "/tokenizer.json")
+            << R"({"model":{"type":"BPE","vocab":{"!":0},"merges":[]},"added_tokens":[)"
+            << (reverse ? longer : shorter) << "," << (reverse ? shorter : longer) << "]}";
+        Tokenizer tok = Tokenizer::load(dir);
+        EXPECT_EQ(std::vector<int>({2, 1}), tok.encode("<tag>!<tag>"));
+    }
 }
 
 TEST(Tokenizer_BPE, Tokenizer_GPT2_Tokens) {
