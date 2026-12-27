@@ -42,6 +42,11 @@ TEST(CommandLineParser, testMalformedKeyDescription)
     const int argc = 1;
     EXPECT_THROW(cv::CommandLineParser(argc, argv, "{ a }"), cv::Exception);
     EXPECT_THROW(cv::CommandLineParser(argc, argv, "{ a | 1 }"), cv::Exception);
+    EXPECT_THROW(cv::CommandLineParser(argc, argv, "{"), cv::Exception);
+    EXPECT_THROW(cv::CommandLineParser(argc, argv, "{{"), cv::Exception);
+    EXPECT_THROW(cv::CommandLineParser(argc, argv, "{ a { | 1 | msg }"), cv::Exception);
+    EXPECT_THROW(cv::CommandLineParser(argc, argv, "{ a | 1 | msg }{"), cv::Exception);
+    EXPECT_THROW(cv::CommandLineParser(argc, argv, "}"), cv::Exception);
 }
 
 TEST(CommandLineParser, testHas_noValues)
