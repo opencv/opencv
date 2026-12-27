@@ -1,6 +1,7 @@
 package org.opencv.test.core;
 
 import org.opencv.core.CvType;
+import org.opencv.core.Mat;
 import org.opencv.core.Point;
 import org.opencv.core.Rect;
 import org.opencv.core.RotatedRect;
@@ -209,5 +210,16 @@ public class RotatedRectTest extends OpenCVTestCase {
         RotatedRect rr = li.get(7);
         assertEquals(rr.angle, b.angle, EPS);
         assertEquals(rr.center.y, b.center.y);
+    }
+
+    public void testMatOfRotatedRectFrom1DMat() {
+        Mat m = new Mat(new int[] {2}, CvType.CV_32FC(5));
+        m.put(0, 0, new float[] {1, 2, 3, 4, 5, 6, 7, 8, 9, 10});
+
+        RotatedRect[] arr = new MatOfRotatedRect(m).toArray();
+
+        assertEquals(2, arr.length);
+        assertEquals(new RotatedRect(new Point(1, 2), new Size(3, 4), 5), arr[0]);
+        assertEquals(new RotatedRect(new Point(6, 7), new Size(8, 9), 10), arr[1]);
     }
 }
