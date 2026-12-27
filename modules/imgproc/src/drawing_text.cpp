@@ -122,6 +122,9 @@ static std::mutex& builtinFontMutex()
 static std::string builtinFontPaths[BUILTIN_FONTS_NUM];
 static std::atomic<int> builtinFontGeneration(0);
 
+// Source of unique font ids, see FontFace::Impl::font_id.
+static std::atomic<size_t> lastFontId(0);
+
 static bool inflate(const void* src, size_t srclen, std::vector<uchar>& dst)
 {
     std::vector<uchar> newdst((size_t)(srclen*2.5));
@@ -161,6 +164,7 @@ struct FontFace::Impl {
     {
         initParams();
         hb_font = 0;
+        font_id = 0;
         hb_upem = 0;
         hb_ascent = 0;
         scalefactor = 1.0;
@@ -198,6 +202,7 @@ struct FontFace::Impl {
         hb_blob_destroy(blob);
         hb_upem = hb_face_get_upem(face);
         hb_font = hb_font_create(face);
+        font_id = ++lastFontId;
         hb_face_destroy(face);
         // A fresh hb_font has scale == upem, so extents come back in font units.
         hb_font_extents_t fe;
@@ -314,6 +319,7 @@ struct FontFace::Impl {
     int currsize;
     int currweight;
     hb_font_t* hb_font;
+    size_t font_id;     // identifies hb_font in the glyph cache; unlike its address, never reused
     unsigned hb_upem;   // units per em (HarfBuzz)
     int hb_ascent;      // unscaled hhea ascender, for stb-compatible text sizing
     std::vector<uchar> fontbuf;
@@ -323,24 +329,22 @@ struct GlyphCacheKey
 {
     GlyphCacheKey()
     {
-        face = 0;
+        font_id = 0;
         glyph_index = 0;
         size = 0;
         weight = 0;
         scale = 1.f;
     }
-    // 'face' is an opaque per-font identity: the stb font in the stb path,
-    // the hb_font in the HarfBuzz path.
-    GlyphCacheKey(const void* face_, int index_, double size_, int weight_, float scale_ = 1.f)
+    GlyphCacheKey(size_t font_id_, int index_, double size_, int weight_, float scale_ = 1.f)
     {
-        face = face_;
+        font_id = font_id_;
         glyph_index = index_;
         size = cvRound(size_*256);
         weight = weight_;
         scale = scale_;
     }
 
-    const void* face;
+    size_t font_id; // FontFace::Impl::font_id
     int glyph_index;
     int size;
     int weight;
@@ -349,7 +353,7 @@ struct GlyphCacheKey
 
 static bool operator == (const GlyphCacheKey& k1, const GlyphCacheKey& k2)
 {
-    return k1.face == k2.face && k1.glyph_index == k2.glyph_index &&
+    return k1.font_id == k2.font_id && k1.glyph_index == k2.glyph_index &&
            k1.size == k2.size && k1.weight == k2.weight && k1.scale == k2.scale;
 }
 
@@ -368,7 +372,7 @@ struct GlyphCacheHash
 {
     size_t operator()(const GlyphCacheKey& key) const noexcept
     {
-        size_t hs[] = {(size_t)key.face, (size_t)key.glyph_index,
+        size_t hs[] = {key.font_id, (size_t)key.glyph_index,
             (size_t)key.size, (size_t)key.weight}; // do not include scale, because it's completely defined by size
         return hash_seq(hs, sizeof(hs)/sizeof(hs[0]));
     }
@@ -421,15 +425,17 @@ struct TextSegment
 
 struct FontGlyph
 {
-    FontGlyph() { hb_font = 0; index = -1; }
-    FontGlyph(hb_font_t* hb_font_, int glyph_index_,
+    FontGlyph() { hb_font = 0; font_id = 0; index = -1; }
+    FontGlyph(hb_font_t* hb_font_, size_t font_id_, int glyph_index_,
               const hb_glyph_position_t& pos_)
     {
         hb_font = hb_font_;
+        font_id = font_id_;
         index = glyph_index_;
         pos = pos_;
     }
     hb_font_t* hb_font;
+    size_t font_id;
     int index;
     hb_glyph_position_t pos;
 };
@@ -514,8 +520,7 @@ public:
             builtin_ffaces[i] = ok ? fface : FontFace();
         }
         builtin_generation = gen;
-        // hb_font pointers are part of the glyph cache key; drop the cache so that a
-        // recycled address of a destroyed font cannot alias its glyphs.
+        // the glyphs of the replaced fonts are most likely not needed anymore
         glyph_cache.clear();
         all_cached.clear();
     }
@@ -1342,7 +1347,7 @@ Point FontRenderEngine::putText_(
 
             for(k = 0; k < (int)nglyphs; k++)
             {
-                FontGlyph glyph(hb_font, ginfo[k].codepoint, gpos[k]);
+                FontGlyph glyph(hb_font, fface->font_id, ginfo[k].codepoint, gpos[k]);
                 glyphs.push_back(glyph);
             }
         }
@@ -1381,7 +1386,7 @@ Point FontRenderEngine::putText_(
                 linegap = fext.line_gap;
                 if (linegap == 0) linegap = ascent - descent;
             }
-            GlyphCacheKey key(hbf, glyph.index, size, weight);
+            GlyphCacheKey key(glyph.font_id, glyph.index, size, weight);
             GlyphCacheVal* cached = findCachedGlyph(key);
             const uchar* bitmap_buf = 0;
             int bitmap_step = 0;
