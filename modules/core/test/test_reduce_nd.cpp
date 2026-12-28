@@ -385,6 +385,23 @@ TEST(Core_ReduceND, l2_finite_extremes_large)
     }
 }
 
+TEST(Core_ReduceND, l2_tiled_output)
+{
+    // An odd, multi-channel output just above the temporary buffer limit.
+    const int rows = 513, cols = 1024;
+    const int shape[] = {2, 1, rows, cols};
+    Mat src(4, shape, CV_32FC2, Scalar(3, 0));
+    const Range ranges[] = {Range(1, 2), Range::all(), Range::all(), Range::all()};
+    Mat second = src(ranges);
+    second.setTo(Scalar(4, -7));
+    Mat padded(rows, cols + 2, CV_32FC2, Scalar(-1, -1));
+    Mat dst = padded.colRange(1, cols + 1);
+    cv::reduce(src, dst, {REDUCE_L2, {0, 1}, false});
+    EXPECT_EQ(0., norm(dst, Mat(rows, cols, CV_32FC2, Scalar(5, 7)), NORM_INF));
+    EXPECT_EQ(0., norm(padded.col(0), Mat(rows, 1, CV_32FC2, Scalar(-1, -1)), NORM_INF));
+    EXPECT_EQ(0., norm(padded.col(cols + 1), padded.col(0), NORM_INF));
+}
+
 TEST(Core_ReduceND, special_cases)
 {
     Mat a({3, 0, 4}, CV_32F), d;

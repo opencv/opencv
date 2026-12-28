@@ -459,7 +459,7 @@ template<typename A, class Op, class OpM> static void runPass(const Plan& pl, A*
     else
     {
         int64 nouter = pl.nout/pl.ksize[pl.nk - 1];
-        items = nouter*((pl.ksize[pl.nk - 1] + RND_VCHUNK - 1)/RND_VCHUNK);
+        items = nouter*(((int64)pl.ksize[pl.nk - 1] + RND_VCHUNK - 1)/RND_VCHUNK);
     }
     // too few outputs to keep all the threads busy: split the reduction as well
     const int64 want = 4*(int64)nthreads;
@@ -673,6 +673,38 @@ void reduce(InputArray _src, OutputArray _dst, const ReduceParams& params)
 
     pl.nout = (int64)dst.total()*cn;
     const bool direct = pl.adepth == ddepth && dst.isContinuous();
+    // Split only kept axes, so each output still uses the same reduction.
+    // Bound the L2 temporary to 8 MiB and keep its length representable as int.
+    const int64 maxOutputs = op == REDUCE_L2 ? (1 << 20) : INT_MAX;
+    if (!direct && pl.nout > maxOutputs)
+    {
+        int axis = 0, outAxis = 0;
+        while (axis < dims && keepShape[axis] == 1)
+        {
+            if (keepdims || !reduced[axis])
+                ++outAxis;
+            ++axis;
+        }
+        CV_Assert(axis < dims);
+        Range inRanges[CV_MAX_DIM], outRanges[CV_MAX_DIM];
+        std::fill_n(inRanges, dims, Range::all());
+        std::fill_n(outRanges, nout, Range::all());
+        const int mid = src.size[axis] / 2;
+        for (Range part : {Range(0, mid), Range(mid, src.size[axis])})
+        {
+            inRanges[axis] = outRanges[outAxis] = part;
+            Mat tile = dst(outRanges);
+            if (src.empty())
+            {
+                // An empty reduced axis has no backing data to slice.
+                size[axis] = part.size();
+                reduce(Mat(dims, size, src.type()), tile, params);
+            }
+            else
+                reduce(src(inRanges), tile, params);
+        }
+        return;
+    }
     Mat resMat;
     uchar* res = dst.data;
     if (!direct)
@@ -699,7 +731,7 @@ void reduce(InputArray _src, OutputArray _dst, const ReduceParams& params)
         }
         if (size[i] == 1)
             continue;
-        if (m > 0 && red[m-1] == red[i] && sstep[m-1] == sstep[i]*size[i] &&
+        if (m > 0 && (int64)size[m-1]*size[i] <= INT_MAX && red[m-1] == red[i] && sstep[m-1] == sstep[i]*size[i] &&
             dstep[m-1] == dstep[i]*size[i])
         {
             size[m-1] *= size[i];
