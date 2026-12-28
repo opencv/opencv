@@ -2737,9 +2737,9 @@ TEST_P(Layer_Test_GlobalPooling_CUDA, accuracy)
     LayerParams lp;
     lp.set("global_pooling", true);
     const std::vector<std::vector<int> > shapes = {
-        {1, 5, 1, 3}, {2, 16, 8, 8},                                          // 8 threads for a plane
-        {3, 5, 9, 15}, {2, 8, 3, 5, 7}, {1, 16, 14, 14}, {1, 1040, 20, 20},  // 32
-        {1, 8, 17, 17}, {1, 8, 28, 28}, {2, 4, 300}                           // 256
+        {1, 4, 1, 1}, {1, 5, 1, 3}, {1, 8, 1, 15}, {1, 8, 1, 17}, {2, 16, 8, 8}, // 8 threads (scalar + peel)
+        {3, 5, 9, 15}, {2, 8, 3, 5, 7}, {1, 16, 14, 14}, {1, 1040, 20, 20},      // 32
+        {1, 8, 17, 17}, {1, 8, 28, 28}, {2, 4, 300}                               // 256
     };
     for (const std::vector<int>& shape : shapes)
     {

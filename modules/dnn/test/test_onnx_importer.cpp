@@ -2974,7 +2974,7 @@ TEST_P(Test_ONNX_layers, Reduce_CUDA_long_rows)
         return out;
     };
 
-    for (int length : {49, 196, 400})  // 8, 32 and 256 threads for a row
+    for (int length : {1, 15, 17, 49, 196, 289, 400})  // 8 (scalar + peel), 32 and 256 threads for a row
     {
         SCOPED_TRACE(length);
         Mat input({3, 2, 1, length}, CV_32F), row({1, 1, length}, CV_32F), ref;
@@ -2989,6 +2989,25 @@ TEST_P(Test_ONNX_layers, Reduce_CUDA_long_rows)
         Mat rowNan = row.clone();
         rowNan.ptr<float>()[length - 1] = std::numeric_limits<float>::quiet_NaN();
         EXPECT_TRUE(cvIsNaN(run("conformance/node/test_reduce_min_default_axes_keepdims_example/model.onnx", rowNan).at<float>(0)));
+    }
+
+    // Odd long rows across both GroupSize=256 (few long rows) and GroupSize=32 (rows >= 1024)
+    {
+        Mat oddMin({1, 1, 16385}, CV_32F), ref;
+        randu(oddMin, -1.f, 1.f);
+        cv::reduce(oddMin.reshape(1, 1), ref, 1, REDUCE_MIN);
+        normAssert(ref, run("conformance/node/test_reduce_min_default_axes_keepdims_example/model.onnx", oddMin).reshape(1, 1),
+                   "", default_l1, default_lInf);
+
+        Mat oddBlockSum({1, 4, 1, 16385}, CV_32F);
+        randu(oddBlockSum, -0.01f, 0.01f);
+        cv::reduce(oddBlockSum.reshape(1, 4), ref, 1, REDUCE_SUM);
+        normAssert(ref, run("models/reduce_sum.onnx", oddBlockSum).reshape(1, 4), "", default_l1, default_lInf);
+
+        Mat oddManyRowsSum({1, 1024, 1, 289}, CV_32F);
+        randu(oddManyRowsSum, -0.01f, 0.01f);
+        cv::reduce(oddManyRowsSum.reshape(1, 1024), ref, 1, REDUCE_SUM);
+        normAssert(ref, run("models/reduce_sum.onnx", oddManyRowsSum).reshape(1, 1024), "", default_l1, default_lInf);
     }
 
     // Axis 1 of 4 uses the kernel for any axes. NaN wins at the start, in the middle and at the end.
