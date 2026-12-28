@@ -545,12 +545,14 @@ struct ModelFusionQDQ
         if (!extractWeightDq(dq_w, w_q.dims, 0, outCn, wt_sc, per_channel))
             return false;
 
-        // Conv2Int8's VNNI kernel processes K0=8 output channels per SIMD iteration;
-        // grouped non-depthwise with Kg < 8 clobbers adjacent lanes (issue #28798).
-        const int outChannelsPerGroup = outCn / std::max(conv->ngroups, 1);
+        // Conv2Int8 packs and stores grouped non-depthwise outputs in K0=8 blocks;
+        // any Kg not divisible by 8 overlaps neighboring group blocks.
+        const int ngroups = std::max(conv->ngroups, 1);
+        const int outChannelsPerGroup = outCn / ngroups;
         const int inChannelsPerGroup = (w_q.dims >= 2) ? w_q.size[1] : 1;
-        const bool isDepthwise = (conv->ngroups == outCn) && (inChannelsPerGroup == 1) && (outCn > 1);
-        if (!(conv->ngroups <= 1 || outChannelsPerGroup >= 8 || isDepthwise))
+        const bool isDepthwise = (ngroups == outCn) && (inChannelsPerGroup == 1) && (outCn > 1);
+        if (ngroups > 1 && !isDepthwise &&
+            (outCn % ngroups != 0 || (outChannelsPerGroup % 8) != 0))
             return false;
 
         Mat bias = Mat::zeros(1, outCn, CV_32S);

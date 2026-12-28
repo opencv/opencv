@@ -1187,13 +1187,14 @@ TEST(Fusion, LayerScaleFoldsIntoGemmWeights)
     EXPECT_EQ(1, plain) << "the Gemm whose result is shared must keep its weights";
 }
 
-// Direct NCHW convolution without groups, accumulated in double; pads are {top, left, bottom, right}.
+// Direct NCHW convolution with optional groups, accumulated in double; pads are {top, left, bottom, right}.
 static Mat refConv(const Mat& x, const Mat& w, const Mat& b, Vec2i strides, Vec4i pads,
-                   Vec2i dilations = Vec2i(1, 1))
+                   Vec2i dilations = Vec2i(1, 1), int ngroups = 1)
 {
     const int N = x.size[0], C = x.size[1], H = x.size[2], W = x.size[3];
-    const int K = w.size[0], kh = w.size[2], kw = w.size[3];
-    CV_Assert(w.size[1] == C);
+    const int K = w.size[0], Cg = w.size[1], kh = w.size[2], kw = w.size[3];
+    CV_Assert(ngroups >= 1 && C == Cg * ngroups && K % ngroups == 0);
+    const int Kg = K / ngroups;
     const int OH = (H + pads[0] + pads[2] - (kh - 1) * dilations[0] - 1) / strides[0] + 1;
     const int OW = (W + pads[1] + pads[3] - (kw - 1) * dilations[1] - 1) / strides[1] + 1;
     Mat y(std::vector<int>{N, K, OH, OW}, CV_32F);
@@ -1204,15 +1205,16 @@ static Mat refConv(const Mat& x, const Mat& w, const Mat& b, Vec2i strides, Vec4
     for (int oy = 0; oy < OH; oy++)
     for (int ox = 0; ox < OW; ox++)
     {
+        const int g = k / Kg;
         double s = b.empty() ? 0. : b.ptr<float>()[k];
-        for (int c = 0; c < C; c++)
+        for (int cg = 0; cg < Cg; cg++)
         for (int ky = 0; ky < kh; ky++)
         for (int kx = 0; kx < kw; kx++)
         {
             const int iy = oy * strides[0] - pads[0] + ky * dilations[0];
             const int ix = ox * strides[1] - pads[1] + kx * dilations[1];
             if (0 <= iy && iy < H && 0 <= ix && ix < W)
-                s += (double)xp[((n * C + c) * H + iy) * W + ix] * wp[((k * C + c) * kh + ky) * kw + kx];
+                s += (double)xp[((n * C + g * Cg + cg) * H + iy) * W + ix] * wp[((k * Cg + cg) * kh + ky) * kw + kx];
         }
         yp[((n * K + k) * OH + oy) * OW + ox] = (float)s;
     }
@@ -1728,6 +1730,25 @@ TEST(Fusion, QDQSubAndMixedConcatDoNotMiscompile)
         Mat ref = qdqScalarRef(qdqScalarRef(a, 0.05f, 0, true) + qdqScalarRef(b, 0.05f, 0, true),
                                0.05f, 0, true);
         normAssert(ref, out, "2-input sym UINT8 Add", 0.06, 0.06);
+    }
+
+    // Grouped non-depthwise Conv with Kg=12 (2 groups of 12, Kg > 8 and Kg % 8 != 0) must stay in Conv2.
+    {
+        Net net = loadModel("qdq_conv_grouped_kg12");
+        EXPECT_EQ(0, fusedCount(net, "Conv2Int8"));
+        EXPECT_EQ(1, fusedCount(net, "Conv2"));
+
+        Mat x = randomInput({1, 4, 5, 5});
+        net.setInput(x);
+        Mat out = net.forward();
+
+        Mat x_q = qdqScalarRef(x, 0.04f, 0, false);
+        Mat w = formulaInt8Weights({24, 2, 3, 3}, 0.015f, 41);
+        Mat b(std::vector<int>{24}, CV_32F);
+        for (int i = 0; i < 24; i++)
+            b.ptr<float>()[i] = 0.05f * (i - 10);
+        Mat conv_ref = refConv(x_q, w, b, Vec2i(1, 1), Vec4i(1, 1, 1, 1), Vec2i(1, 1), 2);
+        normAssert(qdqScalarRef(conv_ref, 0.08f, 0, false), out, "grouped Conv Kg=12 fallback", 0.09, 0.09);
     }
 }
 
