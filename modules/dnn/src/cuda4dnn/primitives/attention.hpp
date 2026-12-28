@@ -22,6 +22,8 @@
 
 #include <opencv2/core.hpp>
 
+#include "attention_plan.hpp"
+
 #include <algorithm>
 #include <cstddef>
 #include <vector>
@@ -36,14 +38,12 @@ namespace cv { namespace dnn { namespace cuda4dnn {
         std::size_t batch_size;
         std::size_t seq_len;
         float scale;
-        std::vector<std::size_t> mask_shape;  // empty without a mask
+        bool has_mask = false;
+        std::vector<std::size_t> mask_shape;  // empty without a mask or for a 0-D scalar mask
     };
 
     template <class T>
     class AttentionOp final : public CUDABackendNode {
-        // one query tile's scores, [B*N, qTile, S], take at most this many bytes (one row if a row alone is larger)
-        static constexpr std::size_t ATTN_SCORES_BUDGET = std::size_t(64) << 20;
-
     public:
         AttentionOp(csl::Stream stream_, csl::cublas::Handle handle,
                     const Mat& weight, const Mat& bias, const AttentionConfiguration& cfg)
@@ -66,9 +66,16 @@ namespace cv { namespace dnn { namespace cuda4dnn {
 
             const std::size_t B = cfg.batch_size, S = cfg.seq_len, N = cfg.num_heads;
             const std::size_t headV = cfg.qkv_hidden_sizes[2] / N;
-            maxProjWidth = std::max(cfg.qkv_hidden_sizes[0],
-                                    std::max(cfg.qkv_hidden_sizes[1], cfg.qkv_hidden_sizes[2]));
-            qTile = queryTile(B, N, S);
+            const bool maskPresent = cfg.has_mask || !cfg.mask_shape.empty();
+            const AttentionWorkspacePlan plan = AttentionWorkspacePlan::build(
+                B, N, S, cfg.qkv_hidden_sizes, sizeof(T), maskPresent, cfg.mask_shape);
+            maxProjWidth = plan.max_proj_width;
+            qTile = plan.q_tile;
+            hasMask = plan.has_mask;
+            maskAsScores = plan.mask_as_scores;
+            maskRowsElems = plan.mask_rows_elems;
+            for (int i = 0; i < 4; i++)
+                maskDims[i] = plan.mask_dims[i];
 
             // one require() per span forward() acquires: the allocator rounds each to 256, so the
             // total must be a sum of rounded sizes, not a rounded sum
@@ -78,32 +85,10 @@ namespace cv { namespace dnn { namespace cuda4dnn {
                 builder.require<T>(B * N * S * (cfg.qkv_hidden_sizes[i] / N)); // headMajor[i]
             builder.require<T>(B * N * qTile * S);      // tiled scores [B*N, qTile, S]
             builder.require<T>(B * N * S * headV);      // context [B*N, S, headV]
-            hasMask = !cfg.mask_shape.empty();
-            if (hasMask) {
-                const auto& ms = cfg.mask_shape;        // right-aligned to [mB, mN, mQ, mK]
-                for (std::size_t i = 0; i + 4 < ms.size(); ++i)
-                    CV_CheckEQ(ms[i], static_cast<std::size_t>(1),
-                               "DNN/CUDA Attention: mask leading axes beyond rank 4 must be 1");
-                auto maskAxis = [&](std::size_t i) { return ms.size() + i >= 4 ? ms[ms.size() + i - 4] : 1; };
-                maskDims[0] = maskAxis(0);
-                maskDims[1] = maskAxis(1);
-                maskDims[2] = maskAxis(2);
-                maskDims[3] = maskAxis(3);
-                // the tiles index the mask by these sizes, so each must broadcast onto [B, N, S, S], as on CPU
-                CV_Check(maskDims[0], maskDims[0] == 1 || maskDims[0] == B, "DNN/CUDA Attention: the mask batch axis must be 1 or the batch size");
-                CV_Check(maskDims[1], maskDims[1] == 1 || maskDims[1] == N, "DNN/CUDA Attention: the mask head axis must be 1 or the number of heads");
-                CV_Check(maskDims[2], maskDims[2] == 1 || maskDims[2] == S, "DNN/CUDA Attention: the mask query axis must be 1 or the sequence length");
-                CV_Check(maskDims[3], maskDims[3] == 1 || maskDims[3] == S, "DNN/CUDA Attention: the mask key axis must be 1 or the sequence length");
-                // a mask the size of the scores: the first GEMM of each tile adds onto a copy of the tile's mask rows
-                maskAsScores = (maskDims[0] == B && maskDims[1] == N && maskDims[2] == S && maskDims[3] == S);
-                // needed when the mask has a row per query and more than one [S, S] slice, is smaller than the scores,
-                // and the sequence spans more than one tile
-                maskRowsElems = (!maskAsScores && maskDims[2] != 1 && maskDims[0] * maskDims[1] > 1 && S > qTile)
-                              ? maskDims[0] * maskDims[1] * qTile * maskDims[3] : 0;
-                if (maskRowsElems)
-                    builder.require<T>(maskRowsElems);  // mask rows of one tile [mB, mN, qTile, mK]
-            }
+            if (maskRowsElems)
+                builder.require<T>(maskRowsElems);      // mask rows of one tile [mB, mN, qTile, mK]
             scratch_mem_in_bytes = builder.required_workspace_size();
+            CV_Assert(scratch_mem_in_bytes == plan.workspace_bytes);
         }
 
         void forward(
@@ -246,18 +231,6 @@ namespace cv { namespace dnn { namespace cuda4dnn {
         std::size_t get_workspace_memory_in_bytes() const noexcept override { return scratch_mem_in_bytes; }
 
     private:
-        // Query rows per tile: all S while the [B*N, S, S] scores fit ATTN_SCORES_BUDGET, else the fewest tiles that
-        // fit it, of equal size but the last
-        static std::size_t queryTile(std::size_t B, std::size_t N, std::size_t S)
-        {
-            const std::size_t rowBytes = B * N * S * sizeof(T);  // the scores of one query row
-            const std::size_t fit = rowBytes ? std::max<std::size_t>(ATTN_SCORES_BUDGET / rowBytes, 1) : S;
-            if (fit >= S)
-                return S;
-            const std::size_t tiles = (S + fit - 1) / fit;
-            return (S + tiles - 1) / tiles;
-        }
-
         csl::Stream stream;
         csl::cublas::Handle cublasHandle;
         csl::Tensor<T> weightTensor[3], biasTensor[3];

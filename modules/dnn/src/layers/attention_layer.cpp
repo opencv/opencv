@@ -210,7 +210,8 @@ class AttentionLayerImpl CV_FINAL : public AttentionLayer {
         cfg.batch_size = batch_size;
         cfg.seq_len = seq_len;
         cfg.scale = scale;
-        if (inputs_arr.total() == 2) {
+        cfg.has_mask = (inputs_arr.total() == 2);
+        if (cfg.has_mask) {
             const MatShape maskShape = inputs_arr.shape(1);
             for (int i = 0; i < maskShape.dims; i++)
                 cfg.mask_shape.push_back(maskShape[i]);

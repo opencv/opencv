@@ -3,13 +3,10 @@
 // of this distribution and at http://opencv.org/license.html.
 
 #include "test_precomp.hpp"
+#include <opencv2/core/utils/configuration.private.hpp>
 #include <opencv2/dnn/all_layers.hpp>
 #include <opencv2/dnn/shape_utils.hpp>
-#ifdef HAVE_CUDA
-#include <opencv2/core/cuda.hpp>
-#include <chrono>
-#include <thread>
-#endif
+#include "../src/cuda4dnn/primitives/attention_plan.hpp"
 #include <cstring>
 
 namespace opencv_test { namespace {
@@ -182,72 +179,139 @@ TEST_P(Layer_AttentionTiledCUDA_BadMask, NotBroadcastable)
 INSTANTIATE_TEST_CASE_P(/**/, Layer_AttentionTiledCUDA_BadMask, testing::Combine(
     testing::Range(0, 4), dnnBackendsAndTargets()));
 
-#ifdef HAVE_CUDA
+TEST(Layer_AttentionWorkspacePlan, Subquadratic)
+{
+    using cv::dnn::cuda4dnn::AttentionWorkspacePlan;
+
+    const std::size_t B = 2, H = 12, C = 192;
+    const std::vector<std::size_t> qkv = {C, C, C};
+    for (std::size_t elemSize : {sizeof(float), std::size_t(2)})
+    {
+        SCOPED_TRACE(elemSize);
+        const auto plan512 = AttentionWorkspacePlan::build(B, H, 512, qkv, elemSize, false, {});
+        const auto plan1024 = AttentionWorkspacePlan::build(B, H, 1024, qkv, elemSize, false, {});
+        const auto plan2048 = AttentionWorkspacePlan::build(B, H, 2048, qkv, elemSize, false, {});
+        const auto plan4096 = AttentionWorkspacePlan::build(B, H, 4096, qkv, elemSize, false, {});
+
+        EXPECT_EQ(std::size_t(512), plan512.q_tile);
+        EXPECT_LE(plan1024.q_tile, std::size_t(1024));
+        EXPECT_LT(plan2048.q_tile, std::size_t(2048));
+        EXPECT_LT(plan2048.workspace_bytes, B * H * 2048 * 2048 * elemSize / 2);
+        EXPECT_LT(plan4096.workspace_bytes, 2 * plan2048.workspace_bytes);
+
+        // 0-D scalar mask (has_mask = true, empty mask_shape) broadcasts as [1, 1, 1, 1] without extra tile buffer.
+        const auto scalarMask = AttentionWorkspacePlan::build(B, H, 2048, qkv, elemSize, true, {});
+        EXPECT_TRUE(scalarMask.has_mask);
+        EXPECT_FALSE(scalarMask.mask_as_scores);
+        EXPECT_EQ(std::size_t(0), scalarMask.mask_rows_elems);
+        for (int i = 0; i < 4; i++)
+            EXPECT_EQ(std::size_t(1), scalarMask.mask_dims[i]);
+        EXPECT_EQ(plan2048.workspace_bytes, scalarMask.workspace_bytes);
+
+        const auto mask1S = AttentionWorkspacePlan::build(B, H, 2048, qkv, elemSize, true, {1, 1, 1, 2048});
+        EXPECT_EQ(plan2048.workspace_bytes, mask1S.workspace_bytes);
+
+        const auto maskB1SS = AttentionWorkspacePlan::build(B, H, 2048, qkv, elemSize, true, {B, 1, 2048, 2048});
+        EXPECT_FALSE(maskB1SS.mask_as_scores);
+        EXPECT_GT(maskB1SS.mask_rows_elems, std::size_t(0));
+        EXPECT_LT(maskB1SS.workspace_bytes, B * H * 2048 * 2048 * elemSize / 2);
+
+        const auto maskBHSS = AttentionWorkspacePlan::build(B, H, 2048, qkv, elemSize, true, {B, H, 2048, 2048});
+        EXPECT_TRUE(maskBHSS.mask_as_scores);
+        EXPECT_EQ(plan2048.workspace_bytes, maskBHSS.workspace_bytes);
+
+        // Non-broadcastable mask axes must throw.
+        EXPECT_THROW(AttentionWorkspacePlan::build(3, H, 300, qkv, elemSize, true, {2, 1, 300, 300}), cv::Exception);
+        EXPECT_THROW(AttentionWorkspacePlan::build(3, H, 300, qkv, elemSize, true, {1, 2, 300, 300}), cv::Exception);
+        EXPECT_THROW(AttentionWorkspacePlan::build(3, H, 300, qkv, elemSize, true, {1, 1, 2, 300}), cv::Exception);
+        EXPECT_THROW(AttentionWorkspacePlan::build(3, H, 300, qkv, elemSize, true, {1, 1, 300, 2}), cv::Exception);
+    }
+}
+
+static bool externalEngineForced()
+{
+    const int engine = (int)cv::utils::getConfigurationParameterSizeT("OPENCV_FORCE_DNN_ENGINE", cv::dnn::ENGINE_AUTO);
+    return engine == cv::dnn::ENGINE_ORT || engine == cv::dnn::ENGINE_OPENVINO;
+}
+
 typedef testing::TestWithParam<tuple<Backend, Target> > Layer_AttentionTiledCUDA;
-// The device memory one forward() keeps must stay well below the dense [B*H, S, S] score buffer. Free memory is
-// read device-wide, so every trial uses a fresh Net and is dropped if free memory moved for another reason.
-TEST_P(Layer_AttentionTiledCUDA, SubquadraticWorkspace)
+TEST_P(Layer_AttentionTiledCUDA, LongSequenceForward)
 {
     const Backend backendId = get<0>(GetParam());
     const Target targetId = get<1>(GetParam());
-    if (backendId != DNN_BACKEND_CUDA || targetId != DNN_TARGET_CUDA)
-        throw SkipTestException("Measures FP32 CUDA device memory");
+    if (backendId != DNN_BACKEND_CUDA || externalEngineForced())
+        throw SkipTestException("Tests sequence-tiled CUDA AttentionOp forward within planned workspace");
 
-    const int B = 2, S = 2048, H = 12, C = 192;
+    const int B = 2, S = 2048, C = 192;
     const std::string model = findDataFile("dnn/onnx/models/attention_seq.onnx");
     const Mat X({B, S, C}, CV_32F, Scalar(0.01f));
-    cv::cuda::DeviceInfo devInfo;
-    const int64 MiB = 1 << 20;
 
-    // Free memory, or -1 if another process changed it by more than 1 MiB over 10 reads 0.5 ms apart
-    auto stableFree = [&]() -> int64 {
-        int64 lo = std::numeric_limits<int64>::max(), hi = 0;
-        for (int i = 0; i < 10; i++)
-        {
-            const int64 f = (int64)devInfo.freeMemory();
-            lo = std::min(lo, f);
-            hi = std::max(hi, f);
-            std::this_thread::sleep_for(std::chrono::microseconds(500));
-        }
-        return hi - lo <= MiB ? lo : -1;
-    };
-    // The bytes the Net holds after forward(), or -1 if a reading moved or free memory did not come back
-    auto trial = [&]() -> int64 {
-        const int64 before = stableFree();
-        int64 during;
-        {
-            Net net = readNetFromONNX(model);
-            net.setPreferableBackend(backendId);
-            net.setPreferableTarget(targetId);
-            net.setInput(X, "X");
-            net.forward();
-            during = stableFree();
-        }
-        const int64 after = stableFree();
-        if (before < 0 || during < 0 || after < 0 || during > before || std::abs(after - before) > 16 * MiB)
-            return -1;
-        return before - during;
-    };
+    Net net = readNetFromONNX(model, ENGINE_OPENCV);
+    net.setPreferableBackend(backendId);
+    net.setPreferableTarget(targetId);
+    net.setInput(X, "X");
+    Mat out = net.forward();
+    ASSERT_EQ(MatShape({B, S, C}), out.shape());
+    EXPECT_TRUE(cv::checkRange(out));
 
-    trial();  // warm-up: loads the libraries and kernels this model uses
-    std::vector<int64> used;
-    std::string trials;
-    for (int i = 0; i < 5; i++)
+    Ptr<Graph> g = net.getMainGraph();
+    bool hasCudaAttention = false;
+    for (int i = 0; i < (int)g->prog().size(); ++i)
     {
-        const int64 u = trial();
-        trials += u < 0 ? " dropped" : format(" %d", (int)(u / MiB));
-        if (u >= 0)
-            used.push_back(u);
+        if (g->prog()[i]->type == "Attention")
+        {
+            EXPECT_EQ(DNN_BACKEND_CUDA, g->opBackend(i));
+            hasCudaAttention = true;
+        }
     }
-    std::sort(used.begin(), used.end());
-    if (used.size() < 3 || used.back() - used.front() > 24 * MiB)
-        throw SkipTestException("device memory moved during the trials (MiB:" + trials + ")");
+    EXPECT_TRUE(hasCudaAttention);
+}
 
-    const int64 median = used[used.size() / 2];
-    RecordProperty("median_mib", (int)(median / MiB));
-    EXPECT_LT(median, (int64)B * H * S * S * (int64)sizeof(float) / 2) << "trials in MiB:" << trials;
+TEST_P(Layer_AttentionTiledCUDA, ScalarMask)
+{
+    const Backend backendId = get<0>(GetParam());
+    const Target targetId = get<1>(GetParam());
+    if (backendId != DNN_BACKEND_CUDA || externalEngineForced())
+        throw SkipTestException("CUDA and OpenCV graph engine only");
+
+    const int B = 2, S = 32, C = 32;
+    const std::string model = findDataFile("dnn/onnx/models/attention_seq_mask.onnx");
+    Mat weights, bias;
+    LayerParams params = attentionWorkspaceParams(C, false, weights, bias);
+    params.name = "attention";
+    params.type = "Attention";
+    params.blobs = {weights, bias};
+
+    Mat X({B, S, C}, CV_32F);
+    theRNG().fill(X, RNG::UNIFORM, -1.f, 1.f);
+    Mat scalarMask(0, static_cast<const int*>(nullptr), CV_32F, Scalar(-0.5f));
+
+    auto runGraph = [&](Backend b, Target t, bool checkCudaDispatch) -> Mat {
+        Net net = readNetFromONNX(model, ENGINE_OPENCV);
+        Ptr<Graph> g = net.getMainGraph();
+        Ptr<LayerInfo> op = LayerFactory::createLayerInstance(params.type, params);
+        op->inputs = g->inputs();
+        op->netimpl = net.getImpl();
+        g->setProg({});
+        g->setOutputs({g->append(op, "Y")});
+        net.setPreferableBackend(b);
+        net.setPreferableTarget(t);
+        net.setInput(X, "X");
+        net.setInput(scalarMask, "M");
+        Mat out = net.forward().clone();
+        if (checkCudaDispatch)
+        {
+            EXPECT_EQ("Attention", g->prog()[0]->type);
+            EXPECT_EQ(DNN_BACKEND_CUDA, g->opBackend(0));
+        }
+        return out;
+    };
+
+    const bool fp16 = targetId == DNN_TARGET_CUDA_FP16;
+    const Mat ref = runGraph(DNN_BACKEND_OPENCV, DNN_TARGET_CPU, false);
+    const Mat out = runGraph(backendId, targetId, true);
+    normAssert(ref, out, "0-D scalar mask", fp16 ? 2e-4 : 2e-5, fp16 ? 1e-3 : 2e-4);
 }
 INSTANTIATE_TEST_CASE_P(/**/, Layer_AttentionTiledCUDA, dnnBackendsAndTargets());
-#endif
 
 }} // namespace
