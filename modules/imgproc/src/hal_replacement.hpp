@@ -1468,11 +1468,17 @@ inline int hal_ni_scharr(const uchar* src_data, size_t src_step, uchar* dst_data
    @param src_depth Depth of source image
    @param dst_depth Depth of destination image
    @param cn Number of channels
+   @param margin_left Left margins for source image
+   @param margin_top Top margins for source image
+   @param margin_right Right margins for source image
+   @param margin_bottom Bottom margins for source image
    @param ksize Kernel size (1, 3, or 5)
+   @param scale Scale factor for the computed Laplacian values
+   @param delta Delta value that is added to the results prior to storing them in dst
    @param border_type Border type
    @param border_value Border value for CONSTANT
  */
-inline int hal_ni_laplacian(const uchar* src_data, size_t src_step, uchar* dst_data, size_t dst_step, int width, int height, int src_depth, int dst_depth, int cn, int ksize, int border_type, uchar border_value)  { return CV_HAL_ERROR_NOT_IMPLEMENTED;}
+inline int hal_ni_laplacian(const uchar* src_data, size_t src_step, uchar* dst_data, size_t dst_step, int width, int height, int src_depth, int dst_depth, int cn, int margin_left, int margin_top, int margin_right, int margin_bottom, int ksize, double scale, double delta, int border_type, uchar border_value)  { return CV_HAL_ERROR_NOT_IMPLEMENTED;}
 
 //! @cond IGNORED
 #define cv_hal_laplacian hal_ni_laplacian

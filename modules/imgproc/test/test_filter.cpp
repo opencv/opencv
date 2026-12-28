@@ -1263,6 +1263,61 @@ INSTANTIATE_TEST_CASE_P(/**/, Imgproc_Laplacian_KernelType, testing::Combine(
     testing::Values(CV_16F, CV_16BF, CV_Bool, CV_32U, CV_8F_E4M3FN, CV_8F_E4M3FNUZ),
     testing::Values(1, 3)));
 
+typedef testing::TestWithParam<tuple<int, perf::MatDepth, int> > Imgproc_Laplacian_8UC1;
+
+TEST_P(Imgproc_Laplacian_8UC1, scale_delta)
+{
+    const int ksize = get<0>(GetParam());
+    const int ddepth = get<1>(GetParam());
+    const int border = get<2>(GetParam());
+
+    Mat src(24, 90, CV_8UC1), plain, expected, dst;
+    randu(src, 0, 256);
+    Laplacian(src, plain, CV_16S, ksize, 1, 0, border);
+    plain.convertTo(expected, ddepth, 2, 5);
+
+    Laplacian(src, dst, ddepth, ksize, 2, 5, border);
+    EXPECT_EQ(0, cvtest::norm(expected, dst, NORM_INF));
+
+    plain.convertTo(expected, ddepth, 0.3, -1.2);
+    Laplacian(src, dst, ddepth, ksize, 0.3, -1.2, border);
+    EXPECT_LE(cvtest::norm(expected, dst, NORM_INF), 1);
+}
+
+// border pixels of a submatrix are taken from the parent matrix
+TEST_P(Imgproc_Laplacian_8UC1, submatrix)
+{
+    const int ksize = get<0>(GetParam());
+    const int ddepth = get<1>(GetParam());
+    const int border = get<2>(GetParam());
+
+    Mat parent(24, 90, CV_8UC1), full, dst;
+    randu(parent, 0, 256);
+
+    // inside of the parent, at its corners and with the full width
+    const Rect rois[] = { Rect(6, 5, 70, 12), Rect(0, 0, 70, 12), Rect(20, 12, 70, 12), Rect(0, 5, 90, 1) };
+    for (const Rect& roi : rois)
+    {
+        SCOPED_TRACE(roi);
+        Laplacian(parent, full, ddepth, ksize, 1, 0, border);
+        Laplacian(parent(roi), dst, ddepth, ksize, 1, 0, border);
+        EXPECT_EQ(0, cvtest::norm(full(roi), dst, NORM_INF));
+
+        Laplacian(parent, full, ddepth, ksize, 2, 5, border);
+        Laplacian(parent(roi), dst, ddepth, ksize, 2, 5, border);
+        EXPECT_EQ(0, cvtest::norm(full(roi), dst, NORM_INF));
+
+        Laplacian(parent(roi).clone(), full, ddepth, ksize, 2, 5, border);
+        Laplacian(parent(roi), dst, ddepth, ksize, 2, 5, border | BORDER_ISOLATED);
+        EXPECT_EQ(0, cvtest::norm(full, dst, NORM_INF));
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Imgproc_Laplacian_8UC1, testing::Combine(
+    testing::Values(1, 3),
+    testing::Values(CV_8U, CV_16S),
+    testing::Values((int)BORDER_CONSTANT, (int)BORDER_REPLICATE, (int)BORDER_REFLECT_101)));
+
 // https://github.com/opencv/opencv/issues/16857
 TEST(Imgproc, filter_empty_src_16857)
 {
