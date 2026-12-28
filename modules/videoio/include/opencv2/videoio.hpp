@@ -864,6 +864,26 @@ public:
     @param apiPreference preferred Capture API backends to use. Can be used to enforce a specific reader
     implementation if multiple are available: e.g. cv::CAP_DSHOW or cv::CAP_MSMF or cv::CAP_V4L.
 
+    @note On macOS the AVFoundation backend opens cameras by index only. Passing a device name to the
+    string overload of VideoCapture does not open a camera, the string is treated as a video file name.
+    To open a camera by its name, list the cameras with cv::videoio_registry::enumerateDevices()
+    (declared in opencv2/videoio/registry.hpp), find the entry with the matching VideoDeviceInfo::cam_name,
+    and open it with its VideoDeviceInfo::cam_idx and VideoDeviceInfo::backend:
+    @code{.cpp}
+    #include <opencv2/videoio/registry.hpp>
+
+    cv::VideoCapture cap;
+    for (const auto& device : cv::videoio_registry::enumerateDevices(cv::CAP_AVFOUNDATION))
+    {
+        if (device.cam_name == "FaceTime HD Camera")
+        {
+            cap.open(device.cam_idx, device.backend);
+            break;
+        }
+    }
+    @endcode
+    On macOS the camera indices follow the order of the AVFoundation devices sorted by their uniqueID.
+
     @sa cv::VideoCaptureAPIs
     */
     CV_WRAP explicit VideoCapture(int index, int apiPreference = CAP_ANY);
