@@ -174,6 +174,18 @@ const uint64_t AT_HWCAP = NT_GNU_HWCAP;
 #define LA_HWCAP_LASX  (1<<5)
 #endif
 
+#if defined __riscv
+# if defined HAVE_GETAUXVAL || defined HAVE_ELF_AUX_INFO
+#  include <sys/auxv.h>
+# endif
+# if defined __linux__
+#  include <sys/syscall.h>
+#  ifndef __NR_riscv_hwprobe
+#   define __NR_riscv_hwprobe 258
+#  endif
+# endif
+#endif
+
 #if defined _WIN32 || defined WINCE
 #ifndef _WIN32_WINNT           // This is needed for the declaration of TryEnterCriticalSection in winbase.h with Visual Studio 2005 (and older?)
   #define _WIN32_WINNT 0x0400  // http://msdn.microsoft.com/en-us/library/ms686857(VS.85).aspx
@@ -768,9 +780,6 @@ struct HWFeatures
         have[CV_CPU_NEON] = true;
         have[CV_CPU_FP16] = true;
     #endif
-    #ifdef __riscv_vector
-        have[CV_CPU_RISCVV] = true;
-    #endif
     #ifdef __mips_msa
         have[CV_CPU_MSA] = true;
     #endif
@@ -808,14 +817,78 @@ struct HWFeatures
         #endif
     #endif
 
-    #if defined __riscv && defined __riscv_vector
-        have[CV_CPU_RVV] = true;
-        #if (defined __riscv_zvfh && __riscv_zvfh) || (defined __riscv_zvfhmin && __riscv_zvfhmin)
-            have[CV_CPU_FP16] = true;
+    #if defined __riscv
+    {
+        bool rvv_detected = false;
+        bool has_rvv = false;
+        bool has_zvfhmin = false;
+        bool has_zvfh = false;
+
+    #if defined __linux__
+        {
+            struct CvRiscvHwprobe { int64_t key; uint64_t value; };
+            const int64_t kKeyImaExt0 = 4;           // RISCV_HWPROBE_KEY_IMA_EXT_0
+            const uint64_t kImaV = 1ULL << 2;        // RISCV_HWPROBE_IMA_V
+            const uint64_t kExtZvfh = 1ULL << 30;    // RISCV_HWPROBE_EXT_ZVFH
+            const uint64_t kExtZvfhmin = 1ULL << 31; // RISCV_HWPROBE_EXT_ZVFHMIN
+            CvRiscvHwprobe pair = { kKeyImaExt0, 0 };
+            if (syscall(__NR_riscv_hwprobe, &pair, static_cast<size_t>(1),
+                        static_cast<size_t>(0), static_cast<const unsigned long*>(nullptr), 0U) == 0 &&
+                pair.key == kKeyImaExt0)
+            {
+                rvv_detected = true;
+                has_rvv = (pair.value & kImaV) != 0;
+                has_zvfh = has_rvv && ((pair.value & kExtZvfh) != 0);
+                has_zvfhmin = has_rvv && ((pair.value & (kExtZvfhmin | kExtZvfh)) != 0);
+            }
+        }
+    #endif
+
+    #if defined HAVE_GETAUXVAL || defined HAVE_ELF_AUX_INFO
+        if (!rvv_detected)
+        {
+            unsigned long hwcap = 0;
+        #if defined HAVE_GETAUXVAL
+            hwcap = getauxval(AT_HWCAP);
+        #else
+            if (elf_aux_info(AT_HWCAP, &hwcap, sizeof(hwcap)) != 0)
+                hwcap = 0;
         #endif
-        #if defined __riscv_zvfh && __riscv_zvfh
-            have[CV_CPU_RVV_ZVFH] = true;
+            if (hwcap != 0)
+            {
+                rvv_detected = true;
+                has_rvv = (hwcap & (1UL << ('V' - 'A'))) != 0;
+                if (has_rvv)
+                {
+                #if (defined __riscv_zvfh && __riscv_zvfh) || (defined __riscv_zvfhmin && __riscv_zvfhmin)
+                    has_zvfhmin = true;
+                #endif
+                #if defined __riscv_zvfh && __riscv_zvfh
+                    has_zvfh = true;
+                #endif
+                }
+            }
+        }
+    #endif
+
+        if (!rvv_detected)
+        {
+        #if defined __riscv_vector
+            has_rvv = true;
+            #if (defined __riscv_zvfh && __riscv_zvfh) || (defined __riscv_zvfhmin && __riscv_zvfhmin)
+                has_zvfhmin = true;
+            #endif
+            #if defined __riscv_zvfh && __riscv_zvfh
+                has_zvfh = true;
+            #endif
         #endif
+        }
+
+        have[CV_CPU_RISCVV] = has_rvv;
+        have[CV_CPU_RVV] = has_rvv;
+        have[CV_CPU_FP16] = has_zvfhmin;
+        have[CV_CPU_RVV_ZVFH] = has_zvfh;
+    }
     #endif
 
     #if defined __loongarch64 && defined __linux__
