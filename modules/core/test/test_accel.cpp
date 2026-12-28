@@ -11,10 +11,6 @@
 // the emulated devices run their work on threads
 #if !defined(OPENCV_DISABLE_THREAD_SUPPORT)
 
-#ifdef HAVE_METAL
-#include "../src/accel/accel_impl.hpp"
-#endif
-
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -1767,6 +1763,7 @@ TEST(Core_Accel_Metal, opencl_declines_metal_memory)
     EXPECT_EQ(0, cvtest::norm(expected, toHost(dst), NORM_INF));
 }
 
+#ifdef OPENCV_METAL_TEST_HOOKS
 TEST(Core_Accel_Metal, discrete_storage_mode_private_staging_and_oom)
 {
     Ptr<accel::Backend> discrete = accel::metal_impl::createDiscreteBackendForTest();
@@ -1846,6 +1843,48 @@ TEST(Core_Accel_Metal, discrete_storage_mode_private_staging_and_oom)
                    oddCols, oddRows, *s);
     EXPECT_EQ(0, cvtest::norm(oddSrc, oddDst, NORM_INF));
 }
+
+TEST(Core_Accel_Metal, stream_recovers_after_command_buffer_error)
+{
+    const accel::Device d = gpuDevice("metal");
+    if (d.empty())
+        throw SkipTestException("no Metal device");
+
+    const Mat src = randomMat(Size(64, 48), CV_8UC3);
+    Mat expected0, expected1;
+    cv::flip(src, expected0, 0);
+    cv::flip(src, expected1, 1);
+
+    const UMat u = src.upload(d);
+    UMat out;
+
+    // Sub-case A: pending drained before error injection — query() observes without clearing,
+    // synchronize() consumes and clears the sticky error, and the same TLS stream recovers cleanly.
+    cv::flip(u, out, 1);
+    accel::Stream& s = d.threadStream();
+    Ptr<accel::Event> e = s.record();
+    accel::synchronize(d);
+    accel::metal_impl::injectStreamErrorForTest(s, "injected command buffer failure");
+    EXPECT_THROW(e->query(), cv::Exception);
+    EXPECT_THROW(accel::synchronize(d), cv::Exception);
+    EXPECT_NO_THROW(accel::synchronize(d));
+
+    UMat recovered;
+    cv::flip(u, recovered, 0);
+    EXPECT_EQ(0, cvtest::norm(expected0, toHost(recovered), NORM_INF));
+
+    // Sub-case B: error injected while work is still pending — synchronize() drains pending work,
+    // throws and clears the sticky error, and subsequent work on the same TLS stream succeeds.
+    cv::flip(u, out, 1);
+    accel::metal_impl::injectStreamErrorForTest(s, "injected pending command buffer failure");
+    EXPECT_THROW(accel::synchronize(d), cv::Exception);
+    EXPECT_NO_THROW(accel::synchronize(d));
+
+    UMat recovered2;
+    cv::flip(u, recovered2, 1);
+    EXPECT_EQ(0, cvtest::norm(expected1, toHost(recovered2), NORM_INF));
+}
+#endif // OPENCV_METAL_TEST_HOOKS
 
 #endif // HAVE_METAL
 

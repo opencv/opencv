@@ -31,8 +31,6 @@ Ptr<Backend> createHipBackend();
 namespace metal_impl {
 //! the built-in Apple Metal backend (backend_metal.mm)
 Ptr<Backend> createMetalBackend();
-//! internal test hook for exercising StorageModePrivate staging on unified-memory Apple Silicon hosts
-CV_EXPORTS Ptr<Backend> createDiscreteBackendForTest();
 }
 #endif
 

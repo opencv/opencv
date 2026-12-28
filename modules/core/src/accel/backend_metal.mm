@@ -298,6 +298,17 @@ struct StreamState
             CV_Error(Error::GpuApiCallError, stickyError);
     }
 
+    void throwAndClearStickyLocked(uint64_t maxSeq)
+    {
+        if (!stickyError.empty() && stickyErrorSeq <= maxSeq)
+        {
+            std::string msg = std::move(stickyError);
+            stickyError.clear();
+            stickyErrorSeq = UINT64_MAX;
+            CV_Error(Error::GpuApiCallError, msg);
+        }
+    }
+
     // Waits for all in-flight command buffers up to maxSeq (or nextSeq when maxSeq == UINT64_MAX),
     // falling back to waiting under lock if host heap is exhausted.
     void waitUpTo(uint64_t maxSeq, const char* what)
@@ -321,7 +332,7 @@ struct StreamState
                     [e.cb waitUntilCompleted];
                 }
                 drainCompletedLocked(targetSeq, what);
-                throwIfStickyLocked(targetSeq);
+                throwAndClearStickyLocked(targetSeq);
                 return;
             }
         }
@@ -329,7 +340,7 @@ struct StreamState
             [cb waitUntilCompleted];
         std::lock_guard<std::mutex> lock(mutex);
         drainCompletedLocked(targetSeq, what);
-        throwIfStickyLocked(targetSeq);
+        throwAndClearStickyLocked(targetSeq);
     }
 
     void waitAllNoexcept(bool teardown) noexcept
@@ -601,6 +612,15 @@ public:
             state_->waitUpTo(UINT64_MAX, "synchronize");
         });
     }
+
+#ifdef OPENCV_METAL_TEST_HOOKS
+    void injectErrorForTest(const String& message)
+    {
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        state_->stickyError = message;
+        state_->stickyErrorSeq = state_->nextSeq;
+    }
+#endif
 
     const int device_;
 
@@ -1238,11 +1258,19 @@ Ptr<Backend> createMetalBackend()
     return b;
 }
 
+#ifdef OPENCV_METAL_TEST_HOOKS
 Ptr<Backend> createDiscreteBackendForTest()
 {
     Ptr<MetalBackend> b = makePtr<MetalBackend>(true);
     return b->deviceCount() > 0 ? Ptr<Backend>(b) : Ptr<Backend>();
 }
+
+void injectStreamErrorForTest(Stream& stream, const String& message)
+{
+    CV_Assert(!message.empty());
+    metalStreamOf(stream).injectErrorForTest(message);
+}
+#endif
 
 }}} // namespace cv::accel::metal_impl
 
