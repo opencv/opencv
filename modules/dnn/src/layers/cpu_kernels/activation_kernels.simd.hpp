@@ -169,16 +169,22 @@ static void activationELU(const void* input, void* output,
     const int vlanes = VTraits<v_float32>::vlanes();
     v_float32 v_alpha = vx_setall_f32(alpha);
     v_float32 one = vx_setall_f32(1.f), z = vx_setzero_f32();
+    const v_float32 cutoff = vx_setall_f32(-1.f / 256.f);
     for (; i + vlanes <= len; i += vlanes) {
         v_float32 x = vx_load(inp + i);
-        v_float32 t = v_mul(v_alpha, v_sub(v_exp(x), one));
-        x = v_select(v_ge(x, z), x, t);
+        const v_float32 neg = v_select(v_ge(x, z), z, x);
+        // Avoid cancellation in exp(x) - 1 near zero. The relative error of
+        // x + x*x/2 is below 3e-6 on [-1/256, 0].
+        const v_float32 u = v_max(neg, cutoff);
+        const v_float32 small = v_mul(u, v_fma(u, vx_setall_f32(0.5f), one));
+        const v_float32 t = v_select(v_ge(x, cutoff), small, v_sub(v_exp(neg), one));
+        x = v_select(v_ge(x, z), x, v_mul(v_alpha, t));
         vx_store(out + i, x);
     }
 #endif
     for (; i < len; i++) {
         float x = inp[i];
-        out[i] = x >= 0.f ? x : alpha * (expf(x) - 1.f);
+        out[i] = x >= 0.f ? x : alpha * std::expm1(x);
     }
 }
 
