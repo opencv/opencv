@@ -1833,7 +1833,10 @@ TEST(Imgproc_Warp, periodic_extreme_map)
     for (int x = 0; x < src.cols; x++)
         src.at<Vec2b>(x) = Vec2b::all(static_cast<uchar>(x + 1));
     const float inf = std::numeric_limits<float>::infinity(), nan = std::numeric_limits<float>::quiet_NaN();
-    const std::vector<float> coords = {FLT_MAX, -FLT_MAX, inf, -inf, nan};
+    const std::vector<float> values = {FLT_MAX, -FLT_MAX, inf, -inf, nan};
+    std::vector<float> coords;  // a row longer than the vector width, so that the vector code converts them
+    for (int i = 0; i < 8; i++)
+        coords.insert(coords.end(), values.begin(), values.end());
     const Mat mapx = Mat(coords, true).reshape(1, 1), mapy = Mat::zeros(mapx.size(), CV_32F);
     Mat mapxy;
     merge(std::vector<Mat>{mapx, mapy}, mapxy);
@@ -1849,8 +1852,10 @@ TEST(Imgproc_Warp, periodic_extreme_map)
                     remap(src, dst, mapxy, noArray(), interpolation, borderType);
                 const int period = borderType == BORDER_WRAP ? src.cols :
                                    borderType == BORDER_REFLECT ? 2*src.cols : 2*src.cols - 2;
-                for (int i = 0; i < 2; i++)
+                for (int i = 0; i < static_cast<int>(coords.size()); i++)
                 {
+                    if (!std::isfinite(coords[i]))
+                        continue;
                     const int sx = static_cast<int>(std::fmod(coords[i], static_cast<float>(period)));
                     EXPECT_EQ(src.at<Vec2b>(borderInterpolate(sx, src.cols, borderType)), dst.at<Vec2b>(i))
                         << "border " << borderType << " coordinate " << coords[i];
