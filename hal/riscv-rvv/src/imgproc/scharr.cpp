@@ -6,6 +6,7 @@
 
 #include "rvv_hal.hpp"
 #include "common.hpp"
+#include "deriv.hpp"
 
 namespace cv
 {
@@ -822,13 +823,10 @@ namespace cv
                     cn != 1 || width < 3)
                     return CV_HAL_ERROR_NOT_IMPLEMENTED;
 
-                if (scale != 1 || delta != 0)
-                    return CV_HAL_ERROR_NOT_IMPLEMENTED;
+                const bool extended = scale != 1 || delta != 0 ||
+                    margin_left != 0 || margin_top != 0 || margin_right != 0 || margin_bottom != 0;
 
                 if (border_type != BORDER_REPLICATE && border_type != BORDER_CONSTANT)
-                    return CV_HAL_ERROR_NOT_IMPLEMENTED;
-
-                if (margin_left != 0 || margin_top != 0 || margin_right != 0 || margin_bottom != 0)
                     return CV_HAL_ERROR_NOT_IMPLEMENTED;
 
                 // This is copied from opencv/modules/imgproc/src/deriv.cpp
@@ -855,8 +853,22 @@ namespace cv
                     actual_dst_data = temp_buffer.data();
                 }
 
-                int res = invoke(height,
-                                 dx == 1 ? &scharr_dx1 : &scharr_dx0,
+                auto kernel = dx == 1 ? &scharr_dx1 : &scharr_dx0;
+                int res;
+                if (extended)
+                {
+                    res = common::invokeDeriv(src_data, src_step, actual_dst_data, dst_step, width, height, dst_depth,
+                                              margin_left, margin_top, margin_right, margin_bottom,
+                                              1, scale, delta,
+                        [&](int start, int end, const uint8_t *src, size_t sstep, uint8_t *dst, size_t dstep, int w, int h)
+                        {
+                            return kernel(start, end, src, sstep, dst, dstep, w, h, src_depth, CV_16S, cn,
+                                          0, 0, 0, 0, 1, 0, border_type);
+                        });
+                }
+                else
+                {
+                    res = invoke(height, kernel,
                                  src_data, src_step,
                                  actual_dst_data, dst_step,
                                  width, height,
@@ -865,6 +877,7 @@ namespace cv
                                  margin_right, margin_bottom,
                                  scale, delta,
                                  border_type);
+                }
                 if (src_data == dst_data && res == CV_HAL_ERROR_OK)
                 {
                     for (int y = 0; y < height; ++y)
