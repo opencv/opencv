@@ -2072,7 +2072,9 @@ TEST_P(Imgproc_WarpLinear_ChannelParity, matches_3_channels)
 {
     const int depth = get<0>(GetParam()), cn = get<1>(GetParam());
     const int transform = get<2>(GetParam()), borderType = get<3>(GetParam());
-    const Size ssize(83, 67), dsize(79, 41);
+    // wide images are larger than the tiles of the generic kernel
+    const bool wide = cn >= 64;
+    const Size ssize = wide ? Size(171, 139) : Size(83, 67), dsize = wide ? Size(165, 133) : Size(79, 41);
     const double borderValue[] = {10, 20, 30, 40};
 
     Mat map1(dsize, CV_32FC1), map2(dsize, CV_32FC1);
@@ -2173,6 +2175,16 @@ TEST_P(Imgproc_WarpLinear_ChannelParity, matches_3_channels)
 INSTANTIATE_TEST_CASE_P(/**/, Imgproc_WarpLinear_ChannelParity, testing::Combine(
     testing::Values(CV_8U, CV_16U, CV_32F),
     testing::Values(2, 4, 5, 9, 12, 17, 27, 33, 40),
+    testing::Values((int)PARITY_AFFINE, (int)PARITY_PERSPECTIVE, (int)PARITY_REMAP,
+                    (int)PARITY_REMAP_INTERLEAVED, (int)PARITY_REMAP_RELATIVE,
+                    (int)PARITY_REMAP_NONFINITE),
+    testing::Values((int)BORDER_CONSTANT, (int)BORDER_REPLICATE, (int)BORDER_REFLECT,
+                    (int)BORDER_REFLECT_101, (int)BORDER_WRAP, (int)BORDER_TRANSPARENT)));
+
+// 64 channels and more take the path of wide pixels also with 8 bits per channel
+INSTANTIATE_TEST_CASE_P(WidePixels, Imgproc_WarpLinear_ChannelParity, testing::Combine(
+    testing::Values(CV_8U, CV_16U, CV_32F),
+    testing::Values(64, CV_CN_MAX),
     testing::Values((int)PARITY_AFFINE, (int)PARITY_PERSPECTIVE, (int)PARITY_REMAP,
                     (int)PARITY_REMAP_INTERLEAVED, (int)PARITY_REMAP_RELATIVE,
                     (int)PARITY_REMAP_NONFINITE),

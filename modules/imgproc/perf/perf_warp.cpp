@@ -235,6 +235,13 @@ PERF_TEST_P(TestWarpLinearOtherChannels, linear,
     const Size size = get<0>(GetParam());
     const int transform = get<1>(GetParam());
     const int type = get<2>(GetParam());
+    // source and destination: the widest types of the larger size pass 1 GB
+    const size_t bytes = 2 * (size_t)size.area() * CV_ELEM_SIZE(type);
+    if (bytes > 1000000000)
+        applyTestTag(CV_TEST_TAG_MEMORY_2GB);
+    else if (bytes > (512 << 20))
+        applyTestTag(CV_TEST_TAG_MEMORY_1GB);
+
     Mat src(size, type), dst(size, type);
     theRNG().fill(src, RNG::UNIFORM, 0, 256);
 

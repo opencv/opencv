@@ -7575,7 +7575,8 @@ void warpLinearGeneric(const T *src, size_t srcstep, int srcrows, int srccols,
                  inner_rows = vx_setall_u32(std::max(from_rows - 1, 0));
 #endif
 
-        const int tile_area = tile_width*tile_size.height;
+        // interleaved batches keep their coordinates in registers: only the scalar tail uses a slot
+        const int tile_area = interleave ? 1 : tile_width*tile_size.height;
         AutoBuffer<int> int_buf(2*tile_area);
         AutoBuffer<float> float_buf(2*tile_area);
         int *const tile_ix = int_buf.data(), *const tile_iy = tile_ix + tile_area;
@@ -7592,7 +7593,12 @@ void warpLinearGeneric(const T *src, size_t srcstep, int srcrows, int srccols,
             vx_store(src_ix + vlanes_32, src_ix1);
             vx_store(src_iy + vlanes_32, src_iy1);
 
-            if (skip_outside) {
+            const bool inner = v_check_all(v_and(
+                v_and(v_lt(v_reinterpret_as_u32(src_ix0), inner_cols), v_lt(v_reinterpret_as_u32(src_iy0), inner_rows)),
+                v_and(v_lt(v_reinterpret_as_u32(src_ix1), inner_cols), v_lt(v_reinterpret_as_u32(src_iy1), inner_rows))));
+
+            // no pixel of an inner batch is outside
+            if (skip_outside && !inner) {
                 int i = 0;
                 while (i < uf && outside(src_ix[i], src_iy[i])) {
                     i++;
@@ -7606,10 +7612,6 @@ void warpLinearGeneric(const T *src, size_t srcstep, int srcrows, int srccols,
                     return;
                 }
             }
-
-            const bool inner = v_check_all(v_and(
-                v_and(v_lt(v_reinterpret_as_u32(src_ix0), inner_cols), v_lt(v_reinterpret_as_u32(src_iy0), inner_rows)),
-                v_and(v_lt(v_reinterpret_as_u32(src_ix1), inner_cols), v_lt(v_reinterpret_as_u32(src_iy1), inner_rows))));
 
             const T *taps[4];
             if (channels == 2) {
