@@ -1473,7 +1473,7 @@ private:
     }
 
     template<bool SKIP_ZERO>
-    static int interpolate(const ST** src, DT** dst, int count, const int* xofs, const AT* alpha, int cn, int xmax)
+    static CV_ALWAYS_INLINE int interpolate(const ST** src, DT** dst, int count, const int* xofs, const AT* alpha, int cn, int xmax)
     {
         const int nlanes = 4;
         const int len0 = xmax & -nlanes;
