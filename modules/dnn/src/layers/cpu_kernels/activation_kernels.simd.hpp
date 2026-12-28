@@ -592,8 +592,15 @@ static void activationAsinh(const void* input, void* output, size_t len, const f
 #if (CV_SIMD || CV_SIMD_SCALABLE)
     const int vlanes = VTraits<v_float32>::vlanes();
     v_float32 one = vx_setall_f32(1.f), z = vx_setzero_f32();
+    const v_float32 maxSafe = vx_setall_f32(sqrtf(FLT_MAX));
     for (; i + vlanes <= len; i += vlanes) {
         v_float32 x = vx_load(inp + i), ax = v_abs(x);
+        // Avoid overflowing x*x for large finite inputs.
+        if (v_check_any(v_gt(ax, maxSafe))) {
+            for (int j = 0; j < vlanes; ++j)
+                out[i + j] = asinhf(inp[i + j]);
+            continue;
+        }
         v_float32 t = v_log(v_add(ax, v_sqrt(v_add(v_mul(x, x), one))));
         vx_store(out + i, v_select(v_lt(x, z), v_sub(z, t), t));
     }
@@ -606,8 +613,15 @@ static void activationAcosh(const void* input, void* output, size_t len, const f
 #if (CV_SIMD || CV_SIMD_SCALABLE)
     const int vlanes = VTraits<v_float32>::vlanes();
     v_float32 one = vx_setall_f32(1.f);
+    const v_float32 maxSafe = vx_setall_f32(sqrtf(FLT_MAX));
     for (; i + vlanes <= len; i += vlanes) {
         v_float32 x = vx_load(inp + i);
+        // Avoid overflowing x*x for large finite inputs.
+        if (v_check_any(v_gt(v_abs(x), maxSafe))) {
+            for (int j = 0; j < vlanes; ++j)
+                out[i + j] = acoshf(inp[i + j]);
+            continue;
+        }
         vx_store(out + i, v_log(v_add(x, v_sqrt(v_sub(v_mul(x, x), one)))));
     }
 #endif

@@ -2210,29 +2210,12 @@ struct AcoshFunctor : public BaseDefaultFunctor<AcoshFunctor>
         return backendId == DNN_BACKEND_OPENCV || backendId == DNN_BACKEND_CUDA;
     }
 
-    inline float calculate(float x) const
-    {
-        return acosh(x);
-    }
-
     void apply(const float* srcptr, float* dstptr, int stripeStart, int len, size_t planeSize, int cn0, int cn1) const
     {
         CV_UNUSED(stripeStart);
+        const auto fn = cv::dnn::getActivationFunc(ACTIV_ACOSH);
         for (int cn = cn0; cn < cn1; cn++, srcptr += planeSize, dstptr += planeSize)
-        {
-            int i = 0;
-#if (CV_SIMD || CV_SIMD_SCALABLE)
-            const int vlanes = VTraits<v_float32>::vlanes();
-            v_float32 one = vx_setall_f32(1.f);
-            for (; i <= len - vlanes; i += vlanes)
-            {
-                v_float32 x = vx_load(srcptr + i);
-                vx_store(dstptr + i, v_log(v_add(x, v_sqrt(v_sub(v_mul(x, x), one)))));
-            }
-#endif
-            for (; i < len; i++)
-                dstptr[i] = calculate(srcptr[i]);
-        }
+            fn(srcptr, dstptr, len, nullptr);
     }
 
 #ifdef HAVE_CUDA
@@ -2292,31 +2275,12 @@ struct AsinhFunctor : public BaseDefaultFunctor<AsinhFunctor>
         return backendId == DNN_BACKEND_OPENCV || backendId == DNN_BACKEND_CUDA;
     }
 
-    inline float calculate(float x) const
-    {
-        return asinh(x);
-    }
-
     void apply(const float* srcptr, float* dstptr, int stripeStart, int len, size_t planeSize, int cn0, int cn1) const
     {
         CV_UNUSED(stripeStart);
+        const auto fn = cv::dnn::getActivationFunc(ACTIV_ASINH);
         for (int cn = cn0; cn < cn1; cn++, srcptr += planeSize, dstptr += planeSize)
-        {
-            int i = 0;
-#if (CV_SIMD || CV_SIMD_SCALABLE)
-            const int vlanes = VTraits<v_float32>::vlanes();
-            v_float32 one = vx_setall_f32(1.f), z = vx_setzero_f32();
-            for (; i <= len - vlanes; i += vlanes)
-            {
-                v_float32 x = vx_load(srcptr + i);
-                v_float32 ax = v_abs(x);
-                v_float32 r = v_log(v_add(ax, v_sqrt(v_fma(ax, ax, one))));
-                vx_store(dstptr + i, v_select(v_lt(x, z), v_sub(z, r), r));
-            }
-#endif
-            for (; i < len; i++)
-                dstptr[i] = calculate(srcptr[i]);
-        }
+            fn(srcptr, dstptr, len, nullptr);
     }
 
 #ifdef HAVE_CUDA

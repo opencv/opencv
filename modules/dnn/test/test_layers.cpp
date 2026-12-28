@@ -4774,6 +4774,31 @@ TEST(Layer_Test_TanH, NoNaN_LargeInput)
     }
 }
 
+TEST(Layer_Test_InverseHyperbolic, LargeFiniteInputs)
+{
+    for (const String& type : {String("Asinh"), String("Acosh")})
+    {
+        SCOPED_TRACE(type);
+        LayerParams lp;
+        Ptr<ActivationLayer> layer = LayerFactory::createLayerInstance(type, lp).dynamicCast<ActivationLayer>();
+        ASSERT_TRUE(layer);
+        Mat x(1, 129, CV_32F, Scalar(2.f));
+        x.at<float>(0) = x.at<float>(128) = 1e20f;
+        x.at<float>(1) = type == "Asinh" ? -FLT_MAX : FLT_MAX;
+        Mat slice(x.size(), x.type());
+        std::vector<Mat> inputs{x}, outputs;
+        runLayer(layer, inputs, outputs);
+        layer->forwardSlice(x.ptr<float>(), slice.ptr<float>(), x.cols, x.cols, 0, 1);
+        for (int i = 0; i < x.cols; ++i)
+        {
+            const double value = x.at<float>(i);
+            const double expected = type == "Asinh" ? std::asinh(value) : std::acosh(value);
+            EXPECT_NEAR(expected, outputs[0].at<float>(i), 1e-5) << i;
+            EXPECT_NEAR(expected, slice.at<float>(i), 1e-5) << i;
+        }
+    }
+}
+
 // Softmax/LogSoftmax before ONNX opset 13 coerce the input to the 2D tensor
 // [a_0*...*a_{axis-1}, a_axis*...*a_{n-1}], so axis=1 on a 2x3x4 input normalises the 12
 // values of the flattened tail per sample instead of the 3 values of the axis.
