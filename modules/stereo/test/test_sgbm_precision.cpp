@@ -19,11 +19,16 @@ TEST(StereoSGBM, wideColorMatchingCosts)
     left.colRange(shift, left.cols).convertTo(right.colRange(0, left.cols - shift),
                                              CV_8UC3, 1, 132);
     const cv::Rect roi(48, 13, 64, 11);
-    for (const int p2 : {32767, 32768, 60000})
+    // At cap 63 the RGB cost bound is 567 per pixel. Windows 115 and 117
+    // select ushort and int horizontal sums, respectively.
+    const struct { int blockSize, p2; } cases[] = {
+        {25, 32767}, {25, 32768}, {25, 60000}, {115, 60000}, {117, 60000}
+    };
+    for (const auto& c : cases)
     {
-        SCOPED_TRACE(p2);
+        SCOPED_TRACE(cv::format("blockSize=%d P2=%d", c.blockSize, c.p2));
         cv::Mat disparity;
-        cv::StereoSGBM::create(0, 32, 25, 15000, p2, 1, 63, 10)->compute(left, right, disparity);
+        cv::StereoSGBM::create(0, 32, c.blockSize, 15000, c.p2, 1, 63, 10)->compute(left, right, disparity);
         ASSERT_EQ(CV_16SC1, disparity.type());
         ASSERT_EQ(left.size(), disparity.size());
         cv::Mat expected(roi.size(), CV_16SC1, cv::Scalar(shift * scale));
