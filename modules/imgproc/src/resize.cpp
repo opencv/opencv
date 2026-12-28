@@ -1359,6 +1359,14 @@ typedef VResizeNoVec VResizeLanczos4Vec_32f;
 
 #endif
 
+// A sample on the first source pixel may come out a rounding error away from it (a fused multiply-add keeps
+// that error), and the tiny weight this gives the neighbor turns an infinite neighbor into Inf. Away from
+// zero the rounding to float already removes such an error.
+static inline float snapToSourcePixel(float pos)
+{
+    return std::abs(pos) < 1e-9f ? 0.f : pos;
+}
+
 // 0 * Inf is NaN, so a floating-point source must not take the second tap of a linear pair at zero weight.
 // Left of the first source pixel that weight is always zero; inside it is zero only where a sample hits a
 // source column exactly.
@@ -1761,6 +1769,7 @@ private:
         switch( cn )
         {
         case 1: copyPixels<1>(src, dst, count, xofs, width, cn); break;
+        case 2: copyPixels<2>(src, dst, count, xofs, width, cn); break;
         case 3: copyPixels<3>(src, dst, count, xofs, width, cn); break;
         case 4: copyPixels<4>(src, dst, count, xofs, width, cn); break;
         default: copyPixels<0>(src, dst, count, xofs, width, cn);
@@ -3138,25 +3147,6 @@ static void ocl_computeResizeAreaTabs(int ssize, int dsize, double scale, int * 
     computeResizeAreaTabImpl<true>(ssize, dsize, 1, scale, nullptr, map_tab, alpha_tab, ofs_tab);
 }
 
-// The source index and the second tap weight of every destination pixel along one axis, for INTER_LINEAR
-static void ocl_computeResizeLinearTab(int ssize, int dsize, double scale, int* ofs, float* frac)
-{
-    for( int d = 0; d < dsize; d++ )
-    {
-        float f = (float)((d+0.5)*scale - 0.5);
-        int s = cvFloor(f);
-        f -= s;
-
-        if( s < 0 )
-            f = 0, s = 0;
-        if( s >= ssize-1 )
-            f = 0, s = ssize-1;
-
-        ofs[d] = s;
-        frac[d] = f;
-    }
-}
-
 static bool ocl_resize( InputArray _src, OutputArray _dst, Size dsize,
                         double fx, double fy, int interpolation)
 {
@@ -3291,20 +3281,12 @@ static bool ocl_resize( InputArray _src, OutputArray _dst, Size dsize,
             if (k.empty())
                 return false;
 
-            if (depth >= CV_32F)
-            {
-                Mat tab(1, 2*(dsize.width + dsize.height), CV_32SC1);
-                int* xofs = tab.ptr<int>(), *yofs = xofs + 2*dsize.width;
-                ocl_computeResizeLinearTab(ssize.width, dsize.width, inv_fx, xofs, (float*)(xofs + dsize.width));
-                ocl_computeResizeLinearTab(ssize.height, dsize.height, inv_fy, yofs, (float*)(yofs + dsize.height));
-                UMat utab;
-                tab.copyTo(utab);
-                k.args(ocl::KernelArg::ReadOnly(src), ocl::KernelArg::WriteOnly(dst), ocl::KernelArg::PtrReadOnly(utab));
-                return k.run(2, globalsize, 0, false);
-            }
-
-            k.args(ocl::KernelArg::ReadOnly(src), ocl::KernelArg::WriteOnly(dst),
-                   (float)inv_fx, (float)inv_fy);
+            if (depth >= CV_32F)  // the kernel finds the source coordinates in fixed point
+                k.args(ocl::KernelArg::ReadOnly(src), ocl::KernelArg::WriteOnly(dst),
+                       (int64)std::llround(inv_fx*0x1p31), (int64)std::llround(inv_fy*0x1p31));
+            else
+                k.args(ocl::KernelArg::ReadOnly(src), ocl::KernelArg::WriteOnly(dst),
+                       (float)inv_fx, (float)inv_fy);
         }
     }
     else if (interpolation == INTER_NEAREST)
@@ -3952,7 +3934,7 @@ SeparableKernel::SeparableKernel(int _type, Size _ssize, Size _dsize, int interp
     {
         if( !area_mode )
         {
-            fx = (float)mapX(dx);
+            fx = snapToSourcePixel((float)mapX(dx));
             sx = cvFloor(fx);
             fx -= sx;
         }
@@ -3960,7 +3942,7 @@ SeparableKernel::SeparableKernel(int _type, Size _ssize, Size _dsize, int interp
         {
             sx = cvFloor(dx*scale_x);
             fx = (float)((dx+1) - (sx+1)*inv_scale_x);
-            fx = fx <= 0 ? 0.f : fx - cvFloor(fx);
+            fx = snapToSourcePixel(fx) <= 0 ? 0.f : fx - cvFloor(fx);
         }
 
         if( sx < ksize2-1 )
@@ -4012,7 +3994,7 @@ SeparableKernel::SeparableKernel(int _type, Size _ssize, Size _dsize, int interp
     {
         if( !area_mode )
         {
-            fy = (float)mapY(dy);
+            fy = snapToSourcePixel((float)mapY(dy));
             sy = cvFloor(fy);
             fy -= sy;
         }
@@ -4020,7 +4002,7 @@ SeparableKernel::SeparableKernel(int _type, Size _ssize, Size _dsize, int interp
         {
             sy = cvFloor(dy*scale_y);
             fy = (float)((dy+1) - (sy+1)*inv_scale_y);
-            fy = fy <= 0 ? 0.f : fy - cvFloor(fy);
+            fy = snapToSourcePixel(fy) <= 0 ? 0.f : fy - cvFloor(fy);
         }
 
         yofs[dy] = sy;

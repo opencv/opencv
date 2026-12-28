@@ -1715,6 +1715,54 @@ TEST(Imgproc_Resize, odd_downscale_infinity)
     }
 }
 
+// One infinite column or row reaches exactly the pixels that give it a nonzero weight. The weights that are
+// zero are found here in integers: in floating point such a sample may miss its source pixel by a rounding
+// error, on the first one above all.
+TEST(Imgproc_Resize, infinity_exact_weights)
+{
+    const IppOff ippOff;
+    const float inf = std::numeric_limits<float>::infinity();
+    const Size ssize(12, 11);
+    // whether dst pixel d takes source pixel j
+    const auto takes = [](int d, int j, int slen, int dlen, int interpolation)
+    {
+        int s, num, den;
+        if (interpolation == INTER_LINEAR)
+        {
+            num = std::max((2*d + 1)*slen - dlen, 0), den = 2*dlen;
+            s = num/den;
+        }
+        else
+        {
+            s = d*slen/dlen;
+            num = std::max((d + 1)*slen - (s + 1)*dlen, 0), den = slen;
+        }
+        return j == std::min(s, slen - 1) || (num % den != 0 && j == std::min(s + 1, slen - 1));
+    };
+    for (int type : {CV_32FC1, CV_64FC1})
+        for (int interpolation : {INTER_LINEAR, INTER_AREA})
+            for (Size dsize : {Size(36, 33), Size(60, 55), Size(84, 77), Size(30, 22), Size(19, 17)})
+                for (const bool row : {false, true})
+                    for (int j = 0; j < (row ? ssize.height : ssize.width); j++)
+                    {
+                        Mat src(ssize, type, Scalar::all(1)), dst;
+                        (row ? src.row(j) : src.col(j)).setTo(Scalar::all(inf));
+                        resize(src, dst, dsize, 0, 0, interpolation);
+                        dst.convertTo(dst, CV_64F);
+                        int wrong = 0;
+                        for (int y = 0; y < dsize.height; y++)
+                            for (int x = 0; x < dsize.width; x++)
+                            {
+                                const bool isInf = row ? takes(y, j, ssize.height, dsize.height, interpolation)
+                                                       : takes(x, j, ssize.width, dsize.width, interpolation);
+                                const double v = dst.at<double>(y, x);
+                                wrong += isInf ? v != inf : !(std::abs(v - 1) < 1e-5);
+                            }
+                        ASSERT_EQ(0, wrong) << typeToString(type) << " " << dsize << " interpolation "
+                                            << interpolation << (row ? " row " : " column ") << j;
+                    }
+}
+
 // OpenCL resizes only sources larger than 10x10
 TEST(Imgproc_Resize, infinity_umat)
 {

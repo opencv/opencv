@@ -225,6 +225,13 @@ static inline V resizeLerp(V a, V b, float t, size_t vl)
         return __riscv_vfmadd(__riscv_vfsub(b, a, vl), t, a, vl);
 }
 
+// A sample on the first source pixel may come out a rounding error away from it (a fused multiply-add keeps
+// that error), and the tiny weight this gives the neighbor turns an infinite neighbor into Inf.
+static inline float snapToSourcePixel(float pos)
+{
+    return std::abs(pos) < 1e-9f ? 0.f : pos;
+}
+
 template<typename helper, int cn>
 static inline int resizeLinear(int start, int end, const uchar *src_data, size_t src_step, int src_height, uchar *dst_data, size_t dst_step, int dst_width, double scale_y, const ushort* x_ofs0, const ushort* x_ofs1, const float* x_val)
 {
@@ -232,7 +239,7 @@ static inline int resizeLinear(int start, int end, const uchar *src_data, size_t
 
     for (int i = start; i < end; i++)
     {
-        float my = (i + 0.5) * scale_y - 0.5;
+        float my = snapToSourcePixel((i + 0.5) * scale_y - 0.5);
         int y_ofs = static_cast<int>(std::floor(my));
         // both taps are one row outside it; a weight there that rounds to 1 would give the other tap zero weight
         my = y_ofs < 0 || y_ofs >= src_height - 1 ? 0 : my - y_ofs;
@@ -1041,7 +1048,7 @@ static inline int resizeLinear(int src_type, const uchar *src_data, size_t src_s
         std::vector<float> x_val(dst_width);
         for (int i = 0; i < dst_width; i++)
         {
-            x_val[i] = (i + 0.5) * scale_x - 0.5;
+            x_val[i] = snapToSourcePixel((i + 0.5) * scale_x - 0.5);
             int x_ofs = static_cast<int>(std::floor(x_val[i]));
             x_val[i] = x_ofs < 0 || x_ofs >= src_width - 1 ? 0 : x_val[i] - x_ofs;
 

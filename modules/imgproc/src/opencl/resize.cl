@@ -167,7 +167,7 @@ __kernel void resizeLN(__global const uchar * srcptr, int src_step, int src_offs
 __kernel void resizeLN(__global const uchar * srcptr, int src_step, int src_offset, int src_rows, int src_cols,
                        __global uchar * dstptr, int dst_step, int dst_offset, int dst_rows, int dst_cols,
 #if SRC_DEPTH >= 5
-                       __global const int * tab)
+                       long ifx, long ify)  // round(scale * 2^31)
 #else
                        float ifx, float ify)
 #endif
@@ -178,9 +178,17 @@ __kernel void resizeLN(__global const uchar * srcptr, int src_step, int src_offs
     if (dx < dst_cols && dy < dst_rows)
     {
 #if SRC_DEPTH >= 5
-        // computed on the host as cv::resize does: in float here, a weight that is zero there may not be
-        int x = tab[dx], y = tab[2*dst_cols + dy];
-        float u = as_float(tab[dst_cols + dx]), v = as_float(tab[2*dst_cols + dst_rows + dy]);
+        // (d+0.5)*scale - 0.5 with 32 fraction bits. In float, a weight that is zero on the CPU may come out
+        // tiny here, and turn an infinite neighbor into Inf. A fraction within the rounding error of ifx and ify
+        // (or too close to 1 for a float weight) is a sample on a source pixel.
+        long sx = (long)(2*dx + 1) * ifx - (1L << 31), sy = (long)(2*dy + 1) * ify - (1L << 31);
+        int x = (int)(sx >> 32), y = (int)(sy >> 32);
+        uint fx = (uint)sx, fy = (uint)sy;
+        uint ex = max(2*dx + 2, 128), ey = max(2*dy + 2, 128);
+        int upx = fx > UINT_MAX - ex, upy = fy > UINT_MAX - ey;
+        x += upx, y += upy;
+        float u = upx || fx < ex ? 0.f : (float)fx * 0x1p-32f;
+        float v = upy || fy < ey ? 0.f : (float)fy * 0x1p-32f;
 #else
         float sx = ((dx+0.5f) * ifx - 0.5f), sy = ((dy+0.5f) * ify - 0.5f);
         int x = floor(sx), y = floor(sy);
@@ -224,11 +232,14 @@ __kernel void resizeLN(__global const uchar * srcptr, int src_step, int src_offs
         WT data2 = CONVERT_TO_WT(loadpix(srcptr + mad24(y_, src_step, mad24(x, TSIZE, src_offset))));
         WT data3 = CONVERT_TO_WT(loadpix(srcptr + mad24(y_, src_step, mad24(x_, TSIZE, src_offset))));
 
+#if SRC_DEPTH >= 5
         // 0 * Inf is NaN: a tap with zero weight must not reach the output
-        if (u == 0) data1 = data3 = (WT)0;
-        if (v == 0) data2 = data3 = (WT)0;
-
+        WT row0 = u != 0 ? u1 * data0 + u * data1 : data0;
+        WT row1 = u != 0 ? u1 * data2 + u * data3 : data2;
+        T uval = CONVERT_TO_DT(v != 0 ? v1 * row0 + v * row1 : row0);
+#else
         T uval = CONVERT_TO_DT((u1 * v1) * data0 + (u * v1) * data1 + (u1 * v) * data2 + (u * v) * data3);
+#endif
 #endif
         storepix(uval, dstptr + mad24(dy, dst_step, mad24(dx, TSIZE, dst_offset)));
     }
