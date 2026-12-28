@@ -1795,6 +1795,28 @@ TEST(Imgproc_Resize, infinity_umat)
     }
 }
 
+// The position of a sample is rounded to float before its floor is taken: at 8192 -> 8191 the position
+// 8189.99982 of d = 8189 becomes source pixel 8190, so an infinite pixel 8189 must not reach the output.
+TEST(Imgproc_Resize, umat_float_position_rounding)
+{
+    const IppOff ippOff;
+    for (const bool vertical : {false, true})
+    {
+        Mat src(vertical ? Size(12, 8192) : Size(8192, 12), CV_32FC1, Scalar(1));
+        (vertical ? src.row(8189) : src.col(8189)).setTo(std::numeric_limits<float>::infinity());
+        const Size dsize = vertical ? Size(12, 8191) : Size(8191, 12);
+        Mat expected;
+        resize(src, expected, dsize, 0, 0, INTER_LINEAR);
+        UMat usrc, udst;
+        src.copyTo(usrc);
+        resize(usrc, udst, dsize, 0, 0, INTER_LINEAR);
+        const Mat actual = udst.getMat(ACCESS_READ).clone();
+        const float inf = std::numeric_limits<float>::infinity();
+        EXPECT_EQ(0, countNonZero((actual == inf) != (expected == inf))) << (vertical ? "rows" : "columns");
+        EXPECT_EQ(countNonZero(actual == inf), countNonZero(expected == inf));
+    }
+}
+
 TEST(Imgproc_getPerspectiveTransform, issue_26916)
 {
     double src_data[] = {320, 512, 960, 512, 0, 1024, 1280, 1024};

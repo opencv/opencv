@@ -178,10 +178,11 @@ __kernel void resizeLN(__global const uchar * srcptr, int src_step, int src_offs
     if (dx < dst_cols && dy < dst_rows)
     {
 #if SRC_DEPTH >= 5
-        // (d+0.5)*scale - 0.5 with 32 fraction bits. In float, a weight that is zero on the CPU may come out
-        // tiny here, and turn an infinite neighbor into Inf. A fraction within the rounding error of ifx and ify
-        // (or too close to 1 for a float weight) is a sample on a source pixel.
-        long sx = (long)(2*dx + 1) * ifx - (1L << 31), sy = (long)(2*dy + 1) * ify - (1L << 31);
+        // (d+0.5)*scale - 0.5 with 32 fraction bits, rounded to float before the floor, as on the CPU. In float
+        // alone, a weight that is zero there may come out tiny here, and turn an infinite neighbor into Inf.
+        // A fraction within the rounding error of ifx and ify is a sample on a source pixel.
+        long sx = (long)((float)((long)(2*dx + 1) * ifx - (1L << 31)));
+        long sy = (long)((float)((long)(2*dy + 1) * ify - (1L << 31)));
         int x = (int)(sx >> 32), y = (int)(sy >> 32);
         uint fx = (uint)sx, fy = (uint)sy;
         uint ex = max(2*dx + 2, 128), ey = max(2*dy + 2, 128);
