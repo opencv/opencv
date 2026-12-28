@@ -90,18 +90,19 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
             ForwardItr start, ForwardItr end, std::size_t cur_size)
         {
             using ItrValueType = typename std::iterator_traits<ForwardItr>::value_type;
+            auto is_deduce = [](ItrValueType x) {
+                return std::is_signed<ItrValueType>::value && static_cast<std::int64_t>(x) == -1;
+            };
 
             /* the user may leave at most one axis size for deduction by specifying -1 */
-            auto sizes_to_deduce = std::count_if(start, end, [](ItrValueType x) {
-                return static_cast<std::int64_t>(x) == -1;
-            });
+            auto sizes_to_deduce = std::count_if(start, end, is_deduce);
             if (sizes_to_deduce > 1) {
                 CV_Error(Error::StsBadArg, "only one axis size can be deduced");
             }
 
             /* sizes must be positive numbers with the exception of -1 */
-            auto invalid_sizes = std::count_if(start, end, [](ItrValueType x) {
-                return !(x > 0 || static_cast<std::int64_t>(x) == -1);
+            auto invalid_sizes = std::count_if(start, end, [&](ItrValueType x) {
+                return !(x > ItrValueType{ 0 } || is_deduce(x));
             });
             if (invalid_sizes) {
                 CV_Error(Error::StsBadArg, "invalid axis size");
@@ -110,7 +111,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
             /* compute the product of known positive axes without signed or unsigned overflow */
             std::size_t known_total = 1;
             for (auto it = start; it != end; ++it) {
-                if (static_cast<std::int64_t>(*it) == -1) {
+                if (is_deduce(*it)) {
                     continue;
                 }
                 const auto dim64 = static_cast<std::uint64_t>(*it);

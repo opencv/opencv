@@ -65,6 +65,8 @@ static void testLargeSize()
     EXPECT_EQ(size_t(1) << 32, tensor.size_range(0, 2));
     EXPECT_THROW(tensor.reshape(65536, 32768), cv::Exception);
     EXPECT_THROW(tensor.reshape(4294967297, 4294967296), cv::Exception);  // 2^64 + 2^32 elements
+    const std::vector<std::size_t> badUnsigned = {std::numeric_limits<std::size_t>::max(), 1};
+    EXPECT_THROW(tensor.reshape(badUnsigned.begin(), badUnsigned.end()), cv::Exception);
     tensor.reshape(32768, 131072);
     tensor.reshape(-1, 32768);
     EXPECT_EQ(size_t(131072), tensor.get_axis_size(0));
