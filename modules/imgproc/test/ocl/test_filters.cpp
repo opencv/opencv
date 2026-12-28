@@ -186,15 +186,16 @@ OCL_TEST(Bilateral32f, NaNAndROI)
     {
         Mat big(120, 160, type);
         randu(big, Scalar::all(0.0), Scalar::all(255.0));
-        Rect roi(17, 9, 100, 80);
+               Rect srcRoi(17, 9, 100, 80);
+        Rect dstRoi(23, 15, 100, 80);
 
         Mat dstCpu;
-        UMat ubig, udst;
+        UMat ubig, udstBig(big.size(), type, Scalar::all(-123.0));
+        UMat udst = udstBig(dstRoi);
         big.copyTo(ubig);
 
-        OCL_OFF(cv::bilateralFilter(big(roi), dstCpu, -1, 30.0, 3.0, BORDER_REFLECT_101 | BORDER_ISOLATED));
-        OCL_ON(cv::bilateralFilter(ubig(roi), udst, -1, 30.0, 3.0, BORDER_REFLECT_101 | BORDER_ISOLATED));
-
+        OCL_OFF(cv::bilateralFilter(big(srcRoi), dstCpu, -1, 30.0, 3.0, BORDER_REFLECT_101 | BORDER_ISOLATED));
+        OCL_ON(cv::bilateralFilter(ubig(srcRoi), udst, -1, 30.0, 3.0, BORDER_REFLECT_101 | BORDER_ISOLATED));
         Mat dstGpu = udst.getMat(ACCESS_READ);
         EXPECT_LE(cvtest::norm(dstCpu, dstGpu, NORM_INF | NORM_RELATIVE), 1e-5) << "type=" << typeToString(type);
     }
