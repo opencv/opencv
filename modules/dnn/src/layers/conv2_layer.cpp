@@ -335,8 +335,10 @@ public:
     // Other small convs keep the blocked kernel, so their results stay the same.
     bool isPatchEmbedding() const
     {
-        if (wshape0.dims != 4 || wshape0[2]*wshape0[3] <= 1 || strides.size() != 2 || ceil_mode ||
-            (auto_pad != AUTO_PAD_NONE && auto_pad != AUTO_PAD_VALID))
+        if (wshape0.dims != 4 || wshape0[2]*wshape0[3] <= 1 || strides.size() != 2 ||
+            (!dilations.empty() && dilations.size() != 2) ||
+            (!pads.empty() && (auto_pad != AUTO_PAD_NONE || pads.size() != 4)) ||
+            ceil_mode || (auto_pad != AUTO_PAD_NONE && auto_pad != AUTO_PAD_VALID))
             return false;
         for (int i = 0; i < 2; i++)
             if (strides[i] != wshape0[i + 2] || (!dilations.empty() && dilations[i] != 1))
