@@ -3521,8 +3521,12 @@ public:
         func = area_tab[CV_MAT_DEPTH(type)];
         CV_Assert( func != 0 );
 
+        // Row offsets, the two-row work buffer and both table counts use int.
+        CV_Assert((int64)ssize.width*cn <= INT_MAX && (int64)dsize.width*cn*2 <= INT_MAX);
         const size_t xcapacity = (size_t)std::max(ssize.width, dsize.width)*2;
-        buf.allocate(xcapacity + (size_t)std::max(ssize.height, dsize.height)*2);
+        const size_t ycapacity = (size_t)std::max(ssize.height, dsize.height)*2;
+        CV_Assert(xcapacity <= INT_MAX && ycapacity <= INT_MAX);
+        buf.allocate(xcapacity + ycapacity);
         xtab = buf.data();
         ytab = xtab + xcapacity;
 
