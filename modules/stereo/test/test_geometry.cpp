@@ -226,6 +226,119 @@ TEST(StereoGeometry, regression_23305)
     EXPECT_EQ(cv::norm(P2, P2_gold), 0.);
 }
 
+TEST(StereoGeometry, commonCrop_7240)
+{
+    // Reported pinhole/rational calibration from #7240.
+    const Size imageSize(640, 480);
+    const Matx33d K1(297.4089814269344, 0, 320.5522625552759, 0, 297.4237628565247, 216.5714813003074, 0, 0, 1);
+    const Matx33d K2(299.9196394373507, 0, 317.3610118656668, 0, 299.8188459158802, 218.7071016329061, 0, 0, 1);
+    const Vec<double, 8> D1(.2748830280780161, -.01621485704756092, -.0001422338901898611,
+                            -.00005464830883313612, .0007905921035454578, .6293739571366611, 0, 0);
+    const Vec<double, 8> D2(.2764273821263449, -.01606351441652921, -.0001328981789739428,
+                            .00003984181363726657, .0007352344185123152, .6319438272394248, 0, 0);
+    const Matx33d R(.999986734411586, -.001027538742322914, -.005047292837277665,
+                   .001012708281235076, .9999951654653096, -.002939977541586314,
+                   .005050289376790885, .002934827105800179, .9999829405380223);
+    const Vec3d T(-.08175826598351721, -.001466183753848256, .001439342993774405);
+    const std::vector<Point3d> world{Point3d(.1, -.07, 3), Point3d(-.04, .12, 7)};
+    const Mat ones(imageSize, CV_32F, Scalar(1));
+    for (int axis = 0; axis < 2; ++axis)
+    {
+        SCOPED_TRACE(axis);
+        const Vec3d t = axis == 0 ? T : Vec3d(T[1], T[0], T[2]);
+        const Size output = axis == 0 ? imageSize : Size(768, 512);
+        Matx33d r[2];
+        Matx34d p[2], oldP;
+        Matx44d q;
+        Rect roi[2];
+        stereoRectify(K1, D1, K2, D2, imageSize, R, t, r[0], r[1], oldP, p[1],
+                      noArray(), STEREO_ZERO_DISPARITY, 0, output);
+        stereoRectify(K1, D1, K2, D2, imageSize, R, t, r[0], r[1], p[0], p[1], q,
+                      STEREO_ZERO_DISPARITY | STEREO_COMMON_CROP, 0, output, &roi[0], &roi[1]);
+        // Compare the actual viewing angles, not only focal lengths: the principal point moved.
+        for (int k = 0; k < 2; ++k)
+        {
+            const double extent = (k == 0 ? output.width : output.height) - 1.;
+            auto span = [k, extent](const Matx34d& m) {
+                const Vec2d a(-m(k, 2), m(k, k)), b(extent - m(k, 2), m(k, k));
+                return std::acos(a.dot(b) / (cv::norm(a) * cv::norm(b)));
+            };
+            EXPECT_GT(span(p[0]), span(oldP));
+        }
+        std::vector<Point2d> rectified[2];
+        for (int k = 0; k < 2; ++k)
+        {
+            const Matx33d& K = k == 0 ? K1 : K2;
+            const Vec<double, 8>& D = k == 0 ? D1 : D2;
+            EXPECT_EQ(Rect(Point(), output), roi[k]);
+            Mat m1, m2, coverage;
+            initUndistortRectifyMap(K, D, r[k], p[k], output, CV_16SC2, m1, m2);
+            remap(ones, coverage, m1, m2, INTER_LINEAR, BORDER_CONSTANT, Scalar(0));
+            EXPECT_EQ(0, countNonZero(coverage != 1));
+            std::vector<Point2d> observed;
+            projectPoints(world, k == 0 ? Matx33d::eye() : R, k == 0 ? Vec3d() : t, K, D, observed);
+            undistortPoints(observed, rectified[k], K, D, r[k], p[k]);
+        }
+        for (size_t i = 0; i < world.size(); ++i)
+        {
+            Point2d delta = rectified[0][i] - rectified[1][i];
+            EXPECT_NEAR(0., axis == 0 ? delta.y : delta.x, 1e-7);
+            Vec4d x = q * Vec4d(rectified[0][i].x, rectified[0][i].y, axis == 0 ? delta.x : delta.y, 1);
+            Vec3d target = r[0] * Vec3d(world[i].x, world[i].y, world[i].z);
+            EXPECT_LE(cv::norm(Vec3d(x[0], x[1], x[2])/x[3] - target), 1e-7);
+        }
+    }
+}
+
+TEST(StereoGeometry, commonCropFallsBack)
+{
+    // The proposed crop is in bounds in the left image but not the right one.
+    // Do not promote it to a full ROI.
+    const Size size(160, 120);
+    const Matx33d K(110, 0, 78, 0, 110, 39, 0, 0, 1);
+    const Vec4d D1(-.6, .25, 0, .002), D2(-.52, .25, 0, .002);
+    const Vec3d r(.01, -.02, .005), t(-.08, .001, .002);
+    Mat ref[5], result[5];
+    Rect a[2], b[2];
+    for (int opt : {0, int(STEREO_COMMON_CROP)})
+    {
+        Mat* m = opt ? result : ref;
+        Rect* roi = opt ? b : a;
+        stereoRectify(K, D1, K, D2, size, r, t, m[0], m[1], m[2], m[3], m[4],
+                      STEREO_ZERO_DISPARITY | opt, 0, size, roi, roi + 1);
+    }
+    for (int i = 0; i < 5; ++i)
+        EXPECT_EQ(0., cv::norm(ref[i], result[i], NORM_INF));
+    EXPECT_EQ(a[0], b[0]);
+    EXPECT_EQ(a[1], b[1]);
+}
+
+TEST(StereoGeometry, commonCropLeavesOtherPoliciesUnchanged)
+{
+    const Size size(160, 120);
+    const Matx33d K(100, 0, 75, 0, 105, 64, 0, 0, 1);
+    const Vec<double, 5> D(.01, -.01, 0, 0, 0);
+    for (int zero : {0, int(STEREO_ZERO_DISPARITY)})
+        for (double alpha : {-1., 0., .5, 1.})
+        {
+            if (zero && alpha == 0)
+                continue;
+            Mat baseline[5], candidate[5];
+            Rect a[2], b[2];
+            for (int opt : {0, int(STEREO_COMMON_CROP)})
+            {
+                Mat* m = opt ? candidate : baseline;
+                Rect* roi = opt ? b : a;
+                stereoRectify(K, D, K, D, size, Matx33d::eye(), Vec3d(-.1, 0, 0),
+                              m[0], m[1], m[2], m[3], m[4], zero|opt, alpha, size, roi, roi + 1);
+            }
+            for (int i = 0; i < 5; ++i)
+                EXPECT_EQ(0., cv::norm(baseline[i], candidate[i], NORM_INF));
+            EXPECT_EQ(a[0], b[0]);
+            EXPECT_EQ(a[1], b[1]);
+        }
+}
+
 class fisheyeTest : public ::testing::Test {
 
 protected:
