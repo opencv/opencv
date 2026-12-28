@@ -571,6 +571,11 @@ static int accumulatorDepth(int sdepth, int ddepth, int op)
             return CV_32F;
         return sdepth == CV_Bool ? CV_8U : sdepth;
     }
+    // FP32 and BF16 values may have squares outside the FP32 range even
+    // when their L2 norm is representable. Widen before squaring, and
+    // convert the final norm to the requested output depth as usual.
+    if (op == REDUCE_L2 && (sdepth == CV_32F || sdepth == CV_16BF))
+        return CV_64F;
     const bool wide = sdepth == CV_32S || sdepth == CV_32U || sdepth == CV_64S || sdepth == CV_64U ||
                       sdepth == CV_64F || ddepth == CV_64F;
     return wide ? CV_64F : CV_32F;
