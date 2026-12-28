@@ -7462,11 +7462,57 @@ CV_ALWAYS_INLINE void warpLinearPixel(const T *const *taps, T *dst, int cn, floa
 #define CV_WARP_INLINE_LAMBDA
 #endif
 
+#if defined __GNUC__
+#define CV_WARP_NOINLINE __attribute__((noinline))
+#elif defined _MSC_VER
+#define CV_WARP_NOINLINE __declspec(noinline)
+#else
+#define CV_WARP_NOINLINE
+#endif
+
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+// A batch of a transparent warp of float pixels near the edge of the source or outside it. A
+// pixel outside stays as it is: interpolating an infinite value with itself gives NaN.
+// Non-finite weights come from non-finite coordinates, where the batches of the other
+// kernels store NaN. Out of line: inlined it slows down the batches inside the source.
+static CV_WARP_NOINLINE void warpLinearTransparent(const float *src, size_t srcstep, int srcrows, int srccols,
+                                                   float *dst, int cn, int count, const int *ix, const int *iy,
+                                                   const float *alpha, const float *beta)
+{
+    for (int i = 0; i < count; i++, dst += cn) {
+        const bool outside = (unsigned)(ix[i] + 1) >= (unsigned)(srccols + 1) ||
+                             (unsigned)(iy[i] + 1) >= (unsigned)(srcrows + 1);
+        if (outside && std::isfinite(alpha[i] + beta[i])) {
+            continue;
+        }
+        const float *taps[4];
+        for (int k = 0; k < 4; k++) {
+            const int px = ix[i] + (k & 1), py = iy[i] + (k >> 1);
+            const bool inside = (unsigned)px < (unsigned)srccols && (unsigned)py < (unsigned)srcrows;
+            taps[k] = inside ? src + py*srcstep + px*(size_t)cn : dst;
+        }
+        if (cn > 4) {
+            warpLinearPixel(taps, dst, cn, alpha[i], beta[i]);
+            continue;
+        }
+        // warpLinearPixel takes more than 4 channels: pad the pixel of 2 to 5
+        float pixel[5][5] = {};
+        for (int k = 0; k < 4; k++) {
+            memcpy(pixel[k], taps[k], 2*sizeof(float));
+            taps[k] = pixel[k];
+        }
+        warpLinearPixel(taps, pixel[4], 5, alpha[i], beta[i]);
+        memcpy(dst, pixel[4], 2*sizeof(float));
+    }
+}
+#endif
+
 // 2 channels or more than 4. Computes the source coordinates and interpolates with the
 // same operations as the C1/C3/C4 kernels above, so that a channel gets the same value
 // in every layout. BORDER_REPLICATE has its own instantiation: clamping the coordinates in the
-// shared one makes the compiler slow down the pixel loop of every other border.
-template<bool replicate, typename T>
+// shared one makes the compiler slow down the pixel loop of every other border. So does the
+// same for keep_outside, a BORDER_TRANSPARENT warp of float pixels.
+template<bool replicate, typename T, bool keep_outside = false>
 void warpLinearGeneric(const T *src, size_t srcstep, int srcrows, int srccols,
                        T *dst, size_t dststep, int dstrows, int dstcols, int cn,
                        int border_type, const double border_value[4], const double *dM, int M_rows,
@@ -7609,6 +7655,17 @@ void warpLinearGeneric(const T *src, size_t srcstep, int srcrows, int srccols,
                             std::copy_n(border, channels, dstptr + (x + i)*(size_t)channels);
                         }
                     }
+                    return;
+                }
+                if constexpr (keep_outside) {
+                    // arrays, as passing the vectors by reference slows the inner batches down
+                    float alpha[max_uf], beta[max_uf];
+                    vx_store(alpha, src_x0);
+                    vx_store(alpha + vlanes_32, src_x1);
+                    vx_store(beta, src_y0);
+                    vx_store(beta + vlanes_32, src_y1);
+                    warpLinearTransparent(from, from_step, from_rows, from_cols, dstptr + x*(size_t)channels,
+                                          channels, uf, src_ix, src_iy, alpha, beta);
                     return;
                 }
             }
@@ -7816,6 +7873,12 @@ void warpLinearInvoker_generic(int src_type, const uint8_t *src_data, size_t src
     auto run = [&](auto *src, auto *dst) {
         using T = std::remove_pointer_t<decltype(dst)>;
         auto *kernel = border_type == BORDER_REPLICATE ? warpLinearGeneric<true, T> : warpLinearGeneric<false, T>;
+        // integer pixels are kept exactly by the interpolation
+        if constexpr (std::is_same<T, float>::value) {
+            if (border_type == BORDER_TRANSPARENT) {
+                kernel = warpLinearGeneric<false, T, true>;
+            }
+        }
         kernel(src, src_step/sizeof(T), src_rows, src_cols, dst, dst_step/sizeof(T), dst_rows, dst_cols, cn,
                border_type, border_value, M, M_rows, map1_data, map1step, map2_data, map2step, is_relative);
     };

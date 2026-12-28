@@ -2191,5 +2191,30 @@ INSTANTIATE_TEST_CASE_P(WidePixels, Imgproc_WarpLinear_ChannelParity, testing::C
     testing::Values((int)BORDER_CONSTANT, (int)BORDER_REPLICATE, (int)BORDER_REFLECT,
                     (int)BORDER_REFLECT_101, (int)BORDER_WRAP, (int)BORDER_TRANSPARENT)));
 
+typedef testing::TestWithParam<int> Imgproc_WarpLinear_Transparent;
+
+// A pixel that maps outside the source keeps its value also when it shares a SIMD batch with
+// pixels inside. Interpolating an infinite destination value with itself would give NaN.
+TEST_P(Imgproc_WarpLinear_Transparent, outside_pixels_keep_infinity)
+{
+    const int cn = GetParam();
+    const Size size(64, 4);
+    const float inf = std::numeric_limits<float>::infinity();
+    Mat src1(8, 8*cn, CV_32F, Scalar(1)), dst1(size.height, size.width*cn, CV_32F, Scalar(inf));
+    Mat src = src1.reshape(cn), dst = dst1.reshape(cn);
+    Mat mapx(size, CV_32F, Scalar(3.5)), mapy(size, CV_32F, Scalar(3.5));
+    for (int x = 1; x < size.width; x += 2)
+        mapx.col(x).setTo(100);
+
+    remap(src, dst, mapx, mapy, INTER_LINEAR, BORDER_TRANSPARENT);
+
+    for (int y = 0; y < size.height; y++)
+        for (int x = 0; x < size.width*cn; x++)
+            ASSERT_EQ((x/cn) % 2 ? inf : 1.f, dst1.at<float>(y, x)) << "y=" << y << " x=" << x/cn << " c=" << x%cn;
+}
+
+// 1, 3 and 4 channels have older kernels, which give NaN here
+INSTANTIATE_TEST_CASE_P(/**/, Imgproc_WarpLinear_Transparent, testing::Values(2, 5, 9, 17, 33, 64));
+
 }} // namespace
 /* End of file. */
