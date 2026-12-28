@@ -150,6 +150,59 @@ int countNonZero(InputArray _src)
     return nz;
 }
 
+#if CV_SIMD128
+namespace {
+// Column offsets of the non-zero pixels for each possible eight-pixel mask.
+struct NonZeroOffsets
+{
+    uchar offset[256][8] = {};
+    uchar count[256] = {};
+
+    constexpr NonZeroOffsets()
+    {
+        for( int mask = 0; mask < 256; mask++ )
+            for( int bit = 0; bit < 8; bit++ )
+                if( mask & (1 << bit) )
+                    offset[mask][count[mask]++] = (uchar)bit;
+    }
+
+    // Expand the set bits in column order. The caller provides space for 32
+    // indices. At each step n <= t, so writing all eight entries fits.
+    int write(int* dst, int x, unsigned bits) const
+    {
+        int n = 0;
+        for( int t = 0; t < 32; t += 8, bits >>= 8 )
+        {
+            const int mask = bits & 255;
+            const v_int32x4 vx = v_setall_s32(x + t);
+            v_uint32x4 lo, hi;
+            v_expand(v_load_expand(offset[mask]), lo, hi);
+            v_store(dst + n, v_add(vx, v_reinterpret_as_s32(lo)));
+            v_store(dst + n + 4, v_add(vx, v_reinterpret_as_s32(hi)));
+            n += count[mask];
+        }
+        return n;
+    }
+};
+
+// One bit per pixel, with the leftmost pixel in the low bit.
+inline unsigned nonZeroMask32(const uchar* src)
+{
+#if CV_SIMD256
+    return (unsigned)v_signmask(v_ne(v256_load(src), v256_setzero_u8()));
+#else
+    const v_uint8x16 lo = v_load(src);
+    const v_uint8x16 hi = v_load(src + 16);
+    const v_uint8x16 zero = v_setzero_u8();
+    if( !v_check_any(v_ne(v_or(lo, hi), zero)) )
+        return 0;
+    return (unsigned)v_signmask(v_ne(lo, zero)) |
+          ((unsigned)v_signmask(v_ne(hi, zero)) << 16);
+#endif
+}
+} // anonymous namespace
+#endif
+
 void findNonZero(InputArray _src, OutputArray _idx)
 {
     Mat src = _src.getMat();
@@ -168,6 +221,27 @@ void findNonZero(InputArray _src, OutputArray _idx)
         if( depth == CV_8U || depth == CV_8S || depth == CV_Bool || depth == CV_8F_E4M3FNUZ )
         {
             j = 0;
+#if CV_SIMD128
+            if( cols >= 32 )
+            {
+                static constexpr NonZeroOffsets tab;
+                // Process a short prefix first so every block has room for
+                // 32 reads and writes. Keep only the prefix bits on that pass.
+                j = cols % 32;
+                if( j )
+                {
+                    const unsigned bits = nonZeroMask32(ptr8) & ((1u << j) - 1);
+                    if( bits )
+                        k = tab.write(buf, 0, bits);
+                }
+                for( ; j < cols; j += 32 )
+                {
+                    const unsigned bits = nonZeroMask32(ptr8 + j);
+                    if( bits )
+                        k += tab.write(buf + k, j, bits);
+                }
+            }
+#endif
 #if (CV_SIMD || CV_SIMD_SCALABLE)
             // skip whole SIMD blocks of zeros; only scan blocks that contain a non-zero byte
             const int vlanes = VTraits<v_uint8>::vlanes();
