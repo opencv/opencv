@@ -87,6 +87,11 @@ struct ModelFusionTransposeMatMul
                 if (!tr || pl->outputs.size() != 1) continue;
                 if (!isLastTwoSwap(tr->perm)) continue;
 
+                // MatMul does not know perm, so leave a Transpose of the wrong rank in place to be
+                // rejected. The rank is known here only for graph inputs.
+                const int src_dims = netimpl->argData(pl->inputs[0]).shape.dims;
+                if (src_dims >= 0 && src_dims != (int)tr->perm.size()) continue;
+
                 if (slot == 0) mm->trans_a = !mm->trans_a;
                 else           mm->trans_b = !mm->trans_b;
 

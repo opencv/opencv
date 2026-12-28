@@ -5118,6 +5118,118 @@ TEST(Test_MatMul, FastGemmBatchDynamicAndPackedBroadcast)
     normAssert(packedOutputs[0], packedExpected, "fastGemm packed broadcast batch mismatch", 1e-4, 1e-4);
 }
 
+// The output has no axis for a 1-D operand, so a transpose flag must not move the vector length there.
+TEST(Test_MatMul, TransposeFlagsWithRank1Operands)
+{
+    ScopedNoMlas noMlas;
+    const char* const errA = "can't transpose 1-D input A";
+    const char* const errB = "can't transpose 1-D input B";
+    const struct { std::vector<int> a, b; bool transA, transB; const char* error; } cases[] = {
+        {{3}, {3}, true, true, errA},
+        {{3}, {1, 4}, true, false, errA},
+        {{3}, {2, 1, 4}, true, false, errA},
+        {{4, 1}, {3}, false, true, errB},
+        {{1, 4}, {3}, true, true, errB},
+        {{2, 4, 1}, {3}, false, true, errB},
+        {{3}, {3}, false, false, nullptr},
+        {{3}, {3, 4}, false, false, nullptr},
+        {{3}, {4, 3}, false, true, nullptr},
+        {{4, 3}, {3}, false, false, nullptr},
+        {{3, 4}, {3}, true, false, nullptr},
+        {{3, 4}, {5, 3}, true, true, nullptr},
+        {{1}, {1}, true, true, nullptr},  // a transposed vector of length 1 is still valid
+        {{1}, {1, 4}, true, false, nullptr},
+        {{4, 1}, {1}, false, true, nullptr},
+    };
+    for (const auto& c : cases)
+    for (bool constB : {false, true})
+    {
+        SCOPED_TRACE(cv::format("A %dD, B %dD, transA=%d, transB=%d, constB=%d",
+                                (int)c.a.size(), (int)c.b.size(), c.transA, c.transB, constB));
+        Mat A(c.a, CV_32F), B(c.b, CV_32F);
+        randu(A, -1.f, 1.f);
+        randu(B, -1.f, 1.f);
+
+        LayerParams lp;
+        lp.type = "MatMul";
+        lp.name = "matmul_rank1_transpose";
+        lp.set("transA", c.transA);
+        lp.set("transB", c.transB);
+        std::vector<Mat> inputs = {A}, outputs;
+        (constB ? lp.blobs : inputs).push_back(B);
+        Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+        ASSERT_TRUE(layer);
+        if (c.error)
+        {
+            CV_TEST_EXPECT_EXCEPTION_MESSAGE(runLayer(layer, inputs, outputs), c.error);
+            continue;
+        }
+        runLayer(layer, inputs, outputs);
+        ASSERT_EQ(outputs.size(), (size_t)1);
+        EXPECT_EQ(outputs[0].dims, (int)(c.a.size() + c.b.size()) - 2);
+
+        const Mat a2d = A.dims == 1 ? A.reshape(1, std::vector<int>{1, c.a[0]}) : A;
+        const Mat b2d = B.dims == 1 ? B.reshape(1, std::vector<int>{c.b[0], 1}) : B;
+        Mat expected;
+        gemm(a2d, b2d, 1., noArray(), 0., expected, (c.transA ? GEMM_1_T : 0) | (c.transB ? GEMM_2_T : 0));
+        normAssert(expected, outputs[0].reshape(1, std::vector<int>{expected.rows, expected.cols}), "", 1e-5, 1e-5);
+    }
+}
+
+// Folding a Transpose into MatMul must not hide that perm does not fit the rank of the input.
+TEST(Test_MatMul, TransposeFusionChecksRank)
+{
+    ScopedNoMlas noMlas;
+    for (const std::string name : {"test_matmul_1d_1d", "test_matmul_2d"})
+    {
+        SCOPED_TRACE(name);
+        Net net = readNetFromONNX(findDataFile("dnn/onnx/conformance/node/" + name + "/model.onnx"), ENGINE_OPENCV);
+        Ptr<Graph> graph = net.getMainGraph();
+        ASSERT_TRUE(graph);
+        ASSERT_EQ(graph->prog().size(), (size_t)1);
+        Ptr<LayerInfo> matmul = graph->prog()[0];
+
+        // MatMul(Transpose(a), Transpose(AbsVal(b))), the fusion does not know the rank of AbsVal(b)
+        std::vector<Ptr<LayerInfo>> prog;
+        const std::pair<const char*, int> added[] = {{"Transpose", 0}, {"AbsVal", 1}, {"Transpose", 1}};
+        for (const auto& op : added)
+        {
+            LayerParams lp;
+            lp.type = op.first;
+            lp.name = cv::format("%s_%d", op.first, op.second);
+            const int perm[] = {1, 0};
+            lp.set("perm", DictValue::arrayInt(perm, 2));
+            Ptr<LayerInfo> layer = LayerFactory::createLayerInstance(lp.type, lp);
+            ASSERT_TRUE(layer);
+            Arg& operand = matmul->inputs[op.second];
+            layer->netimpl = matmul->netimpl;
+            layer->inputs = {operand};
+            layer->outputs = {operand = net.getArg(lp.name)};
+            prog.push_back(layer);
+        }
+        prog.push_back(matmul);
+        graph->setProg(prog);
+
+        const bool is1d = name == "test_matmul_1d_1d";
+        Mat A(is1d ? std::vector<int>{3} : std::vector<int>{3, 4}, CV_32F);
+        Mat B(is1d ? std::vector<int>{3} : std::vector<int>{4, 3}, CV_32F);
+        randu(A, -1.f, 1.f);
+        randu(B, -1.f, 1.f);
+        net.setInputShape("a", shape(A));  // fuse the changed graph again
+        net.setInput(A, "a");
+        net.setInput(B, "b");
+        if (is1d)
+        {
+            CV_TEST_EXPECT_EXCEPTION_MESSAGE(net.forward(), "perm.size() == (size_t)inpShape.dims");
+            continue;
+        }
+        Mat out = net.forward(), expected;
+        EXPECT_EQ(net.getMainGraph()->prog().size(), (size_t)2) << "Transpose was not folded into MatMul";
+        gemm(A, abs(B), 1., noArray(), 0., expected, GEMM_1_T | GEMM_2_T);
+        normAssert(expected, out, "", 1e-5, 1e-5);
+    }
+}
+
 TEST(Test_MatMul, ConstantRank1WeightPacking)
 {
     // [M, K] @ [K] -> [M] with a constant rank-1 weight, as seen in DEIMv2-style graphs.
