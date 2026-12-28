@@ -17,6 +17,7 @@
 #include <opencv2/core.hpp>
 
 #include <cstddef>
+#include <limits>
 #include <utility>
 #include <vector>
 
@@ -38,10 +39,14 @@ namespace cv { namespace dnn { namespace cuda4dnn {
             const int norm_axis = normalize_axis(axis, shape.dims);
             const std::size_t loops = total(shape, 0, norm_axis);
             const std::size_t norm_size = total(shape, norm_axis);
-            const MatShape rows{ static_cast<int>(loops), static_cast<int>(norm_size) };
-            auto input = csl::viewOf<T>(inputs[0].reshape(1, rows));
-            auto scale = csl::viewOf<T>(inputs[1].reshape(1, MatShape{ rows[1] }));
-            auto output = csl::spanOf<T>(outputs[0].reshape(1, rows));
+            if (loops == 0 || norm_size == 0)
+                return;
+
+            CV_CheckLE(loops, static_cast<std::size_t>(std::numeric_limits<int>::max()) / norm_size,
+                       "DNN/CUDA RMSNorm: tensor element count exceeds 32-bit Span capacity");
+            auto input = csl::viewOf<T>(inputs[0]);
+            auto scale = csl::viewOf<T>(inputs[1]);
+            auto output = csl::spanOf<T>(outputs[0]);
             kernels::fused_rmsnorm<T>(stream, output, input, scale, loops, norm_size, epsilon);
         }
 

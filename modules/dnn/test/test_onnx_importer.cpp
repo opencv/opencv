@@ -4264,7 +4264,7 @@ TEST_P(Test_ONNX_layers, RMSNormalization_CUDA)
             EXPECT_EQ(DNN_BACKEND_CUDA, g->opBackend(i)) << "op=" << i;
     }
 
-    for (int C : {64, 1, 5120})  // vectorized, single-element row, and 2-pass streaming (>4096)
+    for (int C : {1, 64, 769, 2048, 5120})  // scalar, V=4/8, odd/unaligned intermediate tier, multi-vec, and 2-pass (>4096)
     {
         const int F = C > 64 ? 16 : 128;
         Mat X(MatShape{2, C > 64 ? 2 : 8, C}, CV_32F), S(MatShape{C}, CV_32F);
@@ -4276,6 +4276,46 @@ TEST_P(Test_ONNX_layers, RMSNormalization_CUDA)
         test("rms_norm_prenorm_ffn", {{"X", X}, {"S", S}, {"W1", W1}, {"W2", W2}}, DNN_BACKEND_CUDA);
         if (C <= 64)
             test("rms_norm_double", {{"X", X}, {"S", S}}, DNN_BACKEND_OPENCV);
+    }
+
+    // Graph-backed non-last axis (axis = 1 over {2, 4, 8} with scale {4, 8}) on CUDA
+    {
+        const std::string modelPath = _tf("models/rms_norm_prenorm_ffn.onnx");
+        Mat X(MatShape{2, 4, 8}, CV_32F), S(MatShape{4, 8}, CV_32F);
+        Mat dummy(MatShape{1, 1}, CV_32F, Scalar(0.f));
+        randu(X, -1.f, 1.f);
+        randu(S, 0.5f, 1.5f);
+
+        auto runAxis1 = [&](Backend b, Target t, bool checkCuda) -> Mat {
+            Net net = readNetFromONNX(modelPath, ENGINE_OPENCV);
+            Ptr<Graph> g = net.getMainGraph();
+            LayerParams lp;
+            lp.name = "rms_axis1";
+            lp.type = "RMSNormalization";
+            lp.set("axis", 1);
+            lp.set("epsilon", 1e-5f);
+            Ptr<LayerInfo> op = LayerFactory::createLayerInstance(lp.type, lp);
+            op->inputs = {g->inputs()[0], g->inputs()[1]};
+            op->netimpl = net.getImpl();
+            g->setProg({});
+            g->setOutputs({g->append(op, "Y")});
+            net.setPreferableBackend(b);
+            net.setPreferableTarget(t);
+            net.setInput(X, "X");
+            net.setInput(S, "S");
+            net.setInput(dummy, "W1");
+            net.setInput(dummy, "W2");
+            Mat out = net.forward().clone();
+            if (checkCuda)
+            {
+                EXPECT_EQ(DNN_BACKEND_CUDA, g->opBackend(0));
+            }
+            return out;
+        };
+
+        const Mat ref = runAxis1(DNN_BACKEND_OPENCV, DNN_TARGET_CPU, false);
+        const Mat out = runAxis1(backend, target, true);
+        normAssert(ref, out, "RMSNormalization axis=1", l1, lInf);
     }
 }
 

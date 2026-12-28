@@ -152,6 +152,28 @@ namespace rms_norm_detail {
         }
     }
 
+    template <class T, int V, int MaxV, bool Enabled>
+    struct LaunchRegTier {
+        static bool try_launch(const Stream&, unsigned int, T*, const T*, const T*,
+                               std::int64_t, int, float, float) {
+            return false;
+        }
+    };
+
+    template <class T, int V, int MaxV>
+    struct LaunchRegTier<T, V, MaxV, true> {
+        static bool try_launch(const Stream& stream, unsigned int grid,
+                               T* out_p, const T* in_p, const T* s_p,
+                               std::int64_t n_rows, int nvec_i, float inv_n, float eps) {
+            if (nvec_i > MaxV * REG_BLOCK)
+                return false;
+            auto policy = execution_policy(dim3(grid), dim3(REG_BLOCK), stream);
+            auto kernel = fused_rmsnorm_reg_kernel<T, V, MaxV>;
+            launch_kernel(kernel, policy, out_p, in_p, s_p, n_rows, nvec_i, inv_n, eps);
+            return true;
+        }
+    };
+
     template <class T, int V>
     void launch_rmsnorm(const Stream& stream, T* out_p, const T* in_p, const T* s_p,
                         std::int64_t n_rows, std::size_t norm_size, float inv_n, float eps)
@@ -171,10 +193,12 @@ namespace rms_norm_detail {
                 auto policy = execution_policy(dim3(grid), dim3(block), stream);
                 auto kernel = fused_rmsnorm_reg_kernel<T, V, 1>;
                 launch_kernel(kernel, policy, out_p, in_p, s_p, n_rows, nvec_i, inv_n, eps);
-            } else if (FULL_VECS > 2 && nvec_i <= 2 * REG_BLOCK) {
-                auto policy = execution_policy(dim3(grid), dim3(REG_BLOCK), stream);
-                auto kernel = fused_rmsnorm_reg_kernel<T, V, 2>;
-                launch_kernel(kernel, policy, out_p, in_p, s_p, n_rows, nvec_i, inv_n, eps);
+            } else if (LaunchRegTier<T, V, 2, (FULL_VECS > 2)>::try_launch(
+                           stream, grid, out_p, in_p, s_p, n_rows, nvec_i, inv_n, eps)) {
+            } else if (LaunchRegTier<T, V, 4, (FULL_VECS > 4)>::try_launch(
+                           stream, grid, out_p, in_p, s_p, n_rows, nvec_i, inv_n, eps)) {
+            } else if (LaunchRegTier<T, V, 8, (FULL_VECS > 8)>::try_launch(
+                           stream, grid, out_p, in_p, s_p, n_rows, nvec_i, inv_n, eps)) {
             } else {
                 auto policy = execution_policy(dim3(grid), dim3(REG_BLOCK), stream);
                 auto kernel = fused_rmsnorm_reg_kernel<T, V, FULL_VECS>;
