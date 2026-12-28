@@ -1282,6 +1282,15 @@ static inline void storeFarCoord(int64 X, int64 Y, short* xy, short* alpha, int 
     *alpha = (short)((Y & (INTER_TAB_SIZE-1))*INTER_TAB_SIZE + (X & (INTER_TAB_SIZE-1)));
 }
 
+// A matrix with a NaN or an Inf has no far pixel to find; its rows stay as the kernels leave them.
+static inline bool isFiniteMatrix(const double* M, int n)
+{
+    for( int i = 0; i < n; i++ )
+        if( cvIsNaN(M[i]) || cvIsInf(M[i]) )
+            return false;
+    return true;
+}
+
 // True if packing into int16 saturated any of the values (or one of them is exactly at the limit).
 static inline bool hasSaturated(const short* xy, int n)
 {
@@ -2294,6 +2303,7 @@ public:
         bh0 = std::min(BLOCK_SZ*BLOCK_SZ/bw0, dst.rows);
 
         const int periodX = borderPeriod(src.cols, borderType), periodY = borderPeriod(src.rows, borderType);
+        const bool finiteM = isFiniteMatrix(M, 6);
 
         for( y = range.start; y < range.end; y += bh0 )
         {
@@ -2325,7 +2335,8 @@ public:
                         return std::abs(row) < maxTerm && std::abs(last) < maxTerm &&
                                std::abs(row + first) < SHRT_MAX && std::abs(row + last) < SHRT_MAX;
                     };
-                    if( isNear(rowX, M[0]*x, M[0]*(x + bw - 1)) && isNear(rowY, M[3]*x, M[3]*(x + bw - 1)) )
+                    if( !finiteM ||
+                        (isNear(rowX, M[0]*x, M[0]*(x + bw - 1)) && isNear(rowY, M[3]*x, M[3]*(x + bw - 1))) )
                         continue;
 
                     const int64 farX0 = roundCoord(rowX*AB_SCALE + round_delta);
@@ -3116,6 +3127,7 @@ public:
         bh0 = std::min(BLOCK_SZ*BLOCK_SZ/bw0, height);
 
         const int periodX = borderPeriod(src.cols, borderType), periodY = borderPeriod(src.rows, borderType);
+        const bool wrapFar = periodX && isFiniteMatrix(M, 9);
 
         for( y = range.start; y < range.end; y += bh0 )
         {
@@ -3136,7 +3148,7 @@ public:
 
                     hal::warpPerspectiveBlockline(M, xy, A + y1*bw, X0, Y0, W0, bw);
 
-                    if( periodX && hasSaturated(xy, bw*2) )
+                    if( wrapFar && hasSaturated(xy, bw*2) )
                     {
                         for( int x1 = 0; x1 < bw; x1++ )
                         {

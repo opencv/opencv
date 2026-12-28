@@ -1765,6 +1765,113 @@ TEST(Imgproc_Warp, far_wrap_nearest_half_integer)
     EXPECT_EQ(0, cvtest::norm(dst, expected, NORM_INF)) << "interleaved";
 }
 
+// A reflect period of a source longer than 16383 does not fit int16 on one side, so far coordinates are
+// reduced to the range around zero.
+TEST(Imgproc_Warp, far_reflect_long_source)
+{
+    const int len = 20000;
+    for (const bool vertical : {false, true})
+    {
+        const Size ssize = vertical ? Size(3, len) : Size(len, 3), dsize = vertical ? Size(3, 150) : Size(150, 3);
+        Mat src(ssize, CV_16SC1);
+        theRNG().fill(src, RNG::UNIFORM, -1000, 1000);
+        // 35000 past a whole number of periods is beyond SHRT_MAX
+        for (const int t : {155000, -125000})
+            for (const int interpolation : {INTER_NEAREST, INTER_LINEAR})
+            {
+                const int tx = vertical ? 0 : t, ty = vertical ? t : 0;
+                Mat expected(dsize, src.type()), mapx(dsize, CV_32F), mapy(dsize, CV_32F), dst;
+                for (int y = 0; y < dsize.height; y++)
+                    for (int x = 0; x < dsize.width; x++)
+                    {
+                        expected.at<short>(y, x) = src.at<short>(borderInterpolate(y + ty, ssize.height, BORDER_REFLECT),
+                                                                 borderInterpolate(x + tx, ssize.width, BORDER_REFLECT));
+                        mapx.at<float>(y, x) = static_cast<float>(x + tx);
+                        mapy.at<float>(y, x) = static_cast<float>(y + ty);
+                    }
+
+                warpAffine(src, dst, Matx23d(1, 0, tx, 0, 1, ty), dsize, interpolation | WARP_INVERSE_MAP, BORDER_REFLECT);
+                EXPECT_EQ(0, cvtest::norm(dst, expected, NORM_INF)) << "warpAffine " << t;
+                warpPerspective(src, dst, Matx33d(1, 0, tx, 0, 1, ty, 0, 0, 1), dsize,
+                                interpolation | WARP_INVERSE_MAP, BORDER_REFLECT);
+                EXPECT_EQ(0, cvtest::norm(dst, expected, NORM_INF)) << "warpPerspective " << t;
+                remap(src, dst, mapx, mapy, interpolation, BORDER_REFLECT);
+                EXPECT_EQ(0, cvtest::norm(dst, expected, NORM_INF)) << "remap " << t;
+            }
+    }
+}
+
+TEST(Imgproc_Warp, far_periodic_relative_map)
+{
+    Mat src(7, 11, CV_8UC2);
+    theRNG().fill(src, RNG::UNIFORM, 0, 100);
+    const Size dsize(150, 5);
+    for (const int borderType : {BORDER_REFLECT, BORDER_REFLECT_101, BORDER_WRAP})
+        for (const int interpolation : {INTER_NEAREST, INTER_LINEAR})
+            for (const int t : {40000, -1000003})
+            {
+                const Mat mapx(dsize, CV_32F, Scalar(t)), mapy(dsize, CV_32F, Scalar(t));
+                Mat expected(dsize, src.type()), mapxy, dst;
+                for (int y = 0; y < dsize.height; y++)
+                    for (int x = 0; x < dsize.width; x++)
+                        expected.at<Vec2b>(y, x) = src.at<Vec2b>(borderInterpolate(y + t, src.rows, borderType),
+                                                                 borderInterpolate(x + t, src.cols, borderType));
+                merge(std::vector<Mat>{mapx, mapy}, mapxy);
+
+                remap(src, dst, mapx, mapy, interpolation | WARP_RELATIVE_MAP, borderType);
+                EXPECT_EQ(0, cvtest::norm(dst, expected, NORM_INF)) << "planar " << t;
+                remap(src, dst, mapxy, noArray(), interpolation | WARP_RELATIVE_MAP, borderType);
+                EXPECT_EQ(0, cvtest::norm(dst, expected, NORM_INF)) << "interleaved " << t;
+            }
+}
+
+// FLT_MAX is an integer, so it has a source pixel. NaN and Inf have none, but still must give one.
+TEST(Imgproc_Warp, periodic_extreme_map)
+{
+    // two channels: remap packs their coordinates into int16
+    Mat src(1, 11, CV_8UC2);
+    for (int x = 0; x < src.cols; x++)
+        src.at<Vec2b>(x) = Vec2b::all(static_cast<uchar>(x + 1));
+    const float inf = std::numeric_limits<float>::infinity(), nan = std::numeric_limits<float>::quiet_NaN();
+    const std::vector<float> coords = {FLT_MAX, -FLT_MAX, inf, -inf, nan};
+    const Mat mapx = Mat(coords, true).reshape(1, 1), mapy = Mat::zeros(mapx.size(), CV_32F);
+    Mat mapxy;
+    merge(std::vector<Mat>{mapx, mapy}, mapxy);
+
+    for (const int borderType : {BORDER_REFLECT, BORDER_REFLECT_101, BORDER_WRAP})
+        for (const int interpolation : {INTER_NEAREST, INTER_LINEAR})
+            for (const bool planar : {true, false})
+            {
+                Mat dst;
+                if (planar)
+                    remap(src, dst, mapx, mapy, interpolation, borderType);
+                else
+                    remap(src, dst, mapxy, noArray(), interpolation, borderType);
+                const int period = borderType == BORDER_WRAP ? src.cols :
+                                   borderType == BORDER_REFLECT ? 2*src.cols : 2*src.cols - 2;
+                for (int i = 0; i < 2; i++)
+                {
+                    const int sx = static_cast<int>(std::fmod(coords[i], static_cast<float>(period)));
+                    EXPECT_EQ(src.at<Vec2b>(borderInterpolate(sx, src.cols, borderType)), dst.at<Vec2b>(i))
+                        << "border " << borderType << " coordinate " << coords[i];
+                }
+                EXPECT_EQ(0, countNonZero(dst.reshape(1) == 0)) << "border " << borderType;
+            }
+}
+
+TEST(Imgproc_Warp, nan_matrix_replicate)
+{
+    Mat src(7, 11, CV_8UC2), dst;
+    theRNG().fill(src, RNG::UNIFORM, 0, 100);
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const Mat expected(5, 150, CV_8UC2, Scalar(src.at<Vec2b>(0, 0)[0], src.at<Vec2b>(0, 0)[1]));
+    for (const int interpolation : {INTER_NEAREST, INTER_LINEAR})
+    {
+        warpAffine(src, dst, Matx23d::all(nan), expected.size(), interpolation | WARP_INVERSE_MAP, BORDER_REPLICATE);
+        EXPECT_EQ(0, cvtest::norm(dst, expected, NORM_INF));
+    }
+}
+
 // https://github.com/opencv/opencv/issues/29589
 TEST(Imgproc_Warp, reject_nd_input)
 {
