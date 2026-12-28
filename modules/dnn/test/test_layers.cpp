@@ -5350,6 +5350,33 @@ TEST(Test_MatMul, NoBiasIgnoresOutputContents)
     }
 }
 
+TEST(Test_SoftmaxCrossEntropyLoss, LargeCommonOffset)
+{
+    LayerParams lp;
+    lp.type = "SoftmaxCrossEntropyLoss";
+    lp.set("label_smoothing", 0.1f);
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+
+    // Equal logits give a uniform distribution, regardless of their common offset.
+    const int classes = 5;
+    const double expected = std::log((double)classes);
+    Mat scores(2, classes, CV_32F, Scalar(1e8f));
+    scores.row(1).setTo(-1e8f);
+    Mat indices(std::vector<int>{2}, CV_32S, Scalar(1));
+    Mat probabilities(2, classes, CV_32F, Scalar(1.f / classes));
+    for (const Mat& labels : {indices, probabilities})
+    {
+        SCOPED_TRACE(typeToString(labels.type()));
+        std::vector<Mat> inputs{scores, labels}, outputs(2), internals;
+        outputs[0] = Mat(MatShape::scalar(), CV_32F);
+        layer->forward(inputs, outputs, internals);
+        EXPECT_NEAR(outputs[0].ptr<float>()[0], expected, 1e-5);
+        for (size_t i = 0; i < scores.total(); ++i)
+            EXPECT_NEAR(outputs[1].ptr<float>()[i], -expected, 1e-5);
+    }
+}
+
 TEST(Test_SoftmaxCrossEntropyLoss, RejectMismatchedWeightsAndLabels)
 {
     const int N = 2, C = 64;

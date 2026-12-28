@@ -18,6 +18,13 @@ namespace dnn {
 
 class SoftmaxCrossEntropyLossImpl CV_FINAL : public SoftmaxCrossEntropyLossLayer
 {
+    struct RowStats
+    {
+        float maxLogit;
+        float logSumExpShifted;
+        float meanLogProb;
+    };
+
 public:
     SoftmaxCrossEntropyLossImpl(const LayerParams& params)
     {
@@ -132,8 +139,7 @@ public:
         const size_t sN = logits32.step1(0);
         const size_t sC = logits32.step1(1);
 
-        std::vector<float> rowLogSumExp(N*S);
-        std::vector<float> meanLogRow(N*S);
+        std::vector<RowStats> stats(N*S);
 
         bool writeLogProb = (wantLogProb);
         size_t sN_out = 0, sC_out = 0;
@@ -147,8 +153,6 @@ public:
 
         parallel_for_(Range(0, N*S), [&](const Range& rr){
             const float* base = logits32.ptr<float>();
-            float* rowLSE = rowLogSumExp.data();
-            float* meanLR = meanLogRow.data();
             const size_t sN_ = sN;
             const size_t sC_ = sC;
             const int S_ = S;
@@ -186,7 +190,7 @@ public:
                 }
 
                 float sumExp = 0.f;
-                float sumLogits = 0.f;
+                float sumShifted = 0.f;
                 int i = 0;
 #if (CV_SIMD || CV_SIMD_SCALABLE)
                 const int nlanes = VTraits<v_float32>::vlanes();
@@ -195,26 +199,26 @@ public:
                 v_float32 vmaxv = vx_setall_f32(maxv);
                 for (; i <= C_ - nlanes; i += nlanes) {
                     v_float32 v = vx_load(tempbuf + i);
-                    vsLog = v_add(vsLog, v);
                     v_float32 vshift = v_sub(v, vmaxv);
+                    vsLog = v_add(vsLog, vshift);
                     v_float32 ev = v_exp(vshift);
                     vsExp = v_add(vsExp, ev);
                 }
                 sumExp += v_reduce_sum(vsExp);
-                sumLogits += v_reduce_sum(vsLog);
+                sumShifted += v_reduce_sum(vsLog);
 #endif
                 for (; i < C_; ++i) {
-                    const float v = tempbuf[i];
-                    sumLogits += v;
-                    sumExp += expf(v - maxv);
+                    const float v = tempbuf[i] - maxv;
+                    sumShifted += v;
+                    sumExp += expf(v);
                 }
-                const float lse = logf(sumExp) + maxv;
-                rowLSE[r] = lse;
-                meanLR[r] = sumLogits / static_cast<float>(C_) - lse;
+                // Adding maxv back before subtraction can round away the entire log sum.
+                const float logSum = logf(sumExp);
+                stats[r] = {maxv, logSum, sumShifted / static_cast<float>(C_) - logSum};
 
                 if (writeLP && outlpPtr) {
                     float* dst = outlpPtr + n * sN_out_ + s;
-                    for (int c = 0; c < C_; ++c) dst[c * sC_out_] = tempbuf[c] - lse;
+                    for (int c = 0; c < C_; ++c) dst[c * sC_out_] = (tempbuf[c] - maxv) - logSum;
                 }
             }
         }, nstripes);
@@ -236,16 +240,16 @@ public:
             if (labels.depth() == CV_32S)
             {
                 if (hasWeight)
-                    reduceSCEPerSample<int32_t, true>(logits32, sN, sC, S, idx1D, C, ignoreIndex, eps, meanLogRow.data(), rowLogSumExp.data(), wptr, per, effW, validMask, nstripes);
+                    reduceSCEPerSample<int32_t, true>(logits32, sN, sC, S, idx1D, C, ignoreIndex, eps, stats.data(), wptr, per, effW, validMask, nstripes);
                 else
-                    reduceSCEPerSample<int32_t, false>(logits32, sN, sC, S, idx1D, C, ignoreIndex, eps, meanLogRow.data(), rowLogSumExp.data(), wptr, per, effW, validMask, nstripes);
+                    reduceSCEPerSample<int32_t, false>(logits32, sN, sC, S, idx1D, C, ignoreIndex, eps, stats.data(), wptr, per, effW, validMask, nstripes);
             }
             else
             {
                 if (hasWeight)
-                    reduceSCEPerSample<int64_t, true>(logits32, sN, sC, S, idx1D, C, ignoreIndex, eps, meanLogRow.data(), rowLogSumExp.data(), wptr, per, effW, validMask, nstripes);
+                    reduceSCEPerSample<int64_t, true>(logits32, sN, sC, S, idx1D, C, ignoreIndex, eps, stats.data(), wptr, per, effW, validMask, nstripes);
                 else
-                    reduceSCEPerSample<int64_t, false>(logits32, sN, sC, S, idx1D, C, ignoreIndex, eps, meanLogRow.data(), rowLogSumExp.data(), wptr, per, effW, validMask, nstripes);
+                    reduceSCEPerSample<int64_t, false>(logits32, sN, sC, S, idx1D, C, ignoreIndex, eps, stats.data(), wptr, per, effW, validMask, nstripes);
             }
         }
         else
@@ -273,7 +277,6 @@ public:
                 float* perData = per.ptr<float>();
                 float* effWData = effW.ptr<float>();
                 uchar* validMaskData = validMask.ptr<uchar>();
-                float* rowLSE = rowLogSumExp.data();
                 const size_t sN_ = sN;
                 const size_t sC_ = sC;
                 const size_t sN_lab_ = sN_lab;
@@ -298,13 +301,13 @@ public:
                         float a = arow[c * sC_lab_] * smoothMul_ + smoothAdd_;
                         a *= wData[c];
                         wsum += static_cast<double>(a);
-                        dot  += static_cast<double>(a) * static_cast<double>(lrow[c * sC_]);
+                        dot  += static_cast<double>(a) * (static_cast<double>(lrow[c * sC_]) - stats[r].maxLogit);
                     }
 
                     const float m = (wsum != 0.0) ? 1.f : 0.f;
                     validMaskData[r * sVM] = static_cast<uchar>(m > 0.f);
                     effWData[r * sEff] = static_cast<float>(wsum * m);
-                    perData[r * sPer] = static_cast<float>(-(dot - static_cast<double>(rowLSE[r]) * wsum) * m);
+                    perData[r * sPer] = static_cast<float>(-(dot - static_cast<double>(stats[r].logSumExpShifted) * wsum) * m);
                 }
             }, nstripes);
         }
@@ -346,8 +349,7 @@ private:
                                           const int C_,
                                           const int ignoreIndex,
                                           const float eps,
-                                          const float* meanLogRowData,
-                                          const float* rowLogSumExp,
+                                          const RowStats* stats,
                                           const float* weightBase,
                                           Mat& per,
                                           Mat& effW,
@@ -389,11 +391,11 @@ private:
                 const int n = r / S;
                 const int s = r % S;
                 const float logits_y = base[n * sN + y * sC + s];
-                const float lp_y = logits_y - rowLogSumExp[r];
+                const float lp_y = (logits_y - stats[r].maxLogit) - stats[r].logSumExpShifted;
                 const float cw = UseWeight ? weightBase[y] : 1.f;
 
                 float loss = -(1.f - eps) * lp_y;
-                if (eps > 0.f) loss += -eps * meanLogRowData[r];
+                if (eps > 0.f) loss += -eps * stats[r].meanLogProb;
 
                 perData[r * sPer]  = loss * cw;
                 effWData[r * sEff] =  cw;
