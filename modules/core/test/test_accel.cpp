@@ -1052,11 +1052,30 @@ TEST_F(Core_Accel, create_next_to_a_device_input)
     old.copyTo(outs[1]);
     for (int i = 0; i < 2; i++)
     {
-        _OutputArray(outs).create(like, like.shape(), like.type(), i);
+        _OutputArray(outs).create(like, like.shape(), like.type(), i, true);
         EXPECT_EQ(d, accel::getDevice(outs[i]));
         EXPECT_EQ(like.size(), outs[i].size());
     }
-    EXPECT_EQ(0, cvtest::norm(old, toHost(outs[1]), NORM_INF)) << "an output that fits keeps its content";
+    EXPECT_EQ(0, cvtest::norm(old, toHost(outs[1]), NORM_INF)) << "preserveContents=true keeps content";
+
+    // Default preserveContents=false must not copy matching sole-owner UMat data (host -> device).
+    UMat hostOut;
+    old.copyTo(hostOut);
+    emu().h2d_ = 0;
+    emu().d2h_ = 0;
+    _OutputArray(hostOut).create(like, like.shape(), like.type());
+    EXPECT_EQ(d, accel::getDevice(hostOut));
+    EXPECT_EQ(0u, emu().transferred()) << "host -> device migration must skip copy when preserveContents=false";
+
+    // Default preserveContents=false must also skip copy when migrating device -> host.
+    UMat hostLike;
+    old.copyTo(hostLike);
+    UMat devOut = old.upload(d);
+    emu().h2d_ = 0;
+    emu().d2h_ = 0;
+    _OutputArray(devOut).create(hostLike, hostLike.shape(), hostLike.type());
+    EXPECT_TRUE(accel::getDevice(devOut).empty());
+    EXPECT_EQ(0u, emu().transferred()) << "device -> host migration must skip copy when preserveContents=false";
 }
 
 TEST_F(Core_Accel, each_thread_has_its_own_stream)

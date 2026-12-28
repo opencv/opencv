@@ -1942,7 +1942,7 @@ void _OutputArray::createSameSize(const _InputArray& arr, int mtype) const
     create(arr.shape(), mtype);
 }
 
-void _OutputArray::create(const _InputArray& like, const MatShape& shape, int mtype, int i) const
+void _OutputArray::create(const _InputArray& like, const MatShape& shape, int mtype, int i, bool preserveContents) const
 {
     const _InputArray::KindFlag k = kind();
     const UMat ref = like.isUMat() ? like.getUMat() : UMat();
@@ -1975,7 +1975,7 @@ void _OutputArray::create(const _InputArray& like, const MatShape& shape, int mt
     moved.createOn(device, shape, mtype);   // create() without a device
     if (fits && (!moved.u || moved.u->currAllocator != ref.u->currAllocator || accel::getDevice(moved) != device))
         return;     // allocation did not land where ref is; keep m as is
-    if (fits)
+    if (fits && preserveContents)
         m.copyTo(moved);    // a masked call keeps the pixels outside its mask
     m = moved;
 }

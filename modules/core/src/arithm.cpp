@@ -193,7 +193,7 @@ static bool bitwise_op_ocl(InputArray _src1, InputArray _src2, OutputArray _dst,
         haveScalar = true;
     }
     const bool reallocate = !_mask.empty() && (!_dst.sameSize(*psrc1) || _dst.type() != type1);
-    _dst.create(*psrc1, psrc1->shape(), type1);
+    _dst.create(*psrc1, psrc1->shape(), type1, -1, !_mask.empty());
     if (reallocate)
         _dst.setTo(0.);
     return ocl_binary_op(*psrc1, *psrc2, _dst, _mask, true, oclop, haveScalar);
@@ -477,7 +477,7 @@ static bool arithm_op_ocl(InputArray _src1, InputArray _src2, OutputArray _dst,
                 return false;
             haveScalar = true;
         }
-        _dst.create(*psrc1, psrc1->shape(), type1);
+        _dst.create(*psrc1, psrc1->shape(), type1, -1, haveMask);
         return ocl_binary_op(*psrc1, *psrc2, _dst, _mask, false, oclop, haveScalar);
     }
 
@@ -567,7 +567,7 @@ static bool arithm_op_ocl(InputArray _src1, InputArray _src2, OutputArray _dst,
         reallocate = !_dst.sameSize(*psrc1) || _dst.type() != dtype;
     }
 
-    _dst.create(*psrc1, psrc1->shape(), dtype);
+    _dst.create(*psrc1, psrc1->shape(), dtype, -1, haveMask);
     if (reallocate)
         _dst.setTo(0.);
 
