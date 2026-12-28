@@ -7470,39 +7470,84 @@ CV_ALWAYS_INLINE void warpLinearPixel(const T *const *taps, T *dst, int cn, floa
 #define CV_WARP_NOINLINE
 #endif
 
+// A channel of a transparent warp whose destination value is infinite or NaN. An outside tap
+// is the destination pixel: it keeps that value unless its weight is zero, and the
+// interpolation must not see it then, as 0*Inf and Inf - Inf are NaN.
+static inline float warpKeepNonFinite(const float *const *from, const float *dst, int c, float alpha, float beta)
+{
+    const float *taps[4] = {from[0], from[1], from[2], from[3]};
+    if (alpha == 0.f) {
+        taps[1] = taps[0];
+        taps[3] = taps[2];
+    } else if (alpha == 1.f) {
+        taps[0] = taps[1];
+        taps[2] = taps[3];
+    }
+    if (beta == 0.f) {
+        taps[2] = taps[0];
+        taps[3] = taps[1];
+    } else if (beta == 1.f) {
+        taps[0] = taps[2];
+        taps[1] = taps[3];
+    }
+    if (taps[0] == dst || taps[1] == dst || taps[2] == dst || taps[3] == dst) {
+        return dst[c];
+    }
+    const float v0 = taps[0][c] + alpha*(taps[1][c] - taps[0][c]);
+    const float v1 = taps[2][c] + alpha*(taps[3][c] - taps[2][c]);
+    return v0 + beta*(v1 - v0);
+}
+
 #if (CV_SIMD || CV_SIMD_SCALABLE)
-// A batch of a transparent warp of float pixels near the edge of the source or outside it. A
-// pixel outside stays as it is: interpolating an infinite value with itself gives NaN.
-// Non-finite weights come from non-finite coordinates, where the batches of the other
-// kernels store NaN. Out of line: inlined it slows down the batches inside the source.
+// len is a multiple of the register width
+static CV_WARP_NOINLINE bool warpAllFinite(const float *values, int len)
+{
+    const v_float32 limit = vx_setall_f32(FLT_MAX);
+    for (int i = 0; i < len; i += VTraits<v_float32>::vlanes()) {
+        if (!v_check_all(v_le(v_abs(vx_load(values + i)), limit))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// A batch of a transparent warp of float pixels near the edge of the source or outside it,
+// whose destination holds non-finite values. Out of line: inlined it slows down the batches
+// inside the source.
 static CV_WARP_NOINLINE void warpLinearTransparent(const float *src, size_t srcstep, int srcrows, int srccols,
                                                    float *dst, int cn, int count, const int *ix, const int *iy,
                                                    const float *alpha, const float *beta)
 {
     for (int i = 0; i < count; i++, dst += cn) {
-        const bool outside = (unsigned)(ix[i] + 1) >= (unsigned)(srccols + 1) ||
-                             (unsigned)(iy[i] + 1) >= (unsigned)(srcrows + 1);
-        if (outside && std::isfinite(alpha[i] + beta[i])) {
-            continue;
-        }
         const float *taps[4];
         for (int k = 0; k < 4; k++) {
             const int px = ix[i] + (k & 1), py = iy[i] + (k >> 1);
             const bool inside = (unsigned)px < (unsigned)srccols && (unsigned)py < (unsigned)srcrows;
             taps[k] = inside ? src + py*srcstep + px*(size_t)cn : dst;
         }
+        float kept[CV_CN_MAX];
+        int kept_at[CV_CN_MAX], kept_count = 0;
+        for (int c = 0; c < cn; c++) {
+            if (!std::isfinite(dst[c])) {
+                kept[kept_count] = warpKeepNonFinite(taps, dst, c, alpha[i], beta[i]);
+                kept_at[kept_count++] = c;
+            }
+        }
         if (cn > 4) {
             warpLinearPixel(taps, dst, cn, alpha[i], beta[i]);
-            continue;
+        } else {
+            // warpLinearPixel takes more than 4 channels: pad the pixel of 2 to 5
+            float pixel[5][5] = {};
+            for (int k = 0; k < 4; k++) {
+                memcpy(pixel[k], taps[k], 2*sizeof(float));
+                taps[k] = pixel[k];
+            }
+            warpLinearPixel(taps, pixel[4], 5, alpha[i], beta[i]);
+            memcpy(dst, pixel[4], 2*sizeof(float));
         }
-        // warpLinearPixel takes more than 4 channels: pad the pixel of 2 to 5
-        float pixel[5][5] = {};
-        for (int k = 0; k < 4; k++) {
-            memcpy(pixel[k], taps[k], 2*sizeof(float));
-            taps[k] = pixel[k];
+        for (int k = 0; k < kept_count; k++) {
+            dst[kept_at[k]] = kept[k];
         }
-        warpLinearPixel(taps, pixel[4], 5, alpha[i], beta[i]);
-        memcpy(dst, pixel[4], 2*sizeof(float));
     }
 }
 #endif
@@ -7657,7 +7702,11 @@ void warpLinearGeneric(const T *src, size_t srcstep, int srcrows, int srccols,
                     }
                     return;
                 }
-                if constexpr (keep_outside) {
+            }
+
+            if constexpr (keep_outside) {
+                // only a destination that holds a non-finite value needs its pixels one by one
+                if (!inner && !warpAllFinite(dstptr + x*(size_t)channels, uf*channels)) {
                     // arrays, as passing the vectors by reference slows the inner batches down
                     float alpha[max_uf], beta[max_uf];
                     vx_store(alpha, src_x0);
@@ -7724,6 +7773,12 @@ void warpLinearGeneric(const T *src, size_t srcstep, int srcrows, int srccols,
             const T *taps[4];
             fetch(ix, iy, dstpix, taps);
             for (int c = 0; c < channels; c++) {
+                if constexpr (keep_outside) {
+                    if (!std::isfinite(dstpix[c])) {
+                        dstpix[c] = warpKeepNonFinite(taps, dstpix, c, sx, sy);
+                        continue;
+                    }
+                }
                 WT p00 = taps[0][c], p01 = taps[1][c], p10 = taps[2][c], p11 = taps[3][c];
                 float v0 = p00 + sx*(p01 - p00);
                 float v1 = p10 + sx*(p11 - p10);

@@ -2193,24 +2193,65 @@ INSTANTIATE_TEST_CASE_P(WidePixels, Imgproc_WarpLinear_ChannelParity, testing::C
 
 typedef testing::TestWithParam<int> Imgproc_WarpLinear_Transparent;
 
-// A pixel that maps outside the source keeps its value also when it shares a SIMD batch with
-// pixels inside. Interpolating an infinite destination value with itself would give NaN.
-TEST_P(Imgproc_WarpLinear_Transparent, outside_pixels_keep_infinity)
+// An infinite destination value stays where the source point is outside the source, also for
+// pixels that share a SIMD batch with pixels inside, and does not spoil the points on the last
+// row and column.
+TEST_P(Imgproc_WarpLinear_Transparent, infinite_destination)
 {
     const int cn = GetParam();
-    const Size size(64, 4);
     const float inf = std::numeric_limits<float>::infinity();
-    Mat src1(8, 8*cn, CV_32F, Scalar(1)), dst1(size.height, size.width*cn, CV_32F, Scalar(inf));
-    Mat src = src1.reshape(cn), dst = dst1.reshape(cn);
-    Mat mapx(size, CV_32F, Scalar(3.5)), mapy(size, CV_32F, Scalar(3.5));
-    for (int x = 1; x < size.width; x += 2)
-        mapx.col(x).setTo(100);
+    for (const Size ssize : {Size(67, 5), Size(1, 1)})
+    {
+        Mat src(ssize, CV_32FC(cn));
+        for (int y = 0; y < ssize.height; y++)
+            for (int x = 0; x < ssize.width*cn; x++)
+                src.ptr<float>(y)[x] = float(x/cn + 100*y + 1000*(x%cn));
 
-    remap(src, dst, mapx, mapy, INTER_LINEAR, BORDER_TRANSPARENT);
+        const Size dsize(ssize.width + 4, ssize.height + 2);
+        for (const float shift : {0.f, 0.5f})
+        {
+            // the source point of the destination pixel (x, y) is (x + dx, y + dy)
+            const float dx = shift - 2, dy = shift - 1;
+            Mat mapx(dsize, CV_32F), mapy(dsize, CV_32F);
+            for (int y = 0; y < dsize.height; y++)
+                for (int x = 0; x < dsize.width; x++)
+                {
+                    mapx.at<float>(y, x) = x + dx;
+                    mapy.at<float>(y, x) = y + dy;
+                }
+            for (int op = 0; op < 3; op++)
+            {
+                Mat dst(dsize, CV_32FC(cn));
+                dst.reshape(1).setTo(inf);
+                if (op == 0)
+                    remap(src, dst, mapx, mapy, INTER_LINEAR, BORDER_TRANSPARENT);
+                else if (op == 1)
+                    warpAffine(src, dst, Matx23d(1, 0, dx, 0, 1, dy), dsize,
+                               INTER_LINEAR | WARP_INVERSE_MAP, BORDER_TRANSPARENT);
+                else
+                    warpPerspective(src, dst, Matx33d(1, 0, dx, 0, 1, dy, 0, 0, 1), dsize,
+                                    INTER_LINEAR | WARP_INVERSE_MAP, BORDER_TRANSPARENT);
+                for (int y = 0; y < dsize.height; y++)
+                    for (int x = 0; x < dsize.width*cn; x++)
+                    {
+                        const float sx = x/cn + dx, sy = y + dy;
+                        const bool inside = sx >= 0 && sx <= ssize.width - 1 && sy >= 0 && sy <= ssize.height - 1;
+                        const float expected = inside ? sx + 100*sy + 1000*(x%cn) : inf;
+                        ASSERT_EQ(expected, dst.ptr<float>(y)[x]) << "source " << ssize << " shift=" << shift
+                            << " op=" << op << " y=" << y << " x=" << x/cn << " c=" << x%cn;
+                    }
+            }
+        }
 
-    for (int y = 0; y < size.height; y++)
-        for (int x = 0; x < size.width*cn; x++)
-            ASSERT_EQ((x/cn) % 2 ? inf : 1.f, dst1.at<float>(y, x)) << "y=" << y << " x=" << x/cn << " c=" << x%cn;
+        // coordinates whose weights overflow when added
+        for (const float far : {std::numeric_limits<float>::max(), -std::numeric_limits<float>::max()})
+        {
+            Mat map(dsize, CV_32F, Scalar(far)), dst(dsize, CV_32FC(cn));
+            dst.reshape(1).setTo(inf);
+            remap(src, dst, map, map, INTER_LINEAR, BORDER_TRANSPARENT);
+            EXPECT_EQ(0, countNonZero(dst.reshape(1) != inf)) << "coordinate " << far;
+        }
+    }
 }
 
 // 1, 3 and 4 channels have older kernels, which give NaN here
