@@ -6,6 +6,7 @@
 
 #include "rvv_hal.hpp"
 #include "common.hpp"
+#include "deriv.hpp"
 
 namespace cv
 {
@@ -1079,11 +1080,8 @@ namespace cv
                     cn != 1 || width < 3)
                     return CV_HAL_ERROR_NOT_IMPLEMENTED;
 
-                if (scale != 1 || delta != 0)
-                    return CV_HAL_ERROR_NOT_IMPLEMENTED;
-
-                if (margin_left != 0 || margin_top != 0 || margin_right != 0 || margin_bottom != 0)
-                    return CV_HAL_ERROR_NOT_IMPLEMENTED;
+                const bool extended = scale != 1 || delta != 0 ||
+                    margin_left != 0 || margin_top != 0 || margin_right != 0 || margin_bottom != 0;
 
                 if (height < ksize || width < ksize)
                     return CV_HAL_ERROR_NOT_IMPLEMENTED;
@@ -1108,7 +1106,19 @@ namespace cv
 
                 int res = 0;
 
-                if (ksize == 3)
+                if (extended && (ksize == 3 || ksize == 5))
+                {
+                    res = common::invokeDeriv(src_data, src_step, actual_dst_data, dst_step, width, height, dst_depth,
+                                              margin_left, margin_top, margin_right, margin_bottom,
+                                              ksize / 2, scale, delta,
+                        [&](int start, int end, const uint8_t *src, size_t sstep, uint8_t *dst, size_t dstep, int w, int h)
+                        {
+                            auto kernel = ksize == 3 ? sobel_3X3 : sobel_5X5;
+                            return kernel(start, end, src, sstep, dst, dstep, w, h, src_depth, CV_16S, cn,
+                                          0, 0, 0, 0, dx, dy, 1, 0, border_type);
+                        });
+                }
+                else if (ksize == 3)
                 {
                     res = invoke(height,
                                  &sobel_3X3,
