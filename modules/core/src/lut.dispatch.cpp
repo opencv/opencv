@@ -21,6 +21,18 @@ static LUT8uFunc resolveLUT8uFunc()
     if (cv::checkHardwareSupport(CV_CPU_AVX512_ICL))
         return opt_AVX512_ICL::LUT8u_;
 #endif
+#if CV_TRY_AVX512_SKX
+    if (cv::checkHardwareSupport(CV_CPU_AVX512_SKX))
+        return opt_AVX512_SKX::LUT8u_;
+#endif
+#if CV_TRY_AVX2
+    if (cv::checkHardwareSupport(CV_CPU_AVX2))
+        return opt_AVX2::LUT8u_;
+#endif
+#if CV_TRY_SSE4_1
+    if (cv::checkHardwareSupport(CV_CPU_SSE4_1))
+        return opt_SSE4_1::LUT8u_;
+#endif
     return cpu_baseline::LUT8u_;
 }
 
@@ -29,6 +41,18 @@ static LUT16uFunc resolveLUT16uFunc()
 #if CV_TRY_AVX512_ICL
     if (cv::checkHardwareSupport(CV_CPU_AVX512_ICL))
         return opt_AVX512_ICL::LUT16u_;
+#endif
+#if CV_TRY_AVX512_SKX
+    if (cv::checkHardwareSupport(CV_CPU_AVX512_SKX))
+        return opt_AVX512_SKX::LUT16u_;
+#endif
+#if CV_TRY_AVX2
+    if (cv::checkHardwareSupport(CV_CPU_AVX2))
+        return opt_AVX2::LUT16u_;
+#endif
+#if CV_TRY_SSE4_1
+    if (cv::checkHardwareSupport(CV_CPU_SSE4_1))
+        return opt_SSE4_1::LUT16u_;
 #endif
     return cpu_baseline::LUT16u_;
 }
