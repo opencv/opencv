@@ -7224,7 +7224,23 @@ CV_ALWAYS_INLINE T warpInterpChannel(const T *const *taps, int c, float alpha, f
 #endif
 }
 #endif
-// Pixels of at least one register of channels, two registers at a time. The rest takes one
+// Wide pixels are written faster on x86 when their destination is asked for in advance:
+// 4 KiB ahead for a few cache lines, the pixel's own lines when it has many.
+CV_ALWAYS_INLINE void warpPrefetchDst(const void *dst, size_t bytes)
+{
+#if CV_SSE2
+    if (bytes >= 64) {
+        const uintptr_t ahead = (uintptr_t)dst + (bytes >= 256 ? 0 : 4096);
+        for (size_t b = 0; b < bytes; b += 64) {
+            _mm_prefetch((const char*)(ahead + b), _MM_HINT_T0);
+        }
+    }
+#else
+    CV_UNUSED(dst);
+    CV_UNUSED(bytes);
+#endif
+}
+// Pixels of at least one register of channels, two registers at a time (float32: one). The rest takes one
 // block that overlaps its neighbour, a single channel its own store. All blocks that overlap
 // are computed before any store because a tap may be the pixel itself (BORDER_TRANSPARENT).
 template<typename T>
@@ -7247,9 +7263,16 @@ CV_ALWAYS_INLINE void warpLinearPairs(const T *const *taps, T *dst, int cn, floa
     } else if (!rest_scalar && rest != 0) {
         warpInterpPair(taps, cn - step, alpha, beta, last0, last1);
     }
-    for (int c = 0; c < cn - rest; c += step) {
-        warpInterpPair(taps, c, alpha, beta, r0, r1);
-        warpStorePair(dst + c, r0, r1);
+    if (std::is_same<T, float>::value) {
+        // float32 is faster with one register in flight: its loads and store stay together
+        for (int c = 0; c < cn - rest; c += vlanes) {
+            warpStoreOne(dst + c, warpInterpOne(taps, c, alpha, beta));
+        }
+    } else {
+        for (int c = 0; c < cn - rest; c += step) {
+            warpInterpPair(taps, c, alpha, beta, r0, r1);
+            warpStorePair(dst + c, r0, r1);
+        }
     }
     if (rest_scalar) {
 #if CV_SIMD128
@@ -7471,14 +7494,14 @@ void warpLinearGeneric(const T *src, size_t srcstep, int srcrows, int srccols,
     // before its pixels: computing them between the source reads costs time and makes the
     // CPU read more of the source. 2 channels read little per pixel, and pixels of 64
     // bytes or more spend their time in the channels: both interpolate a batch as soon as
-    // its coordinates are known. The wide pixels also take smaller tiles, of a size that
-    // depends on the CPU and, on AArch64, only for integer pixels.
+    // its coordinates are known. The wide pixels also take tiles of their own shape: twice
+    // as wide and half as tall on x86, narrower on AArch64 and there only for integer pixels.
     const bool wide_pixel = cn*sizeof(T) >= 64;
     const bool interleave = cn == 2 || wide_pixel;
 #if defined(CV_NEON_AARCH64) && CV_NEON_AARCH64
     const Size tile_size(wide_pixel && !std::is_same<T, float>::value ? 32 : 64, cn == 2 ? 32 : 128);
 #else
-    const Size tile_size(64, wide_pixel ? 16 : interleave ? 32 : 128);
+    const Size tile_size(wide_pixel ? 128 : 64, wide_pixel ? 64 : interleave ? 32 : 128);
 #endif
     auto worker = [&](const Range &r) {
         CV_INSTRUMENT_REGION();
@@ -7622,6 +7645,7 @@ void warpLinearGeneric(const T *src, size_t srcstep, int srcrows, int srccols,
                     } else {
                         fetch(src_ix[i], src_iy[i], dstpix, taps);
                     }
+                    warpPrefetchDst(dstpix, channels*sizeof(T));
                     warpLinearPixel(taps, dstpix, channels, alpha[i], beta[i]);
                 }
             }
@@ -7775,8 +7799,7 @@ void warpLinearGeneric(const T *src, size_t srcstep, int srcrows, int srccols,
             }
         }
     };
-    // stripes of 32 to 64 rows for wide images, so that they do not cut the tiles to slivers
-    parallel_for_(Range(0, dstrows), worker, dstrows*(double)dstcols/(1 << 16));
+    parallel_for_(Range(0, dstrows), worker, warpStripes(dstrows*(size_t)dstcols, cn));
 }
 
 } // namespace
