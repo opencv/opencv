@@ -7112,11 +7112,47 @@ CV_ALWAYS_INLINE void warpInterpPair(const float *const *taps, int c, const v_fl
     r0 = block(c);
     r1 = block(c + vlanes);
 }
+// vx_lut_pairs and vx_lut_quads of 8-bit and 16-bit values. On NEON they collect single values
+// in memory before a register load; composing the register from scalar loads is much faster.
+#if CV_NEON && !defined(WORDS_BIGENDIAN)
+CV_ALWAYS_INLINE uint64_t warpLoad16x4(const uint8_t *src, const int *ofs)
+{
+    uint16_t v[4];
+    for (int i = 0; i < 4; i++) {
+        memcpy(&v[i], src + ofs[i], 2);
+    }
+    return v[0] | (uint64_t)v[1] << 16 | (uint64_t)v[2] << 32 | (uint64_t)v[3] << 48;
+}
+CV_ALWAYS_INLINE uint64_t warpLoad32x2(const uint8_t *src, int a, int b)
+{
+    uint32_t v[2];
+    memcpy(&v[0], src + a, 4);
+    memcpy(&v[1], src + b, 4);
+    return v[0] | (uint64_t)v[1] << 32;
+}
+CV_ALWAYS_INLINE v_uint8x16 warpLutPairs(const uint8_t *src, const int *ofs)
+{
+    return v_reinterpret_as_u8(v_uint64x2(warpLoad16x4(src, ofs), warpLoad16x4(src, ofs + 4)));
+}
+CV_ALWAYS_INLINE v_uint16x8 warpLutPairs(const uint16_t *src, const int *ofs)
+{
+    const uint8_t *const bytes = (const uint8_t*)src;
+    return v_reinterpret_as_u16(v_uint64x2(warpLoad32x2(bytes, ofs[0]*2, ofs[1]*2), warpLoad32x2(bytes, ofs[2]*2, ofs[3]*2)));
+}
+CV_ALWAYS_INLINE v_uint8x16 warpLutQuads(const uint8_t *src, const int *ofs)
+{
+    return v_reinterpret_as_u8(v_uint64x2(warpLoad32x2(src, ofs[0], ofs[1]), warpLoad32x2(src, ofs[2], ofs[3])));
+}
+#else
+CV_ALWAYS_INLINE v_uint8 warpLutPairs(const uint8_t *src, const int *ofs) { return vx_lut_pairs(src, ofs); }
+CV_ALWAYS_INLINE v_uint16 warpLutPairs(const uint16_t *src, const int *ofs) { return vx_lut_pairs(src, ofs); }
+CV_ALWAYS_INLINE v_uint8 warpLutQuads(const uint8_t *src, const int *ofs) { return vx_lut_quads(src, ofs); }
+#endif
 // The values of uf two-channel pixels that start at src[ofs[i]], as floats.
 CV_ALWAYS_INLINE void warpLoadPairs(const uint8_t *src, const int *ofs, v_float32 &f0, v_float32 &f1, v_float32 &f2, v_float32 &f3)
 {
     v_uint16 lo, hi;
-    v_expand(vx_lut_pairs(src, ofs), lo, hi);
+    v_expand(warpLutPairs(src, ofs), lo, hi);
     v_uint32 a, b, c, d;
     v_expand(lo, a, b);
     v_expand(hi, c, d);
@@ -7129,20 +7165,70 @@ CV_ALWAYS_INLINE void warpLoadPairs(const uint16_t *src, const int *ofs, v_float
 {
     const int vlanes = VTraits<v_float32>::vlanes();
     v_uint32 a, b, c, d;
-    v_expand(vx_lut_pairs(src, ofs), a, b);
-    v_expand(vx_lut_pairs(src, ofs + vlanes), c, d);
+    v_expand(warpLutPairs(src, ofs), a, b);
+    v_expand(warpLutPairs(src, ofs + vlanes), c, d);
     f0 = v_cvt_f32(v_reinterpret_as_s32(a));
     f1 = v_cvt_f32(v_reinterpret_as_s32(b));
     f2 = v_cvt_f32(v_reinterpret_as_s32(c));
     f3 = v_cvt_f32(v_reinterpret_as_s32(d));
 }
+#if CV_AVX2
+// 8 bytes at a time: the gathers of vx_lut_pairs are slow on AMD CPUs.
+CV_ALWAYS_INLINE v_float32 warpLoadPairsF32(const float *src, const int *ofs)
+{
+    return v_float32(_mm256_insertf128_ps(_mm256_castps128_ps256(v_load_halves(src + ofs[0], src + ofs[1]).val),
+                                          v_load_halves(src + ofs[2], src + ofs[3]).val, 1));
+}
+#else
+CV_ALWAYS_INLINE v_float32 warpLoadPairsF32(const float *src, const int *ofs) { return vx_lut_pairs(src, ofs); }
+#endif
 CV_ALWAYS_INLINE void warpLoadPairs(const float *src, const int *ofs, v_float32 &f0, v_float32 &f1, v_float32 &f2, v_float32 &f3)
 {
     const int half = VTraits<v_float32>::vlanes()/2;
-    f0 = vx_lut_pairs(src, ofs);
-    f1 = vx_lut_pairs(src, ofs + half);
-    f2 = vx_lut_pairs(src, ofs + 2*half);
-    f3 = vx_lut_pairs(src, ofs + 3*half);
+    f0 = warpLoadPairsF32(src, ofs);
+    f1 = warpLoadPairsF32(src, ofs + half);
+    f2 = warpLoadPairsF32(src, ofs + 2*half);
+    f3 = warpLoadPairsF32(src, ofs + 3*half);
+}
+#if CV_SIMD
+// The same 4 registers from 2*uf contiguous values.
+CV_ALWAYS_INLINE void warpLoadFour(const uint8_t *p, v_float32 (&f)[4])
+{
+    v_uint16 lo, hi;
+    v_expand(vx_load(p), lo, hi);
+    v_uint32 a, b, c, d;
+    v_expand(lo, a, b);
+    v_expand(hi, c, d);
+    f[0] = v_cvt_f32(v_reinterpret_as_s32(a));
+    f[1] = v_cvt_f32(v_reinterpret_as_s32(b));
+    f[2] = v_cvt_f32(v_reinterpret_as_s32(c));
+    f[3] = v_cvt_f32(v_reinterpret_as_s32(d));
+}
+CV_ALWAYS_INLINE void warpLoadFour(const uint16_t *p, v_float32 (&f)[4])
+{
+    warpLoadTwo(p, f[0], f[1]);
+    warpLoadTwo(p + VTraits<v_uint16>::vlanes(), f[2], f[3]);
+}
+CV_ALWAYS_INLINE void warpLoadFour(const float *p, v_float32 (&f)[4])
+{
+    for (int i = 0; i < 4; i++) {
+        f[i] = vx_load(p + i*VTraits<v_float32>::vlanes());
+    }
+}
+#endif
+// Half a two-channel batch from its taps, two channels of a pixel next to each other: p00..p11
+// hold the values of the first pixels of the half, q00..q11 those of the others.
+template<typename T>
+CV_ALWAYS_INLINE void warpBlendPairs(const v_float32 &p00, const v_float32 &p01, const v_float32 &p10, const v_float32 &p11,
+                                     const v_float32 &q00, const v_float32 &q01, const v_float32 &q10, const v_float32 &q11,
+                                     const v_float32 &alpha, const v_float32 &beta, T *dst)
+{
+    // both channels of a pixel take its alpha and beta
+    v_float32 alpha0, alpha1, beta0, beta1;
+    v_zip(alpha, alpha, alpha0, alpha1);
+    v_zip(beta, beta, beta0, beta1);
+    warpStorePair(dst, warpLerp(p00, v_sub(p01, p00), p10, v_sub(p11, p10), alpha0, beta0),
+                  warpLerp(q00, v_sub(q01, q00), q10, v_sub(q11, q10), alpha1, beta1));
 }
 // The interior pixels of a two-channel batch, from the offsets of their top-left taps.
 template<typename T>
@@ -7154,41 +7240,67 @@ CV_ALWAYS_INLINE void warpInnerPairs(const T *src, size_t step, const int *ofs, 
     warpLoadPairs(src + 2, ofs, a01, b01, c01, d01);
     warpLoadPairs(src + step, ofs, a10, b10, c10, d10);
     warpLoadPairs(src + step + 2, ofs, a11, b11, c11, d11);
-    // both channels of a pixel take its alpha and beta
-    v_float32 alpha0, alpha1, alpha2, alpha3, beta0, beta1, beta2, beta3;
-    v_zip(alpha_lo, alpha_lo, alpha0, alpha1);
-    v_zip(alpha_hi, alpha_hi, alpha2, alpha3);
-    v_zip(beta_lo, beta_lo, beta0, beta1);
-    v_zip(beta_hi, beta_hi, beta2, beta3);
-    warpStorePair(dst,
-                  warpLerp(a00, v_sub(a01, a00), a10, v_sub(a11, a10), alpha0, beta0),
-                  warpLerp(b00, v_sub(b01, b00), b10, v_sub(b11, b10), alpha1, beta1));
-    warpStorePair(dst + VTraits<v_float32>::vlanes()*2,
-                  warpLerp(c00, v_sub(c01, c00), c10, v_sub(c11, c10), alpha2, beta2),
-                  warpLerp(d00, v_sub(d01, d00), d10, v_sub(d11, d10), alpha3, beta3));
+    warpBlendPairs(a00, a01, a10, a11, b00, b01, b10, b11, alpha_lo, beta_lo, dst);
+    warpBlendPairs(c00, c01, c10, c11, d00, d01, d10, d11, alpha_hi, beta_hi, dst + VTraits<v_float32>::vlanes()*2);
 }
+#if CV_AVX2
+// Both taps of a row are 4 adjacent floats: one load for the two.
+CV_ALWAYS_INLINE void warpLoadRows(const float *src, const int *ofs, v_float32 (&left)[4], v_float32 (&right)[4])
+{
+    for (int i = 0; i < 4; i++, ofs += 4) {
+        auto pixels = [&](int a, int b) {
+            return _mm256_castps_pd(_mm256_insertf128_ps(_mm256_castps128_ps256(_mm_loadu_ps(src + ofs[a])),
+                                                         _mm_loadu_ps(src + ofs[b]), 1));
+        };
+        const __m256d even = pixels(0, 2), odd = pixels(1, 3);
+        left[i] = v_float32(_mm256_castpd_ps(_mm256_unpacklo_pd(even, odd)));
+        right[i] = v_float32(_mm256_castpd_ps(_mm256_unpackhi_pd(even, odd)));
+    }
+}
+CV_ALWAYS_INLINE void warpInnerPairs(const float *src, size_t step, const int *ofs, const v_float32 &alpha_lo,
+                                     const v_float32 &alpha_hi, const v_float32 &beta_lo, const v_float32 &beta_hi, float *dst)
+{
+    v_float32 tap[4][4];
+    warpLoadRows(src, ofs, tap[0], tap[1]);
+    warpLoadRows(src + step, ofs, tap[2], tap[3]);
+    warpBlendPairs(tap[0][0], tap[1][0], tap[2][0], tap[3][0], tap[0][1], tap[1][1], tap[2][1], tap[3][1],
+                   alpha_lo, beta_lo, dst);
+    warpBlendPairs(tap[0][2], tap[1][2], tap[2][2], tap[3][2], tap[0][3], tap[1][3], tap[2][3], tap[3][3],
+                   alpha_hi, beta_hi, dst + VTraits<v_float32>::vlanes()*2);
+}
+#endif
 #ifndef WORDS_BIGENDIAN
-// Half a batch of 8-bit two-channel pixels, one per 32-bit lane: channel 0 | channel 1 << 8.
+// Half a batch of integer two-channel pixels, one per 32-bit lane: channel 0 | channel 1 << bits.
+// p00..p11 are the taps of channel 0, q00..q11 those of channel 1.
+template<int bits>
+CV_ALWAYS_INLINE v_uint32 warpBlendPacked(const v_uint32 &p00, const v_uint32 &p01, const v_uint32 &p10, const v_uint32 &p11,
+                                          const v_uint32 &q00, const v_uint32 &q01, const v_uint32 &q10, const v_uint32 &q11,
+                                          const v_float32 &alpha, const v_float32 &beta)
+{
+    auto blend = [&](const v_uint32 &c00, const v_uint32 &c01, const v_uint32 &c10, const v_uint32 &c11) {
+        const v_float32 f00 = v_cvt_f32(v_reinterpret_as_s32(c00)), f01 = v_cvt_f32(v_reinterpret_as_s32(c01)),
+                        f10 = v_cvt_f32(v_reinterpret_as_s32(c10)), f11 = v_cvt_f32(v_reinterpret_as_s32(c11));
+        // NaN and huge coordinates give results outside the type: saturate each channel on its own
+        return v_min(v_max(v_round(warpLerp(f00, v_sub(f01, f00), f10, v_sub(f11, f10), alpha, beta)),
+                           vx_setzero_s32()), vx_setall_s32((1 << bits) - 1));
+    };
+    return v_reinterpret_as_u32(v_or(blend(p00, p01, p10, p11), v_shl<bits>(blend(q00, q01, q10, q11))));
+}
+// half a batch from the 4 bytes that hold both taps of each row
+CV_ALWAYS_INLINE v_uint32 warpBlendQuads(const v_uint32 &top, const v_uint32 &bottom,
+                                         const v_float32 &alpha, const v_float32 &beta)
+{
+    const v_uint32 byte = vx_setall_u32(255);
+    return warpBlendPacked<8>(v_and(top, byte), v_and(v_shr<16>(top), byte), v_and(bottom, byte), v_and(v_shr<16>(bottom), byte),
+                              v_and(v_shr<8>(top), byte), v_shr<24>(top), v_and(v_shr<8>(bottom), byte), v_shr<24>(bottom),
+                              alpha, beta);
+}
 CV_ALWAYS_INLINE v_uint32 warpQuadPairs(const uint8_t *src, size_t step, const int *ofs,
                                         const v_float32 &alpha, const v_float32 &beta)
 {
     // the two taps of a row are 4 adjacent bytes: half as many loads as tap by tap
-    const v_uint32 top = v_reinterpret_as_u32(vx_lut_quads(src, ofs)),
-                   bottom = v_reinterpret_as_u32(vx_lut_quads(src + step, ofs)),
-                   byte = vx_setall_u32(255);
-    const v_float32 p00 = v_cvt_f32(v_reinterpret_as_s32(v_and(top, byte))),
-                    p01 = v_cvt_f32(v_reinterpret_as_s32(v_and(v_shr<16>(top), byte))),
-                    p10 = v_cvt_f32(v_reinterpret_as_s32(v_and(bottom, byte))),
-                    p11 = v_cvt_f32(v_reinterpret_as_s32(v_and(v_shr<16>(bottom), byte))),
-                    q00 = v_cvt_f32(v_reinterpret_as_s32(v_and(v_shr<8>(top), byte))),
-                    q01 = v_cvt_f32(v_reinterpret_as_s32(v_shr<24>(top))),
-                    q10 = v_cvt_f32(v_reinterpret_as_s32(v_and(v_shr<8>(bottom), byte))),
-                    q11 = v_cvt_f32(v_reinterpret_as_s32(v_shr<24>(bottom)));
-    // NaN and huge coordinates give results outside [0, 255]: saturate each channel on its own
-    const v_int32 zero = vx_setzero_s32(), top8 = vx_setall_s32(255);
-    const v_int32 c0 = v_min(v_max(v_round(warpLerp(p00, v_sub(p01, p00), p10, v_sub(p11, p10), alpha, beta)), zero), top8),
-                  c1 = v_min(v_max(v_round(warpLerp(q00, v_sub(q01, q00), q10, v_sub(q11, q10), alpha, beta)), zero), top8);
-    return v_reinterpret_as_u32(v_or(c0, v_shl<8>(c1)));
+    return warpBlendQuads(v_reinterpret_as_u32(warpLutQuads(src, ofs)),
+                          v_reinterpret_as_u32(warpLutQuads(src + step, ofs)), alpha, beta);
 }
 CV_ALWAYS_INLINE void warpInnerPairs(const uint8_t *src, size_t step, const int *ofs, const v_float32 &alpha_lo,
                                      const v_float32 &alpha_hi, const v_float32 &beta_lo, const v_float32 &beta_hi, uint8_t *dst)
@@ -7197,6 +7309,143 @@ CV_ALWAYS_INLINE void warpInnerPairs(const uint8_t *src, size_t step, const int 
                                    warpQuadPairs(src, step, ofs + VTraits<v_float32>::vlanes(), alpha_hi, beta_hi));
     v_store(dst, v_reinterpret_as_u8(pixels));
 }
+#if CV_SIMD
+// A two-channel batch that is not inside the source is handled without a branch per pixel.
+// Fixed-width vectors only: it keeps them in arrays.
+// The column (side 0 or 1) or row of the taps: a tap outside gets one within the source, the
+// nearest one for replicate, and `inside` tells whether it was inside.
+template<bool replicate>
+CV_ALWAYS_INLINE v_int32 warpEdgeCoord(const v_int32 &i, int side, int len, v_uint32 &inside)
+{
+    if constexpr (replicate) {
+        CV_UNUSED(inside);
+        // clamp before adding 1: the coordinates may be anywhere in the int range
+        return side ? v_add(v_min(v_max(i, vx_setall_s32(-1)), vx_setall_s32(len - 2)), vx_setall_s32(1))
+                    : v_min(v_max(i, vx_setzero_s32()), vx_setall_s32(len - 1));
+    } else {
+        const v_int32 x = side ? v_add(i, vx_setall_s32(1)) : i;
+        inside = v_lt(v_reinterpret_as_u32(x), vx_setall_u32(len));
+        return v_and(x, v_reinterpret_as_s32(inside));
+    }
+}
+// A tap outside takes the nearest source pixel (replicate) or its pixel in `fill`.
+template<bool replicate, typename T>
+CV_ALWAYS_INLINE void warpEdgePairs(const T *src, int step, int cols, int rows, const v_int32 (&ix)[2], const v_int32 (&iy)[2],
+                                    const T *fill, const v_float32 (&alpha)[2], const v_float32 (&beta)[2], T *dst)
+{
+    const int vlanes = VTraits<v_float32>::vlanes();
+    int ofs[VTraits<v_int32>::max_nlanes*4];
+#ifndef WORDS_BIGENDIAN
+    if constexpr (!std::is_same<T, float>::value) {
+        v_uint32 pixels[2];
+        for (int h = 0; h < 2; h++) {
+            v_uint32 inside_x[2], inside_y[2];
+            v_int32 x[2], y[2];
+            for (int side = 0; side < 2; side++) {
+                x[side] = warpEdgeCoord<replicate>(ix[h], side, cols, inside_x[side]);
+                y[side] = v_mul(warpEdgeCoord<replicate>(iy[h], side, rows, inside_y[side]), vx_setall_s32(step));
+                x[side] = v_add(x[side], x[side]);
+            }
+            // the pixel in `fill` of each destination pixel, both channels
+            v_uint32 filled;
+            if constexpr (!replicate) {
+                if constexpr (std::is_same<T, uint8_t>::value) {
+                    filled = vx_load_expand(reinterpret_cast<const uint16_t*>(fill) + h*vlanes);
+                    filled = v_or(filled, v_shl<16>(filled));
+                } else {
+                    filled = v_reinterpret_as_u32(vx_load(fill + h*vlanes*2));
+                }
+            }
+            if constexpr (std::is_same<T, uint8_t>::value) {
+                // the two taps of a row together: 4 bytes per pixel, as in the source
+                v_uint32 row[2];
+                for (int j = 0; j < 2; j++) {
+                    v_int32 first, second;
+                    v_zip(v_add(y[j], x[0]), v_add(y[j], x[1]), first, second);
+                    vx_store(ofs, first);
+                    vx_store(ofs + vlanes, second);
+                    if constexpr (!replicate) {
+                        const v_uint32 inside = v_and(inside_y[j], v_or(v_and(inside_x[0], vx_setall_u32(0xffff)),
+                                                                        v_and(inside_x[1], vx_setall_u32(0xffff0000))));
+                        // a row or column of taps outside the whole batch is not read
+                        const bool any = v_check_any(v_and(inside_y[j], v_or(inside_x[0], inside_x[1])));
+                        // selected by 16-bit lanes, as a mask of v_select is all ones or zeros per lane
+                        row[j] = any ? v_reinterpret_as_u32(v_select(v_reinterpret_as_u16(inside),
+                                                                     v_reinterpret_as_u16(warpLutPairs(src, ofs)),
+                                                                     v_reinterpret_as_u16(filled)))
+                                     : filled;
+                    } else {
+                        row[j] = v_reinterpret_as_u32(warpLutPairs(src, ofs));
+                    }
+                }
+                pixels[h] = warpBlendQuads(row[0], row[1], alpha[h], beta[h]);
+            } else {
+                v_uint32 c0[4], c1[4];
+                for (int k = 0; k < 4; k++) {
+                    vx_store(ofs, v_add(y[k >> 1], x[k & 1]));
+                    v_uint32 tap;
+                    if constexpr (!replicate) {
+                        const v_uint32 inside = v_and(inside_x[k & 1], inside_y[k >> 1]);
+                        tap = v_check_any(inside) ? v_select(inside, v_reinterpret_as_u32(warpLutPairs(src, ofs)), filled)
+                                                  : filled;
+                    } else {
+                        tap = v_reinterpret_as_u32(warpLutPairs(src, ofs));
+                    }
+                    c0[k] = v_and(tap, vx_setall_u32(0xffff));
+                    c1[k] = v_shr<16>(tap);
+                }
+                pixels[h] = warpBlendPacked<16>(c0[0], c0[1], c0[2], c0[3], c1[0], c1[1], c1[2], c1[3], alpha[h], beta[h]);
+            }
+        }
+        if constexpr (std::is_same<T, uint8_t>::value) {
+            v_store(dst, v_reinterpret_as_u8(v_pack(pixels[0], pixels[1])));
+        } else {
+            v_store(dst, v_reinterpret_as_u16(pixels[0]));
+            v_store(dst + vlanes*2, v_reinterpret_as_u16(pixels[1]));
+        }
+        return;
+    }
+#endif
+    v_float32 filled[4], tap[4][4];
+    if constexpr (!replicate) {
+        warpLoadFour(fill, filled);
+    } else {
+        CV_UNUSED(fill);
+    }
+    for (int k = 0; k < 4; k++) {
+        v_uint32 inside[2];
+        for (int h = 0; h < 2; h++) {
+            v_uint32 inside_x, inside_y;
+            const v_int32 x = warpEdgeCoord<replicate>(ix[h], k & 1, cols, inside_x),
+                          y = warpEdgeCoord<replicate>(iy[h], k >> 1, rows, inside_y);
+            if constexpr (!replicate) {
+                inside[h] = v_and(inside_x, inside_y);
+            }
+            vx_store(ofs + h*vlanes, v_add(v_mul(y, vx_setall_s32(step)), v_add(x, x)));
+        }
+        if constexpr (!replicate) {
+            if (!v_check_any(v_or(inside[0], inside[1]))) {
+                std::copy_n(filled, 4, tap[k]);
+                continue;
+            }
+        }
+        warpLoadPairs(src, ofs, tap[k][0], tap[k][1], tap[k][2], tap[k][3]);
+        if constexpr (!replicate) {
+            v_uint32 mask[4];
+            v_zip(inside[0], inside[0], mask[0], mask[1]);
+            v_zip(inside[1], inside[1], mask[2], mask[3]);
+            for (int i = 0; i < 4; i++) {
+                tap[k][i] = v_select(v_reinterpret_as_f32(mask[i]), tap[k][i], filled[i]);
+            }
+        }
+    }
+    for (int h = 0; h < 2; h++) {
+        warpBlendPairs(tap[0][2*h], tap[1][2*h], tap[2][2*h], tap[3][2*h],
+                       tap[0][2*h + 1], tap[1][2*h + 1], tap[2][2*h + 1], tap[3][2*h + 1],
+                       alpha[h], beta[h], dst + vlanes*2*h);
+    }
+}
+#endif  // CV_SIMD
 #endif
 // one register of float32 channels
 template<typename T>
@@ -7499,16 +7748,26 @@ static inline float warpKeepNonFinite(const float *const *from, const float *dst
 }
 
 #if (CV_SIMD || CV_SIMD_SCALABLE)
-// len is a multiple of the register width
-static CV_WARP_NOINLINE bool warpAllFinite(const float *values, int len)
+// len is a multiple of the register width.
+CV_ALWAYS_INLINE bool warpAllFinite(const float *values, int len)
 {
-    const v_float32 limit = vx_setall_f32(FLT_MAX);
-    for (int i = 0; i < len; i += VTraits<v_float32>::vlanes()) {
-        if (!v_check_all(v_le(v_abs(vx_load(values + i)), limit))) {
-            return false;
-        }
+    // Inf*0 and NaN*0 are NaN: one operation per register, and one compare at the end. Along
+    // an edge this runs for every batch, and a compare per register costs more.
+    const int vlanes = VTraits<v_float32>::vlanes();
+    const v_float32 zero = vx_setzero_f32();
+    v_float32 s0 = zero, s1 = zero, s2 = zero, s3 = zero;
+    int i = 0;
+    for (; i <= len - 4*vlanes; i += 4*vlanes) {
+        s0 = v_fma(vx_load(values + i), zero, s0);
+        s1 = v_fma(vx_load(values + i + vlanes), zero, s1);
+        s2 = v_fma(vx_load(values + i + 2*vlanes), zero, s2);
+        s3 = v_fma(vx_load(values + i + 3*vlanes), zero, s3);
     }
-    return true;
+    for (; i < len; i += vlanes) {
+        s0 = v_fma(vx_load(values + i), zero, s0);
+    }
+    s0 = v_add(v_add(s0, s1), v_add(s2, s3));
+    return v_check_all(v_eq(s0, s0));
 }
 
 // A batch of a transparent warp of float pixels near the edge of the source or outside it,
@@ -7552,12 +7811,36 @@ static CV_WARP_NOINLINE void warpLinearTransparent(const float *src, size_t srcs
 }
 #endif
 
+// Whether a destination row stays on about the same source rows, as under a translation or a
+// scale: checked at 5 points of the first, middle and last row.
+static inline bool warpRowsAreFlat(int dstrows, int dstcols, const float M[9], int M_rows, const float *map1,
+                                   size_t map1step, const float *map2, size_t map2step)
+{
+    bool flat = true;
+    for (int i = 0; i < 3; i++) {
+        const int y = (int)((dstrows - 1)*(int64_t)i/2);
+        auto sourceRow = [&](int x) {
+            if (M_rows == 0) {
+                return map2 ? map2[y*map2step + x] : map1[y*map1step + 2*(size_t)x + 1];
+            }
+            const float sy = x*M[3] + y*M[4] + M[5];
+            return M_rows == 3 ? sy/(x*M[6] + y*M[7] + M[8]) : sy;
+        };
+        const float first = sourceRow(0);
+        for (int j = 1; j <= 4; j++) {
+            flat = flat && std::abs(sourceRow((int)((dstcols - 1)*(int64_t)j/4)) - first) <= 2.f;
+        }
+    }
+    return flat;
+}
+
 // 2 channels or more than 4. Computes the source coordinates and interpolates with the
 // same operations as the C1/C3/C4 kernels above, so that a channel gets the same value
 // in every layout. BORDER_REPLICATE has its own instantiation: clamping the coordinates in the
 // shared one makes the compiler slow down the pixel loop of every other border. So does the
-// same for keep_outside, a BORDER_TRANSPARENT warp of float pixels.
-template<bool replicate, typename T, bool keep_outside = false>
+// same for keep_outside, a BORDER_TRANSPARENT warp of float pixels. 2 channels have their own
+// instantiations too: in a shared one their code makes the compiler slow down the other counts.
+template<bool replicate, typename T, bool keep_outside, bool two_channels>
 void warpLinearGeneric(const T *src, size_t srcstep, int srcrows, int srccols,
                        T *dst, size_t dststep, int dstrows, int dstcols, int cn,
                        int border_type, const double border_value[4], const double *dM, int M_rows,
@@ -7585,14 +7868,21 @@ void warpLinearGeneric(const T *src, size_t srcstep, int srcrows, int srccols,
     // before its pixels: computing them between the source reads costs time and makes the
     // CPU read more of the source. 2 channels read little per pixel, and pixels of 64
     // bytes or more spend their time in the channels: both interpolate a batch as soon as
-    // its coordinates are known. The wide pixels also take tiles of their own shape: twice
-    // as wide and half as tall on x86, narrower on AArch64 and there only for integer pixels.
+    // its coordinates are known. Tiles with stored coordinates are low, so that these stay in
+    // the L1 cache. The wide pixels also take tiles of their own shape: twice as wide and half
+    // as tall as the 2 channel ones on x86, narrower on AArch64 and there only for integer pixels.
+    // Without a rotation the rows are read in order, which the CPU prefetches better; on
+    // AArch64 the wide float pixels are then faster with stored coordinates.
     const bool wide_pixel = cn*sizeof(T) >= 64;
-    const bool interleave = cn == 2 || wide_pixel;
+    const bool flat = dstrows > 0 && dstcols > 0 &&
+                      warpRowsAreFlat(dstrows, dstcols, M, M_rows, map1, map1step, map2, map2step);
 #if defined(CV_NEON_AARCH64) && CV_NEON_AARCH64
-    const Size tile_size(wide_pixel && !std::is_same<T, float>::value ? 32 : 64, cn == 2 ? 32 : 128);
+    const bool interleave = two_channels || (wide_pixel && !(flat && std::is_same<T, float>::value));
+    const Size tile_size = flat ? Size(256, 1) : !interleave ? Size(128, 16)
+                         : two_channels ? Size(64, 32) : Size(std::is_same<T, float>::value ? 64 : 32, 128);
 #else
-    const Size tile_size(wide_pixel ? 128 : 64, wide_pixel ? 64 : interleave ? 32 : 128);
+    const bool interleave = two_channels || wide_pixel;
+    const Size tile_size = flat ? Size(256, 1) : !interleave ? Size(128, 16) : wide_pixel ? Size(128, 64) : Size(64, 32);
 #endif
     auto worker = [&](const Range &r) {
         CV_INSTRUMENT_REGION();
@@ -7601,7 +7891,7 @@ void warpLinearGeneric(const T *src, size_t srcstep, int srcrows, int srccols,
         const T *const from = src;
         const T *const border = bval.data();
         const size_t from_step = srcstep;
-        const int from_rows = srcrows, from_cols = srccols, channels = cn;
+        const int from_rows = srcrows, from_cols = srccols, channels = two_channels ? 2 : cn;
 
         auto outside = [&](int ix, int iy) {
             return (unsigned)(ix + 1) >= (unsigned)(from_cols + 1) || (unsigned)(iy + 1) >= (unsigned)(from_rows + 1);
@@ -7630,17 +7920,21 @@ void warpLinearGeneric(const T *src, size_t srcstep, int srcrows, int srccols,
                 taps[3] = row1 + x1;
                 return;
             }
+            if (skip_outside) {
+                // selects without branches: along an edge this runs for every pixel
+                const T *const fill = border_type == BORDER_CONSTANT ? border : dstpix;
+                const bool left = (unsigned)ix < (unsigned)from_cols, right = (unsigned)ix + 1u < (unsigned)from_cols,
+                           top = (unsigned)iy < (unsigned)from_rows, bottom = (unsigned)iy + 1u < (unsigned)from_rows;
+                const ptrdiff_t x0 = ix*(ptrdiff_t)channels, y0 = iy*(ptrdiff_t)from_step;
+                taps[0] = left & top ? from + (y0 + x0) : fill;
+                taps[1] = right & top ? from + (y0 + x0 + channels) : fill;
+                taps[2] = left & bottom ? from + (y0 + (ptrdiff_t)from_step + x0) : fill;
+                taps[3] = right & bottom ? from + (y0 + (ptrdiff_t)from_step + x0 + channels) : fill;
+                return;
+            }
             for (int k = 0; k < 4; k++) {
                 int px = ix + (k & 1), py = iy + (k >> 1);
                 if ((unsigned)px >= (unsigned)from_cols || (unsigned)py >= (unsigned)from_rows) {
-                    if (border_type == BORDER_CONSTANT) {
-                        taps[k] = border;
-                        continue;
-                    }
-                    if (border_type == BORDER_TRANSPARENT) {
-                        taps[k] = dstpix;
-                        continue;
-                    }
                     px = borderInterpolate_fast(px, from_cols, border_type_x);
                     py = borderInterpolate_fast(py, from_rows, border_type_y);
                 }
@@ -7661,6 +7955,12 @@ void warpLinearGeneric(const T *src, size_t srcstep, int srcrows, int srccols,
         // whole batches, so that only the last tile of a row has a scalar tail
         tile_width = divUp(tile_width, uf)*uf;
         v_float32 delta = vx_setall_f32(static_cast<float>(uf));
+#if CV_SIMD
+        T border_pairs[two_channels ? max_uf*2 : 1] = {};
+        for (int i = 0; two_channels && i < uf*2; i++) {
+            border_pairs[i] = border[i & 1];
+        }
+#endif
         // a pixel with all 4 taps inside the image has its top-left one below these limits
         v_uint32 inner_cols = vx_setall_u32(std::max(from_cols - 1, 0)),
                  inner_rows = vx_setall_u32(std::max(from_rows - 1, 0));
@@ -7706,21 +8006,22 @@ void warpLinearGeneric(const T *src, size_t srcstep, int srcrows, int srccols,
 
             if constexpr (keep_outside) {
                 // only a destination that holds a non-finite value needs its pixels one by one
-                if (!inner && !warpAllFinite(dstptr + x*(size_t)channels, uf*channels)) {
+                T *const batch = dstptr + x*(size_t)channels;
+                if (!inner && !warpAllFinite(batch, uf*channels)) {
                     // arrays, as passing the vectors by reference slows the inner batches down
                     float alpha[max_uf], beta[max_uf];
                     vx_store(alpha, src_x0);
                     vx_store(alpha + vlanes_32, src_x1);
                     vx_store(beta, src_y0);
                     vx_store(beta + vlanes_32, src_y1);
-                    warpLinearTransparent(from, from_step, from_rows, from_cols, dstptr + x*(size_t)channels,
+                    warpLinearTransparent(from, from_step, from_rows, from_cols, batch,
                                           channels, uf, src_ix, src_iy, alpha, beta);
                     return;
                 }
             }
 
             const T *taps[4];
-            if (channels == 2) {
+            if constexpr (two_channels) {
                 // load the taps, then interpolate all pixels of the batch at once
                 int ofs[max_uf];
                 if (inner && int_offsets) {
@@ -7728,6 +8029,14 @@ void warpLinearGeneric(const T *src, size_t srcstep, int srcrows, int srccols,
                     vx_store(ofs, v_add(v_mul(src_iy0, vstep), v_add(src_ix0, src_ix0)));
                     vx_store(ofs + vlanes_32, v_add(v_mul(src_iy1, vstep), v_add(src_ix1, src_ix1)));
                     warpInnerPairs(from, from_step, ofs, src_x0, src_x1, src_y0, src_y1, dstptr + x*2);
+#if CV_SIMD
+                } else if (int_offsets && (replicate || skip_outside)) {
+                    const v_int32 batch_ix[] = {src_ix0, src_ix1}, batch_iy[] = {src_iy0, src_iy1};
+                    const v_float32 alphas[] = {src_x0, src_x1}, betas[] = {src_y0, src_y1};
+                    warpEdgePairs<replicate>(from, static_cast<int>(from_step), from_cols, from_rows, batch_ix, batch_iy,
+                                             border_type == BORDER_CONSTANT ? border_pairs : dstptr + x*2,
+                                             alphas, betas, dstptr + x*2);
+#endif
                 } else {
                     // gather the taps of every pixel into two rows that hold them as the source does
                     T pixels[2][max_uf*4];
@@ -7746,15 +8055,24 @@ void warpLinearGeneric(const T *src, size_t srcstep, int srcrows, int srccols,
                 vx_store(alpha + vlanes_32, src_x1);
                 vx_store(beta, src_y0);
                 vx_store(beta + vlanes_32, src_y1);
-                for (int i = 0; i < uf; i++) {
-                    T *dstpix = dstptr + (x + i)*(size_t)channels;
-                    if (inner) {
-                        fetchInner(src_ix[i], src_iy[i], taps);
-                    } else {
-                        fetch(src_ix[i], src_iy[i], dstpix, taps);
+                // a loop of its own for the inner batches: with the choice inside one loop, the
+                // compiler makes it slower
+                auto pixels = [&](auto isInner) CV_WARP_INLINE_LAMBDA {
+                    for (int i = 0; i < uf; i++) {
+                        T *dstpix = dstptr + (x + i)*(size_t)channels;
+                        if constexpr (decltype(isInner)::value) {
+                            fetchInner(src_ix[i], src_iy[i], taps);
+                        } else {
+                            fetch(src_ix[i], src_iy[i], dstpix, taps);
+                        }
+                        warpPrefetchDst(dstpix, channels*sizeof(T));
+                        warpLinearPixel(taps, dstpix, channels, alpha[i], beta[i]);
                     }
-                    warpPrefetchDst(dstpix, channels*sizeof(T));
-                    warpLinearPixel(taps, dstpix, channels, alpha[i], beta[i]);
+                };
+                if (inner) {
+                    pixels(std::true_type());
+                } else {
+                    pixels(std::false_type());
                 }
             }
         };
@@ -7927,11 +8245,13 @@ void warpLinearInvoker_generic(int src_type, const uint8_t *src_data, size_t src
     const size_t map1step = map1_step/sizeof(float), map2step = map2_step/sizeof(float);
     auto run = [&](auto *src, auto *dst) {
         using T = std::remove_pointer_t<decltype(dst)>;
-        auto *kernel = border_type == BORDER_REPLICATE ? warpLinearGeneric<true, T> : warpLinearGeneric<false, T>;
+        auto *kernel = border_type == BORDER_REPLICATE
+            ? (cn == 2 ? warpLinearGeneric<true, T, false, true> : warpLinearGeneric<true, T, false, false>)
+            : (cn == 2 ? warpLinearGeneric<false, T, false, true> : warpLinearGeneric<false, T, false, false>);
         // integer pixels are kept exactly by the interpolation
         if constexpr (std::is_same<T, float>::value) {
             if (border_type == BORDER_TRANSPARENT) {
-                kernel = warpLinearGeneric<false, T, true>;
+                kernel = cn == 2 ? warpLinearGeneric<false, T, true, true> : warpLinearGeneric<false, T, true, false>;
             }
         }
         kernel(src, src_step/sizeof(T), src_rows, src_cols, dst, dst_step/sizeof(T), dst_rows, dst_cols, cn,

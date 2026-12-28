@@ -270,6 +270,38 @@ PERF_TEST_P(TestWarpLinearOtherChannels, linear,
     SANITY_CHECK_NOTHING();
 }
 
+// A source point next to its destination pixel reads the source in order, and a one row source
+// puts every pixel on the edge.
+CV_ENUM(WarpShiftBorder, BORDER_REPLICATE, BORDER_CONSTANT, BORDER_TRANSPARENT)
+typedef TestBaseWithParam< tuple<Size, bool, WarpShiftBorder, MatType> > TestWarpLinearShift;
+
+PERF_TEST_P(TestWarpLinearShift, remap,
+            Combine(Values(szVGA, sz1080p), testing::Bool(), WarpShiftBorder::all(),
+                    Values(CV_8UC2, CV_16UC2, CV_32FC2, CV_32FC(5), CV_32FC(16))))
+{
+    const Size size = get<0>(GetParam());
+    const bool oneRow = get<1>(GetParam());
+    const int border = get<2>(GetParam());
+    const int type = get<3>(GetParam());
+
+    Mat src(oneRow ? 1 : size.height, size.width, type), dst(size, type);
+    theRNG().fill(src, RNG::UNIFORM, 0, 256);
+    theRNG().fill(dst, RNG::UNIFORM, 0, 256);
+    Mat mapx(size, CV_32FC1), mapy(size, CV_32FC1);
+    for (int y = 0; y < size.height; y++)
+    {
+        for (int x = 0; x < size.width; x++)
+        {
+            mapx.at<float>(y, x) = x + 0.3f;
+            mapy.at<float>(y, x) = (oneRow ? 0 : y) + 0.3f;
+        }
+    }
+    declare.in(src).out(dst);
+
+    TEST_CYCLE() remap(src, dst, mapx, mapy, INTER_LINEAR, border);
+    SANITY_CHECK_NOTHING();
+}
+
 CV_ENUM(BorderModeCubic, BORDER_CONSTANT, BORDER_REPLICATE, BORDER_TRANSPARENT)
 typedef TestBaseWithParam< tuple<Size, BorderModeCubic, MatType> > TestWarpCubic;
 

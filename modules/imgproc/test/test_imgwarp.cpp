@@ -2063,7 +2063,9 @@ INSTANTIATE_TEST_CASE_P(/**/, Imgproc_WarpThreadCount, testing::Combine(
     testing::Values((int)WARP_OP_REMAP, (int)WARP_OP_AFFINE, (int)WARP_OP_PERSPECTIVE),
     testing::Values((int)INTER_NEAREST, (int)INTER_LINEAR)));
 
-enum { PARITY_AFFINE, PARITY_PERSPECTIVE, PARITY_REMAP, PARITY_REMAP_INTERLEAVED, PARITY_REMAP_RELATIVE, PARITY_REMAP_NONFINITE };
+// the SHIFT ones keep a destination row on one source row, with a source of one row or column too
+enum { PARITY_AFFINE, PARITY_PERSPECTIVE, PARITY_REMAP, PARITY_REMAP_INTERLEAVED, PARITY_REMAP_RELATIVE, PARITY_REMAP_NONFINITE,
+       PARITY_AFFINE_SHIFT, PARITY_REMAP_SHIFT, PARITY_REMAP_SHIFT_ROW, PARITY_REMAP_SHIFT_COLUMN };
 
 typedef testing::TestWithParam<tuple<perf::MatDepth, int, int, int>> Imgproc_WarpLinear_ChannelParity;
 
@@ -2074,7 +2076,13 @@ TEST_P(Imgproc_WarpLinear_ChannelParity, matches_3_channels)
     const int transform = get<2>(GetParam()), borderType = get<3>(GetParam());
     // wide images are larger than the tiles of the generic kernel
     const bool wide = cn >= 64;
-    const Size ssize = wide ? Size(171, 139) : Size(83, 67), dsize = wide ? Size(165, 133) : Size(79, 41);
+    Size ssize = wide ? Size(171, 139) : Size(83, 67);
+    const Size dsize = wide ? Size(165, 133) : Size(79, 41);
+    if (transform == PARITY_REMAP_SHIFT_ROW)
+        ssize.height = 1;
+    if (transform == PARITY_REMAP_SHIFT_COLUMN)
+        ssize.width = 1;
+    const bool shift = transform >= PARITY_AFFINE_SHIFT;
     const double borderValue[] = {10, 20, 30, 40};
 
     Mat map1(dsize, CV_32FC1), map2(dsize, CV_32FC1);
@@ -2083,8 +2091,12 @@ TEST_P(Imgproc_WarpLinear_ChannelParity, matches_3_channels)
         for (int x = 0; x < dsize.width; x++)
         {
             const bool relative = transform == PARITY_REMAP_RELATIVE;
-            map1.at<float>(y, x) = 0.93f*x + 0.12f*y - 20.3f - (relative ? x : 0);
-            map2.at<float>(y, x) = -0.08f*x + 1.07f*y - 12.1f - (relative ? y : 0);
+            map1.at<float>(y, x) = shift ? x - 2.3f : 0.93f*x + 0.12f*y - 20.3f - (relative ? x : 0);
+            // one source row or column: the points stay on it, so that some taps are inside
+            map2.at<float>(y, x) = transform == PARITY_REMAP_SHIFT_ROW ? 0.3f
+                                 : shift ? y - 1.7f : -0.08f*x + 1.07f*y - 12.1f - (relative ? y : 0);
+            if (transform == PARITY_REMAP_SHIFT_COLUMN)
+                map1.at<float>(y, x) = 0.3f;
         }
     }
     if (transform == PARITY_REMAP_NONFINITE)
@@ -2100,8 +2112,9 @@ TEST_P(Imgproc_WarpLinear_ChannelParity, matches_3_channels)
     auto warp = [&](const Mat& src, Mat& dst, const Scalar& border) {
         const Matx23d affine(0.93, 0.12, -20.3, -0.08, 1.07, -12.1);
         const Matx33d perspective(0.93, 0.12, -20.3, -0.08, 1.07, -12.1, 1e-3, -5e-4, 1);
-        if (transform == PARITY_AFFINE)
-            warpAffine(src, dst, affine, dsize, INTER_LINEAR | WARP_INVERSE_MAP, borderType, border);
+        if (transform == PARITY_AFFINE || transform == PARITY_AFFINE_SHIFT)
+            warpAffine(src, dst, shift ? Matx23d(1, 0, -2.3, 0, 1, -1.7) : affine, dsize,
+                       INTER_LINEAR | WARP_INVERSE_MAP, borderType, border);
         else if (transform == PARITY_PERSPECTIVE)
             warpPerspective(src, dst, perspective, dsize, INTER_LINEAR | WARP_INVERSE_MAP, borderType, border);
         else if (transform == PARITY_REMAP_INTERLEAVED)
@@ -2177,7 +2190,8 @@ INSTANTIATE_TEST_CASE_P(/**/, Imgproc_WarpLinear_ChannelParity, testing::Combine
     testing::Values(2, 4, 5, 9, 12, 17, 27, 33, 40),
     testing::Values((int)PARITY_AFFINE, (int)PARITY_PERSPECTIVE, (int)PARITY_REMAP,
                     (int)PARITY_REMAP_INTERLEAVED, (int)PARITY_REMAP_RELATIVE,
-                    (int)PARITY_REMAP_NONFINITE),
+                    (int)PARITY_REMAP_NONFINITE, (int)PARITY_AFFINE_SHIFT, (int)PARITY_REMAP_SHIFT,
+                    (int)PARITY_REMAP_SHIFT_ROW, (int)PARITY_REMAP_SHIFT_COLUMN),
     testing::Values((int)BORDER_CONSTANT, (int)BORDER_REPLICATE, (int)BORDER_REFLECT,
                     (int)BORDER_REFLECT_101, (int)BORDER_WRAP, (int)BORDER_TRANSPARENT)));
 
@@ -2187,7 +2201,8 @@ INSTANTIATE_TEST_CASE_P(WidePixels, Imgproc_WarpLinear_ChannelParity, testing::C
     testing::Values(64, CV_CN_MAX),
     testing::Values((int)PARITY_AFFINE, (int)PARITY_PERSPECTIVE, (int)PARITY_REMAP,
                     (int)PARITY_REMAP_INTERLEAVED, (int)PARITY_REMAP_RELATIVE,
-                    (int)PARITY_REMAP_NONFINITE),
+                    (int)PARITY_REMAP_NONFINITE, (int)PARITY_AFFINE_SHIFT, (int)PARITY_REMAP_SHIFT,
+                    (int)PARITY_REMAP_SHIFT_ROW, (int)PARITY_REMAP_SHIFT_COLUMN),
     testing::Values((int)BORDER_CONSTANT, (int)BORDER_REPLICATE, (int)BORDER_REFLECT,
                     (int)BORDER_REFLECT_101, (int)BORDER_WRAP, (int)BORDER_TRANSPARENT)));
 
