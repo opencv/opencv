@@ -363,12 +363,20 @@ namespace cv
                     dx3 = 0;
                     dx4 = 1;
                 }
-                else
+                else if (dx == 3)
+                {
+                    dx0 = -1;
+                    dx1 = 2;
+                    dx2 = 0;
+                    dx3 = -2;
+                    dx4 = 1;
+                }
+                else // dx == 4
                 {
                     dx0 = 1;
-                    dx1 = 1;
-                    dx2 = 1;
-                    dx3 = 1;
+                    dx1 = -4;
+                    dx2 = 6;
+                    dx3 = -4;
                     dx4 = 1;
                 }
 
@@ -390,11 +398,17 @@ namespace cv
                     dy2 = -2;
                     dy3 = 0;
                 }
-                else
+                else if (dy == 3)
                 {
-                    dy1 = 0;
+                    dy1 = 2;
                     dy2 = 0;
-                    dy3 = 0;
+                    dy3 = -2;
+                }
+                else // dy == 4
+                {
+                    dy1 = -4;
+                    dy2 = 6;
+                    dy3 = -4;
                 }
 
                 // int16_t trow[width];
@@ -562,7 +576,7 @@ namespace cv
                             __riscv_vse16_v_i16m8(trow + x, __riscv_vreinterpret_v_u16m8_i16m8(vrowx), vl);
                         }
                     }
-                    else if (dy == 1)
+                    else if (dy == 1 || dy == 3)
                     {
                         for (int x = 0; x < width; x += vl)
                         {
@@ -576,6 +590,25 @@ namespace cv
                             vint16m8_t vrowx = __riscv_vsub_vv_i16m8(vsrow4, vsrow0, vl);
                             vrowx = __riscv_vmacc_vx_i16m8(vrowx, dy1, vsrow1, vl);
                             vrowx = __riscv_vmacc_vx_i16m8(vrowx, dy3, vsrow3, vl);
+
+                            __riscv_vse16_v_i16m8(trow + x, vrowx, vl);
+                        }
+                    }
+                    else if (dy == 4)
+                    {
+                        for (int x = 0; x < width; x += vl)
+                        {
+                            vl = __riscv_vsetvl_e8m4(width - x);
+
+                            vint16m8_t vsrow0 = __riscv_vreinterpret_v_u16m8_i16m8(__riscv_vwcvtu_x_x_v_u16m8(__riscv_vle8_v_u8m4(srowm2 + x, vl), vl));
+                            vint16m8_t vsrow1 = __riscv_vreinterpret_v_u16m8_i16m8(__riscv_vwcvtu_x_x_v_u16m8(__riscv_vle8_v_u8m4(srowm1 + x, vl), vl));
+                            vint16m8_t vsrow2 = __riscv_vreinterpret_v_u16m8_i16m8(__riscv_vwcvtu_x_x_v_u16m8(__riscv_vle8_v_u8m4(srow0 + x, vl), vl));
+                            vint16m8_t vsrow3 = __riscv_vreinterpret_v_u16m8_i16m8(__riscv_vwcvtu_x_x_v_u16m8(__riscv_vle8_v_u8m4(srowp1 + x, vl), vl));
+                            vint16m8_t vsrow4 = __riscv_vreinterpret_v_u16m8_i16m8(__riscv_vwcvtu_x_x_v_u16m8(__riscv_vle8_v_u8m4(srowp2 + x, vl), vl));
+
+                            vint16m8_t vrowx = __riscv_vadd_vv_i16m8(vsrow4, vsrow0, vl);
+                            vrowx = __riscv_vmacc_vx_i16m8(vrowx, dy1, __riscv_vadd_vv_i16m8(vsrow1, vsrow3, vl), vl);
+                            vrowx = __riscv_vmacc_vx_i16m8(vrowx, dy2, vsrow2, vl);
 
                             __riscv_vse16_v_i16m8(trow + x, vrowx, vl);
                         }
@@ -636,7 +669,7 @@ namespace cv
 
                         drow[1] = (uint8_t)(temp > 0 ? (temp < 255 ? temp : 255) : 0);
 
-                        if (dx == 0)
+                        if (dx == 0 || dx == 4)
                         {
                             for (int x = 2; x < width - 2; x += vl)
                             {
@@ -658,7 +691,7 @@ namespace cv
                                 __riscv_vse8_v_u8m4(drow + x, __riscv_vncvt_x_x_w_u8m4(__riscv_vreinterpret_v_i16m8_u16m8(vres), vl), vl);
                             }
                         }
-                        else if (dx == 1)
+                        else if (dx == 1 || dx == 3)
                         {
                             for (int x = 2; x < width - 2; x += vl)
                             {
@@ -778,7 +811,7 @@ namespace cv
 
                         x = 1;
 
-                        if (dx == 0)
+                        if (dx == 0 || dx == 4)
                         {
                             for (int xx = 2; xx < width - 2; xx += vl)
                             {
@@ -797,7 +830,7 @@ namespace cv
                                 __riscv_vse16_v_i16m8(drow + xx, vres, vl);
                             }
                         }
-                        else if (dx == 1)
+                        else if (dx == 1 || dx == 3)
                         {
                             for (int xx = 2; xx < width - 2; xx += vl)
                             {
@@ -910,7 +943,7 @@ namespace cv
 
                         x = 1;
 
-                        if (dx == 0)
+                        if (dx == 0 || dx == 4)
                         {
                             for (int xx = 2; xx < width - 2; xx += vl)
                             {
@@ -929,7 +962,7 @@ namespace cv
                                 __riscv_vse32_v_f32m8(drow + xx, __riscv_vfwcvt_f_x_v_f32m8(vres, vl), vl);
                             }
                         }
-                        else if (dx == 1)
+                        else if (dx == 1 || dx == 3)
                         {
                             for (int xx = 2; xx < width - 2; xx += vl)
                             {

@@ -1213,6 +1213,34 @@ INSTANTIATE_TEST_CASE_P(/**/, Imgproc_MedianBlurChannels,
                         testing::Combine(testing::Values(1, 2, 3, 4, 5, 6, 9),
                                          testing::Values(3, 5, 7, 9), testing::Bool()));
 
+typedef testing::TestWithParam<tuple<Point, int> > Imgproc_Sobel_5x5_HighOrder;
+
+TEST_P(Imgproc_Sobel_5x5_HighOrder, accuracy)
+{
+    const Point d = get<0>(GetParam());
+    const int border = get<1>(GetParam());
+
+    Mat src(24, 90, CV_8UC1), kx, ky, expected, dst;
+    randu(src, 0, 256);
+    getDerivKernels(kx, ky, d.x, d.y, 5);
+    // the second pass has only 0 and 255 to get the largest values
+    for (int pass = 0; pass < 2; pass++)
+    {
+        for (int ddepth : { CV_16S, CV_32F })
+        {
+            SCOPED_TRACE(cv::format("pass=%d ddepth=%s", pass, depthToString(ddepth)));
+            sepFilter2D(src, expected, ddepth, kx, ky, Point(-1, -1), 0, border);
+            Sobel(src, dst, ddepth, d.x, d.y, 5, 1, 0, border);
+            EXPECT_EQ(0, cvtest::norm(expected, dst, NORM_INF));
+        }
+        cv::threshold(src, src, 127, 255, THRESH_BINARY);
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Imgproc_Sobel_5x5_HighOrder, testing::Combine(
+    testing::Values(Point(3, 0), Point(0, 3), Point(4, 0), Point(0, 4), Point(3, 1), Point(2, 3), Point(4, 1), Point(4, 4)),
+    testing::Values((int)BORDER_CONSTANT, (int)BORDER_REPLICATE, (int)BORDER_REFLECT, (int)BORDER_REFLECT_101)));
+
 TEST(Imgproc_Sobel, s16_regression_13506)
 {
     Mat src = Mat_<short>({8, 16}, {
