@@ -46,6 +46,7 @@
 */
 
 #include "test_precomp.hpp"
+#include <cstdint>
 
 namespace opencv_test { namespace {
 
@@ -950,6 +951,65 @@ TEST(Calib3d_StereoSGBM, deterministic) {
         EXPECT_EQ(cv::countNonZero(dst), 0);
     }
 
+}
+
+TEST(Calib3d_StereoSGBM, positive_min_disparity_reverse_sentinel)
+{
+    const int height = 11, minD = 4, numD = 16, scale = StereoMatcher::DISP_SCALE;
+    const int background = 5, foreground = 18, x0 = 40, x1 = 60, cap = 63;
+
+    // Deterministic textured background and nearer foreground strip.
+    // The same texture coordinate is used in both views of each plane.
+    const auto texture = [](int x, bool fg) {
+        std::uint32_t v = std::uint32_t(x)*0x9e3779b1u ^ (5u*0x27d4eb2du + std::uint32_t(fg)*0x165667b1u);
+        v ^= v >> 16; v *= 0x7feb352du;
+        v ^= v >> 15; v *= 0x846ca68bu;
+        v ^= v >> 16;
+        return uchar(v & 255u);
+    };
+    for (int width : {80, 83})
+    {
+        Mat left(height, width, CV_8UC1), right(height, width, CV_8UC1);
+        for (int x = 0; x < width; ++x)
+        {
+            const bool lf = x0 <= x && x < x1;
+            const bool rf = x0 - foreground <= x && x < x1 - foreground;
+            left.col(x).setTo(texture(x, lf));
+            right.col(x).setTo(texture(x + (rf ? foreground : background), rf));
+        }
+        // Keep the right BT border features invariant after reparameterizing
+        // the coordinates. No changed feature can influence the path costs.
+        right.colRange(width - minD - 2, width).setTo(cap);
+        Mat left0 = left.colRange(minD, width).clone();
+        Mat right0 = right.colRange(0, width - minD).clone();
+
+        for (int mode : {StereoSGBM::MODE_SGBM, StereoSGBM::MODE_HH,
+                         StereoSGBM::MODE_SGBM_3WAY, StereoSGBM::MODE_HH4})
+        {
+            SCOPED_TRACE(cv::format("width=%d mode=%d", width, mode));
+            const auto matcher = [&](int lo, int diff) {
+                return StereoSGBM::create(lo, numD, 3, 24, 96, diff, cap, 5, 0, 0, mode);
+            };
+            Mat disparity, reference, relaxed;
+            matcher(minD, 1)->compute(left, right, disparity);
+            // x'=x-minD, d'=d-minD, x_r'=x_r. The zero-minimum matcher
+            // must give equal correspondence and consistency decisions.
+            // Translate the invalid output sentinel as well as valid disparities.
+            matcher(0, 1)->compute(left0, right0, reference);
+            reference += minD*scale;
+            EXPECT_EQ(0, countNonZero(disparity.colRange(minD, width) != reference));
+
+            // x=24 and 26 correspond to visible background at right x=19 and 21,
+            // strictly before the right foreground starts at x=22.
+            for (int x : {24, 26})
+                EXPECT_NEAR(background*scale, disparity.at<short>(height/2, x), scale/2);
+
+            // A large threshold suppresses the left-right check, and the strict
+            // result must still perform real rejection (not turn off the check).
+            matcher(minD, 1000)->compute(left, right, relaxed);
+            EXPECT_GT(countNonZero(disparity != relaxed), 0);
+        }
+    }
 }
 
 /* < cost type, x2 is past the last column (otherwise it is before the first one) > */

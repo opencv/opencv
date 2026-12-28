@@ -821,17 +821,19 @@ static void computeDisparitySGBM( const Mat& img1, const Mat& img2,
                 x = 0;
 #if (CV_SIMD || CV_SIMD_SCALABLE)
                 v_int16 v_inv_dist = vx_setall_s16((DispType)INVALID_DISP_SCALED);
+                v_int16 v_inv_dist2 = vx_setall_s16((DispType)INVALID_DISP); // reverse disparity is unscaled
                 v_int16 v_max_cost = vx_setall_s16(MAX_COST);
                 for( ; x <= width - VTraits<v_int16>::vlanes(); x += VTraits<v_int16>::vlanes() )
                 {
                     v_store(disp1ptr + x, v_inv_dist);
-                    v_store(mem.disp2ptr + x, v_inv_dist);
+                    v_store(mem.disp2ptr + x, v_inv_dist2);
                     v_store(mem.disp2cost + x, v_max_cost);
                 }
 #endif
                 for( ; x < width; x++ )
                 {
-                    disp1ptr[x] = mem.disp2ptr[x] = (DispType)INVALID_DISP_SCALED;
+                    disp1ptr[x] = (DispType)INVALID_DISP_SCALED;
+                    mem.disp2ptr[x] = (DispType)INVALID_DISP;
                     mem.disp2cost[x] = MAX_COST;
                 }
 
@@ -1268,17 +1270,19 @@ struct CalcHorizontalSums: public ParallelLoopBody
             x = 0;
 #if (CV_SIMD || CV_SIMD_SCALABLE)
             v_int16 v_inv_dist = vx_setall_s16((DispType)INVALID_DISP_SCALED);
+            v_int16 v_inv_dist2 = vx_setall_s16((DispType)INVALID_DISP); // reverse disparity is unscaled
             v_int16 v_max_cost = vx_setall_s16(MAX_COST);
             for (; x <= width - VTraits<v_int16>::vlanes(); x += VTraits<v_int16>::vlanes())
             {
                 v_store(disp1ptr + x, v_inv_dist);
-                v_store(disp2ptr + x, v_inv_dist);
+                v_store(disp2ptr + x, v_inv_dist2);
                 v_store(disp2cost + x, v_max_cost);
             }
 #endif
             for( ; x < width; x++ )
             {
-                disp1ptr[x] = disp2ptr[x] = (DispType)INVALID_DISP_SCALED;
+                disp1ptr[x] = (DispType)INVALID_DISP_SCALED;
+                disp2ptr[x] = (DispType)INVALID_DISP;
                 disp2cost[x] = MAX_COST;
             }
 
@@ -2049,7 +2053,7 @@ void SGBM3WayMainLoop::impl(const Range& range) const
         // initialize the auxiliary buffers for the pseudo left-right consistency check:
         for(int x=0;x<width;x++)
         {
-            mem.disp2Buf[x] = (short)INVALID_DISP_SCALED;
+            mem.disp2Buf[x] = (short)INVALID_DISP;
             mem.disp2CostBuf[x] = SHRT_MAX;
         }
         CostType prev_min, min_cost;
