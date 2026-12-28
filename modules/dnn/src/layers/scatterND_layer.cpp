@@ -174,8 +174,15 @@ public:
         };
 
         size_t total = (size_t)(indices_mat.total() / indices_last_dim);
-        double nstripes = (size_t)total * (indices_last_dim + updates_size) * (1 / 1024.0);
-        parallel_for_(Range(0, total), fn, nstripes);
+        if (reduction == REDUCTION::NONE) {
+            double nstripes = (size_t)total * (indices_last_dim + updates_size) * (1 / 1024.0);
+            parallel_for_(Range(0, static_cast<int>(total)), fn, nstripes);
+        } else {
+            // For reduction modes, distinct update entries may map to the same output
+            // element (including via negative indices), so apply updates sequentially
+            // to avoid data races and preserve deterministic reduction order.
+            fn(Range(0, static_cast<int>(total)));
+        }
 
         if (outOfRange.load(std::memory_order_relaxed))
             CV_Error(Error::StsOutOfRange, "ScatterND: index out of range");
