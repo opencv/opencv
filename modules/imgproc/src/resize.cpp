@@ -1365,14 +1365,74 @@ typedef VResizeNoVec VResizeLanczos4Vec_32f;
 template<typename AT>
 static inline bool hasZeroSecondTap(const AT* alpha, int xmin, int xmax)
 {
-    // an int accumulator, unlike a bool one, lets the compiler vectorize this per-stripe scan
+    // This runs in every stripe, so it stops at the first block that has one. An int accumulator, unlike a
+    // bool one, lets the compiler vectorize the block.
+    constexpr int BLOCK = 256;
     int found = 0;
-    for( int dx = xmin; dx < xmax; dx++ )
-        found |= alpha[dx*2+1] == 0;
+    for( int dx = xmin; dx < xmax && !found; dx += BLOCK )
+        for( int i = dx, end = std::min(dx + BLOCK, xmax); i < end; i++ )
+            found |= alpha[i*2+1] == 0;
     return found != 0;
 }
 
+// True at odd integer downscales, where every sample hits a source column exactly. The first weight is then 1.
+template<typename AT>
+static inline bool hasOnlyZeroSecondTaps(const AT* alpha, int width)
+{
+    for( int dx = 0; dx < width; dx++ )
+        if( alpha[dx*2+1] != 0 )
+            return false;
+    return true;
+}
+
 #if CV_SIMD128
+
+// zeroes the lanes of the product t whose weight a is zero
+static inline v_float32x4 v_maskZeroWeight(const v_float32x4& t, const v_float32x4& a)
+{
+    return v_and(t, v_ne(a, v_setzero_f32()));
+}
+
+#if CV_SIMD128_64F
+// four doubles with the operations HResizeLinearVec_X4 needs
+struct v_float64x2x2
+{
+    v_float64x2x2() {}
+    v_float64x2x2(double v0, double v1, double v2, double v3) : lo(v0, v1), hi(v2, v3) {}
+    v_float64x2x2(const v_float64x2& l, const v_float64x2& h) : lo(l), hi(h) {}
+    v_float64x2 lo, hi;
+};
+
+static inline v_float64x2x2 v_mul(const v_float64x2x2& a, const v_float64x2x2& b)
+{
+    return v_float64x2x2(v_mul(a.lo, b.lo), v_mul(a.hi, b.hi));
+}
+
+static inline v_float64x2x2 v_add(const v_float64x2x2& a, const v_float64x2x2& b)
+{
+    return v_float64x2x2(v_add(a.lo, b.lo), v_add(a.hi, b.hi));
+}
+
+static inline v_float64x2x2 v_maskZeroWeight(const v_float64x2x2& t, const v_float64x2x2& a)
+{
+    const v_float64x2 zero = v_setzero_f64();
+    return v_float64x2x2(v_and(t.lo, v_ne(a.lo, zero)), v_and(t.hi, v_ne(a.hi, zero)));
+}
+
+static inline void v_load_deinterleave(const float* ptr, v_float64x2x2& a, v_float64x2x2& b)
+{
+    v_float32x4 even, odd;
+    v_load_deinterleave(ptr, even, odd);
+    a = v_float64x2x2(v_cvt_f64(even), v_cvt_f64_high(even));
+    b = v_float64x2x2(v_cvt_f64(odd), v_cvt_f64_high(odd));
+}
+
+static inline void v_store(double* ptr, const v_float64x2x2& a)
+{
+    v_store(ptr, a.lo);
+    v_store(ptr + 2, a.hi);
+}
+#endif
 
 template<typename ST, typename DT, typename AT, typename DVT>
 struct HResizeLinearVec_X4
@@ -1399,7 +1459,7 @@ private:
     {
         const DVT t = v_mul(s, a);
         if constexpr (SKIP_ZERO)
-            return v_and(t, v_ne(a, v_setzero_f32()));
+            return v_maskZeroWeight(t, a);
         else
             return t;
     }
@@ -1624,6 +1684,11 @@ struct HResizeLinearVecU8_X4
 typedef HResizeLinearVec_X4<float,float,float,v_float32x4> HResizeLinearVec_32f;
 typedef HResizeLinearVec_X4<ushort,float,float,v_float32x4> HResizeLinearVec_16u32f;
 typedef HResizeLinearVec_X4<short,float,float,v_float32x4> HResizeLinearVec_16s32f;
+#if CV_SIMD128_64F
+typedef HResizeLinearVec_X4<double,double,float,v_float64x2x2> HResizeLinearVec_64f;
+#else
+typedef HResizeNoVec HResizeLinearVec_64f;
+#endif
 typedef HResizeLinearVecU8_X4 HResizeLinearVec_8u32s;
 
 #else
@@ -1632,10 +1697,9 @@ typedef HResizeNoVec HResizeLinearVec_8u32s;
 typedef HResizeNoVec HResizeLinearVec_16u32f;
 typedef HResizeNoVec HResizeLinearVec_16s32f;
 typedef HResizeNoVec HResizeLinearVec_32f;
+typedef HResizeNoVec HResizeLinearVec_64f;
 
 #endif
-
-typedef HResizeNoVec HResizeLinearVec_64f;
 
 
 #if defined(__GNUC__)
@@ -1663,6 +1727,12 @@ struct HResizeLinear
             {
                 checkedAlpha = alpha;
                 skipZero = hasZeroSecondTap(alpha, xmin, xmax);
+                copyOnly = skipZero && hasOnlyZeroSecondTaps(alpha, xmax);
+            }
+            if( copyOnly )
+            {
+                copyColumns(src, dst, count, xofs, dwidth, cn);
+                return;
             }
         }
 
@@ -1681,17 +1751,54 @@ struct HResizeLinear
         interpolate<false>(src, dst, count, xofs, alpha, dwidth, cn, xmax, dx0);
 
         if constexpr (std::is_floating_point<T>::value)
-            copyLeftEdge(src, dst, count, xofs, std::min(xmin, xmax));
+            copyColumns(src, dst, count, xofs, std::min(xmin, xmax), cn);  // the columns left of the source
     }
 
 private:
-    // The columns left of the first source pixel, where the loops above took the second tap at zero weight.
-    // Not inlined: in the caller it slows the interpolation loops down.
-    static CV_RESIZE_NOINLINE void copyLeftEdge(const T** src, WT** dst, int count, const int* xofs, int width)
+    // Columns that take one source pixel. Not inlined: in the caller it slows the interpolation loops down.
+    static CV_RESIZE_NOINLINE void copyColumns(const T** src, WT** dst, int count, const int* xofs, int width, int cn)
     {
-        for( int k = 0; k < count; k++ )
-            for( int dx = 0; dx < width; dx++ )
-                dst[k][dx] = WT(src[k][xofs[dx]]*ONE);
+        switch( cn )
+        {
+        case 1: copyPixels<1>(src, dst, count, xofs, width, cn); break;
+        case 3: copyPixels<3>(src, dst, count, xofs, width, cn); break;
+        case 4: copyPixels<4>(src, dst, count, xofs, width, cn); break;
+        default: copyPixels<0>(src, dst, count, xofs, width, cn);
+        }
+    }
+
+    // The channels of a pixel are neighbors in the source, so one offset serves them all. CN == 0: any count.
+    template<int CN>
+    static void copyPixels(const T** src, WT** dst, int count, const int* xofs, int width, int cn)
+    {
+        const int step = CN ? CN : cn;
+        int k = 0;
+        for( ; k <= count - 2; k += 2 )  // two rows at a time, as the interpolation loops do
+        {
+            const T *S0 = src[k], *S1 = src[k+1];
+            WT *D0 = dst[k], *D1 = dst[k+1];
+            for( int dx = 0; dx < width; dx += step )
+            {
+                const int sx = xofs[dx];
+                if constexpr (CN != 0 && std::is_same<T, WT>::value)
+                {
+                    memcpy(D0 + dx, S0 + sx, CN*sizeof(T));  // ONE is 1 for a floating-point source
+                    memcpy(D1 + dx, S1 + sx, CN*sizeof(T));
+                }
+                else
+                {
+                    for( int c = 0; c < step; c++ )
+                    {
+                        const WT t0 = WT(S0[sx+c]*ONE), t1 = WT(S1[sx+c]*ONE);
+                        D0[dx+c] = t0; D1[dx+c] = t1;
+                    }
+                }
+            }
+        }
+        for( ; k < count; k++ )
+            for( int dx = 0; dx < width; dx += step )
+                for( int c = 0; c < step; c++ )
+                    dst[k][dx+c] = WT(src[k][xofs[dx]+c]*ONE);
     }
 
     template<bool SKIP_ZERO>
@@ -1747,6 +1854,7 @@ private:
     VecOp vecOp;
     mutable const AT* checkedAlpha = nullptr;
     mutable bool skipZero = false;
+    mutable bool copyOnly = false;
 };
 
 #undef CV_RESIZE_NOINLINE
@@ -3030,6 +3138,25 @@ static void ocl_computeResizeAreaTabs(int ssize, int dsize, double scale, int * 
     computeResizeAreaTabImpl<true>(ssize, dsize, 1, scale, nullptr, map_tab, alpha_tab, ofs_tab);
 }
 
+// The source index and the second tap weight of every destination pixel along one axis, for INTER_LINEAR
+static void ocl_computeResizeLinearTab(int ssize, int dsize, double scale, int* ofs, float* frac)
+{
+    for( int d = 0; d < dsize; d++ )
+    {
+        float f = (float)((d+0.5)*scale - 0.5);
+        int s = cvFloor(f);
+        f -= s;
+
+        if( s < 0 )
+            f = 0, s = 0;
+        if( s >= ssize-1 )
+            f = 0, s = ssize-1;
+
+        ofs[d] = s;
+        frac[d] = f;
+    }
+}
+
 static bool ocl_resize( InputArray _src, OutputArray _dst, Size dsize,
                         double fx, double fy, int interpolation)
 {
@@ -3163,6 +3290,18 @@ static bool ocl_resize( InputArray _src, OutputArray _dst, Size dsize,
                             cn, INTER_RESIZE_COEF_BITS));
             if (k.empty())
                 return false;
+
+            if (depth >= CV_32F)
+            {
+                Mat tab(1, 2*(dsize.width + dsize.height), CV_32SC1);
+                int* xofs = tab.ptr<int>(), *yofs = xofs + 2*dsize.width;
+                ocl_computeResizeLinearTab(ssize.width, dsize.width, inv_fx, xofs, (float*)(xofs + dsize.width));
+                ocl_computeResizeLinearTab(ssize.height, dsize.height, inv_fy, yofs, (float*)(yofs + dsize.height));
+                UMat utab;
+                tab.copyTo(utab);
+                k.args(ocl::KernelArg::ReadOnly(src), ocl::KernelArg::WriteOnly(dst), ocl::KernelArg::PtrReadOnly(utab));
+                return k.run(2, globalsize, 0, false);
+            }
 
             k.args(ocl::KernelArg::ReadOnly(src), ocl::KernelArg::WriteOnly(dst),
                    (float)inv_fx, (float)inv_fy);
@@ -3718,7 +3857,7 @@ SeparableKernel::SeparableKernel(int _type, Size _ssize, Size _dsize, int interp
                 VResizeLinearVec_32f> >,
         resizeGeneric_<
             HResizeLinear<double, double, float, 1,
-                HResizeNoVec>,
+                HResizeLinearVec_64f>,
             VResizeLinear<double, double, float, Cast<double, double>,
                 VResizeNoVec> >,
         0

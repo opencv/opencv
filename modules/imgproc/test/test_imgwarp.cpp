@@ -1694,19 +1694,56 @@ INSTANTIATE_TEST_CASE_P(/**/, Imgproc_Resize_Infinity, testing::Combine(
     testing::Values(Size(3, 4), Size(7, 7), Size(8, 8), Size(18, 8), Size(31, 13), Size(441, 196))
 ));
 
+// At an odd integer downscale every sample hits a source pixel, whose neighbors carry no weight
+TEST(Imgproc_Resize, odd_downscale_infinity)
+{
+    const IppOff ippOff;
+    const float inf = std::numeric_limits<float>::infinity();
+    for (int type : {CV_32FC1, CV_32FC2, CV_32FC3, CV_32FC4, CV_64FC1, CV_64FC3})
+    {
+        Mat src(15, 33, type, Scalar::all(inf)), dst;
+        for (int y = 1; y < src.rows; y += 3)
+            for (int x = 1; x < src.cols; x += 3)
+                src(Rect(x, y, 1, 1)).setTo(Scalar::all(y*100 + x));
+        resize(src, dst, Size(11, 5), 0, 0, INTER_LINEAR);
+        Mat expected(5, 11, type);
+        for (int y = 0; y < expected.rows; y++)
+            for (int x = 0; x < expected.cols; x++)
+                expected(Rect(x, y, 1, 1)).setTo(Scalar::all((3*y + 1)*100 + 3*x + 1));
+        // a NaN differs from any value, while norm() would skip it
+        EXPECT_EQ(0, countNonZero(Mat(dst != expected).reshape(1))) << typeToString(type);
+    }
+}
+
 // OpenCL resizes only sources larger than 10x10
 TEST(Imgproc_Resize, infinity_umat)
 {
     const IppOff ippOff;  // UMat resize falls back to the CPU without OpenCL
-    for (int type : {CV_32FC1, CV_32FC3})
+    const float inf = std::numeric_limits<float>::infinity();
+    for (int type : {CV_32FC1, CV_32FC3, CV_64FC1})
     {
         Mat src(11, 12, type, Scalar::all(1));
-        src.col(1).setTo(Scalar::all(std::numeric_limits<double>::infinity()));
-        UMat usrc, udst;
+        src.col(1).setTo(Scalar::all(inf));
+        src.row(7).setTo(Scalar::all(inf));
+        UMat usrc;
         src.copyTo(usrc);
-        resize(usrc, udst, Size(36, 33), 0, 0, INTER_LINEAR);
-        const Mat dst = udst.getMat(ACCESS_READ).reshape(1);
-        EXPECT_EQ(0, countNonZero(dst != dst)) << typeToString(type);
+        // at 3x and 5x many samples hit a source pixel exactly, so their other tap has no weight
+        for (Size dsize : {Size(36, 33), Size(60, 55), Size(19, 17), Size(4, 11)})
+        {
+            Mat expected;
+            resize(src, expected, dsize, 0, 0, INTER_LINEAR);
+            UMat udst;
+            resize(usrc, udst, dsize, 0, 0, INTER_LINEAR);
+            Mat actual = udst.getMat(ACCESS_READ).clone();
+            actual.convertTo(actual, CV_64F);
+            expected.convertTo(expected, CV_64F);
+            const double* a = actual.ptr<double>();
+            const double* e = expected.ptr<double>();
+            int wrong = 0;
+            for (size_t i = 0; i < expected.total() * expected.channels(); i++)
+                wrong += cvIsInf(e[i]) || cvIsInf(a[i]) ? a[i] != e[i] : !(std::abs(a[i] - e[i]) < 1e-5);
+            EXPECT_EQ(0, wrong) << typeToString(type) << " " << dsize;
+        }
     }
 }
 

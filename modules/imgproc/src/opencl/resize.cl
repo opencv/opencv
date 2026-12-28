@@ -166,17 +166,27 @@ __kernel void resizeLN(__global const uchar * srcptr, int src_step, int src_offs
 
 __kernel void resizeLN(__global const uchar * srcptr, int src_step, int src_offset, int src_rows, int src_cols,
                        __global uchar * dstptr, int dst_step, int dst_offset, int dst_rows, int dst_cols,
+#if SRC_DEPTH >= 5
+                       __global const int * tab)
+#else
                        float ifx, float ify)
+#endif
 {
     int dx = get_global_id(0);
     int dy = get_global_id(1);
 
     if (dx < dst_cols && dy < dst_rows)
     {
+#if SRC_DEPTH >= 5
+        // computed on the host as cv::resize does: in float here, a weight that is zero there may not be
+        int x = tab[dx], y = tab[2*dst_cols + dy];
+        float u = as_float(tab[dst_cols + dx]), v = as_float(tab[2*dst_cols + dst_rows + dy]);
+#else
         float sx = ((dx+0.5f) * ifx - 0.5f), sy = ((dy+0.5f) * ify - 0.5f);
         int x = floor(sx), y = floor(sy);
 
         float u = sx - x, v = sy - y;
+#endif
 
         if ( x<0 ) x=0,u=0;
         if ( x>=src_cols ) x=src_cols-1,u=0;
