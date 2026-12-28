@@ -3147,6 +3147,49 @@ static void ocl_computeResizeAreaTabs(int ssize, int dsize, double scale, int * 
     computeResizeAreaTabImpl<true>(ssize, dsize, 1, scale, nullptr, map_tab, alpha_tab, ofs_tab);
 }
 
+// The floating-point linear kernel takes the CPU's source pixels for every pair of sizes up to 3000 whose
+// ratio gives the scale (checked exhaustively); other axes are verified on each call.
+static bool ocl_resizeLinearIsVerified(int ssize, int dsize, double scale)
+{
+    return ssize <= 3000 && dsize <= 3000 && scale == 1./((double)dsize/ssize);
+}
+
+// That kernel computes the source positions from k, the scale times 2^31. Returns false if it would not take
+// the same pixels as the CPU somewhere along this axis; ofs and frac receive the CPU's offsets and second tap
+// weights.
+static bool ocl_resizeLinearCoords(int ssize, int dsize, double scale, int64 k, int* ofs, float* frac)
+{
+    const auto clampPos = [ssize](int& s, float& f)
+    {
+        if( s < 0 )
+            f = 0, s = 0;
+        if( s >= ssize-1 )
+            f = 0, s = ssize-1;
+    };
+
+    bool same = true;
+    for( int d = 0; d < dsize; d++ )
+    {
+        const float f = snapToSourcePixel((float)((d+0.5)*scale - 0.5));
+        ofs[d] = cvFloor(f);
+        frac[d] = f - ofs[d];
+        clampPos(ofs[d], frac[d]);
+
+        // as resizeLN does it
+        const unsigned p = 2u*d + 1;
+        int64 pos = (int64)p*k - ((int64)1 << 31);
+        const int64 w = pos + p;
+        if( (unsigned)w < 2*p )
+            pos = w & ~(int64)UINT_MAX;
+        pos = (int64)(float)pos;
+        int x = (int)(pos >> 32);
+        float u = (float)(unsigned)pos*0x1p-32f;
+        clampPos(x, u);
+        same &= x == ofs[d] && (u == 0) == (frac[d] == 0);
+    }
+    return same;
+}
+
 static bool ocl_resize( InputArray _src, OutputArray _dst, Size dsize,
                         double fx, double fy, int interpolation)
 {
@@ -3270,20 +3313,42 @@ static bool ocl_resize( InputArray _src, OutputArray _dst, Size dsize,
         {
             int wdepth = depth <= CV_8S ? CV_32S : std::max(depth, CV_32F);
             int wtype = CV_MAKETYPE(wdepth, cn);
+
+            // the table is needed only if the kernel's own positions would differ from the CPU's
+            Mat tab;
+            const int64 kx = std::llround(inv_fx*0x1p31), ky = std::llround(inv_fy*0x1p31);
+            bool useTable = false;
+            if (depth >= CV_32F && !(ocl_resizeLinearIsVerified(ssize.width, dsize.width, inv_fx) &&
+                                     ocl_resizeLinearIsVerified(ssize.height, dsize.height, inv_fy)))
+            {
+                tab.create(1, 2*(dsize.width + dsize.height), CV_32SC1);
+                int* xofs = tab.ptr<int>(), *yofs = xofs + 2*dsize.width;
+                const bool sameX = ocl_resizeLinearCoords(ssize.width, dsize.width, inv_fx, kx,
+                                                          xofs, (float*)(xofs + dsize.width));
+                const bool sameY = ocl_resizeLinearCoords(ssize.height, dsize.height, inv_fy, ky,
+                                                          yofs, (float*)(yofs + dsize.height));
+                useTable = !(sameX && sameY);
+            }
+
             k.create("resizeLN", ocl::imgproc::resize_oclsrc,
                      format("-D INTER_LINEAR -D SRC_DEPTH=%d -D T=%s -D T1=%s "
                             "-D WT=%s -D CONVERT_TO_WT=%s -D CONVERT_TO_DT=%s -D CN=%d "
-                            "-D INTER_RESIZE_COEF_BITS=%d",
+                            "-D INTER_RESIZE_COEF_BITS=%d%s",
                             depth, ocl::typeToStr(type), ocl::typeToStr(depth), ocl::typeToStr(wtype),
                             ocl::convertTypeStr(depth, wdepth, cn, buf[0], sizeof(buf[0])),
                             ocl::convertTypeStr(wdepth, depth, cn, buf[1], sizeof(buf[1])),
-                            cn, INTER_RESIZE_COEF_BITS));
+                            cn, INTER_RESIZE_COEF_BITS, useTable ? " -D COORD_TABLE" : ""));
             if (k.empty())
                 return false;
 
-            if (depth >= CV_32F)  // the kernel finds the source coordinates in fixed point
-                k.args(ocl::KernelArg::ReadOnly(src), ocl::KernelArg::WriteOnly(dst),
-                       (int64)std::llround(inv_fx*0x1p31), (int64)std::llround(inv_fy*0x1p31));
+            if (useTable)
+            {
+                UMat utab;
+                tab.copyTo(utab);
+                k.args(ocl::KernelArg::ReadOnly(src), ocl::KernelArg::WriteOnly(dst), ocl::KernelArg::PtrReadOnly(utab));
+            }
+            else if (depth >= CV_32F)
+                k.args(ocl::KernelArg::ReadOnly(src), ocl::KernelArg::WriteOnly(dst), kx, ky);
             else
                 k.args(ocl::KernelArg::ReadOnly(src), ocl::KernelArg::WriteOnly(dst),
                        (float)inv_fx, (float)inv_fy);

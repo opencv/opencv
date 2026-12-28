@@ -1795,26 +1795,37 @@ TEST(Imgproc_Resize, infinity_umat)
     }
 }
 
-// The position of a sample is rounded to float before its floor is taken: at 8192 -> 8191 the position
-// 8189.99982 of d = 8189 becomes source pixel 8190, so an infinite pixel 8189 must not reach the output.
+// OpenCL must take the source pixels the CPU takes, whose sample positions are computed in double and rounded
+// to float. At these sizes a less exact position lands on another pixel or gets another zero weight.
 TEST(Imgproc_Resize, umat_float_position_rounding)
 {
     const IppOff ippOff;
-    for (const bool vertical : {false, true})
-    {
-        Mat src(vertical ? Size(12, 8192) : Size(8192, 12), CV_32FC1, Scalar(1));
-        (vertical ? src.row(8189) : src.col(8189)).setTo(std::numeric_limits<float>::infinity());
-        const Size dsize = vertical ? Size(12, 8191) : Size(8191, 12);
-        Mat expected;
-        resize(src, expected, dsize, 0, 0, INTER_LINEAR);
-        UMat usrc, udst;
-        src.copyTo(usrc);
-        resize(usrc, udst, dsize, 0, 0, INTER_LINEAR);
-        const Mat actual = udst.getMat(ACCESS_READ).clone();
-        const float inf = std::numeric_limits<float>::infinity();
-        EXPECT_EQ(0, countNonZero((actual == inf) != (expected == inf))) << (vertical ? "rows" : "columns");
-        EXPECT_EQ(countNonZero(actual == inf), countNonZero(expected == inf));
-    }
+    const float inf = std::numeric_limits<float>::infinity();
+    for (const std::pair<int, int>& len : {std::make_pair(8192, 8191), std::make_pair(6299, 8174),
+                                          std::make_pair(11827, 15346), std::make_pair(15390, 15367),
+                                          std::make_pair(15548, 20480), std::make_pair(11, 1551), std::make_pair(11, 27950)})
+        for (const bool vertical : {false, true})
+        {
+            Mat line(1, len.first, CV_32FC1);
+            for (int i = 0; i < len.first; i++)
+                line.at<float>(i) = i % 3 == 0 ? inf : 1000.f*(i & 1);
+            Mat src = repeat(line, 12, 1);
+            Size dsize(len.second, 12);
+            if (vertical)
+                src = src.t(), dsize = Size(12, len.second);
+            Mat expected;
+            resize(src, expected, dsize, 0, 0, INTER_LINEAR);
+            UMat usrc, udst;
+            src.copyTo(usrc);
+            resize(usrc, udst, dsize, 0, 0, INTER_LINEAR);
+            const Mat actual = udst.getMat(ACCESS_READ).clone();
+            const float* a = actual.ptr<float>();
+            const float* e = expected.ptr<float>();
+            int wrong = 0;
+            for (size_t i = 0; i < expected.total(); i++)
+                wrong += cvIsInf(e[i]) || cvIsInf(a[i]) ? a[i] != e[i] : !(std::abs(a[i] - e[i]) < 0.05f);
+            EXPECT_EQ(0, wrong) << len.first << " -> " << len.second << (vertical ? " rows" : " columns");
+        }
 }
 
 TEST(Imgproc_getPerspectiveTransform, issue_26916)
