@@ -167,7 +167,7 @@ TEST_P(Imgproc_PhaseCorrelatorTest_Types, roi_padding_isolated)
     EXPECT_NEAR(reference.y, shift.y, 1e-5);
     EXPECT_NEAR(referenceResponse, response, 1e-5);
 
-    windowParent.setTo(1000);
+    windowParent.setTo(std::numeric_limits<double>::quiet_NaN());
     window.setTo(1);
     shift = phaseCorrelate(src1, src2, window, &response);
     EXPECT_NEAR(reference.x, shift.x, 1e-5);
