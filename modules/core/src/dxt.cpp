@@ -11,6 +11,7 @@
 //                For Open Source Computer Vision Library
 //
 // Copyright (C) 2000, Intel Corporation, all rights reserved.
+// Copyright (C) 2026, Advanced Micro Devices, Inc., all rights reserved.
 // Third party copyrights are property of their respective owners.
 //
 // Redistribution and use in source and binary forms, with or without modification,
@@ -791,6 +792,14 @@ void DftPlan::build(int _kind, int _n, int _depth, int _vl, int _vl128, bool wit
             if (L % vl != 0)
                 p.pingpong = true;   // back-off clamp => overlapping stores => must be out-of-place
         }
+        else if (vl128 < vl && 2*L == vl && st.ngroups >= 2 && (r == 3 || r == 4 || r == 5 || r == 8))
+        {
+            // two groups per full-width vector instead of 128-bit vectors; whole-chunk stores do not
+            // overlap, so the stage is in-place safe. (A fused last radix-4/8 stage is switched back
+            // to DFT_STAGE_SIMD128 below, once fused_last is known.)
+            st.mode = DFT_STAGE_MULTI;
+            st.steps_per_group = 1;
+        }
         else if (vl128 > 1 && vl128 < vl && L >= vl128)
         {
             st.mode = DFT_STAGE_SIMD128;
@@ -869,6 +878,15 @@ void DftPlan::build(int _kind, int _n, int _depth, int _vl, int _vl128, bool wit
     // the last radix-4/8 stage of C2C / even C2R can write the interleaved scaled output directly
     p.fused_last = nst > 0 && (radices[nst - 1] == 4 || radices[nst - 1] == 8) &&
                    (kind == DFT_KIND_C2C || (kind == DFT_KIND_C2R && nc < n));
+    if (p.fused_last && p.stages[nst - 1].mode == DFT_STAGE_MULTI)
+    {
+        // the fused last-stage kernels have no two-groups variant
+        DftStage& ls = p.stages[nst - 1];
+        ls.mode = DFT_STAGE_SIMD128;
+        ls.steps_per_group = (ls.span + vl128 - 1)/vl128;
+        ls.nsteps = ls.ngroups*ls.steps_per_group;
+        CV_DbgAssert(ls.span % vl128 == 0);   // 2*span == vl, and vl is a multiple of 2*vl128 here
+    }
 
     // depth-first chunking of the leading stages (see DFT_CHUNK_BYTES)
     p.nchunk_stages = 0;
@@ -1154,56 +1172,58 @@ CopyColumn( const uchar* _src, size_t src_step,
 // column k. Row-wise: each source row is read once, sequentially. (Row steps are only
 // guaranteed to be multiples of the element size, hence the byte arithmetic.)
 template<typename T> static inline void
-copyFromColumns_( const uchar* src, size_t src_step, T* dst, int ncols, int len )
+copyFromColumns_( const uchar* src, size_t src_step, T* dst, int ncols, int len, size_t cstride )
 {
     for( int i = 0; i < len; i++, src += src_step )
     {
         const T* s = (const T*)src;
         for( int k = 0; k < ncols; k++ )
-            dst[(size_t)k*len + i] = s[k];
+            dst[(size_t)k*cstride + i] = s[k];
     }
 }
 
 // The rows are only 4-byte aligned in general (e.g. a 32FC2 ROI starting at an odd column),
 // so the 8- and 16-byte elements are copied as pairs/quads of ints, not as int64.
 static void
-CopyFromColumns( const uchar* src, size_t src_step, uchar* dst, int ncols, int len, size_t elem_size )
+CopyFromColumns( const uchar* src, size_t src_step, uchar* dst, int ncols, int len, size_t elem_size, size_t col_stride )
 {
+    size_t cs = col_stride/elem_size;
     if( elem_size == sizeof(int) )
-        copyFromColumns_(src, src_step, (int*)dst, ncols, len);
+        copyFromColumns_(src, src_step, (int*)dst, ncols, len, cs);
     else if( elem_size == sizeof(int)*2 )
-        copyFromColumns_(src, src_step, (Vec<int, 2>*)dst, ncols, len);
+        copyFromColumns_(src, src_step, (Vec<int, 2>*)dst, ncols, len, cs);
     else
     {
         CV_Assert( elem_size == sizeof(int)*4 );
-        copyFromColumns_(src, src_step, (Vec<int, 4>*)dst, ncols, len);
+        copyFromColumns_(src, src_step, (Vec<int, 4>*)dst, ncols, len, cs);
     }
 }
 
 // The inverse of CopyFromColumns: `ncols` contiguous column buffers -> `ncols` adjacent columns
 // of `dst` (row step in bytes), written row by row.
 template<typename T> static inline void
-copyToColumns_( const T* src, uchar* dst, size_t dst_step, int ncols, int len )
+copyToColumns_( const T* src, uchar* dst, size_t dst_step, int ncols, int len, size_t cstride )
 {
     for( int i = 0; i < len; i++, dst += dst_step )
     {
         T* d = (T*)dst;
         for( int k = 0; k < ncols; k++ )
-            d[k] = src[(size_t)k*len + i];
+            d[k] = src[(size_t)k*cstride + i];
     }
 }
 
 static void
-CopyToColumns( const uchar* src, uchar* dst, size_t dst_step, int ncols, int len, size_t elem_size )
+CopyToColumns( const uchar* src, uchar* dst, size_t dst_step, int ncols, int len, size_t elem_size, size_t col_stride )
 {
+    size_t cs = col_stride/elem_size;
     if( elem_size == sizeof(int) )
-        copyToColumns_((const int*)src, dst, dst_step, ncols, len);
+        copyToColumns_((const int*)src, dst, dst_step, ncols, len, cs);
     else if( elem_size == sizeof(int)*2 )
-        copyToColumns_((const Vec<int, 2>*)src, dst, dst_step, ncols, len);
+        copyToColumns_((const Vec<int, 2>*)src, dst, dst_step, ncols, len, cs);
     else
     {
         CV_Assert( elem_size == sizeof(int)*4 );
-        copyToColumns_((const Vec<int, 4>*)src, dst, dst_step, ncols, len);
+        copyToColumns_((const Vec<int, 4>*)src, dst, dst_step, ncols, len, cs);
     }
 }
 
@@ -2977,7 +2997,8 @@ protected:
         const int cols_batch = dftColsBatch(len, complex_elem_size);
         int nbatches = (ncols + cols_batch - 1)/cols_batch;
         size_t ws_size = basicB ? basicB->workspaceSize() : 0;
-        size_t colbuf_size = (size_t)len*complex_elem_size;
+        // one cache line between the column buffers: with 2^k lengths they would share L1 sets
+        size_t colbuf_size = (size_t)len*complex_elem_size + 64;
         const OcvDftBasicImpl* ctx = basicB;
         auto processBatches = [&, ctx](const Range& range)
         {
@@ -2991,7 +3012,7 @@ protected:
                 int nc = std::min(cols_batch, ncols - c0);
                 const uchar* sptr = sptr0 + (size_t)c0*complex_elem_size;
                 uchar* dptr = dptr0 + (size_t)c0*complex_elem_size;
-                CopyFromColumns( sptr, src_step, cbuf0, nc, len, complex_elem_size );
+                CopyFromColumns( sptr, src_step, cbuf0, nc, len, complex_elem_size, colbuf_size );
                 for( int k = 0; k < nc; k++ )
                 {
                     if( ctx )
@@ -2999,7 +3020,7 @@ protected:
                     else
                         contextB->apply(cbuf0 + k*colbuf_size, cdbuf0 + k*colbuf_size);
                 }
-                CopyToColumns( cdbuf0, dptr, dst_step, nc, len, complex_elem_size );
+                CopyToColumns( cdbuf0, dptr, dst_step, nc, len, complex_elem_size, colbuf_size );
             }
         };
         double nstripes = dftParallelStripes(ncols, len);
@@ -4058,7 +4079,36 @@ public:
             }
             // otherwise reuse the plan built on the previous stage (same length, only the steps differ)
             double nstripes = dftParallelStripes(count, len);
-            if( len > 1 && count > 1 && nstripes >= 1.5 )
+            if( stage == 1 && len > 1 && count > 1 )
+            {
+                // columns: batched row-wise copies into padded contiguous buffers, as in colDft
+                const int cols_batch = dftColsBatch(len, elem_size);
+                const int nbatches = (count + cols_batch - 1)/cols_batch;
+                const size_t colbuf_size = (size_t)len*elem_size + 64;
+                auto processBatches = [&](const Range& range)
+                {
+                    OcvDftOptions opt_ = opt;
+                    AutoBuffer<uchar> ws_(plan.ws_bytes);
+                    opt_.workspace = ws_.data();
+                    AutoBuffer<uchar> cbuf(colbuf_size*cols_batch*2);
+                    uchar* cin = cbuf.data();
+                    uchar* cout = cin + colbuf_size*cols_batch;
+                    for( int bi = range.start; bi < range.end; bi++ )
+                    {
+                        int c0 = bi*cols_batch;
+                        int nc = std::min(cols_batch, count - c0);
+                        CopyFromColumns( sptr + (size_t)c0*elem_size, sstep1, cin, nc, len, elem_size, colbuf_size );
+                        for( int k = 0; k < nc; k++ )
+                            dct_func( opt_, cin + k*colbuf_size, elem_size, cout + k*colbuf_size, elem_size );
+                        CopyToColumns( cout, dptr + (size_t)c0*elem_size, dstep1, nc, len, elem_size, colbuf_size );
+                    }
+                };
+                if( nbatches > 1 && nstripes >= 1.5 )
+                    parallel_for_(Range(0, nbatches), processBatches, nstripes);
+                else
+                    processBatches(Range(0, nbatches));
+            }
+            else if( len > 1 && count > 1 && nstripes >= 1.5 )
             {
                 // the plan is shared, every worker gets its own workspace once per range
                 auto processLines = [&](const Range& range)
