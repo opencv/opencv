@@ -895,6 +895,48 @@ OCL_INSTANTIATE_TEST_CASE_P(Filter, MorphFilter3x3_cols16_rows2, Combine(
                             Bool(),
                             Values(1))); // not used
 
+OCL_TEST(MorphFilter3x3_cols16_rows2_EdgeCases, TopLeftSubmatrix)
+{
+    Mat k3 = Mat::ones(3, 3, CV_8UC1);
+
+    // Top-left (0, 0) submatrix (offset == 0, isSubmatrix == true) must read parent border pixels
+    Mat parent(48, 48, CV_8UC1);
+    theRNG().fill(parent, RNG::UNIFORM, 0, 256);
+    const Rect topLeftRoi(0, 0, 32, 32);
+    UMat uParent;
+    parent.copyTo(uParent);
+
+    Mat refErodeSub, refDilateSub;
+    OCL_OFF(cv::erode(parent(topLeftRoi), refErodeSub, k3, Point(-1, -1), 1, BORDER_CONSTANT));
+    OCL_OFF(cv::dilate(parent(topLeftRoi), refDilateSub, k3, Point(-1, -1), 1, BORDER_CONSTANT));
+
+    UMat uErodeSub, uDilateSub;
+    OCL_ON(cv::erode(uParent(topLeftRoi), uErodeSub, k3, Point(-1, -1), 1, BORDER_CONSTANT));
+    OCL_ON(cv::dilate(uParent(topLeftRoi), uDilateSub, k3, Point(-1, -1), 1, BORDER_CONSTANT));
+    EXPECT_MAT_NEAR(refErodeSub, uErodeSub, 0);
+    EXPECT_MAT_NEAR(refDilateSub, uDilateSub, 0);
+}
+
+OCL_TEST(MorphFilter3x3_cols16_rows2_EdgeCases, Inplace)
+{
+    Mat k3 = Mat::ones(3, 3, CV_8UC1);
+
+    // In-place CV_8UC1 16x2-aligned UMat must not race on shared buffer
+    Mat full(64, 64, CV_8UC1);
+    theRNG().fill(full, RNG::UNIFORM, 0, 256);
+    Mat refErodeInplace, refDilateInplace;
+    OCL_OFF(cv::erode(full, refErodeInplace, k3, Point(-1, -1), 1, BORDER_CONSTANT));
+    OCL_OFF(cv::dilate(full, refDilateInplace, k3, Point(-1, -1), 1, BORDER_CONSTANT));
+
+    UMat uErodeInplace, uDilateInplace;
+    full.copyTo(uErodeInplace);
+    full.copyTo(uDilateInplace);
+    OCL_ON(cv::erode(uErodeInplace, uErodeInplace, k3, Point(-1, -1), 1, BORDER_CONSTANT));
+    OCL_ON(cv::dilate(uDilateInplace, uDilateInplace, k3, Point(-1, -1), 1, BORDER_CONSTANT));
+    EXPECT_MAT_NEAR(refErodeInplace, uErodeInplace, 0);
+    EXPECT_MAT_NEAR(refDilateInplace, uDilateInplace, 0);
+}
+
 OCL_INSTANTIATE_TEST_CASE_P(Filter, MorphologyEx, Combine(
                             Values(CV_8UC1, CV_8UC3, CV_8UC4, CV_32FC1, CV_32FC3, CV_32FC4),
                             Values(3, 5, 7), // kernel size
