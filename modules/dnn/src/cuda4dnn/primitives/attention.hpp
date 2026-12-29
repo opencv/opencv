@@ -18,9 +18,13 @@
 #include "../kernels/permute.hpp"
 #include "../kernels/softmax.hpp"
 #include "../kernels/eltwise_ops.hpp"
+#include "../kernels/slice.hpp"
 
 #include <opencv2/core.hpp>
 
+#include "attention_plan.hpp"
+
+#include <algorithm>
 #include <cstddef>
 #include <vector>
 #include <utility>
@@ -34,6 +38,8 @@ namespace cv { namespace dnn { namespace cuda4dnn {
         std::size_t batch_size;
         std::size_t seq_len;
         float scale;
+        bool has_mask = false;
+        std::vector<std::size_t> mask_shape;  // empty without a mask or for a 0-D scalar mask
     };
 
     template <class T>
@@ -60,17 +66,29 @@ namespace cv { namespace dnn { namespace cuda4dnn {
 
             const std::size_t B = cfg.batch_size, S = cfg.seq_len, N = cfg.num_heads;
             const std::size_t headV = cfg.qkv_hidden_sizes[2] / N;
+            const bool maskPresent = cfg.has_mask || !cfg.mask_shape.empty();
+            const AttentionWorkspacePlan plan = AttentionWorkspacePlan::build(
+                B, N, S, cfg.qkv_hidden_sizes, sizeof(T), maskPresent, cfg.mask_shape);
+            maxProjWidth = plan.max_proj_width;
+            qTile = plan.q_tile;
+            hasMask = plan.has_mask;
+            maskAsScores = plan.mask_as_scores;
+            maskRowsElems = plan.mask_rows_elems;
+            for (int i = 0; i < 4; i++)
+                maskDims[i] = plan.mask_dims[i];
 
             // one require() per span forward() acquires: the allocator rounds each to 256, so the
             // total must be a sum of rounded sizes, not a rounded sum
             csl::WorkspaceBuilder builder;
-            for (int i = 0; i < 3; i++) {
-                builder.require<T>(B * S * cfg.qkv_hidden_sizes[i]);                 // proj[i]
-                builder.require<T>(B * N * S * (cfg.qkv_hidden_sizes[i] / N));       // headMajor[i]
-            }
-            builder.require<T>(B * N * S * S);          // scores
-            builder.require<T>(B * N * S * headV);      // context
+            builder.require<T>(B * S * maxProjWidth);   // proj scratch reused across Q, K, V
+            for (int i = 0; i < 3; i++)
+                builder.require<T>(B * N * S * (cfg.qkv_hidden_sizes[i] / N)); // headMajor[i]
+            builder.require<T>(B * N * qTile * S);      // tiled scores [B*N, qTile, S]
+            builder.require<T>(B * N * S * headV);      // context [B*N, S, headV]
+            if (maskRowsElems)
+                builder.require<T>(maskRowsElems);      // mask rows of one tile [mB, mN, qTile, mK]
             scratch_mem_in_bytes = builder.required_workspace_size();
+            CV_Assert(scratch_mem_in_bytes == plan.workspace_bytes);
         }
 
         void forward(
@@ -81,27 +99,41 @@ namespace cv { namespace dnn { namespace cuda4dnn {
             CV_Check(inputs.size(), inputs.size() == 1 || inputs.size() == 2,
                      "DNN/CUDA Attention: rotary and non-constant weight inputs are not supported");
             CV_Assert(outputs.size() == 1);
+            CV_Assert((inputs.size() == 2) == hasMask);
+
+            const std::size_t B = config.batch_size, S = config.seq_len, N = config.num_heads;
+            if (B == 0 || S == 0)
+                return;
+
+            csl::TensorView<T> mask;
+            if (hasMask) {
+                mask = csl::viewOf<T>(inputs[1]);
+                if (mask.rank() > 4)
+                    mask.squeeze_to(4);  // extra leading dims must be 1
+                while (mask.rank() < 4)
+                    mask.unsqueeze();
+                CV_Assert(mask.get_axis_size(0) == maskDims[0] &&
+                          mask.get_axis_size(1) == maskDims[1] &&
+                          mask.get_axis_size(2) == maskDims[2] &&
+                          mask.get_axis_size(3) == maskDims[3]);
+            }
 
             auto input = csl::viewOf<T>(inputs[0]);
             auto output = csl::spanOf<T>(outputs[0]);
 
-            const std::size_t B = config.batch_size, S = config.seq_len, N = config.num_heads;
             const std::size_t K = config.input_hidden_size;
             const std::size_t headSize[3] = { config.qkv_hidden_sizes[0] / N,
                                               config.qkv_hidden_sizes[1] / N,
                                               config.qkv_hidden_sizes[2] / N };
-
             csl::WorkspaceAllocator allocator(workspace);
 
-            csl::TensorSpan<T> proj[3], headMajor[3];
+            auto projBuf = allocator.get_span<T>(B * S * maxProjWidth);
+            csl::TensorSpan<T> headMajor[3];
             for (int i = 0; i < 3; i++) {
-                std::vector<std::size_t> flat = { B * S, config.qkv_hidden_sizes[i] };
-                proj[i] = allocator.get_tensor_span<T>(std::begin(flat), std::end(flat));
                 std::vector<std::size_t> hm = { B, N, S, headSize[i] };
                 headMajor[i] = allocator.get_tensor_span<T>(std::begin(hm), std::end(hm));
             }
-            std::vector<std::size_t> scoreShape = { B * N, S, S };
-            auto scores = allocator.get_tensor_span<T>(std::begin(scoreShape), std::end(scoreShape));
+            auto scoresBuf = allocator.get_span<T>(B * N * qTile * S);
             std::vector<std::size_t> ctxShape = { B * N, S, headSize[2] };
             auto context = allocator.get_tensor_span<T>(std::begin(ctxShape), std::end(ctxShape));
 
@@ -110,40 +142,82 @@ namespace cv { namespace dnn { namespace cuda4dnn {
             input2d.reshape(B * S, K);
 
             for (int i = 0; i < 3; i++) {
-                csl::tensor_ops::gemm<T>(cublasHandle, 0.0, proj[i], 1.0,
+                std::size_t flat[2] = { B * S, config.qkv_hidden_sizes[i] };
+                csl::TensorSpan<T> proj(projBuf.data(), flat, flat + 2);
+                csl::tensor_ops::gemm<T>(cublasHandle, 0.0, proj, 1.0,
                                          false, input2d, false, csl::TensorView<T>(weightTensor[i]));
-                kernels::biasN<T>(stream, proj[i], csl::TensorView<T>(proj[i]), 1,
+                kernels::biasN<T>(stream, proj, csl::TensorView<T>(proj), 1,
                                   csl::TensorView<T>(biasTensor[i]));
 
-                auto asHeads = csl::TensorView<T>(proj[i]);
+                auto asHeads = csl::TensorView<T>(proj);
                 while (asHeads.rank() < 4) asHeads.unsqueeze();
                 asHeads.reshape(B, S, N, headSize[i]);
                 kernels::permute<T>(stream, headMajor[i], asHeads, { 0, 2, 1, 3 });
             }
 
-            auto q3 = csl::TensorView<T>(headMajor[0]); while (q3.rank() < 3) q3.unsqueeze(); q3.reshape(B * N, S, headSize[0]);
-            auto k3 = csl::TensorView<T>(headMajor[1]); while (k3.rank() < 3) k3.unsqueeze(); k3.reshape(B * N, S, headSize[1]);
-            auto v3 = csl::TensorView<T>(headMajor[2]); while (v3.rank() < 3) v3.unsqueeze(); v3.reshape(B * N, S, headSize[2]);
+            csl::Span<T> maskRows;
+            if (maskRowsElems)
+                maskRows = allocator.get_span<T>(maskRowsElems);
 
-            csl::tensor_ops::gemmStridedBatched<T>(cublasHandle, 0.0, scores,
-                                                   static_cast<T>(config.scale), false, q3, true, k3);
+            const std::size_t mB = maskDims[0], mN = maskDims[1], mQ = maskDims[2], mK = maskDims[3];
 
-            // additive mask, broadcast right-aligned onto [B, N, S, S] before the softmax, as on CPU
-            if (inputs.size() == 2) {
-                auto mask = csl::viewOf<T>(inputs[1]);
-                if (mask.rank() > 4)
-                    mask.squeeze_to(4);  // extra leading dims must be 1
-                auto scores4 = csl::TensorSpan<T>(scores);
-                while (scores4.rank() < 4) scores4.unsqueeze();
-                scores4.reshape(B, N, S, S);
-                kernels::eltwise_sum_2<T>(stream, scores4, csl::TensorView<T>(scores4), mask);
+            const std::size_t dQK = headSize[0], dV = headSize[2];
+            const std::size_t batchCount = B * N;
+
+            // Process the query positions qTile at a time: the scores stay within ATTN_SCORES_BUDGET, not O(B*N*S^2).
+            for (std::size_t q0 = 0; q0 < S; q0 += qTile) {
+                const std::size_t qlen = std::min(qTile, S - q0);
+                std::size_t s4[4] = { B, N, qlen, S };
+                csl::TensorSpan<T> scores4(scoresBuf.data(), s4, s4 + 4);
+                if (maskAsScores)
+                    kernels::slice<T>(stream, scores4, mask, { 0, 0, q0, 0 });
+
+                // Row-major Q_tile [B*N, qlen, dQK] * K^T [B*N, dQK, S] (+ mask rows) -> scoresTile [B*N, qlen, S]
+                csl::cublas::gemmStridedBatched<T>(
+                    cublasHandle,
+                    true, false,
+                    S, qlen, dQK,
+                    static_cast<T>(config.scale),
+                    csl::DevicePtr<const T>(headMajor[1].get()), dQK, S * dQK,
+                    csl::DevicePtr<const T>(headMajor[0].get()) + static_cast<std::ptrdiff_t>(q0 * dQK), dQK, S * dQK,
+                    static_cast<T>(maskAsScores ? 1.0f : 0.0f),
+                    scoresBuf.data(), S, qlen * S,
+                    batchCount);
+
+                if (hasMask && !maskAsScores) {
+                    // one add per tile: the whole mask when it has one query row or the tile covers them all, else
+                    // the tile's rows, in place when they are contiguous and copied side by side when they are not
+                    csl::TensorView<T> maskTile = mask;
+                    if (mQ != 1 && qlen != mQ) {
+                        std::size_t m4[4] = { mB, mN, qlen, mK };
+                        if (mB * mN == 1) {
+                            maskTile = csl::TensorView<T>(mask.get() + static_cast<std::ptrdiff_t>(q0 * mK), m4, m4 + 4);
+                        } else {
+                            csl::TensorSpan<T> rows(maskRows.data(), m4, m4 + 4);
+                            kernels::slice<T>(stream, rows, mask, { 0, 0, q0, 0 });
+                            maskTile = csl::TensorView<T>(rows);
+                        }
+                    }
+                    kernels::eltwise_sum_2<T>(stream, scores4, csl::TensorView<T>(scores4), maskTile);
+                }
+
+                kernels::softmax<T>(stream,
+                                    csl::Span<T>(scoresBuf.data(), batchCount * qlen * S),
+                                    csl::View<T>(scoresBuf.data(), batchCount * qlen * S),
+                                    static_cast<int>(S), static_cast<int>(batchCount * qlen), 1, false);
+
+                // Row-major scoresTile [B*N, qlen, S] * V [B*N, S, dV] -> context[:, q0:q0+qlen, :]
+                csl::cublas::gemmStridedBatched<T>(
+                    cublasHandle,
+                    false, false,
+                    dV, qlen, S,
+                    static_cast<T>(1.0f),
+                    csl::DevicePtr<const T>(headMajor[2].get()), dV, S * dV,
+                    csl::DevicePtr<const T>(scoresBuf.data()), S, qlen * S,
+                    static_cast<T>(0.0f),
+                    context.get() + static_cast<std::ptrdiff_t>(q0 * dV), dV, S * dV,
+                    batchCount);
             }
-
-            kernels::softmax<T>(stream, csl::Span<T>(scores), csl::View<T>(csl::TensorView<T>(scores)),
-                                static_cast<int>(S), static_cast<int>(B * N * S), 1, false);
-
-            csl::tensor_ops::gemmStridedBatched<T>(cublasHandle, 0.0, context, 1.0,
-                                                   false, csl::TensorView<T>(scores), false, v3);
 
             auto ctx4 = csl::TensorView<T>(context);
             while (ctx4.rank() < 4) ctx4.unsqueeze();
@@ -161,6 +235,10 @@ namespace cv { namespace dnn { namespace cuda4dnn {
         csl::cublas::Handle cublasHandle;
         csl::Tensor<T> weightTensor[3], biasTensor[3];
         AttentionConfiguration config;
+        // the workspace and mask plan, made once in the constructor and followed by forward()
+        std::size_t maxProjWidth = 0, qTile = 0, maskRowsElems = 0;
+        std::size_t maskDims[4] = { 1, 1, 1, 1 };
+        bool hasMask = false, maskAsScores = false;
         std::size_t scratch_mem_in_bytes = 0;
     };
 
