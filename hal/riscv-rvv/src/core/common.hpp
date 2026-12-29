@@ -99,7 +99,7 @@ __attribute__((always_inline)) inline VEC_T
     const auto ay = __riscv_vfabs(vy, vl);
     // Reciprocal Estimate (vfrec7) is not accurate enough to pass the test of cartToPolar.
     const auto c = __riscv_vfdiv(__riscv_vfmin(ax, ay, vl),
-                                 __riscv_vfadd(__riscv_vfmax(ax, ay, vl), FLT_EPSILON, vl),
+                                 __riscv_vfmax(__riscv_vfmax(ax, ay, vl), FLT_MIN, vl),
                                  vl);
     const auto c2 = __riscv_vfmul(c, c, vl);
 

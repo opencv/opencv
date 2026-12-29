@@ -57,7 +57,7 @@ namespace {
          A_90((f32)(90.f * scale)), \
         A_180((f32)(180.f * scale)), \
         A_360((f32)(360.f * scale)); \
-        float32x4_t eps(vdupq_n_f32((float)DBL_EPSILON)), \
+        float32x4_t flt_min(vdupq_n_f32(FLT_MIN)), \
          _90(vdupq_n_f32(A_90)), \
         _180(vdupq_n_f32(A_180)), \
         _360(vdupq_n_f32(A_360)), \
@@ -73,13 +73,13 @@ namespace {
         f32 c, c2; \
         if (ax >= ay) \
         { \
-            c = ay / (ax + (float)DBL_EPSILON); \
+            c = ay / std::max(ax, FLT_MIN); \
             c2 = c * c; \
             a = (((P7 * c2 + P5) * c2 + P3) * c2 + P1) * c; \
         } \
         else \
         { \
-            c = ax / (ay + (float)DBL_EPSILON); \
+            c = ax / std::max(ay, FLT_MIN); \
             c2 = c * c; \
             a = A_90 - (((P7 * c2 + P5) * c2 + P3) * c2 + P1) * c; \
         } \
@@ -93,7 +93,7 @@ namespace {
     { \
         float32x4_t ax = vabsq_f32(v_x), ay = vabsq_f32(v_y); \
         float32x4_t tmin = vminq_f32(ax, ay), tmax = vmaxq_f32(ax, ay); \
-        float32x4_t c = vmulq_f32(tmin, internal::vrecpq_f32(vaddq_f32(tmax, eps))); \
+        float32x4_t c = vmulq_f32(tmin, internal::vrecpq_f32(vmaxq_f32(tmax, flt_min))); \
         float32x4_t c2 = vmulq_f32(c, c); \
         a = vmulq_f32(c2, p7); \
  \
