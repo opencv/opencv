@@ -90,19 +90,24 @@ TEST(videoio_images, basic_read)
 {
     ImageCollection col;
     col.generate(20);
-    VideoCapture cap(col.getFirstFilename(), CAP_IMAGES);
-    ASSERT_TRUE(cap.isOpened());
-    size_t idx = 0;
-    while (cap.isOpened()) // TODO: isOpened is always true, even if there are no more images
+    for (int prefetch : {0, 4})
     {
-        Mat img;
-        const bool read_res = cap.read(img);
-        if (!read_res)
-            break;
-        EXPECT_MAT_N_DIFF(img, col.getFrame(idx), 0);
-        ++idx;
+        SCOPED_TRACE(cv::format("prefetch=%d", prefetch));
+        VideoCapture cap(col.getFirstFilename(), CAP_IMAGES);
+        ASSERT_TRUE(cap.isOpened());
+        ASSERT_TRUE(cap.set(CAP_PROP_PREFETCH_FRAMES, prefetch));
+        size_t idx = 0;
+        while (cap.isOpened()) // TODO: isOpened is always true, even if there are no more images
+        {
+            Mat img;
+            const bool read_res = cap.read(img);
+            if (!read_res)
+                break;
+            EXPECT_MAT_N_DIFF(img, col.getFrame(idx), 0);
+            ++idx;
+        }
+        EXPECT_EQ(col.getCount(), idx);
     }
-    EXPECT_EQ(col.getCount(), idx);
 }
 
 TEST(videoio_images, basic_write)
@@ -165,26 +170,32 @@ TEST(videoio_images, seek)
     const int count = 20;
     ImageCollection col;
     col.generate(count, 5);
-    VideoCapture cap(col.getFirstFilename(), CAP_IMAGES);
-    ASSERT_TRUE(cap.isOpened());
-    EXPECT_EQ((size_t)count, (size_t)cap.get(CAP_PROP_FRAME_COUNT));
-    vector<int> positions { count / 2, 0, 1, count - 1, count, count + 100, -1, -100 };
-    for (const auto &pos : positions)
+    // with prefetch the position must stay on the seek target until the next read
+    for (int prefetch : {0, 4})
     {
-        Mat img;
-        const bool res = cap.set(CAP_PROP_POS_FRAMES, pos);
-        if (pos >= count || pos < 0) // invalid position
+        SCOPED_TRACE(cv::format("prefetch=%d", prefetch));
+        VideoCapture cap(col.getFirstFilename(), CAP_IMAGES);
+        ASSERT_TRUE(cap.isOpened());
+        ASSERT_TRUE(cap.set(CAP_PROP_PREFETCH_FRAMES, prefetch));
+        EXPECT_EQ((size_t)count, (size_t)cap.get(CAP_PROP_FRAME_COUNT));
+        vector<int> positions { count / 2, 0, 1, count - 1, count, count + 100, -1, -100 };
+        for (const auto &pos : positions)
         {
-//            EXPECT_FALSE(res); // TODO: backend clamps invalid value to valid range, actual result is 'true'
-        }
-        else
-        {
-            EXPECT_TRUE(res);
-            EXPECT_GE(1., cap.get(CAP_PROP_POS_AVI_RATIO));
-            EXPECT_NEAR((double)pos / (count - 1),  cap.get(CAP_PROP_POS_AVI_RATIO), 1e-2);
-            EXPECT_EQ(pos, static_cast<decltype(pos)>(cap.get(CAP_PROP_POS_FRAMES)));
-            EXPECT_TRUE(cap.read(img));
-            EXPECT_MAT_N_DIFF(img, col.getFrame(col.first_idx + pos), 0);
+            Mat img;
+            const bool res = cap.set(CAP_PROP_POS_FRAMES, pos);
+            if (pos >= count || pos < 0) // invalid position
+            {
+//                EXPECT_FALSE(res); // TODO: backend clamps invalid value to valid range, actual result is 'true'
+            }
+            else
+            {
+                EXPECT_TRUE(res);
+                EXPECT_GE(1., cap.get(CAP_PROP_POS_AVI_RATIO));
+                EXPECT_NEAR((double)pos / (count - 1),  cap.get(CAP_PROP_POS_AVI_RATIO), 1e-2);
+                EXPECT_EQ(pos, static_cast<decltype(pos)>(cap.get(CAP_PROP_POS_FRAMES)));
+                EXPECT_TRUE(cap.read(img));
+                EXPECT_MAT_N_DIFF(img, col.getFrame(col.first_idx + pos), 0);
+            }
         }
     }
 }
