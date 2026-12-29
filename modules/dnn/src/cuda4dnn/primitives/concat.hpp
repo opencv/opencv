@@ -66,16 +66,14 @@ namespace cv { namespace dnn { namespace cuda4dnn {
             }
             else
             {
-                std::size_t output_axis_offset = 0;
+                std::vector<csl::TensorView<T>> views;
                 for (int i = 0; i < inputs.size(); i++)
                 {
                     auto input_wrapper = inputs[i].dynamicCast<wrapper_type>();
-                    auto input = input_wrapper->getView();
-
-                    kernels::concat(stream, output, output_axis_offset, input, concat_axis);
-
-                    output_axis_offset += input.get_axis_size(concat_axis);
+                    if (input_wrapper->getShape().total() != 0)
+                        views.push_back(input_wrapper->getView());
                 }
+                kernels::concat<T>(stream, output, concat_axis, views);
             }
         }
 
@@ -93,6 +91,7 @@ namespace cv { namespace dnn { namespace cuda4dnn {
             if (zero_padding)
                 kernels::fill<T>(stream, output, 0.0);
 
+            std::vector<csl::TensorView<T>> views;
             std::size_t output_axis_offset = 0;
             for (size_t i = 0; i < inputs.size(); i++)
             {
@@ -112,10 +111,12 @@ namespace cv { namespace dnn { namespace cuda4dnn {
                 }
                 else
                 {
-                    kernels::concat(stream, output, output_axis_offset, input, concat_axis);
+                    views.push_back(input);
                 }
                 output_axis_offset += input.get_axis_size(concat_axis);
             }
+            if (!zero_padding)
+                kernels::concat<T>(stream, output, concat_axis, views);
         }
 
     private:

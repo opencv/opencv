@@ -1215,6 +1215,114 @@ INSTANTIATE_TEST_CASE_P(Layer_Test_Backends, Concat, testing::Combine(
                dnnBackendsAndTargets()
 ));
 
+// On CUDA one kernel copies up to 64 inputs. It copies 4, 2 or 1 elements at once, whatever the size of each input allows.
+typedef TestWithParam<tuple<std::vector<int>, int, tuple<Backend, Target> > > ConcatManyInputs;
+TEST_P(ConcatManyInputs, Accuracy)
+{
+    const std::vector<int> lengths = get<0>(GetParam());
+    const int axis = get<1>(GetParam());
+    const Backend backendId = get<0>(get<2>(GetParam()));
+    const Target targetId = get<1>(get<2>(GetParam()));
+    if (backendId == DNN_BACKEND_OPENCV && targetId != DNN_TARGET_CPU)
+        throw SkipTestException("CPU and CUDA only");
+
+    Net net;
+    LayerParams lp;
+    lp.type = "Concat";
+    lp.name = "testLayer";
+    lp.set("axis", axis);
+    const int id = net.addLayerToPrev(lp.name, lp.type, lp);
+    std::vector<Mat> inputs(lengths.size());
+    std::vector<String> names(lengths.size());
+    for (int i = 0; i < (int)lengths.size(); i++)
+    {
+        std::vector<int> shape = {2, 3, 5, 4};
+        shape[axis] = lengths[i];
+        inputs[i].create(shape, CV_32F);
+        randu(inputs[i], -1.0f, 1.0f);
+        names[i] = format("input%d", i);
+        if (i > 0)
+            net.connect(0, i, id, i);
+    }
+    net.setInputsNames(names);
+    for (size_t i = 0; i < names.size(); i++)
+        net.setInput(inputs[i], names[i]);
+    net.enableFusion(false);  // fusion can remove the layer
+    net.setPreferableBackend(backendId);
+    net.setPreferableTarget(targetId);
+
+    double l1, lInf;
+    DNNTestLayer::getDefaultThresholds(backendId, targetId, &l1, &lInf);
+    Mat ref;
+    cv::concat(inputs, axis, ref);
+    normAssert(ref, net.forward(), "", l1, lInf);
+    if (backendId == DNN_BACKEND_CUDA)
+    {
+        Ptr<dnn::Layer> l = net.getLayer(id);
+        EXPECT_TRUE(l->supportBackend(backendId));
+        EXPECT_EQ(targetId, l->preferableTarget);
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(Layer_Test_Backends, ConcatManyInputs, Combine(
+/*lengths*/ Values(std::vector<int>{7}, std::vector<int>{4, 1, 3, 4}, std::vector<int>(130, 4), std::vector<int>{2, 5000, 1}),
+/*axis*/    Values(0, 1, 3),
+            dnnBackendsAndTargets(false, false, true, false, true, false, false, false)
+));
+
+// Slices of lengths 1, 0 and 7 joined by Concat2 give the input again. No model has an empty input in the middle.
+typedef DNNTestLayer Concat2;
+TEST_P(Concat2, EmptyMiddleInput)
+{
+    if (backend != DNN_BACKEND_CUDA)
+        throw SkipTestException("CUDA-only test");
+    const EngineType engine = (EngineType)cv::utils::getConfigurationParameterSizeT("OPENCV_FORCE_DNN_ENGINE", ENGINE_AUTO);
+    if (engine == ENGINE_ORT || engine == ENGINE_OPENVINO)
+        throw SkipTestException("Needs the OpenCV graph engine");
+    Net net = readNetFromONNX(findDataFile("dnn/onnx/models/split_block_layout.onnx"), ENGINE_OPENCV);
+    Ptr<Graph> graph = net.getMainGraph();
+
+    graph->setProg({});  // only the input of the model is used
+    const auto append = [&](const std::string& type, LayerParams& lp, const std::vector<Arg>& inputs)
+    {
+        lp.type = type;
+        lp.name = format("%s%d", type.c_str(), (int)graph->prog().size());
+        Ptr<LayerInfo> op = LayerFactory::createLayerInstance(type, lp);
+        op->inputs = inputs;
+        op->netimpl = net.getImpl();
+        return graph->append(op, "out_" + lp.name);
+    };
+    const int axis = 1, bounds[] = {0, 1, 1, 8};
+    std::vector<Arg> slices;
+    for (int i = 0; i < 3; i++)
+    {
+        LayerParams lp;
+        lp.set("axes", DictValue::arrayInt(&axis, 1));
+        lp.set("starts", DictValue::arrayInt(&bounds[i], 1));
+        lp.set("ends", DictValue::arrayInt(&bounds[i + 1], 1));
+        slices.push_back(append("Slice2", lp, {graph->inputs()[0]}));
+    }
+    LayerParams lp;
+    lp.set("axis", axis);
+    graph->setOutputs({append("Concat2", lp, slices)});
+
+    net.setPreferableBackend(backend);
+    net.setPreferableTarget(target);
+    Mat input({2, 8, 10, 12}, CV_32F);
+    randu(input, -1.0f, 1.0f);
+    net.setInput(input);
+    normAssert(input, net.forward(), "", default_l1, default_lInf);
+    for (size_t i = 0; i < graph->prog().size(); i++)
+    {
+        if (graph->prog()[i]->type == "Concat2")
+        {
+            EXPECT_EQ(backend, graph->opBackend((int)i));
+        }
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(Layer_Test_Backends, Concat2, dnnBackendsAndTargets(false, false, true, false, true, false, false, false));
+
 ////////////////////////////////////////////////////////////////////////////////
 // Element-wise layers
 ////////////////////////////////////////////////////////////////////////////////
