@@ -1117,6 +1117,122 @@ TEST(Fusion, ChannelSliceConstantUnalignedStaysPlain)
     EXPECT_EQ(3, fusedCount(net, "TransformLayout"));
 }
 
+TEST(Fusion, TransformLayoutRejectsLowRankInput)
+{
+    const std::string models[] = {
+        _tf("models/convolution.onnx"),
+        _tf("conformance/node/test_maxpool_2d_default/model.onnx"),
+    };
+    const MatShape validShapes[] = {
+        MatShape{1, 3, 10, 10},
+        MatShape{1, 3, 4, 4},
+    };
+    const char* downstreamErr[] = {
+        "convInferShape",
+        "initPooling",
+    };
+    for (size_t i = 0; i < 2; ++i)
+    {
+        SCOPED_TRACE(models[i]);
+        Net net = readNetFromONNX(models[i], ENGINE_OPENCV);
+        for (const Mat& badInp : {
+                 Mat(MatShape::scalar(), CV_32F, Scalar(1.f)),
+                 Mat(MatShape{1}, CV_32F, Scalar(1.f)),
+                 Mat(MatShape{2}, CV_32F, Scalar(1.f)),
+                 Mat(MatShape{0}, CV_32F),
+             })
+        {
+            net.setInput(badInp);
+            CV_TEST_EXPECT_EXCEPTION_MESSAGE(net.forward(), "batch and channel dimensions");
+        }
+
+        Mat badBlock(MatShape{1, 8}, CV_32F, Scalar(1.f));
+        badBlock.size.layout = DATA_LAYOUT_BLOCK;
+        net.setInput(badBlock);
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(net.forward(), "batch and channel dimensions");
+
+        // Legal lower boundaries (rank-2 plain, rank-3 block) pass TransformLayout.
+        net.setInput(Mat(MatShape{1, 3}, CV_32F, Scalar(1.f)));
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(net.forward(), downstreamErr[i]);
+        Mat minBlock(MatShape{1, 1, 8}, CV_32F, Scalar(1.f));
+        minBlock.size.layout = DATA_LAYOUT_BLOCK;
+        minBlock.size.C = 3;
+        net.setInput(minBlock);
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(net.forward(), downstreamErr[i]);
+
+        std::vector<MatShape> inShapes, outShapes;
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(net.getLayerShapes(MatShape::scalar(), CV_32F, 0, inShapes, outShapes),
+                                         "batch and channel dimensions");
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(net.getLayerShapes(MatShape{2}, CV_32F, 0, inShapes, outShapes),
+                                         "batch and channel dimensions");
+
+        // Valid 4D control after rejected inputs must still succeed.
+        net.setInput(Mat(validShapes[i], CV_32F, Scalar(1.f)));
+        Mat out = net.forward();
+        EXPECT_EQ(4, out.dims);
+        EXPECT_LT(0, fusedCount(net, "TransformLayout"));
+    }
+}
+
+TEST(Fusion, TransformLayoutRejectsMissingInput)
+{
+    for (const std::string& model : {
+             _tf("models/convolution.onnx"),
+             _tf("conformance/node/test_maxpool_2d_default/model.onnx"),
+         })
+    {
+        SCOPED_TRACE(model);
+        Net net = readNetFromONNX(model, ENGINE_OPENCV);
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(net.forward(), "batch and channel dimensions");
+    }
+}
+
+TEST(Fusion, TransformLayoutRankCapacity)
+{
+    const std::string models[] = {
+        _tf("models/convolution.onnx"),
+        _tf("conformance/node/test_maxpool_2d_default/model.onnx"),
+    };
+    const MatShape validShapes[] = {
+        MatShape{1, 3, 10, 10},
+        MatShape{1, 3, 4, 4},
+    };
+    const int maxBlockDims[MatShape::MAX_DIMS] = {1, 1, 1, 1, 1, 1, 1, 1, 1, 8};
+    const MatShape maxBlockShape((size_t)MatShape::MAX_DIMS, maxBlockDims, DATA_LAYOUT_BLOCK, 1);
+
+    for (size_t i = 0; i < 2; ++i)
+    {
+        SCOPED_TRACE(models[i]);
+        Net net = readNetFromONNX(models[i], ENGINE_OPENCV);
+
+        // Rank-MAX_DIMS plain input would grow to MAX_DIMS + 1 in block layout and must be rejected.
+        net.setInput(Mat(MatShape(MatShape::MAX_DIMS, 1), CV_32F, Scalar(1.f)));
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(net.forward(), "maximum supported rank");
+
+        std::vector<MatShape> inShapes, outShapes;
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(
+            net.getLayerShapes(MatShape(MatShape::MAX_DIMS, 1), CV_32F, 0, inShapes, outShapes),
+            "maximum supported rank");
+
+        // Legal upper boundaries: rank-(MAX_DIMS - 1) plain -> rank-MAX_DIMS block,
+        // and rank-MAX_DIMS block -> rank-MAX_DIMS block both pass TransformLayout.
+        net.setInput(Mat(MatShape(MatShape::MAX_DIMS - 1, 1), CV_32F, Scalar(1.f)));
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(net.forward(), "convInferShape");
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(
+            net.getLayerShapes(MatShape(MatShape::MAX_DIMS - 1, 1), CV_32F, 0, inShapes, outShapes),
+            "convInferShape");
+
+        net.setInput(Mat(maxBlockShape, CV_32F, Scalar(1.f)));
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(net.forward(), "convInferShape");
+
+        // Valid 4D control after rejected inputs must still succeed.
+        net.setInput(Mat(validShapes[i], CV_32F, Scalar(1.f)));
+        Mat out = net.forward();
+        EXPECT_EQ(4, out.dims);
+        EXPECT_LT(0, fusedCount(net, "TransformLayout"));
+    }
+}
+
 // Same values as formula_weights() in opencv_extra's generate_onnx_models.py.
 static Mat formulaWeights(const std::vector<int>& shape, int salt = 1)
 {

@@ -28,6 +28,11 @@ static MatShape inferTransformLayoutShape(const MatShape& inpshape_,
         inpshape.layout = defaultLayout;
     }
 
+    const int minDims = inpshape.layout == DATA_LAYOUT_BLOCK ? 3 : 2;
+    CV_CheckGE(inpshape.dims, minDims, "TransformLayout: input must have at least batch and channel dimensions");
+    const int maxDims = (outlayout == DATA_LAYOUT_BLOCK && inpshape.layout != DATA_LAYOUT_BLOCK)
+                        ? (int)MatShape::MAX_DIMS - 1 : (int)MatShape::MAX_DIMS;
+    CV_CheckLE(inpshape.dims, maxDims, "TransformLayout: output shape exceeds maximum supported rank");
     return inpshape.toLayout(outlayout, C0);
 }
 
