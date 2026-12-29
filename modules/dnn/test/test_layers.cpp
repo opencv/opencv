@@ -5558,6 +5558,102 @@ TEST_P(Layer_Test_CropAndResize_Backends, BoxOutsideImage)
 
 INSTANTIATE_TEST_CASE_P(/*nothing*/, Layer_Test_CropAndResize_Backends, dnnBackendsAndTargets());
 
+static LayerParams correlationParams(int pad, int kernel, int max_displacement, int stride_1 = 1, int stride_2 = 1)
+{
+    LayerParams lp;
+    lp.type = "Correlation";
+    lp.name = "testCorrelation";
+    lp.set("pad", pad);
+    lp.set("kernel_size", kernel);
+    lp.set("max_displacement", max_displacement);
+    lp.set("stride_1", stride_1);
+    lp.set("stride_2", stride_2);
+    return lp;
+}
+
+TEST(Layer_Test_Correlation, Accuracy)
+{
+    LayerParams lp = correlationParams(1, 1, 1);
+    Net net;
+    int id = net.addLayer(lp.name, lp.type, lp);
+    net.connect(0, 0, id, 0);
+    net.connect(0, 1, id, 1);
+    net.setInputsNames({"input_0", "input_1"});
+    net.setInput(blobFromNPY(_tf("correlation.input_0.npy")), "input_0");
+    net.setInput(blobFromNPY(_tf("correlation.input_1.npy")), "input_1");
+    net.setPreferableBackend(DNN_BACKEND_OPENCV);
+    normAssert(blobFromNPY(_tf("correlation.npy")), net.forward());
+
+    // kernel_size = 3 on constant inputs without padding: every output is the mean of 0.5 * 0.5
+    lp = correlationParams(0, 3, 1);
+    std::vector<Mat> inputs(2, Mat(MatShape{1, 2, 7, 7}, CV_32F, Scalar(0.5))), outputs;
+    runLayer(LayerFactory::createLayerInstance(lp.type, lp), inputs, outputs);
+    normAssert(Mat(MatShape{1, 9, 3, 3}, CV_32F, Scalar(0.25)), outputs[0]);
+}
+
+TEST(Layer_Test_Correlation, InvalidParams)
+{
+    // {pad, kernel_size, max_displacement, stride_1, stride_2}
+    const int params[][5] = {
+        {-1, 1, 1, 1, 1}, {1, 2, 1, 1, 1}, {1, 0, 1, 1, 1}, {1, -3, 1, 1, 1},
+        {1, 1, -1, 1, 1}, {1, 1, 1, 0, 1}, {1, 1, 1, 1, 0}, {1, 1, 1, 1, -1},
+    };
+    for (const auto& p : params)
+    {
+        LayerParams lp = correlationParams(p[0], p[1], p[2], p[3], p[4]);
+        EXPECT_THROW(LayerFactory::createLayerInstance(lp.type, lp), cv::Exception)
+            << format("pad=%d kernel_size=%d max_displacement=%d stride_1=%d stride_2=%d", p[0], p[1], p[2], p[3], p[4]);
+    }
+}
+
+TEST(Layer_Test_Correlation, MemoryShapes)
+{
+    const struct
+    {
+        int pad, kernel, max_displacement, stride_1, stride_2;
+        MatShape input, output;  // empty output: the shape must be rejected
+    } cases[] = {
+        {1, 1, 1, 1, 1, MatShape{1, 1, 5, 5}, MatShape{1, 9, 5, 5}},
+        {2, 3, 2, 2, 2, MatShape{1, 1, 5, 5}, MatShape{1, 9, 2, 2}},
+        {0, 5, 1, 1, 1, MatShape{2, 3, 9, 8}, MatShape{2, 9, 3, 2}},
+        {0, 1, 0, 1, 1, MatShape{1, 1, 16777219, 1}, MatShape{1, 1, 16777219, 1}},  // above 2^24
+        {1, 1, 1, 1, 1, MatShape{1, 0, 5, 5}, MatShape()},
+        {INT_MAX, 1, 0, 1, 1, MatShape{1, 1, 5, 17}, MatShape()},
+        {0, 1, INT_MAX, 1, INT_MAX, MatShape{1, 1, 5, 5}, MatShape()},
+        {30000, 1, 30000, 1, 30000, MatShape{1, 1, 1, 1}, MatShape()},  // padded buffer above INT_MAX
+        {100, 1, 100, 1, 1, MatShape{1, 1, 1000, 1000}, MatShape()},    // output above INT_MAX
+    };
+    for (const auto& c : cases)
+    {
+        LayerParams lp = correlationParams(c.pad, c.kernel, c.max_displacement, c.stride_1, c.stride_2);
+        Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+        std::vector<MatShape> outputs, internals;
+        if (c.output.empty())
+        {
+            EXPECT_THROW(layer->getMemoryShapes({c.input, c.input}, 1, outputs, internals), cv::Exception) << c.input;
+            continue;
+        }
+        layer->getMemoryShapes({c.input, c.input}, 1, outputs, internals);
+        ASSERT_EQ(outputs.size(), (size_t)1);
+        EXPECT_EQ(outputs[0], c.output) << c.input;
+    }
+}
+
+TEST(Layer_Test_Correlation, InvalidInputs)
+{
+    LayerParams lp = correlationParams(1, 1, 1);
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    const MatShape shape0{1, 1, 5, 5};
+    std::vector<Mat> inputs, outputs;
+    for (const MatShape& shape1 : {MatShape{2, 1, 5, 5}, MatShape{1, 3, 5, 5}, MatShape{1, 1, 6, 5}, MatShape{1, 1, 5, 6}})
+    {
+        inputs = {Mat(shape0, CV_32F, Scalar(0.5)), Mat(shape1, CV_32F, Scalar(0.5))};
+        EXPECT_THROW(runLayer(layer, inputs, outputs), cv::Exception) << shape1;
+    }
+    inputs.assign(2, Mat(shape0, CV_8U, Scalar(1)));
+    EXPECT_THROW(runLayer(layer, inputs, outputs), cv::Exception) << "CV_8U";
+}
+
 
 TEST(Test_Compress, AllFalse_WithAxis)
 {
