@@ -28,12 +28,9 @@ QUnit.test('Detectors', function(assert) {
   orb.detect(image, kp);
   assert.equal(kp.size(), 68, 'ORB');
 
-  /* TODO: Fix test failure Expected: 7 Result: 0
-  bug: https://github.com/opencv/opencv/issues/25862
   let mser = new cv.MSER();
   mser.detect(image, kp);
   assert.equal(kp.size(), 7, 'MSER');
-  */
 
   let ffd = new cv.FastFeatureDetector();
   ffd.detect(image, kp);
