@@ -383,6 +383,12 @@ TEST_P(Test_ONNX_layers, DFT_opset20_default_axis)
     testONNXModels("dft_opset20_default_axis", npy, 0, 0, false, false);
 }
 
+// Opset 20 DFT with constant dft_length and axis initializers (covers 5.x getMemoryShapes const path).
+TEST_P(Test_ONNX_layers, DFT_opset20_const_length_axis)
+{
+    testONNXModels("dft_opset20_const_length_axis", npy, 0, 0, false, false);
+}
+
 TEST_P(Test_ONNX_layers, Convolution)
 {
     testONNXModels("convolution");
