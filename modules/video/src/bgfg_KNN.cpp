@@ -569,6 +569,7 @@ public:
             uchar* m_aModelIndexMid = m_aModelIndexMid0 + ncols*y;
             uchar* m_aModelIndexShort = m_aModelIndexShort0 + ncols*y;
             uchar* mask = dst->ptr(y);
+            const uchar* knownMask = knownForegroundMask.empty() ? nullptr : knownForegroundMask.ptr(y);
 
             for ( int x = 0; x < ncols; x++ )
             {
@@ -591,16 +592,12 @@ public:
                         m_nShortCounter,
                         include
                         );
-                // Check that foreground mask exists
-                if (!knownForegroundMask.empty()) {
-                    // If input mask states pixel is foreground
-                    if (knownForegroundMask.at<uchar>(y, x) > 0)
-                    {
-                        mask[x] = 255; // ensure output mask marks this pixel as FG
-                        data += nchannels;
-                        m_aModel += m_nN*3*ndata;
-                        continue;
-                    }
+                if (knownMask && knownMask[x])
+                {
+                    mask[x] = 255; // ensure output mask marks this pixel as FG
+                    data += nchannels;
+                    m_aModel += m_nN*3*ndata;
+                    continue;
                 }
                 switch (result)
                 {
