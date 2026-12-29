@@ -2,6 +2,7 @@ package org.opencv.test.aruco;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.opencv.test.OpenCVTestCase;
 import org.junit.Assert;
@@ -110,6 +111,47 @@ public class ArucoTest extends OpenCVTestCase {
         assertArrayEquals(new double[]{2*cellSize - 0.5, cellSize - 0.5}, charucoCorners.get(0,1), eps);
         assertArrayEquals(new double[]{cellSize - 0.5, 2*cellSize - 0.5}, charucoCorners.get(0,2), eps);
         assertArrayEquals(new double[]{2*cellSize - 0.5, 2*cellSize - 0.5}, charucoCorners.get(0,3), eps);
+    }
+
+    public void testInheritedConstructorAndQRCodeEncoderUnderGcPressure() throws InterruptedException {
+        final AtomicBoolean stop = new AtomicBoolean(false);
+        Thread gcThread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                while (!stop.get()) {
+                    System.gc();
+                    try {
+                        Thread.sleep(1);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+            }
+        });
+        gcThread.setDaemon(true);
+        gcThread.start();
+        try {
+            byte[] payload = "https://opencv.org/".getBytes();
+            for (int i = 0; i < 200; i++) {
+                // Exercises inherited constructor static helper super(create_CharucoBoard_0(...)).
+                CharucoBoard board = new CharucoBoard(
+                        new Size(3, 3), 1.f, 0.8f,
+                        Objdetect.getPredefinedDictionary(Objdetect.DICT_4X4_50),
+                        new Mat());
+                assertEquals(3.0, board.getChessboardSize().width, EPS);
+
+                // Exercises manual QRCodeEncoder.encode(byte[], Mat) reachability fencing.
+                Mat qr = new Mat();
+                QRCodeEncoder.create().encode(payload, qr);
+                assertFalse(qr.empty());
+                qr.release();
+            }
+        } finally {
+            stop.set(true);
+            gcThread.interrupt();
+            gcThread.join(1000);
+        }
     }
 
 }
