@@ -294,10 +294,15 @@ bool AVIReadContainer::parseIndex(uint32_t index_size, frame_list& in_frame_list
     index_end += index_size;
     bool result = false;
 
-    while(m_file_stream && (m_file_stream->tellg() < index_end))
+    while(*m_file_stream && (m_file_stream->tellg() < index_end))
     {
         AviIndex idx1;
         *m_file_stream >> idx1;
+
+        //a truncated index leaves idx1 partially written, so it must not
+        //become a frame offset and length
+        if(!*m_file_stream)
+            break;
 
         if(idx1.ckid == m_stream_id)
         {
@@ -325,10 +330,13 @@ bool AVIReadContainer::parseStrl(char stream_id, Codecs codec_)
     RiffChunk strh;
     *m_file_stream >> strh;
 
-    if(m_file_stream && strh.m_four_cc == STRH_CC)
+    if(*m_file_stream && strh.m_four_cc == STRH_CC)
     {
         AviStreamHeader strm_hdr;
         *m_file_stream >> strm_hdr;
+
+        if(!*m_file_stream)
+            return false;
 
         if (codec_ == MJPEG)
         {
@@ -382,7 +390,7 @@ bool AVIReadContainer::parseHdrlList(Codecs codec_)
     RiffChunk avih;
     *m_file_stream >> avih;
 
-    if(m_file_stream && avih.m_four_cc == AVIH_CC)
+    if(*m_file_stream && avih.m_four_cc == AVIH_CC)
     {
         uint64_t next_strl_list = m_file_stream->tellg();
         next_strl_list += avih.m_size;
@@ -390,7 +398,7 @@ bool AVIReadContainer::parseHdrlList(Codecs codec_)
         AviMainHeader avi_hdr;
         *m_file_stream >> avi_hdr;
 
-        if(m_file_stream)
+        if(*m_file_stream)
         {
             m_is_indx_present = ((avi_hdr.dwFlags & 0x10) != 0);
             uint32_t number_of_streams = avi_hdr.dwStreams;
@@ -405,7 +413,7 @@ bool AVIReadContainer::parseHdrlList(Codecs codec_)
                 RiffList strl_list;
                 *m_file_stream >> strl_list;
 
-                if( m_file_stream && strl_list.m_riff_or_list_cc == LIST_CC && strl_list.m_list_type_cc == STRL_CC )
+                if( *m_file_stream && strl_list.m_riff_or_list_cc == LIST_CC && strl_list.m_list_type_cc == STRL_CC )
                 {
                     next_strl_list = m_file_stream->tellg();
                     //RiffList::m_size includes fourCC field which we have already read
@@ -433,7 +441,7 @@ bool AVIReadContainer::parseAviWithFrameList(frame_list& in_frame_list, Codecs c
     RiffList hdrl_list;
     *m_file_stream >> hdrl_list;
 
-    if( m_file_stream && hdrl_list.m_riff_or_list_cc == LIST_CC && hdrl_list.m_list_type_cc == HDRL_CC )
+    if( *m_file_stream && hdrl_list.m_riff_or_list_cc == LIST_CC && hdrl_list.m_list_type_cc == HDRL_CC )
     {
         uint64_t next_list = m_file_stream->tellg();
         //RiffList::m_size includes fourCC field which we have already read
@@ -447,7 +455,7 @@ bool AVIReadContainer::parseAviWithFrameList(frame_list& in_frame_list, Codecs c
             *m_file_stream >> some_list;
 
             //an optional section INFO
-            if(m_file_stream && some_list.m_riff_or_list_cc == LIST_CC && some_list.m_list_type_cc == INFO_CC)
+            if(*m_file_stream && some_list.m_riff_or_list_cc == LIST_CC && some_list.m_list_type_cc == INFO_CC)
             {
                 next_list = m_file_stream->tellg();
                 //RiffList::m_size includes fourCC field which we have already read
@@ -462,7 +470,7 @@ bool AVIReadContainer::parseAviWithFrameList(frame_list& in_frame_list, Codecs c
             skipJunk(some_list);
 
             //we are expecting to find here movi list. Must present in avi
-            if(m_file_stream && some_list.m_riff_or_list_cc == LIST_CC && some_list.m_list_type_cc == MOVI_CC)
+            if(*m_file_stream && some_list.m_riff_or_list_cc == LIST_CC && some_list.m_list_type_cc == MOVI_CC)
             {
                 bool is_index_found = false;
 
@@ -481,7 +489,7 @@ bool AVIReadContainer::parseAviWithFrameList(frame_list& in_frame_list, Codecs c
                     RiffChunk index_chunk;
                     *m_file_stream >> index_chunk;
 
-                    if(m_file_stream && index_chunk.m_four_cc == IDX1_CC)
+                    if(*m_file_stream && index_chunk.m_four_cc == IDX1_CC)
                     {
                         is_index_found = parseIndex(index_chunk.m_size, in_frame_list);
                         //we are not going anywhere else
@@ -523,18 +531,24 @@ std::vector<char> AVIReadContainer::readFrame(frame_iterator it)
     RiffChunk chunk;
     *(m_file_stream) >> chunk;
 
+    std::vector<char> result;
+
+    //chunk.m_size sizes the frame buffer below, so a partially read header
+    //must not be used
+    if(!*m_file_stream)
+        return result;
+
     // Assertion added to prevent complaints from static analysis tools
     // as the chunk size is read from a file then used to allocate
     // memory. 64MB was chosen arbitrarily as an upper bound but it may
     // be useful to make it configurable.
     CV_Assert(chunk.m_size <= 67108864);
 
-    std::vector<char> result;
-
     result.reserve(chunk.m_size);
     result.resize(chunk.m_size);
 
-    m_file_stream->read(&(result[0]), chunk.m_size); // result.data() failed with MSVS2008
+    if(chunk.m_size > 0)
+        m_file_stream->read(&(result[0]), chunk.m_size); // result.data() failed with MSVS2008
 
     return result;
 }
@@ -569,7 +583,7 @@ bool AVIReadContainer::parseRiff(frame_list &m_mjpeg_frames_)
 
 void AVIReadContainer::printError(RiffList &list, uint32_t expected_fourcc)
 {
-    if(!m_file_stream)
+    if(!*m_file_stream)
     {
         fprintf(stderr, "Unexpected end of file while searching for %s list\n", fourccToString(expected_fourcc).c_str());
     }
@@ -585,7 +599,7 @@ void AVIReadContainer::printError(RiffList &list, uint32_t expected_fourcc)
 
 void AVIReadContainer::printError(RiffChunk &chunk, uint32_t expected_fourcc)
 {
-    if(!m_file_stream)
+    if(!*m_file_stream)
     {
         fprintf(stderr, "Unexpected end of file while searching for %s chunk\n", fourccToString(expected_fourcc).c_str());
     }

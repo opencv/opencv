@@ -85,4 +85,78 @@ TEST(videoio_builtin, read_write_avi)
     remove(filename.c_str());
 }
 
+TEST(videoio_builtin, truncated_avi_index)
+{
+    const String filename = cv::tempfile("test_truncated.avi");
+    const double fps = 100;
+    const Size sz(800, 600);
+    const size_t count = 10;
+    const uchar data[count] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 0xA};
+    const Codecs codec = MJPEG;
+    const size_t frames_written = 2;
+    {
+        AVIWriteContainer out;
+        ASSERT_TRUE(out.initContainer(filename, fps, sz, true));
+        ASSERT_TRUE(out.isOpenedStream());
+
+        out.startWriteAVI(1);
+        {
+            out.writeStreamHeader(codec); // starts LIST chunk
+            for (size_t i = 0; i < frames_written; ++i)
+            {
+                size_t chunkPointer = out.getStreamPos();
+                int avi_index = out.getAVIIndex(0, dc);
+                out.startWriteChunk(avi_index);
+                out.putStreamBytes(data, count);
+                size_t tempChunkPointer = out.getStreamPos();
+                size_t moviPointer = out.getMoviPointer();
+                out.pushFrameOffset(chunkPointer - moviPointer);
+                out.pushFrameSize(tempChunkPointer - chunkPointer - 8);
+                out.endWriteChunk();
+            }
+            out.endWriteChunk(); // ends LIST chunk
+        }
+        out.writeIndex(0, dc);
+        out.finishWriteAVI();
+    }
+
+    {
+        AVIReadContainer in;
+        in.initStream(filename);
+        frame_list frames;
+        ASSERT_TRUE(in.parseRiff(frames));
+        ASSERT_EQ(frames.size(), frames_written);
+    }
+
+    // Cut the last index entry short without shrinking the idx1 chunk, so its
+    // trailing length field is never read from the file.
+    std::vector<char> bytes;
+    {
+        FILE* f = fopen(filename.c_str(), "rb");
+        ASSERT_TRUE(f != NULL);
+        char buf[4096];
+        size_t read_size;
+        while ((read_size = fread(buf, 1, sizeof(buf), f)) > 0)
+            bytes.insert(bytes.end(), buf, buf + read_size);
+        fclose(f);
+    }
+    const size_t kMissingBytes = 4;
+    ASSERT_GT(bytes.size(), kMissingBytes);
+    {
+        FILE* f = fopen(filename.c_str(), "wb");
+        ASSERT_TRUE(f != NULL);
+        const size_t kept = bytes.size() - kMissingBytes;
+        EXPECT_EQ(fwrite(&bytes[0], 1, kept, f), kept);
+        fclose(f);
+    }
+
+    AVIReadContainer in;
+    in.initStream(filename);
+    frame_list frames;
+    in.parseRiff(frames);
+    EXPECT_EQ(frames.size(), frames_written - 1);
+
+    remove(filename.c_str());
+}
+
 }} // opencv_test::<anonymous>::
