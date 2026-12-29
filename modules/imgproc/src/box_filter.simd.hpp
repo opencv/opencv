@@ -958,10 +958,13 @@ struct ColumnSumOps<APPLY_SCALING, ushort, uchar>
             divScale = cvFloor(scalef);
             scalef -= divScale;
             divDelta = d/2;
-            if( scalef < 0.5 )
-                divDelta++;
-            else
-                divScale++;
+            if( scalef > 0 )
+            {
+                if( scalef < 0.5 )
+                    divDelta++;
+                else
+                    divScale++;
+            }
         }
     }
 

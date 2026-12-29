@@ -324,9 +324,16 @@ CV_GPU(Error_t) boxFilter(const unsigned char* src, size_t sstep, unsigned char*
     {
         const double scalef = (double)(1 << 23) / area;
         const unsigned ds = (unsigned)scalef;
-        const bool down = scalef - ds < 0.5;
-        t.divDelta = area / 2 + (down ? 1 : 0);
-        t.divScale = ds + (down ? 0 : 1);
+        const double rem = scalef - ds;
+        t.divDelta = area / 2;
+        t.divScale = ds;
+        if (rem > 0)
+        {
+            if (rem < 0.5)
+                t.divDelta++;
+            else
+                t.divScale++;
+        }
     }
     const size_t sharedBytes = boxFilterTileBytes(depth, cn, kh);
     switch (depth)
