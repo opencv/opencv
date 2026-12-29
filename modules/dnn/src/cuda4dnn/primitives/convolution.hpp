@@ -350,7 +350,7 @@ namespace cv { namespace dnn { namespace cuda4dnn {
             if (!transformed_shape.empty())
             {
                 auto& shape = transformed_shape;
-                auto sz = std::accumulate(std::begin(shape), std::end(shape), 1, std::multiplies<std::size_t>());
+                auto sz = std::accumulate(std::begin(shape), std::end(shape), std::size_t(1), std::multiplies<std::size_t>());
                 builder.require<T>(sz);
             }
 #if defined(HAVE_CUDNNJIT) && !defined(HAVE_CUDNN)
