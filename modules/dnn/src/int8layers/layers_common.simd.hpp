@@ -1693,5 +1693,104 @@ void fastGEMM1T( const int8_t* vec, const int8_t* weights,
 
 #endif // CV_RVV
 
+#if !defined(CV_CPU_OPTIMIZATION_DECLARATIONS_ONLY) && defined(CV_CPU_COMPILE_SVE)
+#include <arm_sve.h>
+
+static inline void fastGEMM1T_store_sve(const int32_t* acc, int n, const int* bias, const float* multiplier,
+                                        int* dst, int outZp)
+{
+    for (int j = 0; j < n; j += (int)svcntw())
+    {
+        svbool_t pg = svwhilelt_b32_s32(j, n);
+        svint32_t s = svadd_s32_z(pg, svld1_s32(pg, acc + j), svld1_s32(pg, bias + j));
+        svfloat32_t f = svmul_f32_z(pg, svcvt_f32_s32_z(pg, s), svld1_f32(pg, multiplier + j));
+        svint32_t out = svadd_s32_z(pg, svdup_s32(outZp), svcvt_s32_f32_z(pg, svrintn_f32_z(pg, f)));
+        out = svmin_s32_z(pg, svmax_s32_z(pg, out, svdup_s32(-128)), svdup_s32(127));
+        svst1_s32(pg, dst + j, out);
+    }
+}
+
+void fastGEMM1T( const int8_t* vec, const int8_t* weights,
+                 size_t wstep, const int* bias, const float* multiplier,
+                 int* dst, int nvecs, int vecsize, int outZp ){
+    int i = 0;
+    int vector_length = svcntb();
+
+    for(; i <= nvecs-8; i += 8){
+        int32_t acc_arr[8];
+        const int8_t* wptr = weights + i*wstep;
+        svint32_t vs0 = svdup_n_s32(0), vs1 = vs0,
+                 vs2 = vs0, vs3 = vs0,
+                 vs4 = vs0, vs5 = vs0,
+                 vs6 = vs0, vs7 = vs0;
+
+        for(int k = 0; k < vecsize; k += vector_length){
+            svbool_t enable_predicate = svwhilelt_b8_s32(k, vecsize);
+            svint8_t v = svld1_s8(enable_predicate, vec + k);
+
+            vs0 = svdot_s32( vs0, v, svld1_s8(enable_predicate, wptr + k));
+            vs1 = svdot_s32( vs1, v, svld1_s8(enable_predicate, wptr + wstep + k));
+            vs2 = svdot_s32( vs2, v, svld1_s8(enable_predicate, wptr + wstep * 2 + k));
+            vs3 = svdot_s32( vs3, v, svld1_s8(enable_predicate, wptr + wstep * 3 + k));
+            vs4 = svdot_s32( vs4, v, svld1_s8(enable_predicate, wptr + wstep * 4 + k));
+            vs5 = svdot_s32( vs5, v, svld1_s8(enable_predicate, wptr + wstep * 5 + k));
+            vs6 = svdot_s32( vs6, v, svld1_s8(enable_predicate, wptr + wstep * 6 + k));
+            vs7 = svdot_s32( vs7, v, svld1_s8(enable_predicate, wptr + wstep * 7 + k));
+        }
+        acc_arr[0] = svaddv_s32(svptrue_b32(), vs0);
+        acc_arr[1] = svaddv_s32(svptrue_b32(), vs1);
+        acc_arr[2] = svaddv_s32(svptrue_b32(), vs2);
+        acc_arr[3] = svaddv_s32(svptrue_b32(), vs3);
+        acc_arr[4] = svaddv_s32(svptrue_b32(), vs4);
+        acc_arr[5] = svaddv_s32(svptrue_b32(), vs5);
+        acc_arr[6] = svaddv_s32(svptrue_b32(), vs6);
+        acc_arr[7] = svaddv_s32(svptrue_b32(), vs7);
+
+        fastGEMM1T_store_sve(acc_arr, 8, bias + i, multiplier + i, dst + i, outZp);
+    }
+
+    for(; i <= nvecs-4; i += 4){
+        int32_t acc_arr[4];
+        const int8_t* wptr = weights + i*wstep;
+        svint32_t vs0 = svdup_n_s32(0), vs1 = vs0, vs2 = vs0, vs3 = vs0;
+
+        for(int k = 0; k < vecsize; k += vector_length){
+            svbool_t enable_predicate = svwhilelt_b8_s32(k, vecsize);
+            svint8_t v = svld1_s8(enable_predicate, vec + k);
+
+            vs0 = svdot_s32( vs0, v, svld1_s8(enable_predicate, wptr + k));
+            vs1 = svdot_s32( vs1, v, svld1_s8(enable_predicate, wptr + wstep + k));
+            vs2 = svdot_s32( vs2, v, svld1_s8(enable_predicate, wptr + wstep * 2 + k));
+            vs3 = svdot_s32( vs3, v, svld1_s8(enable_predicate, wptr + wstep * 3 + k));
+        }
+        acc_arr[0] = svaddv_s32(svptrue_b32(), vs0);
+        acc_arr[1] = svaddv_s32(svptrue_b32(), vs1);
+        acc_arr[2] = svaddv_s32(svptrue_b32(), vs2);
+        acc_arr[3] = svaddv_s32(svptrue_b32(), vs3);
+
+        fastGEMM1T_store_sve(acc_arr, 4, bias + i, multiplier + i, dst + i, outZp);
+    }
+
+    for(; i < nvecs; i++){
+
+        const int8_t* wptr = weights + i * wstep;
+        svint32_t vs0 = svdup_n_s32(0);
+
+        for(int k = 0; k < vecsize; k += vector_length){
+            svbool_t enable_predicate = svwhilelt_b8_s32(k, vecsize);
+            svint8_t v = svld1_s8(enable_predicate, vec + k);
+            svint8_t wt = svld1_s8(enable_predicate, wptr + k);
+            vs0 = svdot_s32(vs0, v, wt);
+        }
+        int32_t acc_result =  svaddv_s32(svptrue_b32(), vs0);
+        acc_result = outZp + (int) std::round((acc_result + bias[i]) * multiplier[i]);
+        dst[i] = std::max(-128, std::min(127, acc_result));
+    }
+
+}
+
+
+#endif
+
 CV_CPU_OPTIMIZATION_NAMESPACE_END
 }} // namespace
