@@ -2217,8 +2217,8 @@ INSTANTIATE_TEST_CASE_P(WidePixels, Imgproc_WarpLinear_ChannelParity, testing::C
 
 typedef testing::TestWithParam<int> Imgproc_WarpLinear_Large;
 
-// Images of 32 MiB and more from one source row or column are written around the cache by
-// several threads.
+// Images of 32 MiB and more from one source row or column, with several threads. On AArch64
+// with GCC or Clang, pixels of 32 and more channels are then written around the cache.
 TEST_P(Imgproc_WarpLinear_Large, large_from_one_row_or_column)
 {
     const int cn = GetParam();

@@ -7793,7 +7793,8 @@ static inline bool warpRowsAreFlat(int dstrows, int dstcols, const float M[9], i
 // same operations as the C1/C3/C4 kernels above, so that a channel gets the same value
 // in every layout. BORDER_REPLICATE has its own instantiation: clamping the coordinates in the
 // shared one makes the compiler slow down the pixel loop of every other border. 2 channels
-// have their own instantiations too: in a shared one their code makes the compiler slow down the other counts.
+// have their own instantiations too: in a shared one their code makes the compiler slow down
+// the other counts.
 // The same for shared_taps, float32 pixels of 32 and more channels from one source row or column.
 template<bool replicate, typename T, bool two_channels, bool shared_taps = false>
 void warpLinearGeneric(const T *src, size_t srcstep, int srcrows, int srccols,
