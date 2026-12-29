@@ -93,10 +93,10 @@ public:
         writeScalar( key, fs::doubleToString( buf, sizeof(buf), value, true ));
     }
 
-    void write(const char* key, const char* str, bool quote)
+    void write(const char* key, const char* str, bool /*quote*/)
     {
         char buf[CV_FS_MAX_LEN*6+16];
-        char* data = (char*)str;
+        char* data = buf;
         int i, len;
 
         if( !str )
@@ -106,44 +106,38 @@ public:
         if( len > CV_FS_MAX_LEN )
             CV_Error( cv::Error::StsBadArg, "The written string is too long" );
 
-        if( quote || len == 0 || str[0] != str[len-1] || (str[0] != '\"' && str[0] != '\'') )
+        *data++ = '\"';
+        for( i = 0; i < len; i++ )
         {
-            int need_quote = 1;
-            data = buf;
-            *data++ = '\"';
-            for( i = 0; i < len; i++ )
+            char c = str[i];
+            const unsigned char byte = static_cast<unsigned char>(c);
+
+            switch ( c )
             {
-                char c = str[i];
-                const unsigned char byte = static_cast<unsigned char>(c);
-
-                switch ( c )
+            case '\\':
+            case '\"': { *data++ = '\\'; *data++ = c;   break; }
+            case '\n': { *data++ = '\\'; *data++ = 'n'; break; }
+            case '\r': { *data++ = '\\'; *data++ = 'r'; break; }
+            case '\t': { *data++ = '\\'; *data++ = 't'; break; }
+            case '\b': { *data++ = '\\'; *data++ = 'b'; break; }
+            case '\f': { *data++ = '\\'; *data++ = 'f'; break; }
+            default  :
+                if (byte < 0x20)
                 {
-                case '\\':
-                case '\"': { *data++ = '\\'; *data++ = c;   break; }
-                case '\n': { *data++ = '\\'; *data++ = 'n'; break; }
-                case '\r': { *data++ = '\\'; *data++ = 'r'; break; }
-                case '\t': { *data++ = '\\'; *data++ = 't'; break; }
-                case '\b': { *data++ = '\\'; *data++ = 'b'; break; }
-                case '\f': { *data++ = '\\'; *data++ = 'f'; break; }
-                default  :
-                    if (byte < 0x20)
-                    {
-                        static const char hex[] = "0123456789abcdef";
-                        *data++ = '\\'; *data++ = 'u'; *data++ = '0'; *data++ = '0';
-                        *data++ = hex[byte >> 4]; *data++ = hex[byte & 0xf];
-                    }
-                    else
-                        *data++ = c;
-                    break;
+                    static const char hex[] = "0123456789abcdef";
+                    *data++ = '\\'; *data++ = 'u'; *data++ = '0'; *data++ = '0';
+                    *data++ = hex[byte >> 4]; *data++ = hex[byte & 0xf];
                 }
+                else
+                    *data++ = c;
+                break;
             }
-
-            *data++ = '\"';
-            *data++ = '\0';
-            data = buf + !need_quote;
         }
 
-        writeScalar( key, data);
+        *data++ = '\"';
+        *data++ = '\0';
+
+        writeScalar( key, buf );
     }
 
     void writeScalar(const char* key, const char* data)

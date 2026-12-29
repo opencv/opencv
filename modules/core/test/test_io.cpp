@@ -2915,6 +2915,40 @@ TEST(Core_InputOutput, filestorage_yaml_bool_like_strings_roundtrip)
     }
 }
 
+TEST(Core_InputOutput, filestorage_quoted_strings_roundtrip)
+{
+    // Quotes at both ends of a string belong to its text, so they have to be escaped like any other quote.
+    const std::string values[] = {
+        "\"", "'", "\"\"", "''", "\"a\"", "'a'", "\"Hamlet\" and \"Macbeth\"", "'it's'", "\"a\\\"",
+        "\"a", "a\"", "a\"b", "it's", "plain", "two words", "", "12", "<a & b>"
+    };
+
+    for (const char* ext : { ".yml", ".json", ".xml" })
+    {
+        for (const std::string& value : values)
+        {
+            SCOPED_TRACE(std::string(ext) + " value=[" + value + "]");
+
+            FileStorage writer(ext, FileStorage::WRITE | FileStorage::MEMORY);
+            writer << "str" << value;
+            writer << "seq" << "[" << value << value << "]";
+            writer << "after" << 7;
+            const std::string text = writer.releaseAndGetString();
+
+            FileStorage reader;
+            EXPECT_NO_THROW(reader.open(text, FileStorage::READ | FileStorage::MEMORY)) << text;
+            if (!reader.isOpened())
+                continue;
+            EXPECT_TRUE(reader["str"].isString());
+            EXPECT_EQ(value, (std::string)reader["str"]);
+            ASSERT_EQ(2u, reader["seq"].size());
+            EXPECT_EQ(value, (std::string)reader["seq"][0]);
+            EXPECT_EQ(value, (std::string)reader["seq"][1]);
+            EXPECT_EQ(7, (int)reader["after"]);
+        }
+    }
+}
+
 TEST(Core_InputOutput, filestorage_64s_real_values)
 {
     const char* texts[] = {
