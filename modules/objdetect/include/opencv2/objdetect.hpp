@@ -537,10 +537,10 @@ CV_EXPORTS_W void drawChessboardCorners( InputOutputArray image, Size patternSiz
 struct CV_EXPORTS_W_SIMPLE CirclesGridFinderParameters
 {
     CV_WRAP CirclesGridFinderParameters();
-    CV_PROP_RW cv::Size2f densityNeighborhoodSize;
+    CV_PROP_RW cv::Size2f densityNeighborhoodSize; //!< Smallest window of the grid vector density filter. It grows to 0.2 of the median vector length.
     CV_PROP_RW float minDensity;
     CV_PROP_RW int kmeansAttempts;
-    CV_PROP_RW int minDistanceToAddKeypoint;
+    CV_PROP_RW int minDistanceToAddKeypoint; //!< Smallest snap radius when a row or column is added. It grows to a quarter of the grid step.
     CV_PROP_RW int keypointScale;
     CV_PROP_RW float minGraphConfidence;
     CV_PROP_RW float vertexGain;

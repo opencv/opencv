@@ -150,7 +150,7 @@ private:
   void addHolesByGraph(const std::vector<Graph> &basisGraphs, bool addRow, Point2f basisVec);
 
   size_t findNearestKeypoint(Point2f pt) const;
-  void addPoint(Point2f pt, std::vector<size_t> &points);
+  void addPoint(Point2f pt, std::vector<size_t> &points, float maxDistance);
   void findCandidateLine(std::vector<size_t> &line, size_t seedLineIdx, bool addRow, Point2f basisVec, std::vector<
       size_t> &seeds);
   void findCandidateHoles(std::vector<size_t> &above, std::vector<size_t> &below, bool addRow, Point2f basisVec,

@@ -913,6 +913,27 @@ TEST_P(Calib3d_CirclesGrid_RNG_Symmetric, synthetic)
 INSTANTIATE_TEST_CASE_P(/**/, Calib3d_CirclesGrid_RNG_Symmetric,
                         testing::Values(Size(4, 4), Size(6, 5), Size(8, 6), Size(10, 8)));
 
+// Asymmetric grid centers are in pattern order when one homography maps the pattern layout onto them.
+// A scrambled or mirrored order cannot be fitted, because odd rows are shifted by half a step.
+static double asymmetricGridOrderError(const std::vector<Point2f>& centers, Size patternSize)
+{
+    std::vector<Point2f> layout;
+    for (int row = 0; row < patternSize.height; row++)
+        for (int col = 0; col < patternSize.width; col++)
+            layout.push_back(Point2f(float(2 * col + row % 2), float(row)));
+
+    Mat homography = findHomography(layout, centers);
+    if (homography.empty())
+        return std::numeric_limits<double>::max();
+
+    std::vector<Point2f> projected;
+    perspectiveTransform(layout, projected, homography);
+    double maxError = 0;
+    for (size_t i = 0; i < centers.size(); i++)
+        maxError = std::max(maxError, cv::norm(projected[i] - centers[i]));
+    return maxError;
+}
+
 typedef testing::TestWithParam<Size> Calib3d_CirclesGrid_RNG_Asymmetric;
 
 TEST_P(Calib3d_CirclesGrid_RNG_Asymmetric, synthetic)
@@ -936,10 +957,34 @@ TEST_P(Calib3d_CirclesGrid_RNG_Asymmetric, synthetic)
         EXPECT_TRUE(matched) << "Detected center " << c << " does not match any input point "
                              << "for grid " << gridSize.width << "x" << gridSize.height;
     }
+    EXPECT_LT(asymmetricGridOrderError(centers, gridSize), 1.0)
+        << "Centers of grid " << gridSize.width << "x" << gridSize.height << " are not in pattern order";
 }
 
 INSTANTIATE_TEST_CASE_P(/**/, Calib3d_CirclesGrid_RNG_Asymmetric,
                         testing::Values(Size(4, 6), Size(5, 8)));
+
+static void checkAsymmetricGridImage(const string& fileName, Size patternSize)
+{
+    const string path = cvtest::findDataFile("cameracalibration/asymmetric_circles/" + fileName);
+    const Mat image = imread(path);
+    ASSERT_FALSE(image.empty()) << "Can't read image: " << path;
+
+    std::vector<Point2f> centers;
+    ASSERT_TRUE(findCirclesGrid(image, patternSize, centers, CALIB_CB_ASYMMETRIC_GRID));
+    ASSERT_EQ((size_t)patternSize.area(), centers.size());
+    EXPECT_LT(asymmetricGridOrderError(centers, patternSize), 1.0) << "Centers are not in pattern order";
+}
+
+TEST(Calib3d_AsymmetricCirclesPatternDetector, issue_24971_even_rows)
+{
+    checkAsymmetricGridImage("acircles_24971_flat.png", Size(3, 6));
+}
+
+TEST(Calib3d_AsymmetricCirclesPatternDetector, issue_24971_perspective)
+{
+    checkAsymmetricGridImage("acircles_24971_perspective.png", Size(3, 6));
+}
 
 TEST(Calib3d_CornerOrdering, issue_26830) {
     const cv::String dataDir = string(TS::ptr()->get_data_path()) + "cameracalibration/";
