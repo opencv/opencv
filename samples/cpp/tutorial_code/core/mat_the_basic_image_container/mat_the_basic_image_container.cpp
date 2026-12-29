@@ -71,6 +71,18 @@ int main(int,char**)
     randu(R, Scalar::all(0), Scalar::all(255));
     //! [random]
 
+    // 0D and 1D matrices
+    //! [mat-0d-1d]
+    // 0D Mat (scalar): dims == 0, total() == 1
+    Mat S(MatShape::scalar(), CV_32F);
+    S.at<float>() = 3.14f;
+
+    // 1D Mat with five elements: dims == 1, total() == 5
+    Mat V = Mat::ones(MatShape{5}, CV_32F);
+    for (int i = 0; i < (int)V.total(); i++)
+        V.at<float>(i) = (float)i;
+    //! [mat-0d-1d]
+
     // Demonstrate the output formatting options
     //! [out-default]
     cout << "R (default) = " << endl <<        R           << endl << endl;
