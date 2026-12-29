@@ -73,7 +73,7 @@ size_t HdrDecoder::signatureLength() const
 
 bool  HdrDecoder::readHeader()
 {
-    file = fopen(m_filename.c_str(), "rb");
+    file = utils::fs::openFile(m_filename.c_str(), "rb");
     if(!file) {
         return false;
     }
@@ -186,7 +186,7 @@ bool HdrEncoder::write( const Mat& input_img, const std::vector<int>& params )
     }
     CV_Check(compression, compression == IMWRITE_HDR_COMPRESSION_NONE || compression == IMWRITE_HDR_COMPRESSION_RLE, "");
 
-    FILE *fout = fopen(m_filename.c_str(), "wb");
+    FILE *fout = utils::fs::openFile(m_filename.c_str(), "wb");
     if(!fout) {
         return false;
     }

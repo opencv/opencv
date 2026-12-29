@@ -7,7 +7,6 @@
 #ifdef HAVE_AVIF
 
 #include <avif/avif.h>
-#include <fstream>
 #include <memory>
 
 #include <opencv2/core/utils/configuration.private.hpp>
@@ -27,6 +26,41 @@
 
 namespace cv {
 namespace {
+
+#if defined(_WIN32) && OPENCV_HAVE_FILESYSTEM_SUPPORT
+// libavif's file reader only accepts a narrow name. Give it a seekable
+// stream instead, keeping just the last requested range alive between reads.
+struct AvifWideFile : avifIO {
+  std::unique_ptr<FILE, decltype(&fclose)> file;
+  std::unique_ptr<uint8_t, decltype(&avifFree)> buffer{nullptr, avifFree};
+  size_t capacity = 0;
+
+  explicit AvifWideFile(const wchar_t* path)
+      : avifIO{}, file(_wfopen(path, L"rb"), fclose) {
+    destroy = [](avifIO* io) { delete static_cast<AvifWideFile*>(io); };
+    read = readRange;
+  }
+
+  static avifResult readRange(avifIO* io, uint32_t flags, uint64_t offset,
+                              size_t size, avifROData* out) {
+    auto* reader = static_cast<AvifWideFile*>(io);
+    FILE* f = reader->file.get();
+    if (flags || offset > io->sizeHint || _fseeki64(f, (int64_t)offset, SEEK_SET))
+      return AVIF_RESULT_IO_ERROR;
+    size = (size_t)std::min<uint64_t>(size, io->sizeHint - offset);
+    if (size > reader->capacity) {
+      reader->buffer.reset(static_cast<uint8_t*>(avifAlloc(size)));
+      reader->capacity = reader->buffer ? size : 0;
+      if (!reader->buffer) return AVIF_RESULT_IO_ERROR;
+    }
+    if (size && fread(reader->buffer.get(), 1, size, f) != size)
+      return AVIF_RESULT_IO_ERROR;
+    out->data = reader->buffer.get();
+    out->size = size;
+    return AVIF_RESULT_OK;
+  }
+};
+#endif
 
 static bool isSupportedBitDepth16U(int requestDepth)
 {
@@ -241,15 +275,21 @@ bool AvifDecoder::readHeader() {
   if (!m_buf.empty()) {
     CV_Assert(m_buf.type() == CV_8UC1);
     CV_Assert(m_buf.rows == 1);
+    OPENCV_AVIF_CHECK_STATUS(
+        avifDecoderSetIOMemory(decoder_, m_buf.data, m_buf.total()), decoder_);
+#if defined(_WIN32) && OPENCV_HAVE_FILESYSTEM_SUPPORT
+  } else if (const wchar_t* path = utils::fs::Utf8PathScope::lookup(m_filename.c_str())) {
+    auto io = std::make_unique<AvifWideFile>(path);
+    if (!io->file || _fseeki64(io->file.get(), 0, SEEK_END)) return false;
+    const int64_t size = _ftelli64(io->file.get());
+    if (size <= 0) return false;
+    io->sizeHint = (uint64_t)size;
+    avifDecoderSetIO(decoder_, io.release());
+#endif
+  } else {
+    OPENCV_AVIF_CHECK_STATUS(
+        avifDecoderSetIOFile(decoder_, m_filename.c_str()), decoder_);
   }
-
-  OPENCV_AVIF_CHECK_STATUS(
-      m_buf.empty()
-          ? avifDecoderSetIOFile(decoder_, m_filename.c_str())
-          : avifDecoderSetIOMemory(
-                decoder_, reinterpret_cast<const uint8_t *>(m_buf.data),
-                m_buf.total()),
-      decoder_);
   OPENCV_AVIF_CHECK_STATUS(avifDecoderParse(decoder_), decoder_);
 
   if (!decoder_->image) {
@@ -494,8 +534,10 @@ bool AvifEncoder::writeanimation(const Animation& animation,
     m_buf->resize(output->size);
     std::memcpy(m_buf->data(), output->data, output->size);
   } else {
-    std::ofstream(m_filename, std::ofstream::binary)
-        .write(reinterpret_cast<char *>(output->data), output->size);
+    FILE* f = utils::fs::openFile(m_filename.c_str(), "wb");
+    if (!f) return false;
+    const size_t written = fwrite(output->data, 1, output->size, f);
+    if (fclose(f) || written != output->size) return false;
   }
 
   return (output->size > 0);

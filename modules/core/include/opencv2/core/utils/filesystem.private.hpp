@@ -5,6 +5,12 @@
 #ifndef OPENCV_UTILS_FILESYSTEM_PRIVATE_HPP
 #define OPENCV_UTILS_FILESYSTEM_PRIVATE_HPP
 
+#include <cerrno>
+#include <cstdio>
+#include <cstring>
+#include <cwchar>
+#include <string>
+
 // TODO Move to CMake?
 #ifndef OPENCV_HAVE_FILESYSTEM_SUPPORT
 #  if defined(__EMSCRIPTEN__) || defined(__native_client__)
@@ -27,6 +33,59 @@
 #    define OPENCV_HAVE_FILESYSTEM_SUPPORT 0
 #  endif
 #endif
+
+namespace cv { namespace utils { namespace fs {
+
+#if defined(_WIN32) && OPENCV_HAVE_FILESYSTEM_SUPPORT
+// Borrow the binding's UTF-8 name and its original wide spelling for one
+// synchronous call. Both buffers must outlive the scope.
+class CV_EXPORTS Utf8PathScope
+{
+public:
+    Utf8PathScope(const std::string& path, const wchar_t* wide);
+    Utf8PathScope(const std::string&&, const wchar_t*) = delete;
+    ~Utf8PathScope();
+    Utf8PathScope(const Utf8PathScope&) = delete;
+    Utf8PathScope& operator=(const Utf8PathScope&) = delete;
+
+    static const wchar_t* lookup(const char* path);
+
+private:
+    const char* path_;
+    const wchar_t* wide_;
+    Utf8PathScope* previous_;
+};
+#endif
+
+inline FILE* openFile(const char* path, const char* mode)
+{
+    if (!path || !*path || !mode || !*mode)
+    {
+        errno = EINVAL;
+        return nullptr;
+    }
+#if defined(_WIN32) && OPENCV_HAVE_FILESYSTEM_SUPPORT
+    if (const wchar_t* wpath = Utf8PathScope::lookup(path))
+        return _wfopen(wpath, std::wstring(mode, mode + std::strlen(mode)).c_str());
+#endif
+    return std::fopen(path, mode);
+}
+
+inline int removeFile(const char* path)
+{
+    if (!path || !*path)
+    {
+        errno = EINVAL;
+        return -1;
+    }
+#if defined(_WIN32) && OPENCV_HAVE_FILESYSTEM_SUPPORT
+    if (const wchar_t* wpath = Utf8PathScope::lookup(path))
+        return _wremove(wpath);
+#endif
+    return std::remove(path);
+}
+
+}}} // namespace
 
 #if OPENCV_HAVE_FILESYSTEM_SUPPORT
 namespace cv { namespace utils { namespace fs {

@@ -47,6 +47,9 @@
 #include <stdio.h>
 #include <limits.h>
 #include "grfmt_webp.hpp"
+#if defined(_WIN32) && OPENCV_HAVE_FILESYSTEM_SUPPORT
+#include <filesystem>
+#endif
 #include <opencv2/core/utils/logger.hpp>
 #include <opencv2/core/utils/configuration.private.hpp>
 #include <webp/decode.h>
@@ -118,7 +121,12 @@ bool WebPDecoder::readHeader()
     size_t header_size = 0;
     if (m_buf.empty())
     {
-        fs.open(m_filename.c_str(), std::ios::binary);
+#if defined(_WIN32) && OPENCV_HAVE_FILESYSTEM_SUPPORT
+        if (const wchar_t* path = utils::fs::Utf8PathScope::lookup(m_filename.c_str()))
+            fs.open(std::filesystem::path(path), std::ios::binary);
+        else
+#endif
+            fs.open(m_filename.c_str(), std::ios::binary);
         fs.seekg(0, std::ios::end);
         fs_size = safeCastToSizeT(fs.tellg(), "File is too large");
         fs.seekg(0, std::ios::beg);
@@ -590,7 +598,7 @@ bool WebPEncoder::write(const Mat& img, const std::vector<int>& params)
     }
     else
     {
-        FILE *fd = fopen(m_filename.c_str(), "wb");
+        FILE *fd = utils::fs::openFile(m_filename.c_str(), "wb");
         if (fd != NULL)
         {
             bytes_written = fwrite(out, sizeof(uint8_t), size, fd);
@@ -696,7 +704,7 @@ bool WebPEncoder::writeanimation(const Animation& animation, const std::vector<i
         }
         else
         {
-            FILE* fd = fopen(m_filename.c_str(), "wb");
+            FILE* fd = utils::fs::openFile(m_filename.c_str(), "wb");
             if (fd != NULL)
             {
                 bytes_written = fwrite(webp_data.bytes, sizeof(uint8_t), webp_data.size, fd);

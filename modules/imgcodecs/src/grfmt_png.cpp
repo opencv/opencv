@@ -277,7 +277,7 @@ bool  PngDecoder::readHeader()
         png_set_read_fn(m_png_ptr, this, readDataFromBuf );
     else
     {
-        m_f = fopen(m_filename.c_str(), "rb");
+        m_f = utils::fs::openFile(m_filename.c_str(), "rb");
         if (!m_f)
         {
             return false;
@@ -1035,7 +1035,7 @@ bool  PngEncoder::write( const Mat& img, const std::vector<int>& params )
                 }
                 else
                 {
-                    f = fopen( m_filename.c_str(), "wb" );
+                    f = utils::fs::openFile( m_filename.c_str(), "wb" );
                     if( f )
                         png_init_io( png_ptr, (png_FILE_p)f );
                 }
@@ -1800,7 +1800,7 @@ bool PngEncoder::writeanimation(const Animation& animation, const std::vector<in
         }
     }
 
-    if (m_buf || (m_f = fopen(m_filename.c_str(), "wb")) != 0)
+    if (m_buf || (m_f = utils::fs::openFile(m_filename.c_str(), "wb")) != 0)
     {
         unsigned char buf_IHDR[13];
         unsigned char buf_acTL[8];

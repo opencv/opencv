@@ -272,7 +272,7 @@ static ImageDecoder findDecoder( const String& filename ) {
     }
 
     /// Open the file
-    FILE* f= fopen( filename.c_str(), "rb" );
+    FILE* f = utils::fs::openFile( filename.c_str(), "rb" );
 
     /// in the event of a failure, return an empty image decoder
     if( !f ) {
@@ -1155,7 +1155,7 @@ static bool imwrite_( const String& filename, const std::vector<Mat>& img_vec,
 
         if (!code)
         {
-            FILE* f = fopen( filename.c_str(), "wb" );
+            FILE* f = utils::fs::openFile( filename.c_str(), "wb" );
             if ( !f )
             {
                 if (errno == EACCES)
@@ -1166,7 +1166,7 @@ static bool imwrite_( const String& filename, const std::vector<Mat>& img_vec,
             else
             {
                 fclose(f);
-                remove(filename.c_str());
+                utils::fs::removeFile(filename.c_str());
             }
         }
     }
@@ -1235,7 +1235,7 @@ static bool imwriteanimation_(const String& filename, const Animation& animation
 
         if (!code)
         {
-            FILE* f = fopen(filename.c_str(), "wb");
+            FILE* f = utils::fs::openFile(filename.c_str(), "wb");
             if (!f)
             {
                 if (errno == EACCES)
@@ -1246,7 +1246,7 @@ static bool imwriteanimation_(const String& filename, const Animation& animation
             else
             {
                 fclose(f);
-                remove(filename.c_str());
+                utils::fs::removeFile(filename.c_str());
             }
         }
     }

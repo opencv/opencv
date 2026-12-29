@@ -239,7 +239,7 @@ bool  JpegDecoder::readHeader()
         }
         else
         {
-            m_f = fopen( m_filename.c_str(), "rb" );
+            m_f = utils::fs::openFile( m_filename.c_str(), "rb" );
             if( m_f )
                 jpeg_stdio_src( &state->cinfo, m_f );
         }
@@ -656,7 +656,7 @@ bool JpegEncoder::write( const Mat& img, const std::vector<int>& params )
 
     if( !m_buf )
     {
-        fw.f = fopen( m_filename.c_str(), "wb" );
+        fw.f = utils::fs::openFile( m_filename.c_str(), "wb" );
         if( !fw.f )
             goto _exit_;
         jpeg_stdio_dest( &cinfo, fw.f );
