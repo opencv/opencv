@@ -1438,14 +1438,22 @@ void TFLiteImporter::parseTransposeConv(const Operator& op, const std::string& o
     CV_Assert(options);
     const int strideW = options->stride_w();
     const int strideH = options->stride_h();
+    CV_CheckGT(strideW, 0, "DNN/TFLite: TRANSPOSE_CONV stride_w must be positive");
+    CV_CheckGT(strideH, 0, "DNN/TFLite: TRANSPOSE_CONV stride_h must be positive");
     layerParams.set("stride_w", strideW);
     layerParams.set("stride_h", strideH);
     const auto padding = options->padding();
     layerParams.set("pad_mode", padding == Padding_SAME ? "SAME" : "VALID");
 
     // TFLite TRANSPOSE_CONV inputs: (0) output_shape, (1) weights, (2) input, [(3) bias].
+    const int numInputs = (int)op.inputs()->size();
+    CV_Check(numInputs, numInputs == 3 || numInputs == 4, "DNN/TFLite: TRANSPOSE_CONV must have 3 or 4 inputs");
+    CV_CheckEQ((int)op.outputs()->size(), 1, "DNN/TFLite: TRANSPOSE_CONV must have one output");
+    for (int i = 0; i < 3; ++i)
+        CV_CheckGE(op.inputs()->Get(i), 0, "DNN/TFLite: TRANSPOSE_CONV output shape, filter and input must not be omitted");
     int filterIdx = op.inputs()->Get(1);
     Mat filter = allTensors[filterIdx];
+    CV_CheckEQ(filter.dims, 4, "DNN/TFLite: TRANSPOSE_CONV filter must be a 4D constant");
     // Weights layout in TFLite is [out_channels, kH, kW, in_channels].
     int oc = filter.size[0];
     int kh = filter.size[1];
@@ -1456,12 +1464,16 @@ void TFLiteImporter::parseTransposeConv(const Operator& op, const std::string& o
     layerParams.set("num_output", oc);
 
     // Deconvolution layer derives bias presence from blobs.size() >= 2.
-    const bool hasBias = op.inputs()->size() >= 4;
+    const bool hasBias = numInputs == 4 && op.inputs()->Get(3) != -1;  // -1 marks an omitted optional input
 
     // Add adjust padding similar to TensorFlow (see parseDeconvolution / tf_importer).
     const auto* outShape = modelTensors->Get(op.outputs()->Get(0))->shape();
+    CV_Assert(outShape != nullptr);
+    CV_CheckEQ((size_t)outShape->size(), (size_t)4, "DNN/TFLite: TRANSPOSE_CONV output shape must be 4D");
     const int outH = outShape->Get(1);
     const int outW = outShape->Get(2);
+    CV_CheckGT(outH, 0, "DNN/TFLite: TRANSPOSE_CONV output height must be positive");
+    CV_CheckGT(outW, 0, "DNN/TFLite: TRANSPOSE_CONV output width must be positive");
     if (padding == Padding_SAME)
     {
         layerParams.set("adj_w", (outW - 1) % strideW);
@@ -1485,6 +1497,8 @@ void TFLiteImporter::parseTransposeConv(const Operator& op, const std::string& o
     layerParams.blobs.push_back(reordered);
     if (hasBias) {
         Mat bias = allTensors[op.inputs()->Get(3)];
+        CV_CheckTypeEQ(bias.type(), CV_32F, "DNN/TFLite: TRANSPOSE_CONV bias must be a float32 constant");
+        CV_CheckEQ(bias.total(), (size_t)oc, "DNN/TFLite: TRANSPOSE_CONV bias must have one value per output channel");
         layerParams.blobs.push_back(bias.u ? bias : bias.clone());
     }
 
