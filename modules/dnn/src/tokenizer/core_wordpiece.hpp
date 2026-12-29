@@ -67,7 +67,7 @@ private:
     void encodeWord(const std::string& word, std::vector<int>& out) const;
 
     std::unordered_map<std::string, int> pieceToId_;
-    std::vector<std::string> idToPiece_;
+    std::unordered_map<int, std::string> idToPiece_;  // ids can be sparse
 
     std::string unkToken_ = "[UNK]";
     int unkId_ = 0;

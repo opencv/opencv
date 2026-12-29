@@ -22,7 +22,7 @@ static const std::string GEMMA_METASPACE = "\xe2\x96\x81";  // UTF-8 for ▁ (U+
 
 struct CoreGemmaBPE {
     std::unordered_map<std::string, int> pieceToId;
-    std::vector<std::string> idToPiece;
+    std::unordered_map<int, std::string> idToPiece;  // ids can be sparse
     std::unordered_map<std::string, uint32_t> mergeRanks;  // key = piece_a + '\0' + piece_b
     std::unordered_map<std::string, int> specialToId;
     std::unordered_map<int, std::string> idToSpecial;
@@ -178,8 +178,9 @@ struct CoreGemmaBPE {
                 raw += sp->second;
                 continue;
             }
-            if (id >= 0 && id < static_cast<int>(idToPiece.size()))
-                raw += idToPiece[id];
+            auto piece = idToPiece.find(id);
+            if (piece != idToPiece.end())
+                raw += piece->second;
         }
 
         std::string out;
