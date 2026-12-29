@@ -59,10 +59,9 @@ struct DepthSpaceOps {
     }
 
     void cpuCompute(const Mat &input, Mat &output) {
-        const auto output_shape = shape(output);
-        Mat tmp;
-        cv::transpose(input.reshape(1, internal_shape), permutation, tmp);
-        tmp.reshape(1, output_shape).copyTo(output);
+        // The reshaped header shares memory with output, so the result is written in place.
+        Mat transposed = output.reshape(1, transposed_internal_shape);
+        cv::transpose(input.reshape(1, internal_shape), permutation, transposed);
     }
 
 #ifdef HAVE_OPENCL
