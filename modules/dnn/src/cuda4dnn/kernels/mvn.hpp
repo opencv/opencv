@@ -16,9 +16,9 @@ template <class T>
 void reduce_mean(const csl::Stream& stream, csl::Span<float> means, csl::View<T> input, std::size_t inner_size);
 
 template <class T>
-void reduce_mean_sqr_sum(const csl::Stream& stream, csl::Span<float> means, csl::Span<float> sum_sqrs, csl::View<T> input, std::size_t inner_size);
+void reduce_mean_sq_diff(const csl::Stream& stream, csl::Span<float> means, csl::Span<float> sum_sq_diffs, csl::View<T> input, std::size_t inner_size);
 
-void compute_normalization_scale(const csl::Stream& stream, csl::Span<float> scale, csl::View<float> means, csl::View<float> sum_sqrs, std::size_t inner_size, float eps);
+void compute_normalization_scale(const csl::Stream& stream, csl::Span<float> scale, csl::View<float> sum_sq_diffs, std::size_t inner_size, float eps);
 
 template <class T>
 void normalize_mean(const csl::Stream& stream, csl::Span<T> output, csl::View<T> input, csl::View<float> means, std::size_t inner_size);
