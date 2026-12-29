@@ -7,6 +7,8 @@
 #include "test_precomp.hpp"
 #include "npy_blob.hpp"
 #include "../src/adjacency_graph.hpp"
+#include "../src/precomp.hpp"
+#include "../src/net_impl.hpp"
 #include "../src/layers/cpu_kernels/fusion_apply.hpp"
 
 namespace opencv_test { namespace {
@@ -874,6 +876,49 @@ TEST(Fusion, InputScalarFoldsIntoConsumer)
 
     EXPECT_EQ(fusedCount(net, "NaryEltwise"), 0) << "a scalar Mul or Div was left in place";
     normAssert(blobFromNPY(findDataFile("dnn/onnx/data/output_" + name + ".npy")), out);
+}
+
+TEST(Fusion, InputScalarNegativeScaleBeforeSoftmax)
+{
+    const Mat input = Mat_<float>({1, 3}, {0, 1, 200});
+    for (const String op : {"mul", "div"})
+    {
+        SCOPED_TRACE(op);
+        Net net;
+        Net::Impl& impl = net.getImplRef();
+        Arg x = impl.newArg("x", DNN_ARG_INPUT);
+        impl.args[x.idx].type = input.type();
+        Arg scale = impl.newConstArg("scale", Mat(MatShape::scalar(), CV_32F, Scalar(-2)));
+        Ptr<Graph> graph = impl.newGraph("main", {x}, true);
+
+        LayerParams eltParams;
+        eltParams.type = "NaryEltwise";
+        eltParams.set("operation", op);
+        Ptr<LayerInfo> elt = LayerFactory::createLayerInstance(eltParams.type, eltParams);
+        elt->netimpl = &impl;
+        elt->inputs = {x, scale};
+
+        LayerParams softmaxParams;
+        softmaxParams.type = "Softmax";
+        Ptr<LayerInfo> softmax = LayerFactory::createLayerInstance(softmaxParams.type, softmaxParams);
+        softmax->netimpl = &impl;
+        softmax->inputs = {graph->append(elt, "scaled")};
+        graph->setOutputs({graph->append(softmax, "y")});
+
+        net.setInput(input, "x");
+        Mat out = net.forward();
+        EXPECT_EQ(1, fusedCount(net, "NaryEltwise"));
+        EXPECT_TRUE(checkRange(out));
+        EXPECT_NEAR(1., sum(out)[0], 1e-6);
+
+        Mat scaled = input * (op == "mul" ? -2.f : -0.5f);
+        double maxVal;
+        minMaxLoc(scaled, nullptr, &maxVal);
+        Mat expected;
+        exp(scaled - maxVal, expected);
+        expected /= sum(expected)[0];
+        EXPECT_LE(cvtest::norm(out, expected, NORM_INF), 1e-6);
+    }
 }
 
 TEST(Fusion, InputScalarOfHigherRankIsNotFolded)
