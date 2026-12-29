@@ -728,9 +728,9 @@ CV__DNN_INLINE_NS_BEGIN
          *  returned as NumPy float32 arrays by default. To preserve their exact dtypes,
          *  import the optional ml_dtypes package and call
          *  `cv.setUseExactNumpyDtypes(True)` before forward(). This process-wide
-         *  setting affects outputs only; registered bfloat16 / float8 input arrays are
-         *  accepted regardless of it. It belongs to the application: libraries should not
-         *  change it. See @ref tutorial_py_bindings_basics for details.
+         *  setting also keeps int64 input arrays at int64 instead of narrowing them to int32;
+         *  registered bfloat16 / float8 input arrays are accepted regardless of it. It belongs
+         *  to the application: libraries should not change it. See @ref tutorial_py_bindings_basics for details.
          */
         CV_WRAP Mat forward(const String& outputName = String());
 

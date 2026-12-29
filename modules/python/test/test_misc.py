@@ -333,6 +333,45 @@ class Arguments(NewOpenCVTests):
             a = np.array(values, dtype=np.int64)
             self.assertIn("type(-1)=CV_64SC1", cv.utils.dumpInputArray(a))
 
+    def test_InputArray_int64_exact_dtypes(self):
+        self.addCleanup(cv.setUseExactNumpyDtypes, cv.useExactNumpyDtypes())
+        cv.setUseExactNumpyDtypes(True)
+        src = np.array([[1, 2], [3, 4]], dtype=np.int64)
+        self.assertIn("type(-1)=CV_64SC1", cv.utils.dumpInputArray(src))
+        dst = np.zeros_like(src)
+        cv.copyTo(src, None, dst)
+        np.testing.assert_array_equal(dst, src)
+
+    def test_InputArray_int64_output_narrowing_message(self):
+        src = np.array([[1, 2], [3, 4]], dtype=np.int32)
+        dst = np.zeros((2, 2), dtype=np.int64)
+        with self.assertRaisesRegex(Exception, r"cannot be written in place.*If the result is int32, pass an "
+                                               r"int32 array.*If the result is int64.*setUseExactNumpyDtypes"):
+            cv.copyTo(src, None, dst)
+        dst = np.zeros((2, 2), dtype=np.int32)
+        cv.copyTo(src, None, dst)
+        np.testing.assert_array_equal(dst, src)
+
+    def test_InputArray_int64_exact_dtypes_int32_result_leaves_int64_output(self):
+        self.addCleanup(cv.setUseExactNumpyDtypes, cv.useExactNumpyDtypes())
+        cv.setUseExactNumpyDtypes(True)
+        src = np.array([[1, 2], [3, 4]], dtype=np.int32)
+        dst = np.zeros((2, 2), dtype=np.int64)
+        result = cv.copyTo(src, None, dst)
+        self.assertEqual(result.dtype, np.int32)
+        np.testing.assert_array_equal(result, src)
+        np.testing.assert_array_equal(dst, np.zeros((2, 2), dtype=np.int64))
+
+    def test_InputArray_int64_exact_dtypes_rejected_as_int32_input(self):
+        self.addCleanup(cv.setUseExactNumpyDtypes, cv.useExactNumpyDtypes())
+        cv.setUseExactNumpyDtypes(True)
+        points = np.array([[1, 1], [8, 1], [8, 8]], dtype=np.int64)
+        img = np.zeros((10, 10), dtype=np.uint8)
+        with self.assertRaises(cv.error):
+            cv.fillPoly(img, [points], 255)
+        cv.fillPoly(img, [points.astype(np.int32)], 255)
+        self.assertGreater(np.count_nonzero(img), 0)
+
     def test_InputArrayOfArrays(self):
         res1 = cv.utils.dumpInputArrayOfArrays(None)
         # self.assertEqual(res1, "InputArray: noArray()")  # not supported

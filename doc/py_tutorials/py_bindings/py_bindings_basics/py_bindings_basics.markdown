@@ -221,6 +221,13 @@ array passed as an output argument, such as `dst`, is filled in place and return
 whatever the setting. If the setting is on but `ml_dtypes` has not been imported, outputs
 are still converted to `float32` and a warning is printed once.
 
-The setting is global, so it changes the outputs of every piece of code in the process that
-calls OpenCV. Turn it on in your application. A library should not change it, because the
+The setting also changes how `int64` input arrays are handled. By default OpenCV narrows an
+`int64` array to `int32` when all its values fit, because NumPy creates `int64` arrays by
+default on most platforms. With the setting on, such arrays stay `int64`, so functions that
+require `int32` input, such as the points of `cv.fillPoly`, reject them: convert them with
+`astype(np.int32)`. An `int64` array passed as an output argument is written in place only
+when the result is `int64`.
+
+The setting is global, so it changes the outputs and the `int64` inputs of every piece of
+code in the process that calls OpenCV. Turn it on in your application. A library should not change it, because the
 application that imports the library may expect `float32` outputs.
