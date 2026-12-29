@@ -2176,6 +2176,86 @@ TEST(Layer_CumProd, EmptyAxis)
     }
 }
 
+struct Layer_Unique_NaN_Case
+{
+    int axis;  // INT_MAX: the layer has no "axis" parameter
+    bool sorted;
+    Mat x, y;
+    std::vector<int64_t> indices, inverse, counts;
+};
+
+static const std::vector<Layer_Unique_NaN_Case>& uniqueNaNCase()
+{
+    const int noAxis = INT_MAX;
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    static const std::vector<Layer_Unique_NaN_Case> cases = {
+        {noAxis, true, Mat_<float>({1, 6}, {3, nan, -1, 3, nan, 0}), Mat_<float>({1, 4}, {-1, 0, 3, nan}),
+         {2, 5, 0, 1}, {2, 3, 0, 2, 3, 1}, {1, 1, 2, 2}},
+        {noAxis, false, Mat_<float>({1, 6}, {3, nan, -1, 3, nan, 0}), Mat_<float>({1, 4}, {3, nan, -1, 0}),
+         {0, 1, 2, 5}, {0, 1, 2, 0, 1, 3}, {2, 2, 1, 1}},
+        {0, true, Mat_<float>({4, 2}, {nan, 2, 1, nan, nan, 2, 1, 0}), Mat_<float>({3, 2}, {1, 0, 1, nan, nan, 2}),
+         {3, 1, 0}, {2, 1, 2, 0}, {1, 1, 2}},
+        {1, true, Mat_<float>({2, 4}, {nan, 1, nan, 1, 2, nan, 2, 0}), Mat_<float>({2, 3}, {1, 1, nan, 0, nan, 2}),
+         {3, 1, 0}, {2, 1, 2, 0}, {1, 1, 2}},
+    };
+    return cases;
+}
+
+typedef testing::TestWithParam<tuple<int, Layer_Unique_NaN_Case>> Layer_Unique_Test;
+TEST_P(Layer_Unique_Test, NaN)
+{
+    int depth = get<0>(GetParam());
+    const Layer_Unique_NaN_Case& c = get<1>(GetParam());
+
+    SCOPED_TRACE(cv::format("%s, axis=%d, sorted=%d", depthToString(depth), c.axis, c.sorted));
+    LayerParams lp;
+    lp.type = "Unique";
+    lp.name = "unique";
+    if (c.axis != INT_MAX)
+        lp.set("axis", c.axis);
+    lp.set("sorted", c.sorted);
+    Ptr<Layer> layer = UniqueLayer::create(lp);
+
+    Mat x, y, expected = c.y.clone();
+    c.x.convertTo(x, depth);
+    std::vector<Mat> inputs{x}, outputs(4), internals;
+    layer->forward(inputs, outputs, internals);
+
+    ASSERT_EQ(outputs[0].type(), depth);
+    ASSERT_EQ(outputs[0].total(), expected.total());
+    outputs[0].reshape(1, expected.rows).convertTo(y, CV_32F);
+    patchNaNs(y, 100);
+    patchNaNs(expected, 100);
+    EXPECT_EQ(0, cvtest::norm(y, expected, NORM_INF));
+    EXPECT_EQ(std::vector<int64_t>(outputs[1].begin<int64_t>(), outputs[1].end<int64_t>()), c.indices);
+    EXPECT_EQ(std::vector<int64_t>(outputs[2].begin<int64_t>(), outputs[2].end<int64_t>()), c.inverse);
+    EXPECT_EQ(std::vector<int64_t>(outputs[3].begin<int64_t>(), outputs[3].end<int64_t>()), c.counts);
+}
+
+INSTANTIATE_TEST_CASE_P(/*nothing*/, Layer_Unique_Test, Combine(
+/*depth*/           testing::Values(CV_16F, CV_16BF, CV_32F, CV_64F),
+/*case*/            testing::ValuesIn(uniqueNaNCase())
+));
+
+TEST(Layer_Unique, EmptyRows)
+{
+    // shape [2, 0]: two rows with no elements are equal
+    Mat input(MatShape{2, 0}, CV_32F);
+
+    LayerParams lp;
+    lp.type = "Unique";
+    lp.name = "unique";
+    lp.set("axis", 0);
+    Ptr<Layer> layer = UniqueLayer::create(lp);
+
+    std::vector<Mat> inputs{input}, outputs(4), internals;
+    layer->forward(inputs, outputs, internals);
+
+    EXPECT_EQ(shape(outputs[0]), MatShape({1, 0}));
+    ASSERT_EQ(shape(outputs[3]), MatShape({1}));
+    EXPECT_EQ(outputs[3].at<int64_t>(0), 2);
+}
+
 TEST(Layer_Det, EmptyMatrices)
 {
     // shape [3, 0, 0]: three 0x0 matrices
