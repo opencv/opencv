@@ -5,6 +5,14 @@
 #if defined __APPLE__ && defined __MACH__ && (defined __aarch64__ || defined __arm64__)
 #include <sys/sysctl.h>
 #endif
+#if defined __riscv && defined __linux__
+#include <unistd.h>
+#include <sys/syscall.h>
+#include <sys/auxv.h>
+#ifndef __NR_riscv_hwprobe
+#define __NR_riscv_hwprobe 258
+#endif
+#endif
 #include <cmath>
 #include <climits>
 #include <cstdlib>
@@ -1377,6 +1385,56 @@ TEST(Core_HardwareSupport, NeonFeatures) {
         bool expected_sme = false;
         const bool has_sme_key = querySysctlBool("hw.optional.arm.FEAT_SME", expected_sme);
         EXPECT_EQ(has_sme_key && expected_sme, cv::checkHardwareSupport(CV_CPU_SME));
+    }
+#endif
+}
+
+TEST(Core_HardwareSupport, RvvFeatures) {
+    EXPECT_EQ(cv::String("RVV"), cv::getHardwareFeatureName(CV_CPU_RVV));
+    EXPECT_EQ(cv::String("RVV_ZVFH"), cv::getHardwareFeatureName(CV_CPU_RVV_ZVFH));
+    EXPECT_EQ(cv::String("RISCVV"), cv::getHardwareFeatureName(CV_CPU_RISCVV));
+#if !defined __riscv
+    EXPECT_FALSE(cv::checkHardwareSupport(CV_CPU_RVV));
+    EXPECT_FALSE(cv::checkHardwareSupport(CV_CPU_RVV_ZVFH));
+    EXPECT_FALSE(cv::checkHardwareSupport(CV_CPU_RISCVV));
+#endif
+#if defined __riscv && defined __linux__
+    const char* disabled = std::getenv("OPENCV_CPU_DISABLE");
+    if (cv::useOptimized() && (!disabled || disabled[0] == '\0'))
+    {
+        struct TestRiscvHwprobe { int64_t key; uint64_t value; };
+        const int64_t kKeyImaExt0 = 4;
+        const uint64_t kImaV = 1ULL << 2;
+        const uint64_t kExtZvfh = 1ULL << 30;
+        const uint64_t kExtZvfhmin = 1ULL << 31;
+        TestRiscvHwprobe pair = { kKeyImaExt0, 0 };
+        if (syscall(__NR_riscv_hwprobe, &pair, static_cast<size_t>(1),
+                    static_cast<size_t>(0), static_cast<const unsigned long*>(nullptr), 0U) == 0 &&
+            pair.key == kKeyImaExt0)
+        {
+            const bool expected_rvv = (pair.value & kImaV) != 0;
+            const bool expected_zvfh = expected_rvv && ((pair.value & kExtZvfh) != 0);
+            const bool expected_fp16 = expected_rvv && ((pair.value & (kExtZvfhmin | kExtZvfh)) != 0);
+            EXPECT_EQ(expected_rvv, cv::checkHardwareSupport(CV_CPU_RVV));
+            EXPECT_EQ(expected_rvv, cv::checkHardwareSupport(CV_CPU_RISCVV));
+            EXPECT_EQ(expected_fp16, cv::checkHardwareSupport(CV_CPU_FP16));
+            EXPECT_EQ(expected_zvfh, cv::checkHardwareSupport(CV_CPU_RVV_ZVFH));
+        }
+        else
+        {
+            const unsigned long hwcap = getauxval(AT_HWCAP);
+            if (hwcap != 0)
+            {
+                const bool expected_rvv = (hwcap & (1UL << ('V' - 'A'))) != 0;
+                EXPECT_EQ(expected_rvv, cv::checkHardwareSupport(CV_CPU_RVV));
+                EXPECT_EQ(expected_rvv, cv::checkHardwareSupport(CV_CPU_RISCVV));
+                if (!expected_rvv)
+                {
+                    EXPECT_FALSE(cv::checkHardwareSupport(CV_CPU_FP16));
+                    EXPECT_FALSE(cv::checkHardwareSupport(CV_CPU_RVV_ZVFH));
+                }
+            }
+        }
     }
 #endif
 }
