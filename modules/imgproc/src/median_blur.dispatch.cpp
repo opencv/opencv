@@ -88,6 +88,8 @@ static bool ocl_medianFilter(InputArray _src, OutputArray _dst, int m)
     UMat src = _src.getUMat();
     _dst.create(src.size(), type);
     UMat dst = _dst.getUMat();
+    if (src.u == dst.u)
+        src = src.clone();
 
     k.args(ocl::KernelArg::ReadOnlyNoSize(src), ocl::KernelArg::WriteOnly(dst));
 
