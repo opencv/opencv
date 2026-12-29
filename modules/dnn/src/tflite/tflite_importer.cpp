@@ -5,6 +5,9 @@
 #include "../precomp.hpp"
 #include "../net_impl.hpp"
 
+#include <cstddef>
+#include <cstring>
+
 #ifdef HAVE_FLATBUFFERS
 #include "schema_generated.h"
 #include "builtin_op_data.h"
@@ -925,20 +928,37 @@ void TFLiteImporter::parsePooling(const Operator& op, const std::string& opcode,
     parseFusedActivation(op, options->fused_activation_function());
 }
 
+static TfLitePoolParams getValidatedPoolParams(const Operator& op)
+{
+    const auto* customOptions = op.custom_options();
+    CV_Assert(customOptions != nullptr);
+    // MediaPipe pooling options may omit the trailing computed struct.
+    // Require only the fields through activation and ignore any extra bytes.
+    const size_t prefixSize = offsetof(TfLitePoolParams, activation) + sizeof(TfLiteFusedActivation);
+    CV_CheckGE(static_cast<size_t>(customOptions->size()), prefixSize,
+               "DNN/TFLite: custom_options too small for TfLitePoolParams");
+    TfLitePoolParams params = {};
+    std::memcpy(&params, customOptions->Data(), prefixSize);
+    CV_CheckGT(params.stride_width, 0, "DNN/TFLite: pooling stride_w must be positive");
+    CV_CheckGT(params.stride_height, 0, "DNN/TFLite: pooling stride_h must be positive");
+    CV_CheckGT(params.filter_width, 0, "DNN/TFLite: pooling filter_w must be positive");
+    CV_CheckGT(params.filter_height, 0, "DNN/TFLite: pooling filter_h must be positive");
+    return params;
+}
+
 void TFLiteImporter::parsePoolingWithArgmax(const Operator& op, const std::string& opcode, LayerParams& layerParams) {
     layerParams.type = "Pooling";
 
-    CV_CheckLE(op.custom_options()->size(), sizeof(TfLitePoolParams), "");
-    const auto* params = reinterpret_cast<const TfLitePoolParams*>(op.custom_options()->Data());
-    if (params->activation != kTfLiteActNone) {
+    const auto params = getValidatedPoolParams(op);
+    if (params.activation != kTfLiteActNone) {
         CV_Error(Error::StsNotImplemented, "Argmax pooling with fused activation");
     }
-    if (params->padding != kTfLitePaddingUnknown)
-        layerParams.set("pad_mode", params->padding == kTfLitePaddingSame ? "SAME" : "VALID");
-    layerParams.set("stride_w", params->stride_width);
-    layerParams.set("stride_h", params->stride_height);
-    layerParams.set("kernel_w", params->filter_width);
-    layerParams.set("kernel_h", params->filter_height);
+    if (params.padding != kTfLitePaddingUnknown)
+        layerParams.set("pad_mode", params.padding == kTfLitePaddingSame ? "SAME" : "VALID");
+    layerParams.set("stride_w", params.stride_width);
+    layerParams.set("stride_h", params.stride_height);
+    layerParams.set("kernel_w", params.filter_width);
+    layerParams.set("kernel_h", params.filter_height);
     layerParams.set("pool", "max");
     addLayer(layerParams, op);
 }
@@ -946,15 +966,14 @@ void TFLiteImporter::parsePoolingWithArgmax(const Operator& op, const std::strin
 void TFLiteImporter::parseUnpooling(const Operator& op, const std::string& opcode, LayerParams& layerParams) {
     layerParams.type = "MaxUnpool";
 
-    CV_CheckLE(op.custom_options()->size(), sizeof(TfLitePoolParams), "");
-    const auto* params = reinterpret_cast<const TfLitePoolParams*>(op.custom_options()->Data());
-    if (params->activation != kTfLiteActNone) {
+    const auto params = getValidatedPoolParams(op);
+    if (params.activation != kTfLiteActNone) {
         CV_Error(Error::StsNotImplemented, "Unpooling with fused activation");
     }
-    layerParams.set("pool_stride_w", params->stride_width);
-    layerParams.set("pool_stride_h", params->stride_height);
-    layerParams.set("pool_k_w", params->filter_width);
-    layerParams.set("pool_k_h", params->filter_height);
+    layerParams.set("pool_stride_w", params.stride_width);
+    layerParams.set("pool_stride_h", params.stride_height);
+    layerParams.set("pool_k_w", params.filter_width);
+    layerParams.set("pool_k_h", params.filter_height);
     layerParams.set("pool_pad_w", 0);
     layerParams.set("pool_pad_h", 0);
     addLayer(layerParams, op);
@@ -1276,12 +1295,19 @@ void TFLiteImporter::addConstLayer(const Mat& blob, int tensorIdx)
 void TFLiteImporter::parseDeconvolution(const Operator& op, const std::string& opcode, LayerParams& layerParams) {
     layerParams.type = "Deconvolution";
 
-    CV_CheckLE(op.custom_options()->size(), sizeof(TfLiteTransposeConvParams), "");
-    const auto* params = reinterpret_cast<const TfLiteTransposeConvParams*>(op.custom_options()->Data());
-    if (params->padding != kTfLitePaddingUnknown)
-        layerParams.set("pad_mode", params->padding == kTfLitePaddingSame ? "SAME" : "VALID");
-    layerParams.set("stride_w", params->stride_width);
-    layerParams.set("stride_h", params->stride_height);
+    const auto* customOptions = op.custom_options();
+    CV_Assert(customOptions != nullptr);
+    // Require padding and both strides, allowing extended options with trailing fields.
+    TfLiteTransposeConvParams params = {};
+    CV_CheckGE(static_cast<size_t>(customOptions->size()), sizeof(params),
+               "DNN/TFLite: custom_options too small for TfLiteTransposeConvParams");
+    std::memcpy(&params, customOptions->Data(), sizeof(params));
+    CV_CheckGT(params.stride_width, 0, "DNN/TFLite: transpose convolution stride_w must be positive");
+    CV_CheckGT(params.stride_height, 0, "DNN/TFLite: transpose convolution stride_h must be positive");
+    if (params.padding != kTfLitePaddingUnknown)
+        layerParams.set("pad_mode", params.padding == kTfLitePaddingSame ? "SAME" : "VALID");
+    layerParams.set("stride_w", params.stride_width);
+    layerParams.set("stride_h", params.stride_height);
 
     // Get filter size
     int filterIdx = op.inputs()->Get(1);
@@ -1298,15 +1324,15 @@ void TFLiteImporter::parseDeconvolution(const Operator& op, const std::string& o
     const auto* outShape = modelTensors->Get(op.outputs()->Get(0))->shape();
     const int outH = outShape->Get(1);
     const int outW = outShape->Get(2);
-    if (params->padding == kTfLitePaddingSame)
+    if (params.padding == kTfLitePaddingSame)
     {
-        layerParams.set("adj_w", (outW - 1) % params->stride_width);
-        layerParams.set("adj_h", (outH - 1) % params->stride_height);
+        layerParams.set("adj_w", (outW - 1) % params.stride_width);
+        layerParams.set("adj_h", (outH - 1) % params.stride_height);
     }
-    else if (params->padding == kTfLitePaddingValid)
+    else if (params.padding == kTfLitePaddingValid)
     {
-        layerParams.set("adj_w", (outW - kw) % params->stride_width);
-        layerParams.set("adj_h", (outH - kh) % params->stride_height);
+        layerParams.set("adj_w", (outW - kw) % params.stride_width);
+        layerParams.set("adj_h", (outH - kh) % params.stride_height);
     }
 
     // Reorder filter data from OHWI to IOHW and change shape correspondingly.
@@ -1689,13 +1715,16 @@ void TFLiteImporter::parseCast(const Operator& op, const std::string& opcode, La
 }
 
 void TFLiteImporter::parseDetectionPostProcess(const Operator& op, const std::string& opcode, LayerParams& layerParams) {
-    // Parse parameters;
+    const auto* customOptions = op.custom_options();
+    CV_Assert(customOptions != nullptr);
+    const size_t optionsSize = customOptions->size();
+    CV_CheckGT(optionsSize, size_t(0), "DNN/TFLite: DetectionPostProcess custom_options is empty");
+    const uint8_t* data = customOptions->Data();
     std::vector<std::string> keys(1, "");
-    const uint8_t* data = op.custom_options()->Data();
-    int offset = 0;
+    size_t offset = 0;
 
-    // Read zero delimited keys
-    while (data[offset] != 10 && offset < op.custom_options()->size()) {
+    // The importer assumes that 0x0a follows the NUL-delimited keys.
+    while (offset < optionsSize && data[offset] != 0x0a) {
         if (data[offset]) {
             keys.back() += data[offset];
         } else {
@@ -1703,17 +1732,31 @@ void TFLiteImporter::parseDetectionPostProcess(const Operator& op, const std::st
         }
         offset += 1;
     }
+    CV_CheckLT(offset, optionsSize, "DNN/TFLite: DetectionPostProcess custom_options missing expected 0x0a marker");
     keys.pop_back();
     std::sort(keys.begin(), keys.end());
 
-    // TODO: Replace empirical offset to something more reliable.
-    offset += 25;
+    // This empirical layout assumes the values follow the marker and 24 more bytes.
+    const size_t markerToValues = 25;
+    CV_CheckLE(markerToValues, optionsSize - offset,
+               "DNN/TFLite: DetectionPostProcess custom_options truncated before parameter values");
+    const size_t valuesOffset = offset + markerToValues;
+    CV_CheckLE(keys.size(), (optionsSize - valuesOffset) / sizeof(uint32_t),
+               "DNN/TFLite: DetectionPostProcess custom_options truncated in parameter values");
     std::map<std::string, uint32_t> parameters;
-    for (int i = 0; i < keys.size(); ++i) {
-        parameters[keys[i]] = *reinterpret_cast<const uint32_t*>(data + offset + i * 4);
+    for (size_t i = 0; i < keys.size(); ++i) {
+        uint32_t value = 0;
+        std::memcpy(&value, data + valuesOffset + i * sizeof(uint32_t), sizeof(value));
+        parameters[keys[i]] = value;
     }
 
-    parameters["num_classes"] = modelTensors->Get(op.inputs()->Get(1))->shape()->Get(2);
+    const auto* scores = modelTensors->Get(op.inputs()->Get(1));
+    CV_Assert(scores != nullptr);
+    const auto* scoresShape = scores->shape();
+    CV_Assert(scoresShape != nullptr);
+    CV_CheckGT(static_cast<size_t>(scoresShape->size()), size_t(2),
+               "DNN/TFLite: DetectionPostProcess scores tensor must have at least 3 dimensions");
+    parameters["num_classes"] = scoresShape->Get(2);
 
     layerParams.type = "DetectionOutput";
     layerParams.set("num_classes", parameters["num_classes"]);
