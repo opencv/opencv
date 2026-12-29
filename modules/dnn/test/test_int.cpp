@@ -6,6 +6,7 @@
 // Third party copyrights are property of their respective owners.
 
 #include "test_precomp.hpp"
+#include <opencv2/dnn/all_layers.hpp>
 #include <opencv2/dnn/shape_utils.hpp>
 
 namespace opencv_test { namespace {
@@ -1465,6 +1466,258 @@ INSTANTIATE_TEST_CASE_P(/**/, Test_Abs_Int, Combine(
     testing::Values(CV_8U, CV_8S, CV_16U, CV_16S, CV_32U, CV_32S, CV_64U, CV_64S),
     dnnBackendsAndTargets(false, false, true, false, false, false, false, false)
 ));
+
+static Ptr<Layer> makeQuantDequantLayer(const char* type, bool is1D, int axis, int blockSize,
+                                        const std::vector<float>& scales, const std::vector<int>& zeropoints)
+{
+    LayerParams lp;
+    lp.name = "quant_dequant_test";
+    lp.type = type;
+    lp.set("is1D", is1D);
+    lp.set("axis", axis);
+    lp.set("block_size", blockSize);
+    if (!scales.empty())
+        lp.set("scales", DictValue::arrayReal(scales.data(), (int)scales.size()));
+    if (!zeropoints.empty())
+        lp.set("zeropoints", DictValue::arrayInt(zeropoints.data(), (int)zeropoints.size()));
+    return LayerFactory::createLayerInstance(type, lp);
+}
+
+static Mat runExternalQuantDequantNet(const char* type, int axis, int blockSize,
+                                      const std::vector<Mat>& inputs)
+{
+    Net net;
+    LayerParams lp;
+    lp.name = "quant_dequant_ext";
+    lp.type = type;
+    lp.set("axis", axis);
+    lp.set("block_size", blockSize);
+    int id = net.addLayerToPrev(lp.name, lp.type, lp);
+    std::vector<String> names = {"x"};
+    for (size_t i = 1; i < inputs.size(); ++i)
+    {
+        net.connect(0, (int)i, id, (int)i);
+        names.push_back(cv::format("p%d", (int)i));
+    }
+    net.setInputsNames(names);
+    for (size_t i = 0; i < inputs.size(); ++i)
+        net.setInput(inputs[i], names[i]);
+    net.setPreferableBackend(DNN_BACKEND_OPENCV);
+    net.setPreferableTarget(DNN_TARGET_CPU);
+    return net.forward();
+}
+
+TEST(Layer_QuantizeDequantize, BlockedBroadcastBounds)
+{
+    const char* const kCountErr = "Quantize/Dequantize: scale/zeropoint count does not match the blocked broadcast shape";
+
+    // Runtime external operands via Net: blocked Dequantize/Quantize with fewer
+    // scale/zero-point elements than prod(subTargetShape) (and 2-input omitted zp).
+    {
+        const int szX[] = {1, 8, 32};
+        const int szP[] = {1, 2, 3, 2};  // 12 elements; subTargetShape [1,4,32] expects 128
+        const Mat x8s(3, szX, CV_8S, Scalar(10));
+        const Mat x32f(3, szX, CV_32F, Scalar(10.0f));
+        const Mat sc12(4, szP, CV_32F, Scalar(0.5f));
+        const Mat zp12(4, szP, CV_8U, Scalar(1));
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(runExternalQuantDequantNet("Dequantize", 1, 2, {x8s, sc12, zp12}), kCountErr);
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(runExternalQuantDequantNet("Quantize", 1, 2, {x32f, sc12, zp12}), kCountErr);
+
+        const int sz4[] = {1, 4, 3, 2};
+        const Mat scExact(4, szP, CV_32F, Scalar(0.5f));  // 12 elements matching [1,2,3,2], but zp omitted (len 1)
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(runExternalQuantDequantNet("Dequantize", 1, 2, {Mat(4, sz4, CV_8S, Scalar(1)), scExact}), kCountErr);
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(runExternalQuantDequantNet("Quantize", 1, 2, {Mat(4, sz4, CV_32F, Scalar(1.0f)), scExact}), kCountErr);
+    }
+
+    // Constant attribute operands (finalize path): undersized and oversized counts.
+    for (const char* type : {"Dequantize", "Quantize"})
+    for (int count : {2, 11, 13})
+    {
+        SCOPED_TRACE(cv::format("%s count=%d", type, count));
+        const int sz[] = {1, 4, 3, 2};
+        const bool isQ = std::string(type) == "Quantize";
+        const std::vector<Mat> in = {Mat(4, sz, isQ ? CV_32F : CV_8S, Scalar(1))};
+        std::vector<Mat> out = {Mat(4, sz, isQ ? CV_8S : CV_32F, Scalar(0))};
+        Ptr<Layer> layer = makeQuantDequantLayer(type, true, 1, 2, std::vector<float>(count, 1.0f), std::vector<int>(count, 0));
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(layer->finalize(in, out), kCountErr);
+    }
+
+    // Axis bounds (negative, out-of-range, and 0-D scalar) evaluated before targetShape[axis].
+    {
+        const int sz[] = {1, 4};
+        const std::vector<Mat> in = {Mat(2, sz, CV_32F, Scalar(1.0f)), Mat(1, 2, CV_32F, Scalar(1.0f))};
+        std::vector<Mat> out = {Mat(2, sz, CV_8S, Scalar(0))}, internals;
+        Ptr<Layer> negAxis = makeQuantDequantLayer("Quantize", true, -1, 2, {1.0f, 1.0f}, {0, 0});
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(negAxis->forward(in, out, internals), "Quantization axis must be non-negative.");
+        Ptr<Layer> highAxis = makeQuantDequantLayer("Quantize", true, 2, 2, {1.0f, 1.0f}, {0, 0});
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(highAxis->forward(in, out, internals), "Quantization axis must be within the valid range of target shape dimensions.");
+
+        const std::vector<Mat> scalarIn = {Mat(MatShape::scalar(), CV_8S, Scalar(1))};
+        std::vector<Mat> scalarOut = {Mat(MatShape::scalar(), CV_32F, Scalar(0.0f))};
+        Ptr<Layer> scalarLayer = makeQuantDequantLayer("Dequantize", true, 0, 2, {1.0f}, {0});
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(scalarLayer->finalize(scalarIn, scalarOut), "Quantization axis must be within the valid range of target shape dimensions.");
+    }
+
+    // block_size positivity and existing divisor bounds.
+    {
+        const int sz[] = {1, 4};
+        const std::vector<Mat> in = {Mat(2, sz, CV_8S, Scalar(1))};
+        std::vector<Mat> out = {Mat(2, sz, CV_32F, Scalar(0.0f))};
+        const struct { int blockSize; const char* err; } cases[] = {
+            {-2, "Block size must be positive."},
+            {std::numeric_limits<int>::min(), "Block size must be positive."},
+            {3, "Block size must be a divisor of the target dimension size and not exceed it."},
+            {8, "Block size must be a divisor of the target dimension size and not exceed it."},
+        };
+        for (const auto& c : cases)
+        {
+            Ptr<Layer> layer = makeQuantDequantLayer("Dequantize", true, 1, c.blockSize, {1.0f}, {0});
+            CV_TEST_EXPECT_EXCEPTION_MESSAGE(layer->finalize(in, out), c.err);
+        }
+    }
+
+    // Positive blocked dimensions and overflow-checked product.
+    {
+        const int szZero[] = {1, 4, 0, 2};
+        const std::vector<Mat> inZero = {Mat(4, szZero, CV_8S, nullptr)};
+        std::vector<Mat> outZero = {Mat(4, szZero, CV_32F, nullptr)};
+        Ptr<Layer> zeroLayer = makeQuantDequantLayer("Dequantize", true, 1, 2, {1.0f}, {0});
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(zeroLayer->finalize(inZero, outZero), "Blocked quantization dimensions must be positive.");
+
+        const int big = 1 << 30;
+        const int szHuge[] = {1, 4, big, big, big};
+        const std::vector<Mat> inHuge = {Mat(5, szHuge, CV_8S, nullptr)};
+        std::vector<Mat> outHuge;
+        Ptr<Layer> hugeLayer = makeQuantDequantLayer("Dequantize", true, 1, 2, {1.0f}, {0});
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(hugeLayer->finalize(inHuge, outHuge), "Blocked quantization shape is too large.");
+    }
+
+    // Benign controls: blocked Dequantize and Quantize (constant and external Net paths).
+    {
+        const int sz18[] = {1, 8};
+        const std::vector<float> scales = {1.0f, 2.0f, 4.0f, 8.0f};
+        const std::vector<int> zps = {0, 1, 2, 3};
+        const float expectedDeq[] = {8.f, 8.f, 14.f, 14.f, 24.f, 24.f, 40.f, 40.f};
+        Mat refDeq(2, sz18, CV_32F, const_cast<float*>(expectedDeq));
+
+        const std::vector<Mat> inD = {Mat(2, sz18, CV_8S, Scalar(8))};
+        std::vector<Mat> outD = {Mat(2, sz18, CV_32F, Scalar(0.0f))}, internals;
+        Ptr<Layer> dLayer = makeQuantDequantLayer("Dequantize", true, 1, 2, scales, zps);
+        dLayer->finalize(inD, outD);
+        dLayer->forward(inD, outD, internals);
+        normAssert(refDeq, outD[0], "blocked dequantize constant control", 0.0, 0.0);
+
+        const int sz14[] = {1, 4};
+        Mat extDeq = runExternalQuantDequantNet("Dequantize", 1, 2, {
+            Mat(2, sz18, CV_8S, Scalar(8)),
+            Mat(2, sz14, CV_32F, const_cast<float*>(scales.data())).clone(),
+            Mat(2, sz14, CV_32S, const_cast<int*>(zps.data())).clone()
+        });
+        normAssert(refDeq, extDeq, "blocked dequantize external control", 0.0, 0.0);
+
+        const signed char expectedQ[] = {8, 8, 5, 5, 4, 4, 4, 4};
+        Mat refQ(2, sz18, CV_8S, const_cast<signed char*>(expectedQ));
+        const std::vector<Mat> inQ = {Mat(2, sz18, CV_32F, Scalar(8.0f))};
+        std::vector<Mat> outQ = {Mat(2, sz18, CV_8S, Scalar(0))};
+        Ptr<Layer> qLayer = makeQuantDequantLayer("Quantize", true, 1, 2, scales, zps);
+        qLayer->finalize(inQ, outQ);
+        qLayer->forward(inQ, outQ, internals);
+        ASSERT_EQ(cvtest::norm(outQ[0], refQ, NORM_INF), 0.0);
+
+        Mat extQ = runExternalQuantDequantNet("Quantize", 1, 2, {
+            Mat(2, sz18, CV_32F, Scalar(8.0f)),
+            Mat(2, sz14, CV_32F, const_cast<float*>(scales.data())).clone(),
+            Mat(2, sz14, CV_32S, const_cast<int*>(zps.data())).clone()
+        });
+        ASSERT_EQ(cvtest::norm(extQ, refQ, NORM_INF), 0.0);
+    }
+}
+
+TEST(Layer_QuantizeDequantize, StandardBroadcastAndParameterBounds)
+{
+    // Standard broadcast (block_size == 0): axis bounds and non-empty scale/zeropoint.
+    {
+        const int sz22[] = {2, 2};
+        const std::vector<Mat> in = {Mat(2, sz22, CV_32F, Scalar(1.0f)), Mat(1, 2, CV_32F, Scalar(1.0f))};
+        std::vector<Mat> out = {Mat(2, sz22, CV_8S, Scalar(0))}, internals;
+        Ptr<Layer> negAxis = makeQuantDequantLayer("Quantize", true, -1, 0, {1.0f, 1.0f}, {0, 0});
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(negAxis->forward(in, out, internals), "Quantization axis must be non-negative.");
+        Ptr<Layer> highAxis = makeQuantDequantLayer("Quantize", true, 2, 0, {1.0f, 1.0f}, {0, 0});
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(highAxis->forward(in, out, internals), "Quantization axis must be within the valid range of target shape dimensions.");
+
+        const std::vector<Mat> scalarIn = {Mat(MatShape::scalar(), CV_8S, Scalar(1))};
+        std::vector<Mat> scalarOut = {Mat(MatShape::scalar(), CV_32F, Scalar(0.0f))};
+        Ptr<Layer> scalarLayer = makeQuantDequantLayer("Dequantize", true, 0, 0, {1.0f}, {0});
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(scalarLayer->finalize(scalarIn, scalarOut), "Quantization axis must be within the valid range of target shape dimensions.");
+
+        Ptr<Layer> emptyDataLayer = makeQuantDequantLayer("Quantize", true, 0, 0, {1.0f, 1.0f}, {0, 0});
+        emptyDataLayer.dynamicCast<QuantizeLayer>()->scales.clear();
+        const std::vector<Mat> in1 = {Mat(2, sz22, CV_32F, Scalar(1.0f))};
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(emptyDataLayer->finalize(in1, out), "Quantize/Dequantize: scale/zeropoint must not be empty.");
+    }
+
+    // Constructor: zeropoints count must not exceed scales count; shorter zeropoints zero-fill.
+    for (const char* type : {"Quantize", "Dequantize"})
+    {
+        SCOPED_TRACE(type);
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(
+            makeQuantDequantLayer(type, true, 1, 0, {1.0f, 2.0f}, {0, 1, 2, 3}),
+            "Zero point count exceeds scale count.");
+        Ptr<Layer> partialZp = makeQuantDequantLayer(type, true, 1, 0, {1.0f, 2.0f}, {3});
+        ASSERT_TRUE(partialZp);
+    }
+
+    // External runtime scale tensor must not be empty (direct and 5.x graph paths).
+    for (const char* type : {"Dequantize", "Quantize"})
+    {
+        SCOPED_TRACE(type);
+        const bool isQ = std::string(type) == "Quantize";
+        const int sz14[] = {1, 4};
+        const int sz0[] = {0};
+        const Mat x(2, sz14, isQ ? CV_32F : CV_8S, Scalar(1));
+        const Mat emptyScale(1, sz0, CV_32F);
+        const Mat emptyZp(1, sz0, CV_32S);
+        std::vector<Mat> out = {Mat(2, sz14, isQ ? CV_8S : CV_32F, Scalar(0))}, internals;
+
+        Ptr<Layer> l2 = makeQuantDequantLayer(type, false, 1, 0, {}, {});
+        std::vector<Mat> in2 = {x, emptyScale};
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(l2->forward(in2, out, internals), "Scale missing.");
+
+        Ptr<Layer> l3 = makeQuantDequantLayer(type, false, 1, 0, {}, {});
+        std::vector<Mat> in3 = {x, emptyScale, emptyZp};
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(l3->forward(in3, out, internals), "Scale missing.");
+    }
+
+    // Benign standard per-channel controls (Dequantize and Quantize via Net).
+    {
+        const int sz[] = {1, 4, 2, 2};
+        const int sz4[] = {4};
+        const std::vector<float> scales = {0.5f, 1.0f, 1.5f, 2.0f};
+        const std::vector<int> zps = {0, 1, 2, 3};
+        Mat outD = runExternalQuantDequantNet("Dequantize", 1, 0, {
+            Mat(4, sz, CV_8S, Scalar(6)),
+            Mat(1, sz4, CV_32F, const_cast<float*>(scales.data())).clone(),
+            Mat(1, sz4, CV_32S, const_cast<int*>(zps.data())).clone()
+        });
+        const float chDeq[] = {3.0f, 5.0f, 6.0f, 6.0f};
+        Mat refD(4, sz, CV_32F);
+        for (int c = 0; c < 4; ++c)
+            refD.reshape(1, 4).row(c).setTo(Scalar(chDeq[c]));
+        normAssert(refD, outD, "per-channel dequantize control", 1e-5, 1e-5);
+
+        const std::vector<float> qScales = {1.0f, 2.0f, 4.0f, 8.0f};
+        Mat outQ = runExternalQuantDequantNet("Quantize", 1, 0, {
+            Mat(4, sz, CV_32F, Scalar(8.0f)),
+            Mat(1, sz4, CV_32F, const_cast<float*>(qScales.data())).clone(),
+            Mat(1, sz4, CV_32S, const_cast<int*>(zps.data())).clone()
+        });
+        const signed char chQ[] = {8, 5, 4, 4};
+        Mat refQ(4, sz, CV_8S);
+        for (int c = 0; c < 4; ++c)
+            refQ.reshape(1, 4).row(c).setTo(Scalar(chQ[c]));
+        ASSERT_EQ(cvtest::norm(outQ, refQ, NORM_INF), 0.0);
+    }
+}
 
 typedef testing::TestWithParam<tuple<int, tuple<Backend, Target> > > Test_Sign_Int;
 TEST_P(Test_Sign_Int, random)
