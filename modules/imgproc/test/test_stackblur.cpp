@@ -356,8 +356,7 @@ TEST_P(StackBlur_FullRange, regression)
     sepFilter2D(noise, ref, CV_64F, tri, tri, Point(-1, -1), 0, BORDER_REPLICATE);
     stackBlur(noise, dst, ksize);
     dst.convertTo(dst64, CV_64F);
-    const Rect inner(radius, radius, noise.cols - 2 * radius, noise.rows - 2 * radius);
-    EXPECT_LE(cvtest::norm(ref(inner), dst64(inner), NORM_INF), 2.);
+    EXPECT_LE(cvtest::norm(ref, dst64, NORM_INF), 2.);
 }
 
 INSTANTIATE_TEST_CASE_P(Imgproc, StackBlur_FullRange,
@@ -399,8 +398,7 @@ TEST_P(StackBlur_LargeKernel, regression)
     sepFilter2D(noise, ref, CV_64F, tri, tri, Point(-1, -1), 0, BORDER_REPLICATE);
     stackBlur(noise, dst, Size(kernel, kernel));
     dst.convertTo(dst64, CV_64F);
-    const Rect inner(radius, radius, noise.cols - 2 * radius, noise.rows - 2 * radius);
-    EXPECT_LE(cvtest::norm(ref(inner), dst64(inner), NORM_INF), 2.);
+    EXPECT_LE(cvtest::norm(ref, dst64, NORM_INF), 2.);
 }
 
 INSTANTIATE_TEST_CASE_P(Imgproc, StackBlur_LargeKernel,
@@ -434,8 +432,7 @@ TEST(Imgproc_StackBlur, large_kernel_8u)
         sepFilter2D(noise, ref, CV_64F, tri, one, Point(-1, -1), 0, BORDER_REPLICATE);
         stackBlur(noise, dst, Size(kernel, 1));
         dst.convertTo(dst64, CV_64F);
-        const Rect inner(radius, 0, noise.cols - 2 * radius, noise.rows);
-        EXPECT_LE(cvtest::norm(ref(inner), dst64(inner), NORM_INF), 1.) << "kernel=" << kernel;
+        EXPECT_LE(cvtest::norm(ref, dst64, NORM_INF), 1.) << "kernel=" << kernel;
     }
 }
 
@@ -461,8 +458,7 @@ TEST(Imgproc_StackBlur, large_kernel_8u_column)
         sepFilter2D(noise, ref, CV_64F, one, tri, Point(-1, -1), 0, BORDER_REPLICATE);
         stackBlur(noise, dst, Size(1, kernel));
         dst.convertTo(dst64, CV_64F);
-        const Rect inner(0, radius, noise.cols, noise.rows - 2 * radius);
-        EXPECT_LE(cvtest::norm(ref(inner), dst64(inner), NORM_INF), 1.) << "kernel=" << kernel;
+        EXPECT_LE(cvtest::norm(ref, dst64, NORM_INF), 1.) << "kernel=" << kernel;
     }
 }
 
@@ -563,6 +559,54 @@ INSTANTIATE_TEST_CASE_P(Imgproc, StackBlur_NonContinuousROI,
                                 testing::Values(CV_8U, CV_16S, CV_16U, CV_32F),
                                 testing::Values(1, 3),
                                 testing::Values(Size(5, 5), Size(1, 5))
+                        )
+);
+
+TEST(Imgproc_StackBlur, right_border_impulse)
+{
+    Mat src = Mat::zeros(1, 100, CV_32FC1);
+    src.at<float>(0, 90) = 255.0f;
+    Mat dst;
+    stackBlur(src, dst, Size(41, 1));
+    double minVal = 0.0, maxVal = 0.0;
+    minMaxLoc(dst, &minVal, &maxVal);
+    EXPECT_GE(minVal, 0.0);
+    EXPECT_NEAR(dst.at<float>(0, 99), 12.0f * 255.0f / 441.0f, 1e-4f);
+}
+
+typedef testing::TestWithParam<tuple<int, int, int> > StackBlur_RightBorder;
+
+TEST_P(StackBlur_RightBorder, accuracy)
+{
+    const int depth = get<0>(GetParam());
+    const int cn = get<1>(GetParam());
+    const int kernel = get<2>(GetParam());
+
+    const double minVal = (depth == CV_16S) ? -1000.0 : 0.0;
+    const double maxVal = (depth == CV_32F) ? 255.0 : (depth == CV_8U ? 255.0 : 1000.0);
+    const double tol = (depth == CV_32F) ? 1e-3 : 2.0;
+
+    const int radius = kernel / 2;
+    Mat tri(1, kernel, CV_64F), one(1, 1, CV_64F, Scalar::all(1.));
+    for (int i = 0; i < kernel; i++)
+        tri.at<double>(i) = (radius + 1 - std::abs(i - radius)) / double((radius + 1) * (radius + 1));
+
+    for (int cols : {kernel, kernel + 59})
+    {
+        Mat src(4, cols, CV_MAKETYPE(depth, cn)), dst, ref, dst64;
+        randu(src, Scalar::all(minVal), Scalar::all(maxVal));
+        sepFilter2D(src, ref, CV_64F, tri, one, Point(-1, -1), 0, BORDER_REPLICATE);
+        stackBlur(src, dst, Size(kernel, 1));
+        dst.convertTo(dst64, CV_64F);
+        EXPECT_LE(cvtest::norm(ref, dst64, NORM_INF), tol) << "cols=" << cols;
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(Imgproc, StackBlur_RightBorder,
+                        testing::Combine(
+                                testing::Values(CV_8U, CV_16U, CV_16S, CV_32F),
+                                testing::Values(1, 2, 3, 4),
+                                testing::Values(13, 15, 41)
                         )
 );
 }
