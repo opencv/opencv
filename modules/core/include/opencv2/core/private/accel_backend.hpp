@@ -196,7 +196,7 @@ public:
 };
 
 /** @brief Adds a backend: its devices appear in Device::enumerate().
-The built-in CUDA and HIP backends register themselves. Backends stay registered for the life of the process. */
+The built-in CUDA, HIP and Metal backends register themselves. Backends stay registered for the life of the process. */
 CV_EXPORTS void registerBackend(const Ptr<Backend>& backend);
 
 namespace detail {
@@ -236,6 +236,15 @@ bool run(F op, const char* module, InputArray src, OutputArray dst, Size size, i
     udst.createOn(device, size, type);
     return ops && (ops->*op)(usrc, udst, std::forward<Args>(args)..., device.threadStream());
 }
+
+#if defined(HAVE_METAL) && defined(OPENCV_METAL_TEST_HOOKS)
+namespace metal_impl {
+//! internal test hook for exercising StorageModePrivate staging on unified-memory Apple Silicon hosts
+CV_EXPORTS Ptr<Backend> createDiscreteBackendForTest();
+//! internal test hook for verifying sticky command-buffer error consumption and stream recovery
+CV_EXPORTS void injectStreamErrorForTest(Stream& stream, const String& message);
+}
+#endif
 
 }} // namespace cv::accel
 

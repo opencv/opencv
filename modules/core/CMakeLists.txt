@@ -214,6 +214,7 @@ ocv_target_link_libraries(${the_module} PRIVATE
     "${GLX_LIBRARIES}"
     "${LAPACK_LIBRARIES}" "${CPUFEATURES_LIBRARIES}"
     "${ITT_LIBRARIES}"
+    "${METAL_LIBRARIES}"
     "${OPENCV_HAL_LINKER_LIBS}"
 )
 
@@ -355,6 +356,10 @@ if (TARGET opencv_test_core AND HAVE_CUDA)
 endif()
 if(TARGET opencv_test_core AND HAVE_HIP AND HAVE_ACCEL_HIP_JIT)
   ocv_target_compile_definitions(opencv_test_core PRIVATE "OPENCV_TEST_ACCEL_HIP_JIT=1")
+endif()
+if(HAVE_METAL AND TARGET opencv_test_core)
+  ocv_append_source_file_compile_definitions("${CMAKE_CURRENT_LIST_DIR}/src/accel/backend_metal.mm" "OPENCV_METAL_TEST_HOOKS=1")
+  ocv_target_compile_definitions(opencv_test_core PRIVATE "OPENCV_METAL_TEST_HOOKS=1")
 endif()
 if (TARGET opencv_perf_core AND HAVE_CUDA)
   ocv_target_compile_definitions(opencv_perf_core PRIVATE "HAVE_CUDA=1")
