@@ -22,6 +22,7 @@
 #include "opencv2/core/hal/intrin.hpp"
 #include "convert.hpp"          // typed load/store-as helpers (cv::), and getConvert*Func
 #include "arithm_expr.hpp"      // the kernel contract: TOp / TKernel / KernelFunc
+#include <limits>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -293,7 +294,10 @@ static inline void v_store_pair_as(hfloat* p, const v_float16& a, const v_float1
 
 #endif // CV_CPU_OPTIMIZATION_DECLARATIONS_ONLY
 
+void LUT8u_dispatch(const uchar* src, const uchar* lut, uchar* dst, int len, int cn, int lutcn);   // lut.dispatch.cpp
+
 namespace ew {
+
 CV_CPU_OPTIMIZATION_NAMESPACE_BEGIN
 
 // ---- per-op kernel entry points for THIS baseline (the regular dispatchers in
@@ -301,6 +305,7 @@ CV_CPU_OPTIMIZATION_NAMESPACE_BEGIN
 TKernel getAddFunc_(int T, int R);
 TKernel getSubFunc_(int T, int R);
 TKernel getMulFunc_(int T, int R);
+TKernel getMixedFunc_(TOp op, int T, int W, int R, bool rev);   // array T (op) work-type scalar W -> R; rev: scalar (op) array
 TKernel getDivFunc_(int T, int R, bool checked);
 TKernel getMinFunc_(int T, int R);
 TKernel getMaxFunc_(int T, int R);
@@ -431,6 +436,23 @@ struct EwDivFlt {
     template<typename V> static V vec(const V& a, const V& b, const V& s) { return v_div(v_mul(a, s), b); }
     template<typename V> static V preproc(const V& a, const V&) { return a; }   // identity: scale is in vec
     template<typename W, typename ST> static W scl(W a, W b, ST s) { return a * s / b; }
+};
+
+// scalar (op) array, for the one-pass array/scalar kernels: the kernel's first operand is the array and
+// its second the scalar, so these swap them back (c - x, c / x)
+struct EwRSub {
+    static constexpr bool useScalar = false;
+    template<typename V> static V vec(const V& a, const V& b) { return v_sub(b, a); }
+    template<typename V, typename S> static V vec(const V& a, const V& b, const S&) { return vec(a, b); }
+    template<typename V> static V preproc(const V& a, const V&) { return a; }
+    template<typename W, typename ST> static W scl(W a, W b, ST) { return W(b - a); }
+};
+struct EwRDiv {
+    static constexpr bool useScalar = true;
+    template<typename V> static V vec(const V& a, const V& b) { return v_div(b, a); }
+    template<typename V> static V vec(const V& a, const V& b, const V& s) { return v_div(v_mul(b, s), a); }
+    template<typename V> static V preproc(const V& a, const V&) { return a; }
+    template<typename W, typename ST> static W scl(W a, W b, ST s) { return b * s / a; }
 };
 
 // atan2(y, x) in RADIANS over the standard C range (-pi, pi] - the fastAtan2 minimax polynomial
@@ -1093,6 +1115,633 @@ static int vecBinaryKernel(const void* src0_, size_t s0y, size_t s0x,
 }
 
 // ===========================================================================
+// Array (op) scalar in a wider work type: T x W -> R in ONE pass.
+//
+// An integer array combined with a scalar that its own type cannot hold (add(u8, 1.5),
+// multiply(u8, 1.3)) computes in a wider float W. Lowered as cast -> op -> cast that is three passes
+// and two temporaries; this kernel loads T, widens to W in registers, applies the op, and saturates
+// straight to R, with the same arithmetic, so the results are bit-identical.
+// src0 is the array (T); src1 is the W scalar - one broadcast value, a per-channel pattern, or an
+// array of W. Anything else takes the scalar loop.
+// ===========================================================================
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+// Store 4 work vectors as R, rounding and saturating as the cast kernels do
+template<typename R>
+static inline void mixedStore4(R* p, const v_float32& a, const v_float32& b, const v_float32& c, const v_float32& d)
+{
+    v_store_pair_as(p, a, b);
+    v_store_pair_as(p + 2*VTraits<v_float32>::vlanes(), c, d);
+}
+#if CV_SIMD_64F || CV_SIMD_SCALABLE_64F
+template<typename R>
+static inline void mixedStore4(R* p, const v_float64& a, const v_float64& b, const v_float64& c, const v_float64& d)
+{
+    if constexpr (std::is_floating_point_v<R>)
+    {
+        v_store_pair_as(p, a, b);
+        v_store_pair_as(p + 2*VTraits<v_float64>::vlanes(), c, d);
+    }
+    else
+        v_store_pair_as(p, v_round(a, b), v_round(c, d));    // v_round(f64, f64) saturates to int32
+}
+#endif
+#endif
+
+// 8-bit lookup: npix pixels of CN channels, channel c through tab[c]. Each block is read whole
+// before any of it is written, so in-place use does not serialize the loads behind the stores.
+template<typename T, typename R, int CN>
+static inline void lutRun(const T* src, R* dst, const R (*tab)[256], size_t npix)
+{
+    constexpr int B = 16*CN;
+    size_t i = 0;
+    for (; i + 16 <= npix; i += 16, src += B, dst += B)
+    {
+        uchar in[B];
+        R out[B];
+        std::memcpy(in, src, B);
+        for (int k = 0; k < B; k++)
+            out[k] = tab[k % CN][in[k]];
+        std::memcpy(dst, out, sizeof(out));
+    }
+    for (; i < npix; i++, src += CN, dst += CN)
+        for (int c = 0; c < CN; c++)
+            dst[c] = tab[c][(uchar)src[c]];
+}
+
+// Whether 1-byte results come fastest from cv::LUT's kernel: on AArch64 for one table, and with AVX-512 VBMI
+// (only in builds that dispatch AVX512_ICL), which looks up a whole register of indices, for one or three.
+static inline bool hasFastByteLut(int cn)
+{
+#if CV_NEON && CV_NEON_AARCH64
+    return cn == 1;
+#elif CV_TRY_AVX512_ICL          // the default x86 CPU_DISPATCH does not build it, and then cv::LUT is scalar
+    return (cn == 1 || cn == 3) && checkHardwareSupport(CV_CPU_AVX512_ICL);
+#else
+    CV_UNUSED(cn);
+    return false;
+#endif
+}
+
+// Looks up n elements, element i in table i % cn. Only when hasFastByteLut(cn) is true.
+template<typename T, typename R>
+static void byteLut(const T* src, R* dst, const R (*tab)[256], size_t n, int cn)
+{
+    uchar interleaved[3*256];
+    if (cn == 3)
+        for (int i = 0; i < 256; i++)
+            for (int c = 0; c < 3; c++)
+                interleaved[i*3 + c] = (uchar)tab[c][i];
+    LUT8u_dispatch((const uchar*)src, cn == 1 ? (const uchar*)tab[0] : interleaved, (uchar*)dst,
+                   (int)(n / cn), cn, cn);
+}
+
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+// x*c in f32, three forms of rising cost (hi = (float)c, mid = (float)(c - hi)).
+// Tier 0 is x*hi. Tier 1 splits c = ch + cm, where ch keeps only 24 - (bits of x) mantissa bits so that
+// x*ch is exact, and fuses x*cm in: fma(x, cm, x*ch). Tier 2 takes p = x*hi rounded and sums the exact
+// residual p - x*hi with x*mid before adding it to p, which keeps about 2^-47 relative precision; its
+// constants arrive negated (-hi, -mid), so each step is one fma.
+// With rev it is c/x in two forms: q = hi/x, and q corrected by the exact residual hi - q*x plus mid,
+// divided by x through q/hi (k2 = 1/hi). k3 is the result for x == 0.
+template<int tier, bool rev>
+static inline v_float32 mulF32(const v_float32& x, const v_float32& k0, const v_float32& k1,
+                               const v_float32& k2, const v_float32& k3)
+{
+    if constexpr (rev)
+    {
+        const v_float32 z = vx_setzero_f32();
+        v_float32 q = v_div(k0, x);
+        if constexpr (tier != 0)
+        {
+            const v_float32 e = v_fma(q, v_sub(z, x), k0);      // hi - q*x
+            q = v_fma(v_add(e, k1), v_mul(q, k2), q);
+        }
+        return v_select(v_eq(x, z), k3, q);
+    }
+    else if constexpr (tier == 0)
+        return v_mul(x, k0);
+    else if constexpr (tier == 1)
+        return v_fma(x, k1, v_mul(x, k0));
+    else
+    {
+        const v_float32 p = v_mul(x, v_sub(vx_setzero_f32(), k0));
+        const v_float32 ne = v_fma(x, k0, p);           // p - x*hi
+        const v_float32 nd = v_fma(x, k1, ne);          // p - x*hi - x*mid
+        return v_sub(p, nd);
+    }
+}
+
+// The f32 constants of a tier for the scalar c and an operand of T; zero is the result for x == 0 (rev).
+template<int tier, bool rev, typename T>
+static inline void mulConsts(double c, float zero, float* k)
+{
+    const float hi = (float)c;
+    const float mid = (float)(c - (double)hi);
+    k[0] = hi;
+    k[1] = mid;
+    k[2] = k[3] = 0.f;
+    if constexpr (rev)
+    {
+        k[2] = 1.f / hi;
+        k[3] = zero;
+    }
+    else if constexpr (tier == 1)
+    {
+        int e = 0;
+        const double m = std::frexp(c, &e);                         // c = m * 2^e, 0.5 <= |m| < 1
+        const int keep = 24 - 8*(int)sizeof(T);                      // mantissa bits of ch
+        const double ch = std::ldexp(std::nearbyint(std::ldexp(m, keep)), e - keep);
+        k[0] = (float)ch;
+        k[1] = (float)(c - ch);
+    }
+    else if constexpr (tier == 2)
+    {
+        k[0] = -hi;
+        k[1] = -mid;
+    }
+}
+
+// The f32 result of the whole 8- or 16-bit input domain xs[0..n) into out, as R.
+template<int tier, bool rev, typename T, typename R>
+static void mulDomain(const T* xs, int n, R* out, double c, float zero)
+{
+    const int VL = VTraits<v_float32>::vlanes();
+    float k[4];
+    mulConsts<tier, rev, T>(c, zero, k);
+    const v_float32 v0 = vx_setall_f32(k[0]), v1 = vx_setall_f32(k[1]), v2 = vx_setall_f32(k[2]),
+                    v3 = vx_setall_f32(k[3]);
+    for (int i = 0; i < n; i += 4*VL)
+    {
+        v_float32 a0, a1, a2, a3;
+        vx_load_pair_as(xs + i, a0, a1);
+        vx_load_pair_as(xs + i + 2*VL, a2, a3);
+        mixedStore4(out + i, mulF32<tier, rev>(a0, v0, v1, v2, v3), mulF32<tier, rev>(a1, v0, v1, v2, v3),
+                    mulF32<tier, rev>(a2, v0, v1, v2, v3), mulF32<tier, rev>(a3, v0, v1, v2, v3));
+    }
+}
+
+// Lowest tier whose f32 form reproduces, for every channel, the exact result ref(c) over the whole
+// input domain of T (n = 256 or 65536 values), or -1. The domain is exhausted, so a tier that passes
+// is identical to the scalar expression for every input. zero[c] receives ref(c)[0], the result for 0.
+template<bool rev, typename T, typename R, class RefFn>
+static int mulPickTier(int n, int cn, const double* sc, float* zero, RefFn ref)
+{
+    if (n % (4*VTraits<v_float32>::vlanes()) != 0)
+        return -1;
+    AutoBuffer<T> xs(n);
+    AutoBuffer<R> chk(n);
+    for (int i = 0; i < n; i++)
+        xs[i] = (T)(typename std::make_unsigned<T>::type)i;
+    bool ok[3] = { true, true, !rev };
+    for (int c = 0; c < cn; c++)
+    {
+        const R* r = ref(c);
+        zero[c] = (float)r[0];
+        if (ok[0])
+        {
+            mulDomain<0, rev>(xs.data(), n, chk.data(), sc[c], zero[c]);
+            ok[0] = std::memcmp(chk.data(), r, n*sizeof(R)) == 0;
+        }
+        if (ok[1])
+        {
+            mulDomain<1, rev>(xs.data(), n, chk.data(), sc[c], zero[c]);
+            ok[1] = std::memcmp(chk.data(), r, n*sizeof(R)) == 0;
+        }
+        if constexpr (!rev)
+        {
+            if (ok[2])
+            {
+                mulDomain<2, rev>(xs.data(), n, chk.data(), sc[c], zero[c]);
+                ok[2] = std::memcmp(chk.data(), r, n*sizeof(R)) == 0;
+            }
+        }
+    }
+    return ok[0] ? 0 : ok[1] ? 1 : ok[2] ? 2 : -1;
+}
+
+// Run the verified f32 form over a 8/16-bit array. bcast: one scalar, `height` rows of `width`
+// elements; otherwise `cn` scalars repeat over the flat array of width*height elements. Processes whole
+// blocks and returns the number of elements done; tail(src, dst, count) finishes a row's remainder
+// (bcast), and the caller finishes the flat remainder (pattern).
+template<int tier, bool rev, typename T, typename R, class Tail>
+static size_t mulRun(const T* src0, R* dst, const double* sc, const float* zero, int cn, bool bcast,
+                     int width, int height, size_t s0y, size_t dsty, Tail tail)
+{
+    const int VL = VTraits<v_float32>::vlanes();
+    const int BL = 4*VL;
+    constexpr int MAXVL = VTraits<v_float32>::max_nlanes;
+    float k[4][4];
+    for (int c = 0; c < cn; c++)
+        mulConsts<tier, rev, T>(sc[c], zero[c], k[c]);
+    if (bcast)
+    {
+        if (width < BL)
+            return 0;
+        const v_float32 v0 = vx_setall_f32(k[0][0]), v1 = vx_setall_f32(k[0][1]), v2 = vx_setall_f32(k[0][2]),
+                        v3 = vx_setall_f32(k[0][3]);
+        for (int y = 0; y < height; y++, src0 += s0y, dst += dsty)
+        {
+            int x = 0;
+            for (; x + BL <= width; x += BL)
+            {
+                v_float32 a0, a1, a2, a3;
+                vx_load_pair_as(src0 + x, a0, a1);
+                vx_load_pair_as(src0 + x + 2*VL, a2, a3);
+                mixedStore4(dst + x, mulF32<tier, rev>(a0, v0, v1, v2, v3), mulF32<tier, rev>(a1, v0, v1, v2, v3),
+                            mulF32<tier, rev>(a2, v0, v1, v2, v3), mulF32<tier, rev>(a3, v0, v1, v2, v3));
+            }
+            tail(src0 + x, dst + x, width - x);
+        }
+        return (size_t)width*height;
+    }
+
+    // per-channel pattern over the flat array: 12 vectors hold a whole number of periods
+    float buf[4][MAXVL*12];
+    const int chunk = VL*12;
+    for (int j = 0; j < 4; j++)
+        for (int i = 0; i < chunk; i++)
+            buf[j][i] = k[i % cn][j];
+    const size_t total = (size_t)width*height;
+    size_t i = 0;
+    for (; i + chunk <= total; i += chunk)
+        for (int b = 0; b < 3; b++)
+        {
+            v_float32 a0, a1, a2, a3;           // no arrays: RVV vectors are sizeless
+            vx_load_pair_as(src0 + i + b*BL, a0, a1);
+            vx_load_pair_as(src0 + i + b*BL + 2*VL, a2, a3);
+            const auto f = [&](const v_float32& x, int v) {
+                const int o = b*BL + v*VL;
+                return mulF32<tier, rev>(x, vx_load(buf[0] + o), vx_load(buf[1] + o),
+                                         vx_load(buf[2] + o), vx_load(buf[3] + o));
+            };
+            mixedStore4(dst + i + b*BL, f(a0, 0), f(a1, 1), f(a2, 2), f(a3, 3));
+        }
+    return i;
+}
+
+template<bool rev, typename T, typename R, class Tail>
+static size_t mulFast(int tier, const T* src0, R* dst, const double* sc, const float* zero, int cn, bool bcast,
+                      int width, int height, size_t s0y, size_t dsty, Tail tail)
+{
+    switch (tier)
+    {
+    case 0: return mulRun<0, rev>(src0, dst, sc, zero, cn, bcast, width, height, s0y, dsty, tail);
+    case 1: return mulRun<1, rev>(src0, dst, sc, zero, cn, bcast, width, height, s0y, dsty, tail);
+    case 2: return mulRun<2, rev>(src0, dst, sc, zero, cn, bcast, width, height, s0y, dsty, tail);
+    default: return 0;
+    }
+}
+
+template<typename T, typename W, typename R, class Op, typename Wvec, bool simd>
+static int mixedKernel(const void*, size_t, size_t, const void*, size_t, size_t, const void*, size_t, size_t,
+                       void*, size_t, int, int, const double*, int, void*);
+
+// mulPickTier for a 16-bit source: the exact results come from the f64 kernel itself run over the
+// whole domain (a tile of that size takes its own path). Verifying costs about as much as running
+// 131072 elements through the f64 path, so it starts once that much work has gone through it for this
+// scalar on this thread; the outcome, including "no tier", is then remembered, so a repeated call does
+// not verify again. Returns -1 while the f64 path should run.
+template<typename T, typename W, typename R, class Op, typename Wvec, bool simd>
+static int mul16Tier(const double* sc, const double* kc, float* zero, int cn, size_t count)
+{
+    constexpr int N = 65536;
+    constexpr size_t VERIFY_AFTER = 131072;
+    struct Memo { double sc[4]; float zero[4]; int cn = 0; int tier = -1; size_t seen = 0; bool known = false; };
+    static thread_local Memo memo;
+    static thread_local bool verifying = false;     // the reference run below must take the f64 path
+    if (verifying)
+        return -1;
+    if (memo.cn != cn || std::memcmp(memo.sc, sc, cn*sizeof(double)) != 0)
+    {
+        std::memcpy(memo.sc, sc, cn*sizeof(double));
+        memo.cn = cn;
+        memo.tier = -1;
+        memo.seen = 0;
+        memo.known = false;
+    }
+    if (memo.known)
+    {
+        std::memcpy(zero, memo.zero, cn*sizeof(float));
+        return memo.tier;
+    }
+    memo.seen += count;
+    if (memo.seen < VERIFY_AFTER)
+        return -1;
+    AutoBuffer<T> xs(N);
+    AutoBuffer<R> ref(N);
+    for (int i = 0; i < N; i++)
+        xs[i] = (T)(ushort)i;
+    verifying = true;
+    memo.tier = mulPickTier<std::is_same_v<Op, EwRDiv>, T, R>(N, cn, kc, memo.zero, [&](int c) {
+        mixedKernel<T, W, R, Op, Wvec, simd>(xs.data(), 0, 1, sc + c, 0, 0, nullptr, 0, 0, ref.data(), 0, N, 1,
+                                             nullptr, 0, nullptr);
+        return ref.data();
+    });
+    verifying = false;
+    memo.known = true;
+    std::memcpy(zero, memo.zero, cn*sizeof(float));
+    return memo.tier;
+}
+#endif
+
+// array / scalar in f64 without a division per element: with y = 1/c rounded to nearest, q0 = x*y
+// corrected once by the exact residual, fma(x - c*q0, y, q0), is the correctly rounded x/c (Markstein;
+// Brisebarre, Muller and Raina, "Accelerating correctly rounded floating-point division when the divisor
+// is known in advance", IEEE TC 2004). It pays off where f64 division is slow (x86); on AArch64 the
+// divide instruction is faster than the three operations. It needs a fused multiply-add, a significand of c that is not all
+// ones, and no overflow or underflow on the way, which divisorFitsReciprocal checks.
+#if CV_SIMD_64F && CV_FMA3
+static inline v_float64 divKnown(const v_float64& x, const v_float64& c, const v_float64& y)
+{
+    const v_float64 q = v_mul(x, y);
+    const v_float64 r = v_fma(v_sub(vx_setzero_f64(), c), q, x);
+    return v_fma(r, y, q);
+}
+#define EW_HAVE_DIV_KNOWN 1
+#endif
+
+static inline bool divisorFitsReciprocal(double c)
+{
+    int e = 0;
+    const double m = std::frexp(std::abs(c), &e);
+    return e > -500 && e < 500 && c != 0 && std::ldexp(m, 53) != 9007199254740991.0;
+}
+
+// An element the vector blocks do not cover. v_round(f64) clamps to INT_MAX before it narrows, so a cast
+// kernel stores the type's maximum for an inf or huge value in every row long enough for its vector loop
+// (wide); saturate_cast alone would give the minimum on x86.
+template<typename R, typename V>
+static inline R mixedCast(V v, [[maybe_unused]] bool wide)
+{
+    if constexpr (std::is_same_v<V, double> && !std::is_floating_point_v<R>)
+        if (wide)
+            v = std::min(v, 2147483647.0);
+    return saturate_cast<R>(v);
+}
+
+template<typename T, typename W, typename R, class Op, typename Wvec, bool simd>
+static int mixedKernel(const void* src0_, size_t s0y, size_t s0x,
+                       const void* src1_, size_t s1y, size_t s1x,
+                       const void*, size_t, size_t,
+                       void* dst_, size_t dsty, int width, int height,
+                       const double*, int, void*)
+{
+    if (width <= 0 || height <= 0) return 0;
+    s0y /= sizeof(T);
+    s1y /= sizeof(W);
+    dsty /= sizeof(R);
+
+    const T* src0 = (const T*)src0_;
+    const W* src1 = (const W*)src1_;
+    R* dst = (R*)dst_;
+
+    EW_TRY_COLLAPSE(2);
+    int y = 0;
+#if CV_SIMD_64F || CV_SIMD_SCALABLE_64F
+    const int castStep = 4*VTraits<v_float64>::vlanes();    // the f64 -> integer cast kernels' vector step
+#else
+    const int castStep = 0;
+#endif
+    const bool shortRows = width < castStep, wide = castStep > 0 && !shortRows;
+
+    // 8- and 16-bit source with an f64 work type (multiply, divide): the input domain is only 256 or 65536
+    // values. An f32 form that reproduces the exact scalar expression over the whole domain is identical
+    // to it for every input, so use it when one exists. 8-bit sources fall back to the table of exact
+    // results itself.
+    if constexpr (sizeof(T) <= 2 && sizeof(W) == 8)
+    {
+        const bool pattern = s1x == 1 && s1y == 0 && width <= 4 && height > 1 &&
+                             s0y == (size_t)width && dsty == (size_t)width;
+        const bool bcast = s1x == 0 && s0x == 1;
+        const size_t total = (size_t)width*height;
+        // x*c and x/c (= x*(1/c)) are a product with a constant; c/x is the reversed form
+        constexpr bool rev = std::is_same_v<Op, EwRDiv>;
+        constexpr bool hasF32 = rev || std::is_same_v<Op, EwMul> || std::is_same_v<Op, EwDivFlt>;
+        // (rows shorter than the cast kernels' vector step are cast scalar: left to the scalar loop)
+        if (((bcast && !shortRows) || pattern) && total >= (sizeof(T) == 1 ? 2048u : (hasF32 ? 4096u : (size_t)-1)))
+        {
+            const int cn = bcast ? 1 : width;
+            size_t done = 0;
+            [[maybe_unused]] double kc[4];
+            for (int c = 0; c < cn; c++)
+                kc[c] = std::is_same_v<Op, EwDivFlt> ? 1.0 / src1[c] : src1[c];
+            if constexpr (sizeof(T) == 1)
+            {
+                // the table is this kernel's own result over the whole domain (a run this short takes the
+                // f64 loop), so the lookup and the f32 path both match it by construction
+                R tab[4][256];
+                T xs[256];
+                for (int i = 0; i < 256; i++)
+                    xs[i] = (T)(uchar)i;
+                for (int c = 0; c < cn; c++)
+                    mixedKernel<T, W, R, Op, Wvec, simd>(xs, 0, 1, src1 + c, 0, 0, nullptr, 0, 0, tab[c], 0, 256, 1,
+                                                         nullptr, 0, nullptr);
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+                if constexpr (sizeof(R) == 1)
+                {
+                    if (hasFastByteLut(cn))
+                    {
+                        if (bcast)
+                            for (; y < height; y++, src0 += s0y, dst += dsty)
+                                byteLut(src0, dst, tab, (size_t)width, 1);
+                        else
+                            byteLut(src0, dst, tab, total, cn);
+                        return 0;
+                    }
+                }
+                if (hasF32)
+                {
+                    float zero[4];
+                    const int tier = mulPickTier<rev, T, R>(256, cn, kc, zero, [&](int c) { return tab[c]; });
+                    done = mulFast<rev>(tier, src0, dst, kc, zero, cn, bcast, width, height, s0y, dsty,
+                                        [&](const T* s, R* d, int n) { lutRun<T, R, 1>(s, d, tab, (size_t)n); });
+                }
+#endif
+                if (done == total)
+                    return 0;
+                if (bcast)
+                    for (; y < height; y++, src0 += s0y, dst += dsty)
+                        lutRun<T, R, 1>(src0, dst, tab, (size_t)width);
+                else
+                {
+                    src0 += done;
+                    dst += done;
+                    const size_t rest = (total - done) / width;
+                    switch (width)
+                    {
+                    case 1: lutRun<T, R, 1>(src0, dst, tab, rest); break;
+                    case 2: lutRun<T, R, 2>(src0, dst, tab, rest); break;
+                    case 3: lutRun<T, R, 3>(src0, dst, tab, rest); break;
+                    default: lutRun<T, R, 4>(src0, dst, tab, rest); break;
+                    }
+                }
+                return 0;
+            }
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+            else if constexpr (hasF32)
+            {
+                float zero[4];
+                const int tier = mul16Tier<T, W, R, Op, Wvec, simd>(src1, kc, zero, cn, total);
+                if (tier >= 0)
+                {
+                    done = mulFast<rev>(tier, src0, dst, kc, zero, cn, bcast, width, height, s0y, dsty,
+                                   [&](const T* s, R* d, int n) {
+                                       for (int i = 0; i < n; i++)
+                                           d[i] = mixedCast<R>(Op::scl((W)s[i], src1[0], W(1)), wide);
+                                   });
+                    if (done == total)
+                        return 0;
+                    if (done > 0)           // the pattern case leaves a flat remainder (bcast is all or nothing)
+                    {
+                        src0 += done;
+                        dst += done;
+                        for (size_t i = 0; i < total - done; i++)
+                            dst[i] = mixedCast<R>(Op::scl((W)src0[i], src1[i % cn], W(1)), wide);
+                        return 0;
+                    }
+                }
+            }
+#endif
+        }
+    }
+    // 8-bit -> 8-bit with f32 work: a wide table lookup beats widening to f32
+    if constexpr (sizeof(T) == 1 && sizeof(R) == 1 && sizeof(W) == 4)
+    {
+        const bool bcast = s1x == 0 && s0x == 1;
+        const bool pattern = s0x == 1 && s1x == 1 && s1y == 0 && width <= 4 && height > 1 &&
+                             s0y == (size_t)width && dsty == (size_t)width;
+        const int cn = bcast ? 1 : width;
+        if ((bcast || pattern) && (size_t)width*height >= 2048 && hasFastByteLut(cn))
+        {
+            R tab[4][256];
+            T xs[256];
+            for (int i = 0; i < 256; i++)
+                xs[i] = (T)(uchar)i;
+            for (int c = 0; c < cn; c++)
+                mixedKernel<T, W, R, Op, Wvec, simd>(xs, 0, 1, src1 + c, 0, 0, nullptr, 0, 0, tab[c], 0, 256, 1,
+                                                     nullptr, 0, nullptr);
+            if (bcast)
+                for (; y < height; y++, src0 += s0y, dst += dsty)
+                    byteLut(src0, dst, tab, (size_t)width, 1);
+            else
+                byteLut(src0, dst, tab, (size_t)width*height, cn);
+            return 0;
+        }
+    }
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+    if constexpr (simd)
+    {
+        const int VL = VTraits<Wvec>::vlanes();
+        const int BL = 4*VL;
+        // the last block backs off to the row end (overlapping the previous one) unless dst aliases src0
+        const bool tail_trick = width >= BL && (const void*)src0_ != dst_;
+
+#ifdef EW_HAVE_DIV_KNOWN
+        constexpr bool knownDivisor = std::is_same_v<Op, EwDivFlt> && std::is_same_v<Wvec, v_float64>;
+#else
+        constexpr bool knownDivisor = false;
+#endif
+        if (s0x == 1 && s1x == 1 && s1y == 0 && width <= 4 && height > 1 &&
+            s0y == (size_t)width && dsty == (size_t)width)
+        {
+            // short rows of a per-channel scalar (width = channels): lay the pattern over 12 vectors,
+            // a multiple of the row width, and run whole blocks across row boundaries
+            constexpr int MAXVL = VTraits<Wvec>::max_nlanes;
+            W scbuf[MAXVL*12] = {};
+            const int ewidth = VL*12;
+            for (int i = 0; i < ewidth; i++) scbuf[i] = src1[i % width];
+            const int dy = ewidth / width;
+            [[maybe_unused]] W ybuf[MAXVL*12];
+            [[maybe_unused]] bool useRecip = false;
+            if constexpr (knownDivisor)
+            {
+                useRecip = true;
+                for (int i = 0; i < width; i++) useRecip = useRecip && divisorFitsReciprocal((double)src1[i]);
+                for (int i = 0; i < ewidth; i++) ybuf[i] = (W)1 / scbuf[i];
+            }
+            for (; y + dy <= height; y += dy, src0 += s0y*dy, dst += dsty*dy)
+                for (int k = 0; k < 3; k++)
+                {
+                    Wvec a0, a1, a2, a3;
+                    vx_load_pair_as(src0 + k*BL, a0, a1);
+                    vx_load_pair_as(src0 + k*BL + 2*VL, a2, a3);
+                    const W* sc = scbuf + k*BL;
+#ifdef EW_HAVE_DIV_KNOWN
+                    if constexpr (knownDivisor)
+                    {
+                        if (useRecip)
+                        {
+                            const W* rc = ybuf + k*BL;
+                            mixedStore4(dst + k*BL,
+                                        divKnown(a0, vx_load(sc), vx_load(rc)),
+                                        divKnown(a1, vx_load(sc + VL), vx_load(rc + VL)),
+                                        divKnown(a2, vx_load(sc + 2*VL), vx_load(rc + 2*VL)),
+                                        divKnown(a3, vx_load(sc + 3*VL), vx_load(rc + 3*VL)));
+                            continue;
+                        }
+                    }
+#endif
+                    mixedStore4(dst + k*BL, Op::vec(a0, vx_load(sc)), Op::vec(a1, vx_load(sc + VL)),
+                                Op::vec(a2, vx_load(sc + 2*VL)), Op::vec(a3, vx_load(sc + 3*VL)));
+                }
+        }
+        else if (s0x == 1 && (s1x == 0 || s1x == 1))
+        {
+            Wvec b0 = v_setall_<Wvec>(src1[0]);
+            [[maybe_unused]] Wvec y0 = b0;
+            [[maybe_unused]] bool useRecip = false;
+            if constexpr (knownDivisor)
+            {
+                useRecip = s1x == 0 && s1y == 0 && divisorFitsReciprocal((double)src1[0]);
+                if (useRecip)
+                    y0 = v_setall_<Wvec>((W)1 / src1[0]);
+            }
+            for (; y < height; y++, src0 += s0y, src1 += s1y, dst += dsty)
+            {
+                int x = 0;
+                for (; x < width; x += BL)
+                {
+                    if (x + BL > width) { if (!tail_trick) break; x = width - BL; }
+                    Wvec a0, a1, a2, a3;
+                    vx_load_pair_as(src0 + x, a0, a1);
+                    vx_load_pair_as(src0 + x + 2*VL, a2, a3);
+#ifdef EW_HAVE_DIV_KNOWN
+                    if constexpr (knownDivisor)
+                    {
+                        if (useRecip)
+                        {
+                            mixedStore4(dst + x, divKnown(a0, b0, y0), divKnown(a1, b0, y0),
+                                        divKnown(a2, b0, y0), divKnown(a3, b0, y0));
+                            continue;
+                        }
+                    }
+#endif
+                    if (s1x == 0)
+                        mixedStore4(dst + x, Op::vec(a0, b0), Op::vec(a1, b0), Op::vec(a2, b0), Op::vec(a3, b0));
+                    else
+                    {
+                        Wvec b1, b2, b3;
+                        vx_load_pair_as(src1 + x, b0, b1);
+                        vx_load_pair_as(src1 + x + 2*VL, b2, b3);
+                        mixedStore4(dst + x, Op::vec(a0, b0), Op::vec(a1, b1), Op::vec(a2, b2), Op::vec(a3, b3));
+                    }
+                }
+                for (; x < width; x++)
+                    dst[x] = mixedCast<R>(Op::scl((W)src0[x], src1[x*s1x], W(1)), wide);
+            }
+        }
+    }
+#endif
+    for (; y < height; y++, src0 += s0y, src1 += s1y, dst += dsty)
+        for (int x = 0; x < width; x++)
+            dst[x] = mixedCast<R>(Op::scl((W)src0[x*s0x], src1[x*s1x], W(1)), wide);
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+    vx_cleanup();
+#endif
+    return 0;
+}
+
+// ===========================================================================
 // OP_ADD
 // ===========================================================================
 
@@ -1176,6 +1825,90 @@ TKernel getAddSubFunc(int T, int R)
         ;
     }
     return {fptr, nullptr, 0};
+}
+
+// getMixedFunc_: kernel for an array of depth T (op) a scalar of work depth W -> R, in one pass. Only the
+// combinations the compiler lowers to cast -> op -> cast are listed (see emitBinary):
+//   ADD/SUB/RSUB/ABSDIFF  W = f32 : 8/16/32-bit integers -> same type or f32  (add(u8, 1.5), 1.5 - u8)
+//   MUL/DIV/RDIV          W = f64 : 8/16/32-bit integers -> same type or f32   (multiply(u8, 1.3), 255 / u8)
+// RSUB and RDIV are scalar - array and scalar / array (rev). Anything else returns {} and keeps the cast
+// form. Results match the cast form bit for bit.
+template<class Op, typename T, typename W, typename Wvec, bool simd>
+static KernelFunc mixedFor(int R)
+{
+    switch (R)
+    {
+    case CV_8U:  return mixedKernel<T, W, uchar,  Op, Wvec, simd>;
+    case CV_8S:  return mixedKernel<T, W, schar,  Op, Wvec, simd>;
+    case CV_16U: return mixedKernel<T, W, ushort, Op, Wvec, simd>;
+    case CV_16S: return mixedKernel<T, W, short,  Op, Wvec, simd>;
+    case CV_32S: return mixedKernel<T, W, int,    Op, Wvec, simd>;
+    case CV_32F: return mixedKernel<T, W, float,  Op, Wvec, simd>;
+    default:     return nullptr;
+    }
+}
+
+template<class Op>
+static KernelFunc mixedFunc(int T, int W, int R)
+{
+    constexpr bool f64Work = std::is_same_v<Op, EwMul> || std::is_same_v<Op, EwDivFlt> || std::is_same_v<Op, EwRDiv>;
+    if (T != R && R != CV_32F)
+        return nullptr;
+    if (W == CV_32F && !f64Work)
+        switch (T)
+        {
+        case CV_8U:  return mixedFor<Op, uchar,  float, v_float32, true>(R);
+        case CV_8S:  return mixedFor<Op, schar,  float, v_float32, true>(R);
+        case CV_16U: return mixedFor<Op, ushort, float, v_float32, true>(R);
+        case CV_16S: return mixedFor<Op, short,  float, v_float32, true>(R);
+        case CV_32S: return mixedFor<Op, int,    float, v_float32, true>(R);
+        default: return nullptr;
+        }
+    if (W == CV_64F && f64Work)
+    {
+#if CV_SIMD_64F || CV_SIMD_SCALABLE_64F
+        constexpr bool s = true;
+        using V64 = v_float64;
+#else
+        constexpr bool s = false;
+        using V64 = v_float32;      // never used as a vector, only names the type
+#endif
+        switch (T)
+        {
+        case CV_8U:  return mixedFor<Op, uchar,  double, V64, s>(R);
+        case CV_8S:  return mixedFor<Op, schar,  double, V64, s>(R);
+        case CV_16U: return mixedFor<Op, ushort, double, V64, s>(R);
+        case CV_16S: return mixedFor<Op, short,  double, V64, s>(R);
+        case CV_32S: return mixedFor<Op, int,    double, V64, s>(R);
+        default: return nullptr;
+        }
+    }
+    return nullptr;
+}
+
+TKernel getMixedFunc_(TOp op, int T, int W, int R, bool rev)
+{
+#if CV_RVV && defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 15
+    // GCC 14 miscompiles these kernels for RVV (its vsetvli overwrites a live pointer register)
+    CV_UNUSED(op); CV_UNUSED(T); CV_UNUSED(W); CV_UNUSED(R); CV_UNUSED(rev);
+    return {};
+#else
+    KernelFunc fptr = nullptr;
+    if (!rev)
+    {
+        if (op == OP_ADD)           fptr = mixedFunc<EwAdd>(T, W, R);
+        else if (op == OP_SUB)      fptr = mixedFunc<EwSub>(T, W, R);
+        else if (op == OP_MUL)      fptr = mixedFunc<EwMul>(T, W, R);
+        else if (op == OP_DIV)      fptr = mixedFunc<EwDivFlt>(T, W, R);
+        else if (op == OP_ABSDIFF)  fptr = mixedFunc<EwAbsdiff>(T, W, R);
+    }
+    else
+    {
+        if (op == OP_SUB)           fptr = mixedFunc<EwRSub>(T, W, R);
+        else if (op == OP_DIV)      fptr = mixedFunc<EwRDiv>(T, W, R);
+    }
+    return {fptr, nullptr, 0};
+#endif
 }
 
 TKernel getMulFunc_(int T, int R)

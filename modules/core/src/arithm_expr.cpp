@@ -328,7 +328,8 @@ static bool matchScaledChain(const TExpr& e, int end, int t,
     int j = end, mulResult = t;
 
     // optional trailing narrowing cast
-    if (e.prog[j].op == OP_CAST && e.prog[j].result == t)
+    const bool narrowed = e.prog[j].op == OP_CAST && e.prog[j].result == t;
+    if (narrowed)
     {
         mulResult = e.prog[j].arg0;
         if (--j < 0) return false;
@@ -344,7 +345,11 @@ static bool matchScaledChain(const TExpr& e, int end, int t,
     startIdx = j;
 
     // optional leading widening cast feeding the multiply
-    if (j - 1 >= 0 && e.prog[j-1].op == OP_CAST && e.prog[j-1].result == arr &&
+    // The widening cast comes only with the narrowing one and always goes to a float depth: any
+    // other cast around the multiply was written by the caller.
+    if (narrowed && isFloatDepth(e.arginfo[arr].depth) &&
+        j - 1 >= 0 && e.prog[j-1].op == OP_CAST && e.prog[j-1].result == arr &&
+        e.arginfo[e.prog[j-1].arg0].depth != e.arginfo[arr].depth &&
         e.arginfo[arr].kind == TExpr::TEMP)
     {
         arr = e.prog[j-1].arg0;
@@ -352,6 +357,8 @@ static bool matchScaledChain(const TExpr& e, int end, int t,
     }
 
     if (e.arginfo[arr].kind == TExpr::CONST) return false;   // scalar*scalar is folded elsewhere
+    // the narrowing cast lands back in the array's depth; a cast to another one is the caller's
+    if (narrowed && e.arginfo[t].depth != e.arginfo[arr].depth) return false;
     arrSlot = arr;
     return true;
 }
@@ -651,6 +658,38 @@ int TExpr::emitBinary(TOp op, int a, int b, int rdepth, const Scalar& params, bo
             depth = wide = CV_64F;
     }
 
+    // array (op) scalar that forced a wider work depth: the array's cast to `depth` and the cast of
+    // the result back fold into ONE kernel that widens in registers, when one exists for this
+    // (array depth, work depth, result) - same arithmetic, so the same bits, in one pass. add, multiply
+    // and absdiff commute, so the scalar may come first; for subtract and divide that is the reversed
+    // kernel. The scalar must be finite and a divisor or dividend non-zero: the kernel never produces NaN
+    // (0/0), which keeps the cast form's result.
+    if (op == OP_ADD || op == OP_SUB || op == OP_MUL || op == OP_DIV || op == OP_ABSDIFF)
+    {
+        const bool constA = isFlexConst(*this, a), constB = isFlexConst(*this, b);
+        const bool commutes = op == OP_ADD || op == OP_MUL || op == OP_ABSDIFF;
+        const bool rev = constA && !constB && !commutes;
+        const int arr = (constB && !constA) ? a : (constA && !constB) ? b : -1;
+        if (arr >= 0 && arginfo[arr].depth != depth && ((op != OP_MUL && op != OP_DIV) || params[0] == 1.0) &&
+            !divGuard)
+        {
+            const int cst = arr == a ? b : a;
+            AutoBuffer<double, MAX_LOCAL_CN> v;
+            const int cn = constDoubles(*this, cst, v);
+            bool usable = true;
+            for (int ch = 0; ch < cn; ch++)
+                usable = usable && std::isfinite(v[ch]) && (op != OP_DIV || v[ch] != 0);
+            const TKernel mk = usable ? getMixedFunc(op, arginfo[arr].depth, depth, result, rev) : TKernel();
+            if (mk.fptr)
+            {
+                const int cs = typedConstFrom(cst, depth);
+                const int res = addTemp(result);
+                addInsn(op, arr, cs, 0, res, mk, params);
+                return res;
+            }
+        }
+    }
+
     int s0 = isFlexConst(*this, a) ? typedConstFrom(a, depth) : a;
     int s1 = isFlexConst(*this, b) ? typedConstFrom(b, depth) : b;
     int c0 = maybeAddCast(s0, depth), c1 = maybeAddCast(s1, depth);
@@ -700,6 +739,9 @@ int TExpr::emitUnary(TOp op, int a, int rdepth, const Scalar& params)
         // argument) - retire both, the moveToOutput manoeuvre.
         if (!prog.empty() && arginfo[a].kind == TEMP && !arginfo[a].pinned &&
             prog.back().op == OP_SUB && prog.back().result == a &&
+            // a subtract that casts its own result (getMixedFunc) saturates before the abs
+            (arginfo[prog.back().arg0].depth == arginfo[prog.back().arg1].depth ||
+             arginfo[a].depth == arginfo[prog.back().arg1].depth) &&
             arginfo[a].index == ntemps - 1)
         {
             const int x = prog.back().arg0, y = prog.back().arg1;

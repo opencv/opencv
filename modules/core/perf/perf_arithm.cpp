@@ -909,6 +909,115 @@ INSTANTIATE_TEST_CASE_P(/*nothing*/ , ArithmScaleTest,
     )
 );
 
+// Array (op) fractional scalar: the scalar does not fit the array depth, so the result is computed
+// in a wider work type and saturated back.
+typedef perf::TestBaseWithParam<std::tuple<cv::Size, perf::MatType>> ArithmFractionalScalarTest;
+
+PERF_TEST_P_(ArithmFractionalScalarTest, multiply)
+{
+    Size sz = get<0>(GetParam());
+    int type = get<1>(GetParam());
+    cv::Mat a(sz, type), c(sz, type);
+    declare.in(a, WARMUP_RNG).out(c);
+
+    TEST_CYCLE() cv::multiply(a, cv::Scalar::all(1.3), c);
+
+    SANITY_CHECK_NOTHING();
+}
+
+PERF_TEST_P_(ArithmFractionalScalarTest, add)
+{
+    Size sz = get<0>(GetParam());
+    int type = get<1>(GetParam());
+    cv::Mat a(sz, type), c(sz, type);
+    declare.in(a, WARMUP_RNG).out(c);
+
+    TEST_CYCLE() cv::add(a, cv::Scalar::all(1.5), c);
+
+    SANITY_CHECK_NOTHING();
+}
+
+PERF_TEST_P_(ArithmFractionalScalarTest, subtract)
+{
+    Size sz = get<0>(GetParam());
+    int type = get<1>(GetParam());
+    cv::Mat a(sz, type), c(sz, type);
+    declare.in(a, WARMUP_RNG).out(c);
+
+    TEST_CYCLE() cv::subtract(a, cv::Scalar::all(1.5), c);
+
+    SANITY_CHECK_NOTHING();
+}
+
+PERF_TEST_P_(ArithmFractionalScalarTest, subtractFrom)
+{
+    Size sz = get<0>(GetParam());
+    int type = get<1>(GetParam());
+    cv::Mat a(sz, type), c(sz, type);
+    declare.in(a, WARMUP_RNG).out(c);
+
+    TEST_CYCLE() cv::subtract(cv::Scalar::all(1.5), a, c);
+
+    SANITY_CHECK_NOTHING();
+}
+
+PERF_TEST_P_(ArithmFractionalScalarTest, absdiff)
+{
+    Size sz = get<0>(GetParam());
+    int type = get<1>(GetParam());
+    cv::Mat a(sz, type), c(sz, type);
+    declare.in(a, WARMUP_RNG).out(c);
+
+    TEST_CYCLE() cv::absdiff(a, cv::Scalar::all(1.5), c);
+
+    SANITY_CHECK_NOTHING();
+}
+
+PERF_TEST_P_(ArithmFractionalScalarTest, divide)
+{
+    Size sz = get<0>(GetParam());
+    int type = get<1>(GetParam());
+    cv::Mat a(sz, type), c(sz, type);
+    declare.in(a, WARMUP_RNG).out(c);
+
+    TEST_CYCLE() cv::divide(a, cv::Scalar::all(1.3), c);
+
+    SANITY_CHECK_NOTHING();
+}
+
+PERF_TEST_P_(ArithmFractionalScalarTest, divideScalarBy)
+{
+    Size sz = get<0>(GetParam());
+    int type = get<1>(GetParam());
+    cv::Mat a(sz, type), c(sz, type);
+    declare.in(a, WARMUP_RNG).out(c);
+
+    TEST_CYCLE() cv::divide(cv::Scalar::all(1.3), a, c);
+
+    SANITY_CHECK_NOTHING();
+}
+
+PERF_TEST_P_(ArithmFractionalScalarTest, multiplyToFloat)
+{
+    Size sz = get<0>(GetParam());
+    int type = get<1>(GetParam());
+    cv::Mat a(sz, type), c(sz, CV_32FC(CV_MAT_CN(type)));
+    declare.in(a, WARMUP_RNG).out(c);
+
+    TEST_CYCLE() cv::multiply(a, cv::Scalar::all(1. / 255), c, 1., CV_32F);
+
+    SANITY_CHECK_NOTHING();
+}
+
+INSTANTIATE_TEST_CASE_P(/*nothing*/ , ArithmFractionalScalarTest,
+    testing::Combine(
+        testing::Values(szVGA, sz1080p),
+        testing::Values((perf::MatType)CV_8UC1, (perf::MatType)CV_8UC3, (perf::MatType)CV_8SC1,
+                        (perf::MatType)CV_16UC1, (perf::MatType)CV_16SC1, (perf::MatType)CV_32SC1,
+                        (perf::MatType)CV_32FC1)
+    )
+);
+
 typedef perf::TestBaseWithParam<std::tuple<cv::Size, int, bool>> SqrtFixture;
 PERF_TEST_P_(SqrtFixture, Sqrt) {
     Size sz = get<0>(GetParam());
