@@ -72,6 +72,19 @@ TEST_P(Geometry_ArcLength, accuracy_int)
     EXPECT_NEAR(expected_length, length, FLT_EPSILON * expected_length);
 }
 
+TEST(Geometry_ArcLength, subcontour)
+{
+    const Mat contour = Mat_<Point>({5, 1}, {
+        Point(-100, 0), Point(0, 0), Point(3, 0),
+        Point(3, 4), Point(100, 4)
+    });
+    const Mat part = contour.rowRange(1, 4);
+
+    // Only the middle three points form the 3-4-5 triangle.
+    EXPECT_DOUBLE_EQ(7.0, cv::arcLength(part, false));
+    EXPECT_DOUBLE_EQ(12.0, cv::arcLength(part, true));
+}
+
 // Simple test with a manually defined shape
 TEST(Geometry_ArcLength, simple_square)
 {
