@@ -8,6 +8,7 @@
 #include <opencv2/highgui.hpp>            // updateWindow / destroyWindow
 #include "../src/viz3d/grid_ticks.hpp"    // GL-free grid spacing helper
 #include "../src/splat.hpp"               // GL-free 3DGS decode/sort helpers
+#include "../src/utils.hpp"               // swapEndian for big-endian .splat tests
 
 #include <cstdio>
 #include <fstream>
@@ -148,7 +149,11 @@ TEST(Splat, decode_degenerate_quaternion)
 
     // Packed .splat path: rot bytes all 128 decode to (0, 0, 0, 0).
     std::vector<uchar> buf(splat::PACKED_STRIDE, 0);
-    const float scale[3] = { 2.f, 3.f, 4.f };
+    float scale[3] = { 2.f, 3.f, 4.f };
+#ifdef WORDS_BIGENDIAN
+    for (float& v : scale)
+        swapEndian(v);
+#endif
     std::memcpy(buf.data() + splat::PACKED_OFS_SCALE, scale, sizeof(scale));
     for (int k = 0; k < 4; k++)
         buf[splat::PACKED_OFS_ROT + k] = 128;
@@ -331,19 +336,38 @@ TEST(Splat, load_ply_rejects_huge_vertex_count)
     EXPECT_TRUE(splats.empty());
 }
 
+static void writeLEFloat(uchar* dst, float v)
+{
+#ifdef WORDS_BIGENDIAN
+    swapEndian(v);
+#endif
+    std::memcpy(dst, &v, sizeof(v));
+}
+
+static void packSplatRecord(uchar* dst, const Vec3f& pos, const Vec3f& scale,
+                            const uchar rgba[4], const uchar rot[4])
+{
+    for (int k = 0; k < 3; k++)
+    {
+        writeLEFloat(dst + splat::PACKED_OFS_POS + k * sizeof(float), pos[k]);
+        writeLEFloat(dst + splat::PACKED_OFS_SCALE + k * sizeof(float), scale[k]);
+    }
+    std::memcpy(dst + splat::PACKED_OFS_RGBA, rgba, 4);
+    std::memcpy(dst + splat::PACKED_OFS_ROT, rot, 4);
+}
+
 static void writeSplatFile(const std::string& path, int n)
 {
     std::ofstream f(path, std::ios::binary);
+    uchar rec[splat::PACKED_STRIDE];
+    const uchar rgba[4] = { 128, 128, 128, 128 };
+    const uchar rot[4] = { 255, 128, 128, 128 };
     for (int i = 0; i < n; i++)
     {
-        const float pos[3] = { 1.f + 3 * i, 2.f + 3 * i, 3.f + 3 * i };
-        const float scale[3] = { 1.f, 1.f, 1.f };
-        const uchar rgba[4] = { 128, 128, 128, 128 };
-        const uchar rot[4] = { 255, 128, 128, 128 };
-        f.write((const char*)pos, sizeof(pos));
-        f.write((const char*)scale, sizeof(scale));
-        f.write((const char*)rgba, sizeof(rgba));
-        f.write((const char*)rot, sizeof(rot));
+        packSplatRecord(rec,
+                        Vec3f(1.f + 3 * i, 2.f + 3 * i, 3.f + 3 * i),
+                        Vec3f(1.f, 1.f, 1.f), rgba, rot);
+        f.write(reinterpret_cast<const char*>(rec), sizeof(rec));
     }
 }
 
@@ -393,6 +417,105 @@ TEST(Splat, load_splat_rejects_partial_record)
     remove(path.c_str());
 
     EXPECT_TRUE(splats.empty());
+}
+
+// Multi-chunk streaming read (>16384 records) must match in-memory decode bit-for-bit.
+TEST(Splat, load_splat_multichunk_matches_packed)
+{
+    const int n = 40000;
+    std::vector<uchar> raw(static_cast<size_t>(n) * splat::PACKED_STRIDE);
+    for (int i = 0; i < n; i++)
+    {
+        const uchar rgba[4] = {
+            static_cast<uchar>(i & 0xFF),
+            static_cast<uchar>((i * 3) & 0xFF),
+            static_cast<uchar>((i * 7) & 0xFF),
+            static_cast<uchar>(1 + (i % 255))
+        };
+        const uchar rot[4] = {
+            static_cast<uchar>(128 + (i % 127)),
+            static_cast<uchar>(128 - (i % 64)),
+            static_cast<uchar>(128 + ((i * 5) % 64)),
+            static_cast<uchar>(128)
+        };
+        packSplatRecord(raw.data() + static_cast<size_t>(i) * splat::PACKED_STRIDE,
+                        Vec3f(0.1f * i, -0.2f * i, 0.3f * i),
+                        Vec3f(0.5f + 0.001f * (i % 100), 1.f, 1.5f),
+                        rgba, rot);
+    }
+
+    const std::string path = tempfile("multichunk.splat");
+    {
+        std::ofstream f(path, std::ios::binary);
+        f.write(reinterpret_cast<const char*>(raw.data()), static_cast<std::streamsize>(raw.size()));
+    }
+
+    Mat streamed, reference;
+    loadGaussianSplats(path, streamed);
+    remove(path.c_str());
+
+    decodeGaussianSplatsPacked(raw, reference);
+
+    ASSERT_EQ(streamed.size(), reference.size());
+    ASSERT_EQ(streamed.type(), reference.type());
+    ASSERT_EQ(streamed.rows, n);
+    EXPECT_EQ(cv::norm(streamed, reference, NORM_INF), 0.0);
+}
+
+// decodeGaussianSplatsPacked must handle non-continuous CV_8U ROI matrices cleanly.
+TEST(Splat, decode_packed_non_continuous)
+{
+    const int n = 4;
+    Mat padded(n, splat::PACKED_STRIDE + 8, CV_8U, Scalar::all(0xAA));
+    Mat roi = padded.colRange(4, 4 + splat::PACKED_STRIDE);
+    ASSERT_FALSE(roi.isContinuous());
+
+    const uchar rgba[4] = { 64, 128, 192, 255 };
+    const uchar rot[4] = { 255, 128, 128, 128 };
+    for (int i = 0; i < n; i++)
+    {
+        packSplatRecord(roi.ptr<uchar>(i),
+                        Vec3f(static_cast<float>(i), 2.f * i, 3.f * i),
+                        Vec3f(1.f, 2.f, 3.f), rgba, rot);
+    }
+
+    Mat fromRoi, fromContiguous;
+    ASSERT_NO_THROW(decodeGaussianSplatsPacked(roi, fromRoi));
+    decodeGaussianSplatsPacked(roi.clone(), fromContiguous);
+
+    ASSERT_EQ(fromRoi.size(), fromContiguous.size());
+    EXPECT_EQ(cv::norm(fromRoi, fromContiguous, NORM_INF), 0.0);
+}
+
+// Mixed-case extensions, empty .splat files, and upfront ply_properties length validation.
+TEST(Splat, load_splat_edge_cases)
+{
+    // Empty .splat file must fail cleanly and clear any pre-existing output.
+    const std::string emptyPath = tempfile("empty.splat");
+    {
+        std::ofstream f(emptyPath, std::ios::binary);
+    }
+    Mat splats = Mat::ones(1, GAUSSIAN_SPLAT_STRIDE, CV_32F);
+    loadGaussianSplats(emptyPath, splats);
+    remove(emptyPath.c_str());
+    EXPECT_TRUE(splats.empty());
+
+    // Mixed-case .Splat and .Ply extensions must be recognized.
+    const std::string mixedSplat = tempfile("mixed.Splat");
+    writeSplatFile(mixedSplat, 2);
+    loadGaussianSplats(mixedSplat, splats);
+    remove(mixedSplat.c_str());
+    ASSERT_EQ(splats.rows, 2);
+
+    const std::string mixedPly = tempfile("mixed.Ply");
+    writeSplatPly(mixedPly);
+    loadGaussianSplats(mixedPly, splats);
+    remove(mixedPly.c_str());
+    ASSERT_EQ(splats.rows, 2);
+
+    // Wrong custom ply_properties length must fail upfront even before reading the file.
+    const std::vector<String> badProps = { "x", "y", "z" };
+    EXPECT_THROW(loadGaussianSplats(tempfile("nonexistent.ply"), splats, badProps), cv::Exception);
 }
 
 // viz3d needs a GL context; skip when none is available (headless CI).

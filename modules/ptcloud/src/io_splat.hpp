@@ -15,6 +15,13 @@ namespace cv {
 // Headerless, no point cloud attributes, so it stays outside BasePointCloudDecoder.
 bool readSplatFile(const std::string& filename, Mat& splats);
 
+namespace splat {
+
+// Decodes count contiguous 32-byte .splat records into dst starting at dstRowOffset.
+void decodePackedRecords(const uchar* data, int count, Mat& dst, int dstRowOffset);
+
+} // namespace splat
+
 } /* namespace cv */
 
 #endif

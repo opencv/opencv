@@ -8,10 +8,12 @@
 #include "io_obj.hpp"
 #include "io_ply.hpp"
 #include "io_splat.hpp"
+#include "splat.hpp"
 #include "utils.hpp"
 #include "opencv2/core/utils/filesystem.private.hpp"
 #include <opencv2/core/utils/logger.hpp>
 
+#include <cctype>
 #include <memory>
 
 namespace cv {
@@ -91,15 +93,24 @@ void loadGaussianSplats(const String &filename, OutputArray splats,
 
 #if OPENCV_HAVE_FILESYSTEM_SUPPORT
     String file_ext = getExtension(filename);
+    String ext_lower = file_ext;
+    for (char& ch : ext_lower)
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
     Mat decoded;
 
-    if (file_ext == "splat" || file_ext == "SPLAT")
+    if (ext_lower == "splat")
     {
         if (!readSplatFile(filename, decoded))
             return;
     }
-    else if (file_ext == "ply" || file_ext == "PLY")
+    else if (ext_lower == "ply")
     {
+        if (!ply_properties.empty())
+        {
+            CV_CheckEQ(ply_properties.size(), static_cast<size_t>(splat::RAW_STRIDE),
+                       "ply_properties must have the same number of entries as getGaussianSplatPlyPropNames()");
+        }
+
         PlyDecoder decoder;
         decoder.setSource(filename);
 

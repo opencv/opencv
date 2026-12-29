@@ -6,7 +6,12 @@
 
 #include "precomp.hpp"
 
+#include "io_splat.hpp"
 #include "splat.hpp"
+#include "utils.hpp"
+
+#include <climits>
+#include <cstdint>
 
 namespace cv {
 
@@ -67,50 +72,76 @@ void decodeGaussianSplats(InputArray attributes, OutputArray splats)
     });
 }
 
+static inline float readLittleEndianFloat(const uchar* p)
+{
+    float val;
+    std::memcpy(&val, p, sizeof(val));
+#ifdef WORDS_BIGENDIAN
+    swapEndian(val);
+#endif
+    return val;
+}
+
+namespace splat {
+
+void decodePackedRecords(const uchar* data, int count, Mat& dst, int dstRowOffset)
+{
+    CV_Assert(data != nullptr && count >= 0);
+    CV_Assert(dst.type() == CV_32F && dst.cols == GAUSSIAN_SPLAT_STRIDE);
+    CV_Assert(dstRowOffset >= 0 && count <= dst.rows - dstRowOffset);
+
+    // Values arrive already activated, so only the covariance is built.
+    parallel_for_(Range(0, count), [&](const Range& range)
+    {
+        for (int i = range.start; i < range.end; i++)
+        {
+            const uchar* s = data + static_cast<size_t>(i) * PACKED_STRIDE;
+            float* d = dst.ptr<float>(dstRowOffset + i);
+
+            for (int k = 0; k < 3; k++)
+                d[GAUSSIAN_SPLAT_POS + k] = readLittleEndianFloat(s + PACKED_OFS_POS + k * sizeof(float));
+
+            Vec3f scale(readLittleEndianFloat(s + PACKED_OFS_SCALE + 0 * sizeof(float)),
+                        readLittleEndianFloat(s + PACKED_OFS_SCALE + 1 * sizeof(float)),
+                        readLittleEndianFloat(s + PACKED_OFS_SCALE + 2 * sizeof(float)));
+
+            Vec4f rot;
+            for (int k = 0; k < 4; k++)
+                rot[k] = (s[PACKED_OFS_ROT + k] - 128.f) / 128.f;
+
+            storeCovariance(d, covariance(scale, rot));
+
+            for (int k = 0; k < 3; k++)
+                d[GAUSSIAN_SPLAT_RGB + k] = s[PACKED_OFS_RGBA + k] / 255.f;
+
+            d[GAUSSIAN_SPLAT_ALPHA] = s[PACKED_OFS_RGBA + 3] / 255.f;
+        }
+    });
+}
+
+} // namespace splat
+
 void decodeGaussianSplatsPacked(InputArray buf, OutputArray splats)
 {
     CV_TRACE_FUNCTION();
 
     Mat raw = buf.getMat();
-    CV_Assert(raw.depth() == CV_8U && raw.isContinuous());
+    CV_Assert(raw.depth() == CV_8U);
+    if (!raw.isContinuous())
+        raw = raw.clone();
 
-    const size_t stride = (size_t)splat::PACKED_STRIDE;
+    const size_t stride = static_cast<size_t>(splat::PACKED_STRIDE);
     const size_t bytes = raw.total() * raw.elemSize();
     CV_Assert(bytes > 0 && bytes % stride == 0);
 
-    const uchar* data = raw.ptr<uchar>();
-    const int n = (int)(bytes / stride);
+    const uint64_t count = static_cast<uint64_t>(bytes / stride);
+    CV_Assert(count <= static_cast<uint64_t>(INT_MAX));
+    const int n = static_cast<int>(count);
 
     splats.create(n, GAUSSIAN_SPLAT_STRIDE, CV_32F);
     Mat dst = splats.getMat();
 
-    // Values arrive already activated, so only the covariance is built.
-    parallel_for_(Range(0, n), [&](const Range& range)
-    {
-        for (int i = range.start; i < range.end; i++)
-        {
-            const uchar* s = data + (size_t)i * splat::PACKED_STRIDE;
-            float* d = dst.ptr<float>(i);
-
-            Vec3f pos, scale;
-            memcpy(pos.val, s + splat::PACKED_OFS_POS, sizeof(pos.val));
-            memcpy(scale.val, s + splat::PACKED_OFS_SCALE, sizeof(scale.val));
-
-            for (int k = 0; k < 3; k++)
-                d[GAUSSIAN_SPLAT_POS + k] = pos[k];
-
-            Vec4f rot;
-            for (int k = 0; k < 4; k++)
-                rot[k] = (s[splat::PACKED_OFS_ROT + k] - 128.f) / 128.f;
-
-            storeCovariance(d, splat::covariance(scale, rot));
-
-            for (int k = 0; k < 3; k++)
-                d[GAUSSIAN_SPLAT_RGB + k] = s[splat::PACKED_OFS_RGBA + k] / 255.f;
-
-            d[GAUSSIAN_SPLAT_ALPHA] = s[splat::PACKED_OFS_RGBA + 3] / 255.f;
-        }
-    });
+    splat::decodePackedRecords(raw.ptr<uchar>(), n, dst, 0);
 }
 
 } // namespace cv
