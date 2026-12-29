@@ -126,13 +126,72 @@ TEST_P(Photo_SeamlessClone, input_mask_is_preserved)
 INSTANTIATE_TEST_CASE_P(/*nothing*/, Photo_SeamlessClone,
     testing::Combine(testing::Values(0, 1, 2, 3, 4), testing::Bool()));
 
+TEST(Photo_SeamlessClone_mask, gradients_near_mask_edge)
+{
+    const Point center(15, 15);
+    Mat src(31, 31, CV_8UC3, Scalar::all(60));
+    Mat dst = src.clone();
+    Mat mask = Mat::zeros(src.size(), CV_8U);
+    mask(Rect(8, 8, 15, 15)).setTo(255);
+    // Both spots are strictly inside the selection, two pixels from an edge.
+    // The source and destination agree on the entire boundary.
+    dst.at<Vec3b>(15, 10) = Vec3b::all(180);
+    src.at<Vec3b>(20, 15) = Vec3b::all(180);
+
+    for (int mode : {NORMAL_CLONE, NORMAL_CLONE_WIDE, MONOCHROME_TRANSFER, MONOCHROME_TRANSFER_WIDE})
+    {
+        Mat result;
+        seamlessClone(src, dst, mask, center, result, mode);
+        EXPECT_LE(cvtest::norm(result, src, NORM_INF), 1) << "mode=" << mode;
+    }
+}
+
+TEST(Photo_SeamlessClone_mask, narrow_mask)
+{
+    Mat src(17, 17, CV_8UC3, Scalar::all(80));
+    Mat dst = src.clone();
+    Mat mask = Mat::zeros(src.size(), CV_8U);
+    mask(Rect(2, 6, 13, 5)).setTo(255);
+    mask(Rect(6, 2, 5, 13)).setTo(255);
+    src.at<Vec3b>(8, 4) = Vec3b(120, 140, 160);
+
+    Mat result;
+    seamlessClone(src, dst, mask, Point(8, 8), result, NORMAL_CLONE);
+    EXPECT_LE(cvtest::norm(result, src, NORM_INF), 1);
+}
+
+TEST(Photo_SeamlessClone_mask, mixed_gradients_at_boundary)
+{
+    const Point center(15, 15);
+    Mat src(31, 31, CV_8UC3, Scalar::all(120));
+    Mat dst(src.size(), CV_8UC3, Scalar::all(60));
+    Mat mask = Mat::zeros(src.size(), CV_8U);
+    mask(Rect(8, 8, 15, 15)).setTo(255);
+    mask.at<uchar>(15, 16) = 0;
+    dst.at<Vec3b>(15, 15) = Vec3b::all(90);
+
+    for (int mode : {MIXED_CLONE, MIXED_CLONE_WIDE})
+    {
+        // A constant source has no gradients, even next to the hole in the mask.
+        Mat result;
+        seamlessClone(src, dst, mask, center, result, mode);
+        EXPECT_LE(cvtest::norm(result, dst, NORM_INF), 1) << "mode=" << mode;
+
+        // Strong source detail near the left edge must still contribute.
+        Mat detail = src.clone();
+        detail.at<Vec3b>(15, 10) = Vec3b::all(240);
+        seamlessClone(detail, dst, mask, center, result, mode);
+        EXPECT_GT(result.at<Vec3b>(15, 10)[0], dst.at<Vec3b>(15, 10)[0] + 1) << "mode=" << mode;
+    }
+}
+
 TEST(Photo_SeamlessClone_normal, regression)
 {
     string folder = string(cvtest::TS::ptr()->get_data_path()) + "cloning/Normal_Cloning/";
     string original_path1 = folder + "source1.png";
     string original_path2 = folder + "destination1.png";
     string original_path3 = folder + "mask.png";
-    string reference_path = folder + "reference.png";
+    string reference_path = folder + "reference_mask_edges.png";
 
     Mat source = imread(original_path1, IMREAD_COLOR);
     Mat destination = imread(original_path2, IMREAD_COLOR);
@@ -174,7 +233,7 @@ TEST(Photo_SeamlessClone_mixed, regression)
     string original_path1 = folder + "source1.png";
     string original_path2 = folder + "destination1.png";
     string original_path3 = folder + "mask.png";
-    string reference_path = folder + "reference.png";
+    string reference_path = folder + "reference_mask_edges.png";
 
     Mat source = imread(original_path1, IMREAD_COLOR);
     Mat destination = imread(original_path2, IMREAD_COLOR);
@@ -207,7 +266,7 @@ TEST(Photo_SeamlessClone_featureExchange, regression)
     string original_path1 = folder + "source1.png";
     string original_path2 = folder + "destination1.png";
     string original_path3 = folder + "mask.png";
-    string reference_path = folder + "reference.png";
+    string reference_path = folder + "reference_mask_edges.png";
 
     Mat source = imread(original_path1, IMREAD_COLOR);
     Mat destination = imread(original_path2, IMREAD_COLOR);
