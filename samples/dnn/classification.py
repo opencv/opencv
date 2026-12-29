@@ -159,8 +159,9 @@ def main(func_args=None):
 
         # Print predicted classes.
         out = out.flatten()
-        K = 5
-        topKidx = np.argpartition(out, -K)[-K:]
+        K = min(5, len(out))
+        topKidx = np.argpartition(out, -K)[-K:] if K > 0 else np.array([], dtype=np.intp)
+        topKidx = topKidx[np.argsort(out[topKidx])[::-1]]
         for i in range(K):
             classId = topKidx[i]
             confidence = out[classId]
