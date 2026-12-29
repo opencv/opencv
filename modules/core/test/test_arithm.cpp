@@ -2486,6 +2486,25 @@ TEST(Core_FindNonZero, wide_rows_8u)
     EXPECT_EQ(expected, pts);
 }
 
+TEST(Core_FindNonZero, byte_patterns_roi)
+{
+    Mat storage(256, 35, CV_8U, Scalar(255));
+    Mat src = storage.colRange(1, 34);
+    std::vector<Point> expected, actual;
+    // Each row repeats a different eight-pixel pattern across an odd width.
+    for (int y = 0; y < src.rows; y++)
+        for (int x = 0; x < src.cols; x++)
+        {
+            bool set = (y & (1 << (x % 8))) != 0;
+            src.at<uchar>(y, x) = set ? ((x % 2) ? 1 : 128) : 0;
+            if (set)
+                expected.emplace_back(x, y);
+        }
+
+    findNonZero(src, actual);
+    EXPECT_EQ(expected, actual);
+}
+
 TEST(Core_FindNonZero, mat_1d)
 {
     int sz[] = {7};
