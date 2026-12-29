@@ -1,8 +1,12 @@
+// Copyright (C) 2026, Intel Corporation, all rights reserved.
 #include "perf_precomp.hpp"
 
 namespace opencv_test
 {
 using namespace perf;
+
+// Full depth sweep exercised by convertTo (src and dst independently).
+#define CONVERT_TO_DEPTHS CV_8U, CV_8S, CV_16U, CV_16S, CV_32S, CV_32F, CV_64F
 
 typedef tuple<Size, MatType, MatType, int, double> Size_DepthSrc_DepthDst_Channels_alpha_t;
 typedef perf::TestBaseWithParam<Size_DepthSrc_DepthDst_Channels_alpha_t> Size_DepthSrc_DepthDst_Channels_alpha;
@@ -11,8 +15,8 @@ PERF_TEST_P( Size_DepthSrc_DepthDst_Channels_alpha, convertTo,
              testing::Combine
              (
                  testing::Values(szVGA, sz1080p),
-                 testing::Values(CV_8U, CV_8S, CV_16U, CV_16S, CV_32S, CV_32F, CV_64F),
-                 testing::Values(CV_8U, CV_8S, CV_16U, CV_16S, CV_32S, CV_32F, CV_64F),
+                 testing::Values(CONVERT_TO_DEPTHS),
+                 testing::Values(CONVERT_TO_DEPTHS),
                  testing::Values(1, 4),
                  testing::Values(1.0, 1./255)
              )
@@ -82,6 +86,41 @@ PERF_TEST_P( Size_Fp8Depth_Alpha, convertToFp8_nearZero,
     Mat dst(sz, fp8depth);
 
     TEST_CYCLE() src.convertTo(dst, fp8depth, alpha, 0.0);
+    SANITY_CHECK_NOTHING();
+}
+
+typedef tuple<Size, MatType, double> Size_Depth_alpha_t;
+typedef perf::TestBaseWithParam<Size_Depth_alpha_t> Size_Depth_alpha;
+
+PERF_TEST_P( Size_Depth_alpha, convertTo_scale_shift_inplace,
+             testing::Combine
+             (
+                 testing::Values(szVGA, sz1080p),
+                 testing::Values(CONVERT_TO_DEPTHS),
+                 testing::Values(1.0, 1./255)
+             )
+           )
+{
+    Size sz = get<0>(GetParam());
+    int depth = get<1>(GetParam());
+    double alpha = get<2>(GetParam());
+    double beta = 5.0;
+
+    Mat src(sz, CV_MAKETYPE(depth, 1));
+    randu(src, 0, 255);
+    Mat dst(sz, CV_MAKETYPE(depth, 1));
+
+    int runs = (sz.width <= 640) ? 8 : 1;
+    declare.runs(runs);
+    while (next())
+    {
+        src.copyTo(dst);
+        startTimer();
+        for (int i = 0; i < runs; ++i)
+            dst.convertTo(dst, depth, alpha, beta);
+        stopTimer();
+    }
+
     SANITY_CHECK_NOTHING();
 }
 
