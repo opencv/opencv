@@ -640,6 +640,30 @@ TEST(Imgproc_resize_area, regression)
     check_resize_area<ushort>(expected, actual, 1.0);
 }
 
+TEST(Imgproc_resize_area, mixed_axis_scaling)
+{
+    Mat_<double> src({1, 3}, {0.1, 0.2, 0.3});
+    Mat dst;
+    resize(src, dst, Size(1, 2), 0, 0, INTER_AREA);
+    EXPECT_NEAR(0.2, dst.at<double>(0, 0), 1e-6);
+    EXPECT_NEAR(0.2, dst.at<double>(1, 0), 1e-6);
+}
+
+TEST(Imgproc_resize_area, mixed_axis_matches_sequential)
+{
+    Mat src(83, 127, CV_32FC3);
+    randu(src, -1.0, 1.0);
+    for (Size size : {Size(51, 112), Size(180, 33)})
+    {
+        // Shrink first, then enlarge along the other axis.
+        Mat tmp, expected, actual;
+        resize(src, tmp, Size(std::min(src.cols, size.width), std::min(src.rows, size.height)), 0, 0, INTER_AREA);
+        resize(tmp, expected, size, 0, 0, INTER_AREA);
+        resize(src, actual, size, 0, 0, INTER_AREA);
+        EXPECT_LE(cv::norm(actual, expected, NORM_INF), 2e-5) << size;
+    }
+}
+
 CV_ENUM(MultiChannelResizeInter, cv::INTER_LINEAR, cv::INTER_AREA);
 typedef testing::TestWithParam<testing::tuple<MultiChannelResizeInter, int>> Imgproc_ResizeMultiChannel;
 
