@@ -3695,6 +3695,8 @@ void ONNXImporter2::parseLinearAttention(LayerParams& params, const opencv_onnx:
 }
 
 void ONNXImporter2::parseFlexAttention(LayerParams& params, const opencv_onnx::NodeProto& node_proto) {
+    // Both the fused and decomposed paths require Q, K and V.
+    CV_CheckGE(node_proto.input_size(), 3, "DNN/ONNX: FlexAttention requires at least 3 inputs");
     const opencv_onnx::GraphProto* scoreMod = nullptr;
     const opencv_onnx::GraphProto* probMod = nullptr;
     for (int i = 0; i < node_proto.attribute_size(); i++) {
