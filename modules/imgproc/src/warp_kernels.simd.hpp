@@ -7500,9 +7500,17 @@ CV_ALWAYS_INLINE void warpPrefetchDst(const void *dst, size_t bytes)
     CV_UNUSED(bytes);
 #endif
 }
+#if defined __GNUC__
+#define CV_WARP_NOINLINE __attribute__((noinline))
+#elif defined _MSC_VER
+#define CV_WARP_NOINLINE __declspec(noinline)
+#else
+#define CV_WARP_NOINLINE
+#endif
+
 // Which taps of a pixel are the same memory: the two rows (a source of one row under a clamp), the
-// two columns, only the right one of the two rows (both outside), or none that matter.
-enum { WARP_TAPS_APART, WARP_TAPS_ROWS, WARP_TAPS_COLUMNS, WARP_TAPS_RIGHT };
+// two columns, or only the right one of the two rows (both outside).
+enum { WARP_TAPS_ROWS, WARP_TAPS_COLUMNS, WARP_TAPS_RIGHT };
 // float32 channels [0, len) of a pixel, one register at a time: its loads and store stay together,
 // which is faster. A shared tap is loaded once, with the same operations on it.
 template<int shared, bool stream, typename T>
@@ -7523,8 +7531,9 @@ CV_ALWAYS_INLINE void warpInterpRun(const T *const *taps, T *dst, int len, const
         }
     }
 }
+// Out of line: inlined it slows down the pixels inside the source.
 template<bool stream, typename T>
-CV_ALWAYS_INLINE void warpInterpShared(const T *const *taps, T *dst, int len, const v_float32 &alpha, const v_float32 &beta)
+static CV_WARP_NOINLINE bool warpInterpShared(const T *const *taps, T *dst, int len, const v_float32 &alpha, const v_float32 &beta)
 {
     if (taps[2] == taps[0] && taps[3] == taps[1]) {
         warpInterpRun<WARP_TAPS_ROWS, stream>(taps, dst, len, alpha, beta);
@@ -7533,8 +7542,9 @@ CV_ALWAYS_INLINE void warpInterpShared(const T *const *taps, T *dst, int len, co
     } else if (taps[3] == taps[1]) {
         warpInterpRun<WARP_TAPS_RIGHT, stream>(taps, dst, len, alpha, beta);
     } else {
-        warpInterpRun<WARP_TAPS_APART, false>(taps, dst, len, alpha, beta);
+        return false;
     }
+    return true;
 }
 // Pixels of at least one register of channels, two registers at a time (float32: one). The rest takes one
 // block that overlaps its neighbour, a single channel its own store. All blocks that overlap
@@ -7562,12 +7572,12 @@ CV_ALWAYS_INLINE void warpLinearPairs(const T *const *taps, T *dst, int cn, floa
         warpInterpPair(taps, cn - step, alpha, beta, last0, last1);
     }
     if (std::is_same<T, float>::value) {
-        if (inside || cn < 32) {
-            warpInterpRun<WARP_TAPS_APART, false>(taps, dst, cn - rest, alpha, beta);
-        } else if (stream) {
-            warpInterpShared<true>(taps, dst, cn - rest, alpha, beta);
-        } else {
-            warpInterpShared<false>(taps, dst, cn - rest, alpha, beta);
+        const bool shared = !inside && cn >= 32 &&
+                            (stream ? warpInterpShared<true>(taps, dst, cn - rest, alpha, beta)
+                                    : warpInterpShared<false>(taps, dst, cn - rest, alpha, beta));
+        // float32 is faster with one register in flight: its loads and store stay together
+        for (int c = 0; !shared && c < cn - rest; c += vlanes) {
+            warpStoreOne(dst + c, warpInterpOne(taps, c, alpha, beta));
         }
     } else {
         for (int c = 0; c < cn - rest; c += step) {
@@ -7761,14 +7771,6 @@ CV_ALWAYS_INLINE void warpLinearPixel(const T *const *taps, T *dst, int cn, floa
 #define CV_WARP_INLINE_LAMBDA __attribute__((always_inline))
 #else
 #define CV_WARP_INLINE_LAMBDA
-#endif
-
-#if defined __GNUC__
-#define CV_WARP_NOINLINE __attribute__((noinline))
-#elif defined _MSC_VER
-#define CV_WARP_NOINLINE __declspec(noinline)
-#else
-#define CV_WARP_NOINLINE
 #endif
 
 // The taps of a transparent warp outside the source are the destination pixel itself, and must not
