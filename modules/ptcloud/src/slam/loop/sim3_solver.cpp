@@ -22,9 +22,7 @@ void computeCentroid(const Mat& P, Mat& Pr, Mat& C)
 {
     reduce(P, C, 1, REDUCE_SUM);
     C = C / P.cols;
-    Pr = P.clone();
-    for (int i = 0; i < P.cols; ++i)
-        Pr.col(i) = P.col(i) - C;
+    subtract(P, repeat(C, 1, P.cols), Pr);
 }
 
 // Horn closed-form: given matched 3×N sets P1, P2 (CV_64F), find (s, R, t) with

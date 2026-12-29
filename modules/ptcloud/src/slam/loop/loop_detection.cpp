@@ -75,8 +75,8 @@ void VisualOdometryImpl::buildVocabulary()
         lshRng.fill(W, RNG::NORMAL, Scalar::all(0.0), Scalar::all(1.0));
         for (int i = 0; i < B; ++i)
         {
-            double n = norm(W.row(i), NORM_L2);
-            if (n > 1e-12) W.row(i) /= (float)n;
+            Mat row = W.row(i);
+            normalize(row, row, 1.0, 0.0, NORM_L2);
         }
         hashProj = W;
         CV_LOG_INFO(NULL, "slam loop: built " << B << "-bit LSH projection (" << dim << "D VLAD)");

@@ -383,14 +383,15 @@ bool VisualOdometryImpl::track(Frame& currentFrame)
         lastPoseCw = lastKf->poseCw;
         frameRecords.back() = { Matx44d::eye(), lastKf };
 
+#ifdef HAVE_G2O
+        const char* baTag = params.localBaEnable ? " (LocalBA)" : "";
+#else
+        const char* baTag = "";
+#endif
         String kfEv = format("keyframe: %s, +%d mp%s",
                              kf_reason.c_str(),
                              map.numMapPoints() - mpBefore,
-#ifdef HAVE_G2O
-                             params.localBaEnable ? " (LocalBA)" : "");
-#else
-                             "");
-#endif
+                             baTag);
         lastEvent = lastEvent.empty() ? kfEv : (kfEv + " | " + lastEvent);
     }
 
