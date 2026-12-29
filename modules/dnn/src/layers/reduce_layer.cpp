@@ -4,6 +4,7 @@
 
 #include "../precomp.hpp"
 #include <opencv2/dnn/shape_utils.hpp>
+#include <set>
 
 #include "../op_cann.hpp"
 
@@ -422,12 +423,21 @@ public:
         static void run(const Mat& src, Mat& dst, std::vector<int> axes, bool noop_with_empty_axes) {
             CV_Assert(src.isContinuous());
             CV_Assert(dst.isContinuous());
-            if (shape(src).empty() || (shape(src).size() == 1)){
+            const MatShape shape_src = shape(src);
+            if (shape_src.empty() || shape_src.size() == 1) {
                 // since there is only one element no need for parallel compute
                 // axis does not matter either (one element)
                 ReduceAllInvoker<Op> p(src, dst);
                 p(Range(0, p.total));
                 return;
+            }
+
+            // Listing every axis is the same as reducing the whole tensor. ReduceInvoker needs
+            // at least one axis left unreduced.
+            if (!axes.empty() && axes.size() >= shape_src.size() &&
+                std::set<int>(axes.begin(), axes.end()).size() == shape_src.size()) {
+                axes.clear();
+                noop_with_empty_axes = false;
             }
 
             if (axes.empty()) {

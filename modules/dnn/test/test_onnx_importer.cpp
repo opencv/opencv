@@ -11,6 +11,8 @@
 #include "../src/mapped_file.hpp"
 #include <opencv2/dnn/shape_utils.hpp>
 #include <numeric>
+#include <cstdio>
+#include <cstring>
 namespace opencv_test { namespace {
 
 void yoloPostProcessing(
@@ -2156,6 +2158,96 @@ TEST_P(Test_ONNX_layers, Einsum_transpose)
 
 TEST_P(Test_ONNX_layers, Einsum_const_inputs) {
     testONNXModels("einsum_const_inputs", npy, 0, 0, false, false, 1);
+}
+
+// Single-node Einsum models (opset 18, IR version 9) with float input X and output Y.
+// In the constant models X is a [2, 3] initializer containing 1 through 6.
+static const char* kEinsumIJEmptyHex =
+    "08093a550a270a01581201591a026e30220645696e73756d2a130a086571756174696f6e2204696a2d3ea00103120869"
+    "6a5f656d7074795a130a0158120e0a0c080112080a0208020a020803620b0a015912060a040801120042040a001012";
+static const char* kEinsumIJKEmptyHex =
+    "08093a5b0a280a01581201591a026e30220645696e73756d2a140a086571756174696f6e2205696a6b2d3ea001031209"
+    "696a6b5f656d7074795a170a015812120a100801120c0a0208020a0208030a020804620b0a015912060a040801120042"
+    "040a001012";
+static const char* kEinsumIJEllipsisHex =
+    "08093a5b0a2a0a01581201591a026e30220645696e73756d2a160a086571756174696f6e2207696a2d3e2e2e2ea00103"
+    "120b696a5f656c6c69707369735a130a0158120e0a0c080112080a0208020a020803620b0a015912060a040801120042"
+    "040a001012";
+static const char* kEinsumIJEmptyConstHex =
+    "08093a6b0a270a01581201591a026e30220645696e73756d2a130a086571756174696f6e2204696a2d3ea00103120e63"
+    "6f6e73745f696a5f656d7074792a230802080310014201584a180000803f0000004000004040000080400000a0400000"
+    "c040620b0a015912060a040801120042040a001012";
+static const char* kEinsumIJEllipsisConstHex =
+    "08093a710a2a0a01581201591a026e30220645696e73756d2a160a086571756174696f6e2207696a2d3e2e2e2ea00103"
+    "1211636f6e73745f696a5f656c6c69707369732a230802080310014201584a180000803f000000400000404000008040"
+    "0000a0400000c040620b0a015912060a040801120042040a001012";
+static const char* kEinsumIEmptyHex =
+    "08093a4f0a260a01581201591a026e30220645696e73756d2a120a086571756174696f6e2203692d3ea001031207695f"
+    "656d7074795a0f0a0158120a0a08080112040a020802620b0a015912060a040801120042040a001012";
+static const char* kEinsumIJToIHex =
+    "08093a590a280a01581201591a026e30220645696e73756d2a140a086571756174696f6e2205696a2d3e69a001031207"
+    "696a5f746f5f695a130a0158120e0a0c080112080a0208020a020803620f0a0159120a0a08080112040a02080242040a"
+    "001012";
+
+static Net readEmbeddedONNX(const char* hex)
+{
+    const size_t n = std::strlen(hex) / 2;
+    std::vector<uchar> bytes(n);
+    for (size_t i = 0; i < n; i++)
+    {
+        unsigned int v = 0;
+        CV_Assert(std::sscanf(hex + 2 * i, "%2x", &v) == 1);
+        bytes[i] = (uchar)v;
+    }
+    return readNetFromONNX(bytes, ENGINE_OPENCV);
+}
+
+static Mat arangeInput(const std::vector<int>& dims, float start)
+{
+    Mat m(dims, CV_32FC1);
+    for (size_t i = 0; i < m.total(); i++)
+        m.ptr<float>()[i] = start + (float)i;
+    return m;
+}
+
+// Empty output subscripts are a full reduction to a scalar: "ij->" on 1..6 sums to 21. Before
+// the ReduceInvoker guard this crashed in the legacy Reduce layer that LayerEinsumImpl uses.
+TEST(Test_ONNX_importer, Einsum_empty_output_subscripts_reduce_to_scalar)
+{
+    struct ForwardCase { const char* hex; const char* name; std::vector<int> dims; float expected; };
+    const ForwardCase forwardCases[] = {
+        { kEinsumIJEmptyHex,         "ij->",             {2, 3},    21.f },
+        { kEinsumIJKEmptyHex,        "ijk->",            {2, 3, 4}, 300.f },
+        { kEinsumIJEllipsisHex,      "ij->...",          {2, 3},    21.f },
+        { kEinsumIEmptyHex,          "i->",              {2},       3.f },
+        { kEinsumIJEmptyConstHex,    "constant ij->",    {},        21.f },
+        { kEinsumIJEllipsisConstHex, "constant ij->...", {},        21.f },
+    };
+    for (const ForwardCase& c : forwardCases)
+    {
+        SCOPED_TRACE(c.name);
+        Net net = readEmbeddedONNX(c.hex);
+        ASSERT_FALSE(net.empty());
+        // Constant models are folded at import and have no graph inputs.
+        if (!c.dims.empty())
+            net.setInput(arangeInput(c.dims, 1.f), "X");
+        net.setPreferableBackend(DNN_BACKEND_OPENCV);
+        Mat output = net.forward();
+        ASSERT_TRUE(shape(output).isScalar());
+        EXPECT_NEAR(c.expected, output.ptr<float>()[0], 1e-5);
+    }
+
+    // Non-empty output control: "ij->i" still sums each row.
+    {
+        Net net = readEmbeddedONNX(kEinsumIJToIHex);
+        ASSERT_FALSE(net.empty());
+        net.setInput(arangeInput(std::vector<int>{2, 3}, 1.f), "X");
+        net.setPreferableBackend(DNN_BACKEND_OPENCV);
+        Mat output = net.forward();
+        ASSERT_EQ(MatShape({2}), shape(output));
+        EXPECT_NEAR(6.f, output.ptr<float>()[0], 1e-5);
+        EXPECT_NEAR(15.f, output.ptr<float>()[1], 1e-5);
+    }
 }
 
 TEST_P(Test_ONNX_layers, ReduceSum_Consts){

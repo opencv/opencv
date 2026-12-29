@@ -3016,6 +3016,127 @@ TEST(Layer_Test_Reduce, NonContiguousAxes)
     }
 }
 
+// Listing every axis is the same as reducing the whole tensor. ReduceInvoker needs at least
+// one axis left unreduced; it used to take unreduced_axes.back() of an empty vector when every
+// axis was named explicitly. The legacy "Reduce" layer is the one LayerEinsumImpl::reduceSum
+// creates internally for empty output subscripts ("ij->"), so guard it directly here.
+TEST(Layer_Test_Reduce, all_axes_listed_explicitly)
+{
+    struct Case { std::vector<int> shape; std::vector<int> axes; };
+    const Case cases[] = {
+        { {2, 3}, {0, 1} },
+        { {2, 3, 4}, {-3, -2, -1} },
+        { {1, 1}, {0, 1} },
+        { {2, 3}, {1, 0} },
+        { {3}, {0} },  // rank-1 input, handled before the guard
+    };
+    const char* ops[] = { "SUM", "MEAN", "MAX" };
+    for (const Case& c : cases)
+    {
+        Mat input(c.shape, CV_32FC1);
+        for (size_t i = 0; i < input.total(); i++)
+            input.ptr<float>()[i] = (float)i + 1.f;
+        const int rank = (int)c.shape.size();
+        for (int o = 0; o < 3; o++)
+        for (int keepdims = 0; keepdims <= 1; keepdims++)
+        for (int noop = 0; noop <= 1; noop++)
+        {
+            const std::string op = ops[o];
+            const float expected = op == "MEAN" ? (float)(input.total() + 1) / 2.f
+                                 : op == "MAX" ? (float)input.total()
+                                 : (float)(input.total() * (input.total() + 1) / 2);
+
+            Net net;
+            LayerParams lp;
+            lp.type = "Reduce";
+            lp.name = "testReduceAllAxes";
+            lp.set("reduce", op);
+            lp.set("keepdims", keepdims);
+            lp.set("noop_with_empty_axes", noop);
+            lp.set("axes", DictValue::arrayInt(c.axes.data(), (int)c.axes.size()));
+            net.addLayerToPrev(lp.name, lp.type, lp);
+            net.setInput(input);
+            net.setPreferableBackend(DNN_BACKEND_OPENCV);
+
+            Mat output = net.forward();
+            ASSERT_EQ((size_t)1, output.total())
+                << op << " rank " << rank << " keepdims " << keepdims << " noop " << noop;
+            EXPECT_NEAR(expected, output.ptr<float>()[0], 1e-5)
+                << op << " rank " << rank << " keepdims " << keepdims << " noop " << noop;
+            if (keepdims)
+                EXPECT_EQ(MatShape(std::vector<int>(rank, 1)), shape(output));
+            else
+                EXPECT_TRUE(shape(output).isScalar());
+        }
+    }
+}
+
+// A partial reduction must still take the ReduceInvoker path and keep its reduced axes.
+TEST(Layer_Test_Reduce, partial_axes_not_diverted_to_reduce_all)
+{
+    Mat input(std::vector<int>{2, 3}, CV_32FC1);
+    for (size_t i = 0; i < input.total(); i++)
+        input.ptr<float>()[i] = (float)i + 1.f;
+    Net net;
+    LayerParams lp;
+    lp.type = "Reduce";
+    lp.name = "testReducePartialAxes";
+    lp.set("reduce", "SUM");
+    lp.set("keepdims", 0);
+    const int axes[1] = { 0 };
+    lp.set("axes", DictValue::arrayInt(axes, 1));
+    net.addLayerToPrev(lp.name, lp.type, lp);
+    net.setInput(input);
+    net.setPreferableBackend(DNN_BACKEND_OPENCV);
+    Mat output = net.forward();
+    ASSERT_EQ(MatShape({3}), shape(output));
+    EXPECT_NEAR(5.f, output.ptr<float>()[0], 1e-5);
+    EXPECT_NEAR(7.f, output.ptr<float>()[1], 1e-5);
+    EXPECT_NEAR(9.f, output.ptr<float>()[2], 1e-5);
+}
+
+TEST(Layer_Einsum, OutputSubscripts)
+{
+    Mat input = Mat_<float>({2, 3}, {1, 2, 3, 4, 5, 6});
+    Mat batched = input.reshape(1, {1, 2, 3});
+    Mat trailing = Mat_<float>({2, 3, 2}, {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12});
+    Mat trailingExpected = Mat_<float>({2, 2, 3}, {1, 3, 5, 7, 9, 11, 2, 4, 6, 8, 10, 12});
+    struct Case { const char* equation; std::vector<Mat> inputs; Mat expected; };
+    Case cases[] = {
+        { "ij", {input}, input },
+        { "ji", {input}, input.t() },
+        { "ij,jk", {input, input.t()}, Mat_<float>({2, 2}, {14, 32, 32, 77}) },
+        { "ij,ij", {input, input}, Mat(MatShape::scalar(), CV_32F, Scalar(91.f)) },
+        { "...ij", {batched}, batched },
+        { "ij...", {trailing}, trailingExpected },
+        { "...ij->...", {batched}, Mat(MatShape{1}, CV_32F, Scalar(21.f)) },
+    };
+    for (Case& c : cases)
+    {
+        SCOPED_TRACE(c.equation);
+        LayerParams lp;
+        lp.set("equation", c.equation);
+        std::vector<Mat> outputs;
+        runLayer(EinsumLayer::create(lp), c.inputs, outputs);
+
+        ASSERT_EQ((size_t)1, outputs.size());
+        ASSERT_EQ(shape(c.expected), shape(outputs[0]));
+        normAssert(c.expected, outputs[0]);
+    }
+}
+
+TEST(Layer_Einsum, IncompleteOutputEllipsis)
+{
+    for (const char* equation : {"ij->.", "ij->.."})
+    {
+        LayerParams lp;
+        lp.set("equation", equation);
+        std::vector<MatShape> outputs, internals;
+        Ptr<Layer> layer = EinsumLayer::create(lp);
+        EXPECT_THROW(layer->getMemoryShapes({MatShape{2, 3}}, 1, outputs, internals), cv::Exception) << equation;
+    }
+}
+
 // Check if relu is not fused to convolution if we requested it's output
 TEST(Layer_Test_Convolution, relu_fusion)
 {
