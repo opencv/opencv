@@ -55,4 +55,136 @@ PERF_TEST_P(NMSBoxesTopK, rect,
     SANITY_CHECK_NOTHING();
 }
 
+typedef TestBaseWithParam<int> NMSBoxes_Integer;
+
+// Vary the number of distinct objects while keeping the number of input boxes fixed.
+PERF_TEST_P(NMSBoxes_Integer, suppression, testing::Values(1, 32, 512))
+{
+    const int objects = GetParam();
+    std::vector<Rect> boxes;
+    std::vector<float> scores;
+    for (int i = 0; i < 512; ++i)
+    {
+        const int object = i % objects;
+        boxes.emplace_back((object % 32) * 24 + (i / objects) % 3, (object / 32) * 24, 12, 12);
+        scores.push_back(1.f - i / 1024.f);
+    }
+    std::vector<int> indices;
+    TEST_CYCLE()
+    {
+        NMSBoxes(boxes, scores, 0.f, 0.5f, indices);
+    }
+    ASSERT_EQ(static_cast<size_t>(objects), indices.size());
+    SANITY_CHECK_NOTHING();
+}
+
+PERF_TEST(NMSBoxes_Integer, mixedSizes)
+{
+    // An enclosing box ranks sixteenth, followed by near-duplicates of the first box.
+    std::vector<Rect> boxes;
+    for (int i = 0; i < 15; ++i)
+        boxes.emplace_back(16 + i % 5 * 40, 16 + i / 5 * 40, 32, 32);
+    boxes.emplace_back(0, 0, 256, 256);
+    std::vector<float> scores(15, 0.95f);
+    scores.push_back(0.9f);
+    for (int i = 0; i < 496; ++i)
+    {
+        boxes.push_back(boxes.front() + Point(i % 5 - 2, i / 5 % 5 - 2));
+        scores.push_back(0.75f - i / 1024.f);
+    }
+
+    std::vector<int> indices;
+    TEST_CYCLE()
+    {
+        NMSBoxes(boxes, scores, 0.f, 0.5f, indices);
+    }
+    ASSERT_EQ(16u, indices.size());
+    SANITY_CHECK_NOTHING();
+}
+
+// Only the rank of the box suppressing the repeated proposals changes.
+PERF_TEST_P(NMSBoxes_Integer, clustered, testing::Values(4, 5))
+{
+    const int rank = GetParam();
+    std::vector<Rect> boxes;
+    for (int i = 0; i < 63; ++i)
+    {
+        if (i == 15)
+            boxes.emplace_back(0, 0, 2048, 2048);
+        boxes.emplace_back(2 + i % 8 * 14, 2 + i / 8 * 14, 12, 12);
+    }
+    for (int i = 0; i < 448; ++i)
+        boxes.push_back(boxes[rank - 1] + Point(i % 3 - 1, i / 3 % 3 - 1));
+
+    const std::vector<float> scores(boxes.size(), 1.f);
+    std::vector<int> indices;
+    TEST_CYCLE()
+    {
+        NMSBoxes(boxes, scores, 0.25f, 0.5f, indices, 1.f, 300);
+    }
+    ASSERT_EQ(64u, indices.size());
+    SANITY_CHECK_NOTHING();
+}
+
+PERF_TEST_P(NMSBoxes_Integer, filtered, testing::Values(0, 1))
+{
+    const int eligible = GetParam();
+    const std::vector<Rect> boxes(512, Rect(0, 0, 12, 12));
+    std::vector<float> scores(boxes.size(), 0.125f);
+    std::fill_n(scores.begin(), eligible, 0.75f);
+
+    std::vector<int> indices;
+    TEST_CYCLE()
+    {
+        NMSBoxes(boxes, scores, 0.25f, 0.5f, indices, 1.f, 300);
+    }
+    ASSERT_EQ(static_cast<size_t>(eligible), indices.size());
+    SANITY_CHECK_NOTHING();
+}
+
+PERF_TEST_P(NMSBoxes_Integer, disjointSizes, testing::Values(12, 31, 62))
+{
+    const int side = GetParam();
+    // An odd stride varies the position of each box relative to the grid.
+    const int step = (side + 4) | 1;
+    std::vector<Rect> boxes;
+    std::vector<float> scores;
+    for (int i = 0; i < 512; ++i)
+    {
+        boxes.emplace_back((i % 32) * step, (i / 32) * step, side, side);
+        scores.push_back(1.f - i / 1024.f);
+    }
+    std::vector<int> indices;
+    TEST_CYCLE()
+    {
+        NMSBoxes(boxes, scores, 0.f, 0.5f, indices);
+    }
+    ASSERT_EQ(boxes.size(), indices.size());
+    SANITY_CHECK_NOTHING();
+}
+
+PERF_TEST(NMSBoxes_Integer, overlappingSuppressors)
+{
+    // Alternate between two locations, each with two possible suppressors.
+    std::vector<Rect> boxes;
+    for (int i = 0; i < 16; ++i)
+        boxes.emplace_back(15 + 48 * (i % 4), 111 + 48 * (i / 4), 31, 31);
+    for (int i = 0; i < 2; ++i)
+    {
+        boxes[i] = Rect(21 + 192 * i, 15, 31, 31);
+        boxes[i + 4] = Rect(9 + 192 * i, 15, 31, 31);
+    }
+    for (int i = 0; i < 496; ++i)
+        boxes.emplace_back(15 + 192 * (i % 2), 15, 31, 31);
+
+    const std::vector<float> scores(boxes.size(), 1.f);
+    std::vector<int> indices;
+    TEST_CYCLE()
+    {
+        NMSBoxes(boxes, scores, 0.f, 0.5f, indices);
+    }
+    ASSERT_EQ(16u, indices.size());
+    SANITY_CHECK_NOTHING();
+}
+
 } // namespace opencv_test
