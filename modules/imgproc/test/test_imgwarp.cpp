@@ -1246,6 +1246,43 @@ TEST(Imgproc_Warp, regression_28554)
 }
 
 
+TEST(Imgproc_Warp, regression_32075)
+{
+    const int types[] = { CV_8UC1, CV_8UC3, CV_8UC4, CV_32FC1, CV_32FC3, CV_32FC4 };
+    const double badValues[] = {
+        std::numeric_limits<double>::quiet_NaN(),
+        -std::numeric_limits<double>::infinity(),
+        std::numeric_limits<double>::infinity()
+    };
+    const Size outSize(40, 1);
+
+    for (int type : types)
+    {
+        Mat src(5, 7, type, Scalar::all(7));
+        for (double bad : badValues)
+        {
+            Mat dst;
+            Mat M = Mat::eye(2, 3, CV_64F);
+            M.at<double>(0, 2) = bad;
+            SCOPED_TRACE(testing::Message() << "type=" << typeToString(type) << " tx=" << bad);
+            ASSERT_NO_THROW(warpAffine(src, dst, M, outSize,
+                INTER_LINEAR | WARP_INVERSE_MAP, BORDER_REPLICATE));
+            EXPECT_EQ(outSize, dst.size());
+            EXPECT_EQ(type, dst.type());
+        }
+
+        // Also cover a non-finite linear term (not only translation).
+        Mat dst;
+        Mat M = Mat::eye(2, 3, CV_64F);
+        M.at<double>(0, 0) = std::numeric_limits<double>::quiet_NaN();
+        ASSERT_NO_THROW(warpAffine(src, dst, M, outSize,
+            INTER_LINEAR | WARP_INVERSE_MAP, BORDER_REPLICATE));
+        EXPECT_EQ(outSize, dst.size());
+        EXPECT_EQ(type, dst.type());
+    }
+}
+
+
 TEST(Imgproc_GetAffineTransform, singularity)
 {
     Point2f A_sample[3];
