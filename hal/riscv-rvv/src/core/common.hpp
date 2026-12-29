@@ -61,10 +61,13 @@ CV_HAL_RVV_COMMON_CUSTOM_INTRIN_ABSDIFF(vint32m8_t, vuint32m8_t, __riscv_vreinte
 inline vfloat32m4_t __riscv_vfrec(const vfloat32m4_t &x, const int vl) {
     auto rec = __riscv_vfrec7(x, vl);
     auto cls = __riscv_vfclass(rec, vl);
-    auto m = __riscv_vmseq(__riscv_vand(cls, 0b10111000, vl), 0, vl);
+    // Newton refinement needs a normal reciprocal estimate of either sign.
+    if (__riscv_vfirst(__riscv_vmseq(__riscv_vand(cls, 0b01000010, vl), 0, vl), vl) >= 0)
+        return __riscv_vfrdiv(x, 1.f, vl);
+
     auto two = __riscv_vfmv_v_f_f32m4(2.f, vl);
-    rec = __riscv_vfmul_mu(m, rec, __riscv_vfnmsac(two, x, rec, vl), rec, vl);
-    rec = __riscv_vfmul_mu(m, rec, __riscv_vfnmsac(two, x, rec, vl), rec, vl);
+    rec = __riscv_vfmul(__riscv_vfnmsac(two, x, rec, vl), rec, vl);
+    rec = __riscv_vfmul(__riscv_vfnmsac(two, x, rec, vl), rec, vl);
     return rec;
 }
 
@@ -144,6 +147,10 @@ struct Sqrt64f
 template <size_t iter_times, typename VEC_T>
 inline VEC_T sqrt(VEC_T x, size_t vl)
 {
+    // A positive subnormal can overflow y*y during refinement.
+    if (__riscv_vfirst(__riscv_vmseq(__riscv_vfclass(x, vl), 1 << 5, vl), vl) >= 0)
+        return __riscv_vfsqrt(x, vl);
+
     auto x2 = __riscv_vfmul(x, 0.5, vl);
     auto y = __riscv_vfrsqrt7(x, vl);
 #ifdef __clang__
@@ -171,6 +178,9 @@ template <size_t iter_times, typename VEC_T>
 inline VEC_T invSqrt(VEC_T x, size_t vl)
 {
     auto classified = __riscv_vfclass(x, vl);
+    if (__riscv_vfirst(__riscv_vmseq(classified, 1 << 5, vl), vl) >= 0)
+        return __riscv_vfrdiv(__riscv_vfsqrt(x, vl), 1.f, vl);
+
     // block -0, +0, positive subnormal number, +inf
     auto mask = __riscv_vmseq(__riscv_vand(classified, 0b10111000, vl), 0, vl);
     auto x2 = __riscv_vfmul(x, 0.5, vl);
