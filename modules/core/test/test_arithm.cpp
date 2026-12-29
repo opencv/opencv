@@ -2113,6 +2113,44 @@ TEST(Multiply, FloatingPointRounding)
     ASSERT_EQ(dst.at<ushort>(0,0), 16201);
 }
 
+// A scalar the CV_16F range cannot hold (|v| > 65504, or a nonzero |v| < 2^-14) must not be cast to
+// half (inf, subnormal or zero): the operation runs at a wider precision instead.
+TEST(Multiply, F16ScalarOutsideHalfRange)
+{
+    const float vals[] = { 1e-5f, 0.f, 0.5f, 1e-7f, std::numeric_limits<float>::infinity() };
+    Mat all16;
+    Mat(1, 5, CV_32F, const_cast<float*>(vals)).convertTo(all16, CV_16F);
+    Mat src16 = all16.colRange(0, 4).clone();   // finite values for the arithmetic checks
+    Mat exact;
+    src16.convertTo(exact, CV_64F);             // the exact half values the operation sees
+
+    auto closeTo = [](const Mat& actual, const Mat& expected64)
+    {
+        Mat expected;
+        expected64.convertTo(expected, CV_32F);
+        return cvtest::norm(actual, expected, NORM_INF | NORM_RELATIVE);
+    };
+
+    for (double sc : { 1e5, -1e5, 1e-7, 1e-8 })
+    {
+        SCOPED_TRACE(cv::format("scalar %g", sc));
+        Mat dst;
+        cv::multiply(src16, sc, dst, 1.0, CV_32F);
+        EXPECT_LE(closeTo(dst, Mat(exact*sc)), 1e-5);
+
+        cv::add(src16, sc, dst, noArray(), CV_32F);
+        EXPECT_LE(closeTo(dst, Mat(exact + sc)), 1e-5);
+
+        cv::divide(src16, sc, dst, 1.0, CV_32F);
+        EXPECT_LE(closeTo(dst, Mat(exact/sc)), 1e-5);
+
+        // No half pixel (zero, 1e-5, 0.5, inf) equals a scalar the half range cannot hold.
+        Mat eq;
+        cv::compare(all16, sc, eq, CMP_EQ);
+        EXPECT_EQ(0, countNonZero(eq));
+    }
+}
+
 TEST(Core_Add, AddToColumnWhen3Rows)
 {
     cv::Mat m1 = cv::Mat_<double>({3, 2}, {1, 2, 3, 4, 5, 6});
