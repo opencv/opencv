@@ -2,6 +2,7 @@
 // It is subject to the license terms in the LICENSE file found in the top-level directory
 // of this distribution and at http://opencv.org/license.html.
 #include "test_precomp.hpp"
+#include <cstring>
 #include <iomanip>
 #include <limits>
 #include "ref_reduce_arg.impl.hpp"
@@ -1177,6 +1178,191 @@ struct RotateOp : public BaseElemWiseOp
     }
     int rotatecode;
 };
+
+typedef testing::TestWithParam<std::tuple<int, Size, int> > RotatePaddedTest;
+
+static void expectRotateBytes(const Mat& expected, const Mat& actual)
+{
+    ASSERT_EQ(expected.size(), actual.size());
+    ASSERT_EQ(expected.type(), actual.type());
+    for (int y = 0; y < expected.rows; ++y)
+        ASSERT_EQ(0, std::memcmp(expected.ptr(y), actual.ptr(y),
+                                expected.cols * expected.elemSize())) << "row " << y;
+}
+
+TEST_P(RotatePaddedTest, accuracy)
+{
+    const int type = std::get<0>(GetParam());
+    const Size size = std::get<1>(GetParam());
+    const int rotateCode = std::get<2>(GetParam());
+    RNG& rng = theRNG();
+
+    Mat storage(size.height + 2, size.width + 2, type);
+    Mat src = storage(Rect(1, 1, size.width, size.height));
+    // Rotation must preserve every bit, including NaN payloads and signed zeros.
+    Mat storageBytes(storage.rows, static_cast<int>(storage.cols * storage.elemSize()),
+                     CV_8U, storage.data, storage.step);
+    rng.fill(storageBytes, RNG::UNIFORM, 0, 256);
+    if (type == CV_32FC3)
+    {
+        const uint32_t bits[] = { 0x80000000U, 0x7fc01234U, 0x7f800001U };
+        std::memcpy(src.ptr(), bits, sizeof(bits));
+    }
+    else if (type == CV_64FC3)
+    {
+        const uint64_t bits[] = { 0x8000000000000000ULL, 0x7ff8000000001234ULL,
+                                  0x7ff0000000000001ULL };
+        std::memcpy(src.ptr(), bits, sizeof(bits));
+    }
+    const Mat originalStorage = storage.clone();
+    const Size dstSize(size.height, size.width);
+    Mat dstStorage(dstSize.height + 2, dstSize.width + 2, type, Scalar::all(0));
+    Mat actual = dstStorage(Rect(1, 1, dstSize.width, dstSize.height));
+    Mat expected;
+    reference::rotate(src, expected, rotateCode);
+    cv::rotate(src, actual, rotateCode);
+    expectRotateBytes(expected, actual);
+    Mat expectedStorage(dstStorage.size(), type, Scalar::all(0));
+    expected.copyTo(expectedStorage(Rect(1, 1, dstSize.width, dstSize.height)));
+    expectRotateBytes(expectedStorage, dstStorage);
+    expectRotateBytes(originalStorage, storage);
+
+    Mat packed = src.clone(), packedResult;
+    cv::rotate(packed, packedResult, rotateCode);
+    expectRotateBytes(expected, packedResult);
+
+    Mat inplaceStorage = storage.clone();
+    Mat inplace = inplaceStorage(Rect(1, 1, size.width, size.height));
+    cv::rotate(inplace, inplace, rotateCode);
+    expectRotateBytes(expected, inplace);
+    Mat expectedInplaceStorage = originalStorage.clone();
+    if (size.width == size.height)
+        expected.copyTo(expectedInplaceStorage(Rect(1, 1, size.width, size.height)));
+    expectRotateBytes(expectedInplaceStorage, inplaceStorage);
+}
+
+INSTANTIATE_TEST_CASE_P(Core_Rotate, RotatePaddedTest, testing::Combine(
+    testing::Values(CV_8UC1, CV_16UC1, CV_32SC1, CV_64FC1,
+                    CV_8UC3, CV_16UC3, CV_32FC3, CV_64FC3),
+    testing::Values(Size(3550, 3), Size(513, 7), Size(1025, 9), Size(17, 19), Size(17, 17),
+                    Size(1, 1), Size(1, 19), Size(17, 1), Size(32, 8)),
+    testing::Values(ROTATE_90_CLOCKWISE, ROTATE_90_COUNTERCLOCKWISE)));
+
+INSTANTIATE_TEST_CASE_P(Core_Rotate_Tiled, RotatePaddedTest, testing::Combine(
+    testing::Values(CV_8UC1, CV_16UC1, CV_32FC1, CV_8UC2, CV_16UC2, CV_64FC2),
+    testing::Values(Size(1921, 1081), Size(1081, 1921)),
+    testing::Values(ROTATE_90_CLOCKWISE, ROTATE_90_COUNTERCLOCKWISE)));
+
+INSTANTIATE_TEST_CASE_P(Core_Rotate_Packed, RotatePaddedTest, testing::Combine(
+    testing::Values(CV_64FC2, CV_8UC4, CV_32FC4),
+    testing::Values(Size(17, 1), Size(127, 65), Size(128, 64), Size(64, 640), Size(641, 513)),
+    testing::Values(ROTATE_90_CLOCKWISE, ROTATE_90_COUNTERCLOCKWISE)));
+
+INSTANTIATE_TEST_CASE_P(Core_Rotate_TiledC3, RotatePaddedTest, testing::Combine(
+    testing::Values(CV_8UC3, CV_16UC3, CV_32FC3, CV_64FC3),
+    testing::Values(Size(641, 513), Size(1081, 1921)),
+    testing::Values(ROTATE_90_CLOCKWISE, ROTATE_90_COUNTERCLOCKWISE)));
+
+typedef testing::TestWithParam<std::tuple<Size, int> > RotateUnalignedTest;
+
+TEST_P(RotateUnalignedTest, accuracy)
+{
+    const Size size = std::get<0>(GetParam());
+    const int rotateCode = std::get<1>(GetParam());
+    Mat src(size, CV_8UC4), expected;
+    theRNG().fill(src, RNG::UNIFORM, 0, 256);
+    reference::rotate(src, expected, rotateCode);
+
+    // Offset both pointers by one byte while keeping the row steps divisible by four.
+    vector<uchar> input(src.total() * src.elemSize() + 1);
+    vector<uchar> output(input.size());
+    Mat unalignedSrc(size, CV_8UC4, input.data() + 1);
+    Mat unalignedDst(expected.size(), CV_8UC4, output.data() + 1);
+    src.copyTo(unalignedSrc);
+    cv::rotate(unalignedSrc, unalignedDst, rotateCode);
+    expectRotateBytes(expected, unalignedDst);
+}
+
+INSTANTIATE_TEST_CASE_P(Core_Rotate, RotateUnalignedTest, testing::Combine(
+    testing::Values(Size(17, 1), Size(127, 65), Size(128, 64), Size(64, 640), Size(641, 513)),
+    testing::Values(ROTATE_90_CLOCKWISE, ROTATE_90_COUNTERCLOCKWISE)));
+
+typedef testing::TestWithParam<std::tuple<Size, int, bool, bool> > FlipWideTest;
+
+TEST_P(FlipWideTest, accuracy)
+{
+    const Size size = std::get<0>(GetParam());
+    const int flipCode = std::get<1>(GetParam());
+    const bool inPlace = std::get<2>(GetParam());
+    const bool padded = std::get<3>(GetParam());
+    const int border = padded ? 1 : 0;
+    const Rect roi(border, border, size.width, size.height);
+    Mat storage(size.height + 2 * border, size.width + 2 * border, CV_8UC1, Scalar::all(0));
+    Mat src = storage(roi);
+    theRNG().fill(src, RNG::UNIFORM, 0, 256);
+    Mat expected;
+    reference::flip(src, expected, flipCode);
+    Mat dstStorage(storage.size(), CV_8UC1, Scalar::all(0));
+    Mat actual = inPlace ? src : dstStorage(roi);
+    cv::flip(src, actual, flipCode);
+    EXPECT_EQ(0, cvtest::norm(expected, actual, NORM_INF));
+    Mat expectedStorage(storage.size(), CV_8UC1, Scalar::all(0));
+    expected.copyTo(expectedStorage(roi));
+    EXPECT_EQ(0, cvtest::norm(expectedStorage, inPlace ? storage : dstStorage, NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(Core_Flip, FlipWideTest, testing::Combine(
+    testing::Values(Size(255, 1), Size(256, 2), Size(257, 3), Size(513, 3),
+                    Size(1025, 4), Size(3550, 3)),
+    testing::Values(-1, 1), testing::Bool(), testing::Bool()));
+
+// Multi-channel byte matrices may have a row step not divisible by elemSize().
+typedef testing::TestWithParam<std::tuple<int, int, int> > TransformByteStepTest;
+
+TEST_P(TransformByteStepTest, accuracy)
+{
+    const int type = std::get<0>(GetParam());
+    const int operation = std::get<1>(GetParam());
+    const int paddedSide = std::get<2>(GetParam());
+    const Size size(17, 9);
+    const Size dstSize = operation == ROTATE_180 ? size : Size(size.height, size.width);
+    const size_t srcStep = size.width * CV_ELEM_SIZE(type) + (paddedSide != 1 ? 1 : 0);
+    const size_t dstStep = dstSize.width * CV_ELEM_SIZE(type) + (paddedSide != 0 ? 1 : 0);
+    vector<uchar> srcBuffer(srcStep * size.height, 0);
+    vector<uchar> dstBuffer(dstStep * dstSize.height, 0);
+    Mat src(size, type, srcBuffer.data(), srcStep);
+    Mat actual(dstSize, type, dstBuffer.data(), dstStep);
+    theRNG().fill(src, RNG::UNIFORM, 0, 256);
+    Mat expected(dstSize, type);
+    for (int y = 0; y < size.height; ++y)
+        for (int x = 0; x < size.width; ++x)
+        {
+            int dy = x, dx = y;
+            if (operation == ROTATE_90_CLOCKWISE)
+                dx = size.height - 1 - y;
+            else if (operation == ROTATE_180)
+            {
+                dy = size.height - 1 - y;
+                dx = size.width - 1 - x;
+            }
+            else if (operation == ROTATE_90_COUNTERCLOCKWISE)
+                dy = size.width - 1 - x;
+            std::memcpy(expected.ptr(dy) + dx * expected.elemSize(),
+                        src.ptr(y) + x * src.elemSize(), src.elemSize());
+        }
+    if (operation == -1)
+        cv::transpose(src, actual);
+    else
+        cv::rotate(src, actual, operation);
+    EXPECT_EQ(0, cvtest::norm(expected, actual, NORM_INF));
+    for (int y = 0; y < dstSize.height; ++y)
+        for (size_t x = dstSize.width * actual.elemSize(); x < dstStep; ++x)
+            EXPECT_EQ(0, dstBuffer[y * dstStep + x]);
+}
+
+INSTANTIATE_TEST_CASE_P(Core_Transform, TransformByteStepTest, testing::Combine(
+    testing::Values(CV_8UC2, CV_8UC4, CV_8UC(8)),
+    testing::Values(-1, 0, 1, 2), testing::Values(0, 1, 2)));
 
 struct TransposeOp : public BaseElemWiseOp
 {
