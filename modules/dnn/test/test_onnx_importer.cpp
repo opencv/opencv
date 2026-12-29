@@ -1522,6 +1522,36 @@ TEST_P(Test_ONNX_layers, Constant_int64)
     testONNXModels("constant_value_ints_large");
 }
 
+// ONNX-ML LinearClassifier: outputs are int64 labels (two are outside the int32 range) and float scores
+TEST_P(Test_ONNX_layers, LinearClassifier)
+{
+    if (backend != DNN_BACKEND_OPENCV)
+        throw SkipTestException("Only the OpenCV backend is supported");
+    const std::string basename = "linear_classifier";
+    Net net = readNetFromONNX(_tf("models/" + basename + ".onnx", required));
+    ASSERT_FALSE(net.empty());
+    net.setPreferableBackend(backend);
+    net.setPreferableTarget(target);
+
+    net.setInput(blobFromNPY(_tf("data/input_" + basename + ".npy")));
+    std::vector<Mat> outs;
+    net.forward(outs, std::vector<String>{"label", "scores"});
+    ASSERT_EQ(outs.size(), (size_t)2);
+
+    Mat labels = blobFromNPY(_tf("data/output_" + basename + "_0.npy"));
+    ASSERT_EQ(CV_64S, outs[0].type());
+    ASSERT_EQ(labels.shape(), outs[0].shape());
+    EXPECT_EQ(0, cvtest::norm(outs[0], labels, NORM_INF));
+    normAssert(blobFromNPY(_tf("data/output_" + basename + "_1.npy")), outs[1], "scores", default_l1, default_lInf);
+}
+
+TEST_P(Test_ONNX_layers, LinearRegressor)
+{
+    if (backend != DNN_BACKEND_OPENCV)
+        throw SkipTestException("Only the OpenCV backend is supported");
+    testONNXModels("linear_regressor");
+}
+
 TEST_P(Test_ONNX_layers, Padding)
 {
 #if defined(INF_ENGINE_RELEASE) && INF_ENGINE_VER_MAJOR_LT(2019010000)
