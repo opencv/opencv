@@ -56,7 +56,7 @@ parser = argparse.ArgumentParser(description='Code for Creating Bounding boxes a
 parser.add_argument('--input', help='Path to input image.', default='stuff.jpg')
 args = parser.parse_args()
 
-src = cv.imread(cv.samples.findFile(args.input))
+src = cv.imread(cv.samples.findFile(args.input, False))
 if src is None:
     print('Could not open or find the image:', args.input)
     exit(0)

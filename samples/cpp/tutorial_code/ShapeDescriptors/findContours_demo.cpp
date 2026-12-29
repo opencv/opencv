@@ -26,7 +26,7 @@ int main( int argc, char** argv )
 {
     /// Load source image
     CommandLineParser parser( argc, argv, "{@input | HappyFish.jpg | input image}" );
-    Mat src = imread( samples::findFile( parser.get<String>( "@input" ) ) );
+    Mat src = imread( samples::findFile( parser.get<String>( "@input" ), false ) );
     if( src.empty() )
     {
       cout << "Could not open or find the image!\n" << endl;
