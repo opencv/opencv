@@ -43,10 +43,13 @@ class Test_Graph_Simplifier : public ::testing::Test {
 TEST_F(Test_Graph_Simplifier, GeluSubGraph) {
     test("gelu", "Gelu");
     test("bias_gelu", std::vector<std::string>{"Gelu", "NaryEltwise"});
+    test("gelu_value_float_swapped", "Gelu");
 }
 
 TEST_F(Test_Graph_Simplifier, GeluApproximationSubGraph) {
     test("gelu_approximation", "GeluApproximation");
+    test("gelu_approximation_swapped", "GeluApproximation");
+    test("gelu_approximation_not_gelu", std::vector<std::string>{"NaryEltwise", "TanH"});
 }
 
 TEST_F(Test_Graph_Simplifier, LayerNormSubGraph) {
@@ -56,6 +59,7 @@ TEST_F(Test_Graph_Simplifier, LayerNormSubGraph) {
 
 TEST_F(Test_Graph_Simplifier, LayerNormNoFusionSubGraph) {
     test("layer_norm_no_fusion", std::vector<std::string>{"NaryEltwise", "Reduce", "Sqrt"});
+    test("layer_norm_pow0_no_fusion", std::vector<std::string>{"NaryEltwise", "Reduce", "Sqrt"});
 }
 
 TEST_F(Test_Graph_Simplifier, ResizeSubgraph) {
@@ -116,6 +120,13 @@ TEST_F(Test_Graph_Simplifier, NormalizeSubgraph) {
     test("reduceL2_subgraph_2", "Normalize");
     test("reduceL2_subgraph", "Normalize");
     test("normalize_fusion", "Normalize");
+    test("normalize_pow3_no_fusion", std::vector<std::string>{"NaryEltwise", "Reduce", "Sqrt"});
+    test("normalize_numerator2_no_fusion", std::vector<std::string>{"Clip", "NaryEltwise", "Reduce", "Sqrt"});
+    test("normalize_add_eps1", "Normalize");
+    test("normalize_max_eps4", "Normalize");
+    test("normalize_clip_min4", "Normalize");
+    test("normalize_clip_max2_no_fusion", std::vector<std::string>{"Clip", "NaryEltwise", "Reduce", "Sqrt"});
+    test("normalize_l2_clip_min2", "Normalize");
 }
 
 TEST_F(Test_Graph_Simplifier, BatchNormalizationSubgraph) {
@@ -125,6 +136,7 @@ TEST_F(Test_Graph_Simplifier, BatchNormalizationSubgraph) {
     */
     test("frozenBatchNorm2d", "BatchNorm");
     test("batch_norm_subgraph", "BatchNorm");
+    test("batch_norm_numerator2_no_fusion", "NaryEltwise");
 }
 
 TEST_F(Test_Graph_Simplifier, ExpandSubgraph) {
@@ -138,6 +150,7 @@ TEST_F(Test_Graph_Simplifier, MishSubgraph) {
     */
     test("mish_no_softplus", "Mish");
     test("mish", "Mish");
+    test("mish_add2_no_fusion", std::vector<std::string>{"Exp", "Log", "NaryEltwise", "TanH"});
 }
 
 TEST_F(Test_Graph_Simplifier, AttentionSubgraph) {

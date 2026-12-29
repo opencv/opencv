@@ -63,6 +63,18 @@ public:
         epsilon = params.get<float>("eps", 1e-10f);
         acrossSpatial = params.get<bool>("across_spatial", true);
 
+        const String mode = params.get<String>("eps_mode", "add_sum");
+        if (mode == "add_sum")
+            epsMode = EPS_ADD_SUM;
+        else if (mode == "max_sum")
+            epsMode = EPS_MAX_SUM;
+        else if (mode == "add_norm")
+            epsMode = EPS_ADD_NORM;
+        else if (mode == "max_norm")
+            epsMode = EPS_MAX_NORM;
+        else
+            CV_Error(Error::StsBadArg, "Unknown eps_mode: " + mode);
+
         if (!params.has("start_axis") && !params.has("across_spatial"))
         {
             int axis = params.get<int>("axis", -1);
@@ -80,6 +92,8 @@ public:
 
     virtual bool supportBackend(int backendId) CV_OVERRIDE
     {
+        if (epsMode != EPS_ADD_SUM)
+            return backendId == DNN_BACKEND_OPENCV;
 #ifdef HAVE_INF_ENGINE
         if (backendId == DNN_BACKEND_INFERENCE_ENGINE_NGRAPH)
         {
@@ -122,7 +136,7 @@ public:
         std::vector<UMat> outputs;
         std::vector<UMat> internals;
 
-        if (inputs_.depth() == CV_16F)
+        if (inputs_.depth() == CV_16F || epsMode != EPS_ADD_SUM)
             return false;
 
         inputs_.getUMatVector(inputs);
@@ -235,7 +249,23 @@ public:
             Mat dst = Mat(numPlanes, planeSize, CV_32F, (void*)outData);
             cv::pow(abs(src), pnorm, buffer);
 
-            if (planeSize == 1)
+            if (epsMode != EPS_ADD_SUM)
+            {
+                Mat norm;
+                reduce(buffer, norm, 0, REDUCE_SUM);
+                if (epsMode == EPS_MAX_SUM)
+                    cv::max(norm, epsilon, norm);
+                cv::pow(norm, 1.0f / pnorm, norm);
+                if (epsMode == EPS_ADD_NORM)
+                    norm += epsilon;
+                else if (epsMode == EPS_MAX_NORM)
+                    cv::max(norm, epsilon, norm);
+
+                // a zero denominator gives Inf/NaN, as in the ONNX graph
+                repeat(norm, numPlanes, 1, buffer);
+                divide(src, buffer, dst);
+            }
+            else if (planeSize == 1)
             {
                 float absSum = sum(buffer)[0] + epsilon;
                 float norm = std::pow(absSum, 1.0f / pnorm);
@@ -344,7 +374,11 @@ public:
 
 
 private:
+    // How epsilon is applied to sum = sum(|x|^p) and norm = sum^(1/p).
+    enum EpsMode { EPS_ADD_SUM, EPS_MAX_SUM, EPS_ADD_NORM, EPS_MAX_NORM };
+
     int startAxis, endAxis;
+    EpsMode epsMode;
 };
 
 
