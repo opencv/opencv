@@ -387,6 +387,14 @@ static bool ocl_cornerMinEigenValVecs(InputArray _src, OutputArray _dst, int blo
 {
     CV_Assert(op_type == HARRIS || op_type == MINEIGENVAL);
 
+    if (_src.empty())
+        return false;
+
+    const size_t blockSizeX = 256, blockSizeY = 1;
+    if (block_size <= 0 || (size_t)block_size >= blockSizeX ||
+        ocl::Device::getDefault().maxWorkGroupSize() < blockSizeX)
+        return false;
+
     if ( !(borderType == BORDER_CONSTANT || borderType == BORDER_REPLICATE ||
            borderType == BORDER_REFLECT || borderType == BORDER_REFLECT_101) )
         return false;
@@ -424,8 +432,7 @@ static bool ocl_cornerMinEigenValVecs(InputArray _src, OutputArray _dst, int blo
     cornelKernel.args(ocl::KernelArg::ReadOnly(Dx), ocl::KernelArg::ReadOnly(Dy),
                       ocl::KernelArg::WriteOnly(dst), (float)k);
 
-    size_t blockSizeX = 256, blockSizeY = 1;
-    size_t gSize = blockSizeX - block_size / 2 * 2;
+    size_t gSize = blockSizeX - block_size + 1;
     size_t globalSizeX = (Dx.cols) % gSize == 0 ? Dx.cols / gSize * blockSizeX : (Dx.cols / gSize + 1) * blockSizeX;
     size_t rows_per_thread = 2;
     size_t globalSizeY = ((Dx.rows + rows_per_thread - 1) / rows_per_thread) % blockSizeY == 0 ?
