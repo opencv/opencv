@@ -7,6 +7,7 @@
 #include "rvv_hal.hpp"
 #include "common.hpp"
 #include "opencv2/core/softfloat.hpp"
+#include "opencv2/core/hal/hal.hpp"
 #include <cfloat>
 #include <list>
 
@@ -23,6 +24,9 @@
 // AREA (fractional)  |  Y    Y    Y    Y   |  -     -     -     -    |  -     -     -     -
 // AREA (upscale)     |  -  (falls back: core maps AREA upscale to LINEAR-like path)
 // CUBIC / LANCZOS4   |  -  (not implemented)
+//
+// 16FC1-16FC4 LINEAR runs the 32F kernel on rows expanded to float: the result equals the 32F one
+// rounded to half.
 //
 // Y* : NEAREST dispatches on element size in bytes (1..4), so 16UC1/16UC2/32FC1/32SC1 etc.
 //      are covered by the same gather kernels as 8UC2/8UC4.
@@ -205,10 +209,26 @@ template<> struct rvv<RVV_F32M2>
     static inline void vsseg4e(float* a, size_t b, vfloat32m2_t x, vfloat32m2_t y, vfloat32m2_t z, vfloat32m2_t w) { vfloat32m2x4_t dst{}; dst = __riscv_vset_v_f32m2_f32m2x4(dst, 0, x); dst = __riscv_vset_v_f32m2_f32m2x4(dst, 1, y); dst = __riscv_vset_v_f32m2_f32m2x4(dst, 2, z); dst = __riscv_vset_v_f32m2_f32m2x4(dst, 3, w); __riscv_vsseg4e32(a, dst, b); }
 };
 
-template<typename helper, int cn>
+template<typename helper, int cn, bool half = false>
 static inline int resizeLinear(int start, int end, const uchar *src_data, size_t src_step, int src_height, uchar *dst_data, size_t dst_step, int dst_width, double scale_y, const ushort* x_ofs0, const ushort* x_ofs1, const float* x_val)
 {
     using T = typename helper::ElemType;
+
+    // half rows are expanded to float up to the last column read; adjacent rows take separate slots
+    const int src_len = x_ofs1[dst_width - 1] / sizeof(float) + cn;
+    std::vector<float> buf(half ? 2 * src_len + dst_width * cn : 0);
+    int cached[2] = { -1, -1 };
+    auto srcRow = [&](int y) -> const uchar* {
+        if (!half)
+            return src_data + y * src_step;
+        float* row = buf.data() + (y & 1) * src_len;
+        if (cached[y & 1] != y)
+        {
+            cv::hal::cvt16f32f(reinterpret_cast<const hfloat*>(src_data + y * src_step), row, src_len);
+            cached[y & 1] = y;
+        }
+        return reinterpret_cast<const uchar*>(row);
+    };
 
     for (int i = start; i < end; i++)
     {
@@ -218,6 +238,11 @@ static inline int resizeLinear(int start, int end, const uchar *src_data, size_t
 
         int y_ofs0 = std::min(std::max(y_ofs    , 0), src_height - 1);
         int y_ofs1 = std::min(std::max(y_ofs + 1, 0), src_height - 1);
+
+        const uchar* src0 = srcRow(y_ofs0);
+        const uchar* src1 = srcRow(y_ofs1);
+        T* dst = reinterpret_cast<T*>(half ? reinterpret_cast<uchar*>(buf.data() + 2 * src_len)
+                                           : dst_data + i * dst_step);
 
         int vl;
         switch (cn)
@@ -229,16 +254,16 @@ static inline int resizeLinear(int start, int end, const uchar *src_data, size_t
                 auto ptr0 = RVV_SameLen<ushort, helper>::vload(x_ofs0 + j, vl);
                 auto ptr1 = RVV_SameLen<ushort, helper>::vload(x_ofs1 + j, vl);
 
-                auto v0 = rvv<helper>::vcvt0(rvv<helper>::vloxei(reinterpret_cast<const T*>(src_data + y_ofs0 * src_step), ptr0, vl), vl);
-                auto v1 = rvv<helper>::vcvt0(rvv<helper>::vloxei(reinterpret_cast<const T*>(src_data + y_ofs0 * src_step), ptr1, vl), vl);
-                auto v2 = rvv<helper>::vcvt0(rvv<helper>::vloxei(reinterpret_cast<const T*>(src_data + y_ofs1 * src_step), ptr0, vl), vl);
-                auto v3 = rvv<helper>::vcvt0(rvv<helper>::vloxei(reinterpret_cast<const T*>(src_data + y_ofs1 * src_step), ptr1, vl), vl);
+                auto v0 = rvv<helper>::vcvt0(rvv<helper>::vloxei(reinterpret_cast<const T*>(src0), ptr0, vl), vl);
+                auto v1 = rvv<helper>::vcvt0(rvv<helper>::vloxei(reinterpret_cast<const T*>(src0), ptr1, vl), vl);
+                auto v2 = rvv<helper>::vcvt0(rvv<helper>::vloxei(reinterpret_cast<const T*>(src1), ptr0, vl), vl);
+                auto v3 = rvv<helper>::vcvt0(rvv<helper>::vloxei(reinterpret_cast<const T*>(src1), ptr1, vl), vl);
 
                 auto mx = RVV_SameLen<float, helper>::vload(x_val + j, vl);
                 v0 = __riscv_vfmadd(__riscv_vfsub(v1, v0, vl), mx, v0, vl);
                 v2 = __riscv_vfmadd(__riscv_vfsub(v3, v2, vl), mx, v2, vl);
                 v0 = __riscv_vfmadd(__riscv_vfsub(v2, v0, vl), my, v0, vl);
-                helper::vstore(reinterpret_cast<T*>(dst_data + i * dst_step) + j, rvv<helper>::vcvt1(v0, vl), vl);
+                helper::vstore(dst + j, rvv<helper>::vcvt1(v0, vl), vl);
             }
             break;
         case 2:
@@ -249,13 +274,13 @@ static inline int resizeLinear(int start, int end, const uchar *src_data, size_t
                 auto ptr1 = RVV_SameLen<ushort, helper>::vload(x_ofs1 + j, vl);
 
                 typename helper::VecType s0, s1;
-                rvv<helper>::vloxseg2ei(reinterpret_cast<const T*>(src_data + y_ofs0 * src_step), ptr0, vl, s0, s1);
+                rvv<helper>::vloxseg2ei(reinterpret_cast<const T*>(src0), ptr0, vl, s0, s1);
                 auto v00 = rvv<helper>::vcvt0(s0, vl), v10 = rvv<helper>::vcvt0(s1, vl);
-                rvv<helper>::vloxseg2ei(reinterpret_cast<const T*>(src_data + y_ofs0 * src_step), ptr1, vl, s0, s1);
+                rvv<helper>::vloxseg2ei(reinterpret_cast<const T*>(src0), ptr1, vl, s0, s1);
                 auto v01 = rvv<helper>::vcvt0(s0, vl), v11 = rvv<helper>::vcvt0(s1, vl);
-                rvv<helper>::vloxseg2ei(reinterpret_cast<const T*>(src_data + y_ofs1 * src_step), ptr0, vl, s0, s1);
+                rvv<helper>::vloxseg2ei(reinterpret_cast<const T*>(src1), ptr0, vl, s0, s1);
                 auto v02 = rvv<helper>::vcvt0(s0, vl), v12 = rvv<helper>::vcvt0(s1, vl);
-                rvv<helper>::vloxseg2ei(reinterpret_cast<const T*>(src_data + y_ofs1 * src_step), ptr1, vl, s0, s1);
+                rvv<helper>::vloxseg2ei(reinterpret_cast<const T*>(src1), ptr1, vl, s0, s1);
                 auto v03 = rvv<helper>::vcvt0(s0, vl), v13 = rvv<helper>::vcvt0(s1, vl);
 
                 auto mx = RVV_SameLen<float, helper>::vload(x_val + j, vl);
@@ -265,7 +290,7 @@ static inline int resizeLinear(int start, int end, const uchar *src_data, size_t
                 v10 = __riscv_vfmadd(__riscv_vfsub(v11, v10, vl), mx, v10, vl);
                 v12 = __riscv_vfmadd(__riscv_vfsub(v13, v12, vl), mx, v12, vl);
                 v10 = __riscv_vfmadd(__riscv_vfsub(v12, v10, vl), my, v10, vl);
-                rvv<helper>::vsseg2e(reinterpret_cast<T*>(dst_data + i * dst_step) + j * 2, vl, rvv<helper>::vcvt1(v00, vl), rvv<helper>::vcvt1(v10, vl));
+                rvv<helper>::vsseg2e(dst + j * 2, vl, rvv<helper>::vcvt1(v00, vl), rvv<helper>::vcvt1(v10, vl));
             }
             break;
         case 3:
@@ -276,13 +301,13 @@ static inline int resizeLinear(int start, int end, const uchar *src_data, size_t
                 auto ptr1 = RVV_SameLen<ushort, helper>::vload(x_ofs1 + j, vl);
 
                 typename helper::VecType s0, s1, s2;
-                rvv<helper>::vloxseg3ei(reinterpret_cast<const T*>(src_data + y_ofs0 * src_step), ptr0, vl, s0, s1, s2);
+                rvv<helper>::vloxseg3ei(reinterpret_cast<const T*>(src0), ptr0, vl, s0, s1, s2);
                 auto v00 = rvv<helper>::vcvt0(s0, vl), v10 = rvv<helper>::vcvt0(s1, vl), v20 = rvv<helper>::vcvt0(s2, vl);
-                rvv<helper>::vloxseg3ei(reinterpret_cast<const T*>(src_data + y_ofs0 * src_step), ptr1, vl, s0, s1, s2);
+                rvv<helper>::vloxseg3ei(reinterpret_cast<const T*>(src0), ptr1, vl, s0, s1, s2);
                 auto v01 = rvv<helper>::vcvt0(s0, vl), v11 = rvv<helper>::vcvt0(s1, vl), v21 = rvv<helper>::vcvt0(s2, vl);
-                rvv<helper>::vloxseg3ei(reinterpret_cast<const T*>(src_data + y_ofs1 * src_step), ptr0, vl, s0, s1, s2);
+                rvv<helper>::vloxseg3ei(reinterpret_cast<const T*>(src1), ptr0, vl, s0, s1, s2);
                 auto v02 = rvv<helper>::vcvt0(s0, vl), v12 = rvv<helper>::vcvt0(s1, vl), v22 = rvv<helper>::vcvt0(s2, vl);
-                rvv<helper>::vloxseg3ei(reinterpret_cast<const T*>(src_data + y_ofs1 * src_step), ptr1, vl, s0, s1, s2);
+                rvv<helper>::vloxseg3ei(reinterpret_cast<const T*>(src1), ptr1, vl, s0, s1, s2);
                 auto v03 = rvv<helper>::vcvt0(s0, vl), v13 = rvv<helper>::vcvt0(s1, vl), v23 = rvv<helper>::vcvt0(s2, vl);
 
                 auto mx = RVV_SameLen<float, helper>::vload(x_val + j, vl);
@@ -295,7 +320,7 @@ static inline int resizeLinear(int start, int end, const uchar *src_data, size_t
                 v20 = __riscv_vfmadd(__riscv_vfsub(v21, v20, vl), mx, v20, vl);
                 v22 = __riscv_vfmadd(__riscv_vfsub(v23, v22, vl), mx, v22, vl);
                 v20 = __riscv_vfmadd(__riscv_vfsub(v22, v20, vl), my, v20, vl);
-                rvv<helper>::vsseg3e(reinterpret_cast<T*>(dst_data + i * dst_step) + j * 3, vl, rvv<helper>::vcvt1(v00, vl), rvv<helper>::vcvt1(v10, vl), rvv<helper>::vcvt1(v20, vl));
+                rvv<helper>::vsseg3e(dst + j * 3, vl, rvv<helper>::vcvt1(v00, vl), rvv<helper>::vcvt1(v10, vl), rvv<helper>::vcvt1(v20, vl));
             }
             break;
         case 4:
@@ -306,13 +331,13 @@ static inline int resizeLinear(int start, int end, const uchar *src_data, size_t
                 auto ptr1 = RVV_SameLen<ushort, helper>::vload(x_ofs1 + j, vl);
 
                 typename helper::VecType s0, s1, s2, s3;
-                rvv<helper>::vloxseg4ei(reinterpret_cast<const T*>(src_data + y_ofs0 * src_step), ptr0, vl, s0, s1, s2, s3);
+                rvv<helper>::vloxseg4ei(reinterpret_cast<const T*>(src0), ptr0, vl, s0, s1, s2, s3);
                 auto v00 = rvv<helper>::vcvt0(s0, vl), v10 = rvv<helper>::vcvt0(s1, vl), v20 = rvv<helper>::vcvt0(s2, vl), v30 = rvv<helper>::vcvt0(s3, vl);
-                rvv<helper>::vloxseg4ei(reinterpret_cast<const T*>(src_data + y_ofs0 * src_step), ptr1, vl, s0, s1, s2, s3);
+                rvv<helper>::vloxseg4ei(reinterpret_cast<const T*>(src0), ptr1, vl, s0, s1, s2, s3);
                 auto v01 = rvv<helper>::vcvt0(s0, vl), v11 = rvv<helper>::vcvt0(s1, vl), v21 = rvv<helper>::vcvt0(s2, vl), v31 = rvv<helper>::vcvt0(s3, vl);
-                rvv<helper>::vloxseg4ei(reinterpret_cast<const T*>(src_data + y_ofs1 * src_step), ptr0, vl, s0, s1, s2, s3);
+                rvv<helper>::vloxseg4ei(reinterpret_cast<const T*>(src1), ptr0, vl, s0, s1, s2, s3);
                 auto v02 = rvv<helper>::vcvt0(s0, vl), v12 = rvv<helper>::vcvt0(s1, vl), v22 = rvv<helper>::vcvt0(s2, vl), v32 = rvv<helper>::vcvt0(s3, vl);
-                rvv<helper>::vloxseg4ei(reinterpret_cast<const T*>(src_data + y_ofs1 * src_step), ptr1, vl, s0, s1, s2, s3);
+                rvv<helper>::vloxseg4ei(reinterpret_cast<const T*>(src1), ptr1, vl, s0, s1, s2, s3);
                 auto v03 = rvv<helper>::vcvt0(s0, vl), v13 = rvv<helper>::vcvt0(s1, vl), v23 = rvv<helper>::vcvt0(s2, vl), v33 = rvv<helper>::vcvt0(s3, vl);
 
                 auto mx = RVV_SameLen<float, helper>::vload(x_val + j, vl);
@@ -328,12 +353,16 @@ static inline int resizeLinear(int start, int end, const uchar *src_data, size_t
                 v30 = __riscv_vfmadd(__riscv_vfsub(v31, v30, vl), mx, v30, vl);
                 v32 = __riscv_vfmadd(__riscv_vfsub(v33, v32, vl), mx, v32, vl);
                 v30 = __riscv_vfmadd(__riscv_vfsub(v32, v30, vl), my, v30, vl);
-                rvv<helper>::vsseg4e(reinterpret_cast<T*>(dst_data + i * dst_step) + j * 4, vl, rvv<helper>::vcvt1(v00, vl), rvv<helper>::vcvt1(v10, vl), rvv<helper>::vcvt1(v20, vl), rvv<helper>::vcvt1(v30, vl));
+                rvv<helper>::vsseg4e(dst + j * 4, vl, rvv<helper>::vcvt1(v00, vl), rvv<helper>::vcvt1(v10, vl), rvv<helper>::vcvt1(v20, vl), rvv<helper>::vcvt1(v30, vl));
             }
             break;
         default:
             return CV_HAL_ERROR_NOT_IMPLEMENTED;
         }
+
+        if (half)
+            cv::hal::cvt32f16f(reinterpret_cast<const float*>(dst),
+                               reinterpret_cast<hfloat*>(dst_data + i * dst_step), dst_width * cn);
     }
 
     return CV_HAL_ERROR_OK;
@@ -953,7 +982,8 @@ static inline int resizeNN(int src_type, const uchar *src_data, size_t src_step,
 // in the functor HResizeLinear, VResizeLinear and resize_bitExact
 static inline int resizeLinear(int src_type, const uchar *src_data, size_t src_step, int src_width, int src_height, uchar *dst_data, size_t dst_step, int dst_width, int dst_height, double scale_x, double scale_y, int interpolation)
 {
-    const int cn = CV_ELEM_SIZE(src_type);
+    // 16F is read as the float rows it is expanded to, so it is accepted exactly when 32F is
+    const int cn = CV_ELEM_SIZE(CV_MAT_DEPTH(src_type) == CV_16F ? CV_MAKETYPE(CV_32F, CV_MAT_CN(src_type)) : src_type);
     if (cn * src_width > std::numeric_limits<ushort>::max())
         return CV_HAL_ERROR_NOT_IMPLEMENTED;
 
@@ -1055,6 +1085,14 @@ static inline int resizeLinear(int src_type, const uchar *src_data, size_t src_s
             return invoke(dst_height, {resizeLinear<RVV_U16M1, 4>}, src_data, src_step, src_height, dst_data, dst_step, dst_width, scale_y, x_ofs0.data(), x_ofs1.data(), x_val.data());
         case CV_32FC4:
             return invoke(dst_height, {resizeLinear<RVV_F32M2, 4>}, src_data, src_step, src_height, dst_data, dst_step, dst_width, scale_y, x_ofs0.data(), x_ofs1.data(), x_val.data());
+        case CV_16FC1:
+            return invoke(dst_height, {resizeLinear<RVV_F32M4, 1, true>}, src_data, src_step, src_height, dst_data, dst_step, dst_width, scale_y, x_ofs0.data(), x_ofs1.data(), x_val.data());
+        case CV_16FC2:
+            return invoke(dst_height, {resizeLinear<RVV_F32M4, 2, true>}, src_data, src_step, src_height, dst_data, dst_step, dst_width, scale_y, x_ofs0.data(), x_ofs1.data(), x_val.data());
+        case CV_16FC3:
+            return invoke(dst_height, {resizeLinear<RVV_F32M2, 3, true>}, src_data, src_step, src_height, dst_data, dst_step, dst_width, scale_y, x_ofs0.data(), x_ofs1.data(), x_val.data());
+        case CV_16FC4:
+            return invoke(dst_height, {resizeLinear<RVV_F32M2, 4, true>}, src_data, src_step, src_height, dst_data, dst_step, dst_width, scale_y, x_ofs0.data(), x_ofs1.data(), x_val.data());
         }
     }
 

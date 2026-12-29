@@ -2136,6 +2136,11 @@ src.size(), fx, and fy; the type of dst is the same as of src.
 @note `src` may also be an N-D tensor or `std::vector<Mat>`/`std::vector<UMat>` -- see the
 @ref resize(InputArray,OutputArray,const ResizeParams&) overload below.
 
+@note A `CV_16F` image is resized with every interpolation method on the CPU, also when it is a UMat.
+The sums are formed in float32 and rounded to half once, so the result is the float32 resize of the
+same values converted to `CV_16F` (values beyond the half range become infinite, as in convertTo).
+#INTER_LINEAR_EXACT behaves as #INTER_LINEAR, as it does for `CV_32F`.
+
 @sa  warpAffine, warpPerspective, remap
  */
 CV_EXPORTS_W void resize( InputArray src, OutputArray dst,
