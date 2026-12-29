@@ -16,7 +16,8 @@ namespace cv {
 
 enum
 {
-    STEREO_ZERO_DISPARITY=0x00400
+    STEREO_ZERO_DISPARITY=0x00400,
+    STEREO_COMMON_CROP = 1 << 28 //!< Try a wider jointly valid crop in stereoRectify.
 };
 
 //! @addtogroup stereo
@@ -48,11 +49,18 @@ rectified first camera's image.
 camera, i.e. it projects points given in the rectified first camera coordinate system into the
 rectified second camera's image.
 @param Q Output \f$4 \times 4\f$ disparity-to-depth mapping matrix (see @ref reprojectImageTo3D).
-@param flags Operation flags that may be zero or @ref STEREO_ZERO_DISPARITY . If the flag is set,
+@param flags Operation flags. If @ref STEREO_ZERO_DISPARITY is set,
 the function makes the principal points of each camera have the same pixel coordinates in the
 rectified views. And if the flag is not set, the function may still shift the images in the
 horizontal or vertical direction (depending on the orientation of epipolar lines) to maximize the
 useful image area.
+An optional @ref STEREO_COMMON_CROP flag, combined with @ref STEREO_ZERO_DISPARITY and alpha=0,
+tries a wider crop for the pinhole model with up to 8 distortion coefficients. The candidate
+must preserve the horizontal and vertical angular spans and map every output pixel center into
+both source images. If accepted, both ROIs cover the output. Otherwise the usual result is
+returned unchanged (including its ROIs). The check may generate two full-size maps during setup.
+It has no effect at other alpha values, without @ref STEREO_ZERO_DISPARITY, for dimensions
+outside the range supported by #remap, or for fixed-type projection outputs other than double.
 @param alpha Free scaling parameter. If it is -1 or absent, the function performs the default
 scaling. Otherwise, the parameter should be between 0 and 1. alpha=0 means that the rectified
 images are zoomed and shifted so that only valid pixels are visible (no black areas after

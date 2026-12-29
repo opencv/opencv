@@ -119,6 +119,23 @@ void reprojectImageTo3D( InputArray _disparity, OutputArray __3dImage,
     }, disparity.total()/(double)(1<<16));
 }
 
+
+static bool allPixelsInSource(InputArray K, InputArray D, InputArray R, const Matx33d& P,
+                              Size imageSize, Size outputSize)
+{
+    // The sampled inner rectangles are proposals, not validity certificates: a
+    // distorted map can go out of bounds in the interior even with a valid border.
+    Mat map, mask;
+    initUndistortRectifyMap(K, D, R, P, outputSize, CV_32FC2, map, noArray());
+    inRange(map, Scalar(0, 0), Scalar(imageSize.width - 1, imageSize.height - 1), mask);
+    return countNonZero(mask) == outputSize.area();
+}
+
+static double angularSpan(double f, double center, double extent)
+{
+    return std::atan2(extent - center, f) + std::atan2(center, f);
+}
+
 void stereoRectify( InputArray _cameraMatrix1, InputArray _distCoeffs1,
                     InputArray _cameraMatrix2, InputArray _distCoeffs2,
                     Size imageSize, InputArray R, InputArray T,
@@ -279,6 +296,39 @@ void stereoRectify( InputArray _cameraMatrix1, InputArray _distCoeffs1,
         s = s0*(1 - alpha) + s1*alpha;
     }
 
+
+    bool commonCrop = false;
+    if ((flags & STEREO_COMMON_CROP) && (flags & STEREO_ZERO_DISPARITY) && alpha == 0 &&
+        distCoeffs1.total() <= 8 && distCoeffs2.total() <= 8 &&
+        newImgSize.width > 1 && newImgSize.height > 1 &&
+        std::max({imageSize.width, imageSize.height, newImgSize.width, newImgSize.height}) < SHRT_MAX &&
+        (!_P1.fixedType() || _P1.depth() == CV_64F) && (!_P2.fixedType() || _P2.depth() == CV_64F))
+    {
+        const Rect2d overlap = inner1 & inner2;
+        const double w = newImgSize.width - 1., h = newImgSize.height - 1.;
+        if (!overlap.empty() && fc_new > 0 && std::isfinite(s) && s > 0)
+        {
+            // Center a window of the requested aspect ratio in the overlap.
+            // Leave a one-pixel margin in output coordinates for the sampled edges.
+            const double scale = std::max((w + 2) / overlap.width, (h + 2) / overlap.height);
+            const double cx = w/2 + scale * (cx1_0 - (overlap.x + overlap.width/2));
+            const double cy = h/2 + scale * (cy1_0 - (overlap.y + overlap.height/2));
+            const double f = fc_new * scale;
+            const Matx33d K(f, 0, cx, 0, f, cy, 0, 0, 1);
+            if (scale > 0 && scale < s && std::isfinite(f) && std::isfinite(cx) && std::isfinite(cy) &&
+                angularSpan(f, cx, w) >= angularSpan(fc_new*s, cx1, w) &&
+                angularSpan(f, cy, h) >= angularSpan(fc_new*s, cy1, h) &&
+                allPixelsInSource(cameraMatrix1, distCoeffs1, _R1, K, imageSize, newImgSize) &&
+                allPixelsInSource(cameraMatrix2, distCoeffs2, _R2, K, imageSize, newImgSize))
+            {
+                s = scale;
+                cx1 = cx2 = cx;
+                cy1 = cy2 = cy;
+                commonCrop = true;
+            }
+        }
+    }
+
     fc_new *= s;
     cc_new[0] = Point2d(cx1, cy1);
     cc_new[1] = Point2d(cx2, cy2);
@@ -296,7 +346,7 @@ void stereoRectify( InputArray _cameraMatrix1, InputArray _distCoeffs1,
 
     if(roi1)
     {
-        *roi1 =
+        *roi1 = commonCrop ? Rect(Point(), newImgSize) :
             cv::Rect(cvCeil((inner1.x - cx1_0)*s + cx1),
                      cvCeil((inner1.y - cy1_0)*s + cy1),
                      cvFloor(inner1.width*s), cvFloor(inner1.height*s))
@@ -306,7 +356,7 @@ void stereoRectify( InputArray _cameraMatrix1, InputArray _distCoeffs1,
 
     if(roi2)
     {
-        *roi2 =
+        *roi2 = commonCrop ? Rect(Point(), newImgSize) :
             cv::Rect(cvCeil((inner2.x - cx2_0)*s + cx2),
                      cvCeil((inner2.y - cy2_0)*s + cy2),
                      cvFloor(inner2.width*s), cvFloor(inner2.height*s))
