@@ -118,10 +118,15 @@ int ipp_hal_flip(int src_type, const uchar* src_data, size_t src_step, int src_w
     else
         ippMode = ippAxsVertical;
 
+    // Mirroring only moves bits, so every depth goes through the unsigned or 32-bit integer kernel of its width.
+    const size_t width = CV_ELEM_SIZE1(CV_MAT_DEPTH(src_type));
+    const int depth = width == 1 ? CV_8U : width == 2 ? CV_16U : width == 4 ? CV_32S : CV_64F;
+    const int ipp_type = CV_MAKETYPE(depth, CV_MAT_CN(src_type));
+
     try
     {
-        ::ipp::IwiImage iwSrc = ippiGetImage(src_type, src_data, src_step, src_width, src_height);
-        ::ipp::IwiImage iwDst = ippiGetImage(src_type, dst_data, dst_step, src_width, src_height);
+        ::ipp::IwiImage iwSrc = ippiGetImage(ipp_type, src_data, src_step, src_width, src_height);
+        ::ipp::IwiImage iwDst = ippiGetImage(ipp_type, dst_data, dst_step, src_width, src_height);
 
         CV_INSTRUMENT_FUN_IPP(::ipp::iwiMirror, iwSrc, iwDst, ippMode);
     }
