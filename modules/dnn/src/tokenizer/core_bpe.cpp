@@ -6,7 +6,9 @@
 #include "utils.hpp"
 #include "core_bpe.hpp"
 
+#include <algorithm>
 #include <regex>
+#include <string_view>
 
 namespace cv { namespace dnn {
 CV__DNN_INLINE_NS_BEGIN
@@ -91,14 +93,21 @@ std::vector<std::uint32_t> bytePairEncode(const std::vector<std::uint8_t>& piece
 
 std::string CoreBPE::makeSpecialPattern(const std::unordered_map<std::string, std::uint32_t>& special) {
     static const std::string meta = R"([.^$|()\[\]{}*+?\\])";
+    // Regex alternatives match left to right. Try longer tokens before their prefixes.
+    std::vector<std::string_view> tokens;
+    tokens.reserve(special.size());
+    for (const auto& kv : special)
+        tokens.emplace_back(kv.first);
+    std::sort(tokens.begin(), tokens.end(), [](std::string_view a, std::string_view b) {
+        return a.size() > b.size();
+    });
+
     std::string pat;
     pat.reserve(special.size() * 10);
-    bool first = true;
-    for (auto const& kv : special) {
-        if (!first) pat.push_back('|');
-        first = false;
+    for (std::string_view token : tokens) {
+        if (!pat.empty()) pat.push_back('|');
         // Escape each character in the token
-        for (char c : kv.first) {
+        for (char c : token) {
             if (meta.find(c) != std::string::npos)
                 pat.push_back('\\');
             pat.push_back(c);
