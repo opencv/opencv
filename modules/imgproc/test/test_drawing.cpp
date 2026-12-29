@@ -933,6 +933,49 @@ TEST(Drawing, builtin_font_slots)
     EXPECT_EQ(italic.getName(), "italic");
 }
 
+// The glyph cache must not mix up fonts: when a FontFace is destroyed, the next font may be
+// allocated at the same address, but it must not be drawn with the glyphs of the old one.
+TEST(Drawing, putText_font_recreated)
+{
+    const string italic_path = externalTestFont("italic");
+
+    // save the built-in upright font to a file, so that both fonts are loaded in the same way
+    const uchar* data = 0;
+    size_t size = 0;
+    ASSERT_TRUE(FontFace::getBuiltinFontData("sans", data, size));
+    const string sans_path = cv::tempfile(".ttf");
+    {
+        std::ofstream f(sans_path.c_str(), std::ios::binary);
+        f.write((const char*)data, size);
+        ASSERT_TRUE(f.good());
+    }
+
+    auto render = [](FontFace& font)
+    {
+        Mat img(60, 300, CV_8UC1, Scalar::all(0));
+        putText(img, "34 ABC 123", Point(10, 45), Scalar::all(255), font, 40);
+        return img;
+    };
+
+    // the reference fonts stay alive during the whole test, so nothing can reuse their addresses
+    FontFace sans(sans_path), italic(italic_path);
+    const Mat sans_ref = render(sans), italic_ref = render(italic);
+    EXPECT_GT(cvtest::norm(sans_ref, italic_ref, NORM_INF), 0);
+
+    // whether an address is reused depends on the memory allocator, so try many times
+    int mismatches = 0;
+    for (int i = 0; i < 50; i++)
+    {
+        const bool use_sans = i % 2 == 0;
+        FontFace font(use_sans ? sans_path : italic_path); // destroyed after each iteration
+        if (cvtest::norm(render(font), use_sans ? sans_ref : italic_ref, NORM_INF) != 0)
+            mismatches++;
+    }
+    EXPECT_EQ(0, mismatches);
+
+    remove(sans_path.c_str());
+}
+
 // Experiment (not a regression test): render Arabic + Devanagari with FiraGO,
 // which covers both scripts, and dump a PNG for visual inspection.
 TEST(Drawing, DISABLED_firago_experiment)
