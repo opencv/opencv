@@ -6067,4 +6067,69 @@ TEST_P(Core_Rotate_invalidCode, throws)
 
 INSTANTIATE_TEST_CASE_P(/**/, Core_Rotate_invalidCode, testing::Values(-1, 3, 100));
 
+typedef testing::TestWithParam<tuple<Size, int, bool, bool> > FlipWideTest;
+
+TEST_P(FlipWideTest, accuracy)
+{
+    const Size size = get<0>(GetParam());
+    const int flipCode = get<1>(GetParam());
+    const bool inPlace = get<2>(GetParam());
+    const bool padded = get<3>(GetParam());
+    const int border = padded ? 1 : 0;
+    const Rect roi(border, border, size.width, size.height);
+    Mat storage(size.height + 2 * border, size.width + 2 * border, CV_8UC1, Scalar::all(0));
+    Mat src = storage(roi);
+    theRNG().fill(src, RNG::UNIFORM, 0, 256);
+    Mat expected;
+    reference::flip(src, expected, flipCode);
+    Mat dstStorage(storage.size(), CV_8UC1, Scalar::all(0));
+    Mat actual = inPlace ? src : dstStorage(roi);
+    cv::flip(src, actual, flipCode);
+    EXPECT_EQ(0, cvtest::norm(expected, actual, NORM_INF));
+    Mat expectedStorage(storage.size(), CV_8UC1, Scalar::all(0));
+    expected.copyTo(expectedStorage(roi));
+    EXPECT_EQ(0, cvtest::norm(expectedStorage, inPlace ? storage : dstStorage, NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(Core_Flip, FlipWideTest, testing::Combine(
+    testing::Values(Size(255, 1), Size(256, 2), Size(257, 3), Size(513, 3),
+                    Size(1025, 4), Size(3550, 3)),
+    testing::Values(-1, 1), testing::Bool(), testing::Bool()));
+
+typedef testing::TestWithParam<tuple<perf::MatType, int, int> > FlipSubmatrixTest;
+
+TEST_P(FlipSubmatrixTest, accuracy)
+{
+    const int type = get<0>(GetParam());
+    const int width = get<1>(GetParam());
+    const int code = get<2>(GetParam());
+    const int height = 5, pad = 9;
+    const size_t esz = CV_ELEM_SIZE(type);
+    RNG& rng = theRNG();
+    Mat src(height, width, type), parent(height + 2, width + 2 * pad, type);
+    rng.fill(src, RNG::UNIFORM, 0, 256);
+    rng.fill(parent, RNG::UNIFORM, 0, 256);
+
+    Mat expected = parent.clone(), inplace = parent.clone();
+    const Rect roi(pad, 1, width, height);
+    for (int y = 0; y < height; y++)
+        for (int x = 0; x < width; x++)
+            memcpy(expected.ptr(y + 1) + (x + pad) * esz,
+                   src.ptr(code <= 0 ? height - 1 - y : y) + (code != 0 ? width - 1 - x : x) * esz, esz);
+
+    Mat dst = parent(roi);
+    cv::flip(src, dst, code);
+    EXPECT_EQ(0, cvtest::norm(parent, expected, NORM_INF));
+
+    Mat part = inplace(roi);
+    src.copyTo(part);
+    cv::flip(part, part, code);
+    EXPECT_EQ(0, cvtest::norm(inplace, expected, NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(Core_Flip, FlipSubmatrixTest, testing::Combine(
+    testing::Values(CV_8UC1, CV_8UC3, CV_16UC1, CV_16UC3, CV_32FC1, CV_32FC3, CV_64FC1, CV_64FC3),
+    testing::Values(1, 7, 40, 300, 1027),
+    testing::Values(-1, 0, 1)));
+
 }} // namespace

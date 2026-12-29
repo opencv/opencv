@@ -35,10 +35,13 @@ inline int integral_inner(const uchar* src_data, size_t src_step,
         acc_t* curr = reinterpret_cast<acc_t*>(sum_data + sum_step * (y + 1));
         memset(curr, 0, cn * sizeof(acc_t));
 
-        size_t vl = acc_vec_t::setvlmax();
+        const size_t vlmax = acc_vec_t::setvlmax();
+        size_t vl = vlmax;
         auto sum = acc_vec_t::vmv(0, vl);
         for (size_t x = 0; x < static_cast<size_t>(width); x += vl) {
-            vl = acc_vec_t::setvl(width - x);
+            // For VLMAX < AVL < 2 * VLMAX any vl from ceil(AVL / 2) to VLMAX is allowed and a pixel could be split.
+            // vl == AVL is guaranteed for AVL <= VLMAX.
+            vl = acc_vec_t::setvl(std::min(static_cast<size_t>(width) - x, vlmax));
             __builtin_prefetch(&src[x + vl], 0);
             __builtin_prefetch(&prev[x + cn], 0);
 
@@ -70,14 +73,15 @@ inline int integral_inner(const uchar* src_data, size_t src_step,
 
 template <typename data_vec_t, typename acc_vec_t, typename sq_acc_vec_t>
 inline int integral(const uchar* src_data, size_t src_step, uchar* sum_data, size_t sum_step, uchar* sqsum_data, size_t sqsum_step, int width, int height, int cn) {
-    memset(sum_data, 0, (sum_step) * sizeof(uchar));
+    // clear the first row only up to its end, the output can be a submatrix
+    memset(sum_data, 0, (width + cn) * sizeof(typename acc_vec_t::ElemType));
 
     int result = CV_HAL_ERROR_NOT_IMPLEMENTED;
     if (sqsum_data == nullptr) {
         result = integral_inner<data_vec_t, acc_vec_t, false>(src_data, src_step, sum_data, sum_step, width, height, cn);
     } else {
         result = integral_inner<data_vec_t, acc_vec_t, false>(src_data, src_step, sum_data, sum_step, width, height, cn);
-        memset(sqsum_data, 0, (sqsum_step) * sizeof(uchar));
+        memset(sqsum_data, 0, (width + cn) * sizeof(typename sq_acc_vec_t::ElemType));
         if (result != CV_HAL_ERROR_OK) return result;
         result = integral_inner<data_vec_t, sq_acc_vec_t, true>(src_data, src_step, sqsum_data, sqsum_step, width, height, cn);
     }
@@ -124,8 +128,9 @@ int integral(int depth, int sdepth, int sqdepth,
              uchar* sqsum_data, size_t sqsum_step,
              uchar* tilted_data, [[maybe_unused]] size_t tilted_step,
              int width, int height, int cn) {
-    // tilted sum and cn == 3 cases are not supported
-    if (tilted_data || cn == 3) {
+    // Tilted sum is not supported. The running sum is carried between vectors per channel,
+    // so every vector must hold whole pixels: only cn = 1, 2 and 4 always divide VLMAX.
+    if (tilted_data || (cn != 1 && cn != 2 && cn != 4)) {
         return CV_HAL_ERROR_NOT_IMPLEMENTED;
     }
 
