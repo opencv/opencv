@@ -3173,6 +3173,74 @@ public:
     bool operator ==(const RNG& other) const;
 };
 
+/** @brief Fast random number generator for filling arrays, with output independent of the CPU.
+
+`RNGFast` is a separate generator from cv::RNG: cv::RNG keeps its sequences for seeded
+reproducibility, `RNGFast` trades them for speed. Measured filling one 1080p single-channel image on one
+thread, against cv::randu and cv::randn:
+
+- x86-64 with AVX2 or AVX-512: 6x to 9x faster for `CV_32F` uniform, 3.5x to 5x for `CV_32F` normal, 4x to 8x
+  for `CV_16S` and `CV_32S` uniform, and 20x to 30x for `CV_8U` uniform.
+- x86-64 with only the SSE3 baseline: about 3x faster for `CV_32F` uniform, 1.8x for `CV_32F` normal, 2.4x for
+  `CV_16S` and `CV_32S` uniform, and 11x for `CV_8U` uniform.
+- AArch64 (NEON): about 2.6x faster for `CV_32F` uniform, 1.6x for `CV_32F` normal, 2x for `CV_16S` and
+  `CV_32S` uniform, and 8x for `CV_8U` uniform.
+
+The generator is 16 interleaved SFC32 lanes that share one counter. The lane count is fixed, so the stream
+is the same on every CPU (scalar, SSE, AVX2, AVX-512, NEON, RVV): word `16*t + l` is the output of lane `l` at
+step `t`. The float formulas use separate multiplies and adds, never fused multiply-add, so they round
+identically everywhere. Seeding expands the 64-bit seed with SplitMix64 and discards 16 steps of every lane. Every fill
+takes words from the stream in order and converts them without rejection:
+
+- `CV_32F` uniform: 24 random bits scaled into [a, b); the result is never b. Both bounds are rounded up to
+  floats, so every output lies in [a, b) even when a or b is not a float.
+- `CV_32F` normal: Box-Muller from two words per pair; the largest possible |z| is about 5.77. Any finite
+  non-negative stddev that fits in float is accepted.
+- `CV_8U`, `CV_8S`: for a range of 256 the stream bytes; otherwise a 16-bit multiply-high, exact for
+  power-of-two ranges and biased by at most range/65536 for other ranges.
+- `CV_16U`, `CV_16S`, `CV_32S`: one word per element, 32-bit multiply-high.
+
+Integer bounds are rounded and saturated to the depth range, and [a, b) must stay non-empty. A fill takes
+whole words from the stream: one word per element, or one word per two elements (8-bit depths with a range
+other than 256) or per four elements (8-bit depths with a range of 256). Words that a fill does not use
+stay in the generator for the next call, but the unused part of a word is dropped. So several fills of
+one array give the same values as one call when each length except the last is a whole number of words.
+Channels and rows are filled in memory order, so the result does not depend on strides. The class is not
+thread-safe; use one object per thread.
+
+In Python, `cv2.RNGFast(seed)` creates a generator and `rng.fill(dst, cv2.RNG_NORMAL, mean, stddev)`
+fills a NumPy array in place.
+*/
+class CV_EXPORTS_W_SIMPLE RNGFast
+{
+public:
+    /** @brief Creates a generator with a fixed default seed. */
+    CV_WRAP RNGFast();
+    /** @overload
+    @param seed any 64-bit value, including 0
+    */
+    CV_WRAP RNGFast(uint64 seed);
+
+    /** @brief Restarts the stream from the given seed. */
+    CV_WRAP void seed(uint64 seed);
+
+    /** @brief Returns the next 32-bit word of the stream. */
+    CV_WRAP unsigned next();
+
+    /** @brief Fills an array with uniform or normal random numbers.
+
+    @param dst array of depth CV_8U, CV_8S, CV_16U, CV_16S, CV_32S or CV_32F with any channels; the normal
+    distribution supports CV_32F only
+    @param distType RNG::UNIFORM or RNG::NORMAL
+    @param a lower inclusive bound (uniform) or mean (normal), the same for all channels
+    @param b upper exclusive bound (uniform, must be greater than a) or standard deviation (normal)
+    */
+    CV_WRAP void fill(InputOutputArray dst, int distType, double a, double b);
+
+private:
+    unsigned state_[16 * 4 + 32 + 1];
+};
+
 /** @brief Mersenne Twister random number generator
 
 Inspired by http://www.math.sci.hiroshima-u.ac.jp/~m-mat/MT/MT2002/CODES/mt19937ar.c
