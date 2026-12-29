@@ -209,6 +209,10 @@ class MatMulLayerImpl CV_FINAL : public MatMulLayer {
         return flops;
     }
 
+    virtual void prepackWeights() CV_OVERRIDE {
+        last_packed_input_B_data = nullptr;
+    }
+
     virtual void finalize(InputArrayOfArrays inputs_arr, OutputArrayOfArrays outputs_arr) CV_OVERRIDE {
         opt.init();
 

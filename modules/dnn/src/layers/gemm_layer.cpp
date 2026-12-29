@@ -338,6 +338,10 @@ public:
 
 
 
+    virtual void prepackWeights() CV_OVERRIDE {
+        last_packed_blob_data = nullptr;
+    }
+
     virtual void finalize(InputArrayOfArrays inputs_arr, OutputArrayOfArrays outputs_arr) CV_OVERRIDE {
         opt.init();
         std::vector<Mat> inputs;

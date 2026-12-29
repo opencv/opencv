@@ -1667,19 +1667,55 @@ static void markLayerWeightsChanged(const Ptr<LayerInfo>& layer)
     layer->weightEpoch++;
 }
 
+// false if the op has no such weight
+bool Net::Impl::setGraphParam(const Ptr<LayerInfo>& layer, int numParam, const Mat& blob)
+{
+#ifdef HAVE_CUDA
+    Layer* cudaLayer = preferableBackend == DNN_BACKEND_CUDA ? dynamic_cast<Layer*>(layer.get()) : nullptr;
+    const bool onCuda = cudaLayer && cudaLayer->supportBackend(DNN_BACKEND_CUDA);
+#endif
+    Conv2Layer* conv = dynamic_cast<Conv2Layer*>(layer.get());
+    ConvTranspose2Layer* deconv = dynamic_cast<ConvTranspose2Layer*>(layer.get());
+    if (numParam < (int)layer->blobs.size())
+        layer->blobs[numParam] = blob;
+    else if (conv && numParam == 0)
+        conv->setWeights(blob, Mat(), defaultC0, accuracy);
+    else if (deconv && numParam == 0)
+        deconv->setWeights(blob, Mat(), defaultC0, accuracy);
+    else
+        return false;
+
+    markLayerWeightsChanged(layer);
+#ifdef HAVE_CUDA
+    cudaGraphReset();  // the recorded graph replays the old weight
+    // the new weight can move the op off CUDA or back: a scalar Gemm bias has no CUDA kernel
+    if (cudaLayer && cudaLayer->supportBackend(DNN_BACKEND_CUDA) != onCuda)
+        finalized = false;
+#endif
+    return true;
+}
+
 void Net::Impl::setParam(int layer, int numParam, const Mat& blob)
 {
+    CV_CheckGE(numParam, 0, "DNN: parameter index must be non-negative");
+    Ptr<Layer> l = getLayer(layer);
+    if (mainGraph) {
+        if (!setGraphParam(l, numParam, blob))
+            CV_Error_(Error::StsOutOfRange, ("DNN: layer #%d has fewer than %d params", layer, numParam + 1));
+        return;
+    }
     // FIXIT we should not modify "execution" instance
-    std::vector<Mat>& layerBlobs = getLayer(layer)->blobs;
+    std::vector<Mat>& layerBlobs = l->blobs;
     CV_Assert(numParam < (int)layerBlobs.size());
     // we don't make strong checks, use this function carefully
     layerBlobs[numParam] = blob;
-    if (mainGraph)
-        markLayerWeightsChanged(getLayer(layer));
+    l->prepackWeights();
+    netWasAllocated = false;
 }
 
 void Net::Impl::setParam(const std::string& outputTensorName, int numParam, const Mat& blob)
 {
+    CV_CheckGE(numParam, 0, "DNN: parameter index must be non-negative");
     if (mainGraph) {
         auto it = argnames.find(outputTensorName);
         if (it == argnames.end()) {
@@ -1707,25 +1743,8 @@ void Net::Impl::setParam(const std::string& outputTensorName, int numParam, cons
             if (!produces)
                 continue;
 
-            if (numParam < (int)layer->blobs.size()) {
-                layer->blobs[numParam] = blob;
-                markLayerWeightsChanged(layer);
+            if (setGraphParam(layer, numParam, blob))
                 return;
-            }
-
-            Conv2Layer* conv = dynamic_cast<Conv2Layer*>(layer.get());
-            if (conv && numParam == 0) {
-                conv->setWeights(blob, Mat(), defaultC0, accuracy);
-                markLayerWeightsChanged(layer);
-                return;
-            }
-
-            ConvTranspose2Layer* deconv = dynamic_cast<ConvTranspose2Layer*>(layer.get());
-            if (deconv && numParam == 0) {
-                deconv->setWeights(blob, Mat(), defaultC0, accuracy);
-                markLayerWeightsChanged(layer);
-                return;
-            }
 
             CV_Error_(Error::StsOutOfRange,
                       ("DNN: op producing '%s' has fewer than %d params",
