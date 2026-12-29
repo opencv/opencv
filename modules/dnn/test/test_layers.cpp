@@ -1767,6 +1767,23 @@ INSTANTIATE_TEST_CASE_P(/**/, Test_SDPA_Accuracy, testing::Values(
     make_tuple(2, 2, 257, 513, 32, 24, 1.f),
     make_tuple(1, 2, 64, 700, 64, 32, 6.f)));
 
+TEST(Layer_Test_Arg, invalid_input_count)
+{
+    LayerParams lp;
+    lp.set("op", "max");
+    Ptr<Layer> layer = ArgLayer::create(lp);
+    std::vector<MatShape> outputs, internals;
+    EXPECT_THROW(layer->getMemoryShapes({}, 1, outputs, internals), cv::Exception);
+    EXPECT_THROW(layer->getMemoryShapes({shape(1, 2), shape(1, 2)}, 1, outputs, internals), cv::Exception);
+}
+
+TEST(Layer_Test_Scale, missing_input)
+{
+    Ptr<Layer> layer = ScaleLayer::create(LayerParams());
+    std::vector<MatShape> outputs, internals;
+    EXPECT_THROW(layer->getMemoryShapes({}, 1, outputs, internals), cv::Exception);
+}
+
 typedef testing::TestWithParam<tuple<Vec4i, Vec2i, bool> > Scale_untrainable;
 TEST_P(Scale_untrainable, Accuracy)
 {

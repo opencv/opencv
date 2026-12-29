@@ -4407,6 +4407,173 @@ TEST(Test_ONNX_importer, parse_resize_too_few_inputs)
     EXPECT_TRUE(net.empty());
 }
 
+// Minimal protobuf writer, enough to build single-node ONNX models in memory.
+static void pbVarint(std::vector<uchar>& buf, uint64_t v)
+{
+    for (; v >= 0x80; v >>= 7)
+        buf.push_back((uchar)(v | 0x80));
+    buf.push_back((uchar)v);
+}
+
+static void pbInt(std::vector<uchar>& buf, int field, int64_t v)
+{
+    pbVarint(buf, (uint64_t)field << 3);
+    pbVarint(buf, (uint64_t)v);
+}
+
+static void pbFloat(std::vector<uchar>& buf, int field, float v)
+{
+    pbVarint(buf, ((uint64_t)field << 3) | 5);
+    uint32_t u;
+    memcpy(&u, &v, sizeof(u));
+    for (int i = 0; i < 4; i++)
+        buf.push_back((uchar)(u >> (8 * i)));
+}
+
+static void pbBytes(std::vector<uchar>& buf, int field, const std::vector<uchar>& v)
+{
+    pbVarint(buf, ((uint64_t)field << 3) | 2);
+    pbVarint(buf, v.size());
+    buf.insert(buf.end(), v.begin(), v.end());
+}
+
+static void pbString(std::vector<uchar>& buf, int field, const std::string& s)
+{
+    pbBytes(buf, field, std::vector<uchar>(s.begin(), s.end()));
+}
+
+// ValueInfoProto{name, type: TypeProto{tensor_type{elem_type, shape}}}
+static std::vector<uchar> onnxValueInfo(const std::string& name, int elemType, const std::vector<int>& dims)
+{
+    std::vector<uchar> shape, tensor, type, info;
+    for (int d : dims)
+    {
+        std::vector<uchar> dim;
+        pbInt(dim, 1, d);
+        pbBytes(shape, 1, dim);
+    }
+    pbInt(tensor, 1, elemType);
+    pbBytes(tensor, 2, shape);
+    pbBytes(type, 1, tensor);
+    pbString(info, 1, name);
+    pbBytes(info, 2, type);
+    return info;
+}
+
+// Single-node model: graph input X (float, 1x2x1x2), output Y, node `op` that
+// lists X `nInputs` times. ArgMax/ArgMin get axis=1; ImageScaler gets scale=2
+// and, optionally, bias=[1, -1].
+static std::vector<uchar> makeSingleNodeOnnx(const std::string& op, int nInputs, bool bias)
+{
+    const bool isArg = op != "ImageScaler";
+    const int FLOAT = 1, INT64 = 7;  // TensorProto.DataType
+    const int ATTR_FLOAT = 1, ATTR_INT = 2, ATTR_FLOATS = 6;  // AttributeProto.AttributeType
+
+    std::vector<uchar> node;
+    for (int i = 0; i < nInputs; i++)
+        pbString(node, 1, "X");
+    pbString(node, 2, "Y");
+    pbString(node, 4, op);
+    std::vector<uchar> attr;
+    if (isArg)
+    {
+        pbString(attr, 1, "axis");
+        pbInt(attr, 3, 1);
+        pbInt(attr, 20, ATTR_INT);
+        pbBytes(node, 5, attr);
+    }
+    else
+    {
+        pbString(attr, 1, "scale");
+        pbFloat(attr, 2, 2.f);
+        pbInt(attr, 20, ATTR_FLOAT);
+        pbBytes(node, 5, attr);
+        if (bias)
+        {
+            attr.clear();
+            pbString(attr, 1, "bias");
+            pbFloat(attr, 7, 1.f);
+            pbFloat(attr, 7, -1.f);
+            pbInt(attr, 20, ATTR_FLOATS);
+            pbBytes(node, 5, attr);
+        }
+    }
+
+    std::vector<uchar> graph;
+    pbBytes(graph, 1, node);
+    pbString(graph, 2, "test");
+    pbBytes(graph, 11, onnxValueInfo("X", FLOAT, {1, 2, 1, 2}));
+    pbBytes(graph, 12, isArg ? onnxValueInfo("Y", INT64, {1, 1, 1, 2})
+                             : onnxValueInfo("Y", FLOAT, {1, 2, 1, 2}));
+
+    std::vector<uchar> opset, model;
+    pbInt(opset, 2, 9);
+    pbInt(model, 1, 6);  // ir_version
+    pbBytes(model, 7, graph);
+    pbBytes(model, 8, opset);
+    return model;
+}
+
+static void expectRejectedOnnx(const std::vector<uchar>& model)
+{
+    Net net;
+    EXPECT_NO_THROW(net = readNetFromONNX(model));
+    EXPECT_TRUE(net.empty());
+    EXPECT_THROW(net.setInput(Mat(MatShape{1, 2, 1, 2}, CV_32F, Scalar(0))), cv::Exception);
+}
+
+// ArgMax/ArgMin take exactly one input. A node with none made shape inference
+// read inputs[0] from an empty vector; extra inputs were accepted at import and
+// only failed in forward(). Both have to be refused at import.
+TEST(Test_ONNX_importer, parse_argminmax_invalid_input_count)
+{
+    float values[] = {-1, 4, 3, 0};
+    Mat input(MatShape{1, 2, 1, 2}, CV_32F, values);
+    for (const std::string op : {"ArgMax", "ArgMin"})
+    {
+        for (int nInputs : {0, 2})
+        {
+            SCOPED_TRACE(cv::format("%s with %d inputs", op.c_str(), nInputs));
+            expectRejectedOnnx(makeSingleNodeOnnx(op, nInputs, false));
+        }
+
+        // The same model with one input still loads and runs.
+        SCOPED_TRACE(op + " with 1 input");
+        Net net = readNetFromONNX(makeSingleNodeOnnx(op, 1, false));
+        ASSERT_FALSE(net.empty());
+        net.setInput(input);
+        Mat out = net.forward();
+        ASSERT_EQ(out.type(), CV_64S);
+        ASSERT_EQ(out.shape(), MatShape({1, 1, 1, 2}));
+        EXPECT_EQ(out.ptr<int64_t>()[0], op == "ArgMax" ? 1 : 0);
+        EXPECT_EQ(out.ptr<int64_t>()[1], op == "ArgMax" ? 0 : 1);
+    }
+}
+
+// ImageScaler takes exactly one input. With a bias attribute it is lowered to
+// Scale, whose shape inference read inputs[0] from an empty vector for a node
+// with no inputs.
+TEST(Test_ONNX_importer, parse_image_scaler_no_inputs)
+{
+    float values[] = {-1, 4, 3, 0};
+    Mat input(MatShape{1, 2, 1, 2}, CV_32F, values);
+    for (bool bias : {false, true})
+    {
+        SCOPED_TRACE(bias ? "with bias" : "without bias");
+        expectRejectedOnnx(makeSingleNodeOnnx("ImageScaler", 0, bias));
+
+        // The same model with one input still loads and runs.
+        Net net = readNetFromONNX(makeSingleNodeOnnx("ImageScaler", 1, bias));
+        ASSERT_FALSE(net.empty());
+        net.setInput(input);
+        Mat out = net.forward();
+        ASSERT_EQ(out.type(), CV_32F);
+        ASSERT_EQ(out.shape(), input.shape());
+        for (int i = 0; i < 4; i++)
+            EXPECT_EQ(out.ptr<float>()[i], values[i] * 2 + (bias ? (i < 2 ? 1.f : -1.f) : 0.f)) << "i=" << i;
+    }
+}
+
 // bias/key_padding_mask must still lower to one AttentionOnnxAi, never the standalone type,
 // across every model this PR adds - not just the bias+mask one.
 typedef testing::TestWithParam<std::string> Test_ONNX_MHA_Lowering;
