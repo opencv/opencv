@@ -9,6 +9,7 @@
 #include <opencv2/core.hpp>
 #include "precomp_ipp.hpp"
 #include <atomic>
+#include <cmath>
 
 // Uncomment to enforce IPP calls for all supported by IPP configurations
 // #define IPP_CALLS_ENFORCED
@@ -127,7 +128,11 @@ int ipp_hal_warpAffine(int src_type, const uchar *src_data, size_t src_step, int
     double coeffs[2][3];
     for( int i = 0; i < 2; i++ )
         for( int j = 0; j < 3; j++ )
+        {
+            if( !std::isfinite(M[i*3 + j]) )
+                return CV_HAL_ERROR_NOT_IMPLEMENTED;
             coeffs[i][j] = M[i*3 + j];
+        }
 
     try
     {
