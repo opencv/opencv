@@ -7455,4 +7455,150 @@ TEST(Layer_Test_ScatterND, IndexBoundsCheck)
     }
 }
 
+TEST(Layer_Test_ScatterND, ReductionRepeatedIndices)
+{
+    const int N = 200000;
+
+    // 1. reduction="add" with repeated indices (CV_64S and CV_32S)
+    for (int idxType : {CV_64S, CV_32S})
+    {
+        SCOPED_TRACE(cv::format("add idxType=%d", idxType));
+        LayerParams lp;
+        lp.type = "ScatterND";
+        lp.name = "test_scatternd_dup_add";
+        lp.set("reduction", "add");
+        Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+        ASSERT_TRUE(layer);
+
+        Mat data(std::vector<int>{1}, CV_32F, Scalar(0));
+        Mat indices(std::vector<int>{N, 1}, idxType, Scalar(0));
+        // Alternate 0 and -1 (both resolve to index 0 on dim 1)
+        if (idxType == CV_64S)
+        {
+            int64_t* p = indices.ptr<int64_t>();
+            for (int i = 1; i < N; i += 2) p[i] = -1;
+        }
+        else
+        {
+            int32_t* p = indices.ptr<int32_t>();
+            for (int i = 1; i < N; i += 2) p[i] = -1;
+        }
+        Mat updates(std::vector<int>{N}, CV_32F, Scalar(1));
+
+        for (int iter = 0; iter < 5; ++iter)
+        {
+            std::vector<Mat> inputs = {data, indices, updates}, outputs;
+            runLayer(layer, inputs, outputs);
+            ASSERT_EQ(outputs.size(), (size_t)1);
+            EXPECT_FLOAT_EQ(outputs[0].at<float>(0), static_cast<float>(N)) << "iter=" << iter;
+        }
+    }
+
+    // 2. Multi-dimensional slice updates with colliding positive/negative indices
+    {
+        const int M = 50000;
+        LayerParams lp;
+        lp.type = "ScatterND";
+        lp.name = "test_scatternd_dup_add_2d";
+        lp.set("reduction", "add");
+        Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+        ASSERT_TRUE(layer);
+
+        Mat data = Mat::zeros(4, 2, CV_32F);
+        Mat indices(std::vector<int>{M, 1}, CV_64S, Scalar(2));
+        int64_t* p = indices.ptr<int64_t>();
+        for (int i = 1; i < M; i += 2) p[i] = -2; // resolves to row 2
+        Mat updates(std::vector<int>{M, 2}, CV_32F, Scalar(1));
+
+        for (int iter = 0; iter < 5; ++iter)
+        {
+            std::vector<Mat> inputs = {data, indices, updates}, outputs;
+            runLayer(layer, inputs, outputs);
+            ASSERT_EQ(outputs.size(), (size_t)1);
+            for (int r = 0; r < 4; ++r)
+            {
+                const float expected = (r == 2) ? static_cast<float>(M) : 0.f;
+                for (int c = 0; c < 2; ++c)
+                    EXPECT_FLOAT_EQ(outputs[0].at<float>(r, c), expected)
+                        << "iter=" << iter << " r=" << r << " c=" << c;
+            }
+        }
+    }
+
+    // 3. reduction="mul", "max", and "min" with repeated indices
+    {
+        Mat dataMul(std::vector<int>{1}, CV_32F, Scalar(1));
+        Mat indices(std::vector<int>{N, 1}, CV_64S, Scalar(0));
+        Mat updatesMul(std::vector<int>{N}, CV_32F, Scalar(1));
+        float* pm = updatesMul.ptr<float>();
+        for (int i = 0; i < 20; ++i)
+            pm[i * (N / 20)] = 2.f;
+
+        LayerParams lp;
+        lp.type = "ScatterND";
+        lp.name = "test_scatternd_dup_mul";
+        lp.set("reduction", "mul");
+        Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+        ASSERT_TRUE(layer);
+        for (int iter = 0; iter < 5; ++iter)
+        {
+            std::vector<Mat> inputs = {dataMul, indices, updatesMul}, outputs;
+            runLayer(layer, inputs, outputs);
+            ASSERT_EQ(outputs.size(), (size_t)1);
+            EXPECT_FLOAT_EQ(outputs[0].at<float>(0), static_cast<float>(1 << 20)) << "iter=" << iter;
+        }
+    }
+    for (const char* red : {"max", "min"})
+    {
+        SCOPED_TRACE(red);
+        const bool isMax = std::string(red) == "max";
+        Mat data(std::vector<int>{1}, CV_32F, Scalar(0));
+        Mat indices(std::vector<int>{N, 1}, CV_64S, Scalar(0));
+        Mat updates(std::vector<int>{N}, CV_32F, Scalar(isMax ? -1.f : 1.f));
+        float* pu = updates.ptr<float>();
+        for (int i = 0; i < N; ++i)
+            pu[i] = isMax ? static_cast<float>(i) : static_cast<float>(-i);
+
+        LayerParams lp;
+        lp.type = "ScatterND";
+        lp.name = cv::format("test_scatternd_dup_%s", red);
+        lp.set("reduction", red);
+        Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+        ASSERT_TRUE(layer);
+        for (int iter = 0; iter < 5; ++iter)
+        {
+            std::vector<Mat> inputs = {data, indices, updates}, outputs;
+            runLayer(layer, inputs, outputs);
+            ASSERT_EQ(outputs.size(), (size_t)1);
+            const float expected = isMax ? static_cast<float>(N - 1) : static_cast<float>(-(N - 1));
+            EXPECT_FLOAT_EQ(outputs[0].at<float>(0), expected) << "iter=" << iter;
+        }
+    }
+
+    // 4. Out-of-range index still throws with reduction enabled
+    {
+        LayerParams lp;
+        lp.type = "ScatterND";
+        lp.name = "test_scatternd_dup_add_oob";
+        lp.set("reduction", "add");
+        Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+        ASSERT_TRUE(layer);
+
+        Mat data(std::vector<int>{2}, CV_32F, Scalar(0));
+        Mat indices(std::vector<int>{4, 1}, CV_64S, Scalar(0));
+        indices.at<int64_t>(3, 0) = 2;
+        Mat updates(std::vector<int>{4}, CV_32F, Scalar(1));
+        std::vector<Mat> inputs = {data, indices, updates}, outputs;
+        try
+        {
+            runLayer(layer, inputs, outputs);
+            FAIL() << "Expected StsOutOfRange";
+        }
+        catch (const cv::Exception& e)
+        {
+            EXPECT_EQ(e.code, Error::StsOutOfRange);
+        }
+    }
+}
+
 }} // namespace
