@@ -459,7 +459,12 @@ static void remapNearest( const Mat& _src, Mat& _dst, const Mat& _xy,
                 const T *S;
                 if( (unsigned)sx < width1 && (unsigned)sy < height1 )
                 {
-                    if( cn == 3 )
+                    if( cn == 2 )
+                    {
+                        S = S0 + sy*sstep + sx*2;
+                        D[0] = S[0], D[1] = S[1];
+                    }
+                    else if( cn == 3 )
                     {
                         S = S0 + sy*sstep + sx*3;
                         D[0] = S[0], D[1] = S[1], D[2] = S[2];
@@ -2400,6 +2405,198 @@ static bool ocl_warpTransform(InputArray _src, OutputArray _dst, InputArray _M0,
 
 #endif
 
+// True when the dst-to-src map sends every destination pixel to an integer position,
+// so that every interpolation samples exactly one source pixel.
+static bool isIntegerAffineMap(const double M[6], const Size& dstSize)
+{
+    // Larger coordinates saturate in the CV_16SC2 maps of the generic path.
+    const double maxCoordinate = SHRT_MAX;
+    const double maxX = std::max(dstSize.width - 1, 1), maxY = std::max(dstSize.height - 1, 1);
+    for (int i = 0; i < 6; i += 3)
+    {
+        const double error = std::abs(M[i] - std::round(M[i])) * maxX +
+                             std::abs(M[i + 1] - std::round(M[i + 1])) * maxY +
+                             std::abs(M[i + 2] - std::round(M[i + 2]));
+        const double reach = std::abs(M[i]) * maxX + std::abs(M[i + 1]) * maxY + std::abs(M[i + 2]);
+        // Written so that NaN is rejected.
+        if (!(error < FLT_EPSILON && reach <= maxCoordinate))
+            return false;
+    }
+    return true;
+}
+
+// Source index of an integer coordinate, or -1 when the pixel comes from outside the source.
+static int warpSourceIndex(int p, int len, int borderType)
+{
+    if ((unsigned)p < (unsigned)len)
+        return p;
+    if (borderType == BORDER_CONSTANT || borderType == BORDER_TRANSPARENT)
+        return -1;
+    return borderInterpolate(p, len, borderType);
+}
+
+// Copies the pixels [x0, x1) of one row. N is the pixel size when it is known at compile time.
+template<int N>
+static void gatherPixels(const uchar* src, uchar* dst, const int* xofs, int x0, int x1, size_t esz)
+{
+    const size_t size = N ? N : esz;
+    for (int x = x0; x < x1; x++)
+        memcpy(dst + x * size, src + xofs[x] * size, size);
+}
+
+typedef void (*GatherPixelsFunc)(const uchar*, uchar*, const int*, int, int, size_t);
+
+static GatherPixelsFunc getGatherPixelsFunc(size_t esz)
+{
+    switch (esz)
+    {
+    case 1: return gatherPixels<1>;
+    case 2: return gatherPixels<2>;
+    case 3: return gatherPixels<3>;
+    case 4: return gatherPixels<4>;
+    case 6: return gatherPixels<6>;
+    case 8: return gatherPixels<8>;
+    case 12: return gatherPixels<12>;
+    case 16: return gatherPixels<16>;
+    default: return gatherPixels<0>;
+    }
+}
+
+// Writes count copies of one pixel.
+static void fillPixels(uchar* dst, const uchar* pixel, int count, size_t esz)
+{
+    if (count <= 0)
+        return;
+    const size_t total = count * esz;
+    if (esz == 1)
+    {
+        memset(dst, *pixel, total);
+        return;
+    }
+    memcpy(dst, pixel, esz);
+    for (size_t done = esz; done < total; done *= 2)
+        memcpy(dst + done, dst, std::min(done, total - done));
+}
+
+// warpAffine for the dst-to-src map x_s = a*x + c, y_s = e*y + f with integer coefficients.
+static void warpAxisAligned(const Mat& src, Mat& dst, int a, int c, int e, int f,
+                            int borderType, const Scalar& borderValue)
+{
+    const size_t esz = src.elemSize();
+    const GatherPixelsFunc gather = getGatherPixelsFunc(esz);
+
+    // The map is monotonic: the columns [0, x0) map before the source, [x0, x1) into it and
+    // [x1, dst.cols) past it. A step larger than the source can leave [x0, x1) empty.
+    AutoBuffer<int> xofs(dst.cols);
+    int x0 = 0, inside = 0;
+    for (int x = 0; x < dst.cols; x++)
+    {
+        const int sx = a * x + c;
+        xofs[x] = warpSourceIndex(sx, src.cols, borderType);
+        if ((unsigned)sx < (unsigned)src.cols)
+            inside++;
+        else if (a < 0 ? sx >= src.cols : sx < 0)
+            x0++;
+    }
+    const int x1 = x0 + inside;
+
+    // A short row stays on the stack.
+    AutoBuffer<uchar> borderRow(borderType == BORDER_CONSTANT ? dst.cols * esz : 0);
+    const uchar* outside = borderRow.data();
+    if (borderType == BORDER_CONSTANT)
+    {
+        double value[CV_CN_MAX];
+        scalarToRawData(borderValue, value, CV_MAKETYPE(src.depth(), 4), src.channels());
+        fillPixels(borderRow.data(), reinterpret_cast<const uchar*>(value), dst.cols, esz);
+    }
+
+    // The columns [from, to) have no source column.
+    auto fillOutside = [&](const uchar* in, uchar* out, int from, int to)
+    {
+        if (from >= to || borderType == BORDER_TRANSPARENT)
+            return;
+        if (borderType == BORDER_CONSTANT)
+            memcpy(out + from * esz, outside + from * esz, (to - from) * esz);
+        // Filling a run pays off only for long runs.
+        else if (borderType == BORDER_REPLICATE && to - from > 64)
+            fillPixels(out + from * esz, in + xofs[from] * esz, to - from, esz);
+        else
+            gather(in, out, xofs.data(), from, to, esz);
+    };
+
+    auto warpRows = [&](const Range& range)
+    {
+        // Rows are handled in small bands, so that the flip below and the borders
+        // touch the same rows while they are in the cache.
+        const int bandRows = 16;
+        for (int band = range.start; band < range.end; band += bandRows)
+        {
+            const int end = std::min(band + bandRows, range.end);
+            if (a == -1 && x0 < x1)
+            {
+                for (int y = band; y < end; )
+                {
+                    const int sy = warpSourceIndex(e * y + f, src.rows, borderType);
+                    if (sy < 0)
+                    {
+                        y++;
+                        continue;
+                    }
+                    // Extend the block while the source rows stay consecutive.
+                    int rows = 1;
+                    while (std::abs(e) == 1 && y + rows < end && sy + e * rows >= 0 &&
+                           warpSourceIndex(e * (y + rows) + f, src.rows, borderType) == sy + e * rows)
+                        rows++;
+                    const Mat from = src(Rect(c - x1 + 1, e < 0 ? sy - rows + 1 : sy, x1 - x0, rows));
+                    Mat to = dst(Rect(x0, y, x1 - x0, rows));
+                    flip(from, to, e < 0 && rows > 1 ? -1 : 1);
+                    y += rows;
+                }
+            }
+
+            for (int y = band; y < end; y++)
+            {
+                uchar* out = dst.ptr(y);
+                const int sy = warpSourceIndex(e * y + f, src.rows, borderType);
+                // Rows that repeat a source row are equal, unless some pixels keep the destination.
+                const bool repeated = y > band && borderType != BORDER_TRANSPARENT &&
+                                      sy == warpSourceIndex(e * (y - 1) + f, src.rows, borderType);
+                if (repeated && a != -1)
+                {
+                    memcpy(out, dst.ptr(y - 1), dst.cols * esz);
+                    continue;
+                }
+                if (sy < 0)
+                {
+                    if (borderType == BORDER_CONSTANT)
+                        memcpy(out, outside, dst.cols * esz);
+                    continue;
+                }
+                const uchar* in = src.ptr(sy);
+                fillOutside(in, out, 0, x0);
+                fillOutside(in, out, x1, dst.cols);
+                if (a == 1)
+                {
+                    if (x0 < x1)
+                        memcpy(out + x0 * esz, in + (x0 + c) * esz, (x1 - x0) * esz);
+                }
+                else if (a != -1)
+                    gather(in, out, xofs.data(), x0, x1, esz);
+            }
+        }
+    };
+
+    // Copying rows is bound by memory bandwidth: one stripe per thread, of at least 64 KiB.
+    // Gathering pixels is bound by computation and profits from more stripes.
+    const double stripes = std::abs(a) == 1
+        ? std::min(dst.total() * esz / (double)(1 << 16), (double)getNumThreads())
+        : dst.total() / (double)(1 << 14);
+    if (stripes < 1.5)
+        warpRows(Range(0, dst.rows));
+    else
+        parallel_for_(Range(0, dst.rows), warpRows, stripes);
+}
+
 namespace hal {
 
 static void warpAffine(int src_type,
@@ -2408,6 +2605,17 @@ static void warpAffine(int src_type,
                        const double M[6], int interpolation, int borderType, const double borderValue[4], AlgorithmHint hint)
 {
     CALL_HAL(warpAffine, cv_hal_warpAffine, src_type, src_data, src_step, src_width, src_height, dst_data, dst_step, dst_width, dst_height, M, interpolation, borderType, borderValue);
+
+    // An integer translation that no HAL took is a copy.
+    if (interpolation == INTER_NEAREST && isIntegerAffineMap(M, Size(dst_width, dst_height)) &&
+        cvRound(M[0]) == 1 && cvRound(M[1]) == 0 && cvRound(M[3]) == 0 && cvRound(M[4]) == 1)
+    {
+        const Mat from(Size(src_width, src_height), src_type, const_cast<uchar*>(src_data), src_step);
+        Mat to(Size(dst_width, dst_height), src_type, dst_data, dst_step);
+        warpAxisAligned(from, to, 1, cvRound(M[2]), 1, cvRound(M[5]), borderType,
+                        Scalar(borderValue[0], borderValue[1], borderValue[2], borderValue[3]));
+        return;
+    }
 
     Mat src(Size(src_width, src_height), src_type, const_cast<uchar*>(src_data), src_step);
     Mat dst(Size(dst_width, dst_height), src_type, dst_data, dst_step);
@@ -2636,22 +2844,10 @@ void cv::warpAffine( InputArray _src, OutputArray _dst,
       CV_Error(Error::StsBadArg, "Unknown/unsupported border type");
 
     const bool useAccel = _src.isUMat() && _dst.isUMat() && !accel::getDevice(_src.getUMat()).empty();
-    CV_OCL_RUN(!useAccel && _dst.isUMat() && _src.cols() <= SHRT_MAX && _src.rows() <= SHRT_MAX,
-               ocl_warpTransform_cols4(_src, _dst, _M0, dsize, flags, borderType,
-                                       borderValue, OCL_OP_AFFINE))
-
-    CV_OCL_RUN(!useAccel && _dst.isUMat(),
-               ocl_warpTransform(_src, _dst, _M0, dsize, flags, borderType,
-                                 borderValue, OCL_OP_AFFINE))
-
-    CV_Assert(!_src.empty());
     const Mat M0 = _M0.getMat();
+    CV_Assert( (M0.type() == CV_32F || M0.type() == CV_64F) && M0.rows == 2 && M0.cols == 3 );
     double M[6] = {0};
     Mat matM(2, 3, CV_64F, M);
-    if( interpolation == INTER_AREA )
-        interpolation = INTER_LINEAR;
-
-    CV_Assert( (M0.type() == CV_32F || M0.type() == CV_64F) && M0.rows == 2 && M0.cols == 3 );
     M0.convertTo(matM, matM.type());
 
     if( !(flags & WARP_INVERSE_MAP) )
@@ -2667,6 +2863,27 @@ void cv::warpAffine( InputArray _src, OutputArray _dst,
     }
 
     const Size dstSize = dsize.empty() ? _src.size() : dsize;
+    const bool integerMap = (interpolation == INTER_NEAREST || interpolation == INTER_LINEAR ||
+                             interpolation == INTER_AREA || interpolation == INTER_CUBIC ||
+                             interpolation == INTER_LANCZOS4) && isIntegerAffineMap(M, dstSize);
+    if (integerMap)
+    {
+        interpolation = INTER_NEAREST;
+        flags = (flags & ~INTER_MAX) | INTER_NEAREST;
+    }
+
+    CV_OCL_RUN(!useAccel && _dst.isUMat() && _src.cols() <= SHRT_MAX && _src.rows() <= SHRT_MAX,
+               ocl_warpTransform_cols4(_src, _dst, _M0, dsize, flags, borderType,
+                                       borderValue, OCL_OP_AFFINE))
+
+    CV_OCL_RUN(!useAccel && _dst.isUMat(),
+               ocl_warpTransform(_src, _dst, _M0, dsize, flags, borderType,
+                                 borderValue, OCL_OP_AFFINE))
+
+    CV_Assert(!_src.empty());
+    if( interpolation == INTER_AREA )
+        interpolation = INTER_LINEAR;
+
     CV_ACCEL_RUN(useAccel && borderType != BORDER_TRANSPARENT,
                  accel::run(&accel::ImgprocOps::warpAffine, "imgproc", _src, _dst, dstSize,
                             _src.type(), M, interpolation, borderType, borderValue))
@@ -2676,6 +2893,15 @@ void cv::warpAffine( InputArray _src, OutputArray _dst,
     Mat dst = _dst.getMat();
     if (dst.data == src.data)
         src = src.clone();
+
+    // Integer translations go to hal::warpAffine, so that a HAL can take them first.
+    if (integerMap && cvRound(M[1]) == 0 && cvRound(M[3]) == 0 &&
+        !(cvRound(M[0]) == 1 && cvRound(M[4]) == 1))
+    {
+        warpAxisAligned(src, dst, cvRound(M[0]), cvRound(M[2]), cvRound(M[4]), cvRound(M[5]),
+                        borderType, borderValue);
+        return;
+    }
 
     if (genericWarp(src, matM, Mat(), Mat(), dst, interpolation, borderType, borderValue, false)) {
         return;

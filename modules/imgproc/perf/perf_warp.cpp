@@ -91,6 +91,35 @@ PERF_TEST_P(TestWarpPerspective, WarpPerspectiveManyChannels,
     SANITY_CHECK_NOTHING();
 }
 
+CV_ENUM(AffineMapKind, 0, 1, 2, 3)
+
+typedef TestBaseWithParam<tuple<Size, MatType, AffineMapKind> > TestWarpAffineIntegerMap;
+
+// Map kinds: 0 translation, 1 horizontal flip, 2 anti-transpose, 3 fractional translation (no shortcut).
+PERF_TEST_P(TestWarpAffineIntegerMap, WarpAffineIntegerMap,
+            Combine(Values(szVGA, sz1080p),
+                    Values(CV_8UC1, CV_8UC2, CV_8UC3, CV_8UC4),
+                    AffineMapKind::all()))
+{
+    const Size size = get<0>(GetParam());
+    const int type = get<1>(GetParam());
+    const int kind = get<2>(GetParam());
+    const Size dstSize = kind == 2 ? Size(size.height, size.width) : size;
+    const Matx23d matrices[] = {
+        Matx23d( 1,  0, 17,              0,  1, -13),
+        Matx23d(-1,  0, size.width - 1,  0,  1, 0),
+        Matx23d( 0, -1, size.width - 1, -1,  0, size.height - 1),
+        Matx23d( 1,  0, 17.5,            0,  1, -13.25)
+    };
+    Mat src(size, type), dst(dstSize, type);
+    declare.in(src, WARMUP_RNG).out(dst);
+
+    TEST_CYCLE() warpAffine(src, dst, matrices[kind], dstSize, INTER_LINEAR | WARP_INVERSE_MAP,
+                            BORDER_CONSTANT, Scalar(13, 57, 131, 231), ALGO_HINT_ACCURATE);
+
+    SANITY_CHECK_NOTHING();
+}
+
 PERF_TEST_P( TestWarpPerspective, WarpPerspective,
              Combine(
                 Values( szVGA, sz720p, sz1080p ),

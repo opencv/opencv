@@ -2113,6 +2113,33 @@ TEST(Multiply, FloatingPointRounding)
     ASSERT_EQ(dst.at<ushort>(0,0), 16201);
 }
 
+// Rows of a sub-matrix are followed by other data, which a flip must not use as the row end.
+TEST(Core_Flip, submatrix)
+{
+    RNG& rng = theRNG();
+    for (int type : {CV_8UC1, CV_8UC3, CV_16UC1, CV_16UC3, CV_32FC1, CV_32FC3, CV_64FC1, CV_64FC3})
+    for (int flipCode : {-1, 0, 1})
+    for (bool inPlace : {false, true})
+    {
+        SCOPED_TRACE(cv::format("type=%d flipCode=%d inPlace=%d", type, flipCode, (int)inPlace));
+        const Rect roi(2, 1, 33, 5);
+        Mat storage(roi.height + 3, roi.width + 7, type);
+        rng.fill(storage, RNG::UNIFORM, 0, 100);
+        const Mat src = storage(roi).clone();
+
+        Mat expected = storage.clone();
+        for (int y = 0; y < roi.height; ++y)
+            for (int x = 0; x < roi.width; ++x)
+                memcpy(expected.ptr(roi.y + y, roi.x + x),
+                       src.ptr(flipCode <= 0 ? roi.height - 1 - y : y, flipCode != 0 ? roi.width - 1 - x : x),
+                       src.elemSize());
+
+        Mat dst = storage(roi);
+        cv::flip(inPlace ? dst : src, dst, flipCode);
+        ASSERT_EQ(0., cvtest::norm(expected, storage, NORM_INF));
+    }
+}
+
 TEST(Core_Add, AddToColumnWhen3Rows)
 {
     cv::Mat m1 = cv::Mat_<double>({3, 2}, {1, 2, 3, 4, 5, 6});
