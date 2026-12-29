@@ -26,6 +26,8 @@ public:
         setParamsFrom(params);
         k = params.get<int>("k", 0);
         outputDtype = params.get<int>("dtype", -1);
+        // An undefined depth may have a zero element size, and Mat::setTo() in forward() divides by it.
+        CV_CheckLT(outputDtype, CV_DEPTH_CURR_MAX, "EyeLike: dtype must be a single-channel OpenCV depth");
     }
 
     bool supportBackend(int backendId) CV_OVERRIDE
@@ -78,7 +80,7 @@ public:
         Y.setTo(Scalar::all(0));
 
         // Set ones on the k-th diagonal: Y[i, i+k] = 1
-        int iStart = (k >= 0) ? 0 : -k;
+        int iStart = (k >= 0) ? 0 : -std::max(k, -rows);  // -k overflows for INT_MIN
         int jStart = (k >= 0) ? k : 0;
         int diagLen = std::min(rows - iStart, cols - jStart);
 

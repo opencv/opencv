@@ -6076,6 +6076,46 @@ TEST(Layer_Test_EyeLike, Unsigned64)
     testEyeLikeUnsigned(CV_64U);
 }
 
+static Mat runEyeLike(const Mat& input, int k, int dtype)
+{
+    LayerParams lp;
+    lp.type = "EyeLike";
+    lp.name = "testEyeLike";
+    lp.set("k", k);
+    lp.set("dtype", dtype);
+    Ptr<Layer> layer = LayerFactory::createLayerInstance("EyeLike", lp);
+    std::vector<Mat> inputs(1, input), outputs;
+    runLayer(layer, inputs, outputs);
+    return outputs[0];
+}
+
+TEST(Layer_Test_EyeLike, ValidDtypeAndOffset)
+{
+    const Mat input(3, 4, CV_32F, Scalar(0));
+    for (int dtype : {-1, CV_8U, CV_8S, CV_16U, CV_16S, CV_32U, CV_32S, CV_64U, CV_64S, CV_16F, CV_16BF, CV_32F, CV_64F, CV_Bool})
+    for (int k : {0, 1, 3, 4, INT_MAX, -1, -2, -3, -INT_MAX, INT_MIN})
+    {
+        SCOPED_TRACE(cv::format("dtype=%d k=%d", dtype, k));
+        Mat out = runEyeLike(input, k, dtype), out64f;
+        ASSERT_EQ(dtype < 0 ? input.type() : dtype, out.type());
+
+        Mat ref(input.size(), CV_64F, Scalar(0));
+        for (int i = 0; i < ref.rows; i++)
+            for (int j = 0; j < ref.cols; j++)
+                ref.at<double>(i, j) = j - i == k;
+        out.convertTo(out64f, CV_64F);
+        EXPECT_EQ(0, cvtest::norm(ref, out64f, NORM_INF));
+    }
+}
+
+// float8, undefined depths (17..31 have a zero element size) and two-channel types
+TEST(Layer_Test_EyeLike, InvalidDtype)
+{
+    const Mat input(3, 4, CV_32F, Scalar(0));
+    for (int dtype : {CV_8F_E4M3FN, CV_8F_E4M3FNUZ, CV_DEPTH_CURR_MAX, 16, 17, 18, CV_DEPTH_MAX - 1, CV_32FC2, CV_MAKETYPE(18, 2)})
+        EXPECT_THROW(runEyeLike(input, 0, dtype), cv::Exception) << "dtype=" << dtype;
+}
+
 // ONNX-ML Binarizer: all supported types; a value equal to the threshold gives 0
 typedef testing::TestWithParam<MatDepth> Layer_Test_Binarizer;
 TEST_P(Layer_Test_Binarizer, Accuracy)
