@@ -14,6 +14,25 @@ struct JacobianRow
     double dalpha;
 };
 
+// The point loops below index the data linearly, so they need continuous arrays
+static Mat continuousInput(InputArray src)
+{
+    Mat m = src.getMat();
+    return m.isContinuous() ? m : m.clone();
+}
+
+static Mat continuousOutput(OutputArray dst)
+{
+    Mat m = dst.getMat();
+    return m.isContinuous() ? m : Mat(m.size(), m.type());
+}
+
+static void copyBack(const Mat& buf, OutputArray dst)
+{
+    if (buf.data != dst.getMat().data)
+        buf.copyTo(dst);
+}
+
 void cv::fisheye::projectPoints(InputArray objectPoints, OutputArray imagePoints, const Affine3d& affine,
     InputArray K, InputArray D, double alpha, OutputArray jacobian)
 {
@@ -60,11 +79,13 @@ void cv::fisheye::projectPoints(InputArray objectPoints, OutputArray imagePoints
 
     const bool isJacobianNeeded = jacobian.needed();
     JacobianRow *Jn = 0;
+    Mat J;
     if (isJacobianNeeded)
     {
         int nvars = 2 + 2 + 1 + 4 + 3 + 3; // f, c, alpha, k, om, T,
         jacobian.create(2*(int)n, nvars, CV_64F);
-        Jn = jacobian.getMat().ptr<JacobianRow>(0);
+        J = continuousOutput(jacobian);
+        Jn = J.ptr<JacobianRow>(0);
     }
 
     Matx33d R;
@@ -72,10 +93,12 @@ void cv::fisheye::projectPoints(InputArray objectPoints, OutputArray imagePoints
     Rodrigues(om, R, dRdom);
     Affine3d aff(om, T);
 
-    const Vec3f* Xf = objectPoints.getMat().ptr<Vec3f>();
-    const Vec3d* Xd = objectPoints.getMat().ptr<Vec3d>();
-    Vec2f *xpf = imagePoints.getMat().ptr<Vec2f>();
-    Vec2d *xpd = imagePoints.getMat().ptr<Vec2d>();
+    const Mat src = continuousInput(objectPoints);
+    Mat dst = continuousOutput(imagePoints);
+    const Vec3f* Xf = src.ptr<Vec3f>();
+    const Vec3d* Xd = src.ptr<Vec3d>();
+    Vec2f *xpf = dst.ptr<Vec2f>();
+    Vec2d *xpd = dst.ptr<Vec2d>();
 
     for(size_t i = 0; i < n; ++i)
     {
@@ -203,6 +226,10 @@ void cv::fisheye::projectPoints(InputArray objectPoints, OutputArray imagePoints
             Jn += 2;
         }
     }
+
+    copyBack(dst, imagePoints);
+    if (isJacobianNeeded)
+        copyBack(J, jacobian);
 }
 
 void cv::fisheye::distortPoints(InputArray undistorted, OutputArray distorted, InputArray K, InputArray D, double alpha)
@@ -232,10 +259,12 @@ void cv::fisheye::distortPoints(InputArray undistorted, OutputArray distorted, I
 
     Vec4d k = D.depth() == CV_32F ? (Vec4d)*D.getMat().ptr<Vec4f>(): *D.getMat().ptr<Vec4d>();
 
-    const Vec2f* Xf = undistorted.getMat().ptr<Vec2f>();
-    const Vec2d* Xd = undistorted.getMat().ptr<Vec2d>();
-    Vec2f *xpf = distorted.getMat().ptr<Vec2f>();
-    Vec2d *xpd = distorted.getMat().ptr<Vec2d>();
+    const Mat src = continuousInput(undistorted);
+    Mat dst = continuousOutput(distorted);
+    const Vec2f* Xf = src.ptr<Vec2f>();
+    const Vec2d* Xd = src.ptr<Vec2d>();
+    Vec2f *xpf = dst.ptr<Vec2f>();
+    Vec2d *xpd = dst.ptr<Vec2d>();
 
     for(size_t i = 0; i < n; ++i)
     {
@@ -264,6 +293,8 @@ void cv::fisheye::distortPoints(InputArray undistorted, OutputArray distorted, I
         else
             xpd[i] = final_point;
     }
+
+    copyBack(dst, distorted);
 }
 
 void cv::fisheye::distortPoints(InputArray _undistorted, OutputArray distorted, InputArray Kundistorted, InputArray K, InputArray D, double alpha)
@@ -273,7 +304,7 @@ void cv::fisheye::distortPoints(InputArray _undistorted, OutputArray distorted, 
     CV_Assert(_undistorted.type() == CV_32FC2 || _undistorted.type() == CV_64FC2);
     CV_Assert(Kundistorted.size() == Size(3,3) && (Kundistorted.type() == CV_32F || Kundistorted.type() == CV_64F));
 
-    cv::Mat undistorted = _undistorted.getMat();
+    cv::Mat undistorted = continuousInput(_undistorted);
     cv::Mat normalized(undistorted.size(), CV_64FC2);
 
     Mat Knew = Kundistorted.getMat();
@@ -387,10 +418,12 @@ void cv::fisheye::undistortPoints( InputArray distorted, OutputArray undistorted
     }
 
     // start undistorting
-    const Vec2f* srcf = distorted.getMat().ptr<Vec2f>();
-    const Vec2d* srcd = distorted.getMat().ptr<Vec2d>();
-    Vec2f* dstf = undistorted.getMat().ptr<Vec2f>();
-    Vec2d* dstd = undistorted.getMat().ptr<Vec2d>();
+    const Mat src = continuousInput(distorted);
+    Mat dst = continuousOutput(undistorted);
+    const Vec2f* srcf = src.ptr<Vec2f>();
+    const Vec2d* srcd = src.ptr<Vec2d>();
+    Vec2f* dstf = dst.ptr<Vec2f>();
+    Vec2d* dstd = dst.ptr<Vec2d>();
 
     size_t n = distorted.total();
     int sdepth = distorted.depth();
@@ -567,6 +600,8 @@ void cv::fisheye::undistortPoints( InputArray distorted, OutputArray undistorted
                 dstd[i] = fi;
         }
     }
+
+    copyBack(dst, undistorted);
 }
 
 void cv::fisheye::estimateNewCameraMatrixForUndistortRectify(InputArray K, InputArray D, const Size &image_size, InputArray R,
