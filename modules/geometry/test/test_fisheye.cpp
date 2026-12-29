@@ -384,6 +384,37 @@ TEST_F(fisheyeTest, undistortPointsSentinelMatchesScalar)
     EXPECT_LT(maxRelativeDiff(actual, expected), 1e-8);
 }
 
+TEST_F(fisheyeTest, nonContinuousPoints)
+{
+    // The points are one column of a wider Mat, so there is a gap after every row
+    Mat objects(7, 2, CV_64FC3), rays(7, 2, CV_64FC2), pixels(7, 2, CV_64FC2);
+    randu(objects, 1, 2);
+    randu(rays, -1, 1);
+    randu(pixels, 300, 700);
+    const Mat object = objects.col(0), ray = rays.col(0), pixel = pixels.col(0);
+    Mat dst(7, 2, CV_64FC2, Scalar::all(77)), out = dst.col(0), expected;
+
+    Mat jacobian = Mat(14, 16, CV_64F).colRange(0, 15), expectedJacobian;
+    fisheye::projectPoints(object.clone(), expected, Vec3d(), Vec3d(), K, D, 0, expectedJacobian);
+    fisheye::projectPoints(object, out, Vec3d(), Vec3d(), K, D, 0, jacobian);
+    EXPECT_EQ(0, cvtest::norm(expected, out, NORM_INF));
+    EXPECT_EQ(0, cvtest::norm(expectedJacobian, jacobian, NORM_INF));
+
+    fisheye::distortPoints(ray.clone(), expected, K, D);
+    fisheye::distortPoints(ray, out, K, D);
+    EXPECT_EQ(0, cvtest::norm(expected, out, NORM_INF));
+
+    fisheye::distortPoints(pixel.clone(), expected, K, K, D);
+    fisheye::distortPoints(pixel, out, K, K, D);
+    EXPECT_EQ(0, cvtest::norm(expected, out, NORM_INF));
+
+    fisheye::undistortPoints(pixel.clone(), expected, K, D);
+    fisheye::undistortPoints(pixel, out, K, D);
+    EXPECT_EQ(0, cvtest::norm(expected, out, NORM_INF));
+
+    EXPECT_EQ(0, cvtest::norm(dst.col(1), Mat(7, 1, CV_64FC2, Scalar::all(77)), NORM_INF));
+}
+
 TEST_F(fisheyeTest, solvePnP)
 {
     const int n = 16;
