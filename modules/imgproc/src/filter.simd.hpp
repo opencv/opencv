@@ -508,22 +508,23 @@ int FilterEngine__proceed(FilterEngine& this_, const uchar* src, int srcstep, in
 // compiler can inline and optimize memcpy for common fixed sizes (1, 2, 4 …).
 // Avoids the full cv::copyMakeBorder() overhead: no OpenCL/IPP dispatch,
 // no Mat header re-allocation, and a single AutoBuffer for the border table.
-template<int esz>
+template<int fixed_esz>
 static void fillTileBorder(
     const uchar* src, size_t srcstep, int src_w, int src_h,
     uchar*       dst, size_t dststep,
     int pad_top, int pad_bottom, int pad_left, int pad_right,
-    int borderType, const uchar* constVal)
+    int borderType, const uchar* constVal, Point ofs, Size wholeSize, int elemSize)
 {
+    const int esz = fixed_esz ? fixed_esz : elemSize;
     const int dst_w = src_w + pad_left + pad_right;
 
     // ── Left/right column offset table (byte offsets into a source row) ────────
-    AutoBuffer<int> _tab(pad_left + pad_right);
-    int* tab = _tab.data();
+    AutoBuffer<ptrdiff_t> _tab(pad_left + pad_right);
+    ptrdiff_t* tab = _tab.data();
     for (int i = 0; i < pad_left; i++)
-        tab[i] = borderInterpolate(i - pad_left, src_w, borderType) * esz;
+        tab[i] = ((ptrdiff_t)borderInterpolate(ofs.x + i - pad_left, wholeSize.width, borderType) - ofs.x) * esz;
     for (int i = 0; i < pad_right; i++)
-        tab[pad_left + i] = borderInterpolate(src_w + i, src_w, borderType) * esz;
+        tab[pad_left + i] = ((ptrdiff_t)borderInterpolate(ofs.x + src_w + i, wholeSize.width, borderType) - ofs.x) * esz;
 
     // For BORDER_CONSTANT top/bottom rows, pre-build a full-width fill row.
     AutoBuffer<uchar> _constRow;
@@ -536,12 +537,20 @@ static void fillTileBorder(
             memcpy(constRow + x * esz, constVal, esz);
     }
 
-    // ── Interior rows ─────────────────────────────────────────────────────────
-    uchar* dstRow = dst + pad_top * dststep;
-    for (int r = 0; r < src_h; r++, dstRow += dststep, src += srcstep)
+    // Reflect against the parent image: an off-center kernel can reach beyond
+    // the opposite end of the clipped tile when its border is reflected.
+    uchar* dstRow = dst;
+    for (int r = -pad_top; r < src_h + pad_bottom; r++, dstRow += dststep)
     {
+        if ((r < 0 || r >= src_h) && borderType == BORDER_CONSTANT)
+        {
+            memcpy(dstRow, constRow, dst_w * esz);
+            continue;
+        }
+        int sy = r >= 0 && r < src_h ? r : borderInterpolate(ofs.y + r, wholeSize.height, borderType) - ofs.y;
+        const uchar* srcRow = src + (ptrdiff_t)sy * (ptrdiff_t)srcstep;
         // Copy source pixels into the interior portion of the row.
-        memcpy(dstRow + pad_left * esz, src, src_w * esz);
+        memcpy(dstRow + pad_left * esz, srcRow, src_w * esz);
 
         if (borderType == BORDER_CONSTANT)
         {
@@ -553,34 +562,9 @@ static void fillTileBorder(
         else
         {
             for (int i = 0; i < pad_left; i++)
-                memcpy(dstRow + i * esz, src + tab[i], esz);
+                memcpy(dstRow + i * esz, srcRow + tab[i], esz);
             for (int i = 0; i < pad_right; i++)
-                memcpy(dstRow + (pad_left + src_w + i) * esz, src + tab[pad_left + i], esz);
-        }
-    }
-
-    // ── Top rows ──────────────────────────────────────────────────────────────
-    for (int r = 0; r < pad_top; r++)
-    {
-        if (borderType == BORDER_CONSTANT)
-            memcpy(dst + r * dststep, constRow, dst_w * esz);
-        else
-        {
-            int j = borderInterpolate(r - pad_top, src_h, borderType);
-            memcpy(dst + r * dststep, dst + (pad_top + j) * dststep, dst_w * esz);
-        }
-    }
-
-    // ── Bottom rows ───────────────────────────────────────────────────────────
-    uchar* dstBot = dst + (pad_top + src_h) * dststep;
-    for (int r = 0; r < pad_bottom; r++)
-    {
-        if (borderType == BORDER_CONSTANT)
-            memcpy(dstBot + r * dststep, constRow, dst_w * esz);
-        else
-        {
-            int j = borderInterpolate(src_h + r, src_h, borderType);
-            memcpy(dstBot + r * dststep, dst + (pad_top + j) * dststep, dst_w * esz);
+                memcpy(dstRow + (pad_left + src_w + i) * esz, srcRow + tab[pad_left + i], esz);
         }
     }
 }
@@ -657,7 +641,8 @@ public:
 
 #define FILL_BORDER(E) fillTileBorder<E>(src_region.ptr(), (size_t)src_region.step, \
     src_region.cols, src_region.rows, tile_mat.ptr(), (size_t)tile_mat.step, \
-    pad_top, pad_bottom, pad_left, pad_right, borderType, cval)
+    pad_top, pad_bottom, pad_left, pad_right, borderType, cval, \
+    Point(std::max(0, src_x1), std::max(0, src_y1)), wholeSize, esz)
                 switch (esz)
                 {
                 case 1:  FILL_BORDER(1);  break;
@@ -668,31 +653,7 @@ public:
                 case 8:  FILL_BORDER(8);  break;
                 case 12: FILL_BORDER(12); break;
                 case 16: FILL_BORDER(16); break;
-                default:
-                {
-                    // Generic fallback for exotic element sizes.
-                    Scalar bv = Scalar::all(0);
-                    if (!fe.constBorderValue.empty())
-                    {
-                        const uchar* bptr = &fe.constBorderValue[0];
-                        int depth = CV_MAT_DEPTH(fe.srcType);
-                        for (int k = 0; k < cn; k++)
-                        {
-                            switch(depth)
-                            {
-                            case CV_8U:  bv[k] = bptr[k]; break;
-                            case CV_8S:  bv[k] = ((const schar*)bptr)[k]; break;
-                            case CV_16U: bv[k] = ((const ushort*)bptr)[k]; break;
-                            case CV_16S: bv[k] = ((const short*)bptr)[k]; break;
-                            case CV_32S: bv[k] = ((const int*)bptr)[k]; break;
-                            case CV_32F: bv[k] = ((const float*)bptr)[k]; break;
-                            case CV_64F: bv[k] = ((const double*)bptr)[k]; break;
-                            default: bv[k] = bptr[k];
-                            }
-                        }
-                    }
-                    copyMakeBorder(src_region, tile_mat, pad_top, pad_bottom, pad_left, pad_right, borderType, bv);
-                }
+                default: FILL_BORDER(0); break;
                 }
 #undef FILL_BORDER
             }
@@ -736,6 +697,27 @@ private:
     mutable TLSData<TiledFilterBuffers> tlsData;
 };
 
+static bool filterRegionsOverlap(const Mat& src, const Mat& dst)
+{
+    const uintptr_t srcBegin = (uintptr_t)src.data;
+    const uintptr_t dstBegin = (uintptr_t)dst.data;
+    const uintptr_t srcEnd = srcBegin + (src.rows - 1) * src.step + src.cols * src.elemSize();
+    const uintptr_t dstEnd = dstBegin + (dst.rows - 1) * dst.step + dst.cols * dst.elemSize();
+    if (srcBegin >= dstEnd || dstBegin >= srcEnd)
+        return false;
+
+    if (src.step == dst.step)
+    {
+        // Equal strides let disjoint columns share rows without forcing a copy.
+        const Mat& first = srcBegin <= dstBegin ? src : dst;
+        const Mat& second = srcBegin <= dstBegin ? dst : src;
+        const uintptr_t offset = (uintptr_t)second.data - (uintptr_t)first.data;
+        const size_t col = offset % first.step;
+        return col < first.cols * first.elemSize() || second.cols * second.elemSize() > first.step - col;
+    }
+    return true;
+}
+
 void FilterEngine__apply(FilterEngine& this_, const Mat& src, Mat& dst, const Size& wsz, const Point& ofs)
 {
     CV_INSTRUMENT_REGION();
@@ -755,33 +737,28 @@ void FilterEngine__apply(FilterEngine& this_, const Mat& src, Mat& dst, const Si
             src.locateROI(resolved_wsz, resolved_ofs);
         }
 
-        bool overlap = (src.data <= dst.dataend && dst.data <= src.dataend);
-        Mat src_copy;
-        if (resolved_wsz == src.size()) {
-            src_copy = overlap ? src.clone() : src;
-        } else {
-            // In case of ROI.
-            Mat parent(resolved_wsz, src.type(),
-                       (void*)(src.data - resolved_ofs.y * src.step -
-                               resolved_ofs.x * src.elemSize()),
-                       src.step);
-            if (overlap) {
-                int dx1 = this_.anchor.x, dx2 = this_.ksize.width - dx1 - 1;
-                int dy1 = this_.anchor.y, dy2 = this_.ksize.height - dy1 - 1;
+        Mat parent(resolved_wsz, src.type(),
+                   (void*)(src.data - resolved_ofs.y * src.step -
+                           resolved_ofs.x * src.elemSize()), src.step);
+        Mat source = parent(Rect(resolved_ofs, src.size()));
+        int dx1 = this_.anchor.x, dx2 = this_.ksize.width - dx1 - 1;
+        int dy1 = this_.anchor.y, dy2 = this_.ksize.height - dy1 - 1;
 
-                int p_x1 = std::max(0, resolved_ofs.x - dx1);
-                int p_y1 = std::max(0, resolved_ofs.y - dy1);
+        // A reflected border can read beyond a narrow ROI's clipped halo.
+        bool reflect = this_.rowBorderType == BORDER_REFLECT || this_.rowBorderType == BORDER_REFLECT_101;
+        if (reflect && (resolved_ofs.x < dx1 || resolved_wsz.width - resolved_ofs.x - src.cols < dx2))
+            dx1 = dx2 = std::max(dx1, dx2);
+        if (reflect && (resolved_ofs.y < dy1 || resolved_wsz.height - resolved_ofs.y - src.rows < dy2))
+            dy1 = dy2 = std::max(dy1, dy2);
 
-                // Clone the required region only.
-                Mat required_region = parent(Rect(resolved_ofs, src.size())).adjustROI(dy1, dy2, dx1, dx2).clone();
-
-                src_copy = required_region(Rect(resolved_ofs - Point(p_x1, p_y1), src.size()));
-            } else {
-                // Actually src_copy = src but makes sure src_copy is seen as a sub-matrix
-                // because sepFilter2D creates a submatrix on the fly without having it be
-                // an official sub-matrix (which would make locateROI fail in TiledFilterInvoker)
-                src_copy = parent(Rect(resolved_ofs, src.size()));
-            }
+        Mat required_region = source;
+        required_region.adjustROI(dy1, dy2, dx1, dx2);
+        if (filterRegionsOverlap(required_region, dst))
+        {
+            int p_x1 = std::max(0, resolved_ofs.x - dx1);
+            int p_y1 = std::max(0, resolved_ofs.y - dy1);
+            Mat snapshot = required_region.clone();
+            source = snapshot(Rect(resolved_ofs - Point(p_x1, p_y1), src.size()));
         }
 
         // Heuristic: Balance L2 cache locality (128) vs parallel load balancing (64).
@@ -789,7 +766,7 @@ void FilterEngine__apply(FilterEngine& this_, const Mat& src, Mat& dst, const Si
         int totalTiles = ((dst.cols + tileSize - 1) / tileSize) * ((dst.rows + tileSize - 1) / tileSize);
 
         // Tiles must reach a thread in contiguous runs, not scattered across the image.
-        TiledFilterInvoker invoker(this_, src_copy, dst, tileSize);
+        TiledFilterInvoker invoker(this_, source, dst, tileSize);
         parallel_for_(Range(0, totalTiles), invoker, nthreads);
         return;
     }

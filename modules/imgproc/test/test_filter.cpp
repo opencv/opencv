@@ -1656,6 +1656,93 @@ TEST(ImgProc_ParallelFilter, morphology_compound)
     }
 }
 
+typedef tuple<int, int, int, bool> ParallelBorderParams;
+typedef TestWithParam<ParallelBorderParams> ImgProc_ParallelFilterBorder;
+
+TEST_P(ImgProc_ParallelFilterBorder, off_center_anchor)
+{
+    const bool vertical = get<0>(GetParam()) != 0;
+    const int border = get<1>(GetParam());
+    const int type = get<2>(GetParam());
+    const bool reverse = get<3>(GetParam());
+    Mat src(1200, 1200, type);
+    randu(src, 0, 255);
+
+    Mat kernel = Mat::zeros(vertical ? 257 : 1, vertical ? 1 : 257, CV_8U);
+    kernel.at<uchar>(reverse && vertical ? 256 : 0, reverse && !vertical ? 256 : 0) = 1;
+    Point anchor(vertical ? 0 : (reverse ? 0 : 256), vertical ? (reverse ? 0 : 256) : 0);
+    const int shift = reverse ? 256 : -256;
+    Mat expected(src.size(), type);
+    expected.reshape(1).setTo(Scalar::all(23));
+    const size_t esz = src.elemSize();
+    for (int y = 0; y < src.rows; y++)
+    {
+        int sy = borderInterpolate(y + (vertical ? shift : 0), src.rows, border);
+        for (int x = 0; x < src.cols; x++)
+        {
+            int sx = borderInterpolate(x + (vertical ? 0 : shift), src.cols, border);
+            if (sx >= 0 && sy >= 0)
+                memcpy(expected.ptr(y) + x * esz, src.ptr(sy) + sx * esz, esz);
+        }
+    }
+
+    ScopedThreadsGuard threadsGuard;
+    threadsGuard.set(4);
+    Mat actual;
+    cv::erode(src, actual, kernel, anchor, 1, border, Scalar::all(23));
+    EXPECT_EQ(0, cv::norm(expected, actual, NORM_INF));
+    cv::erode(src, src, kernel, anchor, 1, border, Scalar::all(23));
+    EXPECT_EQ(0, cv::norm(expected, src, NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, ImgProc_ParallelFilterBorder,
+    Combine(Values(0, 1),
+            Values(BORDER_REFLECT, BORDER_REFLECT_101, BORDER_REPLICATE, BORDER_CONSTANT),
+            Values(CV_32FC1, CV_8UC(5), CV_32FC(5)),
+            Values(false, true))
+);
+
+TEST(ImgProc_ParallelFilter, reflected_inplace_narrow_roi)
+{
+    Mat parent(5600, 1024, CV_32F);
+    randu(parent, 0, 255);
+    const Rect roi(0, 0, 260, parent.rows);
+    Mat expected(roi.size(), parent.type());
+    for (int x = 0; x < roi.width; x++)
+        parent.col(borderInterpolate(x - 512, parent.cols, BORDER_REFLECT_101)).copyTo(expected.col(x));
+
+    Mat kernel = Mat::zeros(1, 513, CV_8U);
+    kernel.at<uchar>(0, 0) = 1;
+    ScopedThreadsGuard threadsGuard;
+    threadsGuard.set(4);
+    for (int dst_x = 0; dst_x <= 128; dst_x += 128)
+    {
+        Mat storage = parent.clone();
+        Mat src = storage(roi);
+        Mat dst = storage(Rect(dst_x, 0, roi.width, roi.height));
+        cv::erode(src, dst, kernel, Point(512, 0), 1, BORDER_REFLECT_101);
+        EXPECT_EQ(0, cv::norm(expected, dst, NORM_INF));
+    }
+}
+
+TEST(ImgProc_ParallelFilter, overlapping_source_halo)
+{
+    ScopedThreadsGuard threadsGuard;
+    threadsGuard.set(4);
+    for (int reverse = 0; reverse < 2; reverse++)
+    {
+        Mat parent(1024, 5600, CV_32F);
+        randu(parent, 0, 255);
+        Mat expected = parent(Rect(0, reverse ? 384 : 128, 5600, 260)).clone();
+        Mat src = parent(Rect(0, reverse ? 0 : 512, 5600, 260));
+        Mat dst = parent(Rect(0, reverse ? 512 : 0, 5600, 260));
+        Mat kernel = Mat::zeros(385, 1, CV_8U);
+        kernel.at<uchar>(reverse ? 384 : 0, 0) = 1;
+        cv::erode(src, dst, kernel, Point(0, reverse ? 0 : 384), 1, BORDER_REFLECT_101);
+        EXPECT_EQ(0, cv::norm(expected, dst, NORM_INF));
+    }
+}
+
 // Regression test for ndsrvp HAL filter padding robustness:
 // Exercises extreme-but-valid anchor positions with small images and large kernels
 // to ensure HAL implementations handle boundary-dominated padding correctly.

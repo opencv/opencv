@@ -39,4 +39,23 @@ PERF_TEST_P(Size_MatType, dilate, TYPICAL_MATS_MORPH)
     SANITY_CHECK(dst);
 }
 
+typedef TestBaseWithParam<tuple<MatType, bool> > MorphologyTiledBorder;
+
+PERF_TEST_P(MorphologyTiledBorder, erode_off_center,
+            testing::Combine(testing::Values(CV_32FC1, CV_8UC(5), CV_32FC(5)),
+                             testing::Values(false, true)))
+{
+    const int type = get<0>(GetParam());
+    const bool vertical = get<1>(GetParam());
+    Mat src(2048, 2048, type), dst(src.size(), type);
+    Mat kernel = Mat::zeros(vertical ? 257 : 1, vertical ? 1 : 257, CV_8U);
+    kernel.at<uchar>(0, 0) = 1;
+    Point anchor(vertical ? 0 : 256, vertical ? 256 : 0);
+    declare.in(src, WARMUP_RNG).out(dst);
+
+    TEST_CYCLE() cv::erode(src, dst, kernel, anchor, 1, BORDER_REFLECT_101);
+
+    SANITY_CHECK_NOTHING();
+}
+
 } // namespace
