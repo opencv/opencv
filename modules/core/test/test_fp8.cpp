@@ -292,4 +292,32 @@ TEST(Core_FP8, print)
     }
 }
 
+TEST(Core_FP8, convert_from_noncanonical_bool)
+{
+    uchar raw[] = { 0, 1, 2, 255 };
+    Mat b(1, 4, CV_Bool, raw);
+    const int depths[] = { CV_8F_E4M3FN, CV_8F_E4M3FNUZ };
+
+    for (int d : depths)
+    {
+        Mat q, f32;
+        b.convertTo(q, d);
+        q.convertTo(f32, CV_32F);
+        ASSERT_EQ(f32.type(), CV_32FC1);
+        EXPECT_EQ(f32.at<float>(0), 0.f) << "depth " << d;
+        EXPECT_EQ(f32.at<float>(1), 1.f) << "depth " << d;
+        EXPECT_EQ(f32.at<float>(2), 1.f) << "depth " << d;
+        EXPECT_EQ(f32.at<float>(3), 1.f) << "depth " << d;
+
+        Mat qs, f32s;
+        b.convertTo(qs, d, 2.0, -0.5);
+        qs.convertTo(f32s, CV_32F);
+        ASSERT_EQ(f32s.type(), CV_32FC1);
+        EXPECT_EQ(f32s.at<float>(0), -0.5f) << "depth " << d;
+        EXPECT_EQ(f32s.at<float>(1), 1.5f) << "depth " << d;
+        EXPECT_EQ(f32s.at<float>(2), 1.5f) << "depth " << d;
+        EXPECT_EQ(f32s.at<float>(3), 1.5f) << "depth " << d;
+    }
+}
+
 }} // namespace

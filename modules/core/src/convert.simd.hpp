@@ -351,6 +351,8 @@ DEF_CVTBOOL2_FUNC(8b64f, double, 1)
 DEF_CVTBOOL2_FUNC(8b64s, int64_t, 1)
 DEF_CVTBOOL2_FUNC(8b16f, uint16_t, 0x3c00) // hfloat(1.0f)
 DEF_CVTBOOL2_FUNC(8b16bf, uint16_t, 0x3f80) // bfloat(1.0f)
+DEF_CVTBOOL2_FUNC(8b8fe4m3,  uchar, 0x38) // fp8_t(1.0f)
+DEF_CVTBOOL2_FUNC(8b8fe4m3u, uchar, 0x40) // fp8a_t(1.0f)
 
 ////////////////////// 16u -> ... ////////////////////////
 
@@ -828,7 +830,7 @@ BinaryFunc getConvertFunc(int sdepth_, int ddepth_)
             sdepth == CV_64F ? cvt64f8fe4m3 :
             sdepth == CV_16F ? cvt16f8fe4m3 :
             sdepth == CV_16BF ? cvt16bf8fe4m3 :
-            sdepth == CV_Bool ? cvt8u8fe4m3 : // bool stored as 0/1 byte -> reuse uchar path
+            sdepth == CV_Bool ? cvt8b8fe4m3 :
             sdepth == CV_64U ? cvt64u8fe4m3 :
             sdepth == CV_64S ? cvt64s8fe4m3 :
             sdepth == CV_8F_E4M3FN ? cvt8u : // identity: 1-byte copy
@@ -845,7 +847,7 @@ BinaryFunc getConvertFunc(int sdepth_, int ddepth_)
             sdepth == CV_64F ? cvt64f8fe4m3u :
             sdepth == CV_16F ? cvt16f8fe4m3u :
             sdepth == CV_16BF ? cvt16bf8fe4m3u :
-            sdepth == CV_Bool ? cvt8u8fe4m3u : // bool stored as 0/1 byte -> reuse uchar path
+            sdepth == CV_Bool ? cvt8b8fe4m3u :
             sdepth == CV_64U ? cvt64u8fe4m3u :
             sdepth == CV_64S ? cvt64s8fe4m3u :
             sdepth == CV_8F_E4M3FN ? cvt8fe4m38fe4m3u :
