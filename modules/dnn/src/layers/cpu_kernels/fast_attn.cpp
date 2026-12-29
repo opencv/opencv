@@ -28,9 +28,13 @@ static inline v_float32 load_int_mask_as_f32(const uint16_t* ptr) {
     return v_reinterpret_as_f32(v_ne(v, vx_setall_u32(0)));
 }
 
+// the other integer types: int16, uint32, int64 and uint64
 template<typename T>
 inline v_float32 load_int_mask_as_f32(const T* ptr) {
-    return vx_setall_f32(0.f);
+    int32_t buf[VTraits<v_int32>::max_nlanes];
+    for (int i = 0; i < VTraits<v_int32>::vlanes(); i++)
+        buf[i] = ptr[i] != 0;
+    return load_int_mask_as_f32((const int32_t*)buf);
 }
 #endif
 
