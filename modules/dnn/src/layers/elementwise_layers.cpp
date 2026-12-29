@@ -3314,7 +3314,8 @@ struct PowerFunctor : public BaseFunctor
 
     bool tryFuse(Ptr<dnn::Layer>& top)
     {
-        if (power != 1.0f && shift != 0.0f)
+        // A subsequent scale and shift cannot generally be moved before a nonlinear power.
+        if (power != 1.0f)
             return false;
 
         Mat w, b;
@@ -3324,7 +3325,7 @@ struct PowerFunctor : public BaseFunctor
 
         float nextScale = w.empty() ? 1.0f : w.at<float>(0);
         float nextShift = b.empty() ? 0.0f : b.at<float>(0);
-        scale = std::pow(scale, power) * nextScale;
+        scale *= nextScale;
         shift = nextScale * shift + nextShift;
         return true;
     }
