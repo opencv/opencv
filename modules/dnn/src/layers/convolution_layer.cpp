@@ -207,6 +207,7 @@ public:
     Ptr<ActivationLayer> activ;
 
     Ptr<FastConv> fastConvImpl;
+    Mat fp16Addend;  // the fused Add operand, to recompute in FP32 after an FP16 overflow
     bool canUseWinograd = false;
 
 #ifdef HAVE_OPENCL
@@ -1197,23 +1198,38 @@ public:
             if (inputs[0].dims == 5)
                 conv_dim = CONV_3D;
 
-            // Initialization of FastCovn2d, pack weight.
-            if (!fastConvImpl || variableWeight)
+            auto initConv = [&](bool useFP16)
             {
                 int K = outputs[0].size[1];
                 int C = inputs[0].size[1];
 
                 CV_Assert(outputs[0].size[1] % ngroups == 0);
                 fastConvImpl = initFastConv(weightsMat, &biasvec[0], ngroups, K, C, kernel_size, strides,
-                                            dilations, pads_begin, pads_end, conv_dim,
-                                            preferableTarget == DNN_TARGET_CPU_FP16, canUseWinograd);
+                                            dilations, pads_begin, pads_end, conv_dim, useFP16, canUseWinograd);
                 // This is legal to release weightsMat here as this is not used anymore for
                 // OpenCV inference. If network needs to be reinitialized (new shape, new backend)
                 // a new version of weightsMat is created at .finalize() from original weights
-                weightsMat.release();
-            }
+                // FP16 keeps it, to repack in FP32 if a sum overflows.
+                if (!fastConvImpl->useFP16)
+                    weightsMat.release();
+            };
 
-            runFastConv(inputs[0], outputs[0], fastConvImpl, nstripes, activ, reluslope, fusedAdd);
+            // Initialization of FastCovn2d, pack weight.
+            if (!fastConvImpl || variableWeight)
+                initConv(preferableTarget == DNN_TARGET_CPU_FP16);
+
+            // The convolution writes over the fused Add operand.
+            if (fusedAdd && fastConvImpl->useFP16)
+                outputs[0].copyTo(fp16Addend);
+
+            if (!runFastConv(inputs[0], outputs[0], fastConvImpl, nstripes, activ, reluslope, fusedAdd))
+            {
+                CV_LOG_INFO(NULL, "DNN: FP16 sums overflow in layer '" << name << "', computing it in FP32");
+                initConv(false);
+                if (fusedAdd)
+                    fp16Addend.copyTo(outputs[0]);
+                runFastConv(inputs[0], outputs[0], fastConvImpl, nstripes, activ, reluslope, fusedAdd);
+            }
         }
     }
 

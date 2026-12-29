@@ -7455,4 +7455,122 @@ TEST(Layer_Test_ScatterND, IndexBoundsCheck)
     }
 }
 
+// The first half of every kernel is positive and the second half negative, so the FP32 output equals the bias,
+// while a half-precision partial sum overflows.
+typedef testing::TestWithParam<tuple<int, bool, bool> > Layer_Convolution_FP16_Overflow;
+TEST_P(Layer_Convolution_FP16_Overflow, CancellingSums)
+{
+    const int ksize = get<0>(GetParam());
+    const bool depthwise = get<1>(GetParam()), winograd = get<2>(GetParam());
+    const int inChannels = depthwise ? 8 : 40, outChannels = depthwise ? 8 : 11;
+    const int group = depthwise ? inChannels : 1;
+
+    int weightsShape[] = {outChannels, inChannels / group, ksize, ksize};
+    Mat weights(4, weightsShape, CV_32F, Scalar(0));
+    const int half = inChannels / group * ksize * ksize / 2;
+    Mat bias(1, outChannels, CV_32F);
+    for (int k = 0; k < outChannels; k++)
+    {
+        float* w = weights.ptr<float>(k);
+        std::fill(w, w + half, 64.f);
+        std::fill(w + half, w + 2 * half, -64.f);
+        bias.at<float>(k) = static_cast<float>(k + 1);
+    }
+
+    LayerParams lp;
+    lp.type = "Convolution";
+    lp.name = "conv";
+    lp.set("kernel_size", ksize);
+    lp.set("num_output", outChannels);
+    lp.set("group", group);
+    lp.blobs.push_back(weights);
+    lp.blobs.push_back(bias);
+    Net net;
+    net.addLayerToPrev(lp.name, lp.type, lp);
+    net.setPreferableBackend(DNN_BACKEND_OPENCV);
+    net.setPreferableTarget(DNN_TARGET_CPU_FP16);
+    net.enableWinograd(winograd);
+
+    int inputShape[] = {1, inChannels, 11, 29};
+    net.setInput(Mat(4, inputShape, CV_32F, Scalar(128)));
+    Mat out = net.forward();
+
+    Mat ref(out.dims, out.size.p, CV_32F);
+    for (int k = 0; k < outChannels; k++)
+        std::fill(ref.ptr<float>(0, k), ref.ptr<float>(0, k) + ref.size[2] * ref.size[3], bias.at<float>(k));
+    ASSERT_TRUE(checkRange(out));
+    EXPECT_LE(cvtest::norm(out, ref, NORM_INF), 1.0);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Convolution_FP16_Overflow, testing::Values(
+    make_tuple(1, false, false),
+    make_tuple(3, false, false),
+    make_tuple(3, false, true),
+    make_tuple(5, false, false),
+    make_tuple(5, true, false)
+));
+
+// Conv + Add + ReLU6 are fused: the recomputation has to start from the Add operand again, and the clamp
+// must not turn an overflowed sum into a valid-looking 6.
+typedef testing::TestWithParam<bool> Layer_Convolution_FP16_Overflow_Fused;
+TEST_P(Layer_Convolution_FP16_Overflow_Fused, AddReLU6)
+{
+    const bool winograd = GetParam();
+    const int channels = 40;
+
+    // Only the center taps are set, so padding does not change the sums.
+    int weightsShape[] = {channels, channels, 3, 3};
+    Mat weights(4, weightsShape, CV_32F, Scalar(0));
+    Mat bias(1, channels, CV_32F);
+    for (int k = 0; k < channels; k++)
+    {
+        for (int c = 0; c < channels; c++)
+            weights.ptr<float>(k, c)[4] = c < channels / 2 ? 64.f : -64.f;
+        bias.at<float>(k) = static_cast<float>(k % 8 - 128);
+    }
+
+    Net net;
+    LayerParams conv;
+    conv.type = "Convolution";
+    conv.name = "conv";
+    conv.set("kernel_size", 3);
+    conv.set("pad", 1);
+    conv.set("num_output", channels);
+    conv.blobs.push_back(weights);
+    conv.blobs.push_back(bias);
+    int convId = net.addLayerToPrev(conv.name, conv.type, conv);
+
+    LayerParams add;
+    add.type = "Eltwise";
+    add.name = "add";
+    int addId = net.addLayer(add.name, add.type, add);
+    net.connect(convId, 0, addId, 0);
+    net.connect(0, 0, addId, 1);
+
+    LayerParams relu;
+    relu.type = "ReLU6";
+    relu.name = "relu";
+    net.addLayerToPrev(relu.name, relu.type, relu);
+
+    net.setPreferableBackend(DNN_BACKEND_OPENCV);
+    net.setPreferableTarget(DNN_TARGET_CPU_FP16);
+    net.enableWinograd(winograd);
+
+    int inputShape[] = {1, channels, 13, 29};
+    net.setInput(Mat(4, inputShape, CV_32F, Scalar(128)));
+
+    // Twice: the first forward switches the layer to FP32.
+    for (int iter = 0; iter < 2; iter++)
+    {
+        Mat out = net.forward();
+        Mat ref(out.dims, out.size.p, CV_32F);
+        for (int k = 0; k < channels; k++)
+            std::fill(ref.ptr<float>(0, k), ref.ptr<float>(0, k) + ref.size[2] * ref.size[3],
+                      std::min(static_cast<float>(k % 8), 6.f));
+        EXPECT_LE(cvtest::norm(out, ref, NORM_INF), 1.0);
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Convolution_FP16_Overflow_Fused, testing::Bool());
+
 }} // namespace

@@ -1101,7 +1101,7 @@ static inline void packInputData(char* inpbuf_task, float* inp, const int* ofsta
     }
 }
 
-void runFastConv(InputArray _input, OutputArray _output, const Ptr<FastConv>& conv, int ntasks,
+bool runFastConv(InputArray _input, OutputArray _output, const Ptr<FastConv>& conv, int ntasks,
                    const Ptr<ActivationLayer>& actLayer, const std::vector<float>& reluslope, bool fusedAdd)
 {
     Mat input = _input.getMat();
@@ -1128,7 +1128,8 @@ void runFastConv(InputArray _input, OutputArray _output, const Ptr<FastConv>& co
     {
         // Depthwise-Convolution layer should not be followed by Add layer.
         CV_Assert((conv_dim == CONV_1D || conv_dim == CONV_2D) && !useFP16);
-        return runDepthwise(input, output, conv, actLayer.get(), reluslope, fusedAdd);
+        runDepthwise(input, output, conv, actLayer.get(), reluslope, fusedAdd);
+        return true;
     }
 
     MatShape inputShape = shape(input);
@@ -1175,8 +1176,9 @@ void runFastConv(InputArray _input, OutputArray _output, const Ptr<FastConv>& co
     if (conv->conv_type == CONV_TYPE_WINOGRAD3X3) // winograd
     {
         CV_Assert((!conv->weightsWinoBuf.empty() || !conv->weightsWinoBuf_FP16.empty()) && input.dims == 4 && conv_dim == CONV_2D);
-        if (runWinograd63(input, fusedAddMat, output, conv, ntasks, minval, maxval, activ, ifMinMaxAct))
-            return;
+        std::atomic<bool> overflow(false);
+        if (runWinograd63(input, fusedAddMat, output, conv, ntasks, minval, maxval, activ, ifMinMaxAct, overflow))
+            return !overflow;
     }
 
     int N = inputShape[0], C = inputShape[1];
@@ -1374,6 +1376,7 @@ void runFastConv(InputArray _input, OutputArray _output, const Ptr<FastConv>& co
     }
 
     // Compute
+    std::atomic<bool> overflow(false);
     parallel_for_(Range(0, ntasks), [&](const Range& r0) {
     for (int task_id = r0.start; task_id < r0.end; task_id++)
     {
@@ -1474,7 +1477,8 @@ void runFastConv(InputArray _input, OutputArray _output, const Ptr<FastConv>& co
 #ifdef CONV_ARM_FP16
                             if (useFP16)
                             {
-                                opt_NEON_FP16::convBlockMR1_F16(DkHkWkCg, weights, inptr, cptr, biasVal, fusedAdd, minval, maxval, ifMinMaxAct, outLen, CONV_NR);
+                                if (!opt_NEON_FP16::convBlockMR1_F16(DkHkWkCg, weights, inptr, cptr, biasVal, fusedAdd, minval, maxval, ifMinMaxAct, outLen, CONV_NR))
+                                    overflow = true;
                             }
                             else
 #endif
@@ -1579,6 +1583,7 @@ void runFastConv(InputArray _input, OutputArray _output, const Ptr<FastConv>& co
 #ifdef CONV_ARM_FP16
                         if (useFP16)
                         {
+                            uint16x8_t maxbits = vdupq_n_u16(0);  // largest magnitude; reaches the exponent mask after an overflow
                             float32x4_t vbias = vdupq_n_f32(biasval);
                             float32x4_t vmax = vdupq_n_f32(maxval);
                             float32x4_t vmin = vdupq_n_f32(minval);
@@ -1586,8 +1591,10 @@ void runFastConv(InputArray _input, OutputArray _output, const Ptr<FastConv>& co
                             {
                                 for (; j + 7 < out_width; j += 8)
                                 {
-                                    float32x4_t v0 = vcvt_f32_f16(vld1_f16((const __fp16 *)cptr_fp16 + j)) + vbias;
-                                    float32x4_t v1 = vcvt_f32_f16(vld1_f16((const __fp16 *)cptr_fp16 + + j + 4)) + vbias;
+                                    const uint16x8_t bits = vld1q_u16((const ushort *)cptr_fp16 + j);
+                                    maxbits = vmaxq_u16(maxbits, vandq_u16(bits, vdupq_n_u16(0x7fff)));
+                                    float32x4_t v0 = vcvt_f32_f16(vreinterpret_f16_u16(vget_low_u16(bits))) + vbias;
+                                    float32x4_t v1 = vcvt_f32_f16(vreinterpret_f16_u16(vget_high_u16(bits))) + vbias;
 
                                     v0 += vld1q_f32(pbptr + j);
                                     v1 += vld1q_f32(pbptr + j + 4);
@@ -1606,8 +1613,10 @@ void runFastConv(InputArray _input, OutputArray _output, const Ptr<FastConv>& co
                             {
                                 for (; j + 7 < out_width; j += 8)
                                 {
-                                    float32x4_t v0 = vcvt_f32_f16(vld1_f16((const __fp16 *)cptr_fp16 + j)) + vbias;
-                                    float32x4_t v1 = vcvt_f32_f16(vld1_f16((const __fp16 *)cptr_fp16 + j + 4)) + vbias;
+                                    const uint16x8_t bits = vld1q_u16((const ushort *)cptr_fp16 + j);
+                                    maxbits = vmaxq_u16(maxbits, vandq_u16(bits, vdupq_n_u16(0x7fff)));
+                                    float32x4_t v0 = vcvt_f32_f16(vreinterpret_f16_u16(vget_low_u16(bits))) + vbias;
+                                    float32x4_t v1 = vcvt_f32_f16(vreinterpret_f16_u16(vget_high_u16(bits))) + vbias;
 
                                     if (ifMinMaxAct)
                                     {
@@ -1619,6 +1628,10 @@ void runFastConv(InputArray _input, OutputArray _output, const Ptr<FastConv>& co
                                     vst1q_f32(outptr + j + 4, v1);
                                 }
                             }
+
+                            // Inf and NaN have all exponent bits set. The scalar tail is checked separately.
+                            if (vmaxvq_u16(maxbits) >= 0x7c00 || hasNonFinite16f(cptr_fp16 + j, out_width - j))
+                                overflow = true;
 
                             if (pbptr)
                             {
@@ -1721,6 +1734,7 @@ void runFastConv(InputArray _input, OutputArray _output, const Ptr<FastConv>& co
         }
     }
     });
+    return !overflow;
 }
 
 

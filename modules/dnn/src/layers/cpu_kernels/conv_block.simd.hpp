@@ -15,7 +15,7 @@ void convBlock_F32(int np, const float* a, const float* b, float* c, int ldc, bo
 void convBlock_F16(int np, const char * _a, const char * _b, char * _c, int ldc, bool init_c, int width,
                     const int convMR_fp16, const int convNR_fp16);
 
-void convBlockMR1_F16(int np, const char* _a, const char* _b, float *c, const float _bias, bool init_c,
+bool convBlockMR1_F16(int np, const char* _a, const char* _b, float *c, const float _bias, bool init_c,
                        const float minval, const float maxval, bool ifMinMaxAct, const int width, const int convNR_FP16);
 
 #if !defined(CV_CPU_OPTIMIZATION_DECLARATIONS_ONLY)
@@ -634,7 +634,7 @@ void convBlock_F16(int np, const char * _a, const char * _b, char * _c, int ldc,
     _FX_STORE_CBUF_ROW(7);
 }
 
-void convBlockMR1_F16(int np, const char* _a, const char* _b, float *c, const float _bias, bool init_c,
+bool convBlockMR1_F16(int np, const char* _a, const char* _b, float *c, const float _bias, bool init_c,
                        const float minval, const float maxval, bool ifMinMaxAct, const int width, const int convNR_FP16)
 {
     CV_Assert(convNR_FP16 == 24); // CONV_NR_FP16 = 24
@@ -679,6 +679,8 @@ void convBlockMR1_F16(int np, const char* _a, const char* _b, float *c, const fl
         }
     }
 
+    const float16x8_t maxabs = vmaxq_f16(vabsq_f16(c0), vmaxq_f16(vabsq_f16(c1), vabsq_f16(c2)));
+
     // convert FP 16 to FP 32.
     float32x4_t c00 = vcvt_f32_f16(vget_low_f16(c0));
     float32x4_t c01 = vcvt_f32_f16(vget_high_f16(c0));
@@ -715,6 +717,8 @@ void convBlockMR1_F16(int np, const char* _a, const char* _b, float *c, const fl
     vst1q_f32(c + 12, c11);
     vst1q_f32(c + 16, c20);
     vst1q_f32(c + 20, c21);
+
+    return vmaxvq_f16(maxabs) <= 65504.f;  // false for Inf and NaN
 }
 #endif
 
