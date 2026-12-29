@@ -49,9 +49,103 @@
 #import <AVFoundation/AVFoundation.h>
 
 #define CV_CAP_MODE_BGR CV_FOURCC_MACRO('B','G','R','3')
+#define CV_CAP_MODE_BGRA CV_FOURCC_MACRO('B','G','R','A')
 #define CV_CAP_MODE_RGB CV_FOURCC_MACRO('R','G','B','3')
 #define CV_CAP_MODE_GRAY CV_FOURCC_MACRO('G','R','E','Y')
 #define CV_CAP_MODE_YUYV CV_FOURCC_MACRO('Y', 'U', 'Y', 'V')
+
+
+class CVPixelBufferMatAllocator final : public cv::MatAllocator {
+public:
+    cv::UMatData* allocate(int dims, const int* sizes, int type, void* data, size_t* step,
+                           cv::AccessFlag flags, cv::UMatUsageFlags usageFlags) const CV_OVERRIDE
+    {
+        return cv::Mat::getStdAllocator()->allocate(dims, sizes, type, data, step, flags, usageFlags);
+    }
+
+    bool allocate(cv::UMatData* u, cv::AccessFlag flags, cv::UMatUsageFlags usageFlags) const CV_OVERRIDE
+    {
+        return cv::Mat::getStdAllocator()->allocate(u, flags, usageFlags);
+    }
+
+    void deallocate(cv::UMatData* u) const CV_OVERRIDE
+    {
+        if (!u)
+            return;
+        CVPixelBufferRef pixelBuffer = static_cast<CVPixelBufferRef>(u->userdata);
+        if (pixelBuffer) {
+            CVPixelBufferUnlockBaseAddress(pixelBuffer, 0);
+            CVBufferRelease(pixelBuffer);
+        }
+        delete u;
+    }
+};
+
+static CVPixelBufferMatAllocator g_CVPixelBufferMatAllocator;
+
+// Only replace an unconstrained Mat header. Caller-owned storage (including
+// ROIs and custom allocators) must retain the usual OutputArray copy semantics.
+static bool canAssignBGRAFrame(cv::OutputArray arr)
+{
+    if (!arr.isMat() || arr.fixedSize() || arr.fixedType())
+        return false;
+
+    const cv::Mat& dst = arr.getMatRef();
+    if (dst.empty()) {
+        const cv::MatAllocator* allocator = dst.allocator ? dst.allocator : cv::Mat::getDefaultAllocator();
+        return allocator == cv::Mat::getStdAllocator() || allocator == &g_CVPixelBufferMatAllocator;
+    }
+
+    // A complete frame returned by this backend may be replaced by the next
+    // frame, but a derived view must remain a caller-selected destination.
+    if (!dst.u || dst.u->currAllocator != &g_CVPixelBufferMatAllocator ||
+        dst.allocator != &g_CVPixelBufferMatAllocator || dst.isSubmatrix() ||
+        dst.data != dst.u->origdata || dst.dims != 2 || dst.type() != CV_8UC4)
+        return false;
+
+    CVPixelBufferRef pixelBuffer = static_cast<CVPixelBufferRef>(dst.u->userdata);
+    return pixelBuffer && dst.rows == static_cast<int>(CVPixelBufferGetHeight(pixelBuffer)) &&
+           dst.cols == static_cast<int>(CVPixelBufferGetWidth(pixelBuffer)) &&
+           dst.step[0] == CVPixelBufferGetBytesPerRow(pixelBuffer);
+}
+
+static cv::Mat wrapCVPixelBufferBGRA(CVPixelBufferRef pixelBuffer)
+{
+    CVBufferRetain(pixelBuffer);
+    // The returned Mat is writable, so lock the buffer for read/write access.
+    if (CVPixelBufferLockBaseAddress(pixelBuffer, 0) != kCVReturnSuccess) {
+        CVBufferRelease(pixelBuffer);
+        return cv::Mat();
+    }
+
+    const int width = static_cast<int>(CVPixelBufferGetWidth(pixelBuffer));
+    const int height = static_cast<int>(CVPixelBufferGetHeight(pixelBuffer));
+    uchar* baseAddress = reinterpret_cast<uchar*>(CVPixelBufferGetBaseAddress(pixelBuffer));
+    const size_t rowBytes = CVPixelBufferGetBytesPerRow(pixelBuffer);
+
+    if (!baseAddress || rowBytes == 0) {
+        CVPixelBufferUnlockBaseAddress(pixelBuffer, 0);
+        CVBufferRelease(pixelBuffer);
+        return cv::Mat();
+    }
+
+    try {
+        cv::Mat result(height, width, CV_8UC4, baseAddress, rowBytes);
+        cv::UMatData* u = new cv::UMatData(&g_CVPixelBufferMatAllocator);
+        u->data = u->origdata = result.data;
+        u->size = rowBytes * static_cast<size_t>(height);
+        u->flags = cv::UMatData::USER_ALLOCATED;
+        u->userdata = pixelBuffer;
+        u->refcount = 1;
+        result.u = u;
+        result.allocator = &g_CVPixelBufferMatAllocator;
+        return result;
+    } catch (...) {
+        CVPixelBufferUnlockBaseAddress(pixelBuffer, 0);
+        CVBufferRelease(pixelBuffer);
+        throw;
+    }
+}
 
 
 /********************** Declaration of class headers ************************/
@@ -157,6 +251,7 @@ private:
     CMSampleBufferRef mCurrentSampleBuffer;
     CVImageBufferRef  mGrabbedPixels;
     cv::Mat mOutImage;
+    cv::Mat mBGRAFrame;
     size_t    currSize;
     uint32_t  mMode;
     int       mFormat;
@@ -748,6 +843,7 @@ CvCaptureFile::CvCaptureFile(const char* filename) {
 CvCaptureFile::~CvCaptureFile() {
     NSAutoreleasePool *localpool = [[NSAutoreleasePool alloc] init];
 
+    mBGRAFrame.release();
     mOutImage.release();
     [mAssetReader release];
     [mTrackOutput release];
@@ -776,12 +872,12 @@ bool CvCaptureFile::setupReadingAt(CMTime position) {
 
     // Capture in a pixel format that can be converted efficiently to the output mode.
     OSType pixelFormat;
-    if (mMode == CV_CAP_MODE_BGR || mMode == CV_CAP_MODE_RGB) {
-        // For CV_CAP_MODE_BGR, read frames as BGRA (AV Foundation's YUV->RGB conversion is slightly faster than OpenCV's cv::COLOR_YUV2BGR_YV12)
+    if (mMode == CV_CAP_MODE_BGR || mMode == CV_CAP_MODE_BGRA || mMode == CV_CAP_MODE_RGB) {
+        // For CV_CAP_MODE_BGR/BGRA, read frames as BGRA (AV Foundation's YUV->RGB conversion is slightly faster than OpenCV's cv::COLOR_YUV2BGR_YV12)
         // kCVPixelFormatType_32ABGR is reportedly faster on OS X, but OpenCV doesn't have a CV_ABGR2BGR conversion.
         // kCVPixelFormatType_24RGB is significantly slower than kCVPixelFormatType_32BGRA.
         pixelFormat = kCVPixelFormatType_32BGRA;
-        mFormat = CV_8UC3;
+        mFormat = (mMode == CV_CAP_MODE_BGRA) ? CV_8UC4 : CV_8UC3;
     } else if (mMode == CV_CAP_MODE_GRAY) {
         // For CV_CAP_MODE_GRAY, read frames as 420v (faster than 420f or 422 -- at least for H.264 files)
         pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
@@ -826,6 +922,7 @@ bool CvCaptureFile::setupReadingAt(CMTime position) {
 bool CvCaptureFile::grabFrame() {
     NSAutoreleasePool *localpool = [[NSAutoreleasePool alloc] init];
 
+    mBGRAFrame.release();
     CVBufferRelease(mGrabbedPixels);
     if ( mCurrentSampleBuffer ) {
         CFRelease(mCurrentSampleBuffer);
@@ -847,14 +944,20 @@ cv::Mat CvCaptureFile::retrieveFramePixelBuffer() {
         return cv::Mat();
     }
 
-    NSAutoreleasePool *localpool = [[NSAutoreleasePool alloc] init];
+    OSType pixelFormat = CVPixelBufferGetPixelFormatType(mGrabbedPixels);
+    if (mMode == CV_CAP_MODE_BGRA && pixelFormat == kCVPixelFormatType_32BGRA) {
+        // Keep the capture-owned pixel buffer until the next grab, and reuse
+        // the same wrapped Mat for repeated retrieve calls on this frame.
+        if (mBGRAFrame.empty())
+            mBGRAFrame = wrapCVPixelBufferBGRA(mGrabbedPixels);
+        return mBGRAFrame;
+    }
 
+    NSAutoreleasePool *localpool = [[NSAutoreleasePool alloc] init];
     CVPixelBufferLockBaseAddress(mGrabbedPixels, 0);
     uchar *baseaddress;
     size_t rowBytes;
     cv::Size sz;
-
-    OSType pixelFormat = CVPixelBufferGetPixelFormatType(mGrabbedPixels);
 
     if (CVPixelBufferIsPlanar(mGrabbedPixels)) {
         baseaddress = reinterpret_cast<uchar*>(CVPixelBufferGetBaseAddressOfPlane(mGrabbedPixels, 0));
@@ -880,6 +983,8 @@ cv::Mat CvCaptureFile::retrieveFramePixelBuffer() {
      int outChannels;
      if (mMode == CV_CAP_MODE_BGR || mMode == CV_CAP_MODE_RGB) {
          outChannels = 3;
+     } else if (mMode == CV_CAP_MODE_BGRA) {
+         outChannels = 4;
      } else if (mMode == CV_CAP_MODE_GRAY) {
          outChannels = 1;
      } else if (mMode == CV_CAP_MODE_YUYV) {
@@ -1005,7 +1110,15 @@ bool CvCaptureFile::retrieveFrame_(int, cv::OutputArray arr) {
     cv::Mat res = retrieveFramePixelBuffer();
     if (res.empty())
         return false;
-    res.copyTo(arr);
+    if (mMode == CV_CAP_MODE_BGRA && canAssignBGRAFrame(arr)) {
+        // VideoCaptureBase may rotate the output in place. Never modify
+        // the shared pixel buffer when metadata rotation is enabled.
+        if (autorotate && getPreferredOrientationDegrees() % 360 != 0)
+            arr.assign(res.clone());
+        else
+            arr.assign(res);
+    } else
+        res.copyTo(arr);
     return true;
 }
 
@@ -1084,6 +1197,7 @@ bool CvCaptureFile::setProperty_(int property_id, double value) {
             } else {
                 switch (mode) {
                     case CV_CAP_MODE_BGR:
+                    case CV_CAP_MODE_BGRA:
                     case CV_CAP_MODE_RGB:
                     case CV_CAP_MODE_GRAY:
                     case CV_CAP_MODE_YUYV:

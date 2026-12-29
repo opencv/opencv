@@ -34,4 +34,49 @@ PERF_TEST_P(VideoCapture_Reading, ReadFile, testing::ValuesIn(bunny_files) )
   SANITY_CHECK_NOTHING();
 }
 
+#ifdef HAVE_AVFOUNDATION
+typedef perf::TestBaseWithParam<std::string> VideoCapture_AVFoundation;
+
+PERF_TEST_P(VideoCapture_AVFoundation, Retrieve,
+            testing::Values(std::string("BGR3"), std::string("BGRA")))
+{
+  const string filename = getDataPath("highgui/video/big_buck_bunny.mov");
+  const string mode = GetParam();
+  const int fourcc = VideoWriter::fourcc(mode[0], mode[1], mode[2], mode[3]);
+  const int type = mode == "BGRA" ? CV_8UC4 : CV_8UC3;
+
+  VideoCapture cap(filename, CAP_AVFOUNDATION);
+  if (!cap.isOpened())
+      throw SkipTestException("AVFoundation cannot open the video file");
+
+  ASSERT_TRUE(cap.set(CAP_PROP_FOURCC, fourcc));
+  ASSERT_TRUE(cap.set(CAP_PROP_ORIENTATION_AUTO, 0));
+
+  Mat frame;
+  declare.iterations(100);
+  while (next())
+  {
+      // Grab a new frame outside the timer so that retrieval is measured
+      // without decoding or reusing the cache from the same grab.
+      if (!cap.grab())
+      {
+          cap.release();
+          ASSERT_TRUE(cap.open(filename, CAP_AVFOUNDATION));
+          ASSERT_TRUE(cap.set(CAP_PROP_FOURCC, fourcc));
+          ASSERT_TRUE(cap.set(CAP_PROP_ORIENTATION_AUTO, 0));
+          ASSERT_TRUE(cap.grab());
+      }
+
+      startTimer();
+      bool ok = cap.retrieve(frame);
+      stopTimer();
+      ASSERT_TRUE(ok);
+      ASSERT_FALSE(frame.empty());
+      ASSERT_EQ(type, frame.type());
+  }
+
+  SANITY_CHECK_NOTHING();
+}
+#endif
+
 } // namespace
