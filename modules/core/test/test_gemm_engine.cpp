@@ -23,7 +23,7 @@ static const GemmShape gemmShapes[] = {
     { 12, 20, 9000 }, { 30, 30, 5000 }
 };
 
-static const float alphaBeta[][2] = { { 1.f, 0.f }, { 0.5f, 1.f }, { -1.5f, 0.25f } };
+static const float alphaBeta[][2] = { { 1.f, 0.f }, { 1.f, 1.f }, { 0.5f, 1.f }, { -1.5f, 0.25f } };
 
 // A rows x cols view inside a wider matrix, so the row step is not dense.
 static Mat randomMat(int rows, int cols, RNG& rng)
@@ -202,6 +202,48 @@ TEST(Core_GemmEngine, single_thread_is_bit_exact)
                            CV_HAL_GEMM_SINGLE_THREAD);
         EXPECT_EQ(0., cvtest::norm(C1, C2, NORM_INF));
     }
+}
+
+// Turns the SME2 GEMM kernels off for one scope.
+struct NoSME2
+{
+    bool prev = hal::gemm32fSetUseSME2(false);
+    ~NoSME2() { hal::gemm32fSetUseSME2(prev); }
+};
+
+// Transformer-like products on the SME tiles: row counts that are not a multiple of the 4-row ZA
+// reads, and column tails. 8x100x400 and 13x100x300 take the VL x 4VL kernel with its second B panel
+// (on 256- to 1024-bit SVL), the others the 2VL x 2VL kernel. On CPUs with SME2 the result must match
+// the SME kernels (SME2 switched off) bit for bit; elsewhere both runs take the same path.
+TEST(Core_GemmEngine, transformer_shapes_accuracy)
+{
+    RNG& rng = theRNG();
+    const size_t zero = 0;
+    for (const GemmShape& s : { GemmShape{ 197, 192, 192 }, GemmShape{ 50, 2304, 768 },
+                                GemmShape{ 197, 771, 129 }, GemmShape{ 61, 67, 513 },
+                                GemmShape{ 8, 100, 400 }, GemmShape{ 13, 100, 300 } })
+        for (int t = 0; t < 2; t++)
+            for (const auto& ab : alphaBeta)
+            {
+                const bool tB = t != 0;
+                Mat A = randomMat(s.m, s.k, rng);
+                Mat B = tB ? randomMat(s.n, s.k, rng) : randomMat(s.k, s.n, rng);
+                Mat C = randomMat(s.m, s.n, rng), C0 = C.clone(), C1 = C.clone(), C2 = C.clone();
+                const int flags = tB ? CV_HAL_GEMM_2_T : 0;
+                hal::gemm32fBatch(1, A.ptr<float>(), &zero, A.step, B.ptr<float>(), &zero, B.step,
+                                  C.ptr<float>(), &zero, C.step, s.m, s.n, s.k, ab[0], ab[1], flags);
+                checkGemm(A, B, C0, C, ab[0], ab[1], false, tB);
+                hal::gemm32fBatch(1, A.ptr<float>(), &zero, A.step, B.ptr<float>(), &zero, B.step,
+                                  C1.ptr<float>(), &zero, C1.step, s.m, s.n, s.k, ab[0], ab[1],
+                                  flags | CV_HAL_GEMM_SINGLE_THREAD);
+                EXPECT_EQ(0., cvtest::norm(C, C1, NORM_INF)) << s.m << "x" << s.n << "x" << s.k;
+                {
+                    NoSME2 noSme2;
+                    hal::gemm32fBatch(1, A.ptr<float>(), &zero, A.step, B.ptr<float>(), &zero, B.step,
+                                      C2.ptr<float>(), &zero, C2.step, s.m, s.n, s.k, ab[0], ab[1], flags);
+                }
+                EXPECT_EQ(0., cvtest::norm(C, C2, NORM_INF)) << "SME2 vs SME, " << s.m << "x" << s.n << "x" << s.k;
+            }
 }
 
 TEST(Core_GemmEngine, cv_gemm_accuracy)

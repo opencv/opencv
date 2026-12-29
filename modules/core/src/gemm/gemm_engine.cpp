@@ -9,6 +9,7 @@
 #include "gemm_engine.hpp"
 #include "gemm_kernels.hpp"
 #include "gemm_sme.hpp"
+#include <atomic>
 
 namespace cv {
 namespace gemm_engine {
@@ -38,6 +39,26 @@ bool smeEnabled()
     return false;
 #endif
 }
+
+// OPENCV_CORE_GEMM_SME2=0 turns the SME2 kernels off; read once, tests flip it with gemm32fSetUseSME2.
+static std::atomic<bool>& sme2Switch()
+{
+    static std::atomic<bool> on(utils::getConfigurationParameterBool("OPENCV_CORE_GEMM_SME2", true));
+    return on;
+}
+
+#if defined(CV_GEMM_HAVE_SME)
+// True when the SME2 kernels are built, the CPU has SME2 and the switch is on.
+static bool sme2Enabled()
+{
+#if defined(CV_GEMM_HAVE_SME2)
+    static const bool supported = smeEnabled() && checkHardwareSupport(CPU_SME2);
+    return supported && sme2Switch().load(std::memory_order_relaxed);
+#else
+    return false;
+#endif
+}
+#endif
 
 int smeVectorLength()
 {
@@ -335,6 +356,7 @@ static void gemmSME(const Problem& P)
     // ZA holds the whole k unless both sides are large, where k blocks keep the panels in cache.
     const int KC = k <= 3 * SME_KC || m < SME_BIG || n < SME_BIG ? k : (int)SME_KC;
     const bool direct = P.B.panelWidth == W;
+    const bool sme2 = sme2Enabled();
 
     const int rowUnits = (m + R - 1) / R, colUnits = (n + colUnit - 1) / colUnit;
     const int target = P.nthreads > 1 ? 2 * P.nthreads : 1;
@@ -414,7 +436,7 @@ static void gemmSME(const Problem& P)
                     bp = bbuf;
                 }
                 sme::gemmPanels(mc, nc, kc, R, ap, (size_t)R * kc, bp, bStride, P.alpha, beta,
-                                P.C + P.cOfs[b] + i0 * P.ldc + j0, P.ldc);
+                                P.C + P.cOfs[b] + i0 * P.ldc + j0, P.ldc, sme2);
             }
         });
     }
@@ -503,6 +525,44 @@ using namespace gemm_engine;
 bool gemm32fUsesSME()
 {
     return smeEnabled();
+}
+
+bool gemm32fSetUseSME2(bool on)
+{
+    return sme2Switch().exchange(on);
+}
+
+int gemm32fPanelRowsA(const void* packedB)
+{
+    CV_Assert(packedB);
+    const PackedBHeader& hdr = *(const PackedBHeader*)packedB;
+    CV_Assert(hdr.magic == PACKED_MAGIC);
+    const int R = 2 * smeVectorLength();
+    return R > 0 && hdr.format == PACKED_PANELS && hdr.sme && hdr.width == R ? R : 0;
+}
+
+bool gemm32fPanelsA(const float* Apanels, int m, const void* packedB, int j0, int nc,
+                    float* C, size_t C_step, float beta)
+{
+    const int R = gemm32fPanelRowsA(packedB);
+    if (R == 0)
+        return false;
+    const PackedBHeader& hdr = *(const PackedBHeader*)packedB;
+    CV_Assert(j0 >= 0 && j0 % R == 0 && nc >= 0 && j0 + nc <= hdr.n && m >= 0);
+    CV_Assert(C_step % sizeof(float) == 0);
+#if defined(CV_GEMM_HAVE_SME)
+    if (m > 0 && nc > 0)
+    {
+        const size_t panel = (size_t)R * hdr.k;
+        const float* B = (const float*)((const uchar*)packedB + PACKED_HEADER_SIZE) + (size_t)(j0 / R) * panel;
+        sme::gemmPanels(m, nc, hdr.k, R, Apanels, panel, B, panel, 1.f, beta, C, C_step / sizeof(float),
+                        sme2Enabled());
+    }
+    return true;
+#else
+    CV_UNUSED(Apanels); CV_UNUSED(C); CV_UNUSED(beta);
+    return false;
+#endif
 }
 
 size_t gemm32fPackBSize(int n, int k, int flags)

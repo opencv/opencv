@@ -482,6 +482,7 @@ struct HWFeatures
         g_hwFeatureNames[CPU_NEON_BF16] = "NEON_BF16";
         g_hwFeatureNames[CPU_SVE] = "SVE";
         g_hwFeatureNames[CPU_SME] = "SME";
+        g_hwFeatureNames[CPU_SME2] = "SME2";
 
         g_hwFeatureNames[CPU_VSX] = "VSX";
         g_hwFeatureNames[CPU_VSX3] = "VSX3";
@@ -658,6 +659,7 @@ struct HWFeatures
                 {
                     have[CV_CPU_NEON_BF16] = (auxv.a_un.a_val & (1 << 14)) != 0; // HWCAP2_BF16
                     have[CV_CPU_SME] = (auxv.a_un.a_val & (1ULL << 23)) != 0; // HWCAP2_SME
+                    have[CV_CPU_SME2] = (auxv.a_un.a_val & (1ULL << 37)) != 0; // HWCAP2_SME2
                 }
 #endif
             }
@@ -751,6 +753,11 @@ struct HWFeatures
         if (querySysctlBool("hw.optional.arm.FEAT_SME", has_feat_sme))
         {
             have[CV_CPU_SME] = has_feat_sme;
+        }
+        bool has_feat_sme2 = false;
+        if (querySysctlBool("hw.optional.arm.FEAT_SME2", has_feat_sme2))
+        {
+            have[CV_CPU_SME2] = has_feat_sme2;
         }
     #endif
     #elif (defined __clang__)
