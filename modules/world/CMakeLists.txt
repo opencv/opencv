@@ -19,7 +19,10 @@ function(include_one_module m)
 endfunction()
 
 if(NOT OPENCV_INITIAL_PASS)
-  set(ENABLE_PRECOMPILED_HEADERS OFF CACHE INTERNAL "" FORCE)
+  # Skip OpenCV's automatic PCH setup when configuring opencv_world.
+  set(saved_enable_pch "${ENABLE_PRECOMPILED_HEADERS}")
+  set(ENABLE_PRECOMPILED_HEADERS OFF)
+  set(ENABLE_PRECOMPILED_HEADERS OFF PARENT_SCOPE)
   project(opencv_world)
 
   # MSVS 2014 (vc14): LINK : fatal error LNK1210: exceeded internal ILK size limit; link with /INCREMENTAL:NO
@@ -86,6 +89,28 @@ ocv_module_include_directories()
 #message(STATUS "${OPENCV_MODULE_${the_module}_HEADERS}")
 #message(STATUS "${OPENCV_MODULE_${the_module}_SOURCES}")
 ocv_create_module(${link_deps})
+
+if(saved_enable_pch
+    AND PCHSupport_FOUND
+    AND CMAKE_CXX_COMPILER_ID STREQUAL "MSVC"
+    AND NOT CMAKE_VERSION VERSION_LESS "3.16"
+    AND NOT OPENCV_SKIP_CMAKE_BUILTIN_PCH)
+  # Skip the shared PCH for files with their own compiler settings.
+  get_target_property(world_sources ${the_module} SOURCES)
+  foreach(src ${world_sources})
+    if(src MATCHES "^\\$<")
+      continue()
+    endif()
+    get_source_file_property(src_flags "${src}" COMPILE_FLAGS)
+    get_source_file_property(src_options "${src}" COMPILE_OPTIONS)
+    get_source_file_property(src_definitions "${src}" COMPILE_DEFINITIONS)
+    if(src_flags OR src_options OR src_definitions)
+      set_source_files_properties("${src}" PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+    endif()
+  endforeach()
+  target_precompile_headers(${the_module} PRIVATE
+    "$<$<COMPILE_LANGUAGE:CXX>:${OpenCV_SOURCE_DIR}/modules/core/include/opencv2/core.hpp>")
+endif()
 
 if(";${OPENCV_MODULES_BUILD};" MATCHES ";opencv_viz;" AND OPENCV_MODULE_opencv_viz_IS_PART_OF_WORLD AND NOT (VTK_VERSION VERSION_LESS "8.90.0"))
   vtk_module_autoinit(TARGETS opencv_world MODULES ${VTK_LIBRARIES})
