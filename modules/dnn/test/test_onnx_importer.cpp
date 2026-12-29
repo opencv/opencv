@@ -4442,6 +4442,37 @@ INSTANTIATE_TEST_CASE_P(/**/, Test_ONNX_MHA_Lowering, testing::Values(
     "multi_head_attention_key_padding_mask_attention_bias"
 ));
 
+TEST(Test_ONNX_importer, parse_tensor_rank_exceeds_max_dims)
+{
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(readNetFromONNX(_tf("models/tensor_rank_11.onnx")),
+                                     "tensor rank exceeds MatShape::MAX_DIMS");
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(readNetFromONNX(_tf("models/tensor_rank_36.onnx")),
+                                     "tensor rank exceeds MatShape::MAX_DIMS");
+}
+
+TEST(Test_ONNX_importer, parse_tensor_without_data)
+{
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(readNetFromONNX(_tf("models/tensor_scalar_no_data.onnx")),
+                                     "tensor payload is smaller than its declared shape");
+
+    // Strings are not loaded, so these tensors must not have elements.
+    Net net = readNetFromONNX(_tf("models/tensor_string.onnx"));
+    ASSERT_FALSE(net.empty());
+    EXPECT_EQ(net.argData(net.getArg("scalar")).shape.total(), (size_t)0);
+    EXPECT_EQ(net.argData(net.getArg("rank_10")).shape.total(), (size_t)0);
+    EXPECT_EQ(net.argData(net.getArg("rank_10")).shape.dims, 10);
+}
+
+// Values beyond the declared shape are ignored, as for the other data types.
+TEST(Test_ONNX_importer, parse_fp16_tensor_extra_values)
+{
+    Mat m = readTensorFromONNX(_tf("models/tensor_fp16_extra_values.pb"));
+    ASSERT_EQ(m.total(), (size_t)2);
+    ASSERT_EQ(m.type(), CV_16F);
+    EXPECT_EQ((float)m.ptr<hfloat>()[0], 1.f);
+    EXPECT_EQ((float)m.ptr<hfloat>()[1], 2.f);
+}
+
 // QLinearConv folds a const int32 bias to float by multiplying each bias element
 // by the matching per-channel weight scale, writing into a buffer sized from the
 // bias tensor. w_scale and the bias are independent model fields, so a w_scale
