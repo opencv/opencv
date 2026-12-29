@@ -1596,7 +1596,7 @@ TEST(Test_TensorFlow_Importer, split_invalid_axis_tensor_rejected)
         {"empty_int32_tensor", makeSplitGraphPbtxt("tensor { dtype: DT_INT32 }"), "!field.empty()"},
         {"truncated_tensor_content",
          makeSplitGraphPbtxt("tensor { dtype: DT_INT32 tensor_content: \"\\001\" }"),
-         "Split: axis tensor must have a single element"},
+         "content.size() % sizeof(int32_t) == 0"},
         {"multi_elem_int_val",
          makeSplitGraphPbtxt("tensor { dtype: DT_INT32 int_val: 1 int_val: 2 }"),
          "Split: axis tensor must have a single element"},
@@ -2039,6 +2039,114 @@ TEST(Test_TensorFlow_Importer, tf_graph_simplifier_buffer_overflow_21947)
                                 0x0a, 0x00, 0x0a, 0x00, 0x0a, 0x00, 0x2a, 0x00, 0xba, 0x0a, 0x00,
                                 0x0a, 0x00, 0x5d, 0x00, 0x0a, 0x00, 0x0a, 0x00, 0x0a, 0x00, 0x0a, 0x40};
     EXPECT_ANY_THROW(readNetFromTensorflow(reinterpret_cast<const char*>(payload), sizeof(payload) / sizeof(payload[0])));
+}
+
+TEST(Test_TensorFlow_Importer, tf_graph_simplifier_sort_control_inputs)
+{
+    struct DiagGuard
+    {
+        DiagGuard()
+        {
+            enableModelDiagnostics(true);
+            skipModelImport(true);
+        }
+        ~DiagGuard()
+        {
+            enableModelDiagnostics(false);
+            skipModelImport(false);
+        }
+    } guard;
+
+    // Merge with both data and multiple control dependencies: listed before producers
+    // so combined data+control counting would release "m" before "d".
+    const std::string mergePbtxt =
+        "node { name: \"x\" op: \"Placeholder\" attr { key: \"dtype\" value { type: DT_FLOAT } } }\n"
+        "node { name: \"m\" op: \"Merge\" input: \"a\" input: \"b:0\" input: \"^c\" input: \"^d\" }\n"
+        "node { name: \"d\" op: \"Relu\" input: \"x\" }\n"
+        "node { name: \"c\" op: \"Relu\" input: \"x\" }\n"
+        "node { name: \"b\" op: \"Relu\" input: \"x\" }\n"
+        "node { name: \"a\" op: \"Relu\" input: \"x\" }\n";
+    Net mergeNet = readNetFromTensorflow(0, 0, mergePbtxt.c_str(), mergePbtxt.size());
+    const int mId = mergeNet.getLayerId("m");
+    EXPECT_GT(mId, 0);
+    EXPECT_LT(mergeNet.getLayerId("c"), mId);
+    EXPECT_LT(mergeNet.getLayerId("d"), mId);
+    EXPECT_TRUE(mergeNet.getLayerId("a") < mId || mergeNet.getLayerId("b") < mId);
+
+    // Control-only NoOp plus a text-config Merge referencing a dropped Const and empty input.
+    const std::string noopPbtxt =
+        "node { name: \"x\" op: \"Placeholder\" attr { key: \"dtype\" value { type: DT_FLOAT } } }\n"
+        "node { name: \"nop\" op: \"NoOp\" input: \"^a\" }\n"
+        "node { name: \"m\" op: \"Merge\" input: \"\" input: \"a\" input: \"^dropped_const\" }\n"
+        "node { name: \"a\" op: \"Relu\" input: \"x\" }\n";
+    Net noopNet = readNetFromTensorflow(0, 0, noopPbtxt.c_str(), noopPbtxt.size());
+    EXPECT_LT(noopNet.getLayerId("a"), noopNet.getLayerId("nop"));
+    EXPECT_LT(noopNet.getLayerId("a"), noopNet.getLayerId("m"));
+}
+
+static std::string graphSimplifierModel(const std::string& name)
+{
+    return _tf("tensorflow/graph_simplifier_" + name + "_net.pb");
+}
+
+TEST(Test_TensorFlow_Importer, tf_graph_simplifier_outputs)
+{
+    const struct
+    {
+        const char* name;
+        std::vector<int> inpShape;
+        std::vector<float> inp;
+        std::vector<int> outShape;
+        std::vector<float> out;
+    } cases[] = {
+        {"identity_chain", {1, 3}, {-2, 0, 3}, {1, 3}, {0, 0, 3}},
+        {"switch", {1, 2}, {-2, 3}, {1, 2}, {-4, 6}},
+        {"reshape_keras", {1, 6}, {-2, 1, 2, 3, 4, 5}, {1, 3, 2, 1}, {0, 3, 1, 4, 2, 5}},
+        {"resize_down", {1, 1, 2, 2}, {1, 2, 3, 4}, {1, 1, 1, 1}, {1}},
+        {"relu6_min_one", {1, 4}, {-2, 0, 3, 7}, {1, 4}, {1, 1, 3, 6}},
+    };
+    for (const auto& c : cases)
+    {
+        SCOPED_TRACE(c.name);
+        Net net = readNetFromTensorflow(graphSimplifierModel(c.name));
+        net.setPreferableBackend(DNN_BACKEND_OPENCV);
+        net.setPreferableTarget(DNN_TARGET_CPU);
+        net.setInput(Mat(c.inp, true).reshape(1, c.inpShape));
+        normAssert(Mat(c.out, true).reshape(1, c.outShape), net.forward());
+    }
+
+    // Maximum(Minimum(Relu(x), 6), 0) is still replaced by Relu6.
+    Net relu6 = readNetFromTensorflow(_tf("tensorflow/keras_relu6_net.pb"));
+    EXPECT_EQ(relu6.getLayerId("keras_relu6/Relu"), -1);
+}
+
+TEST(Test_TensorFlow_Importer, tf_graph_simplifier_invalid_graphs)
+{
+    const struct
+    {
+        const char* name;
+        const char* msg;
+    } cases[] = {
+        {"identity_control_input", "Input layer not found: ^x"},
+        {"switch_control_input", "Input layer not found: ^switch"},
+        {"float_content_size", "content.size() % sizeof(float) == 0"},
+        {"half_content_size", "content.size() % kHalfSize == 0"},
+        {"double_content_size", "content.size() % sizeof(double) == 0"},
+        {"reshape_keras_no_value", "attr().find(\"value\")"},
+        {"reshape_keras_two_values", "'dimMat.total()' is 2"},
+        {"reshape_keras_float", "'dimMat.type()' is 5 (CV_32FC1)"},
+        {"resize_down_no_value", "attr().find(\"value\")"},
+        {"resize_down_two_values", "'factorMat.total()' is 2"},
+        {"resize_down_float", "'factorMat.type()' is 5 (CV_32FC1)"},
+        {"relu6_max_no_value", "Input [max]"},
+        {"relu6_min_two_values", "'minValue.total()' is 2"},
+        {"relu6_min_double", "'minValue.type()' is 6 (CV_64FC1)"},
+    };
+    for (const auto& c : cases)
+    {
+        SCOPED_TRACE(c.name);
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(readNetFromTensorflow(graphSimplifierModel(c.name)), c.msg);
+    }
 }
 
 }
