@@ -5830,6 +5830,135 @@ INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_Hardmax, Values(
     make_tuple(CV_Bool, 0.0)
 ));
 
+TEST(Layer_Test_PadMode, PoolingSAME_LOWER_vs_SAME_UPPER)
+{
+    int sz[] = {1, 1, 4, 4};
+    Mat input(4, sz, CV_32F);
+    for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 4; ++c)
+            input.ptr<float>(0, 0, r)[c] = (float)(r * 4 + c + 1);
+
+    auto runPool = [&](const std::string& padMode, int k, int s) -> Mat {
+        LayerParams lp;
+        lp.name = "pool";
+        lp.type = "Pooling";
+        lp.set("pool", "max");
+        lp.set("kernel_w", k);
+        lp.set("kernel_h", k);
+        lp.set("stride_w", s);
+        lp.set("stride_h", s);
+        lp.set("pad_mode", padMode);
+
+        Net net;
+        net.addLayerToPrev(lp.name, lp.type, lp);
+        net.setInput(input);
+        return net.forward();
+    };
+
+    Mat outLower = runPool("SAME_LOWER", 3, 2);
+    Mat outUpper = runPool("SAME_UPPER", 3, 2);
+
+    ASSERT_EQ(outLower.size[2], 2);
+    ASSERT_EQ(outLower.size[3], 2);
+    ASSERT_EQ(outUpper.size[2], 2);
+    ASSERT_EQ(outUpper.size[3], 2);
+
+    const int outSz[] = {1, 1, 2, 2};
+    float expectedLower[] = {6.f, 8.f, 14.f, 16.f};
+    float expectedUpper[] = {11.f, 12.f, 15.f, 16.f};
+    normAssert(outLower, Mat(4, outSz, CV_32F, expectedLower));
+    normAssert(outUpper, Mat(4, outSz, CV_32F, expectedUpper));
+
+    // stride > kernel (k=2, s=3, W=4 -> total_pad=1 -> SAME_LOWER pads (1,0))
+    Mat outLowerStrideGtKernel = runPool("SAME_LOWER", 2, 3);
+    ASSERT_EQ(outLowerStrideGtKernel.size[2], 2);
+    ASSERT_EQ(outLowerStrideGtKernel.size[3], 2);
+    float expectedLowerStrideGtKernel[] = {1.f, 4.f, 13.f, 16.f};
+    normAssert(outLowerStrideGtKernel, Mat(4, outSz, CV_32F, expectedLowerStrideGtKernel));
+}
+
+TEST(Layer_Test_PadMode, AveragePoolSAME_LOWER_ExcludePad)
+{
+    const int sz[] = {1, 1, 1, 5};
+    float inData[] = {2.f, 4.f, 8.f, 16.f, 32.f};
+    Mat input(4, sz, CV_32F, inData);
+
+    LayerParams lp;
+    lp.name = "avg_pool";
+    lp.type = "Pooling";
+    lp.set("pool", "ave");
+    lp.set("kernel_h", 1);
+    lp.set("kernel_w", 2);
+    lp.set("stride_h", 1);
+    lp.set("stride_w", 1);
+    lp.set("pad_mode", "SAME_LOWER");
+    lp.set("ave_pool_padded_area", 0);
+
+    Net net;
+    net.addLayerToPrev(lp.name, lp.type, lp);
+    net.setInput(input);
+    Mat out = net.forward();
+
+    float expectedData[] = {2.f, 3.f, 6.f, 12.f, 24.f};
+    Mat expected(4, sz, CV_32F, expectedData);
+    ASSERT_EQ(shape(out), shape(expected));
+    normAssert(out, expected);
+}
+
+TEST(Layer_Test_PadMode, QLinearAveragePoolSAME_LOWER_ExcludePad)
+{
+    Net net = readNetFromONNX(findDataFile("dnn/onnx/models/qlinear_average_pool_same_lower_exclude_pad.onnx"), ENGINE_OPENCV);
+    const int sz[] = {1, 1, 1, 5};
+    uint8_t inData[] = {2, 4, 8, 16, 32};
+    Mat input(4, sz, CV_8U, inData);
+    net.setInput(input);
+    Mat out = net.forward();
+
+    uint8_t expectedData[] = {2, 3, 6, 12, 24};
+    Mat expected(4, sz, CV_8U, expectedData);
+    ASSERT_EQ(shape(out), shape(expected));
+    EXPECT_EQ(cv::norm(out, expected, NORM_INF), 0.0);
+}
+
+TEST(Layer_Test_PadMode, PoolingSAME_LOWER_CUDASupport)
+{
+    const int inSz[] = {1, 1, 4, 4};
+    const int outSz[] = {1, 1, 2, 2};
+    std::vector<Mat> inputs = { Mat(4, inSz, CV_32F, Scalar(0)) };
+    std::vector<Mat> outputs = { Mat(4, outSz, CV_32F, Scalar(0)) };
+
+    auto makePool = [&](const std::string& poolType, const std::string& padMode, int paddedArea,
+                        bool explicitAsym = false) -> Ptr<Layer> {
+        LayerParams lp;
+        lp.name = "pool";
+        lp.type = "Pooling";
+        lp.set("pool", poolType);
+        lp.set("kernel_h", 3);
+        lp.set("kernel_w", 3);
+        lp.set("stride_h", 2);
+        lp.set("stride_w", 2);
+        if (!padMode.empty())
+            lp.set("pad_mode", padMode);
+        if (explicitAsym)
+        {
+            lp.set("pad_t", 1);
+            lp.set("pad_b", 0);
+            lp.set("pad_l", 1);
+            lp.set("pad_r", 0);
+        }
+        lp.set("ave_pool_padded_area", paddedArea);
+        Ptr<Layer> layer = LayerFactory::createLayerInstance("Pooling", lp);
+        layer->finalize(inputs, outputs);
+        return layer;
+    };
+
+    EXPECT_FALSE(makePool("max", "SAME_LOWER", 1)->supportBackend(DNN_BACKEND_CUDA));
+    EXPECT_FALSE(makePool("ave", "SAME_LOWER", 1)->supportBackend(DNN_BACKEND_CUDA));
+    EXPECT_FALSE(makePool("ave", "SAME_LOWER", 0)->supportBackend(DNN_BACKEND_CUDA));
+    EXPECT_FALSE(makePool("max", "", 1, true)->supportBackend(DNN_BACKEND_CUDA));
+    EXPECT_TRUE(makePool("max", "SAME_UPPER", 1)->supportBackend(DNN_BACKEND_CUDA));
+}
+
 typedef testing::TestWithParam<MatDepth> Layer_Test_OneHot_ValuesDepth;
 TEST_P(Layer_Test_OneHot_ValuesDepth, Accuracy)
 {
