@@ -1862,7 +1862,7 @@ void SGBM3WayMainLoop::accumulateCostsLeftTop(const BufferSGBM3Way &mem, int x, 
         CostType leftMinCost_new = v_reduce_min(leftMinCost_new_reg);
         CostType topMinCost_new  = v_reduce_min(topMinCost_new_reg);
         CostType leftBuf_prev_i_minus_1 = i > 0 ? leftBuf_prev[i-1] : SHRT_MAX;
-        CostType topBuf_i_minus_1       = i > 0 ? topBuf[i-1] : SHRT_MAX;
+        CostType topBuf_i_minus_1       = v_extract_highest(src0_topBuf); // topBuf[i-1] is already overwritten
 #else
     {
         CostType leftMinCost_new = SHRT_MAX;
@@ -1969,7 +1969,7 @@ void SGBM3WayMainLoop::accumulateCostsRight(const BufferSGBM3Way &mem, int x,
     else
     {
         CostType rightMinCost_new = v_reduce_min(rightMinCost_new_reg);
-        CostType rightBuf_i_minus_1 = i > 0 ? rightBuf[i] : SHRT_MAX;
+        CostType rightBuf_i_minus_1 = v_extract_highest(src0_rightBuf); // rightBuf[i-1] is already overwritten
         min_pos(min_sum_cost_reg,min_sum_pos_reg, min_cost, optimal_disp);
 #else
     {
