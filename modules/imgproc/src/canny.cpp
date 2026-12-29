@@ -366,12 +366,26 @@ public:
                         v_expand(v_dx, v_dxp_low, v_dxp_high);
                         v_expand(v_dy, v_dyp_low, v_dyp_high);
 
-                        v_store_aligned((int *)(_mag_n + j), v_add(v_mul(v_dxp_low, v_dxp_low), v_mul(v_dyp_low, v_dyp_low)));
-                        v_store_aligned((int *)(_mag_n + j + VTraits<v_int32>::vlanes()), v_add(v_mul(v_dxp_high, v_dxp_high), v_mul(v_dyp_high, v_dyp_high)));
+                        v_int32 v_mag_low = v_reinterpret_as_s32(v_add(
+                            v_reinterpret_as_u32(v_mul(v_dxp_low, v_dxp_low)),
+                            v_reinterpret_as_u32(v_mul(v_dyp_low, v_dyp_low))));
+                        v_int32 v_mag_high = v_reinterpret_as_s32(v_add(
+                            v_reinterpret_as_u32(v_mul(v_dxp_high, v_dxp_high)),
+                            v_reinterpret_as_u32(v_mul(v_dyp_high, v_dyp_high))));
+                        v_int32 v_zero = vx_setzero_s32();
+                        v_int32 v_max = vx_setall_s32(INT_MAX);
+                        v_mag_low = v_select(v_lt(v_mag_low, v_zero), v_max, v_mag_low);
+                        v_mag_high = v_select(v_lt(v_mag_high, v_zero), v_max, v_mag_high);
+                        v_store_aligned((int *)(_mag_n + j), v_mag_low);
+                        v_store_aligned((int *)(_mag_n + j + VTraits<v_int32>::vlanes()), v_mag_high);
                     }
 #endif
                     for ( ; j < width; ++j)
-                        _mag_n[j] = int(_dx[j])*_dx[j] + int(_dy[j])*_dy[j];
+                    {
+                        int dx2 = int(_dx[j]) * _dx[j];
+                        int dy2 = int(_dy[j]) * _dy[j];
+                        _mag_n[j] = dx2 > INT_MAX - dy2 ? INT_MAX : dx2 + dy2;
+                    }
                 }
                 else
                 {
@@ -382,12 +396,14 @@ public:
                         v_int16 v_dx = vx_load((const short *)(_dx + j));
                         v_int16 v_dy = vx_load((const short *)(_dy + j));
 
-                        v_dx = v_reinterpret_as_s16(v_abs(v_dx));
-                        v_dy = v_reinterpret_as_s16(v_abs(v_dy));
-
                         v_int32 v_dx_ml, v_dy_ml, v_dx_mh, v_dy_mh;
                         v_expand(v_dx, v_dx_ml, v_dx_mh);
                         v_expand(v_dy, v_dy_ml, v_dy_mh);
+
+                        v_dx_ml = v_reinterpret_as_s32(v_abs(v_dx_ml));
+                        v_dx_mh = v_reinterpret_as_s32(v_abs(v_dx_mh));
+                        v_dy_ml = v_reinterpret_as_s32(v_abs(v_dy_ml));
+                        v_dy_mh = v_reinterpret_as_s32(v_abs(v_dy_mh));
 
                         v_store_aligned((int *)(_mag_n + j), v_add(v_dx_ml, v_dy_ml));
                         v_store_aligned((int *)(_mag_n + j + VTraits<v_int32>::vlanes()), v_add(v_dx_mh, v_dy_mh));
@@ -491,7 +507,7 @@ public:
                         }
                         else
                         {
-                            int tg67x = tg22x + (x << 16);
+                            int64 tg67x = (int64)tg22x + ((int64)x << 16);
                             if (y > tg67x)
                             {
                                 if (m > _mag_p[k] && m >= _mag_n[k])
@@ -535,7 +551,7 @@ public:
                     }
                     else
                     {
-                        int tg67x = tg22x + (x << 16);
+                        int64 tg67x = (int64)tg22x + ((int64)x << 16);
                         if (y > tg67x)
                         {
                             if (m > _mag_p[j] && m >= _mag_n[j])
