@@ -1428,4 +1428,227 @@ TEST(Net, BufferReplanKeepsResults)
     }
 }
 
+
+static Ptr<Layer> makeReorgLayer(int stride = 2)
+{
+    LayerParams params;
+    params.name = "reorg_test";
+    params.type = "Reorg";
+    params.set("reorg_stride", stride);
+    Ptr<Layer> layer = LayerFactory::createLayerInstance("Reorg", params);
+    CV_Assert(!layer.empty());
+    return layer;
+}
+
+// Plain-loop reference (Darknet element order) for a CV_32S {N, C, H, W} blob. Each sample is read as
+// C*H/(r*r) groups of r rows, W*r elements per row. Output block (i, j) takes every r-th element,
+// starting at j, from row i of each group.
+static Mat reorgReference(const Mat& inp, int r)
+{
+    const int N = inp.size[0], C = inp.size[1], H = inp.size[2], W = inp.size[3];
+    Mat ref(MatShape{N, C * r * r, H / r, W / r}, CV_32S);
+    const int* src = inp.ptr<int>();
+    int* dst = ref.ptr<int>();
+    for (int n = 0; n < N; ++n, src += C * H * W)
+        for (int i = 0; i < r; ++i)
+            for (int j = 0; j < r; ++j)
+                for (int g = 0; g < C * H / (r * r); ++g)
+                    for (int x = 0; x < W; ++x)
+                        *dst++ = src[((g * r + i) * W + x) * r + j];
+    return ref;
+}
+
+TEST(Layer_Reorg, Valid4DControlsAndBoundaries)
+{
+    const struct { MatShape inShape, outShape; int stride, dtype; } cases[] = {
+        {MatShape{1, 1, 4, 4}, MatShape{1, 4, 2, 2}, 2, CV_32F},
+        {MatShape{2, 2, 4, 4}, MatShape{2, 8, 2, 2}, 2, CV_32F},
+        {MatShape{2, 2, 6, 4}, MatShape{2, 8, 3, 2}, 2, CV_32F},
+        {MatShape{1, 4, 6, 4}, MatShape{1, 16, 3, 2}, 2, CV_32F},
+        {MatShape{1, 4, 4, 4}, MatShape{1, 4, 4, 4}, 1, CV_32F},
+        {MatShape{1, 1, 1, 1}, MatShape{1, 1, 1, 1}, 1, CV_32F},
+        {MatShape{1, 9, 3, 3}, MatShape{1, 81, 1, 1}, 3, CV_32F},
+        {MatShape{1, 4, 4, 4}, MatShape{1, 16, 2, 2}, 2, CV_8U},
+        {MatShape{1, 4, 4, 4}, MatShape{1, 16, 2, 2}, 2, CV_8S},
+        {MatShape{1, 4, 4, 4}, MatShape{1, 16, 2, 2}, 2, CV_32S},
+        {MatShape{1, 4, 4, 4}, MatShape{1, 16, 2, 2}, 2, CV_64S},
+    };
+    for (const auto& tc : cases)
+    {
+        SCOPED_TRACE(cv::format("shape %s, stride %d, type %d", tc.inShape.str().c_str(), tc.stride, tc.dtype));
+        // Every element is distinct and fits CV_8S, so any reordering is detected.
+        Mat ramp(tc.inShape, CV_32S), input;
+        for (int i = 0; i < (int)ramp.total(); ++i)
+            ramp.ptr<int>()[i] = i;
+        ramp.convertTo(input, tc.dtype);
+
+        Net net;
+        LayerParams lp;
+        lp.set("reorg_stride", tc.stride);
+        net.addLayerToPrev("reorg", "Reorg", lp);
+        net.setPreferableBackend(DNN_BACKEND_OPENCV);
+        net.setPreferableTarget(DNN_TARGET_CPU);
+        net.setInput(input);
+        Mat out = net.forward();
+        ASSERT_EQ(tc.outShape, out.shape());
+        ASSERT_EQ(tc.dtype, out.type());
+
+        Mat outInt;
+        out.convertTo(outInt, CV_32S);
+        normAssert(reorgReference(ramp, tc.stride), outInt, "", 0.0, 0.0);
+    }
+
+    // Legal upper-boundary channel shapes, plus internals clearing.
+    std::vector<MatShape> outShapes, intShapes{MatShape{1, 1}};
+    std::vector<cv::dnn::MatType> outTypes, intTypes{CV_32F};
+    const Ptr<Layer> s2 = makeReorgLayer(2);
+    s2->getMemoryShapes({MatShape{1, 134217727, 2, 2}}, 0, outShapes, intShapes);
+    ASSERT_EQ(MatShape({1, 536870908, 1, 1}), outShapes[0]);
+    EXPECT_TRUE(intShapes.empty());
+    s2->getTypes({CV_32F}, 1, 0, outTypes, intTypes);
+    ASSERT_EQ(std::vector<cv::dnn::MatType>{CV_32F}, outTypes);
+    EXPECT_TRUE(intTypes.empty());
+    if (sizeof(size_t) >= 8)
+    {
+        makeReorgLayer(46340)->getMemoryShapes({MatShape{1, 1, 46340, 46340}}, 1, outShapes, intShapes);
+        ASSERT_EQ(MatShape({1, 2147395600, 1, 1}), outShapes[0]);
+        s2->getMemoryShapes({MatShape{1, 536870911, 2, 2}}, 0, outShapes, intShapes);
+        ASSERT_EQ(MatShape({1, 2147483644, 1, 1}), outShapes[0]);
+        uint8_t dummy = 0;
+        const int finIn[4] = {1, 536870910, 2, 2}, finOut[4] = {1, 2147483640, 1, 1};
+        EXPECT_NO_THROW(makeReorgLayer(2)->finalize(std::vector<Mat>{Mat(4, finIn, CV_64S, &dummy)},
+                                                    std::vector<Mat>{Mat(4, finOut, CV_64S, &dummy)}));
+    }
+}
+
+TEST(Layer_Reorg, RejectsInvalidStrideRankShapesAndTypes)
+{
+    const struct { int stride; const char* err; } strideCases[] = {
+        {0, "reorgStride > 0"}, {-2, "reorgStride > 0"},
+        {46341, "reorg_stride^2 overflows int"}, {65536, "reorg_stride^2 overflows int"},
+    };
+    for (const auto& tc : strideCases)
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(makeReorgLayer(tc.stride), tc.err);
+
+    const MatShape valid4D{1, 4, 4, 4};
+    std::vector<MatShape> outShapes, intShapes;
+    const struct { std::vector<MatShape> inputs; int reqOut, stride; const char* err; } shapeCases[] = {
+        {{}, 1, 2, "requires a single input"},
+        {{valid4D, valid4D}, 2, 2, "requires a single input"},
+        {{valid4D}, -1, 2, "requiredOutputs must be non-negative"},
+        {{valid4D}, 2, 2, "produces a single output"},
+        {{MatShape{}}, 1, 2, "4-dimensional"},
+        {{MatShape{1, 2, 2}}, 1, 2, "4-dimensional"},
+        {{MatShape{1, 4, 4, 4, 1}}, 1, 2, "4-dimensional"},
+        {{MatShape{0, 4, 4, 4}}, 1, 2, "dimensions must be positive"},
+        {{MatShape{1, -1, 4, 4}}, 1, 2, "dimensions must be positive"},
+        {{MatShape{1, 4, 0, 4}}, 1, 2, "dimensions must be positive"},
+        {{MatShape{1, 4, 4, -2}}, 1, 2, "dimensions must be positive"},
+        {{MatShape{1, 4, 3, 4}}, 1, 2, "height must be divisible by reorg_stride"},
+        {{MatShape{1, 4, 4, 3}}, 1, 2, "width must be divisible by reorg_stride"},
+        {{MatShape{1, 2, 46340, 46340}}, 1, 46340, "output channels overflow int"},
+        {{MatShape{1, 536870912, 2, 2}}, 1, 2, "output channels overflow int"},
+        {{MatShape{65536, 1073741825, 131072, 2}}, 1, 2, "output channels overflow int"},
+    };
+    for (const auto& tc : shapeCases)
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(
+            makeReorgLayer(tc.stride)->getMemoryShapes(tc.inputs, tc.reqOut, outShapes, intShapes), tc.err);
+
+    const Ptr<Layer> s2 = makeReorgLayer(2);
+    std::vector<cv::dnn::MatType> outTypes, intTypes;
+    const struct { std::vector<cv::dnn::MatType> inTypes; int reqOut, reqInt; const char* err; } typeCases[] = {
+        {{}, 1, 0, "requires a single input"},
+        {{CV_8U, CV_64S}, 2, 0, "requires a single input"},
+        {{CV_32F}, -1, 0, "requiredOutputs must be non-negative"},
+        {{CV_32F}, 2, 0, "produces a single output"},
+        {{CV_32F}, 1, -1, "uses no internal blobs"},
+        {{CV_32F}, 1, 1, "uses no internal blobs"},
+        {{CV_64F}, 1, 0, "CV_32F"},
+        {{CV_16F}, 1, 0, "CV_32F"},
+        {{CV_32FC2}, 1, 0, "CV_32F"},
+    };
+    for (const auto& tc : typeCases)
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(
+            s2->getTypes(tc.inTypes, tc.reqOut, tc.reqInt, outTypes, intTypes), tc.err);
+
+    // Product-API Net rejection of 5-D rank truncation and 2-input mixed-dtype graphs.
+    {
+        Net net;
+        LayerParams lp; lp.set("reorg_stride", 2);
+        net.addLayerToPrev("reorg", "Reorg", lp);
+        net.setPreferableBackend(DNN_BACKEND_OPENCV);
+        net.setPreferableTarget(DNN_TARGET_CPU);
+        net.setInput(Mat(MatShape{1, 4, 4, 4, 1}, CV_32F, Scalar(1.0f)));
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(net.forward(), "4-dimensional");
+    }
+    {
+        Net net;
+        net.setInputsNames({"X0", "X1"});
+        LayerParams lp; lp.set("reorg_stride", 1);
+        const int id = net.addLayer("reorg", "Reorg", lp);
+        net.connect(0, 0, id, 0);
+        net.connect(0, 1, id, 1);
+        net.setPreferableBackend(DNN_BACKEND_OPENCV);
+        net.setPreferableTarget(DNN_TARGET_CPU);
+        net.setInput(Mat(MatShape{1, 1, 1, 16}, CV_8U, Scalar(1)), "X0");
+        net.setInput(Mat(MatShape{1, 1, 16, 1}, CV_64S, Scalar(42)), "X1");
+        std::vector<Mat> outs;
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(net.forward(outs, std::vector<String>{"reorg"}), "requires a single input");
+    }
+}
+
+TEST(Layer_Reorg, FinalizeAndDirectForwardBounds)
+{
+    Mat validIn(MatShape{1, 4, 4, 4}, CV_32F, Scalar(1.0f));
+    Mat validOut(MatShape{1, 16, 2, 2}, CV_32F, Scalar(0.0f));
+    uint8_t dummy = 0;
+    const int inSz[4] = {1, 4, 4, 4}, outSz[4] = {1, 16, 2, 2};
+
+    const struct { int stride; std::vector<Mat> ins, outs; const char* err; } finalizeCases[] = {
+        {2, {}, {validOut}, "requires a single input"},
+        {2, {validIn, validIn}, {validOut}, "requires a single input"},
+        {2, {validIn}, {}, "requires a single output"},
+        {2, {validIn}, {validOut, validOut}, "requires a single output"},
+        {2, {Mat(1, 4, CV_32F)}, {validOut}, "4-dimensional input"},
+        {2, {validIn}, {Mat(1, 64, CV_32F)}, "4-dimensional output"},
+        {2, {Mat(MatShape{1, 0, 4, 4}, CV_32F)}, {validOut}, "dimensions must be positive"},
+        {2, {Mat(MatShape{1, 4, 3, 4}, CV_32F)}, {validOut}, "height must be divisible by reorg_stride"},
+        {2, {Mat(MatShape{1, 4, 4, 3}, CV_32F)}, {validOut}, "width must be divisible by reorg_stride"},
+        {2, {validIn}, {Mat(MatShape{2, 16, 2, 2}, CV_32F)}, "output batch must match"},
+        {2, {validIn}, {Mat(MatShape{1, 8, 2, 2}, CV_32F)}, "output channels mismatch"},
+        {2, {validIn}, {Mat(MatShape{1, 16, 4, 2}, CV_32F)}, "output height mismatch"},
+        {2, {validIn}, {Mat(MatShape{1, 16, 2, 4}, CV_32F)}, "output width mismatch"},
+        {2, {validIn}, {Mat(MatShape{1, 16, 2, 2}, CV_8U)}, "output type must match"},
+        {2, {Mat(MatShape{1, 1, 2, 2}, CV_32F)}, {Mat(MatShape{1, 4, 1, 1}, CV_32F)}, "channels * height must be divisible by reorg_stride^2"},
+    };
+    for (const auto& tc : finalizeCases)
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(makeReorgLayer(tc.stride)->finalize(tc.ins, tc.outs), tc.err);
+    if (sizeof(size_t) >= 8)
+    {
+        const int permSz[4] = {1, 65536, 65536, 1};
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(
+            makeReorgLayer(1)->finalize(std::vector<Mat>{Mat(4, permSz, CV_8U, &dummy)},
+                                        std::vector<Mat>{Mat(4, permSz, CV_8U, &dummy)}),
+            "permute dimension overflows int");
+    }
+
+    const Ptr<Layer> finalized = makeReorgLayer(2);
+    finalized->finalize(std::vector<Mat>{validIn}, std::vector<Mat>{validOut});
+    std::vector<Mat> emptyInts;
+    const struct { bool isFinalized; std::vector<Mat> ins, outs; const char* err; } forwardCases[] = {
+        {false, {validIn}, {validOut}, "!permute.empty()"},
+        {false, {Mat()}, {Mat()}, "!permute.empty()"},
+        {true, {}, {validOut}, "requires a single input"},
+        {true, {validIn, validIn}, {validOut}, "requires a single input"},
+        {true, {validIn}, {}, "requires a single output"},
+        {true, {validIn}, {validOut, validOut}, "requires a single output"},
+        {true, {Mat(4, inSz, CV_32F, nullptr)}, {validOut}, "!inputs[0].empty()"},
+        {true, {validIn}, {Mat(4, outSz, CV_32F, nullptr)}, "!outputs[0].empty()"},
+        {true, {validIn}, {Mat(MatShape{1, 16, 2, 2}, CV_8U)}, "output type must match"},
+    };
+    for (const auto& tc : forwardCases)
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(
+            (tc.isFinalized ? finalized : makeReorgLayer(2))->forward(tc.ins, tc.outs, emptyInts), tc.err);
+}
+
 }} // namespace
