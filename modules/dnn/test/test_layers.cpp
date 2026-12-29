@@ -2732,6 +2732,39 @@ static Mat runNormLayer(LayerParams& lp, std::vector<Mat> inputs)
     return outputs[0];
 }
 
+TEST(Layer_Test_Norm_LargeOffset, GroupNormSmallSpread)
+{
+    const float eps = 1e-5f;
+    LayerParams lp;
+    lp.type = "GroupNormalization";
+    lp.set("epsilon", eps);
+    lp.set("num_groups", 2);
+    // The second group spans two blocks. The last block has two padding lanes.
+    const int channels = 6, spatial = 64 * 64, C0 = 4;
+    Mat scale(std::vector<int>{channels}, CV_32F, Scalar(1)), bias(std::vector<int>{channels}, CV_32F, Scalar(0));
+    Mat x(std::vector<int>{1, channels, 64, 64}, CV_32F);
+    Mat block(MatShape(std::vector<int>{1, 2, 64, 64, C0}, DATA_LAYOUT_BLOCK, channels), CV_32F);
+    auto index = [=](int c, int i) { return (c / C0 * spatial + i) * C0 + c % C0; };
+    for (float offset : {32768.f, 65536.f})
+    {
+        // The inputs are exact floats. At 65536 their midpoint falls between two floats.
+        for (int c = 0; c < channels; ++c)
+            for (int i = 0; i < spatial; ++i)
+                x.ptr<float>()[c * spatial + i] = block.ptr<float>()[index(c, i)] = offset + ((i + c) % 2) / 128.f;
+
+        Mat ref = normRowsRef64F(x, 2, channels / 2 * spatial, eps);
+        normAssert(ref, runNormLayer(lp, {x, scale, bias}), "GroupNormalization", 1e-5, 1e-5);
+
+        std::vector<Mat> inputs{block, scale, bias}, outputs{Mat(block.shape(), CV_32F, Scalar(1))};
+        GroupNormLayer::create(lp)->forward(inputs, outputs, std::vector<Mat>());
+        Mat expected(block.shape(), CV_32F, Scalar(0));
+        for (int c = 0; c < channels; ++c)
+            for (int i = 0; i < spatial; ++i)
+                expected.ptr<float>()[index(c, i)] = ref.ptr<float>()[c * spatial + i];
+        normAssert(expected, outputs[0], "GroupNormalization, block layout", 1e-5, 1e-5);
+    }
+}
+
 TEST(Layer_Test_Norm_LargeOffset, Accuracy_CPU)
 {
     const float eps = 1e-5f;

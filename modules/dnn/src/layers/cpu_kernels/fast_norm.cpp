@@ -781,6 +781,42 @@ void fastNormChannel(const Mat &input, const Mat &scale, const Mat &bias, Mat &o
         fastNormChannelImpl<float>(input, scale, bias, output, epsilon);
 }
 
+// Rounding the mean to float can shift normalized values by more than 1e-5
+// when the mean exceeds about 128 standard deviations. In that regime even
+// double sums of squares can lose the variance on long groups.
+static inline bool groupNeedsCentering(double mean, double var, float epsilon)
+{
+    return mean * mean > 128. * 128. * (var + epsilon);
+}
+
+// Continuous NCHW is the special case C0 == 1. Only visit this group's channels.
+static void groupNormCentered(const float* src, float* dst, const float* scale, const float* bias,
+                              size_t first, size_t end, size_t spatial, size_t C0,
+                              double mean, float epsilon)
+{
+    auto offset = [=](size_t c) { return (c / C0) * spatial * C0 + c % C0; };
+    double sqsum = 0.;
+    for (size_t c = first; c < end; ++c)
+    {
+        const float* x = src + offset(c);
+        for (size_t j = 0; j < spatial; ++j)
+        {
+            const double d = x[j * C0] - mean;
+            sqsum += d * d;
+        }
+    }
+    const double invStd = 1. / std::sqrt(sqsum / ((end - first) * spatial) + epsilon);
+    for (size_t c = first; c < end; ++c)
+    {
+        const float* x = src + offset(c);
+        float* y = dst + offset(c);
+        const double a = scale[c] * invStd;
+        const double b = bias[c];
+        for (size_t j = 0; j < spatial; ++j)
+            y[j * C0] = (float)((x[j * C0] - mean) * a + b);
+    }
+}
+
 // GroupNorm, BLOCK layout, CV_32F.
 static void fastNormGroupBlockF32(const Mat &input, const Mat &scale, const Mat &bias, Mat &output, float epsilon, size_t num_groups) {
     const auto input_shape = shape(input);
@@ -889,6 +925,18 @@ static void fastNormGroupBlockF32(const Mat &input, const Mat &scale, const Mat 
             const double dmean = group_sum * inv_norm_size;
             float mean = (float)dmean;
             float var  = std::max(0.f, (float)(group_sqsum * inv_norm_size - dmean * dmean));
+            // Only the last group owns the padding, regardless of which path it takes.
+            if (c_end == Ci && Ci % C0 != 0) {
+                float* last = outptr + n * outStep0 + (Ci / C0) * outStep1;
+                for (size_t j = 0; j < (size_t)H * W; ++j)
+                    std::fill(last + j * C0 + Ci % C0, last + (j + 1) * C0, 0.f);
+            }
+            if (groupNeedsCentering(dmean, var, epsilon)) {
+                float* dst = outptr + n * outStep0;
+                groupNormCentered(inptr + n * inStep0, dst, scale_data, bias_data,
+                                  c_start, c_end, (size_t)H * W, C0, dmean, epsilon);
+                continue;
+            }
             float inv_stdev = 1.f / std::sqrt(var + epsilon);
 
             for (int c1_start = c_start / C0, c1_end_idx = (c_end - 1) / C0 + 1,
@@ -896,7 +944,6 @@ static void fastNormGroupBlockF32(const Mat &input, const Mat &scale, const Mat 
                 int cbase = c1 * C0;
                 int c0_lo = std::max(0, c_start - cbase);
                 int c0_hi = std::min(C0, c_end - cbase);
-                int validC0 = std::min(C0, std::max(0, Ci - cbase));
 
                 for (int c0 = c0_lo; c0 < c0_hi; ++c0) {
                     alpha[c0] = scale_data[cbase + c0] * inv_stdev;
@@ -941,13 +988,6 @@ static void fastNormGroupBlockF32(const Mat &input, const Mat &scale, const Mat 
                             outrow[w * outStep3 + c0] = inrow[w * inStep3 + c0] * a + b;
                     }
                 }
-
-                for (int c0_pad = std::max(c0_hi, validC0); c0_pad < C0; ++c0_pad)
-                    for (int h = 0; h < H; ++h) {
-                        float* outrow = outbase + h * outStep2;
-                        for (int w = 0; w < W; ++w)
-                            outrow[w * outStep3 + c0_pad] = 0.f;
-                    }
             }
         }
     });
@@ -1097,6 +1137,14 @@ static void fastNormGroupImpl(const Mat &input, const Mat &scale, const Mat &bia
             const double dm = dmean / norm_size;
             T mean = (T)dm;
             T var = (T)std::max(0., dmean_sq / norm_size - dm * dm);
+            if constexpr (std::is_same<T, float>::value) {
+                if (groupNeedsCentering(dm, var, epsilon)) {
+                    const size_t first = i % num_groups * channels_per_group;
+                    groupNormCentered(x, y, scale_data + first, bias_data + first,
+                                      0, channels_per_group, step, 1, dm, epsilon);
+                    continue;
+                }
+            }
             T inv_stdev = (T)1 / std::sqrt(var + epsilon);
 
             // Channel-outer loop avoids a per-element j/step division and lets T=float vectorize below.
