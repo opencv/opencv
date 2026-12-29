@@ -1140,7 +1140,7 @@ public:
     @param matches Matches. If a query descriptor is masked out in mask , no match is added for this
     descriptor. So, matches size may be smaller than the query descriptors count.
     @param masks Set of masks. Each masks[i] specifies permissible matches between the input query
-    descriptors and stored train descriptors from the i-th image trainDescCollection[i].
+    descriptors and the i-th train descriptor set added to the matcher, in insertion order.
     */
     CV_WRAP void match( InputArray queryDescriptors, CV_OUT std::vector<DMatch>& matches,
                         InputArrayOfArrays masks=noArray() );
@@ -1150,7 +1150,7 @@ public:
     @param k Count of best matches found per each query descriptor or less if a query descriptor has
     less than k possible matches in total.
     @param masks Set of masks. Each masks[i] specifies permissible matches between the input query
-    descriptors and stored train descriptors from the i-th image trainDescCollection[i].
+    descriptors and the i-th train descriptor set added to the matcher, in insertion order.
     @param compactResult Parameter used when the mask (or masks) is not empty. If compactResult is
     false, the matches vector has the same size as queryDescriptors rows. If compactResult is true,
     the matches vector does not contain matches for fully masked-out query descriptors.
@@ -1164,7 +1164,7 @@ public:
     metric distance (e.g. Hamming distance), not the distance between coordinates (which is measured
     in Pixels)!
     @param masks Set of masks. Each masks[i] specifies permissible matches between the input query
-    descriptors and stored train descriptors from the i-th image trainDescCollection[i].
+    descriptors and the i-th train descriptor set added to the matcher, in insertion order.
     @param compactResult Parameter used when the mask (or masks) is not empty. If compactResult is
     false, the matches vector has the same size as queryDescriptors rows. If compactResult is true,
     the matches vector does not contain matches for fully masked-out query descriptors.
@@ -1284,6 +1284,9 @@ public:
 
     virtual ~BFMatcher() {}
 
+    virtual void add( InputArrayOfArrays descriptors ) CV_OVERRIDE;
+    virtual void clear() CV_OVERRIDE;
+
     virtual bool isMaskSupported() const CV_OVERRIDE { return !crossCheck; }
 
     /** @brief Brute-force matcher create method.
@@ -1309,6 +1312,9 @@ protected:
 
     int normType;
     bool crossCheck;
+
+private:
+    void convertTrainDescCollectionToMat();
 };
 
 #if defined(HAVE_OPENCV_FLANN) || defined(CV_DOXYGEN)
