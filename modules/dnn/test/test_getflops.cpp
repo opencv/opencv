@@ -539,4 +539,102 @@ TEST(Test_GetFLOPS, ZeroFlopsLayers)
     }
 }
 
+struct ConvPoolCase
+{
+    const char* type;
+    std::vector<int> inp, weights;  // pooling layers have no weights
+    int C;                          // > 0: block layout
+    int kernel, stride, dilation, pad0, pad1;
+    std::vector<int> out;           // empty: the shape must be rejected
+};
+
+static MatShape inferConvPoolShape(const ConvPoolCase& c, const MatShape& inp, const MatShape& weights)
+{
+    const int pads[] = {c.pad0, c.pad1};
+    LayerParams lp;
+    if (c.weights.empty())
+        lp.set("kernel_size", DictValue::arrayInt(&c.kernel, 1));
+    lp.set("stride", DictValue::arrayInt(&c.stride, 1));
+    lp.set("dilation", DictValue::arrayInt(&c.dilation, 1));
+    lp.set("pad", DictValue::arrayInt(pads, 2));
+    std::vector<MatShape> inps(1, inp), outs, temps;
+    if (!c.weights.empty())
+        inps.push_back(weights);
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(c.type, lp);
+    layer->outputs.resize(1);  // MaxPool checks the number of outputs
+    layer->getMemoryShapes(inps, 1, outs, temps);
+    return outs.at(0);
+}
+
+TEST(Test_GetFLOPS, ConvPoolShapeInference)
+{
+    const int maxInt = std::numeric_limits<int>::max(), minInt = std::numeric_limits<int>::min();
+    const ConvPoolCase cases[] = {
+        {"AveragePool", {1, 3, 32}, {}, 0, 2, 1, 1, 0, 0, {1, 3, 31}},
+        {"MaxPool", {1, 3, 32}, {}, 0, 3, 2, 1, 1, 1, {1, 3, 16}},
+        {"LpPool", {1, 3, 32}, {}, 0, 32, 1, 1, 0, 0, {1, 3, 1}},
+        {"AveragePool", {1, 3, 32}, {}, 0, 1, 1, 1, 0, maxInt - 32, {1, 3, maxInt}},
+        {"AveragePool", {1, 2, 32, 8}, {}, 16, 2, 2, 1, 0, 0, {1, 2, 16, 8}},
+        {"Conv2", {1, 3, 32}, {4, 3, 3}, 0, 3, 1, 1, 1, 1, {1, 4, 32}},
+        {"Conv2", {1, 2, 32, 8}, {9, 16, 3}, 16, 3, 1, 1, 0, 0, {1, 2, 30, 8}},
+        {"Conv2", {1, 2, 32, 8}, {maxInt, 16, 3}, 16, 3, 1, 1, 0, 0, {1, maxInt/8 + 1, 30, 8}},
+
+        {"AveragePool", {3}, {}, 0, 2, 1, 1, 0, 0, {}},
+        {"MaxPool", {3}, {}, 0, 2, 1, 1, 0, 0, {}},
+        {"LpPool", {3}, {}, 0, 2, 1, 1, 0, 0, {}},
+        {"Conv2", {3}, {4, 3, 3}, 0, 3, 1, 1, 0, 0, {}},
+        {"Conv2", {1, 3, 32}, {-4, 3, 3}, 0, 3, 1, 1, 0, 0, {}},
+        {"AveragePool", {1, 3, -1}, {}, 0, 1, 1, 1, 1, 1, {}},
+        {"AveragePool", {1, 3, 32}, {}, 0, 0, 1, 1, 0, 0, {}},
+        {"AveragePool", {1, 3, 32}, {}, 0, 2, 0, 1, 0, 0, {}},
+        {"AveragePool", {1, 3, 32}, {}, 0, 2, 1, 0, 0, 0, {}},
+        {"AveragePool", {1, 3, 32}, {}, 0, 2, 1, 1, -1, 0, {}},
+        {"AveragePool", {1, 3, 32}, {}, 0, 2, 1, 1, 0, -1, {}},
+        {"AveragePool", {1, 3, 32}, {}, 0, 40, 1, 1, 0, 0, {}},
+        {"AveragePool", {1, 3, 32}, {}, 0, 1, 1, 1, maxInt, maxInt, {}},
+        {"AveragePool", {1, 3, 32}, {}, 0, maxInt, 1, maxInt, 0, 0, {}},
+    };
+    for (size_t i = 0; i < sizeof(cases)/sizeof(cases[0]); i++)
+    {
+        const ConvPoolCase& c = cases[i];
+        SCOPED_TRACE(cv::format("case %zu (%s)", i, c.type));
+        const MatShape inp(c.inp, c.C > 0 ? DATA_LAYOUT_BLOCK : DATA_LAYOUT_UNKNOWN, c.C), weights(c.weights);
+        if (c.out.empty())
+        {
+            EXPECT_THROW(inferConvPoolShape(c, inp, weights), cv::Exception);
+        }
+        else
+        {
+            const MatShape out = inferConvPoolShape(c, inp, weights);
+            EXPECT_EQ(c.out, std::vector<int>(out.p, out.p + out.dims));
+        }
+    }
+
+    // shapes that MatShape constructors do not accept
+    MatShape badRank(cases[5].inp), badWeights(cases[5].weights), badBlock(cases[6].inp, DATA_LAYOUT_BLOCK, 16);
+    badRank.dims = minInt;
+    EXPECT_THROW(inferConvPoolShape(cases[5], badRank, MatShape(cases[5].weights)), cv::Exception);
+    badWeights.dims = MatShape::MAX_DIMS + 1;
+    EXPECT_THROW(inferConvPoolShape(cases[5], MatShape(cases[5].inp), badWeights), cv::Exception);
+    badBlock.back() = 0;
+    EXPECT_THROW(inferConvPoolShape(cases[6], badBlock, MatShape(cases[6].weights)), cv::Exception);
+}
+
+TEST(Test_GetFLOPS, PoolingInputRankONNX)
+{
+    const struct { const char* model; MatShape valid, invalid; } cases[] = {
+        {"test_averagepool_1d_default", MatShape{1, 3, 32}, MatShape{3}},
+        {"test_maxpool_1d_default", MatShape{1, 3, 32}, MatShape{3}},
+        {"test_lppool_1d_default", MatShape{1, 3, 32}, MatShape{3}},
+        {"test_averagepool_2d_default", MatShape{1, 3, 32, 32}, MatShape{1, 3}},
+    };
+    for (const auto& c : cases)
+    {
+        SCOPED_TRACE(c.model);
+        Net net = readNetFromONNX(findDataFile(std::string("dnn/onnx/conformance/node/") + c.model + "/model.onnx"), ENGINE_OPENCV);
+        EXPECT_GT(net.getFLOPS(c.valid, CV_32F), 0);
+        EXPECT_THROW(net.getFLOPS(c.invalid, CV_32F), cv::Exception);
+    }
+}
+
 }} // namespace
