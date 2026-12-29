@@ -267,7 +267,8 @@ CalibProcessor::CalibProcessor(cv::Ptr<calibrationData> data, captureParameters 
 {
     mCapuredFrames = 0;
     mNeededFramesNum = capParams.calibrationStep;
-    mDelayBetweenCaptures = static_cast<int>(capParams.captureDelay * capParams.fps);
+    const float rawDelay = capParams.captureDelay * capParams.fps;
+    mDelayBetweenCaptures = (rawDelay >= 1.0f) ? static_cast<unsigned>(rawDelay) : 1u;
     mMaxTemplateOffset = std::sqrt(static_cast<float>(mCalibData->imageSize.height * mCalibData->imageSize.height) +
                                    static_cast<float>(mCalibData->imageSize.width * mCalibData->imageSize.width)) / 20.0;
     mSquareSize = capParams.squareSize;
@@ -340,7 +341,7 @@ cv::Mat CalibProcessor::processFrame(const cv::Mat &frame)
 
     if(mTemplateLocations.size() > mDelayBetweenCaptures)
         mTemplateLocations.pop_back();
-    if(mTemplateLocations.size() == mDelayBetweenCaptures && isTemplateFound) {
+    if(!mTemplateLocations.empty() && mTemplateLocations.size() == mDelayBetweenCaptures && isTemplateFound) {
         if(cv::norm(mTemplateLocations.front() - mTemplateLocations.back()) < mMaxTemplateOffset) {
             saveFrameData();
             bool isFrameBad = checkLastFrame();
