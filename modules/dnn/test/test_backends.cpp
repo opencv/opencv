@@ -684,6 +684,270 @@ INSTANTIATE_TEST_CASE_P(Layer_Test_Backends, LRN, testing::Combine(
                  dnnBackendsAndTargets()
 ));
 
+static Ptr<Layer> makeLRNLayer(const std::string& region = "ACROSS_CHANNELS", int localSize = 5,
+                               float alpha = 0.0001f, float beta = 0.75f, float bias = 1.0f,
+                               bool normBySize = true)
+{
+    LayerParams lp;
+    lp.type = "LRN";
+    lp.name = "test_lrn";
+    lp.set("norm_region", region);
+    lp.set("local_size", localSize);
+    lp.set("alpha", alpha);
+    lp.set("beta", beta);
+    lp.set("bias", bias);
+    lp.set("norm_by_size", normBySize);
+    Ptr<Layer> layer = LayerFactory::createLayerInstance("LRN", lp);
+    CV_Assert(!layer.empty());
+    return layer;
+}
+
+typedef testing::TestWithParam<int> Layer_Test_LRN_UnsupportedType;
+TEST_P(Layer_Test_LRN_UnsupportedType, Rejected)
+{
+    const int sz[] = {3, 1, 5, 5};
+    std::vector<Mat> inps{Mat(4, sz, GetParam(), Scalar::all(1))}, outs;
+    EXPECT_THROW(runLayer(makeLRNLayer(), inps, outs), cv::Exception);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_LRN_UnsupportedType, testing::Values(
+    CV_8U, CV_8S, CV_16U, CV_16S, CV_16F, CV_16BF,
+    CV_32S, CV_64F, CV_64S, CV_Bool, CV_32FC2, CV_32FC3
+));
+
+typedef testing::TestWithParam<std::vector<MatShape> > Layer_Test_LRN_UnsupportedShape;
+TEST_P(Layer_Test_LRN_UnsupportedShape, Rejected)
+{
+    std::vector<MatShape> outShapes, intShapes;
+    EXPECT_THROW(makeLRNLayer()->getMemoryShapes(GetParam(), 0, outShapes, intShapes), cv::Exception);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_LRN_UnsupportedShape, testing::Values(
+    std::vector<MatShape>{},
+    std::vector<MatShape>{MatShape{}},
+    std::vector<MatShape>{MatShape{4}},
+    std::vector<MatShape>{MatShape{2, 3}},
+    std::vector<MatShape>{MatShape{1, 2, 3}},
+    std::vector<MatShape>{MatShape{1, 2, 3, 4, 1}},
+    std::vector<MatShape>{MatShape{1, 2, 3, 3}, MatShape{1, 2, 3}}
+));
+
+TEST(Layer_Test_LRN, RejectsUnsupportedTypesAndShapes)
+{
+    Ptr<Layer> layer = makeLRNLayer();
+    std::vector<dnn::MatType> outTypes, intTypes;
+    EXPECT_THROW(layer->getTypes({}, 0, 0, outTypes, intTypes), cv::Exception);
+    EXPECT_THROW(layer->getTypes({CV_32F}, 0, 0, outTypes, intTypes), cv::Exception);
+    EXPECT_THROW(layer->getTypes({CV_32F}, -1, 0, outTypes, intTypes), cv::Exception);
+    EXPECT_THROW(layer->getTypes({CV_32F}, 2, 0, outTypes, intTypes), cv::Exception);
+    EXPECT_THROW(layer->getTypes({CV_32F}, 1, -1, outTypes, intTypes), cv::Exception);
+    EXPECT_THROW(layer->getTypes({CV_32F, CV_8U}, 2, 0, outTypes, intTypes), cv::Exception);
+    EXPECT_THROW(layer->getTypes({CV_16F}, 1, 0, outTypes, intTypes), cv::Exception);
+
+    layer->preferableTarget = DNN_TARGET_OPENCL_FP16;
+    layer->getTypes({CV_16F}, 1, 0, outTypes, intTypes);
+    ASSERT_EQ(outTypes.size(), 1u);
+    EXPECT_EQ(outTypes[0], CV_16F);
+    EXPECT_THROW(layer->getTypes({CV_8U}, 1, 0, outTypes, intTypes), cv::Exception);
+
+    std::vector<MatShape> outShapes, intShapes;
+    EXPECT_THROW(layer->getMemoryShapes({}, 1, outShapes, intShapes), cv::Exception);
+    EXPECT_THROW(layer->getMemoryShapes({MatShape{1, 2, 3, 3}}, -1, outShapes, intShapes), cv::Exception);
+    EXPECT_THROW(layer->getMemoryShapes({MatShape{1, 2, 3, 3}}, 2, outShapes, intShapes), cv::Exception);
+}
+
+typedef testing::TestWithParam<tuple<tuple<MatShape, int>, Target> > Layer_Test_LRN_InvalidBlob;
+TEST_P(Layer_Test_LRN_InvalidBlob, DirectForward)
+{
+    const MatShape shape = get<0>(get<0>(GetParam()));
+    const int type = get<1>(get<0>(GetParam()));
+    Mat valid(MatShape{1, 4, 4, 4}, CV_32F, Scalar(1.0f));
+    Mat invalid(shape, type, Scalar::all(1));
+    std::vector<Mat> ints;
+
+    Ptr<Layer> layer = makeLRNLayer();
+    layer->preferableTarget = get<1>(GetParam());
+    EXPECT_THROW(layer->forward(std::vector<Mat>{invalid}, std::vector<Mat>{valid}, ints), cv::Exception);
+    EXPECT_THROW(layer->forward(std::vector<Mat>{valid}, std::vector<Mat>{invalid}, ints), cv::Exception);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_LRN_InvalidBlob, testing::Combine(
+    testing::Values(
+        make_tuple(MatShape{1, 4, 4, 4}, CV_8U),
+        make_tuple(MatShape{1, 4, 4, 4}, CV_32FC2),
+        make_tuple(MatShape{1, 1, 4, 4}, CV_32F),
+        make_tuple(MatShape{1, 4, 4}, CV_32F)),
+    testing::Values(DNN_TARGET_CPU, DNN_TARGET_OPENCL)
+));
+
+TEST(Layer_Test_LRN, DirectForwardBounds)
+{
+    const int sz[] = {1, 4, 4, 4};
+    const int sz3d[] = {1, 4, 4};
+    const int sz5d[] = {1, 2, 2, 2, 2};
+    Mat validSrc(4, sz, CV_32F, Scalar(1.0f));
+    Mat validDst(4, sz, CV_32F, Scalar(0.0f));
+    std::vector<Mat> ints;
+
+    Ptr<Layer> layer = makeLRNLayer();
+    EXPECT_THROW(layer->forward(std::vector<Mat>{Mat(4, sz, CV_16F, Scalar(1))},
+                                std::vector<Mat>{Mat(4, sz, CV_16F, Scalar(0))}, ints), cv::Exception);
+    EXPECT_THROW(layer->forward(std::vector<Mat>{Mat(3, sz3d, CV_32F, Scalar(1.0f))},
+                                std::vector<Mat>{Mat(3, sz3d, CV_32F, Scalar(0.0f))}, ints), cv::Exception);
+    EXPECT_THROW(layer->forward(std::vector<Mat>{Mat(5, sz5d, CV_32F, Scalar(1.0f))},
+                                std::vector<Mat>{Mat(5, sz5d, CV_32F, Scalar(0.0f))}, ints), cv::Exception);
+
+    const int wideSz[] = {1, 4, 4, 8};
+    Mat wide(4, wideSz, CV_32F, Scalar(1.0f));
+    Range ranges[] = {Range::all(), Range::all(), Range::all(), Range(0, 4)};
+    Mat nonContig = wide(ranges);
+    ASSERT_FALSE(nonContig.isContinuous());
+    EXPECT_THROW(layer->forward(std::vector<Mat>{nonContig},
+                                std::vector<Mat>{validDst.clone()}, ints), cv::Exception);
+    EXPECT_THROW(layer->forward(std::vector<Mat>{validSrc},
+                                std::vector<Mat>{wide.clone()(ranges)}, ints), cv::Exception);
+
+    Mat nullHeader(4, sz, CV_32F, (void*)nullptr);
+    EXPECT_THROW(layer->forward(std::vector<Mat>{nullHeader},
+                                std::vector<Mat>{validDst.clone()}, ints), cv::Exception);
+    EXPECT_THROW(layer->forward(std::vector<Mat>{validSrc},
+                                std::vector<Mat>{Mat(4, sz, CV_32F, (void*)nullptr)}, ints), cv::Exception);
+}
+
+typedef testing::TestWithParam<tuple<std::string, MatShape> > Layer_Test_LRN_EmptyBlob;
+TEST_P(Layer_Test_LRN_EmptyBlob, Accepted)
+{
+    const MatShape shape = get<1>(GetParam());
+    std::vector<Mat> inps{Mat(shape, CV_32F)}, outs;
+    ASSERT_NO_THROW(runLayer(makeLRNLayer(get<0>(GetParam()), 3), inps, outs));
+    ASSERT_EQ(outs.size(), 1u);
+    EXPECT_EQ(outs[0].shape(), shape);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_LRN_EmptyBlob, testing::Combine(
+    testing::Values("ACROSS_CHANNELS", "WITHIN_CHANNEL"),
+    testing::Values(MatShape{1, 2, 0, 4}, MatShape{1, 0, 4, 4})
+));
+
+typedef testing::TestWithParam<tuple<std::string, bool> > Layer_Test_LRN_MaxLocalSize;
+TEST_P(Layer_Test_LRN_MaxLocalSize, Accuracy)
+{
+    const bool across = get<0>(GetParam()) == "ACROSS_CHANNELS";
+    const bool normBySize = get<1>(GetParam());
+    const int localSize = std::numeric_limits<int>::max();
+    const float alpha = 0.5f, beta = 0.75f, bias = 1.0f;
+
+    const int sz[] = {1, 3, 2, 3};
+    std::vector<Mat> inps{Mat(4, sz, CV_32F, Scalar(2.0f))}, outs;
+    ASSERT_NO_THROW(runLayer(makeLRNLayer(get<0>(GetParam()), localSize, alpha, beta, bias, normBySize), inps, outs));
+
+    // The window covers all 3 channels (sum of squares 12) or the whole 2x3 plane (24)
+    const float sqSum = across ? 12.0f : 24.0f;
+    const float window = normBySize ? (across ? (float)localSize : (float)localSize * (float)localSize) : 1.0f;
+    const float expected = 2.0f / std::pow(bias + (alpha / window) * sqSum, beta);
+    normAssert(Mat(4, sz, CV_32F, Scalar(expected)), outs[0], "", 1e-5, 1e-5);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_LRN_MaxLocalSize, testing::Combine(
+    testing::Values("ACROSS_CHANNELS", "WITHIN_CHANNEL"),
+    testing::Bool()
+));
+
+TEST(Layer_Test_LRN, BoundaryAndControls)
+{
+    Ptr<Layer> layer = makeLRNLayer("ACROSS_CHANNELS", 3, 0.5f, 0.75f, 1.0f, true);
+    const int szA[] = {1, 2, 3, 3};
+    const int szB[] = {1, 4, 5, 5};
+    Mat inpA(4, szA, CV_32F);
+    Mat inpB(4, szB, CV_32F);
+    randu(inpA, -1.0f, 1.0f);
+    randu(inpB, -1.0f, 1.0f);
+    std::vector<Mat> multiIn{inpA, inpB}, multiOut, singleOutA, singleOutB;
+    runLayer(layer, multiIn, multiOut);
+    ASSERT_EQ(multiOut.size(), 2u);
+    std::vector<Mat> inA{inpA}, inB{inpB};
+    runLayer(layer, inA, singleOutA);
+    runLayer(layer, inB, singleOutB);
+    normAssert(singleOutA[0], multiOut[0]);
+    normAssert(singleOutB[0], multiOut[1]);
+    // The OpenCL kernel takes a single input, so several inputs are processed on the CPU
+    layer->preferableTarget = DNN_TARGET_OPENCL;
+    runLayer(layer, multiIn, multiOut);
+    normAssert(singleOutA[0], multiOut[0]);
+    normAssert(singleOutB[0], multiOut[1]);
+
+    const int szCtrl[] = {1, 3, 2, 3};
+    Net net;
+    LayerParams lp;
+    lp.type = "LRN";
+    lp.name = "lrn_ctrl";
+    lp.set("norm_region", "ACROSS_CHANNELS");
+    lp.set("local_size", 1);
+    lp.set("alpha", 0.5f);
+    lp.set("beta", 1.0f);
+    lp.set("bias", 1.0f);
+    lp.set("norm_by_size", true);
+    int id = net.addLayer(lp.name, lp.type, lp);
+    net.connect(0, 0, id, 0);
+    net.setPreferableBackend(DNN_BACKEND_OPENCV);
+    net.setPreferableTarget(DNN_TARGET_CPU);
+    net.setInput(Mat(4, szCtrl, CV_32F, Scalar(2.0f)));
+    Mat netOut = net.forward();
+    normAssert(Mat(4, szCtrl, CV_32F, Scalar(2.0f / (1.0f + 0.5f * 4.0f))), netOut, "", 1e-5, 1e-5);
+}
+
+// The OpenCL kernel accessed memory before the blob if local_size / 2 exceeds the number of channels
+typedef testing::TestWithParam<Vec2i> Layer_Test_LRN_OpenCLWideWindow;
+TEST_P(Layer_Test_LRN_OpenCLWideWindow, Accuracy)
+{
+    if (!ocl::useOpenCL())
+        throw SkipTestException("OpenCL is not available");
+
+    LayerParams lp;
+    lp.type = "LRN";
+    lp.name = "testLayer";
+    lp.set("local_size", GetParam()[1]);
+    lp.set("alpha", 1.0f);
+    const int sz[] = {4, GetParam()[0], 5, 8};
+    Mat input(4, sz, CV_32F);
+    testLayer(lp, input, DNN_BACKEND_OPENCV, DNN_TARGET_OPENCL, false, 0.01, 0.01);
+}
+
+INSTANTIATE_TEST_CASE_P(/*channels, local size*/, Layer_Test_LRN_OpenCLWideWindow, testing::Values(
+    Vec2i(1, 5), Vec2i(2, 7)
+));
+
+// CV_16F blobs that were allocated while OpenCL was disabled can't be passed to the kernel,
+// so the layer runs again with CV_32F blobs
+TEST(Layer_Test_LRN, OpenCLFP16Fallback)
+{
+    if (!ocl::useOpenCL())
+        throw SkipTestException("OpenCL is not available");
+
+    const int sz[] = {2, 6, 5, 8};
+    Mat input(4, sz, CV_32F);
+    randu(input, -1.0f, 1.0f);
+    Ptr<Layer> layer = makeLRNLayer("ACROSS_CHANNELS", 5, 1.0f);
+    std::vector<Mat> inps{input}, refs;
+    runLayer(layer, inps, refs);
+
+    layer->preferableTarget = DNN_TARGET_OPENCL_FP16;
+    auto forwardFP16 = [&](bool allocateWithOpenCL)
+    {
+        std::vector<UMat> in(1), out(1), ints;
+        ocl::setUseOpenCL(allocateWithOpenCL);
+        input.convertTo(in[0], CV_16F);
+        out[0].create(4, sz, CV_16F);
+        ocl::setUseOpenCL(true);
+        layer->forward(in, out, ints);
+        Mat res;
+        out[0].convertTo(res, CV_32F);
+        normAssert(refs[0], res, "", 0.01, 0.01);
+    };
+    forwardFP16(false);
+    forwardFP16(true);
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 // Average pooling
 ////////////////////////////////////////////////////////////////////////////////

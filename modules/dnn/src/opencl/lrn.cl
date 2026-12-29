@@ -63,7 +63,8 @@ __kernel void LRNFillScale(const int nthreads, __global T* in, const int num, co
       scale[(head - post_pad) * step] = k + accum_scale * alpha_over_size;
       ++head;
     }
-    // subtract only
+    // subtract only, the first output channel is at head == post_pad
+    head = max(head, post_pad);
     while (head < channels + post_pad) {
       if (head - size >= 0) {
         accum_scale -= in[(head - size) * step]

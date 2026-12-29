@@ -95,6 +95,7 @@ public:
 
 #ifdef HAVE_OPENCL
     Ptr<OCL4DNNLRN<float> > lrnOp;
+    bool lrnOpUseHalf = false;
 #endif
 
     virtual bool supportBackend(int backendId) CV_OVERRIDE
@@ -127,7 +128,14 @@ public:
         inps.getUMatVector(inputs);
         outs.getUMatVector(outputs);
 
-        if (lrnOp.empty())
+        // The kernel handles one CV_32F or CV_16F blob, the CPU path in forward() covers the rest
+        const int blobType = use_half ? CV_16F : CV_32F;
+        if (inputs.size() != 1 || inputs[0].type() != blobType ||
+            outputs[0].type() != blobType || outputs[0].size != inputs[0].size)
+            return false;
+
+        // forward_fallback() retries a declined CV_16F blob as CV_32F without calling finalize()
+        if (lrnOp.empty() || lrnOpUseHalf != use_half)
         {
             OCL4DNNLRNConfig config;
             config.lrn_type = type == CHANNEL_NRM ?
@@ -149,6 +157,7 @@ public:
             config.use_half = use_half;
 
             lrnOp = Ptr<OCL4DNNLRN<float> >(new OCL4DNNLRN<float>(config));
+            lrnOpUseHalf = use_half;
         }
 
         if (!lrnOp->Forward(inputs[0], outputs[0]))
@@ -157,6 +166,39 @@ public:
         return true;
     }
 #endif
+
+    virtual bool getMemoryShapes(const std::vector<MatShape>& inputs,
+                                 const int requiredOutputs,
+                                 std::vector<MatShape>& outputs,
+                                 std::vector<MatShape>& internals) const CV_OVERRIDE
+    {
+        CV_CheckFalse(inputs.empty(), "LRN layer requires at least one input");
+        CV_CheckGE(requiredOutputs, 0, "LRN layer requiredOutputs must be non-negative");
+        if (requiredOutputs > 0)
+            CV_CheckEQ(requiredOutputs, (int)inputs.size(), "LRN layer output count must match input count");
+        for (size_t i = 0; i < inputs.size(); i++)
+            CV_CheckEQ(inputs[i].size(), (size_t)4, "LRN layer requires 4D inputs");
+        outputs = inputs;
+        internals.clear();
+        return false;
+    }
+
+    virtual void getTypes(const std::vector<MatType>& inputs,
+                          const int requiredOutputs,
+                          const int requiredInternals,
+                          std::vector<MatType>& outputs,
+                          std::vector<MatType>& internals) const CV_OVERRIDE
+    {
+        CV_CheckFalse(inputs.empty(), "LRN layer requires at least one input");
+        CV_CheckEQ(requiredOutputs, (int)inputs.size(), "LRN layer output count must match input count");
+        CV_CheckGE(requiredInternals, 0, "LRN layer requiredInternals must be non-negative");
+        const bool allowFP16 = (preferableTarget == DNN_TARGET_OPENCL_FP16);
+        for (size_t i = 0; i < inputs.size(); i++)
+            CV_CheckType(inputs[i], inputs[i] == CV_32F || (allowFP16 && inputs[i] == CV_16F),
+                         "LRN layer supports only single-channel CV_32F");
+        outputs = inputs;
+        internals.assign(requiredInternals, inputs[0]);
+    }
 
     void forward(InputArrayOfArrays inputs_arr, OutputArrayOfArrays outputs_arr, OutputArrayOfArrays internals_arr) CV_OVERRIDE
     {
@@ -168,7 +210,7 @@ public:
         CV_OCL_RUN(IS_DNN_OPENCL_TARGET(preferableTarget),
                    forward_ocl(inputs_arr, outputs_arr, internals_arr))
 
-        if (inputs_arr.depth() == CV_16F)
+        if (inputs_arr.depth() == CV_16F && preferableTarget == DNN_TARGET_OPENCL_FP16)
         {
             forward_fallback(inputs_arr, outputs_arr, internals_arr);
             return;
@@ -182,10 +224,19 @@ public:
 
         for (int i = 0; i < inputs.size(); i++)
         {
-            CV_Assert(inputs[i].dims == 4);
-
             Mat &src = inputs[i];
             Mat &dst = outputs[i];
+
+            CV_CheckEQ(src.dims, 4, "LRN layer requires 4D input");
+            CV_CheckTypeEQ(src.type(), CV_32F, "LRN layer supports only single-channel CV_32F input");
+            CV_CheckTypeEQ(dst.type(), CV_32F, "LRN layer supports only single-channel CV_32F output");
+            CV_CheckTrue(dst.size == src.size, "LRN layer output shape must match input shape");
+            CV_CheckTrue(src.isContinuous(), "LRN layer requires continuous input");
+            CV_CheckTrue(dst.isContinuous(), "LRN layer requires continuous output");
+            if (src.total() == 0)
+                continue;
+            CV_CheckTrue(src.data != nullptr, "LRN layer requires non-null input buffer");
+            CV_CheckTrue(dst.data != nullptr, "LRN layer requires non-null output buffer");
 
             switch (type)
             {
@@ -228,9 +279,10 @@ public:
             float alpha1 = alpha1_, bias1 = bias1_, beta1 = beta1_;
             int k, channels = channels_, ksize = ksize_;
 
-            AutoBuffer<float> buf_((channels + ksize + 1)*2);
+            const size_t halfBufSize = (size_t)channels + (size_t)ksize + 1;
+            AutoBuffer<float> buf_(halfBufSize * 2);
             float* acc = buf_.data();
-            float* buf = acc + channels + ksize + 1;
+            float* buf = acc + halfBufSize;
             for( k = 0; k <= ksize; k++ )
                 buf[-k-1] = buf[channels + k] = 0.f;
 
@@ -281,9 +333,9 @@ public:
     {
         int num = srcBlob.size[0];
         int channels = srcBlob.size[1];
-        int ksize = (size - 1) / 2;
+        int ksize = std::min((size - 1) / 2, channels);
         int sizeNormFactor = normBySize ? size : 1;
-        size_t planeSize = srcBlob.size[2]*srcBlob.size[3];
+        size_t planeSize = (size_t)srcBlob.size[2] * (size_t)srcBlob.size[3];
 
         int nstripes = std::max(getNumThreads(), 1);
 
@@ -295,14 +347,17 @@ public:
     void sqrBoxFilter_(const Mat &src, Mat &dst)
     {
         Mat srcRawWrapper(src.rows, src.cols, src.type(), src.data, src.step[0]);
-        cv::sqrBoxFilter(srcRawWrapper, dst, dst.depth(), Size(size, size), Point(-1, -1), false, BORDER_CONSTANT);
+        // BORDER_CONSTANT pads with zeros, so a window wider than 2*n-1 adds nothing
+        Size ksize((int)std::min((int64)size, 2 * (int64)src.cols - 1),
+                   (int)std::min((int64)size, 2 * (int64)src.rows - 1));
+        cv::sqrBoxFilter(srcRawWrapper, dst, dst.depth(), ksize, Point(-1, -1), false, BORDER_CONSTANT);
     }
 
     void spatialNormalization(Mat &srcBlob, Mat &dstBlob)
     {
         int num = srcBlob.size[0];
         int channels = srcBlob.size[1];
-        int sizeNormFactor = normBySize ? size*size : 1;
+        float sizeNormFactor = normBySize ? (float)size * (float)size : 1.f;
 
         Mat srcMat = srcBlob;
         Mat dstMat = dstBlob;

@@ -87,7 +87,8 @@ __kernel void TEMPLATE(lrn_full_no_scale,Dtype)(const int nthreads, __global con
       out_off[(head - post_pad) * step] = (Dtype)((float)in_off[(head - post_pad) * step] * native_powr(scale_val, negative_beta));
       ++head;
     }
-    // subtract only
+    // subtract only, the first output channel is at head == post_pad
+    head = max(head, post_pad);
     while (head < channels + post_pad) {
       if (head - size >= 0) {
         float v = in_off[(head - size) * step];
