@@ -520,6 +520,54 @@ void fastGemmThin(int M, int N, int K, float alpha,
     }
 }
 
+size_t fastGemv16PackBSize(int N, int K) {
+    return (size_t)alignSize(N, 16) * K;
+}
+
+void fastGemv16PackB(int N, int K, const float* B, size_t ldb, float* packed_B) {
+    std::fill(packed_B, packed_B + fastGemv16PackBSize(N, K), 0.f);
+    for (int j = 0; j < N; j++) {
+        float* p = packed_B + (size_t)(j / 16) * 16 * K + j % 16;
+        const float* b = B + (size_t)j * ldb;
+        for (int k = 0; k < K; k++)
+            p[k * 16] = b[k];
+    }
+}
+
+void fastGemv16(int N, int K, const float* a, const float* packed_B, float* C) {
+    for (int j0 = 0; j0 < N; j0 += 16, packed_B += (size_t)16 * K) {
+        const float* w = packed_B;
+        float out[16];
+#if CV_SIMD128
+        // two k per iteration in separate accumulators to hide the FMA latency
+        v_float32x4 a0 = v_setzero_f32(), a1 = a0, a2 = a0, a3 = a0, b0 = a0, b1 = a0, b2 = a0, b3 = a0;
+        int k = 0;
+        for (; k + 2 <= K; k += 2, w += 32) {
+            const v_float32x4 h0 = v_setall_f32(a[k]), h1 = v_setall_f32(a[k + 1]);
+            a0 = v_fma(v_load(w),      h0, a0); a1 = v_fma(v_load(w + 4),  h0, a1);
+            a2 = v_fma(v_load(w + 8),  h0, a2); a3 = v_fma(v_load(w + 12), h0, a3);
+            b0 = v_fma(v_load(w + 16), h1, b0); b1 = v_fma(v_load(w + 20), h1, b1);
+            b2 = v_fma(v_load(w + 24), h1, b2); b3 = v_fma(v_load(w + 28), h1, b3);
+        }
+        if (k < K) {
+            const v_float32x4 h0 = v_setall_f32(a[k]);
+            a0 = v_fma(v_load(w),      h0, a0); a1 = v_fma(v_load(w + 4),  h0, a1);
+            a2 = v_fma(v_load(w + 8),  h0, a2); a3 = v_fma(v_load(w + 12), h0, a3);
+        }
+        v_store(out,      v_add(a0, b0)); v_store(out + 4,  v_add(a1, b1));
+        v_store(out + 8,  v_add(a2, b2)); v_store(out + 12, v_add(a3, b3));
+#else
+        for (int i = 0; i < 16; i++) out[i] = 0.f;
+        for (int k = 0; k < K; k++, w += 16)
+            for (int i = 0; i < 16; i++)
+                out[i] += w[i] * a[k];
+#endif
+        const int n = std::min(16, N - j0);
+        for (int i = 0; i < n; i++)
+            C[j0 + i] += out[i];
+    }
+}
+
 static void fast_gemm_thin(float alpha, float beta, int M, int N, int K,
                            const char *a_, int lda0, int lda1,
                            const char *b_, int ldb,

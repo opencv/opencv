@@ -8,6 +8,7 @@
 #include "layers_common.hpp"
 #include "cpu_kernels/fast_gemm.hpp"
 #include "cpu_kernels/mlas_gemm.hpp"
+#include "cpu_kernels/gemm_select.hpp"
 #include "../net_impl.hpp"
 
 namespace cv
@@ -95,6 +96,11 @@ static void lstmCellFp32(float* g, int H, int j0, int nj, float forgetBias,
         h[j] = go[j]*tanhC[j];            // h_t = o_t * tanh(c_t)
 }
 
+// The batch-1 fastGemv16 recurrence is measured on AArch64 only; other CPUs keep the 5.x path.
+#if CV_NEON && CV_NEON_AARCH64
+#define LSTM_BATCH1_PANELS 1
+#endif
+
 class LSTM2LayerImpl CV_FINAL : public LSTM2Layer
 {
     int seqLenth, batchSize, numHidden;
@@ -126,6 +132,8 @@ class LSTM2LayerImpl CV_FINAL : public LSTM2Layer
     FastGemmOpt gemmOpt;            // MLAS GEMM options for the batched input projection
     std::vector<std::vector<float>> packedWx;  // per-direction prepacked Wx (fp32) for fastGemm
     std::vector<std::vector<float>> packedWh;  // per-direction prepacked Wh (fp32) for the batched recurrent GEMM
+    std::vector<EngineGemmB> engineWx;         // per-direction Wx for the core GEMM engine (AArch64)
+    std::vector<std::vector<float>> panelWh;   // per-direction Wh packed for fastGemv16 (batch-1 recurrence)
 #ifdef HAVE_MLAS
     std::vector<Mat> packedWxMlas;  // per-direction MLAS-packed Wx; preferred over packedWx when present
 #endif
@@ -300,6 +308,12 @@ class LSTM2LayerImpl CV_FINAL : public LSTM2Layer
             if (dtype == CV_32F && (int)packedWx.size() == numDirs)
             {
                 repeat(bias, batchSizeTotal, 1, gatesAll);   // each row starts as the bias
+                if ((int)engineWx.size() == numDirs)
+                {
+                    engineWx[i].gemm(0, xTs.ptr<float>(), xTs.step[0], false, gatesAll.ptr<float>(),
+                                     gatesAll.step[0], batchSizeTotal, 1.f, 1.f, true);
+                    return gatesAll;
+                }
 #ifdef HAVE_MLAS
                 if (!packedWxMlas[i].empty() &&
                     mlasSgemmPacked(false, true, batchSizeTotal, gateN, projK, 1.f, xTs.ptr<float>(), projK,
@@ -350,7 +364,12 @@ class LSTM2LayerImpl CV_FINAL : public LSTM2Layer
                                  const Mat& c0All, Mat& hOutAll, Mat& cOut) const
         {
             const int H = numHidden, T = seqLenth;
+#ifdef LSTM_BATCH1_PANELS
+            const int chunk = alignSize((H + chunksPerDir - 1) / chunksPerDir, 16);  // whole 16-row panels
+            const int Hp = alignSize(H, 16), K = weightBlobs[1].cols;
+#else
             const int chunk = ((H + chunksPerDir - 1) / chunksPerDir + 7) & ~7;  // multiple of fastGEMM1T's 8-row block
+#endif
             const int ntasks = numDirs * chunksPerDir;
             Mat cState = c0All.clone();                                 // numDirs x H, each task updates its own slice
             Mat cOutRows = produceCellOutput ? cOut.reshape(1, T) : Mat();  // T x (numDirs*H)
@@ -370,10 +389,15 @@ class LSTM2LayerImpl CV_FINAL : public LSTM2Layer
                         const int ts = rev ? T - 1 - t : t;
                         // h_{t-1} is the previous step's row of hOutAll, complete since the last parallel_for_ returned
                         const float* hPrev = t == 0 ? h0All.ptr<float>(d) : hOutAll.ptr<float>(rev ? ts + 1 : ts - 1) + d*H;
-                        Mat Wh = weightBlobs[1].rowRange(d * 4*H, (d + 1) * 4*H);
                         float* g = gatesAll[d].ptr<float>(ts);
+#ifdef LSTM_BATCH1_PANELS
+                        for (int k = 0; k < 4; k++)
+                            fastGemv16(nj, K, hPrev, panelWh[d].data() + (size_t)(k*Hp + j0) * K, g + k*H + j0);
+#else
+                        Mat Wh = weightBlobs[1].rowRange(d * 4*H, (d + 1) * 4*H);
                         for (int k = 0; k < 4; k++)
                             recurrentGemv(hPrev, Wh, k*H + j0, nj, g + k*H + j0);
+#endif
 
                         lstmCellFp32(g, H, j0, nj, forgetBias, sigmoidFn, tanhFn,
                                      cState.ptr<float>(d) + j0, hOutAll.ptr<float>(ts) + d*H + j0, tanhC.data());
@@ -447,6 +471,15 @@ class LSTM2LayerImpl CV_FINAL : public LSTM2Layer
                     fastGemm(false, batchSize, Wh.rows, Wh.cols, 1.f, hInternal.ptr<float>(), Wh.cols,
                              packedWh[i].data(), 1.f, gates.ptr<float>(), Wh.rows, opt);
                 }
+#ifdef LSTM_BATCH1_PANELS
+                else if (dtype == CV_32F && batchSize == 1 && (int)panelWh.size() == numDirs)
+                {
+                    const int H = numHidden, Hp = alignSize(H, 16);
+                    for (int k = 0; k < 4; k++)
+                        fastGemv16(H, Wh.cols, hInternal.ptr<float>(), panelWh[i].data() + (size_t)k * Hp * Wh.cols,
+                                   gates.ptr<float>() + k * H);
+                }
+#endif
                 else if (dtype == CV_32F)
                 {
                     for (int n = 0; n < hInternal.rows; n++)
@@ -617,9 +650,31 @@ class LSTM2LayerImpl CV_FINAL : public LSTM2Layer
             const bool fp32 = input[0].type() == CV_32F && h0All.isContinuous() && c0All.isContinuous();
             const bool fastGates = fp32 && defaultActivations && !usePeephole && !useCellClip;
 
-            // Batch 1 with enough hidden units: split each direction across threads at every timestep.
+#ifdef LSTM_BATCH1_PANELS
+            // Batch 1: each gate of Wh packed once for fastGemv16 (packWeights clears it when the weights change).
+            if (fp32 && batchSize == 1 && panelWh.empty())
+            {
+                const int H = numHidden, K = weightBlobs[1].cols;
+                const size_t gateSize = fastGemv16PackBSize(H, K);
+                panelWh.resize(numDirs);
+                for (int d = 0; d < numDirs; d++)
+                {
+                    panelWh[d].resize(4 * gateSize);
+                    for (int k = 0; k < 4; k++)
+                    {
+                        const Mat Wg = weightBlobs[1].rowRange((4 * d + k) * H, (4 * d + k + 1) * H);
+                        fastGemv16PackB(H, K, Wg.ptr<float>(), Wg.step1(), panelWh[d].data() + k * gateSize);
+                    }
+                }
+            }
+            // Split a step across threads only from 1M multiply-adds; below that the per-step
+            // parallel_for_ costs more than the step.
+            const bool splitSteps = (int64)4 * numHidden * weightBlobs[1].cols >= (1 << 20);
+#else
+            const bool splitSteps = numHidden >= 128;
+#endif
             int chunksPerDir = 1;
-            if (fastGates && batchSize == 1 && numHidden >= 128)
+            if (fastGates && batchSize == 1 && splitSteps)
                 chunksPerDir = std::min(numHidden / 64, std::max(1, std::min(getNumThreads(), 8) / numDirs));
             if (chunksPerDir >= 2)
                 forwardStepParallel(numDirs, chunksPerDir, gatesAll, h0All, c0All, hOutAll, cOut);
@@ -805,6 +860,8 @@ class LSTM2LayerImpl CV_FINAL : public LSTM2Layer
             // Prepack Wx per direction (fp32) so the projection is one batched GEMM; MLAS when available.
             packedWx.clear();
             packedWh.clear();   // packed on demand in forward() for batches > 1
+            engineWx.clear();
+            panelWh.clear();
 #ifdef HAVE_MLAS
             packedWxMlas.clear();
 #endif
@@ -816,9 +873,18 @@ class LSTM2LayerImpl CV_FINAL : public LSTM2Layer
 #ifdef HAVE_MLAS
                 packedWxMlas.resize(numDirs);
 #endif
+                // constant Wx: the engine takes it on AArch64; MLAS stays faster below 128 inputs
+                const bool engine = constWeights && gemmEngineEnabled() && weightBlobs[0].cols >= 128;
+                if (engine)
+                    engineWx.resize(numDirs);
                 for (int d = 0; d < numDirs; d++)
                 {
                     Mat WxDir = weightBlobs[0].rowRange(d * N, (d + 1) * N);
+                    if (engine)
+                    {
+                        engineWx[d].pack(WxDir.ptr<float>(), WxDir.step[0], N, WxDir.cols, true);
+                        continue;
+                    }
 #ifdef HAVE_MLAS
                     const int K = WxDir.cols;   // input size
                     const size_t bytes = gemmOpt.use_rvv ? 0 : mlasSgemmPackBSize(false, true, N, K);

@@ -32,6 +32,8 @@ static const LstmParams testLstmConfigs[] = {
     {1, 1024, 192, 100},
     {1, 64, 192, 100},
     {1, 192, 512, 100},
+    {1, 256, 256, 26},
+    {1, 256, 1024, 26},   // batch 1 above the per-step threading threshold
     {64, 192, 192, 2},
     {64, 1024, 192, 2},
     {64, 64, 192, 2},
