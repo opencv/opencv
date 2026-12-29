@@ -2279,12 +2279,25 @@ TEST_P(Imgproc_WarpLinear_Transparent, infinite_destination)
 }
 
 // A point inside the source does not depend on what the destination held, also on the last row
-// and column, next to infinite source values.
+// and column, next to infinite source values, and at a coordinate just below zero.
 TEST_P(Imgproc_WarpLinear_Transparent, inside_independent_of_destination)
 {
     const int cn = GetParam();
-    const float inf = std::numeric_limits<float>::infinity();
-    for (const Size ssize : {Size(4, 1), Size(1, 4), Size(7, 5)})
+    const float inf = std::numeric_limits<float>::infinity(), big = std::numeric_limits<float>::max();
+    const float backgrounds[] = {0.f, 1000.f, 1e30f, big, -big, inf, std::numeric_limits<float>::quiet_NaN()};
+    auto check = [&](const Mat& src, const Mat& mapx, const Mat& mapy, Mat& expected) {
+        for (const float background : backgrounds)
+        {
+            Mat dst(mapx.size(), CV_32FC(cn));
+            dst.reshape(1).setTo(background);
+            remap(src, dst, mapx, mapy, INTER_LINEAR, BORDER_TRANSPARENT);
+            patchNaNs(dst, -1);
+            if (expected.empty())
+                expected = dst.clone();
+            EXPECT_EQ(0, countNonZero(dst.reshape(1) != expected.reshape(1))) << "background " << background;
+        }
+    };
+    for (const Size ssize : {Size(4, 1), Size(1, 4), Size(7, 5), Size(4, 2)})
     {
         Mat src(ssize, CV_32FC(cn));
         for (int y = 0; y < ssize.height; y++)
@@ -2300,13 +2313,54 @@ TEST_P(Imgproc_WarpLinear_Transparent, inside_independent_of_destination)
                 mapx.at<float>(y, x) = 0.25f*x;
                 mapy.at<float>(y, x) = 0.25f*y;
             }
-        Mat zeros = Mat::zeros(dsize, CV_32FC(cn)), infinite(dsize, CV_32FC(cn));
-        infinite.reshape(1).setTo(inf);
-        remap(src, zeros, mapx, mapy, INTER_LINEAR, BORDER_TRANSPARENT);
-        remap(src, infinite, mapx, mapy, INTER_LINEAR, BORDER_TRANSPARENT);
-        patchNaNs(zeros, -1);
-        patchNaNs(infinite, -1);
-        EXPECT_EQ(0, countNonZero(zeros.reshape(1) != infinite.reshape(1))) << "source " << ssize;
+        Mat expected;
+        check(src, mapx, mapy, expected);
+
+        // one point for a whole batch of pixels and the pixels after it
+        for (const float value : {0.1f, 1e30f, -big, inf})
+        {
+            src.reshape(1).setTo(value);
+            for (const float px : {-1e-9f, 0.f, 1.f, float(ssize.width - 1)})
+                for (const float py : {-1e-9f, 0.f, 1.f, float(ssize.height - 1)})
+                {
+                    if (px > ssize.width - 1 || py > ssize.height - 1)
+                        continue;
+                    SCOPED_TRACE(cv::format("source %dx%d value %g at %g, %g", ssize.width, ssize.height, value, px, py));
+                    const Mat x(3, 19, CV_32F, Scalar(px)), y(3, 19, CV_32F, Scalar(py));
+                    Mat point;
+                    check(src, x, y, point);
+                    // next to Inf, a zero weight gives NaN as inside the source
+                    if (!cvIsInf(value) || (px < 0 && py < 0))
+                        EXPECT_EQ(0, countNonZero(point.reshape(1) != value));
+                }
+        }
+    }
+}
+
+// Images of 32 MiB and more from one source row or column are written around the cache by
+// several threads.
+TEST_P(Imgproc_WarpLinear_Transparent, large_from_one_row_or_column)
+{
+    const int cn = GetParam();
+    const Size dsize(1024, (1 << 25)/(1024*cn*(int)sizeof(float)) + 1);
+    const int threads = getNumThreads();
+    for (const Size ssize : {Size(dsize.width, 1), Size(1, dsize.height)})
+    {
+        Mat src(ssize, CV_32FC(cn));
+        theRNG().fill(src, RNG::UNIFORM, 0, 256);
+        const Matx23d shift(1, 0, 0.25, 0, 1, 0.25);
+        for (const int borderType : {BORDER_REPLICATE, BORDER_CONSTANT, BORDER_TRANSPARENT})
+        {
+            Mat expected(dsize, CV_32FC(cn)), dst(dsize, CV_32FC(cn));
+            expected.reshape(1).setTo(1);
+            dst.reshape(1).setTo(1);
+            setNumThreads(1);
+            warpAffine(src, expected, shift, dsize, INTER_LINEAR | WARP_INVERSE_MAP, borderType);
+            setNumThreads(4);
+            warpAffine(src, dst, shift, dsize, INTER_LINEAR | WARP_INVERSE_MAP, borderType);
+            setNumThreads(threads);
+            EXPECT_EQ(0, cvtest::norm(dst, expected, NORM_INF)) << "source " << ssize << " border " << borderType;
+        }
     }
 }
 
