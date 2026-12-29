@@ -138,7 +138,7 @@ struct RHO_HEST{
      * http://vigna.di.unimi.it/ftp/papers/xorshiftplus.pdf
      *
      * Source roughly as given in
-     * http://en.wikipedia.org/wiki/Xorshift#Xorshift.2B
+     * https://en.wikipedia.org/wiki/Xorshift#Xorshift.2B
      */
 
     virtual inline double fastRandom(void){
@@ -1735,7 +1735,7 @@ static inline unsigned sacCalcIterBound(double   confidence,
     unsigned retVal;
 
     /**
-     * Formula chosen from http://en.wikipedia.org/wiki/RANSAC#The_parameters :
+     * Formula chosen from https://en.wikipedia.org/wiki/RANSAC#The_parameters :
      *
      * \[ k = \frac{\log{(1-confidence)}}{\log{(1-inlierRate**sampleSize)}} \]
      */
@@ -2334,7 +2334,7 @@ static inline float  sacLMGain(const float*  dH,
  *
  * Returns zero if decomposition unsuccessful, and non-zero otherwise.
  *
- * Source: http://en.wikipedia.org/wiki/Cholesky_decomposition#
+ * Source: https://en.wikipedia.org/wiki/Cholesky_decomposition#
  * The_Cholesky.E2.80.93Banachiewicz_and_Cholesky.E2.80.93Crout_algorithms
  */
 
