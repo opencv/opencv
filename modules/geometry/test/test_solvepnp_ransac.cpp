@@ -2344,6 +2344,53 @@ TEST(Calib3d_SolvePnP, regression_30402)
     EXPECT_LE(cvtest::norm(tvec, Mat(tvecGT), NORM_INF), 1e-6);
 }
 
+TEST(Calib3d_SolvePnP, ippe_head_on_nan)
+{
+    // Tags parallel to the image, with the center on the vertical line through the principal point:
+    // a value under a square root is 0 for these poses, and rounding could make it negative.
+    const double L = 0.15;
+    const std::vector<Point3d> objectPoints = {
+        Point3d(-L,  L, 0), Point3d( L,  L, 0), Point3d( L, -L, 0), Point3d(-L, -L, 0)
+    };
+    const Matx33d intrinsics(500, 0, 320,
+                             0, 500, 180,
+                             0, 0, 1);
+    const Matx33d RGT(1, 0, 0,
+                      0, -1, 0,
+                      0, 0, -1);
+
+    for (int half = 10; half <= 80; half += 5)
+    {
+        for (int top = 0; top + 2 * half < 360; top += 10)
+        {
+            const std::vector<Point2d> imagePoints = {
+                Point2d(320 - half, top), Point2d(320 + half, top),
+                Point2d(320 + half, top + 2 * half), Point2d(320 - half, top + 2 * half)
+            };
+            for (SolvePnPMethod method : {SOLVEPNP_IPPE_SQUARE, SOLVEPNP_IPPE})
+            {
+                SCOPED_TRACE(cv::format("half=%d top=%d method=%d", half, top, (int)method));
+                std::vector<Mat> rvecs, tvecs;
+                ASSERT_EQ(2, solvePnPGeneric(objectPoints, imagePoints, intrinsics, noArray(),
+                                             rvecs, tvecs, false, method));
+                for (int i = 0; i < 2; i++)
+                {
+                    ASSERT_TRUE(checkRange(rvecs[i])) << rvecs[i];
+                    ASSERT_TRUE(checkRange(tvecs[i])) << tvecs[i];
+                }
+
+                Mat R;
+                cv::Rodrigues(rvecs[0], R);
+                EXPECT_LE(cvtest::norm(R, RGT, NORM_INF), 1e-6);
+
+                std::vector<Point2d> projected;
+                projectPoints(objectPoints, rvecs[0], tvecs[0], intrinsics, noArray(), projected);
+                EXPECT_LE(cvtest::norm(projected, imagePoints, NORM_INF), 1e-4);
+            }
+        }
+    }
+}
+
 TEST(Calib3d_SolvePnPRansac, regression_27098)
 {
     // Planar target seen at an angle: refining only from the minimal sample model

@@ -478,8 +478,9 @@ void PoseSolver::computeRotations(double j00, double j01, double j10, double j11
     double rtilde10_2 = rtilde10 * rtilde10;
     double rtilde11_2 = rtilde11 * rtilde11;
 
-    double b0 = std::sqrt(-rtilde00_2 - rtilde10_2 + 1);
-    double b1 = std::sqrt(-rtilde01_2 - rtilde11_2 + 1);
+    //rounding can make these values negative when they should be 0
+    double b0 = std::sqrt(std::max(-rtilde00_2 - rtilde10_2 + 1, 0.0));
+    double b1 = std::sqrt(std::max(-rtilde01_2 - rtilde11_2 + 1, 0.0));
     double sp = (-rtilde00 * rtilde01 - rtilde10 * rtilde11);
 
     if (sp < 0)
