@@ -65,6 +65,7 @@ public:
     {
         size_t ninputs = inpShapes.size();
         CV_Assert(ninputs == inputs.size());
+        CV_CheckGE(ninputs, (size_t)1, "Concat2: at least one input is required");
 
         const MatShape& inpShape0 = inpShapes[0];
         int inpDims = inpShape0.dims;

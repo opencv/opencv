@@ -82,7 +82,9 @@ public:
     bool dynamicOutputShapes() const CV_OVERRIDE
     {
         Net::Impl* netimpl_ = getNetImpl(this);
-        return !(netimpl_ && netimpl_->isConstArg(this->inputs[1]));
+        // depth (inputs[1]) is only present on a well-formed OneHot layer; without it
+        // the output shape cannot be inferred statically.
+        return !(netimpl_ && this->inputs.size() > 1 && netimpl_->isConstArg(this->inputs[1]));
     }
 
     bool getMemoryShapes(const std::vector<MatShape>& inputs,
