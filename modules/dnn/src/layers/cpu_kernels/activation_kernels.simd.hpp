@@ -99,33 +99,29 @@ static void activationSigmoid(const void* input, void* output,
     const int vlanes = VTraits<v_float32>::vlanes();
     const size_t step2 = (size_t)vlanes * 2;
 
-    v_float32 one = vx_setall_f32(1.f);
-    v_float32 min_val = vx_setall_f32(-80.f), max_val = vx_setall_f32(88.f);
-
-    // Using identity: 1 / (1 + exp(-x)) == 1 - (1 / (1 + exp(x))).
-    // Clamping x to [-80.f, 88.f] prevents v_exp overflow and subnormal underflow.
+    // Use exp(x) / (1 + exp(x)) to avoid cancellation for negative x.
+    // Sigmoid rounds to 1 above 20. Limit the positive side before exponentiation.
+    const auto sigmoid = [](const v_float32& x) {
+        const v_float32 limit = vx_setall_f32(20.f);
+        const v_float32 bounded = v_select(v_gt(x, limit), limit, x);
+        // Halving the exponent keeps v_exp in range for subnormal results.
+        const v_float32 halfExp = v_exp(v_mul(bounded, vx_setall_f32(0.5f)));
+        const v_float32 e = v_mul(halfExp, halfExp);
+        return v_div(e, v_add(vx_setall_f32(1.f), e));
+    };
     for (; i + step2 <= len; i += step2) {
-        v_float32 x0 = vx_load(inp + i);
-        v_float32 x1 = vx_load(inp + i + vlanes);
-
-        x0 = v_min(v_max(x0, min_val), max_val);
-        x1 = v_min(v_max(x1, min_val), max_val);
-
-        v_float32 y0 = v_sub(one, v_div(one, v_add(one, v_exp(x0))));
-        v_float32 y1 = v_sub(one, v_div(one, v_add(one, v_exp(x1))));
-
+        const v_float32 y0 = sigmoid(vx_load(inp + i));
+        const v_float32 y1 = sigmoid(vx_load(inp + i + vlanes));
         vx_store(out + i, y0);
         vx_store(out + i + vlanes, y1);
     }
-    for (; i + vlanes <= len; i += vlanes) {
-        v_float32 x = vx_load(inp + i);
-        x = v_min(v_max(x, min_val), max_val);
-        vx_store(out + i, v_sub(one, v_div(one, v_add(one, v_exp(x)))));
-    }
+    for (; i + vlanes <= len; i += vlanes)
+        vx_store(out + i, sigmoid(vx_load(inp + i)));
 #endif
     for (; i < len; i++) {
-        float x = inp[i];
-        out[i] = 1.f / (1.f + expf(-x));
+        const float x = inp[i];
+        const float e = expf(-std::abs(x));
+        out[i] = (x < 0.f ? e : 1.f) / (1.f + e);
     }
 }
 

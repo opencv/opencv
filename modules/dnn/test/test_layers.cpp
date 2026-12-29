@@ -4741,6 +4741,23 @@ TEST(Layer_Test_GeluApprox, NoNaN_LargeInput)
     EXPECT_NEAR(out.ptr<float>()[4], 0.f, 1e-6f);
 }
 
+TEST(Layer_Test_Sigmoid, NegativeTail)
+{
+    Ptr<Layer> layer = SigmoidLayer::create(LayerParams());
+    Mat x(1, 133, CV_32F, Scalar(-20.f));
+    x.at<float>(1) = -80.f;
+    x.at<float>(2) = 120.f;
+    x.at<float>(3) = 0.f;
+    std::vector<Mat> inputs{x}, outputs;
+    runLayer(layer, inputs, outputs);
+
+    for (int i : {0, 1, 2, 3, 128, 132})
+    {
+        const double expected = 1.0 / (1.0 + std::exp(-static_cast<double>(x.at<float>(i))));
+        EXPECT_NEAR(expected, outputs[0].at<float>(i), expected * 1e-5) << i;
+    }
+}
+
 TEST(Layer_Test_TanH, NoNaN_LargeInput)
 {
     LayerParams lp;
