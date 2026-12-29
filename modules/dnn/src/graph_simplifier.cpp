@@ -9,7 +9,6 @@
 
 #include "graph_simplifier.hpp"
 
-#include <queue>
 
 namespace cv { namespace dnn {
 
@@ -80,136 +79,136 @@ bool Subgraph::match(const Ptr<ImportGraphWrapper>& net, int nodeId,
                      std::vector<int>& matchedNodesIds)
 {
     matchedNodesIds.clear();
+    matchedTensorNames.clear();
 
-    // Collection of all matchings states across branching.
-    // If there is no commutative ops in the subgraph - there would be just a single map.
-    std::vector<std::shared_ptr<std::map<int, int>>> matchCandidates;
-    matchCandidates.push_back(makePtr<std::map<int, int>>());
+    const Ptr<ImportNodeWrapper> rootNode = net->getNode(nodeId);
+    if (!nodes.back().empty() &&
+        (rootNode->getType() != nodes.back() || rootNode->getNumInputs() != inputs.back().size()))
+        return false;
 
-    struct State
+    struct Matcher
     {
-        int nodeToMatch;
-        int targetNodeId;
-        // Every state refers to current matchings pairs as well as
-        // matchings from parent branches produced by commutative ops.
-        std::vector<std::shared_ptr<std::map<int, int>>> matchings;
+        const Ptr<ImportGraphWrapper>& net;
+        const std::vector<std::string>& nodes;
+        const std::vector<std::vector<int>>& inputs;
 
-        // When we register a matching pair we should register it in every parent branch.
-        // This is actual for branching in case of commutative ops only.
-        void addMatch(std::pair<int, int> match)
+        struct Binding
         {
-            for (auto& m : matchings)
-                m->insert(match);
+            int nodeId = -1;
+            std::string tensorName;
+        };
+        std::vector<Binding> bindings;
+        std::vector<int> bound;
+
+        Matcher(const Ptr<ImportGraphWrapper>& net_,
+                const std::vector<std::string>& nodes_,
+                const std::vector<std::vector<int>>& inputs_)
+            : net(net_), nodes(nodes_), inputs(inputs_), bindings(nodes_.size())
+        {
+            bound.reserve(nodes.size());
+        }
+
+        bool matchInputs(int targetId, const Ptr<ImportNodeWrapper>& node, bool reversed)
+        {
+            const size_t checkpoint = bound.size();
+            const std::vector<int>& inputNodes = inputs[targetId];
+            bool matched = true;
+            for (int i = 0; i < inputNodes.size(); ++i)
+            {
+                const int inp = reversed ? 1 - i : i;
+                const int targetInput = inputNodes[i];
+                const std::string name = node->getInputName(inp);
+                Binding& binding = bindings[targetInput];
+                if (binding.nodeId >= 0)
+                {
+                    // The same pattern input must refer to the same tensor,
+                    // not merely to an output of the same producer node.
+                    if (binding.tensorName != name)
+                    {
+                        matched = false;
+                        break;
+                    }
+                }
+                else
+                {
+                    int producer = Subgraph::getInputNodeId(net, node, inp);
+                    if (producer < 0)
+                    {
+                        matched = false;
+                        break;
+                    }
+                    binding.nodeId = producer;
+                    binding.tensorName = name;
+                    bound.push_back(targetInput);
+                }
+            }
+
+            if (matched && matchNode(targetId - 1))
+                return true;
+
+            // A failed permutation must not leave bindings in another branch.
+            while (bound.size() > checkpoint)
+            {
+                bindings[bound.back()] = Binding();
+                bound.pop_back();
+            }
+            return false;
+        }
+
+        bool matchNode(int targetId)
+        {
+            if (targetId < 0)
+                return true;
+            const int nodeId = bindings[targetId].nodeId;
+            if (nodeId < 0)
+                return false;
+            if (nodes[targetId].empty())
+                return matchNode(targetId - 1);
+
+            const Ptr<ImportNodeWrapper> node = net->getNode(nodeId);
+            if (node->getType() != nodes[targetId] || node->getNumInputs() != inputs[targetId].size())
+                return false;
+
+            const bool commutative = net->isCommutativeOp(node->getType());
+            if (commutative && inputs[targetId].size() != 2)
+                CV_Error(Error::StsNotImplemented, "Commutative op fusion with more than 2 inputs");
+
+            if (matchInputs(targetId, node, false))
+                return true;
+
+            return commutative && inputs[targetId][0] != inputs[targetId][1] &&
+                   node->getInputName(0) != node->getInputName(1) &&
+                   matchInputs(targetId, node, true);
         }
     };
 
-    std::queue<State> states;
-    states.push({nodeId, (int)nodes.size() - 1, matchCandidates});
+    // Pattern input indices precede their consumers. Walk in reverse order
+    // so every use has to agree on a binding before that node is processed.
+    Matcher matcher(net, nodes, inputs);
+    matcher.bindings.back().nodeId = nodeId;
+    if (!matcher.matchNode(static_cast<int>(nodes.size()) - 1))
+        return false;
 
-    while (!states.empty())
+    matchedNodesIds.reserve(nodes.size());
+    matchedTensorNames.reserve(nodes.size());
+    for (const auto& binding : matcher.bindings)
     {
-        auto state = states.front();
-        states.pop();
-        int nodeToMatch = state.nodeToMatch;
-        int targetNodeId = state.targetNodeId;
-        auto matchings = state.matchings.back();
-
-        if (matchings->find(targetNodeId) != matchings->end())
-            continue;
-
-        // Empty placeholder matches with any input type
-        if (nodes[targetNodeId].empty()) {
-            state.addMatch({targetNodeId, nodeToMatch});
-            continue;
-        }
-
-        const Ptr<ImportNodeWrapper> node = net->getNode(nodeToMatch);
-        if (node->getType() != nodes[targetNodeId])
-            continue;
-
-        std::vector<int>& inputNodes = inputs[targetNodeId];
-        if (inputNodes.size() != node->getNumInputs())
-            continue;
-
-        state.addMatch({targetNodeId, nodeToMatch});
-
-        bool isCommutative = net->isCommutativeOp(node->getType());
-        if (isCommutative)
-        {
-            if (inputNodes.size() != 2)
-                CV_Error(Error::StsNotImplemented, "Commutative op fusion with more than 2 inputs");
-
-            int inp0 = getInputNodeId(net, node, 0);
-            int inp1 = getInputNodeId(net, node, 1);
-            auto newMatchings = makePtr<std::map<int, int>>(*matchings);
-            matchCandidates.push_back(newMatchings);
-            state.matchings.push_back(newMatchings);
-            if (inp0 >= 0)
-                states.push({inp0, inputNodes[0], state.matchings});
-            if (inp1 >= 0)
-                states.push({inp1, inputNodes[1], state.matchings});
-            state.matchings.pop_back();
-
-            newMatchings = makePtr<std::map<int, int>>(*matchings);
-            matchCandidates.push_back(newMatchings);
-            state.matchings.push_back(newMatchings);
-            if (inp0 >= 0)
-                states.push({inp0, inputNodes[1], state.matchings});
-            if (inp1 >= 0)
-                states.push({inp1, inputNodes[0], state.matchings});
-            state.matchings.pop_back();
-        }
-        else
-        {
-            for (int j = 0; j < inputNodes.size(); ++j)
-            {
-                nodeId = getInputNodeId(net, node, j);
-                if (nodeId < 0)
-                    continue;
-                states.push({nodeId, inputNodes[j], state.matchings});
-            }
-        }
+        matchedNodesIds.push_back(binding.nodeId);
+        matchedTensorNames.push_back(binding.tensorName);
     }
-    for (auto& matchings : matchCandidates)
-    {
-        if (matchings->size() != nodes.size())
-            continue;
-        matchedNodesIds.resize(matchings->size());
-        for (int i = 0; i < matchings->size(); ++i)
-        {
-            CV_Assert(matchings->find(i) != matchings->end());
-            matchedNodesIds[i] = matchings->at(i);
-        }
-        return true;
-    }
-    return false;
+    return true;
 }
 
 void Subgraph::replace(const Ptr<ImportGraphWrapper>& net, const std::vector<int>& matchedNodesIds)
 {
-    // Extract names of input nodes.
+    // Reuse the tensor names from the successful match, including the
+    // selected order of commutative inputs and the producer's output port.
+    CV_Assert(matchedTensorNames.size() == matchedNodesIds.size());
     std::vector<std::string> inputsNames(fusedNodeInputs.size());
     for (int i = 0; i < fusedNodeInputs.size(); ++i)
     {
-        std::string inpName;
-        // Find input node name looking at inputs of fused nodes.
-        for (int j = 0; j < matchedNodesIds.size() && inpName.empty(); ++j)
-        {
-            Ptr<ImportNodeWrapper> node = net->getNode(matchedNodesIds[j]);
-            std::vector<int>& inpIndices = inputs[j];
-
-            CV_Assert(inpIndices.empty() || node->getNumInputs() == inpIndices.size());
-            for (int k = 0; k < inpIndices.size(); ++k)
-            {
-                if (inpIndices[k] == fusedNodeInputs[i])
-                {
-                    inpName = node->getInputName(k);
-                    break;
-                }
-            }
-        }
-        CV_Assert(!inpName.empty());
-        inputsNames[i] = inpName;
+        inputsNames[i] = matchedTensorNames[fusedNodeInputs[i]];
+        CV_Assert(!inputsNames[i].empty());
     }
 
     Ptr<ImportNodeWrapper> node = net->getNode(matchedNodesIds.back());

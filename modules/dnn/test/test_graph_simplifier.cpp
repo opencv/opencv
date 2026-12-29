@@ -100,6 +100,41 @@ TEST_F(Test_Graph_Simplifier, HardSwishSubgraph) {
     test_conformance("test_hardswish_expanded", "HardSwish");
 }
 
+// ONNX opset 17: c * HardSigmoid(x) is not HardSwish(x).
+// Two outputs of a Split are also distinct tensors, despite sharing a producer.
+TEST_F(Test_Graph_Simplifier, HardSwishRequiresSameTensor)
+{
+    const std::string model = findDataFile("dnn/onnx/models/hardswish_tensor_identity.onnx", required);
+    Net net = readNetFromONNX(model, ENGINE_OPENCV);
+    float xData[] = {-3.f, -1.f, 0.f, 2.f};
+    float cData[] = {10.f, 8.f, 6.f, -4.f};
+    float pairData[] = {-3.f, -1.f, 0.f, 2.f, 10.f, 8.f, 6.f, -4.f};
+    const Mat x(1, 4, CV_32F, xData);
+    const Mat c(1, 4, CV_32F, cData);
+    const Mat pair(1, 8, CV_32F, pairData);
+    net.setInput(x, "x");
+    net.setInput(c, "c");
+    net.setInput(pair, "pair");
+
+    const std::vector<std::string> names = {"different", "same", "split_different", "split_same"};
+    std::vector<Mat> outputs;
+    net.forward(outputs, names);
+    ASSERT_EQ(outputs.size(), names.size());
+    float gateData[] = {0.f, 1.f / 3.f, 0.5f, 5.f / 6.f};
+    const Mat gate(1, 4, CV_32F, gateData);
+    const Mat different = c.mul(gate);
+    const Mat same = x.mul(gate);
+    EXPECT_LE(cv::norm(outputs[0], different, NORM_INF), 1e-5);
+    EXPECT_LE(cv::norm(outputs[1], same, NORM_INF), 1e-5);
+    EXPECT_LE(cv::norm(outputs[2], different, NORM_INF), 1e-5);
+    EXPECT_LE(cv::norm(outputs[3], same, NORM_INF), 1e-5);
+
+    std::vector<std::string> layers;
+    net.getLayerTypes(layers);
+    EXPECT_NE(std::find(layers.begin(), layers.end(), "HardSwish"), layers.end());
+    EXPECT_NE(std::find(layers.begin(), layers.end(), "HardSigmoid"), layers.end());
+}
+
 TEST_F(Test_Graph_Simplifier, CeluSubgraph) {
     test_conformance("test_celu_expanded", "Celu");
 }
