@@ -72,7 +72,7 @@ const string target_keys = format(
     "cuda: CUDA, "
     "cuda_fp16: CUDA fp16 (half-float preprocess) }");
 
-string keys = param_keys + backend_keys + target_keys;
+string keys = param_keys + backend_keys + target_keys + engine_keys;
 
 
 struct MatComparator
@@ -258,16 +258,18 @@ int main(int argc, char **argv)
     int fontSize = 50;
     int fontWeight = 500;
 
-    EngineType engine = ENGINE_OPENCV;
-    Net reidNet = readNetFromONNX(modelPath, engine);
-    reidNet.setPreferableBackend(getBackendID(backend));
-    reidNet.setPreferableTarget(getTargetID(target));
+    int engineId = getEngineID(parser.get<String>("engine"));
+    int backendId = getBackendID(backend);
+    int targetId = getTargetID(target);
+    Net reidNet = readNetFromONNX(modelPath, engineId);
+    reidNet.setPreferableBackend(backendId);
+    reidNet.setPreferableTarget(targetId);
 
     if(yoloPath.empty()){
         cout<<"[ERROR] Please pass path to yolov8.onnx model file using --yolo_model."<<endl;
         return -1;
     }
-    Net net = readNetFromONNX(yoloPath, engine);
+    Net net = readNetFromONNX(yoloPath, engineId);
 
     FontFace fontFace("sans");
 
@@ -333,6 +335,7 @@ int main(int argc, char **argv)
     Mat frame;
     vector<Mat> queryFeatures;
     extractFeatures(queryImages, reidNet, queryFeatures);
+    printBackendInfo(reidNet);
 
     vector<Mat> detectedImages;
     vector<Mat> galleryFeatures;

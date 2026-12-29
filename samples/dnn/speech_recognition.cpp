@@ -10,6 +10,7 @@
 #include <cmath>
 #include <random>
 #include <numeric>
+#include "common.hpp"
 using namespace cv;
 using namespace std;
 
@@ -512,15 +513,11 @@ int main(int argc, char** argv)
         "{show_spectrogram s | false                    | Show a spectrogram of the input audio: true / false / 1 / 0 }"
         "{model m            | jasper.onnx              | Path to the onnx file of Jasper. You can download the converted onnx model "
                                                           "from https://drive.google.com/drive/folders/1wLtxyao4ItAg8tt4Sb63zt6qXzhcQoR6?usp=sharing}"
-        "{backend b          | dnn::DNN_BACKEND_DEFAULT | Select a computation backend: "
-                                                          "dnn::DNN_BACKEND_DEFAULT, "
-                                                          "dnn::DNN_BACKEND_INFERENCE_ENGINE, "
-                                                          "dnn::DNN_BACKEND_OPENCV }"
-        "{target t           | dnn::DNN_TARGET_CPU      | Select a target device: "
-                                                          "dnn::DNN_TARGET_CPU, "
-                                                          "dnn::DNN_TARGET_OPENCL, "
-                                                          "dnn::DNN_TARGET_OPENCL_FP16 }"
-        ;
+        "{backend b          | 0                        | Select a computation backend: "
+                                                          "0: default, 2: OpenVINO, 3: OpenCV }"
+        "{target t           | 0                        | Select a target device: "
+                                                          "0: CPU, 1: OpenCL, 2: OpenCL FP16 }"
+        + engine_keys;
     CommandLineParser parser(argc, argv, keys);
     if (parser.has("help"))
     {
@@ -529,9 +526,18 @@ int main(int argc, char** argv)
     }
 
     // Load Network
-    dnn::Net net = dnn::readNetFromONNX(parser.get<std::string>("model"));
-    net.setPreferableBackend(parser.get<int>("backend"));
-    net.setPreferableTarget(parser.get<int>("target"));
+    String engine = parser.get<String>("engine");
+    int backendId = parser.get<int>("backend");
+    int targetId = parser.get<int>("target");
+    String model = parser.get<String>("model");
+    if (!parser.check())
+    {
+        parser.printErrors();
+        return -1;
+    }
+    dnn::Net net = dnn::readNetFromONNX(model, getEngineID(engine));
+    net.setPreferableBackend(backendId);
+    net.setPreferableTarget(targetId);
 
     // Get audio
     vector<double>inputAudio = {};
@@ -578,6 +584,7 @@ int main(int argc, char** argv)
 
     Decoder decoder;
     string prediction = predict(calculated_features, net, decoder);
+    printBackendInfo(net);
     for( auto &transcript: prediction)
     {
         cout << transcript;

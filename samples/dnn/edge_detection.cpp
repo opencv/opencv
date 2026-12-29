@@ -29,10 +29,10 @@ static void applyCanny(const Mat& image, Mat& result) {
 }
 
 // Load Model
-static void loadModel(const string modelPath, String backend, String target, Net &net, EngineType engine){
-    net = readNetFromONNX(modelPath, engine);
-    net.setPreferableBackend(getBackendID(backend));
-    net.setPreferableTarget(getTargetID(target));
+static void loadModel(const string modelPath, int backendId, int targetId, Net &net, int engineId){
+    net = readNetFromONNX(modelPath, engineId);
+    net.setPreferableBackend(backendId);
+    net.setPreferableTarget(targetId);
 }
 
 static void setupCannyWindow(){
@@ -124,7 +124,7 @@ int main(int argc, char** argv) {
                               "cuda_fp16: CUDA fp16 (half-float preprocess) }");
 
 
-    string keys = param_keys + backend_keys + target_keys;
+    string keys = param_keys + backend_keys + target_keys + engine_keys;
 
     CommandLineParser parser(argc, argv, keys);
     if (parser.has("help"))
@@ -159,7 +159,9 @@ int main(int argc, char** argv) {
     string method = parser.get<String>("method");
     String sha1 = parser.get<String>("sha1");
     string model = findModel(parser.get<String>("model"), sha1);
-    EngineType engine = ENGINE_OPENCV;
+    int engineId = getEngineID(parser.get<String>("engine"));
+    int backendId = getBackendID(backend);
+    int targetId = getTargetID(target);
     parser.about(about);
 
     VideoCapture cap;
@@ -185,13 +187,14 @@ int main(int argc, char** argv) {
     }
 
     if (method == "dexined") {
-        loadModel(model, backend, target, net, engine);
+        loadModel(model, backendId, targetId, net, engineId);
     }
     else{
         Mat dummy = Mat::zeros(512, 512, CV_8UC3);
         setupCannyWindow();
     }
     cout<<"To switch between canny and dexined press space bar."<<endl;
+    bool backendReported = false;
     for (;;){
         cap >> image;
         if (image.empty())
@@ -210,6 +213,11 @@ int main(int argc, char** argv) {
             Mat blob = blobFromImage(blurred, scale, Size(width, height), mean, swapRB, false, CV_32F);
             net.setInput(blob);
             applyDexined(net, image, result);
+            if (!backendReported)
+            {
+                printBackendInfo(net);
+                backendReported = true;
+            }
         }
         else if (method == "canny")
         {
@@ -224,7 +232,7 @@ int main(int argc, char** argv) {
             if (!model.empty()){
                 method = "dexined";
                 if (net.empty())
-                    loadModel(model, backend, target, net, engine);
+                    loadModel(model, backendId, targetId, net, engineId);
                 destroyWindow("Output");
                 namedWindow("Input", WINDOW_AUTOSIZE);
                 namedWindow("Output", WINDOW_AUTOSIZE);

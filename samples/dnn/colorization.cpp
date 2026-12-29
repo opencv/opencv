@@ -52,7 +52,13 @@ int main(int argc, char** argv) {
         cv::dnn::DNN_TARGET_MYRIAD, cv::dnn::DNN_TARGET_VULKAN, cv::dnn::DNN_TARGET_CUDA,
         cv::dnn::DNN_TARGET_CUDA_FP16);
 
-    const string keys = param_keys + backend_keys + target_keys;
+    const string colorization_engine_keys = format(
+        "{ engine | %d | Choose one of DNN engines: "
+                        "%d: auto (by default), "
+                        "%d: OpenCV DNN engine, "
+                        "%d: ONNX Runtime }",
+        cv::dnn::ENGINE_AUTO, cv::dnn::ENGINE_AUTO, cv::dnn::ENGINE_OPENCV, cv::dnn::ENGINE_ORT);
+    const string keys = param_keys + backend_keys + target_keys + colorization_engine_keys;
     CommandLineParser parser(argc, argv, keys);
     parser.about(about);
 
@@ -83,8 +89,8 @@ int main(int argc, char** argv) {
     resize(imgL, imgLResized, Size(256, 256), 0, 0, INTER_CUBIC);
 
     // Prepare the model
-    EngineType engine = ENGINE_OPENCV;
-    dnn::Net net = dnn::readNetFromONNX(onnxModelPath, engine);
+    int engineId = parser.get<int>("engine");
+    dnn::Net net = dnn::readNetFromONNX(onnxModelPath, engineId);
     net.setPreferableBackend(backendId);
     net.setPreferableTarget(targetId);
     //! [Read and initialize network]
@@ -96,6 +102,7 @@ int main(int argc, char** argv) {
 
     // Run inference
     Mat result = net.forward();
+    printBackendInfo(net);
     Size siz(result.size[2], result.size[3]);
     Mat a(siz, CV_32F, result.ptr(0,0));
     Mat b(siz, CV_32F, result.ptr(0,1));
