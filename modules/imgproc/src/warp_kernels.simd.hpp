@@ -7766,115 +7766,6 @@ CV_ALWAYS_INLINE void warpLinearPixel(const T *const *taps, T *dst, int cn, floa
 #define CV_WARP_INLINE_LAMBDA
 #endif
 
-#if defined __GNUC__
-#define CV_WARP_NOINLINE __attribute__((noinline))
-#elif defined _MSC_VER
-#define CV_WARP_NOINLINE __declspec(noinline)
-#else
-#define CV_WARP_NOINLINE
-#endif
-
-// The taps of a transparent warp outside the source are the destination pixel itself. At a zero
-// weight it must not be seen: the value would depend on it, as dst + 1*(src - dst) rounds and may
-// overflow, and 0*Inf is NaN. Such a tap is replaced by the source tap next to it, or at the weight
-// one by zeros, so that 0 + 1*(src - 0) is exactly the source. Returns whether the destination is
-// still a tap, i.e. the point is outside.
-static inline bool warpDropUnusedTaps(const float **taps, const float *dst, float alpha, float beta)
-{
-    static const float zeros[CV_CN_MAX] = {};
-    if (beta == 0.f && taps[2] == dst && taps[3] == dst) {
-        taps[2] = taps[0];
-        taps[3] = taps[1];
-    } else if (beta == 1.f && taps[0] == dst && taps[1] == dst) {
-        taps[0] = taps[1] = zeros;
-    }
-    for (int row = 0; row < 4; row += 2) {
-        if (alpha == 0.f && taps[row + 1] == dst) {
-            taps[row + 1] = taps[row];
-        } else if (alpha == 1.f && taps[row] == dst) {
-            taps[row] = zeros;
-        }
-    }
-    return taps[0] == dst || taps[1] == dst || taps[2] == dst || taps[3] == dst;
-}
-
-#if (CV_SIMD || CV_SIMD_SCALABLE)
-// len is a multiple of the register width.
-CV_ALWAYS_INLINE bool warpAllFinite(const float *values, int len)
-{
-    // Inf*0 and NaN*0 are NaN: one operation per register, and one compare at the end. Along
-    // an edge this runs for every batch, and a compare per register costs more.
-    const int vlanes = VTraits<v_float32>::vlanes();
-    const v_float32 zero = vx_setzero_f32();
-    v_float32 s0 = zero, s1 = zero, s2 = zero, s3 = zero;
-    int i = 0;
-    for (; i <= len - 4*vlanes; i += 4*vlanes) {
-        s0 = v_fma(vx_load(values + i), zero, s0);
-        s1 = v_fma(vx_load(values + i + vlanes), zero, s1);
-        s2 = v_fma(vx_load(values + i + 2*vlanes), zero, s2);
-        s3 = v_fma(vx_load(values + i + 3*vlanes), zero, s3);
-    }
-    for (; i < len; i += vlanes) {
-        s0 = v_fma(vx_load(values + i), zero, s0);
-    }
-    s0 = v_add(v_add(s0, s1), v_add(s2, s3));
-    return v_check_all(v_eq(s0, s0));
-}
-
-// Whether a weight of a batch is 0 or 1, at which a tap may have no part in the result.
-CV_ALWAYS_INLINE bool warpHasUnitWeight(const v_float32 &alpha0, const v_float32 &alpha1,
-                                        const v_float32 &beta0, const v_float32 &beta1)
-{
-    const v_float32 zero = vx_setzero_f32(), one = vx_setall_f32(1.f);
-    auto unit = [&](const v_float32 &w) { return v_or(v_eq(w, zero), v_eq(w, one)); };
-    return v_check_any(v_or(v_or(unit(alpha0), unit(alpha1)), v_or(unit(beta0), unit(beta1))));
-}
-
-// A batch of a transparent warp of float pixels near the edge of the source or outside it,
-// whose destination holds non-finite values. Out of line: inlined it slows down the batches
-// inside the source.
-static CV_WARP_NOINLINE void warpLinearTransparent(const float *src, size_t srcstep, int srcrows, int srccols,
-                                                   float *dst, int cn, int count, const int *ix, const int *iy,
-                                                   const float *alpha, const float *beta)
-{
-    for (int i = 0; i < count; i++, dst += cn) {
-        const float *taps[4];
-        for (int k = 0; k < 4; k++) {
-            // unsigned: a coordinate may be INT_MAX
-            const unsigned px = (unsigned)ix[i] + (k & 1), py = (unsigned)iy[i] + (k >> 1);
-            const bool inside = px < (unsigned)srccols && py < (unsigned)srcrows;
-            taps[k] = inside ? src + py*srcstep + px*(size_t)cn : dst;
-        }
-        // an outside point keeps the infinite and NaN values of the destination
-        float kept[CV_CN_MAX];
-        int kept_at[CV_CN_MAX], kept_count = 0;
-        if (warpDropUnusedTaps(taps, dst, alpha[i], beta[i])) {
-            for (int c = 0; c < cn; c++) {
-                if (!std::isfinite(dst[c])) {
-                    kept[kept_count] = dst[c];
-                    kept_at[kept_count++] = c;
-                }
-            }
-        }
-        if (cn > 4) {
-            warpLinearPixel(taps, dst, cn, alpha[i], beta[i]);
-        } else {
-            // warpLinearPixel takes more than 4 channels: pad the pixel of 2 to 5
-            float pixel[5][5] = {};
-            for (int k = 0; k < 4; k++) {
-                memcpy(pixel[k], taps[k], 2*sizeof(float));
-                taps[k] = pixel[k];
-            }
-            warpLinearPixel(taps, pixel[4], 5, alpha[i], beta[i]);
-            memcpy(dst, pixel[4], 2*sizeof(float));
-        }
-        for (int k = 0; k < kept_count; k++) {
-            dst[kept_at[k]] = kept[k];
-        }
-    }
-}
-#endif
-
 // Whether a destination row stays on about the same source rows, as under a translation or a
 // scale: checked at 5 points of the first, middle and last row.
 static inline bool warpRowsAreFlat(int dstrows, int dstcols, const float M[9], int M_rows, const float *map1,
@@ -7901,11 +7792,10 @@ static inline bool warpRowsAreFlat(int dstrows, int dstcols, const float M[9], i
 // 2 channels or more than 4. Computes the source coordinates and interpolates with the
 // same operations as the C1/C3/C4 kernels above, so that a channel gets the same value
 // in every layout. BORDER_REPLICATE has its own instantiation: clamping the coordinates in the
-// shared one makes the compiler slow down the pixel loop of every other border. So does the
-// same for keep_outside, a BORDER_TRANSPARENT warp of float pixels. 2 channels have their own
-// instantiations too: in a shared one their code makes the compiler slow down the other counts.
+// shared one makes the compiler slow down the pixel loop of every other border. 2 channels
+// have their own instantiations too: in a shared one their code makes the compiler slow down the other counts.
 // The same for shared_taps, float32 pixels of 32 and more channels from one source row or column.
-template<bool replicate, typename T, bool keep_outside, bool two_channels, bool shared_taps = false>
+template<bool replicate, typename T, bool two_channels, bool shared_taps = false>
 void warpLinearGeneric(const T *src, size_t srcstep, int srcrows, int srccols,
                        T *dst, size_t dststep, int dstrows, int dstcols, int cn,
                        int border_type, const double border_value[4], const double *dM, int M_rows,
@@ -8073,22 +7963,6 @@ void warpLinearGeneric(const T *src, size_t srcstep, int srcrows, int srccols,
                 }
             }
 
-            if constexpr (keep_outside) {
-                // only a destination that holds a non-finite value needs its pixels one by one
-                T *const batch = dstptr + x*(size_t)channels;
-                if (!inner && !warpAllFinite(batch, uf*channels)) {
-                    // arrays, as passing the vectors by reference slows the inner batches down
-                    float alpha[max_uf], beta[max_uf];
-                    vx_store(alpha, src_x0);
-                    vx_store(alpha + vlanes_32, src_x1);
-                    vx_store(beta, src_y0);
-                    vx_store(beta + vlanes_32, src_y1);
-                    warpLinearTransparent(from, from_step, from_rows, from_cols, batch,
-                                          channels, uf, src_ix, src_iy, alpha, beta);
-                    return;
-                }
-            }
-
             const T *taps[4];
             if constexpr (two_channels) {
                 // load the taps, then interpolate all pixels of the batch at once
@@ -8099,8 +7973,7 @@ void warpLinearGeneric(const T *src, size_t srcstep, int srcrows, int srccols,
                     vx_store(ofs + vlanes_32, v_add(v_mul(src_iy1, vstep), v_add(src_ix1, src_ix1)));
                     warpInnerPairs(from, from_step, ofs, src_x0, src_x1, src_y0, src_y1, dstptr + x*2);
 #if CV_SIMD
-                } else if (int_offsets && (replicate || skip_outside) &&
-                           !(keep_outside && warpHasUnitWeight(src_x0, src_x1, src_y0, src_y1))) {
+                } else if (int_offsets && (replicate || skip_outside)) {
                     const v_int32 batch_ix[] = {src_ix0, src_ix1}, batch_iy[] = {src_iy0, src_iy1};
                     const v_float32 alphas[] = {src_x0, src_x1}, betas[] = {src_y0, src_y1};
                     warpEdgePairs<replicate>(from, static_cast<int>(from_step), from_cols, from_rows, batch_ix, batch_iy,
@@ -8110,18 +7983,8 @@ void warpLinearGeneric(const T *src, size_t srcstep, int srcrows, int srccols,
                 } else {
                     // gather the taps of every pixel into two rows that hold them as the source does
                     T pixels[2][max_uf*4];
-                    float alpha[max_uf], beta[max_uf];
-                    if constexpr (keep_outside) {
-                        vx_store(alpha, src_x0);
-                        vx_store(alpha + vlanes_32, src_x1);
-                        vx_store(beta, src_y0);
-                        vx_store(beta + vlanes_32, src_y1);
-                    }
                     for (int i = 0; i < uf; i++) {
                         fetch(src_ix[i], src_iy[i], dstptr + (x + i)*2, taps);
-                        if constexpr (keep_outside) {
-                            warpDropUnusedTaps(taps, dstptr + (x + i)*2, alpha[i], beta[i]);
-                        }
                         ofs[i] = 4*i;
                         for (int k = 0; k < 4; k++) {
                             memcpy(pixels[k >> 1] + i*4 + (k & 1)*2, taps[k], 2*sizeof(T));
@@ -8144,9 +8007,6 @@ void warpLinearGeneric(const T *src, size_t srcstep, int srcrows, int srccols,
                             fetchInner(src_ix[i], src_iy[i], taps);
                         } else {
                             fetch(src_ix[i], src_iy[i], dstpix, taps);
-                            if constexpr (keep_outside) {
-                                warpDropUnusedTaps(taps, dstpix, alpha[i], beta[i]);
-                            }
                         }
                         warpPrefetchDst(dstpix, channels*sizeof(T));
                         warpLinearPixel<shared_taps>(taps, dstpix, channels, alpha[i], beta[i], stream);
@@ -8173,16 +8033,7 @@ void warpLinearGeneric(const T *src, size_t srcstep, int srcrows, int srccols,
             }
             const T *taps[4];
             fetch(ix, iy, dstpix, taps);
-            bool keep = false;
-            if constexpr (keep_outside) {
-                keep = warpDropUnusedTaps(taps, dstpix, sx, sy);
-            }
             for (int c = 0; c < channels; c++) {
-                if constexpr (keep_outside) {
-                    if (keep && !std::isfinite(dstpix[c])) {
-                        continue;
-                    }
-                }
                 WT p00 = taps[0][c], p01 = taps[1][c], p10 = taps[2][c], p11 = taps[3][c];
                 float v0 = p00 + sx*(p01 - p00);
                 float v1 = p10 + sx*(p11 - p10);
@@ -8332,17 +8183,12 @@ void warpLinearInvoker_generic(int src_type, const uint8_t *src_data, size_t src
     auto run = [&](auto *src, auto *dst) {
         using T = std::remove_pointer_t<decltype(dst)>;
         auto *kernel = border_type == BORDER_REPLICATE
-            ? (cn == 2 ? warpLinearGeneric<true, T, false, true> : warpLinearGeneric<true, T, false, false>)
-            : (cn == 2 ? warpLinearGeneric<false, T, false, true> : warpLinearGeneric<false, T, false, false>);
-        // integer pixels are kept exactly by the interpolation
+            ? (cn == 2 ? warpLinearGeneric<true, T, true> : warpLinearGeneric<true, T, false>)
+            : (cn == 2 ? warpLinearGeneric<false, T, true> : warpLinearGeneric<false, T, false>);
         if constexpr (std::is_same<T, float>::value) {
-            if (border_type == BORDER_TRANSPARENT) {
-                kernel = cn == 2 ? warpLinearGeneric<false, T, true, true> : warpLinearGeneric<false, T, true, false>;
-            }
             if (cn >= 32 && (src_rows == 1 || src_cols == 1)) {
-                kernel = border_type == BORDER_REPLICATE ? warpLinearGeneric<true, T, false, false, true>
-                       : border_type == BORDER_TRANSPARENT ? warpLinearGeneric<false, T, true, false, true>
-                       : warpLinearGeneric<false, T, false, false, true>;
+                kernel = border_type == BORDER_REPLICATE ? warpLinearGeneric<true, T, false, true>
+                                                         : warpLinearGeneric<false, T, false, true>;
             }
         }
         kernel(src, src_step/sizeof(T), src_rows, src_cols, dst, dst_step/sizeof(T), dst_rows, dst_cols, cn,

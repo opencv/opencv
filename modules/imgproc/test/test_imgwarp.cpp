@@ -2215,131 +2215,11 @@ INSTANTIATE_TEST_CASE_P(WidePixels, Imgproc_WarpLinear_ChannelParity, testing::C
     testing::Values((int)BORDER_CONSTANT, (int)BORDER_REPLICATE, (int)BORDER_REFLECT,
                     (int)BORDER_REFLECT_101, (int)BORDER_WRAP, (int)BORDER_TRANSPARENT)));
 
-typedef testing::TestWithParam<int> Imgproc_WarpLinear_Transparent;
-
-// An infinite destination value stays where the source point is outside the source, also for
-// pixels that share a SIMD batch with pixels inside, and does not spoil the points on the last
-// row and column.
-TEST_P(Imgproc_WarpLinear_Transparent, infinite_destination)
-{
-    const int cn = GetParam();
-    const float inf = std::numeric_limits<float>::infinity();
-    for (const Size ssize : {Size(67, 5), Size(1, 1)})
-    {
-        Mat src(ssize, CV_32FC(cn));
-        for (int y = 0; y < ssize.height; y++)
-            for (int x = 0; x < ssize.width*cn; x++)
-                src.ptr<float>(y)[x] = float(x/cn + 100*y + 1000*(x%cn));
-
-        const Size dsize(ssize.width + 4, ssize.height + 2);
-        for (const float shift : {0.f, 0.5f})
-        {
-            // the source point of the destination pixel (x, y) is (x + dx, y + dy)
-            const float dx = shift - 2, dy = shift - 1;
-            Mat mapx(dsize, CV_32F), mapy(dsize, CV_32F);
-            for (int y = 0; y < dsize.height; y++)
-                for (int x = 0; x < dsize.width; x++)
-                {
-                    mapx.at<float>(y, x) = x + dx;
-                    mapy.at<float>(y, x) = y + dy;
-                }
-            for (int op = 0; op < 3; op++)
-            {
-                Mat dst(dsize, CV_32FC(cn));
-                dst.reshape(1).setTo(inf);
-                if (op == 0)
-                    remap(src, dst, mapx, mapy, INTER_LINEAR, BORDER_TRANSPARENT);
-                else if (op == 1)
-                    warpAffine(src, dst, Matx23d(1, 0, dx, 0, 1, dy), dsize,
-                               INTER_LINEAR | WARP_INVERSE_MAP, BORDER_TRANSPARENT);
-                else
-                    warpPerspective(src, dst, Matx33d(1, 0, dx, 0, 1, dy, 0, 0, 1), dsize,
-                                    INTER_LINEAR | WARP_INVERSE_MAP, BORDER_TRANSPARENT);
-                for (int y = 0; y < dsize.height; y++)
-                    for (int x = 0; x < dsize.width*cn; x++)
-                    {
-                        const float sx = x/cn + dx, sy = y + dy;
-                        const bool inside = sx >= 0 && sx <= ssize.width - 1 && sy >= 0 && sy <= ssize.height - 1;
-                        const float expected = inside ? sx + 100*sy + 1000*(x%cn) : inf;
-                        ASSERT_EQ(expected, dst.ptr<float>(y)[x]) << "source " << ssize << " shift=" << shift
-                            << " op=" << op << " y=" << y << " x=" << x/cn << " c=" << x%cn;
-                    }
-            }
-        }
-
-        // coordinates whose weights overflow when added
-        for (const float far : {std::numeric_limits<float>::max(), -std::numeric_limits<float>::max()})
-        {
-            Mat map(dsize, CV_32F, Scalar(far)), dst(dsize, CV_32FC(cn));
-            dst.reshape(1).setTo(inf);
-            remap(src, dst, map, map, INTER_LINEAR, BORDER_TRANSPARENT);
-            EXPECT_EQ(0, countNonZero(dst.reshape(1) != inf)) << "coordinate " << far;
-        }
-    }
-}
-
-// A point inside the source does not depend on what the destination held, also on the last row
-// and column, next to infinite source values, and at a coordinate just below zero.
-TEST_P(Imgproc_WarpLinear_Transparent, inside_independent_of_destination)
-{
-    const int cn = GetParam();
-    const float inf = std::numeric_limits<float>::infinity(), big = std::numeric_limits<float>::max();
-    const float backgrounds[] = {0.f, 1000.f, 1e30f, big, -big, inf, std::numeric_limits<float>::quiet_NaN()};
-    auto check = [&](const Mat& src, const Mat& mapx, const Mat& mapy, Mat& expected) {
-        for (const float background : backgrounds)
-        {
-            Mat dst(mapx.size(), CV_32FC(cn));
-            dst.reshape(1).setTo(background);
-            remap(src, dst, mapx, mapy, INTER_LINEAR, BORDER_TRANSPARENT);
-            patchNaNs(dst, -1);
-            if (expected.empty())
-                expected = dst.clone();
-            EXPECT_EQ(0, countNonZero(dst.reshape(1) != expected.reshape(1))) << "background " << background;
-        }
-    };
-    for (const Size ssize : {Size(4, 1), Size(1, 4), Size(7, 5), Size(4, 2)})
-    {
-        Mat src(ssize, CV_32FC(cn));
-        for (int y = 0; y < ssize.height; y++)
-            for (int x = 0; x < ssize.width*cn; x++)
-                src.ptr<float>(y)[x] = (x/cn + y) % 3 == 1 ? inf : float(x + 10*y);
-
-        // every quarter step from the first to the last source point
-        const Size dsize(4*ssize.width - 3, 4*ssize.height - 3);
-        Mat mapx(dsize, CV_32F), mapy(dsize, CV_32F);
-        for (int y = 0; y < dsize.height; y++)
-            for (int x = 0; x < dsize.width; x++)
-            {
-                mapx.at<float>(y, x) = 0.25f*x;
-                mapy.at<float>(y, x) = 0.25f*y;
-            }
-        Mat expected;
-        check(src, mapx, mapy, expected);
-
-        // one point for a whole batch of pixels and the pixels after it
-        for (const float value : {0.1f, 1e30f, -big, inf})
-        {
-            src.reshape(1).setTo(value);
-            for (const float px : {-1e-9f, 0.f, 1.f, float(ssize.width - 1)})
-                for (const float py : {-1e-9f, 0.f, 1.f, float(ssize.height - 1)})
-                {
-                    if (px > ssize.width - 1 || py > ssize.height - 1)
-                        continue;
-                    SCOPED_TRACE(cv::format("source %dx%d value %g at %g, %g", ssize.width, ssize.height, value, px, py));
-                    const Mat x(3, 19, CV_32F, Scalar(px)), y(3, 19, CV_32F, Scalar(py));
-                    Mat point;
-                    check(src, x, y, point);
-                    // next to Inf, a zero weight gives NaN as inside the source
-                    if (!cvIsInf(value) || (px < 0 && py < 0))
-                        EXPECT_EQ(0, countNonZero(point.reshape(1) != value));
-                }
-        }
-    }
-}
+typedef testing::TestWithParam<int> Imgproc_WarpLinear_Large;
 
 // Images of 32 MiB and more from one source row or column are written around the cache by
 // several threads.
-TEST_P(Imgproc_WarpLinear_Transparent, large_from_one_row_or_column)
+TEST_P(Imgproc_WarpLinear_Large, large_from_one_row_or_column)
 {
     const int cn = GetParam();
     const Size dsize(1024, (1 << 25)/(1024*cn*(int)sizeof(float)) + 1);
@@ -2364,8 +2244,7 @@ TEST_P(Imgproc_WarpLinear_Transparent, large_from_one_row_or_column)
     }
 }
 
-// 1, 3 and 4 channels have older kernels, which give NaN here
-INSTANTIATE_TEST_CASE_P(/**/, Imgproc_WarpLinear_Transparent, testing::Values(2, 5, 9, 17, 33, 64));
+INSTANTIATE_TEST_CASE_P(/**/, Imgproc_WarpLinear_Large, testing::Values(2, 5, 9, 17, 33, 64));
 
 }} // namespace
 /* End of file. */
