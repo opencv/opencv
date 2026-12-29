@@ -142,6 +142,19 @@ try:
             #self.assertTrue(mat_wrapped == mat_simple)  # ???
             #self.assertTrue((mat_wrapped == mat_simple).all())
 
+        def test_matshape_from_sequence(self):
+            scalar = cv.MatShape().squeeze()
+            self.assertTrue(scalar.isScalar())
+            for sizes in ([2, 3], (2, 3), np.array([2, 3], dtype=np.int32), scalar.expand([2, 3])):
+                self.assertEqual(list(scalar.expand(sizes).vec()), [2, 3])
+            self.assertTrue(scalar.expand([]).isScalar())
+            self.assertTrue(scalar.expand(None).empty())
+            sym = scalar.expand([-1, 3, -2])
+            self.assertTrue(sym.hasSymbols())
+            self.assertEqual(list(sym.vec()), [-1, 3, -2])
+            self.assertRaises(TypeError, scalar.expand, [1.5, 2])
+            self.assertRaises(TypeError, scalar.expand, [1] * 11)
+
 
 except unittest.SkipTest as e:
 

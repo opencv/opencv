@@ -512,14 +512,14 @@ struct pyopencvVecConverter
             // as their target type.
             return pyopencv_to_generic_vec(obj, value, info);
         }
-        if (PyArray_NDIM(array_obj) > 1)
+        if (PyArray_NDIM(array_obj) != 1)
         {
             failmsg("Can't parse %dD array as '%s' vector argument", PyArray_NDIM(array_obj), info.name);
             return false;
         }
-        if (target_type != source_type)
+        if (target_type != source_type || !PyArray_ISBEHAVED_RO(array_obj))
         {
-            // Source type requires conversion
+            // Source type, byte order or alignment requires conversion
             // Allowed conversions for target type is handled in the corresponding pyopencv_to function
             return pyopencv_to_generic_vec(obj, value, info);
         }

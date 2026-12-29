@@ -487,6 +487,8 @@ class JSWrapperGenerator(object):
                 const_return = True
             elif m.startswith("="):
                 name = m[1:]
+            elif m.startswith("/mappable="):
+                return
 
         if class_name:
             cpp_name = barename

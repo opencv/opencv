@@ -120,6 +120,17 @@ class dnn_test(NewOpenCVTests):
         targets = cv.dnn.getAvailableTargets(cv.dnn.DNN_BACKEND_OPENCV)
         self.assertTrue(cv.dnn.DNN_TARGET_CPU in targets)
 
+    def test_shape_from_list(self):
+        params = {"kernel_w": 3, "kernel_h": 3, "stride_w": 3, "stride_h": 3, "pool": "ave"}
+        net = cv.dnn.Net()
+        net.addLayerToPrev("pool", "Pooling", cv.CV_32F, params)
+        net.setInputsNames(["data"])
+        net.setInputShape("data", [1, 2, 9, 12])
+        for shapes in ([None], [[1, 2, 9, 12]]):  # None: use the shape set above
+            out = net.getLayerShapes(shapes, [cv.CV_32F], net.getLayerId("pool"))[1]
+            self.assertEqual(list(out[0].vec()), [1, 2, 3, 4])
+            self.assertEqual(net.getFLOPS(shapes, [cv.CV_32F]), 240)
+
     def test_blobRectsToImageRects(self):
         paramNet = cv.dnn.Image2BlobParams()
         paramNet.size = (226, 226)
