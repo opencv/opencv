@@ -3276,13 +3276,13 @@ CASE(test_top_k_smallest)
 CASE(test_top_k_uint64)
     SKIP;
 CASE(test_training_dropout)
-    // no filter
+    SKIP;  // training-mode Dropout (DropoutMask) runs only on the OpenCV backend
 CASE(test_training_dropout_default)
-    // no filter
+    SKIP;  // training-mode Dropout (DropoutMask) runs only on the OpenCV backend
 CASE(test_training_dropout_default_mask)
-    // no filter
+    SKIP;  // training-mode Dropout (DropoutMask) runs only on the OpenCV backend
 CASE(test_training_dropout_mask)
-    // no filter
+    SKIP;  // training-mode Dropout (DropoutMask) runs only on the OpenCV backend
 CASE(test_training_dropout_zero_ratio)
     SKIP;
 CASE(test_training_dropout_zero_ratio_mask)

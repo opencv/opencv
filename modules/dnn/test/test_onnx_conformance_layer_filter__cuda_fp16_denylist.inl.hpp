@@ -115,3 +115,8 @@
 "test_mod_uint16",
 "test_mod_uint32",
 "test_mod_uint64",
+// Training-mode Dropout (DropoutMask) runs only on the OpenCV backend.
+"test_training_dropout",
+"test_training_dropout_default",
+"test_training_dropout_default_mask",
+"test_training_dropout_mask",
