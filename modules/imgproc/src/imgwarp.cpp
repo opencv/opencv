@@ -1481,9 +1481,6 @@ static bool ocl_remap(InputArray _src, OutputArray _dst, InputArray _map1, Input
     else
         CV_Assert( map1.type() == CV_32FC2 || (map1.type() == CV_32FC1 && map2.type() == CV_32FC1) );
 
-    _dst.create(map1.size(), type);
-    UMat dst = _dst.getUMat();
-
     String kernelName = "remap";
     if (map1.type() == CV_32FC2 && map2.empty())
         kernelName += "_32FC2";
@@ -1526,6 +1523,15 @@ static bool ocl_remap(InputArray _src, OutputArray _dst, InputArray _map1, Input
                            cn, ocl::typeToStr(sctype), depth);
 
     ocl::Kernel k(kernelName.c_str(), ocl::imgproc::remap_oclsrc, buildOptions);
+    if (k.empty())
+        return false;
+
+    UMat origSrc = src;
+    _dst.create(map1.size(), type);
+    UMat dst = _dst.getUMat();
+
+    if (src.u == dst.u)
+        src = src.clone();
 
     Mat scalar(1, 1, sctype, borderValue);
     ocl::KernelArg srcarg = ocl::KernelArg::ReadOnly(src), dstarg = ocl::KernelArg::WriteOnly(dst),
@@ -1538,7 +1544,13 @@ static bool ocl_remap(InputArray _src, OutputArray _dst, InputArray _map1, Input
         k.args(srcarg, dstarg, map1arg, ocl::KernelArg::ReadOnlyNoSize(map2), scalararg);
 
     size_t globalThreads[2] = { (size_t)dst.cols, ((size_t)dst.rows + rowsPerWI - 1) / rowsPerWI };
-    return k.run(2, globalThreads, NULL, false);
+    if (!k.run(2, globalThreads, NULL, false))
+    {
+        if (_src.isUMat() && _src.getObj() == _dst.getObj() && dst.u != origSrc.u)
+            _dst.assign(origSrc);
+        return false;
+    }
+    return true;
 }
 
 #endif
@@ -1559,11 +1571,13 @@ void cv::remap( InputArray _src, OutputArray _dst,
 
     CV_Assert( !_src.empty() );
     CV_Assert( !_map1.empty() );
-    Mat map1 = _map1.getMat(), map2 = _map2.getMat();
-    CV_Assert( (map1.type() == CV_16SC2 && (map2.empty() || map2.type() == CV_16UC1 || map2.type() == CV_16SC1)) ||
-               (map1.type() == CV_32FC1 && map2.type() == CV_32FC1) ||
-               (map1.type() == CV_32FC2 && map2.empty()) );
-    CV_Assert( _map2.empty() || (_map2.size() == _map1.size()));
+    const int map1Type = _map1.type();
+    const bool map2Empty = _map2.empty();
+    const int map2Type = map2Empty ? -1 : _map2.type();
+    CV_Assert( (map1Type == CV_16SC2 && (map2Empty || map2Type == CV_16UC1 || map2Type == CV_16SC1)) ||
+               (map1Type == CV_32FC1 && map2Type == CV_32FC1) ||
+               (map1Type == CV_32FC2 && map2Empty) );
+    CV_Assert( map2Empty || (_map2.size() == _map1.size()));
 
     borderType &= ~BORDER_ISOLATED;
     if (borderType < 0 || borderType > BORDER_TRANSPARENT)
@@ -1573,12 +1587,17 @@ void cv::remap( InputArray _src, OutputArray _dst,
                ocl_remap(_src, _dst, _map1, _map2, interpolation, borderType, borderValue))
 
     Mat src = _src.getMat();
+    if (_src.isUMat() && _dst.isUMat() && _src.getUMat().u == _dst.getUMat().u)
+        src = src.clone();
+    Mat map1 = _map1.getMat(), map2 = _map2.getMat();
     _dst.create( map1.size(), src.type() );
     Mat dst = _dst.getMat();
 
     CV_Assert( dst.cols < SHRT_MAX && dst.rows < SHRT_MAX && src.cols < SHRT_MAX && src.rows < SHRT_MAX );
 
-    if( dst.data == src.data )
+    const uchar* srcEnd = src.data + (ptrdiff_t)(src.rows - 1) * src.step + (ptrdiff_t)src.cols * src.elemSize();
+    const uchar* dstEnd = dst.data + (ptrdiff_t)(dst.rows - 1) * dst.step + (ptrdiff_t)dst.cols * dst.elemSize();
+    if (src.data < dstEnd && dst.data < srcEnd)
         src = src.clone();
 
     if ((map1.type() == CV_32FC1) && (map2.type() == CV_32FC1))

@@ -458,6 +458,99 @@ OCL_TEST_P(Remap_INTER_LINEAR, Mat)
     }
 }
 
+PARAM_TEST_CASE(Remap_Inplace, MatType, Interpolation, BorderType)
+{
+    int srcType;
+    int interpolation;
+    int borderType;
+
+    virtual void SetUp() CV_OVERRIDE
+    {
+        srcType = GET_PARAM(0);
+        interpolation = GET_PARAM(1);
+        borderType = GET_PARAM(2);
+    }
+};
+
+OCL_TEST_P(Remap_Inplace, Mat)
+{
+    const double tol = (srcType == CV_8UC1) ? 1.0 : 1e-4;
+    Mat full(64, 64, srcType);
+    theRNG().fill(full, RNG::UNIFORM, 0, 256);
+
+    Mat mapX(64, 64, CV_32FC1), mapY(64, 64, CV_32FC1);
+    for (int y = 0; y < 64; ++y)
+    {
+        for (int x = 0; x < 64; ++x)
+        {
+            mapX.at<float>(y, x) = static_cast<float>(63 - x) + 0.25f;
+            mapY.at<float>(y, x) = static_cast<float>(63 - y) + 0.25f;
+        }
+    }
+    UMat umapX, umapY;
+    mapX.copyTo(umapX);
+    mapY.copyTo(umapY);
+
+    const Rect roiRect(8, 8, 32, 32);
+    const Rect overlapSrcRect(0, 0, 32, 32);
+    const Rect overlapDstRect(8, 8, 32, 32);
+    Mat mapRoiX(32, 32, CV_32FC1), mapRoiY(32, 32, CV_32FC1);
+    for (int y = 0; y < 32; ++y)
+    {
+        for (int x = 0; x < 32; ++x)
+        {
+            mapRoiX.at<float>(y, x) = static_cast<float>(31 - x);
+            mapRoiY.at<float>(y, x) = static_cast<float>(31 - y);
+        }
+    }
+    UMat umapRoiX, umapRoiY;
+    mapRoiX.copyTo(umapRoiX);
+    mapRoiY.copyTo(umapRoiY);
+
+    Mat dstRef;
+    OCL_OFF(cv::remap(full, dstRef, mapX, mapY, interpolation, borderType, Scalar::all(17)));
+
+    UMat uFullInplace;
+    full.copyTo(uFullInplace);
+    OCL_ON(cv::remap(uFullInplace, uFullInplace, umapX, umapY, interpolation, borderType, Scalar::all(17)));
+    EXPECT_MAT_NEAR(dstRef, uFullInplace, tol);
+
+    Mat dstRoiRef;
+    OCL_OFF(cv::remap(full(roiRect), dstRoiRef, mapRoiX, mapRoiY, interpolation, borderType, Scalar::all(17)));
+
+    UMat uParent;
+    full.copyTo(uParent);
+    UMat uRoiInplace = uParent(roiRect);
+    OCL_ON(cv::remap(uRoiInplace, uRoiInplace, umapRoiX, umapRoiY, interpolation, borderType, Scalar::all(17)));
+    EXPECT_MAT_NEAR(dstRoiRef, uRoiInplace, tol);
+
+    Mat dstOverlapRef;
+    OCL_OFF(cv::remap(full(overlapSrcRect).clone(), dstOverlapRef, mapRoiX, mapRoiY, interpolation, borderType, Scalar::all(17)));
+
+    Mat overlapParent = full.clone();
+    Mat overlapSrc = overlapParent(overlapSrcRect);
+    Mat overlapDst = overlapParent(overlapDstRect);
+    OCL_OFF(cv::remap(overlapSrc, overlapDst, mapRoiX, mapRoiY, interpolation, borderType, Scalar::all(17)));
+    EXPECT_MAT_NEAR(dstOverlapRef, overlapDst, tol);
+
+    UMat uOverlapParent;
+    full.copyTo(uOverlapParent);
+    UMat uOverlapSrc = uOverlapParent(overlapSrcRect);
+    UMat uOverlapDst = uOverlapParent(overlapDstRect);
+    EXPECT_EQ(uOverlapSrc.u, uOverlapDst.u);
+    EXPECT_NE(uOverlapSrc.offset, uOverlapDst.offset);
+    OCL_ON(cv::remap(uOverlapSrc, uOverlapDst, umapRoiX, umapRoiY, interpolation, borderType, Scalar::all(17)));
+    EXPECT_MAT_NEAR(dstOverlapRef, uOverlapDst, tol);
+
+    Mat dstDiffSizeRef;
+    OCL_OFF(cv::remap(full, dstDiffSizeRef, mapRoiX, mapRoiY, interpolation, borderType, Scalar::all(17)));
+
+    UMat uDiffSizeInplace;
+    full.copyTo(uDiffSizeInplace);
+    OCL_ON(cv::remap(uDiffSizeInplace, uDiffSizeInplace, umapRoiX, umapRoiY, interpolation, borderType, Scalar::all(17)));
+    EXPECT_MAT_NEAR(dstDiffSizeRef, uDiffSizeInplace, tol);
+}
+
 /////////////////////////////////////////////////////////////////////////////////////////////////
 // remap relative
 
@@ -643,6 +736,12 @@ OCL_INSTANTIATE_TEST_CASE_P(ImgprocWarp, RemapRelative, Combine(
                                    (BorderType)BORDER_REFLECT,
                                    (BorderType)BORDER_REFLECT_101),
                             Bool()));
+
+OCL_INSTANTIATE_TEST_CASE_P(ImgprocWarp, Remap_Inplace, Combine(
+                            Values((MatType)CV_8UC1, (MatType)CV_32FC1),
+                            Values((Interpolation)INTER_NEAREST, (Interpolation)INTER_LINEAR),
+                            Values((BorderType)BORDER_CONSTANT,
+                                   (BorderType)BORDER_REFLECT_101)));
 
 } } // namespace opencv_test::ocl
 
