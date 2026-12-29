@@ -143,14 +143,15 @@ public:
 };
 
 /** @brief For the hooks of cv:: functions: whether the output @p dst of size @p size and type
-@p type may be created on @p device. A region or fixed-size array elsewhere stays where it is and
-the CPU writes it; one of the wrong size or type is left to the CPU code, which reports it. */
+@p type may be created on @p device. A region, fixed-size or wrapped array elsewhere stays where it
+is and the CPU writes it; one of the wrong size or type is left to the CPU code, which reports it. */
 inline bool outputUsable(OutputArray dst, const Device& device, Size size, int type)
 {
     const UMat& u = dst.getUMatRef();
     if ((dst.fixedSize() && u.size() != size) || (dst.fixedType() && u.type() != type))
         return false;
-    return getDevice(u) == device || !(dst.fixedSize() || u.isSubmatrix());
+    return getDevice(u) == device ||
+           !(dst.fixedSize() || u.isSubmatrix() || (u.u && (u.u->flags & UMatData::USER_ALLOCATED)));
 }
 
 /** @brief An accelerator runtime: its devices, their memory, streams and operations.
@@ -181,6 +182,15 @@ public:
     virtual void* allocateDeviceOnly(int device, size_t size);
     //! frees memory from allocateDeviceOnly(), as deallocate() does; the default is deallocate()
     virtual void deallocateDeviceOnly(int device, void* handle);
+    /** @brief Imports @p length bytes at @p offset of a Linux dma-buf of @p size bytes, without copying.
+    @p fd stays the caller's, who may close it once this returns. Sets @p shared when the CPU addresses
+    the memory coherently, through hostAddress(). deallocate() releases the import. NULL (the default)
+    when it cannot. */
+    virtual void* importDmaBuf(int device, int fd, size_t size, size_t offset, size_t length, bool& shared);
+    /** @brief A new dma-buf fd of the memory, which the caller closes; -1 (the default) when it cannot.
+    Memory it cannot export may be copied to new memory, set in @p handle: OpenCV frees the old memory
+    and later frees the new one with deallocate(). */
+    virtual int exportDmaBuf(int device, void*& handle, size_t size);
 
     /** @brief Queues the copy of @p rows rows of @p widthBytes bytes on @p stream, after the
     work queued there before. A copy between host and device memory has finished when this

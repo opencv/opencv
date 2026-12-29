@@ -369,6 +369,7 @@ private:
     }
 
 #ifdef CV_ACCEL_GPU_HAVE_POOLS
+protected:
     //! device memory of @p device comes from the backend's pool; creates the pool on first use
     bool usesPool(int device)
     {
@@ -379,6 +380,7 @@ private:
         return d.pool != 0;
     }
 
+private:
     // a pool of our own: its release threshold and the memory it keeps stay away from other users
     void createPool(int device)
     {
