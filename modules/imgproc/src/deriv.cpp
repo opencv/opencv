@@ -668,7 +668,8 @@ void cv::Laplacian( InputArray _src, OutputArray _dst, int ddepth, int ksize,
                 dst.ptr(), dst.step,
                 src.cols, src.rows,
                 sdepth, ddepth, cn,
-                ksize, borderType & ~BORDER_ISOLATED,
+                ofs.x, ofs.y, wsz.width - src.cols - ofs.x, wsz.height - src.rows - ofs.y,
+                ksize, scale, delta, borderType & ~BORDER_ISOLATED,
                 (uint8_t)0);
 
         filter2D( _src, _dst, ddepth, kernel, Point(-1, -1), delta, borderType );

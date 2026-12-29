@@ -6,6 +6,7 @@
 
 #include "rvv_hal.hpp"
 #include "common.hpp"
+#include "deriv.hpp"
 
 #include <vector>
 #include <limits>
@@ -450,7 +451,10 @@ int laplacian(const uint8_t* src_data, size_t src_step,
               uint8_t* dst_data, size_t dst_step,
               int width, int height,
               int src_depth, int dst_depth, int cn,
-              int ksize, int border_type, uint8_t border_value)
+              int margin_left, int margin_top,
+              int margin_right, int margin_bottom,
+              int ksize, double scale, double delta,
+              int border_type, uint8_t border_value)
 {
     if (src_data == dst_data)
         return CV_HAL_ERROR_NOT_IMPLEMENTED;
@@ -463,6 +467,19 @@ int laplacian(const uint8_t* src_data, size_t src_step,
 
     if (dst_depth != CV_8U && dst_depth != CV_16S)
         return CV_HAL_ERROR_NOT_IMPLEMENTED;
+
+    if (scale != 1 || delta != 0 ||
+        margin_left != 0 || margin_top != 0 || margin_right != 0 || margin_bottom != 0)
+    {
+        return common::invokeDeriv(src_data, src_step, dst_data, dst_step, width, height, dst_depth,
+                                   margin_left, margin_top, margin_right, margin_bottom,
+                                   ksize == 5 ? 2 : 1, scale, delta,
+            [&](int start, int end, const uint8_t* src, size_t sstep, uint8_t* dst, size_t dstep, int w, int h)
+            {
+                auto kernel = ksize == 1 ? laplacian1 : ksize == 3 ? laplacian3 : laplacian5;
+                return kernel(start, end, src, sstep, reinterpret_cast<int16_t*>(dst), dstep, w, h, border_type, border_value);
+            });
+    }
 
     if (dst_depth == CV_8U)
     {
