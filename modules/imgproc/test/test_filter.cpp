@@ -908,6 +908,85 @@ TEST(Imgproc_GaussianBlur, accuracy)
     }
 }
 
+TEST(Imgproc_Erode, accuracy)
+{
+    const int depths[] = {CV_8U, CV_16U, CV_16S, CV_32F};
+    const int shapes[] = {MORPH_RECT, MORPH_CROSS, MORPH_ELLIPSE, -1};
+    const int channels[] = {1, 3};
+
+    RNG rng(12345);
+
+    for (int depth : depths)
+    {
+        for (int cn : channels)
+        {
+            Mat src(9, 11, CV_MAKETYPE(depth, cn));
+            rng.fill(src, RNG::UNIFORM, 0, 200);
+
+            for (int shape : shapes)
+            {
+                const Point anchors[] = {Point(1, 1), Point(0, 2)};
+
+                for (const Point& anchor : anchors)
+                {
+                    SCOPED_TRACE(cv::format(
+                        "depth=%d cn=%d shape=%d anchor=(%d,%d)",
+                        depth, cn, shape, anchor.x, anchor.y));
+
+                    Mat kernel;
+                    if (shape == -1)
+                        kernel = Mat_<uchar>({3, 3}, {1, 0, 1, 0, 1, 0, 0, 1, 1});
+                    else
+                        kernel = getStructuringElement(shape, Size(3, 3), anchor);
+
+                    Mat src64, ref64(src.size(), CV_MAKETYPE(CV_64F, cn));
+                    src.convertTo(src64, CV_64F);
+
+                    for (int y = 0; y < src.rows; ++y)
+                    {
+                        for (int x = 0; x < src.cols; ++x)
+                        {
+                            for (int c = 0; c < cn; ++c)
+                            {
+                                double value = DBL_MAX;
+
+                                for (int ky = 0; ky < kernel.rows; ++ky)
+                                {
+                                    for (int kx = 0; kx < kernel.cols; ++kx)
+                                    {
+                                        if (!kernel.at<uchar>(ky, kx))
+                                            continue;
+
+                                        int sy = std::max(0, std::min(
+                                            src.rows - 1, y + ky - anchor.y));
+                                        int sx = std::max(0, std::min(
+                                            src.cols - 1, x + kx - anchor.x));
+
+                                        value = std::min(value,
+                                            src64.ptr<double>(sy)[sx * cn + c]);
+                                    }
+                                }
+
+                                ref64.ptr<double>(y)[x * cn + c] = value;
+                            }
+                        }
+                    }
+
+                    Mat expected, actual;
+                    ref64.convertTo(expected, depth);
+
+                    cv::erode(src, actual, kernel, anchor, 1, BORDER_REPLICATE);
+                    EXPECT_MAT_NEAR(expected, actual, 0);
+
+                    Mat inplace = src.clone();
+                    cv::erode(inplace, inplace, kernel, anchor, 1, BORDER_REPLICATE);
+                    EXPECT_MAT_NEAR(expected, inplace, 0);
+                }
+            }
+        }
+    }
+}
+
 TEST(Imgproc_Morphology, iterated)
 {
     RNG& rng = theRNG();
