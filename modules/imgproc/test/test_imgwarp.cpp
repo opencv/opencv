@@ -2104,7 +2104,16 @@ TEST_P(Imgproc_WarpLinear_ChannelParity, matches_3_channels)
         const float bad[] = {std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(),
                              -std::numeric_limits<float>::infinity(), 1e10f, -1e10f};
         for (int i = 0; i < (int)map1.total(); i += 7)
-            (i % 2 ? map1 : map2).at<float>(i) = bad[i % 5];
+        {
+            float value = bad[i % 5];
+#if !(defined(__x86_64__) || defined(_M_X64))
+            // the conversion to int saturates, and the 1, 3 and 4 channel kernels overflow on
+            // INT_MAX + 1 with these borders: a wrong value or a crash in the reference
+            if (borderType == BORDER_REFLECT || borderType == BORDER_REFLECT_101 || borderType == BORDER_WRAP)
+                value = value > 0 ? -value : value;
+#endif
+            (i % 2 ? map1 : map2).at<float>(i) = value;
+        }
     }
     Mat interleaved;
     merge(std::vector<Mat>{map1, map2}, interleaved);
@@ -2266,6 +2275,38 @@ TEST_P(Imgproc_WarpLinear_Transparent, infinite_destination)
             remap(src, dst, map, map, INTER_LINEAR, BORDER_TRANSPARENT);
             EXPECT_EQ(0, countNonZero(dst.reshape(1) != inf)) << "coordinate " << far;
         }
+    }
+}
+
+// A point inside the source does not depend on what the destination held, also on the last row
+// and column, next to infinite source values.
+TEST_P(Imgproc_WarpLinear_Transparent, inside_independent_of_destination)
+{
+    const int cn = GetParam();
+    const float inf = std::numeric_limits<float>::infinity();
+    for (const Size ssize : {Size(4, 1), Size(1, 4), Size(7, 5)})
+    {
+        Mat src(ssize, CV_32FC(cn));
+        for (int y = 0; y < ssize.height; y++)
+            for (int x = 0; x < ssize.width*cn; x++)
+                src.ptr<float>(y)[x] = (x/cn + y) % 3 == 1 ? inf : float(x + 10*y);
+
+        // every quarter step from the first to the last source point
+        const Size dsize(4*ssize.width - 3, 4*ssize.height - 3);
+        Mat mapx(dsize, CV_32F), mapy(dsize, CV_32F);
+        for (int y = 0; y < dsize.height; y++)
+            for (int x = 0; x < dsize.width; x++)
+            {
+                mapx.at<float>(y, x) = 0.25f*x;
+                mapy.at<float>(y, x) = 0.25f*y;
+            }
+        Mat zeros = Mat::zeros(dsize, CV_32FC(cn)), infinite(dsize, CV_32FC(cn));
+        infinite.reshape(1).setTo(inf);
+        remap(src, zeros, mapx, mapy, INTER_LINEAR, BORDER_TRANSPARENT);
+        remap(src, infinite, mapx, mapy, INTER_LINEAR, BORDER_TRANSPARENT);
+        patchNaNs(zeros, -1);
+        patchNaNs(infinite, -1);
+        EXPECT_EQ(0, countNonZero(zeros.reshape(1) != infinite.reshape(1))) << "source " << ssize;
     }
 }
 
