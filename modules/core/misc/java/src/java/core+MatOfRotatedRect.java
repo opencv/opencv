@@ -66,11 +66,10 @@ public class MatOfRotatedRect extends Mat {
         RotatedRect[] a = new RotatedRect[num];
         if(num == 0)
             return a;
-        float buff[] = new float[_channels];
-        for(int i=0; i<num; i++) {
-            get(i, 0, buff); //TODO: check ret val!
-            a[i] = new RotatedRect(new Point(buff[0],buff[1]),new Size(buff[2],buff[3]),buff[4]);
-        }
+        float buff[] = new float[num * _channels];
+        get(0, 0, buff); //TODO: check ret val!
+        for(int i=0; i<num; i++)
+            a[i] = new RotatedRect(new Point(buff[i*_channels],buff[i*_channels+1]),new Size(buff[i*_channels+2],buff[i*_channels+3]),buff[i*_channels+4]);
         return a;
     }
 
