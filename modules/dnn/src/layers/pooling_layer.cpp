@@ -71,6 +71,7 @@ using namespace cv::dnn::ocl4dnn;
 #include "../cuda4dnn/primitives/average_pooling.hpp"
 #include "../cuda4dnn/primitives/roi_pooling.hpp"
 #include "../cuda4dnn/primitives/max_unpooling.hpp"
+#include "../cuda4dnn/primitives/reduce.hpp"
 using namespace cv::dnn::cuda4dnn;
 #endif
 #include <opencv2/core/utils/logger.hpp>
@@ -399,6 +400,20 @@ public:
         inputs_.getUMatVector(inputs);
         outputs_.getUMatVector(outputs);
         MatShape input_shape = cv::dnn::shape(inputs[0]);
+
+        // Global pooling is a reduction of all spatial axes. With SAME padding they keep their size.
+        if (globalPooling && !computeMaxIdx && padMode != "SAME")
+        {
+            std::vector<std::int64_t> axes;
+            for (int i = 2; i < input_shape.dims; i++)
+            {
+                if (isGlobalPooling[isGlobalPooling.size() - input_shape.dims + i])
+                    axes.push_back(i);
+            }
+            if (!axes.empty() && (int)axes.size() == input_shape.dims - 2)
+                return make_cuda_node<cuda4dnn::ReduceOp>(preferableTarget, std::move(context->stream),
+                    type == AVE ? cuda4dnn::ReduceOpType::MEAN : cuda4dnn::ReduceOpType::MAX, std::move(axes), false);
+        }
 
         /* storing max indices is a special case and we deal with it separately */
         if (computeMaxIdx) {
