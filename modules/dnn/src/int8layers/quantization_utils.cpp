@@ -6,6 +6,7 @@
 #include "layers_common.hpp"
 #include "../op_timvx.hpp"
 #include "../ie_ngraph.hpp"
+#include <limits>
 
 namespace cv
 {
@@ -54,8 +55,8 @@ static void block_repeat(InputArray src, const MatShape& srcShape, int axis, int
     MatShape dshape = srcShape;
 
     size_t dtype_bytes = src_mat.elemSize();
-    int chunk_size = dtype_bytes;
-    int num_chunks = 1;
+    size_t chunk_size = dtype_bytes;
+    size_t num_chunks = 1;
 
     dshape[axis] *= repetitions;
 
@@ -75,7 +76,7 @@ static void block_repeat(InputArray src, const MatShape& srcShape, int axis, int
         size_t src_offset = 0;
         size_t dst_offset = i * chunk_size;
 
-        for (int j = 0; j < num_chunks; ++j) {
+        for (size_t j = 0; j < num_chunks; ++j) {
             memcpy(dst_mat.data + dst_offset, src_mat.data + src_offset, chunk_size);
             src_offset += chunk_size;
             dst_offset += chunk_size * repetitions;
@@ -94,10 +95,22 @@ static void copyVecToMat(Mat& mat, const std::vector<T>& data){
 
 template <typename T>
 static void broadcastBlockedMatrix(Mat& mat, const std::vector<T>& data, const MatShape& targetShape, int axis, int block_size){
+    CV_CheckGE(axis, 0, "Quantization axis must be non-negative.");
+    CV_CheckLT(axis, (int)targetShape.size(), "Quantization axis must be within the valid range of target shape dimensions.");
+    CV_CheckGT(block_size, 0, "Block size must be positive.");
     CV_Check(block_size, targetShape[axis] % block_size == 0 && block_size <= targetShape[axis], "Block size must be a divisor of the target dimension size and not exceed it.");
 
     MatShape subTargetShape(targetShape);
     subTargetShape[axis] = static_cast<int>(subTargetShape[axis] / block_size);
+
+    size_t expected = 1;
+    for (int dim : subTargetShape)
+    {
+        CV_CheckGT(dim, 0, "Blocked quantization dimensions must be positive.");
+        CV_CheckLE(expected, std::numeric_limits<size_t>::max() / static_cast<size_t>(dim), "Blocked quantization shape is too large.");
+        expected *= static_cast<size_t>(dim);
+    }
+    CV_CheckEQ(data.size(), expected, "Quantize/Dequantize: scale/zeropoint count does not match the blocked broadcast shape");
 
     block_repeat(data, subTargetShape, axis, block_size, mat);
 }
@@ -105,6 +118,9 @@ static void broadcastBlockedMatrix(Mat& mat, const std::vector<T>& data, const M
 template <typename T>
 static void broadcastStandardMatrix(Mat& mat, const std::vector<T>& data, const MatShape& targetShape, int axis)
 {
+    CV_CheckGE(axis, 0, "Quantization axis must be non-negative.");
+    CV_CheckLT(axis, (int)targetShape.size(), "Quantization axis must be within the valid range of target shape dimensions.");
+    CV_CheckGT(data.size(), (size_t)0, "Quantize/Dequantize: scale/zeropoint must not be empty.");
     MatShape subTargetShape(targetShape.size(), 1);
     subTargetShape[axis] = data.size();
     mat.create(subTargetShape.size(), subTargetShape.data(), CV_32FC1);
@@ -168,6 +184,7 @@ public:
             zeropoints.resize(n, 0);
             DictValue paramZp = params.get("zeropoints");
             n = paramZp.size();
+            CV_CheckLE(n, (int)zeropoints.size(), "Zero point count exceeds scale count.");
 
             for (i = 0; i < n; i++)
                 zeropoints[i] = paramZp.get<int>(i);
@@ -245,6 +262,7 @@ public:
         {
             quantParamExternal = false;
             scalesMat = inputs[1];
+            CV_CheckGT(scalesMat.total(), (size_t)0, "Scale missing.");
 
             scalesMat.reshape(1, 1).copyTo(scales);
 
@@ -340,6 +358,7 @@ public:
             zeropoints.resize(n, 0);
             DictValue paramZp = params.get("zeropoints");
             n = paramZp.size();
+            CV_CheckLE(n, (int)zeropoints.size(), "Zero point count exceeds scale count.");
 
             for (i = 0; i < n; i++)
                 zeropoints[i] = paramZp.get<int>(i);
@@ -417,6 +436,7 @@ public:
         {
             quantParamExternal = false;
             scalesMat = inputs[1];
+            CV_CheckGT(scalesMat.total(), (size_t)0, "Scale missing.");
 
             scalesMat.reshape(1, 1).copyTo(scales);
 
