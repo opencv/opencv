@@ -37,6 +37,90 @@ static Mat conv3x3Reference(const Mat& inp, const Mat& weights, const Mat& bias,
     return out;
 }
 
+// Bias and multipliers have one value per output channel, so the last 8-channel block
+// has fewer than 8 of them when the number of channels is not a multiple of 8.
+typedef testing::TestWithParam<tuple<int, int, int, bool> > Test_Conv2Int8_1D;
+TEST_P(Test_Conv2Int8_1D, OutputBlocks)
+{
+    const int K = get<0>(GetParam()), ksize = get<1>(GetParam()), W = get<2>(GetParam());
+    const bool depthwise = get<3>(GetParam());
+    const int N = 2, C = depthwise ? K : 5, Cg = depthwise ? 1 : C, C0 = 8, outZp = 3;
+    const int C1 = divUp(C, C0), K1 = divUp(K, C0), Wo = W - ksize + 1;
+
+    Mat weights({K, Cg, ksize}, CV_8S), inp(MatShape({N, C1, W, C0}, DATA_LAYOUT_BLOCK, C), CV_8S);
+    // Exactly K elements, without the padding of cv::fastMalloc(), so that ASan sees any read past the end.
+    std::vector<int> bias(K);
+    std::vector<float> multiplier(K);
+    RNG& rng = theRNG();
+    rng.fill(weights, RNG::UNIFORM, -128, 128);
+    rng.fill(inp, RNG::UNIFORM, -128, 128);
+    for (int k = 0; k < K; k++)
+    {
+        bias[k] = rng.uniform(-5000, 5000);
+        multiplier[k] = 1.f / (128 << (k % 3));
+    }
+
+    cv::dnn::Conv2Int8Params params;
+    params.ngroups = depthwise ? K : 1;
+    params.output_zp = outZp;
+    params.weights = weights;
+    params.bias = Mat(1, K, CV_32S, bias.data());
+    params.outputMultiplier = Mat(1, K, CV_32F, multiplier.data());
+    Ptr<cv::dnn::Conv2Int8Layer> layer = cv::dnn::Conv2Int8Layer::create(params);
+    std::vector<Mat> inputs(1, inp), outputs, internals;
+    layer->forward(inputs, outputs, internals);
+    ASSERT_EQ(outputs.size(), 1u);
+    ASSERT_EQ(outputs[0].shape(), MatShape({N, K1, Wo, C0}, DATA_LAYOUT_BLOCK, K));
+
+    for (int n = 0; n < N; n++)
+        for (int k = 0; k < K; k++)
+            for (int x = 0; x < Wo; x++)
+            {
+                int sum = bias[k];
+                for (int c = 0; c < Cg; c++)
+                    for (int i = 0; i < ksize; i++)
+                    {
+                        const int ic = depthwise ? k : c;
+                        sum += weights.at<schar>(k, c, i) *
+                               inp.ptr<schar>()[((n * C1 + ic / C0) * W + x + i) * C0 + ic % C0];
+                    }
+                EXPECT_EQ((int)saturate_cast<schar>(sum * multiplier[k] + outZp),
+                          (int)outputs[0].ptr<schar>()[((n * K1 + k / C0) * Wo + x) * C0 + k % C0])
+                    << "n=" << n << " k=" << k << " x=" << x;
+            }
+}
+INSTANTIATE_TEST_CASE_P(/**/, Test_Conv2Int8_1D, Combine(
+    Values(1, 3, 8, 12),
+    Values(1, 3),
+    Values(5, 23),
+    testing::Bool()));
+
+// Each case breaks one requirement: the type, the number of values or continuity.
+TEST(Test_Conv2Int8, InvalidBiasOrMultiplier)
+{
+    const int K = 8;
+    const Mat inp(MatShape({1, 1, 4, 8}, DATA_LAYOUT_BLOCK, 1), CV_8S, Scalar(1));
+    const Mat bias(1, K, CV_32S, Scalar(0)), multiplier(1, K, CV_32F, Scalar(1));
+    const struct { Mat bias, multiplier; const char* message; } cases[] = {
+        {Mat(1, K, CV_32F, Scalar(0)), multiplier, "bias must be int32"},
+        {bias.colRange(0, K - 1), multiplier, "bias must have a value for each output channel"},
+        {Mat(K, 2, CV_32S, Scalar(0)).col(0), multiplier, "isContinuous()"},
+        {bias, Mat(1, K, CV_32S, Scalar(1)), "output multiplier must be float32"},
+        {bias, multiplier.colRange(0, K - 1), "output multiplier must have a value for each output channel"},
+        {bias, Mat(K, 2, CV_32F, Scalar(1)).col(0), "isContinuous()"},
+    };
+    for (const auto& c : cases)
+    {
+        cv::dnn::Conv2Int8Params params;
+        params.weights = Mat({K, 1, 1}, CV_8S, Scalar(1));
+        params.bias = c.bias;
+        params.outputMultiplier = c.multiplier;
+        Ptr<cv::dnn::Conv2Int8Layer> layer = cv::dnn::Conv2Int8Layer::create(params);
+        std::vector<Mat> inputs(1, inp), outputs, internals;
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(layer->forward(inputs, outputs, internals), c.message);
+    }
+}
+
 // Output channel counts give no, one or several pairs of 8-channel blocks,
 // with and without an odd or a partial block left over.
 typedef testing::TestWithParam<tuple<int, int, int> > Test_Conv2_3x3;
