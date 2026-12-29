@@ -76,8 +76,9 @@ endif()
 unset(__ort_hint_roots)
 
 macro(detect_onxxrt_ep filename dir have_ep_var)
-    find_path(ORT_EP_INCLUDE ${filename} ${dir} CMAKE_FIND_ROOT_PATH_BOTH)
-    if(ORT_EP_INCLUDE)
+    unset(${have_ep_var}_INCLUDE CACHE)
+    find_path(${have_ep_var}_INCLUDE ${filename} ${dir} CMAKE_FIND_ROOT_PATH_BOTH)
+    if(${have_ep_var}_INCLUDE)
        set(${have_ep_var} TRUE)
     endif()
 endmacro()
@@ -90,12 +91,14 @@ if(ORT_LIB AND ORT_INCLUDE)
   endif()
 
   # Check DirectML Execution Provider availability
-  get_filename_component(dml_dir ${__ort_root_for_ep}/include/onnxruntime/core/providers/dml ABSOLUTE)
-  detect_onxxrt_ep(
-      dml_provider_factory.h
-      ${dml_dir}
-      HAVE_ONNX_DML
-  )
+  if(WIN32)
+    get_filename_component(dml_dir ${__ort_root_for_ep}/include/onnxruntime/core/providers/dml ABSOLUTE)
+    detect_onxxrt_ep(
+        dml_provider_factory.h
+        ${dml_dir}
+        HAVE_ONNX_DML
+    )
+  endif()
 
   # Check CoreML Execution Provider availability
   get_filename_component(coreml_dir ${__ort_root_for_ep}/include/onnxruntime/core/providers/coreml ABSOLUTE)
