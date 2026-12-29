@@ -1663,15 +1663,8 @@ struct ELUFunctor : public BaseDefaultFunctor<ELUFunctor>
     using Layer = ELULayer;
 
     float alpha;
-    int vlanes;
 
-    explicit ELUFunctor(float alpha_ = 1.f) : alpha(alpha_) {
-#if (CV_SIMD || CV_SIMD_SCALABLE)
-        vlanes = VTraits<v_float32>::vlanes();
-#else
-        vlanes = 1;
-#endif
-    }
+    explicit ELUFunctor(float alpha_ = 1.f) : alpha(alpha_) {}
 
     ActivationFunc getActivationFunc(int depth, std::vector<float>& activParams) const
     {
@@ -1697,31 +1690,12 @@ struct ELUFunctor : public BaseDefaultFunctor<ELUFunctor>
                backendId == DNN_BACKEND_CANN;
     }
 
-    inline float calculate(float x) const
+    void apply(const float* srcptr, float* dstptr, int stripeStart, int len, size_t planeSize, int cn0, int cn1) const
     {
-        return x >= 0.f ? x : alpha * (exp(x) - 1.f);
-    }
-
-    void apply(const float* srcptr, float* dstptr, int stripeStart, int len, size_t planeSize, int cn0, int cn1) const {
         CV_UNUSED(stripeStart);
-        for (int cn = cn0; cn < cn1; cn++, srcptr += planeSize, dstptr += planeSize) {
-            int i = 0;
-#if (CV_SIMD || CV_SIMD_SCALABLE)
-            v_float32 z = vx_setzero_f32(), v_alpha = vx_setall_f32(alpha), one = vx_setall_f32(1.0f);
-            for (; i <= len - vlanes; i += vlanes) {
-                v_float32 x = vx_load(srcptr + i);
-
-                v_float32 t = v_mul(v_alpha, v_sub(v_exp(x), one));
-                x = v_select(v_ge(x, z), x, t);
-
-                vx_store(dstptr + i, x);
-            }
-#endif
-            // In case SIMD is not available or len < vlanes
-            for (; i < len; i++) {
-                dstptr[i] = calculate(srcptr[i]);
-            }
-        }
+        const auto fn = cv::dnn::getActivationFunc(ACTIV_ELU);
+        for (int cn = cn0; cn < cn1; cn++, srcptr += planeSize, dstptr += planeSize)
+            fn(srcptr, dstptr, len, &alpha);
     }
 
     inline void setKernelParams(ocl::Kernel& kernel) const

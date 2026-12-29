@@ -4741,6 +4741,31 @@ TEST(Layer_Test_GeluApprox, NoNaN_LargeInput)
     EXPECT_NEAR(out.ptr<float>()[4], 0.f, 1e-6f);
 }
 
+TEST(Layer_Test_ELU, SmallNegativeInputs)
+{
+    LayerParams lp;
+    const float alpha = 2.5f;
+    lp.set("alpha", alpha);
+    Ptr<ELULayer> layer = ELULayer::create(lp);
+    Mat input(1, 129, CV_32F, Scalar(-1e-8f));
+    input.at<float>(1) = -1e-4f;
+    input.at<float>(2) = -1.f;
+    input.at<float>(3) = 1.f;
+    Mat slice(input.size(), input.type());
+    std::vector<Mat> inputs{input}, outputs;
+    runLayer(layer, inputs, outputs);
+    layer->forwardSlice(input.ptr<float>(), slice.ptr<float>(), input.cols, input.cols, 0, 1);
+
+    for (int i : {0, 1, 2, 3, 128})
+    {
+        const double x = input.at<float>(i);
+        const double expected = x < 0 ? alpha * std::expm1(x) : x;
+        const double tolerance = std::abs(expected) * 1e-5;
+        EXPECT_NEAR(expected, outputs[0].at<float>(i), tolerance) << i;
+        EXPECT_NEAR(expected, slice.at<float>(i), tolerance) << i;
+    }
+}
+
 TEST(Layer_Test_TanH, NoNaN_LargeInput)
 {
     LayerParams lp;
