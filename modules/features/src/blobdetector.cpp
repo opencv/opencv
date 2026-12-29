@@ -257,6 +257,12 @@ void SimpleBlobDetectorImpl::findBlobs(InputArray _image, InputArray _binaryImag
 
     for (size_t contourIdx = 0; contourIdx < contours.size(); contourIdx++)
     {
+        // Dark blobs are holes in the binary image, and findContours() returns holes with a
+        // positive oriented area. Outer contours, e.g. the image border around a dark blob, are
+        // not dark blobs, even if their centroid falls on one (#24388).
+        if (params.filterByColor && params.blobColor == 0 && contourArea(contours[contourIdx], true) <= 0)
+            continue;
+
         Center center;
         center.confidence = 1;
         Moments moms = moments(contours[contourIdx]);
