@@ -164,14 +164,6 @@ struct LUT8uPshufbTable
         prepare(u.val, idx_lo, idx_hi, b4, b5, b6);
         return v_uint8(eval(idx_lo, idx_hi, b4, b5, b6));
     }
-
-    inline void lookup_pair( const v_uint8& u, const LUT8uPshufbTable& hi_tab, v_uint8& out_lo, v_uint8& out_hi ) const
-    {
-        __m256i idx_lo, idx_hi, b4, b5, b6;
-        prepare(u.val, idx_lo, idx_hi, b4, b5, b6);
-        out_lo = v_uint8(eval(idx_lo, idx_hi, b4, b5, b6));
-        out_hi = v_uint8(hi_tab.eval(idx_lo, idx_hi, b4, b5, b6));
-    }
 };
 
 static const int CV_LUT8U_PSHUFB_MIN_LEN = 64;
@@ -354,8 +346,8 @@ void LUT16u_( const uchar* src, const ushort* lut, ushort* dst, int len, int cn,
     if( lutcn == 1 )
     {
         int i = 0;
-#if CV_LUT8U_SIMD || (CV_LUT8U_X86_PSHUFB >= 256)
-#if CV_LUT8U_X86_PSHUFB >= 256
+#if CV_LUT8U_SIMD || (CV_LUT8U_X86_PSHUFB >= 512)
+#if CV_LUT8U_X86_PSHUFB >= 512
         if( total >= CV_LUT8U_PSHUFB_MIN_LEN )
 #endif
         {

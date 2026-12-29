@@ -46,14 +46,6 @@ static LUT16uFunc resolveLUT16uFunc()
     if (cv::checkHardwareSupport(CV_CPU_AVX512_SKX))
         return opt_AVX512_SKX::LUT16u_;
 #endif
-#if CV_TRY_AVX2
-    if (cv::checkHardwareSupport(CV_CPU_AVX2))
-        return opt_AVX2::LUT16u_;
-#endif
-#if CV_TRY_SSE4_1
-    if (cv::checkHardwareSupport(CV_CPU_SSE4_1))
-        return opt_SSE4_1::LUT16u_;
-#endif
     return cpu_baseline::LUT16u_;
 }
 
@@ -64,6 +56,11 @@ void LUT8u_dispatch( const uchar* src, const uchar* lut, uchar* dst, int len, in
 void LUT8u_dispatch( const uchar* src, const uchar* lut, uchar* dst, int len, int cn, int lutcn )
 {
     CV_INSTRUMENT_REGION();
+    if (!cv::useOptimized())
+    {
+        cpu_baseline::LUT8u_(src, lut, dst, len, cn, lutcn);
+        return;
+    }
     static LUT8uFunc fn = resolveLUT8uFunc();
     fn(src, lut, dst, len, cn, lutcn);
 }
@@ -73,6 +70,11 @@ void LUT16u_dispatch( const uchar* src, const ushort* lut, ushort* dst, int len,
 void LUT16u_dispatch( const uchar* src, const ushort* lut, ushort* dst, int len, int cn, int lutcn )
 {
     CV_INSTRUMENT_REGION();
+    if (!cv::useOptimized())
+    {
+        cpu_baseline::LUT16u_(src, lut, dst, len, cn, lutcn);
+        return;
+    }
     static LUT16uFunc fn = resolveLUT16uFunc();
     fn(src, lut, dst, len, cn, lutcn);
 }
