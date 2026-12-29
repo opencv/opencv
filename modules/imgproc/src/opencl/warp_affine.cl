@@ -141,11 +141,11 @@ __kernel void warpAffine(__global const uchar * srcptr, int src_step, int src_of
         {
             float X0 = fma(M[1], (CT)dy, X0_);
             float Y0 = fma(M[4], (CT)dy, Y0_);
-            int sx = convert_short_rtn(X0);
-            int sy = convert_short_rtn(Y0);
+            int sx = convert_short_sat_rtn(X0);
+            int sy = convert_short_sat_rtn(Y0);
 
-            WT1 ax = (WT1)(X0 - (CT)sx);
-            WT1 ay = (WT1)(Y0 - (CT)sy);
+            WT1 ax = (WT1)(X0 - floor(X0));
+            WT1 ay = (WT1)(Y0 - floor(Y0));
 
             WT v0 = scalar, v1 = scalar, v2 = scalar, v3 = scalar;
             if (sx >= 0 && sx < src_cols)
@@ -197,10 +197,10 @@ __kernel void warpAffine(__global const uchar * srcptr, int src_step, int src_of
         float X0 = (float)fma(M[1], (CT)dy, fma(M[0], (CT)dx, M[2]));
         float Y0 = (float)fma(M[4], (CT)dy, fma(M[3], (CT)dx, M[5]));
 
-        int sx = convert_short_rtn(X0);
-        int sy = convert_short_rtn(Y0);
-        float ax = X0 - (float)sx;
-        float ay = Y0 - (float)sy;
+        int sx = convert_short_sat_rtn(X0);
+        int sy = convert_short_sat_rtn(Y0);
+        float ax = X0 - floor(X0);
+        float ay = Y0 - floor(Y0);
 
         sx--;
         sy--;

@@ -2221,14 +2221,15 @@ static bool ocl_warpTransform_cols4(InputArray _src, OutputArray _dst, InputArra
 {
     CV_Assert(op_type == OCL_OP_AFFINE || op_type == OCL_OP_PERSPECTIVE);
     const ocl::Device & dev = ocl::Device::getDefault();
-    int type = _src.type(), dtype = _dst.type(), depth = CV_MAT_DEPTH(type), cn = CV_MAT_CN(type);
+    int type = _src.type(), depth = CV_MAT_DEPTH(type), cn = CV_MAT_CN(type);
+    const Size dstSize = dsize.empty() ? _src.size() : dsize;
 
     int interpolation = flags & INTER_MAX;
     if( interpolation == INTER_AREA )
         interpolation = INTER_LINEAR;
 
     if ( !dev.isIntel() || !(type == CV_8UC1) ||
-         !(dtype == CV_8UC1) || !(_dst.cols() % 4 == 0) ||
+         !(dstSize.width % 4 == 0) ||
          (op_type == OCL_OP_PERSPECTIVE && interpolation != INTER_NEAREST) ||
          !(borderType == cv::BORDER_CONSTANT &&
           (interpolation == cv::INTER_NEAREST || interpolation == cv::INTER_LINEAR || interpolation == cv::INTER_CUBIC)))
@@ -2254,7 +2255,7 @@ static bool ocl_warpTransform_cols4(InputArray _src, OutputArray _dst, InputArra
     scalarToRawData(borderValue, borderBuf, sctype);
 
     UMat src = _src.getUMat(), M0;
-    _dst.create( dsize.empty() ? src.size() : dsize, src.type() );
+    _dst.create( dstSize, src.type() );
     UMat dst = _dst.getUMat();
 
     if (src.u == dst.u)
