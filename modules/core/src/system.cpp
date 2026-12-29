@@ -767,6 +767,12 @@ struct HWFeatures
     #if defined _M_ARM64 || defined _M_ARM64EC
         have[CV_CPU_NEON] = true;
         have[CV_CPU_FP16] = true;
+        #ifdef PF_ARM_V82_DP_INSTRUCTIONS_AVAILABLE
+        have[CV_CPU_NEON_DOTPROD] = IsProcessorFeaturePresent(PF_ARM_V82_DP_INSTRUCTIONS_AVAILABLE) != 0;
+        #endif
+        #ifdef PF_ARM_V82_FP16_INSTRUCTIONS_AVAILABLE
+        have[CV_CPU_NEON_FP16] = IsProcessorFeaturePresent(PF_ARM_V82_FP16_INSTRUCTIONS_AVAILABLE) != 0;
+        #endif
     #endif
     #ifdef __riscv_vector
         have[CV_CPU_RISCVV] = true;

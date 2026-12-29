@@ -48,6 +48,9 @@
 
 #include <algorithm>
 #include "opencv2/core/utility.hpp"
+#if defined(_MSC_VER) && !defined(__clang__) && defined(CV_CPU_COMPILE_NEON_FP16)
+#include "opencv2/core/hal/neon_fp16_msvc.hpp"
+#endif
 
 namespace cv
 {
@@ -62,7 +65,7 @@ CV_CPU_OPTIMIZATION_HAL_NAMESPACE_BEGIN
 #else
 #define CV_SIMD128_64F 0
 #endif
-#if defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC) && __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+#if (defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC) && __ARM_FEATURE_FP16_VECTOR_ARITHMETIC) || defined(OPENCV_HAL_NEON_FP16_MSVC_HPP)
     #define CV_SIMD128_FP16 1
 #else
     #define CV_SIMD128_FP16 0
