@@ -2582,12 +2582,263 @@ static void conv32fC8(const void* inp__, const void* residual__, void* out__,
 #pragma GCC pop_options
 #endif
 
+#if (defined CV_NEON_AARCH64) && CV_NEON_AARCH64 && defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC)
+
+// FP16 1x1 stride-1 convolution on NCHWc8 data, no padding, not depthwise.
+// Activations, weights, residual and output are half. The 8 lanes of a float16x8_t are the 8 output
+// channels. Products of up to FLUSH_BLOCKS input-channel blocks (32 channels) are summed in half, and
+// those partial sums are accumulated in float, so the rest of the reduction over Cin runs in FP32.
+// A half product or partial sum can overflow although the FP32 result is finite. Inf and NaN survive the
+// accumulation, so a tile with a non-finite sum is summed again in FP32.
+// Scale, bias, residual, the fast activation and the activation function run in FP32 as in conv32fC8_1x1.
+// FMA of 8 half lanes by one lane of x. GCC 13 and 14 compile vfmaq_laneq_f16 to a dup and a plain FMA
+// for every lane but 0, which doubles the vector ops of this kernel, so the by-element form is spelled out
+// for GCC. The lane operand must sit in v0-v15, hence the "x" constraint.
+#if defined(__GNUC__) && !defined(__clang__)
+#define CONV16F_FMA(t, w, x, lane) __asm__("fmla %0.8h, %1.8h, %2.h[" #lane "]" : "+w"(t) : "w"(w), "x"(x))
+#else
+#define CONV16F_FMA(t, w, x, lane) (t) = vfmaq_laneq_f16((t), (w), (x), lane)
+#endif
+
+struct Conv16fTask
+{
+    static constexpr int FLUSH_BLOCKS = 4;
+    const float16_t* inpbase;  // first input channel block of the group, at pixel 0
+    const float16_t* wbase;    // packed weights of this output block
+    const float16_t* resbase;  // residual of this image, or null
+    float16_t* outbase;        // output of this image
+    int iplanesize, planesize, cblocks, k_base, k_count;
+    bool aligned_k;
+    float32x4_t scale[2], bias[2], alpha[2], maxval;
+    ActivationFunc activation;
+    const float* activParams;
+
+    void loadResidual(int pix, float32x4_t& r0, float32x4_t& r1) const
+    {
+        if (aligned_k) {
+            const float16x8_t r = vld1q_f16(resbase + (size_t)(k_base >> 3)*planesize + (size_t)pix*8);
+            r0 = vcvt_f32_f16(vget_low_f16(r));
+            r1 = vcvt_high_f32_f16(r);
+        } else {
+            float tmp[8] = {};
+            for (int kk = 0; kk < k_count; kk++) {
+                const int k = k_base + kk;
+                tmp[kk] = (float)resbase[(size_t)(k >> 3)*planesize + (k & 7) + (size_t)pix*8];
+            }
+            r0 = vld1q_f32(tmp);
+            r1 = vld1q_f32(tmp + 4);
+        }
+    }
+
+    void storeOutput(int pix, const float* v) const
+    {
+        if (aligned_k) {
+            vst1q_f16(outbase + (size_t)(k_base >> 3)*planesize + (size_t)pix*8,
+                      vcombine_f16(vcvt_f16_f32(vld1q_f32(v)), vcvt_f16_f32(vld1q_f32(v + 4))));
+        } else {
+            for (int kk = 0; kk < k_count; kk++) {
+                const int k = k_base + kk;
+                outbase[(size_t)(k >> 3)*planesize + (k & 7) + (size_t)pix*8] = (float16_t)v[kk];
+            }
+        }
+    }
+
+    // Sums of finite halves cannot overflow float, so their total is finite only if every one is.
+    template<int NP> static bool allFinite(const float32x4_t (&acc)[NP][2])
+    {
+        float32x4_t total = vdupq_n_f32(0.f);
+        for (int j = 0; j < NP; j++)
+            total = vaddq_f32(total, vaddq_f32(acc[j][0], acc[j][1]));
+        const uint32x4_t expmask = vdupq_n_u32(0x7f800000);
+        return vmaxvq_u32(vceqq_u32(vandq_u32(vreinterpretq_u32_f32(total), expmask), expmask)) == 0;
+    }
+
+    // The same reduction over Cin with products and sums in FP32, for the tiles where half overflows.
+    template<int NP> void sumFloat(int p, float32x4_t (&acc)[NP][2]) const
+    {
+        for (int j = 0; j < NP; j++)
+            acc[j][0] = acc[j][1] = vdupq_n_f32(0.f);
+        for (int c1 = 0; c1 < cblocks; c1++) {
+            const float16_t* wp = wbase + (size_t)c1*64;
+            const float16_t* ip = inpbase + (size_t)c1*iplanesize + (size_t)p*8;
+            float32x4_t x0[NP], x1[NP];
+            for (int j = 0; j < NP; j++) {
+                const float16x8_t x = vld1q_f16(ip + j*8);
+                x0[j] = vcvt_f32_f16(vget_low_f16(x));
+                x1[j] = vcvt_high_f32_f16(x);
+            }
+#define CONV32F_STEP(c0, x, lane) { \
+                const float16x8_t w = vld1q_f16(wp + c0*8); \
+                const float32x4_t w0 = vcvt_f32_f16(vget_low_f16(w)), w1 = vcvt_high_f32_f16(w); \
+                for (int j = 0; j < NP; j++) { \
+                    acc[j][0] = vfmaq_laneq_f32(acc[j][0], w0, x[j], lane); \
+                    acc[j][1] = vfmaq_laneq_f32(acc[j][1], w1, x[j], lane); \
+                } \
+            }
+            CONV32F_STEP(0, x0, 0) CONV32F_STEP(1, x0, 1) CONV32F_STEP(2, x0, 2) CONV32F_STEP(3, x0, 3)
+            CONV32F_STEP(4, x1, 0) CONV32F_STEP(5, x1, 1) CONV32F_STEP(6, x1, 2) CONV32F_STEP(7, x1, 3)
+#undef CONV32F_STEP
+        }
+    }
+
+    // NP consecutive pixels starting at pixel p.
+    template<int NP> void tile(int p) const
+    {
+        float32x4_t acc[NP][2];
+        for (int j = 0; j < NP; j++)
+            acc[j][0] = acc[j][1] = vdupq_n_f32(0.f);
+
+        // Half partial sums cover FLUSH_BLOCKS channel blocks (8 channels each), then move to FP32.
+        // The input registers stay in v0-v15 so that the lane forms of the half FMA apply.
+        for (int c1 = 0; c1 < cblocks; c1 += FLUSH_BLOCKS) {
+            const int nb = std::min(FLUSH_BLOCKS, cblocks - c1);
+            float16x8_t t[NP];
+            for (int j = 0; j < NP; j++)
+                t[j] = vdupq_n_f16((float16_t)0);
+            for (int b = 0; b < nb; b++) {
+                const float16_t* wp = wbase + (size_t)(c1 + b)*64;
+                const float16_t* ip = inpbase + (size_t)(c1 + b)*iplanesize + (size_t)p*8;
+                float16x8_t x[NP];
+                for (int j = 0; j < NP; j++)
+                    x[j] = vld1q_f16(ip + j*8);
+#define CONV16F_STEP(c0) { \
+                    const float16x8_t w = vld1q_f16(wp + c0*8); \
+                    for (int j = 0; j < NP; j++) \
+                        CONV16F_FMA(t[j], w, x[j], c0); \
+                }
+                CONV16F_STEP(0) CONV16F_STEP(1) CONV16F_STEP(2) CONV16F_STEP(3)
+                CONV16F_STEP(4) CONV16F_STEP(5) CONV16F_STEP(6) CONV16F_STEP(7)
+#undef CONV16F_STEP
+            }
+            for (int j = 0; j < NP; j++) {
+                acc[j][0] = vaddq_f32(acc[j][0], vcvt_f32_f16(vget_low_f16(t[j])));
+                acc[j][1] = vaddq_f32(acc[j][1], vcvt_high_f32_f16(t[j]));
+            }
+        }
+
+        if (!allFinite(acc))
+            sumFloat(p, acc);
+
+        float buf[NP*8];
+        const float32x4_t zero = vdupq_n_f32(0.f);
+        for (int j = 0; j < NP; j++) {
+            float32x4_t v0 = vfmaq_f32(bias[0], acc[j][0], scale[0]);
+            float32x4_t v1 = vfmaq_f32(bias[1], acc[j][1], scale[1]);
+            if (resbase) {
+                float32x4_t r0, r1;
+                loadResidual(p + j, r0, r1);
+                v0 = vaddq_f32(v0, r0);
+                v1 = vaddq_f32(v1, r1);
+            }
+            v0 = vbslq_f32(vcgeq_f32(v0, zero), v0, vmulq_f32(v0, alpha[0]));
+            v1 = vbslq_f32(vcgeq_f32(v1, zero), v1, vmulq_f32(v1, alpha[1]));
+            vst1q_f32(buf + j*8, vminq_f32(v0, maxval));
+            vst1q_f32(buf + j*8 + 4, vminq_f32(v1, maxval));
+        }
+        if (activation)
+            activation(buf, buf, NP*8, activParams);
+        for (int j = 0; j < NP; j++)
+            storeOutput(p + j, buf + j*8);
+    }
+};
+
+static void conv16fC8_1x1(const void* inp__, const void* residual__, void* out__,
+                          const ConvState& cs, const void* weights__,
+                          const float* scale__, const float* bias__)
+{
+    const MatShape& inpshape = cs.inpshape;
+    const MatShape& outshape = cs.outshape;
+
+    CV_Assert_N(inpshape.layout == DATA_LAYOUT_BLOCK, outshape.layout == DATA_LAYOUT_BLOCK);
+    CV_Assert_N(inpshape.back() == 8, outshape.back() == 8, !cs.depthwise, cs.wshape[2] == 1,
+                cs.strides[0]*cs.strides[1]*cs.strides[2] == 1, !cs.hasPadding());
+
+    const int K = outshape.channels(), C = inpshape.channels();
+    const int ndims = outshape.dims;
+    const int N = outshape[0];
+    const int planeblocks = (ndims >= 6 ? outshape[ndims - 4] : 1) * (ndims >= 5 ? outshape[ndims - 3] : 1) *
+                            outshape[ndims - 2];
+    const int planesize = planeblocks*8;
+    const int iplanesize = planesize;  // stride 1 and no padding: the input plane has the output's size
+    const int C1 = (C + 7)/8, K1 = (K + 7)/8;
+    const int ngroups = cs.ngroups, Kblk_ = cs.wshape[1], C1Max = cs.wshape[3];
+    const int Cg = C/ngroups, Kg = K/ngroups;
+
+    if (Kg % 8 != 0)
+        memset(out__, 0, outshape.total()*sizeof(float16_t));
+
+    const int total_blocks = N*ngroups*Kblk_;
+    const double pix_macs = convBlockMacsPerPixel(cs);
+    const int nSpatChunks = computeSpatChunks(total_blocks, planeblocks, pix_macs);
+    const int total_tasks = total_blocks*nSpatChunks;
+    const double nstripes = convStripes(total_tasks, pix_macs*total_blocks*planeblocks);
+
+    parallel_for_(Range(0, total_tasks), [&](const Range& range) {
+        FastActivation fastActivation;
+        const float* activParams;
+        ActivationFunc activation;
+        float maxval, defaultAlpha;
+        float scalebuf[8], biasbuf[8], alphabuf[8];
+        setupActivation(cs, K, fastActivation, activParams, activation, maxval, defaultAlpha);
+
+        for (int t = range.start; t < range.end; t++) {
+            const int block_id = t / nSpatChunks;
+            const int chunk_id = t % nSpatChunks;
+            const int p0 = chunk_id*planeblocks/nSpatChunks;
+            const int p1 = (chunk_id + 1)*planeblocks/nSpatChunks;
+            const int n = block_id/(ngroups*Kblk_);
+            const int rem = block_id - n*(ngroups*Kblk_);
+            const int g = rem/Kblk_;
+            const int kblk = rem - g*Kblk_;
+
+            const int k_base = g*Kg + kblk*8;
+            if (k_base >= K) continue;
+            const int k_count = std::min(std::min(8, Kg - kblk*8), K - k_base);
+
+            const int c_start = g*Cg;
+            fillCoeffBufs(fastActivation, activParams, defaultAlpha, k_count, k_base, scale__, bias__,
+                          scalebuf, biasbuf, alphabuf, 8);
+
+            Conv16fTask task;
+            task.inpbase = (const float16_t*)inp__ + (size_t)(n*C1 + (c_start >> 3))*iplanesize;
+            task.wbase = (const float16_t*)weights__ + (size_t)(g*Kblk_ + kblk)*C1Max*64;
+            task.resbase = residual__ ? (const float16_t*)residual__ + (size_t)n*K1*planesize : nullptr;
+            task.outbase = (float16_t*)out__ + (size_t)n*K1*planesize;
+            task.iplanesize = iplanesize;
+            task.planesize = planesize;
+            task.cblocks = ((c_start & 7) + Cg + 7) >> 3;
+            task.k_base = k_base;
+            task.k_count = k_count;
+            task.aligned_k = (k_base & 7) == 0 && k_count == 8;
+            for (int h = 0; h < 2; h++) {
+                task.scale[h] = vld1q_f32(scalebuf + h*4);
+                task.bias[h] = vld1q_f32(biasbuf + h*4);
+                task.alpha[h] = vld1q_f32(alphabuf + h*4);
+            }
+            task.maxval = vdupq_n_f32(maxval);
+            task.activation = activation;
+            task.activParams = activParams;
+
+            int p = p0;
+            for (; p + 6 <= p1; p += 6) task.tile<6>(p);
+            for (; p + 2 <= p1; p += 2) task.tile<2>(p);
+            for (; p < p1; p++) task.tile<1>(p);
+        }
+    }, nstripes);
+}
+#endif // FP16 NEON kernels
+
 cv::dnn::ConvFunc getConvFunc_(int depth, int C0)
 {
     ConvFunc func = nullptr;
     if (depth == CV_32F && C0 == 8) {
         func = conv32fC8;
     }
+#if (defined CV_NEON_AARCH64) && CV_NEON_AARCH64 && defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC)
+    if (depth == CV_16F && C0 == 8) {
+        func = conv16fC8_1x1;
+    }
+#endif
     return func;
 }
 
