@@ -45,9 +45,11 @@
 
 #include "precomp.hpp"
 #include "opencl_kernels_imgproc.hpp"
-#include "opencv2/core/hal/intrin.hpp"
+#include <climits>
+#include <cstddef>
 
 namespace cv {
+namespace blend_linear_impl {
 #if (CV_SIMD || CV_SIMD_SCALABLE)
 static inline v_float32 blend(const v_float32& v_src1, const v_float32& v_src2, const v_float32& v_w1, const v_float32& v_w2)
 {
@@ -98,9 +100,9 @@ static inline void load_expand_u8tof32(const uchar* ptr, v_float32& dst0, v_floa
     v_uint8 a = vx_load((ptr));
     expand_u8tof32(a, dst0, dst1, dst2, dst3);
 }
-int blendLinearSimd(const uchar* src1, const uchar* src2, const float* weights1, const float* weights2, uchar* dst, int x, int width, int cn);
-int blendLinearSimd(const float* src1, const float* src2, const float* weights1, const float* weights2, float* dst, int x, int width, int cn);
-int blendLinearSimd(const uchar* src1, const uchar* src2, const float* weights1, const float* weights2, uchar* dst, int x, int width, int cn)
+static inline int blendLinearSimd(const uchar* src1, const uchar* src2, const float* weights1, const float* weights2, uchar* dst, int x, int width, int cn);
+static inline int blendLinearSimd(const float* src1, const float* src2, const float* weights1, const float* weights2, float* dst, int x, int width, int cn);
+static inline int blendLinearSimd(const uchar* src1, const uchar* src2, const float* weights1, const float* weights2, uchar* dst, int x, int width, int cn)
 {
     switch(cn)
     {
@@ -224,7 +226,7 @@ int blendLinearSimd(const uchar* src1, const uchar* src2, const float* weights1,
     return x;
 }
 
-int blendLinearSimd(const float* src1, const float* src2, const float* weights1, const float* weights2, float* dst, int x, int width, int cn)
+static inline int blendLinearSimd(const float* src1, const float* src2, const float* weights1, const float* weights2, float* dst, int x, int width, int cn)
 {
     switch(cn)
     {
@@ -295,54 +297,74 @@ int blendLinearSimd(const float* src1, const float* src2, const float* weights1,
     return x;
 }
 #endif
-
 template <typename T>
-class BlendLinearInvoker :
-        public ParallelLoopBody
+class BlendLinearInvoker : public ParallelLoopBody
 {
 public:
-    BlendLinearInvoker(const Mat & _src1, const Mat & _src2, const Mat & _weights1,
-                       const Mat & _weights2, Mat & _dst) :
-        src1(&_src1), src2(&_src2), weights1(&_weights1), weights2(&_weights2), dst(&_dst)
-    {
-    }
+    BlendLinearInvoker(const Mat& src1, const Mat& src2, const Mat& weights1,
+                       const Mat& weights2, Mat& dst)
+        : src1(&src1), src2(&src2), weights1(&weights1), weights2(&weights2), dst(&dst) {}
 
-    virtual void operator() (const Range & range) const CV_OVERRIDE
+    void operator()(const Range& range) const CV_OVERRIDE
     {
-        int cn = src1->channels(), width = src1->cols * cn;
+        const int cn = src1->channels();
+        CV_DbgAssert(cn > 0);
+        const int maxChunkPixels = INT_MAX / cn;
 
         for (int y = range.start; y < range.end; ++y)
         {
-            const float * const weights1_row = weights1->ptr<float>(y);
-            const float * const weights2_row = weights2->ptr<float>(y);
-            const T * const src1_row = src1->ptr<T>(y);
-            const T * const src2_row = src2->ptr<T>(y);
-            T * const dst_row = dst->ptr<T>(y);
+            const float* const weights1_row = weights1->ptr<float>(y);
+            const float* const weights2_row = weights2->ptr<float>(y);
+            const T* const src1_row = src1->ptr<T>(y);
+            const T* const src2_row = src2->ptr<T>(y);
+            T* const dst_row = dst->ptr<T>(y);
 
-            int x = 0;
-            #if (CV_SIMD || CV_SIMD_SCALABLE)
-            x = blendLinearSimd(src1_row, src2_row, weights1_row, weights2_row, dst_row, x, width, cn);
-            #endif
-
-            for ( ; x < width; ++x)
+            int pixelOffset = 0;
+            while (pixelOffset < src1->cols)
             {
-                int x1 = x / cn;
-                float w1 = weights1_row[x1], w2 = weights2_row[x1];
-                float den = (w1 + w2 + 1e-5f);
-                float num = (src1_row[x] * w1 + src2_row[x] * w2);
+                const int pixelCount = std::min(src1->cols - pixelOffset, maxChunkPixels);
+                const int width = pixelCount * cn;
+                const std::size_t elementOffset = static_cast<std::size_t>(pixelOffset) * cn;
+                const T* const src1_chunk = src1_row + elementOffset;
+                const T* const src2_chunk = src2_row + elementOffset;
+                T* const dst_chunk = dst_row + elementOffset;
+                const float* const weights1_chunk = weights1_row + pixelOffset;
+                const float* const weights2_chunk = weights2_row + pixelOffset;
 
-                dst_row[x] = saturate_cast<T>(num / den);
+                int x = 0;
+                #if (CV_SIMD || CV_SIMD_SCALABLE)
+                x = blendLinearSimd(src1_chunk, src2_chunk, weights1_chunk, weights2_chunk,
+                                    dst_chunk, x, width, cn);
+                #endif
+
+                for ( ; x < width; ++x)
+                {
+                    const int x1 = x / cn;
+                    const float w1 = weights1_chunk[x1], w2 = weights2_chunk[x1];
+                    const float den = w1 + w2 + 1e-5f;
+                    const float num = src1_chunk[x] * w1 + src2_chunk[x] * w2;
+                    dst_chunk[x] = saturate_cast<T>(num / den);
+                }
+
+                pixelOffset += pixelCount;
             }
         }
     }
 
 private:
-    const BlendLinearInvoker & operator= (const BlendLinearInvoker &);
-    BlendLinearInvoker(const BlendLinearInvoker &);
+    BlendLinearInvoker(const BlendLinearInvoker&);
+    BlendLinearInvoker& operator=(const BlendLinearInvoker&);
 
-    const Mat * src1, * src2, * weights1, * weights2;
-    Mat * dst;
+    const Mat* src1;
+    const Mat* src2;
+    const Mat* weights1;
+    const Mat* weights2;
+    Mat* dst;
 };
+
+
+}
+
 
 #ifdef HAVE_OPENCL
 
@@ -393,12 +415,12 @@ void cv::blendLinear( InputArray _src1, InputArray _src2, InputArray _weights1, 
 
     if (depth == CV_8U)
     {
-        BlendLinearInvoker<uchar> invoker(src1, src2, weights1, weights2, dst);
+        blend_linear_impl::BlendLinearInvoker<uchar> invoker(src1, src2, weights1, weights2, dst);
         parallel_for_(Range(0, src1.rows), invoker, dst.total()/(double)(1<<16));
     }
     else if (depth == CV_32F)
     {
-        BlendLinearInvoker<float> invoker(src1, src2, weights1, weights2, dst);
+        blend_linear_impl::BlendLinearInvoker<float> invoker(src1, src2, weights1, weights2, dst);
         parallel_for_(Range(0, src1.rows), invoker, dst.total()/(double)(1<<16));
     }
 }
