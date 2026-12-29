@@ -1434,6 +1434,8 @@ TEST_P(videoio_ffmpeg_hdr, keep_decoded_values_30955)
 }
 INSTANTIATE_TEST_CASE_P(/**/, videoio_ffmpeg_hdr, testing::Values("hlg", "pq"));
 
+// The OPENCV_FFMPEG_WRITER_OPTIONS env variable is not properly promoted to ddl on Windows
+#ifndef _WIN32
 // related issue: https://github.com/opencv/opencv/issues/24570
 TEST(videoio_ffmpeg_writer_options, regression_24570)
 {
@@ -1479,5 +1481,6 @@ TEST(videoio_ffmpeg_writer_options, regression_24570)
     EXPECT_GT(sizeHighQ, 0);
     EXPECT_GT(sizeLowQ, sizeHighQ);
 }
+#endif
 
 }} // namespace
