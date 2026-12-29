@@ -241,6 +241,199 @@ TEST(DNN_NaryEltwiseCore, int_add_wraps)
     EXPECT_EQ(44, (int)out.ptr<uchar>()[0]);
 }
 
+// Eltwise low-rank shape and invoker bounds tests.
+static LayerParams makeEltwiseParams(const String& type, const String& op, const String& mode, const std::vector<float>& coeffs = {})
+{
+    LayerParams lp;
+    lp.type = type; lp.name = "testEltwise"; lp.set("operation", op);
+    if (!mode.empty()) lp.set("output_channels_mode", mode);
+    if (!coeffs.empty()) {
+        std::vector<float> tmp = coeffs;
+        lp.set("coeff", DictValue::arrayReal<float*>(&tmp[0], (int)tmp.size()));
+    }
+    return lp;
+}
+static void expectShapeRejected(LayerParams lp, const std::vector<MatShape>& shapes, const std::string& info)
+{
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp); ASSERT_TRUE(layer) << info;
+    std::vector<MatShape> outs, internals;
+    EXPECT_THROW(layer->getMemoryShapes(shapes, 1, outs, internals), cv::Exception) << info;
+}
+static Mat runEltwise(LayerParams lp, const std::vector<Mat>& inputs)
+{
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    std::vector<Mat> inps(inputs), outs, internals;
+    std::vector<MatShape> sh, osh, ish;
+    for (const Mat& m : inps) sh.push_back(m.shape());
+    layer->getMemoryShapes(sh, 1, osh, ish);
+    for (const MatShape& s : osh) outs.push_back(Mat(s, inps[0].type()));
+    layer->finalize(inps, outs); layer->forward(inps, outs, internals);
+    return outs[0];
+}
+static Mat runEltwiseNet(LayerParams lp, const Mat& a, const Mat& b)
+{
+    Net net;
+    int id = net.addLayer(lp.name, lp.type, lp);
+    std::vector<String> names{"input_0", "input_1"};
+    net.connect(0, 0, id, 0); net.connect(0, 1, id, 1); net.setInputsNames(names);
+    net.setInput(a, "input_0"); net.setInput(b, "input_1");
+    net.setPreferableBackend(DNN_BACKEND_OPENCV); net.setPreferableTarget(DNN_TARGET_CPU);
+    return net.forward();
+}
+TEST(DNN_EltwiseCore, net_rejects_low_rank_mismatch)
+{
+    for (int c = 0; c < 2; c++)
+    {
+        LayerParams lp = makeEltwiseParams("Eltwise", "sum", "input_0_truncate", c ? std::vector<float>{0.5f, 0.25f} : std::vector<float>());
+        EXPECT_THROW(runEltwiseNet(lp, Mat(MatShape{1, 32}, CV_32F, Scalar(1.f)), Mat(MatShape{1, 8}, CV_32F, Scalar(2.f))), cv::Exception);
+    }
+}
+TEST(DNN_EltwiseCore, get_memory_shapes_rejects_mismatched_and_mixed_rank)
+{
+    struct C { const char* type; const char* op; const char* mode; bool coeff; std::vector<MatShape> sh; };
+    const MatShape sc = MatShape::scalar();
+    const std::vector<C> cases = {
+        {"Eltwise", "sum", "input_0_truncate", false, {MatShape{1, 32}, MatShape{1, 8}}},
+        {"Eltwise", "sum", "input_0_truncate", true,  {MatShape{1, 32}, MatShape{1, 8}}},
+        {"Eltwise", "max", "input_0_truncate", false, {MatShape{1, 32}, MatShape{1, 8}}},
+        {"Eltwise", "min", "input_0_truncate", false, {MatShape{1, 32}, MatShape{1, 8}}},
+        {"Eltwise", "prod", "input_0_truncate", false, {MatShape{1, 32}, MatShape{1, 8}}},
+        {"Eltwise", "sum", "input_0_truncate", false, {MatShape{2, 8}, MatShape{2, 32}}},
+        {"Eltwise", "sum", "input_0_truncate", true,  {MatShape{2, 8, 4}, MatShape{2, 32, 4}}},
+        {"Eltwise", "sum", "input_0_truncate", false, {MatShape{1, 8, 4}, MatShape{1, 32, 2}}},
+        {"Eltwise", "sum", "input_0_truncate", true,  {MatShape{1, 32}, MatShape{1, 8}, MatShape{1, 4}}},
+        {"Eltwise", "sum", "input_0_truncate", false, {MatShape{1, 32, 4}, MatShape{1, 8, 4}}},
+        {"Eltwise", "sum", "input_0_truncate", true,  {MatShape{1, 32, 4}, MatShape{1, 8, 4}}},
+        {"Eltwise", "max", "input_0_truncate", false, {MatShape{1, 32, 4}, MatShape{1, 8, 4}}},
+        {"Eltwise", "sum", "input_0",          false, {MatShape{1, 32}, MatShape{1, 8}}},
+        {"Eltwise", "sum", "input_0",          true,  {MatShape{1, 32}, MatShape{1, 8}}},
+        {"Eltwise", "sum", "max_input_channels", false, {MatShape{1, 32}, MatShape{1, 8}}},
+        {"Eltwise", "sum", "max_input_channels", false, {MatShape{1, 8}, MatShape{1, 32}}},
+        {"Eltwise", "sum", "same",             false, {MatShape{1, 32}, MatShape{1, 8}}},
+        {"Eltwise", "sum", "same",             false, {MatShape{1, 4, 2, 2}, MatShape{1, 4, 2, 2, 1}}},
+        {"Eltwise", "sum", "input_0_truncate", false, {MatShape{1, 32}, MatShape{1}}},
+        {"Eltwise", "sum", "input_0_truncate", false, {MatShape{1, 32, 4}, MatShape{1, 8}}},
+        {"Eltwise", "sum", "input_0_truncate", false, {sc, MatShape{1, 32}}},
+        {"Eltwise", "sum", "input_0_truncate", true,  {sc, MatShape{1, 32}}},
+        {"Eltwise", "sum", "input_0_truncate", false, {MatShape{1, 32}, sc}},
+        {"EltwiseInt8", "sum", "input_0_truncate", false, {MatShape{1, 32}, MatShape{1, 8}}},
+        {"EltwiseInt8", "sum", "input_0_truncate", true,  {MatShape{1, 32}, MatShape{1, 8}}},
+        {"EltwiseInt8", "max", "input_0_truncate", false, {MatShape{1, 32}, MatShape{1, 8}}},
+        {"EltwiseInt8", "prod", "input_0_truncate", false, {MatShape{1, 32}, MatShape{1, 8}}},
+        {"EltwiseInt8", "sum", "input_0_truncate", false, {MatShape{1, 32, 4}, MatShape{1, 8, 4}}},
+        {"EltwiseInt8", "sum", "input_0_truncate", false, {MatShape{2, 8}, MatShape{2, 32}}},
+        {"EltwiseInt8", "sum", "input_0",          false, {MatShape{1, 32}, MatShape{1, 8}}},
+        {"EltwiseInt8", "sum", "max_input_channels", false, {MatShape{1, 32}, MatShape{1, 8}}},
+        {"EltwiseInt8", "sum", "max_input_channels", false, {MatShape{1, 8}, MatShape{1, 32}}},
+        {"EltwiseInt8", "sum", "same",             false, {MatShape{1, 4, 2, 2}, MatShape{1, 4, 2, 2, 1}}},
+        {"EltwiseInt8", "sum", "input_0_truncate", false, {sc, MatShape{1, 32}}},
+        {"EltwiseInt8", "sum", "input_0_truncate", false, {sc, sc}},
+        {"EltwiseInt8", "sum", "input_0_truncate", false, {MatShape{1, 32}, sc}},
+    };
+    for (size_t ci = 0; ci < cases.size(); ci++)
+    {
+        const C& c = cases[ci]; std::vector<float> coeffs;
+        if (c.coeff) for (size_t i = 0; i < c.sh.size(); i++) coeffs.push_back(0.5f + 0.25f * (float)i);
+        expectShapeRejected(makeEltwiseParams(c.type, c.op, c.mode, coeffs), c.sh, std::string(c.type) + " " + c.mode + " #" + std::to_string(ci));
+    }
+    for (const char* type : {"Eltwise", "EltwiseInt8"})
+        for (const char* mode : {"input_0_truncate", "input_0", "max_input_channels"}) {
+            expectShapeRejected(makeEltwiseParams(type, "sum", mode), {MatShape{1, 4, 1, 1}, MatShape{1, 2, 8, 8}}, type);
+            expectShapeRejected(makeEltwiseParams(type, "sum", mode), {MatShape{1, 4, 8, 8}, MatShape{1, 2, 1, 1}}, type);
+        }
+}
+TEST(DNN_EltwiseCore, invoker_bounds_and_low_rank_forward)
+{
+    auto check = [](const char* type, std::vector<float> coeffs, int mtype, Scalar f0, Scalar f1) {
+        LayerParams lp = makeEltwiseParams(type, "sum", "input_0_truncate", coeffs); Ptr<Layer> layer = LayerFactory::createLayerInstance(type, lp);
+        std::vector<MatShape> o, ish;
+        layer->getMemoryShapes({MatShape{1, 32, 2, 2}, MatShape{1, 8, 2, 2}}, 1, o, ish);
+        std::vector<Mat> inps{Mat(MatShape{1, 32}, mtype, f0), Mat(MatShape{1, 8}, mtype, f1)};
+        std::vector<Mat> outs{Mat(MatShape{1, 32}, mtype)}, m;
+        EXPECT_THROW(layer->forward(inps, outs, m), cv::Exception) << type;
+    };
+    check("Eltwise", {}, CV_32F, Scalar(1.f), Scalar(2.f));
+    check("Eltwise", {0.5f, 0.25f}, CV_32F, Scalar(1.f), Scalar(2.f));
+    check("EltwiseInt8", {1.f, 1.f}, CV_8S, Scalar(1), Scalar(2));
+    LayerParams lp = makeEltwiseParams("Eltwise", "sum", "input_0_truncate"); Ptr<Layer> layer = LayerFactory::createLayerInstance("Eltwise", lp);
+    std::vector<MatShape> o, ish;
+    layer->getMemoryShapes({MatShape{1, 32, 2, 2}, MatShape{1, 8, 2, 2}}, 1, o, ish);
+    for (const MatShape& shape : {MatShape::scalar(), MatShape{32}})
+    {
+        std::vector<Mat> inps{Mat(shape, CV_32F, Scalar(1.f)), Mat(shape, CV_32F, Scalar(2.f))};
+        std::vector<Mat> outs{Mat(shape, CV_32F)}, m;
+        layer->forward(inps, outs, m);
+        ASSERT_EQ(shape, outs[0].shape());
+        for (size_t k = 0; k < outs[0].total(); k++) EXPECT_FLOAT_EQ(3.f, outs[0].ptr<float>()[k]);
+    }
+}
+TEST(DNN_EltwiseCore, low_rank_truncate_single_sample)
+{
+    // With one sample, input_0_truncate of a wider low-rank input reads its leading channels.
+    struct T { const char* type; const char* op; std::vector<float> coeffs; std::vector<std::vector<int>> shapes; };
+    for (const T& t : std::vector<T>{
+            {"Eltwise", "sum", {}, {{1, 8}, {1, 32}}},
+            {"Eltwise", "sum", {0.5f, 2.f, -1.f}, {{1, 3, 4}, {1, 5, 4}, {1, 4, 4}}},
+            {"Eltwise", "max", {}, {{1, 8}, {1, 8}, {1, 32}}},
+            {"Eltwise", "prod", {}, {{1, 3, 4}, {1, 5, 4}}},
+            {"EltwiseInt8", "max", {}, {{1, 4}, {1, 6}}},
+            {"EltwiseInt8", "max", {}, {{1, 3, 2}, {1, 5, 2}}}})
+    {
+        const bool int8 = std::string(t.type) == "EltwiseInt8", sum = std::string(t.op) == "sum";
+        std::vector<Mat> inputs;
+        for (size_t i = 0; i < t.shapes.size(); i++) {
+            inputs.push_back(Mat(t.shapes[i], int8 ? CV_8S : CV_32F));
+            for (size_t k = 0; k < inputs[i].total(); k++)
+                if (int8) inputs[i].ptr<int8_t>()[k] = (int8_t)(1 + 20 * (int)i + (int)k);
+                else inputs[i].ptr<float>()[k] = (float)(1 + 100 * (int)i + (int)k);
+        }
+        Mat out = runEltwise(makeEltwiseParams(t.type, t.op, "input_0_truncate", t.coeffs), inputs);
+        ASSERT_EQ(inputs[0].shape(), out.shape()) << t.type << " " << t.op;
+        for (size_t k = 0; k < out.total(); k++)
+        {
+            double e = 0;
+            for (size_t i = 0; i < inputs.size(); i++) {
+                const double v = int8 ? inputs[i].ptr<int8_t>()[k] : inputs[i].ptr<float>()[k];
+                const double w = t.coeffs.empty() ? 1. : t.coeffs[i];
+                e = i == 0 ? w * v : sum ? e + w * v : std::string(t.op) == "max" ? std::max(e, v) : e * v;
+            }
+            if (int8) EXPECT_EQ((int)e, (int)out.ptr<int8_t>()[k]) << t.type << " " << t.op << " k=" << k;
+            else EXPECT_FLOAT_EQ((float)e, out.ptr<float>()[k]) << t.type << " " << t.op << " k=" << k;
+        }
+    }
+    Mat a(MatShape{1, 8}, CV_32F), b(MatShape{1, 32}, CV_32F);
+    for (int k = 0; k < 8; k++) a.ptr<float>()[k] = (float)(1 + k);
+    for (int k = 0; k < 32; k++) b.ptr<float>()[k] = (float)(100 + k);
+    Mat out = runEltwiseNet(makeEltwiseParams("Eltwise", "sum", "input_0_truncate"), a, b);
+    ASSERT_EQ(a.shape(), out.shape());
+    for (int k = 0; k < 8; k++) EXPECT_FLOAT_EQ((float)(101 + 2 * k), out.ptr<float>()[k]) << "k=" << k;
+}
+TEST(DNN_EltwiseCore, valid_small_ranks_and_scalar)
+{
+    struct SmallCase { std::vector<int> shape; const char* op; float c0, c1, expected; };
+    for (const SmallCase& c : std::vector<SmallCase>{
+            {{1, 8}, "sum", 1.f, 1.f, 3.f}, {{1, 8}, "sum", 0.5f, 2.f, 4.5f}, {{4}, "sum", 1.f, 1.f, 3.f}, {{2, 3}, "max", 1.f, 1.f, 2.f}})
+    {
+        std::vector<Mat> inputs{Mat(c.shape, CV_32F, Scalar(1.f)), Mat(c.shape, CV_32F, Scalar(2.f))};
+        const std::vector<float> coeffs = (c.c0 != 1.f || c.c1 != 1.f) ? std::vector<float>{c.c0, c.c1} : std::vector<float>();
+        Mat out = runEltwise(makeEltwiseParams("Eltwise", c.op, "input_0_truncate", coeffs), inputs);
+        ASSERT_EQ(inputs[0].shape(), out.shape());
+        for (size_t k = 0; k < out.total(); k++) EXPECT_FLOAT_EQ(c.expected, out.ptr<float>()[k]) << c.op;
+    }
+    const MatShape s0 = MatShape::scalar();
+    for (const char* mode : {"same", "input_0", "input_0_truncate", "max_input_channels"})
+    {
+        Mat out = runEltwise(makeEltwiseParams("Eltwise", "sum", mode), {Mat(s0, CV_32F, Scalar(2.f)), Mat(s0, CV_32F, Scalar(3.f))});
+        ASSERT_EQ(0, out.dims) << mode; EXPECT_FLOAT_EQ(5.f, out.ptr<float>()[0]) << mode;
+    }
+    for (int n : {1, 3})
+    {
+        LayerParams bad = makeEltwiseParams("Eltwise", "sum", "input_0_truncate", std::vector<float>(n, 1.f)); Ptr<Layer> layer = LayerFactory::createLayerInstance("Eltwise", bad);
+        std::vector<MatShape> o, ish;
+        EXPECT_THROW(layer->getMemoryShapes({s0, s0}, 1, o, ish), cv::Exception) << "n=" << n;
+    }
+}
+
 static Mat runActivation(const std::string& type, const LayerParams& params, const Mat& input)
 {
     LayerParams lp = params;
