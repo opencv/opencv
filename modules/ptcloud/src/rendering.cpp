@@ -115,6 +115,7 @@ static void drawTriangle(Vec4f verts[3], Vec3f colors[3], Mat& depthBuf, Mat& co
 
 // values outside of [zNear, zFar] have to be restored
 // [0, 1] -> [zNear, zFar]
+// This formula is also used in raycastHashTsdfVolumeUnit() in hash_tsdf_functions.cpp.
 static void linearizeDepth(const Mat& inbuf, const Mat& validMask, Mat outbuf, double zFar, double zNear)
 {
     CV_Assert(inbuf.type() == CV_32FC1);
