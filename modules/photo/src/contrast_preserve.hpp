@@ -347,8 +347,16 @@ void Decolor::wei_update_matrix(const vector < vector <double> > &poly, const ve
 
     Mat A;
     mulTransposed(P, A, false);
-    solve(A, B, X, DECOMP_NORMAL);
-
+    if (!solve(A, B, X, DECOMP_NORMAL))
+    {
+        // A is singular if the channel gradients are linearly dependent, e.g. for R=G=B input.
+        // Take the minimum-norm solution, in double precision as A may also be nearly singular.
+        P.convertTo(P, CV_64F);
+        B.convertTo(B, CV_64F);
+        mulTransposed(P, A, false);
+        solve(A, B, X, DECOMP_SVD);
+        X.convertTo(X, CV_32F);
+    }
 }
 
 void Decolor::wei_inti(const vector <Vec3i> &comb, vector <double> &wei)
