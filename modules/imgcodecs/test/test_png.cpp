@@ -305,6 +305,56 @@ TEST(Imgcodecs_Png, decode_regression27744)
     }
 }
 
+TEST(Imgcodecs_Png, decode_chunk_longer_than_input)
+{
+    // A palette chunk that claims almost 2 GB in a file of a few hundred bytes
+    vector<uchar> buff;
+    ASSERT_TRUE(imencode(".png", Mat(8, 8, CV_8UC3, Scalar::all(50)), buff));
+    const uchar chunk[] = { 0x7f, 0xff, 0xff, 0x00, 'P', 'L', 'T', 'E' };
+    const size_t after_ihdr = 8 + 25;
+    ASSERT_GT(buff.size(), after_ihdr);
+    buff.insert(buff.begin() + after_ihdr, chunk, chunk + sizeof(chunk));
+
+    Mat dst;
+    EXPECT_NO_THROW(dst = imdecode(buff, IMREAD_COLOR));
+    EXPECT_TRUE(dst.empty());
+
+    const string filename = tempfile(".png");
+    std::ofstream(filename, std::ios::binary).write(reinterpret_cast<const char*>(buff.data()), buff.size());
+    EXPECT_NO_THROW(dst = imread(filename, IMREAD_COLOR));
+    EXPECT_TRUE(dst.empty());
+    EXPECT_EQ(0, remove(filename.c_str()));
+}
+
+TEST(Imgcodecs_Png, read_animation_with_large_chunks)
+{
+    // Uncompressed random frames give fdAT chunks much larger than the stdio buffer
+    Animation anim;
+    for (int i = 0; i < 3; i++)
+    {
+        Mat frame(200, 300, CV_8UC4);
+        randu(frame, 0, 256);
+        anim.frames.push_back(frame);
+        anim.durations.push_back(30);
+    }
+
+    const string filename = tempfile(".png");
+    ASSERT_TRUE(imwriteanimation(filename, anim, { IMWRITE_PNG_COMPRESSION, 0 }));
+    Animation from_file;
+    EXPECT_TRUE(imreadanimation(filename, from_file));
+    EXPECT_EQ(0, remove(filename.c_str()));
+
+    vector<uchar> buff;
+    ASSERT_TRUE(imencodeanimation(".png", anim, buff, { IMWRITE_PNG_COMPRESSION, 0 }));
+    Animation from_memory;
+    EXPECT_TRUE(imdecodeanimation(buff, from_memory));
+
+    ASSERT_EQ(from_file.frames.size(), from_memory.frames.size());
+    ASSERT_EQ(from_file.frames.size(), anim.frames.size());
+    for (size_t i = 0; i < from_file.frames.size(); i++)
+        EXPECT_EQ(0, cvtest::norm(from_file.frames[i], from_memory.frames[i], NORM_INF));
+}
+
 TEST(Imgcodecs_Png, decode_corrupted_apng_fdat_after_still_image)
 {
     Animation anim;
