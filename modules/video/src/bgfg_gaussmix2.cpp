@@ -590,19 +590,14 @@ public:
             GMM* gmm = gmm0 + ncols*nmixtures*y;
             uchar* modesUsed = modesUsed0 + ncols*y;
             uchar* mask = dst->ptr(y);
+            const uchar* knownMask = knownForegroundMask.empty() ? nullptr : knownForegroundMask.ptr(y);
 
             for( int x = 0; x < ncols; x++, data += nchannels, gmm += nmixtures, mean += nmixtures*nchannels )
             {
-
-                // Check that foreground mask exists
-                if (!knownForegroundMask.empty())
+                if (knownMask && knownMask[x])
                 {
-                    // If input mask states pixel is foreground
-                    if (knownForegroundMask.at<uchar>(y, x) > 0)
-                    {
-                        mask[x] = 255; // ensure output mask marks this pixel as FG
-                        continue;
-                    }
+                    mask[x] = 255; // ensure output mask marks this pixel as FG
+                    continue;
                 }
 
                 //calculate distances to the modes (+ sort)
