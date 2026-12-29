@@ -1506,6 +1506,33 @@ CV_EXPORTS_W void sepFilter2D( InputArray src, OutputArray dst, int ddepth,
                                Point anchor = Point(-1,-1),
                                double delta = 0, int borderType = BORDER_DEFAULT );
 
+/** @brief Applies a separable linear filter along the depth, height and width of a volume.
+
+Each channel is filtered independently. The centered kernels are used for correlation without
+reversing their coefficients. A kernel containing only 1 leaves its axis unchanged. Volumes
+that share storage with the destination are supported. Borders are extrapolated from the
+supplied volume, even when it is a submatrix.
+
+@param src Volume of depth CV_8U, CV_16F or CV_32F. Pass a 3-dimensional Mat with
+dimensions (D, H, W), or a single-channel 4-dimensional Mat with dimensions (D, H, W, C).
+In Python, plain NumPy arrays of either shape are accepted. The channel count must not exceed
+CV_CN_MAX.
+@param dst Destination volume with the same shape and channel count as src. Filtering uses
+float32 intermediates. CV_8U results are converted once at the end, as by Mat::convertTo:
+clamped to [0, 255] and rounded to the nearest integer, with halves rounded to even.
+@param ddepth Destination depth: CV_8U, CV_16F, CV_32F, or -1 to match src.depth().
+@param kernelX Width kernel: single-channel row or column vector with odd positive length.
+Its coefficients are converted to float32 and must be finite after the conversion.
+@param kernelY Height kernel, with the same constraints as kernelX.
+@param kernelZ Depth kernel, with the same constraints as kernelX.
+@param borderType Extrapolation mode. BORDER_CONSTANT (zero), BORDER_REPLICATE,
+BORDER_REFLECT and BORDER_REFLECT_101 are supported.
+@sa sepFilter2D, getGaussianKernel
+ */
+CV_EXPORTS_W void sepFilter3D( CV_ND InputArray src, CV_ND OutputArray dst, int ddepth,
+                              InputArray kernelX, InputArray kernelY, InputArray kernelZ,
+                              int borderType = BORDER_DEFAULT );
+
 /** @example samples/cpp/tutorial_code/ImgTrans/Sobel_Demo.cpp
 Sample code using Sobel and/or Scharr OpenCV functions to make a simple Edge Detector
 ![Sample screenshot](Sobel_Derivatives_Tutorial_Result.jpg)
