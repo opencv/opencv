@@ -267,6 +267,66 @@ OCL_TEST_P(CornerHarris, Mat)
     }
 }
 
+PARAM_TEST_CASE(CornerLargeBlockSize, MatType, int, BorderType, bool)
+{
+    int type, blockSize, borderType;
+    bool useRoi;
+
+    TEST_DECLARE_INPUT_PARAMETER(src);
+    TEST_DECLARE_OUTPUT_PARAMETER(dst);
+
+    virtual void SetUp()
+    {
+        type = GET_PARAM(0);
+        blockSize = GET_PARAM(1);
+        borderType = GET_PARAM(2);
+        useRoi = GET_PARAM(3);
+    }
+
+    void random_roi()
+    {
+        Size roiSize = randomSize(16, MAX_VALUE);
+        Border srcBorder = randomBorder(0, useRoi ? MAX_VALUE : 0);
+        randomSubMat(src, src_roi, roiSize, srcBorder, type, 0, 256);
+
+        Border dstBorder = randomBorder(0, useRoi ? MAX_VALUE : 0);
+        randomSubMat(dst, dst_roi, roiSize, dstBorder, CV_32FC1, -10, 10);
+
+        UMAT_UPLOAD_INPUT_PARAMETER(src);
+        UMAT_UPLOAD_OUTPUT_PARAMETER(dst);
+    }
+
+    void Near(double threshold, bool relative)
+    {
+        if (relative)
+            OCL_EXPECT_MATS_NEAR_RELATIVE(dst, threshold);
+        else
+            OCL_EXPECT_MATS_NEAR(dst, threshold);
+    }
+};
+
+OCL_TEST_P(CornerLargeBlockSize, Mat)
+{
+    for (int j = 0; j < test_loop_times; j++)
+    {
+        random_roi();
+
+        int apertureSize = 3;
+        double k = 0.04;
+
+        OCL_OFF(cv::cornerHarris(src_roi, dst_roi, blockSize, apertureSize, k, borderType));
+        OCL_ON(cv::cornerHarris(usrc_roi, udst_roi, blockSize, apertureSize, k, borderType));
+        Near(1e-5, true);
+
+        OCL_OFF(cv::cornerMinEigenVal(src_roi, dst_roi, blockSize, apertureSize, borderType));
+        OCL_ON(cv::cornerMinEigenVal(usrc_roi, udst_roi, blockSize, apertureSize, borderType));
+        if (!ocl::useOpenCL() || ocl::Device::getDefault().isIntel())
+            Near(1e-5, true);
+        else
+            Near(0.1, true);
+    }
+}
+
 //////////////////////////////// preCornerDetect //////////////////////////////////////////
 
 typedef ImgprocTestBase PreCornerDetect;
@@ -539,6 +599,12 @@ OCL_INSTANTIATE_TEST_CASE_P(Imgproc, CornerHarris, Combine(
                             Values(3, 5),
                             Values( (BorderType)BORDER_CONSTANT, (BorderType)BORDER_REPLICATE,
                                     (BorderType)BORDER_REFLECT, (BorderType)BORDER_REFLECT_101),
+                            Bool()));
+
+OCL_INSTANTIATE_TEST_CASE_P(Imgproc, CornerLargeBlockSize, Combine(
+                            Values((MatType)CV_8UC1, CV_32FC1),
+                            Values(4, 256, 257, 258),
+                            Values((BorderType)BORDER_CONSTANT, (BorderType)BORDER_REPLICATE),
                             Bool()));
 
 OCL_INSTANTIATE_TEST_CASE_P(Imgproc, PreCornerDetect, Combine(
