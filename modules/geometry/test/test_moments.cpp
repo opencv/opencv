@@ -88,6 +88,149 @@ TEST(Imgproc_Moments, degenerateContours)
     EXPECT_EQ(m2.m00, 0);
 }
 
+
+// Integrate the monomials of degree up to three over a polygon.
+static void addContourMomentSample(double (&m)[10],
+                                   const Point2d& p, double weight)
+{
+    const double x = p.x, y = p.y;
+    const double xx = x * x, yy = y * y;
+
+    const double values[] = {
+        1., x, y, xx, x * y, yy,
+        xx * x, xx * y, x * yy, yy * y
+    };
+
+    for (int i = 0; i < 10; ++i)
+        m[i] += weight * values[i];
+}
+
+static void referenceContourMoments(const std::vector<Point>& contour,
+                                    const Point2d& origin,
+                                    double (&m)[10])
+{
+    std::fill(m, m + 10, 0.);
+
+    const Point2d a = Point2d(contour.front()) - origin;
+
+    // A signed triangle fan with cubic-exact quadrature.
+    for (size_t i = 1; i + 1 < contour.size(); ++i)
+    {
+        const Point2d b = Point2d(contour[i]) - origin;
+        const Point2d c = Point2d(contour[i + 1]) - origin;
+        const double area = 0.5 * (b - a).cross(c - a);
+
+        const Point2d sum = a + b + c;
+        addContourMomentSample(m, sum * (1. / 3.),
+                               area * (-27. / 48.));
+
+        const Point2d vertices[] = { a, b, c };
+
+        for (int k = 0; k < 3; ++k)
+            addContourMomentSample(
+                m, sum * 0.2 + vertices[k] * 0.4,
+                area * (25. / 48.));
+    }
+
+    // Contour moments are independent of winding direction.
+    if (m[0] < 0.)
+        for (int i = 0; i < 10; ++i)
+            m[i] = -m[i];
+}
+
+TEST(Imgproc_ContourMoments, accuracy)
+{
+    // Restore contour moment accuracy coverage from #24957.
+    RNG& rng = theRNG();
+
+    for (int sample = 0; sample < 100; ++sample)
+    {
+        SCOPED_TRACE(sample);
+
+        std::vector<Point> contour;
+
+        if (sample == 0)
+            contour = { Point(20, 30), Point(100, 30),
+                        Point(100, 90), Point(20, 90) };
+        else if (sample == 1)
+            contour = { Point(20, 30), Point(140, 45),
+                        Point(70, 180) };
+        else
+        {
+            const int count = rng.uniform(8, 129);
+            const double rx = rng.uniform(25., 140.);
+            const double ry = rng.uniform(25., 140.);
+            const double angle = rng.uniform(0., 2. * CV_PI);
+
+            for (int i = 0; i < count; ++i)
+            {
+                const double phi = 2. * CV_PI * i / count;
+                const double scale = rng.uniform(0.85, 1.);
+                const double x = rx * scale * std::cos(phi);
+                const double y = ry * scale * std::sin(phi);
+
+                contour.push_back(Point(
+                    cvRound(220. + x * std::cos(angle)
+                                 - y * std::sin(angle)),
+                    cvRound(220. + x * std::sin(angle)
+                                 + y * std::cos(angle))));
+            }
+        }
+
+        double raw[10], central[10];
+
+        referenceContourMoments(contour, Point2d(0., 0.), raw);
+        ASSERT_GT(raw[0], 0.);
+
+        const Point2d centroid(raw[1] / raw[0],
+                               raw[2] / raw[0]);
+
+        referenceContourMoments(contour, centroid, central);
+
+        for (int winding = 0; winding < 2; ++winding)
+        {
+            SCOPED_TRACE(winding);
+
+            const Moments m = moments(contour);
+
+            const double actualRaw[] = {
+                m.m00, m.m10, m.m01, m.m20, m.m11,
+                m.m02, m.m30, m.m21, m.m12, m.m03
+            };
+
+            const double actualCentral[] = {
+                m.mu20, m.mu11, m.mu02, m.mu30,
+                m.mu21, m.mu12, m.mu03
+            };
+
+            EXPECT_NEAR(raw[0], contourArea(contour),
+                        1e-12 * std::max(1., raw[0]));
+
+            for (int i = 0; i < 10; ++i)
+            {
+                SCOPED_TRACE(i);
+                EXPECT_NEAR(raw[i], actualRaw[i],
+                            1e-12 * std::max(1., std::abs(raw[i])));
+            }
+
+            for (int i = 0; i < 7; ++i)
+            {
+                SCOPED_TRACE(i);
+
+                // Allow for cancellation when deriving central
+                // moments from spatial moments.
+                const double tolerance =
+                    1e-12 * std::max(1., std::abs(raw[i + 3]));
+
+                EXPECT_NEAR(central[i + 3], actualCentral[i],
+                            tolerance);
+            }
+
+            std::reverse(contour.begin(), contour.end());
+        }
+    }
+}
+
 // Evaluate the defining polynomials separately from HuMoments' factored form.
 static void referenceHuMoments(const Moments& m, double hu[7])
 {
