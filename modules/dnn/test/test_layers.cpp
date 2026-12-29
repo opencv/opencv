@@ -301,6 +301,42 @@ TEST(Layer_Pad2, WrapPaddingWithCrop5D)
     normAssert(expected, outputs[0]);
 }
 
+TEST(Layer_Pad2, WrapPaddingWithCrop2D)
+{
+    float data[] = {
+        0, 1, 2, 3,
+        4, 5, 6, 7,
+        8, 9, 10, 11
+    };
+
+    float expectedData[] = {
+        5, 6, 4, 5, 6,
+        9, 10, 8, 9, 10,
+        5, 6, 4, 5, 6,
+        9, 10, 8, 9, 10
+    };
+
+    Mat input(MatShape{3, 4}, CV_32F, data);
+    Mat expected(MatShape{4, 5}, CV_32F, expectedData);
+
+    LayerParams lp;
+    lp.type = "Pad2";
+    lp.name = "pad2";
+    lp.set("mode", "wrap");
+
+    Ptr<Layer> layer = Pad2Layer::create(lp);
+
+    int padData[] = {-1, 2, 2, -1};
+    Mat pads(MatShape{4}, CV_32S, padData);
+
+    std::vector<Mat> inputs{input, pads}, outputs, internals;
+    layer->forward(inputs, outputs, internals);
+
+    ASSERT_EQ(outputs.size(), (size_t)1);
+    ASSERT_EQ(shape(outputs[0]), shape(expected));
+    normAssert(expected, outputs[0]);
+}
+
 // An empty query gives an empty output instead of an exception.
 TEST(Layer_SDPA, empty_query)
 {
