@@ -964,6 +964,8 @@ UMat::UMat(const UMat& m, const std::vector<Range>& ranges)
 UMat UMat::diag(int d) const
 {
     CV_Assert( dims <= 2 );
+    // d == 0 is always accepted, so the main diagonal of an empty matrix is an empty matrix
+    CV_Check(d, d == 0 || (-rows < d && d < cols), "Diagonal index is out of range");
     UMat m = *this;
     size_t esz = elemSize();
     int len;
@@ -978,7 +980,8 @@ UMat UMat::diag(int d) const
         len = std::min(rows + d, cols);
         m.offset -= step[0]*d;
     }
-    CV_DbgAssert( len > 0 );
+    // len is 0 for the main diagonal of an empty matrix
+    CV_DbgAssert( len >= 0 );
 
     m.size[0] = m.rows = len;
     m.size[1] = m.cols = 1;
