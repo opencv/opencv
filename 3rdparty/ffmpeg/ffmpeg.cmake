@@ -9,9 +9,11 @@ ocv_update(FFMPEG_FILE_HASH_CMAKE "b39b4f1cc54dd9723007b7a7abe4273e")
 function(download_win_ffmpeg script_var)
   set(${script_var} "" PARENT_SCOPE)
 
-  set(ids BIN32 BIN64 CMAKE)
+  set(ids BIN32 BIN64 BIN64_ARM CMAKE)
   set(name_BIN32 "opencv_videoio_ffmpeg.dll")
   set(name_BIN64 "opencv_videoio_ffmpeg_64.dll")
+  set(name_BIN64_ARM "opencv_videoio_ffmpeg_arm64.dll")
+
   set(name_CMAKE "ffmpeg_version.cmake")
 
   set(FFMPEG_DOWNLOAD_DIR "${OpenCV_BINARY_DIR}/3rdparty/ffmpeg")
