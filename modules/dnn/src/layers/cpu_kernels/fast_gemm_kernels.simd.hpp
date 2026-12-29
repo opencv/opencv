@@ -191,6 +191,9 @@ void pagedAttnAVGemmKernel(
     size_t esz, bool canonical_layout, size_t packed_stride
 );
 
+void fastGemmHalfRowKernel(int depth, int N, int K, const char* A, size_t a_ks,
+                           const char* B, size_t b_ks, size_t b_ns, float* acc);
+
 #ifndef CV_CPU_OPTIMIZATION_DECLARATIONS_ONLY
 
 /*
@@ -1372,6 +1375,128 @@ void pagedAttnAVGemmKernel(
     int cost_per_thread = static_cast<int>((T_v / KC) * (MC / GEMM_MR) * (NC / GEMM_NR));
     double nstripes = (size_t)total * cost_per_thread * (1 / 1024.0);
     parallel_for_(Range(0, total), fn, nstripes);
+}
+
+// One output row of a half-precision GEMM, accumulated in FP32:
+// acc[n] = sum_k A[k*a_ks] * B[k*b_ks + n*b_ns], strides in elements.
+template<typename T>
+static void fastGemmHalfRowImpl(int N, int K, const T* A, size_t a_ks,
+                                const T* B, size_t b_ks, size_t b_ns, float* acc)
+{
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+    const int nlanes = VTraits<v_float32>::vlanes();
+#endif
+    if (b_ns == 1) {
+        // Rows of B are contiguous: k outer, n inner, so B is read once and linearly.
+        for (int n = 0; n < N; n++)
+            acc[n] = 0.f;
+        for (int k = 0; k < K; k++) {
+            const float av = (float)A[(size_t)k*a_ks];
+            const T* bp = B + (size_t)k*b_ks;
+            int n = 0;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+            const v_float32 va = vx_setall_f32(av);
+            for (; n <= N - nlanes; n += nlanes)
+                v_store(acc + n, v_fma(va, vx_load_expand(bp + n), vx_load(acc + n)));
+#endif
+            for (; n < N; n++)
+                acc[n] += av*(float)bp[n];
+        }
+    } else {
+        // Transposed B is contiguous along k, so each output is a dot product read linearly.
+        for (int n = 0; n < N; n++) {
+            const T* bp = B + (size_t)n*b_ns;
+            float s = 0.f;
+            int k = 0;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+            if (a_ks == 1 && b_ks == 1) {
+                v_float32 vs = vx_setzero_f32();
+                for (; k <= K - nlanes; k += nlanes)
+                    vs = v_fma(vx_load_expand(A + k), vx_load_expand(bp + k), vs);
+                s = v_reduce_sum(vs);
+            }
+#endif
+            for (; k < K; k++)
+                s += (float)A[(size_t)k*a_ks]*(float)bp[(size_t)k*b_ks];
+            acc[n] = s;
+        }
+    }
+}
+
+#if CV_SIMD128_FP16
+// Native FP16 (NEON_FP16 build): the sums stay in v_float16x8 and reach acc as float once per output.
+template<>
+void fastGemmHalfRowImpl<hfloat>(int N, int K, const hfloat* A, size_t a_ks,
+                                 const hfloat* B, size_t b_ks, size_t b_ns, float* acc)
+{
+    auto storeAcc = [](float* dst, const v_float16x8& s) {
+        v_store(dst, v_cvt_f32(s));
+        v_store(dst + 4, v_cvt_f32_high(s));
+    };
+    if (b_ns == 1) {
+        // n outer, 32 columns at a time, so the accumulators stay in registers over the whole k loop
+        int n = 0;
+        for (; n + 32 <= N; n += 32) {
+            v_float16x8 s0 = v_setzero_f16(), s1 = s0, s2 = s0, s3 = s0;
+            const hfloat* bp = B + n;
+            for (int k = 0; k < K; k++, bp += b_ks) {
+                const v_float16x8 a = v_setall_f16(A[(size_t)k*a_ks]);
+                s0 = v_fma(a, v_load(bp), s0);
+                s1 = v_fma(a, v_load(bp + 8), s1);
+                s2 = v_fma(a, v_load(bp + 16), s2);
+                s3 = v_fma(a, v_load(bp + 24), s3);
+            }
+            storeAcc(acc + n, s0);
+            storeAcc(acc + n + 8, s1);
+            storeAcc(acc + n + 16, s2);
+            storeAcc(acc + n + 24, s3);
+        }
+        for (; n + 8 <= N; n += 8) {
+            v_float16x8 s0 = v_setzero_f16();
+            const hfloat* bp = B + n;
+            for (int k = 0; k < K; k++, bp += b_ks)
+                s0 = v_fma(v_setall_f16(A[(size_t)k*a_ks]), v_load(bp), s0);
+            storeAcc(acc + n, s0);
+        }
+        for (; n < N; n++) {
+            float s = 0.f;
+            for (int k = 0; k < K; k++)
+                s += (float)A[(size_t)k*a_ks]*(float)B[(size_t)k*b_ks + n];
+            acc[n] = s;
+        }
+    } else {
+        for (int n = 0; n < N; n++) {
+            const hfloat* bp = B + (size_t)n*b_ns;
+            float s = 0.f;
+            int k = 0;
+            if (a_ks == 1 && b_ks == 1) {
+                v_float16x8 s0 = v_setzero_f16(), s1 = s0;
+                for (; k + 16 <= K; k += 16) {
+                    s0 = v_fma(v_load(A + k), v_load(bp + k), s0);
+                    s1 = v_fma(v_load(A + k + 8), v_load(bp + k + 8), s1);
+                }
+                for (; k + 8 <= K; k += 8)
+                    s0 = v_fma(v_load(A + k), v_load(bp + k), s0);
+                s0 = v_add(s0, s1);
+                s = v_reduce_sum(v_cvt_f32(s0)) + v_reduce_sum(v_cvt_f32_high(s0));
+            }
+            for (; k < K; k++)
+                s += (float)A[(size_t)k*a_ks]*(float)bp[(size_t)k*b_ks];
+            acc[n] = s;
+        }
+    }
+}
+#endif // CV_SIMD128_FP16
+
+void fastGemmHalfRowKernel(int depth, int N, int K, const char* A, size_t a_ks,
+                           const char* B, size_t b_ks, size_t b_ns, float* acc)
+{
+    if (depth == CV_16F)
+        fastGemmHalfRowImpl(N, K, (const hfloat*)A, a_ks, (const hfloat*)B, b_ks, b_ns, acc);
+    else {
+        CV_Assert(depth == CV_16BF);
+        fastGemmHalfRowImpl(N, K, (const bfloat*)A, a_ks, (const bfloat*)B, b_ks, b_ns, acc);
+    }
 }
 
 #endif // CV_CPU_OPTIMIZATION_DECLARATIONS_ONLY

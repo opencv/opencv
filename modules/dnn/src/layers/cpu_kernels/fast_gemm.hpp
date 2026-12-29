@@ -21,6 +21,7 @@ struct FastGemmOpt {
     bool use_avx;
     bool use_avx2;
     bool use_neon;
+    bool use_neon_fp16;
     bool use_lasx;
     bool use_rvv;
     bool multi_thread;
@@ -29,6 +30,7 @@ struct FastGemmOpt {
         use_avx = false;
         use_avx2 = false;
         use_neon = false;
+        use_neon_fp16 = false;
         use_lasx = false;
         use_rvv = false;
         multi_thread = false;
@@ -38,6 +40,7 @@ struct FastGemmOpt {
         use_avx = checkHardwareSupport(CPU_AVX);
         use_avx2 = checkHardwareSupport(CPU_AVX2);
         use_neon = checkHardwareSupport(CPU_NEON);
+        use_neon_fp16 = checkHardwareSupport(CPU_NEON_FP16);
         use_lasx = checkHardwareSupport(CPU_LASX);
         use_rvv = checkHardwareSupport(CPU_RVV);
         multi_thread = true;
@@ -270,6 +273,12 @@ void pagedAttnAVGemm(
     int T_q, int Nq, int N_k, int T_s, int D, int T_v,
     const FastGemmOpt &opt
 );
+
+// One output row of a CV_16F/CV_16BF GEMM, accumulated in FP32:
+// acc[n] = sum_k A[k*a_ks] * B[k*b_ks + n*b_ns], strides in elements.
+void fastGemmHalfRow(int depth, int N, int K, const void* A, size_t a_ks,
+                     const void* B, size_t b_ks, size_t b_ns, float* acc,
+                     const FastGemmOpt &opt);
 
 
 }} // cv::dnn
