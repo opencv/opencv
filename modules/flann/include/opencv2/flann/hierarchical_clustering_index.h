@@ -493,6 +493,8 @@ public:
             free_indices();
             delete[] indices;
         }
+        indices = NULL;
+        root = NULL;
 
         load_value(stream, branching_);
         load_value(stream, trees_);
@@ -500,11 +502,25 @@ public:
         load_value(stream, leaf_size_);
         load_value(stream, memoryCounter);
 
-        indices = new int*[trees_];
+        if (branching_<2) {
+            FLANN_THROW(cv::Error::StsError, "Branching factor must be at least 2");
+        }
+        if (trees_<1) {
+            FLANN_THROW(cv::Error::StsError, "Number of trees must be at least 1");
+        }
+
+        // value-initialized, so that a throw below leaves free_indices() only NULL slots
+        indices = new int*[trees_]();
         root = new NodePtr[trees_];
         for (int i=0; i<trees_; ++i) {
             indices[i] = new int[size_];
             load_value(stream, *indices[i], size_);
+            // the tree leaves address the dataset through this array, so it has to stay in it
+            for (size_t j=0; j<size_; ++j) {
+                if ((indices[i][j] < 0) || ((size_t)indices[i][j] >= size_)) {
+                    FLANN_THROW(cv::Error::StsError, "Point index must be inside the dataset");
+                }
+            }
             load_tree(stream, root[i], i);
         }
 
@@ -622,12 +638,21 @@ private:
         if (node->childs==NULL) {
             int indices_offset;
             load_value(stream, indices_offset);
+            // findNN() reads node->size entries from indices[num] + indices_offset
+            if ((indices_offset < 0) || ((size_t)indices_offset > size_) || (node->size < 0) ||
+                ((size_t)node->size > size_ - (size_t)indices_offset)) {
+                FLANN_THROW(cv::Error::StsError, "Leaf point range must be inside the index array");
+            }
             node->indices = indices[num] + indices_offset;
         }
         else {
             node->childs = pool.allocate<NodePtr>(branching_);
             for(int i=0; i<branching_; ++i) {
                 load_tree(stream, node->childs[i], num);
+                // a child's pivot is read as a dataset row when this node is searched
+                if ((node->childs[i]->pivot < 0) || ((size_t)node->childs[i]->pivot >= size_)) {
+                    FLANN_THROW(cv::Error::StsError, "Cluster center index must be inside the dataset");
+                }
             }
         }
     }
