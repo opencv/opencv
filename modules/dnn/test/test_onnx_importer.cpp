@@ -4407,6 +4407,110 @@ TEST(Test_ONNX_importer, parse_resize_too_few_inputs)
     EXPECT_TRUE(net.empty());
 }
 
+// Minimal protobuf wire-format writer, used to build small ONNX models in memory.
+static void pbVarint(std::string& out, uint64_t v)
+{
+    for (; v >= 0x80; v >>= 7)
+        out += (char)((v & 0x7f) | 0x80);
+    out += (char)v;
+}
+
+static void pbInt(std::string& out, int field, int64_t v)
+{
+    pbVarint(out, (uint64_t)field << 3);
+    pbVarint(out, (uint64_t)v);
+}
+
+static void pbBytes(std::string& out, int field, const std::string& payload)
+{
+    pbVarint(out, ((uint64_t)field << 3) | 2);
+    pbVarint(out, payload.size());
+    out += payload;
+}
+
+// Graph X[2x3] float -> Trilu -> Y[2x3]. The node takes the first `ninputs` names of
+// {"X", "K", "X"}; "K" is an int64 scalar initializer equal to 1.
+static std::vector<uchar> makeTriluModel(int ninputs)
+{
+    std::string dim2, dim3, shape, tensorType, type;
+    pbInt(dim2, 1, 2);
+    pbInt(dim3, 1, 3);
+    pbBytes(shape, 1, dim2);
+    pbBytes(shape, 1, dim3);
+    pbInt(tensorType, 1, 1);  // elem_type: FLOAT
+    pbBytes(tensorType, 2, shape);
+    pbBytes(type, 1, tensorType);
+
+    std::string x, y;
+    pbBytes(x, 1, "X");
+    pbBytes(x, 2, type);
+    pbBytes(y, 1, "Y");
+    pbBytes(y, 2, type);
+
+    const char* names[] = {"X", "K", "X"};
+    std::string node;
+    for (int i = 0; i < ninputs; i++)
+        pbBytes(node, 1, names[i]);
+    pbBytes(node, 2, "Y");
+    pbBytes(node, 3, "trilu");
+    pbBytes(node, 4, "Trilu");
+
+    std::string graph;
+    pbBytes(graph, 1, node);
+    pbBytes(graph, 2, "trilu");
+    if (ninputs >= 2)
+    {
+        std::string k, kData;
+        pbInt(k, 2, 7);  // data_type: INT64
+        pbVarint(kData, 1);
+        pbBytes(k, 7, kData);  // packed int64_data
+        pbBytes(k, 8, "K");
+        pbBytes(graph, 5, k);
+    }
+    pbBytes(graph, 11, x);
+    pbBytes(graph, 12, y);
+
+    std::string opset, model;
+    pbInt(opset, 2, 14);
+    pbInt(model, 1, 8);  // ir_version
+    pbBytes(model, 7, graph);
+    pbBytes(model, 8, opset);
+    return std::vector<uchar>(model.begin(), model.end());
+}
+
+// ONNX Trilu takes X and an optional k. A node without inputs reached
+// TriluLayerImpl::getMemoryShapes during constant folding and read inputs[0]
+// from an empty vector; nodes with more than two inputs are outside the schema.
+// Both have to be rejected cleanly by the importer.
+TEST(Test_ONNX_importer, parse_trilu_invalid_input_count)
+{
+    const Mat x = Mat_<float>({2, 3}, {1, 2, 3, 4, 5, 6});
+    for (int ninputs : {0, 3})
+    {
+        SCOPED_TRACE(cv::format("ninputs=%d", ninputs));
+        Net net;
+        EXPECT_NO_THROW(net = readNetFromONNX(makeTriluModel(ninputs)));
+        EXPECT_TRUE(net.empty());
+        EXPECT_THROW(net.setInput(x), cv::Exception);
+    }
+}
+
+TEST(Test_ONNX_importer, parse_trilu_valid_input_count)
+{
+    const Mat x = Mat_<float>({2, 3}, {1, 2, 3, 4, 5, 6});
+    const Mat upper = Mat_<float>({2, 3}, {1, 2, 3, 0, 5, 6});
+    const Mat upperK1 = Mat_<float>({2, 3}, {0, 2, 3, 0, 0, 6});
+    for (int ninputs : {1, 2})
+    {
+        SCOPED_TRACE(cv::format("ninputs=%d", ninputs));
+        Net net = readNetFromONNX(makeTriluModel(ninputs));
+        ASSERT_FALSE(net.empty());
+        net.setInput(x);
+        Mat out = net.forward();
+        normAssert(ninputs == 1 ? upper : upperK1, out);
+    }
+}
+
 // bias/key_padding_mask must still lower to one AttentionOnnxAi, never the standalone type,
 // across every model this PR adds - not just the bias+mask one.
 typedef testing::TestWithParam<std::string> Test_ONNX_MHA_Lowering;

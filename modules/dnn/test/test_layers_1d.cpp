@@ -955,6 +955,17 @@ TEST(Layer_Reshape_Test, Accuracy_1D)
     normAssert(output_ref, outputs[0]);
 }
 
+TEST(Layer_Trilu, RequiresInput)
+{
+    Ptr<Layer> layer = TriluLayer::create(LayerParams());
+    std::vector<MatShape> outputs, internals;
+    EXPECT_THROW(layer->getMemoryShapes({}, 1, outputs, internals), cv::Exception);
+
+    const std::vector<MatShape> inputs{MatShape{2, 3}};
+    layer->getMemoryShapes(inputs, 1, outputs, internals);
+    EXPECT_EQ(inputs, outputs);
+}
+
 TEST(Layer_Trilu, TallMatrix)
 {
     Mat input = Mat_<float>({4, 2}, {1, 2,
