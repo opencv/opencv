@@ -214,12 +214,18 @@ struct ModelFusionAttention
             if (!netimpl->isConstArg(x)) return -1;
             Mat t = netimpl->argTensor(x);
             if (t.total() != 1) return -1;
-            if (t.type() == CV_64S) return (int)t.at<int64_t>(0);
-            if (t.type() == CV_32S) return (int)t.at<int32_t>(0);
+            if (t.type() == CV_64S) {
+                const int64_t val = *t.ptr<int64_t>();
+                return (val > 0 && val <= INT_MAX) ? static_cast<int>(val) : -1;
+            }
+            if (t.type() == CV_32S) {
+                const int32_t val = *t.ptr<int32_t>();
+                return val > 0 ? static_cast<int>(val) : -1;
+            }
             return -1;
         };
-        int v = readScalar(a);
-        if (v > 0) return v;
+        if (netimpl->isConstArg(a))
+            return readScalar(a);
         auto it = producer_.find(a.idx);
         if (it == producer_.end()) return -1;
         int pidx = it->second;
@@ -437,8 +443,11 @@ struct ModelFusionAttention
         int num_heads = -1;
         if (netimpl->isConstArg(shape_arg)) {
             Mat shape_mat = netimpl->argTensor(shape_arg);
-            if (shape_mat.total() != 4) return -1;
+            if (shape_mat.total() != 4 || shape_mat.type() != CV_64S || !shape_mat.isContinuous())
+                return -1;
             const int64_t* shape_data = shape_mat.ptr<int64_t>();
+            if (shape_data[2] <= 0 || shape_data[2] > INT_MAX)
+                return -1;
             num_heads = static_cast<int>(shape_data[2]);
         } else {
             auto it = producer_.find(shape_arg.idx);
@@ -529,11 +538,15 @@ struct ModelFusionAttention
         Arg shape_arg = rinputs[1];
         if (netimpl->isConstArg(shape_arg)) {
             Mat sh = netimpl->argTensor(shape_arg);
-            if (sh.total() != 5) return false;
+            if (sh.total() != 5 || sh.type() != CV_64S || !sh.isContinuous())
+                return false;
             const int64_t* sd = sh.ptr<int64_t>();
-            if ((int)sd[2] != 3) return false;
-            num_heads = (int)sd[3];
-            head_dim  = (int)sd[4];
+            if (sd[2] != 3 ||
+                sd[3] <= 0 || sd[3] > INT_MAX ||
+                sd[4] <= 0 || sd[4] > INT_MAX)
+                return false;
+            num_heads = static_cast<int>(sd[3]);
+            head_dim  = static_cast<int>(sd[4]);
         } else {
             auto it = producer_.find(shape_arg.idx);
             if (it == producer_.end()) return false;
@@ -549,7 +562,8 @@ struct ModelFusionAttention
             if (num_heads <= 0 || head_dim <= 0) return false;
             collectShapeChain(prog, concat_idx, extra_ops);
         }
-        if (num_heads * head_dim != proj_hidden) return false;
+        if (static_cast<int64_t>(num_heads) * static_cast<int64_t>(head_dim) != static_cast<int64_t>(proj_hidden))
+            return false;
 
         // Transpose must bring "3" to front; only perm[0]==2 is required.
         Arg reshape_out = prog[reshape_idx]->outputs[0];

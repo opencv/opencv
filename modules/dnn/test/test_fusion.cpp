@@ -769,6 +769,325 @@ TEST(Fusion, AttentionQKVGroupingBatchMerge)
     checkAttentionQKVGrouping("attention_qkv_grouping_batch_merge");
 }
 
+static Mat makeShape(const std::vector<int64_t>& dims, int type = CV_64S)
+{
+    int sz = (int)dims.size();
+    Mat m(1, &sz, type);
+    if (type == CV_64S)
+        std::copy(dims.begin(), dims.end(), m.ptr<int64_t>());
+    else if (type == CV_32S)
+        for (int i = 0; i < sz; i++) m.ptr<int32_t>()[i] = static_cast<int32_t>(dims[i]);
+    else if (type == CV_32F)
+        for (int i = 0; i < sz; i++) m.ptr<float>()[i] = static_cast<float>(dims[i]);
+    else
+        CV_Error(Error::StsNotImplemented, "unsupported test shape type");
+    return m;
+}
+
+// Builds a separate-projection or combined-QKV attention subgraph with either a constant
+// Reshape shape tensor (concatTail empty) or a dynamic Shape->Gather2->Unsqueeze->Concat2
+// shape chain whose trailing entries are given by concatTail. When directConst is true,
+// shapeMat is installed directly on an existing DNN_ARG_CONST tensor so non-continuous Mats
+// reach graph fusion unmodified.
+static Net buildAttentionShapeTestNet(bool combined, const Mat& W, const Mat& shapeMat,
+                                      bool directConst, const MatShape& inputShape,
+                                      const std::vector<Mat>& concatTail = {},
+                                      int concatType = CV_64S)
+{
+    const int S = inputShape[1], C = W.rows, NH = 2, D = C / NH;
+    const float scale = std::sqrt((float)D);
+    Net net = readNetFromONNX(findDataFile("dnn/onnx/models/reshape_allowzero_shape.onnx"), ENGINE_OPENCV);
+    Ptr<Graph> graph = net.getMainGraph();
+    CV_Assert(graph && !graph->prog().empty());
+    const Ptr<LayerInfo> tmpl = graph->prog()[0];
+    const Arg inp = graph->inputs()[0];
+    const std::vector<Arg> graphOuts = graph->outputs();
+    std::vector<Ptr<LayerInfo>> prog;
+    auto add = [&](const String& op, const std::vector<Arg>& inputs, LayerParams lp = LayerParams()) {
+        lp.type = op;
+        lp.name = cv::format("%s_%d", op.c_str(), (int)prog.size());
+        Ptr<LayerInfo> layer = LayerFactory::createLayerInstance(op, lp);
+        layer->netimpl = tmpl->netimpl;
+        layer->inputs = inputs;
+        layer->outputs = {net.getArg(lp.name)};
+        prog.push_back(layer);
+        return layer->outputs[0];
+    };
+    auto addWithBlob = [&](const String& op, const std::vector<Arg>& inputs, const Mat& blob) {
+        LayerParams lp;
+        lp.blobs.push_back(blob);
+        return add(op, inputs, lp);
+    };
+    Arg qkvShapeArg;
+    if (!concatTail.empty())
+    {
+        Arg shp = add("Shape", {inp});
+        std::vector<Arg> parts;
+        const int zero = 0;
+        for (int dimIdx = 0; dimIdx < 2; dimIdx++)
+        {
+            Arg g = add("Gather2", {shp, addWithBlob("Const", {}, Mat(MatShape::scalar(), CV_32S, Scalar(dimIdx)))});
+            LayerParams ulp;
+            ulp.set("axes", DictValue::arrayInt(&zero, 1));
+            Arg u = add("Unsqueeze", {g}, ulp);
+            if (concatType != CV_64S)
+            {
+                LayerParams clp;
+                clp.set("outputType", concatType);
+                u = add("Cast", {u}, clp);
+            }
+            parts.push_back(u);
+        }
+        for (const Mat& elem : concatTail)
+            parts.push_back(addWithBlob("Const", {}, elem));
+        LayerParams clp;
+        clp.set("axis", 0);
+        qkvShapeArg = add("Concat2", parts, clp);
+    }
+    else if (directConst)
+    {
+        qkvShapeArg = net.getArg("c48");
+        CV_Assert(net.isConstArg(qkvShapeArg));
+        net.argTensor(qkvShapeArg) = shapeMat;
+    }
+    else
+    {
+        qkvShapeArg = addWithBlob("Const", {}, shapeMat);
+    }
+    auto transpose = [&](Arg a, const std::vector<int>& perm) {
+        LayerParams lp;
+        lp.set("perm", DictValue::arrayInt(perm.data(), (int)perm.size()));
+        return add("Transpose", {a}, lp);
+    };
+    auto eltwise = [&](Arg a, const char* operation, float value) {
+        LayerParams lp;
+        lp.set("operation", operation);
+        return add("NaryEltwise", {a, addWithBlob("Const", {}, Mat(1, 1, CV_32F, Scalar(value)))}, lp);
+    };
+
+    Arg qkv[3], scores;
+    if (combined)
+    {
+        Arg all = add("Reshape2", {addWithBlob("MatMul", {inp}, W.clone()), qkvShapeArg});
+        all = transpose(all, {2, 0, 3, 1, 4});
+        for (int i = 0; i < 3; i++)
+            qkv[i] = add("Gather2", {all, addWithBlob("Const", {}, Mat(MatShape::scalar(), CV_32S, Scalar(i)))});
+        scores = add("MatMul", {eltwise(qkv[0], "mul", 1.f / scale), transpose(qkv[1], {0, 1, 3, 2})});
+    }
+    else
+    {
+        for (int i = 0; i < 3; i++)
+        {
+            Arg proj = addWithBlob("MatMul", {inp}, W.colRange(i * C, (i + 1) * C).clone());
+            qkv[i] = transpose(add("Reshape2", {proj, qkvShapeArg}),
+                               i == 1 ? std::vector<int>{0, 2, 3, 1} : std::vector<int>{0, 2, 1, 3});
+        }
+        scores = eltwise(add("MatMul", {qkv[0], qkv[1]}), "div", scale);
+    }
+    Arg y = add("MatMul", {add("Softmax", {scores}), qkv[2]});
+    add("Reshape2", {transpose(y, {0, 2, 1, 3}), addWithBlob("Const", {}, makeShape({1, S, C}))});
+    prog.back()->outputs = graphOuts;
+    graph->setProg(prog);
+
+    // Leave input shape unpinned for Concat2 so constFold() keeps the dynamic shape chain intact.
+    net.setInputShape(net.argName(inp), concatTail.empty() ? inputShape : MatShape());
+    return net;
+}
+
+// The fusion reads num_heads (and head_dim for combined QKV) from the constant Reshape shape.
+// ONNX allows only int64 there; non-CV_64S shapes must stay unfused so Reshape2 handles int32
+// and rejects other types.
+typedef testing::TestWithParam<tuple<bool, perf::MatDepth> > Fusion_AttentionReshapeShape;
+TEST_P(Fusion_AttentionReshapeShape, ChecksType)
+{
+    const bool combined = get<0>(GetParam());  // one MatMul for Q, K and V, or three
+    const int S = 4, C = 12, NH = 2, D = C / NH;
+    const std::vector<int> dims = combined ? std::vector<int>{1, S, 3, NH, D}
+                                           : std::vector<int>{1, S, NH, D};
+    Mat x(std::vector<int>{1, S, C}, CV_32F), W(C, 3 * C, CV_32F), ref;
+    randu(x, -1.f, 1.f);
+    randu(W, -1.f, 1.f);
+
+    for (int type : {CV_64S, (int)get<1>(GetParam())})
+    {
+        SCOPED_TRACE("shape type " + typeToString(type));
+        Mat shapeMat;
+        Mat(dims).convertTo(shapeMat, type);
+        Net net = buildAttentionShapeTestNet(combined, W, shapeMat, false, x.shape());
+        net.setInput(x);
+        if (type == CV_64S)
+            ref = net.forward().clone();
+        else if (type == CV_32S)
+            normAssert(ref, net.forward());
+        else
+            CV_TEST_EXPECT_EXCEPTION_MESSAGE(net.forward(), "type == CV_32S || type == CV_64S");
+
+        EXPECT_EQ(fusedCount(net, "Attention"), type == CV_64S ? 1 : 0);
+    }
+}
+INSTANTIATE_TEST_CASE_P(/**/, Fusion_AttentionReshapeShape, Combine(testing::Bool(), Values(CV_32S, CV_32F, CV_8U)));
+
+TEST(Fusion, AttentionReshapeShapeBoundsAndContinuity)
+{
+    const int S = 4, C = 12, NH = 2, D = C / NH;
+    const int64_t hi = int64_t(1) << 32;
+    Mat x(std::vector<int>{1, S, C}, CV_32F), W(C, 3 * C, CV_32F);
+    randu(x, -1.f, 1.f);
+    randu(W, -1.f, 1.f);
+
+    Mat ref[2];
+    for (int combined = 0; combined <= 1; combined++)
+    {
+        const std::vector<int64_t> valid = combined ? std::vector<int64_t>{1, S, 3, NH, D}
+                                                    : std::vector<int64_t>{1, S, NH, D};
+        Net net = buildAttentionShapeTestNet(combined != 0, W, makeShape(valid), false, x.shape());
+        net.setInput(x);
+        ref[combined] = net.forward().clone();
+        EXPECT_EQ(fusedCount(net, "Attention"), 1);
+    }
+
+    // Non-continuous CV_64S views whose flat prefix holds valid dimensions must not fuse.
+    for (int combined = 0; combined <= 1; combined++)
+    {
+        SCOPED_TRACE(combined ? "combined non_continuous" : "separate non_continuous");
+        Mat wide(combined ? 5 : 4, 2, CV_64S, Scalar(0));
+        int64_t* p = wide.ptr<int64_t>();
+        p[0] = 1; p[1] = S;
+        if (combined) { p[2] = 3; p[3] = NH; p[4] = D; }
+        else          { p[2] = NH; p[3] = D; }
+        Mat view = wide.col(0);
+        ASSERT_FALSE(view.isContinuous());
+        Net net = buildAttentionShapeTestNet(combined != 0, W, view, true, x.shape());
+        net.setInput(x);
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(net.forward(), "isContinuous()");
+        EXPECT_EQ(fusedCount(net, "Attention"), 0);
+    }
+
+    struct Case {
+        const char* name;
+        bool combined;
+        std::vector<int64_t> dims;
+        bool validUnfused;
+    };
+    const Case cases[] = {
+        {"sep_short_shape",      false, {1, S},                     false},
+        {"sep_three_shape",      false, {1, S, NH},                 false},
+        {"sep_long_shape",       false, {1, S, NH, D, 1},           false},
+        {"sep_zero_heads",       false, {1, S, 0, D},               false},
+        {"sep_inferred_heads",   false, {1, S, -1, D},              true},
+        {"sep_narrowed_heads",   false, {1, S, hi + NH, D},         false},
+        {"sep_narrowed_neg",     false, {1, S, -hi + NH, D},        false},
+        {"comb_short_shape",     true,  {1, S, 3, NH},              false},
+        {"comb_long_shape",      true,  {1, S, 3, NH, D, 1},        false},
+        {"comb_zero_heads",      true,  {1, S, 3, 0, D},            false},
+        {"comb_zero_head_dim",   true,  {1, S, 3, NH, 0},           false},
+        {"comb_inferred_heads",  true,  {1, S, 3, -1, D},           true},
+        {"comb_inferred_dim",    true,  {1, S, 3, NH, -1},          true},
+        {"comb_neg_product",     true,  {1, S, 3, -2, -6},          false},
+        {"comb_narrowed_qkv",    true,  {1, S, hi + 3, NH, D},      false},
+        {"comb_narrowed_heads",  true,  {1, S, 3, hi + NH, D},      false},
+        {"comb_narrowed_dim",    true,  {1, S, 3, NH, hi + D},      false},
+        {"comb_mul_overflow",    true,  {1, S, 3, 1073741827, 4},   false},
+    };
+    for (const Case& c : cases)
+    {
+        SCOPED_TRACE(c.name);
+        Net net = buildAttentionShapeTestNet(c.combined, W, makeShape(c.dims), false, x.shape());
+        net.setInput(x);
+        if (c.validUnfused)
+            normAssert(ref[c.combined ? 1 : 0], net.forward());
+        else
+            EXPECT_THROW(net.forward(), cv::Exception);
+        EXPECT_EQ(fusedCount(net, "Attention"), 0);
+    }
+}
+
+// Alternate Concat2 shape path (extractConstInt): must validate int64 range before narrowing
+// to int and reject wrong element counts or non-positive scalars in both layouts.
+TEST(Fusion, AttentionConcatShapeBounds)
+{
+    const int S = 4, C = 12, NH = 2, D = C / NH;
+    const int64_t hi = int64_t(1) << 32;
+    Mat x(std::vector<int>{1, S, C}, CV_32F), W(C, 3 * C, CV_32F);
+    randu(x, -1.f, 1.f);
+    randu(W, -1.f, 1.f);
+
+    Mat ref[2];
+    for (int combined = 0; combined <= 1; combined++)
+    {
+        const std::vector<int64_t> valid = combined ? std::vector<int64_t>{1, S, 3, NH, D}
+                                                    : std::vector<int64_t>{1, S, NH, D};
+        Net net = buildAttentionShapeTestNet(combined != 0, W, makeShape(valid), false, x.shape());
+        net.setInput(x);
+        ref[combined] = net.forward().clone();
+        EXPECT_EQ(fusedCount(net, "Attention"), 1);
+    }
+
+    // Valid dynamic Concat2 shapes (CV_64S and CV_32S) must fuse and match the reference output.
+    for (int combined = 0; combined <= 1; combined++)
+    {
+        for (int type : {CV_64S, CV_32S})
+        {
+            SCOPED_TRACE(cv::format("%s valid concat %s", combined ? "combined" : "separate",
+                                    typeToString(type).c_str()));
+            std::vector<Mat> tail = combined
+                ? std::vector<Mat>{makeShape({3}, type), makeShape({NH}, type), makeShape({D}, type)}
+                : std::vector<Mat>{makeShape({NH}, type), makeShape({D}, type)};
+            Net net = buildAttentionShapeTestNet(combined != 0, W, Mat(), false, x.shape(), tail, type);
+            net.setInput(x);
+            normAssert(ref[combined], net.forward());
+            EXPECT_EQ(fusedCount(net, "Attention"), 1);
+        }
+    }
+
+    struct ConcatCase {
+        const char* name;
+        bool combined;
+        int type;
+        std::vector<std::vector<int64_t>> tail;
+        bool validUnfused;
+    };
+    const ConcatCase cases[] = {
+        {"sep_concat_short_arity",       false, CV_64S, {{NH}},                         false},
+        {"sep_concat_long_arity",        false, CV_64S, {{NH}, {D}, {1}},               false},
+        {"sep_concat_multi_elem",        false, CV_64S, {{NH, D}, {1}},                 false},
+        {"sep_concat_zero_heads",        false, CV_64S, {{0}, {D}},                     false},
+        {"sep_concat_inferred_heads",    false, CV_64S, {{-1}, {D}},                    true},
+        {"sep_concat_narrowed_hi",       false, CV_64S, {{hi + NH}, {D}},               false},
+        {"sep_concat_narrowed_neg",      false, CV_64S, {{-hi + NH}, {D}},              false},
+        {"comb_concat_short_arity",      true,  CV_64S, {{3}, {NH}},                    false},
+        {"comb_concat_long_arity",       true,  CV_64S, {{3}, {NH}, {D}, {1}},          false},
+        {"comb_concat_multi_elem",       true,  CV_64S, {{3}, {NH, D}, {1}},            false},
+        {"comb_concat_zero_heads",       true,  CV_64S, {{3}, {0}, {D}},                false},
+        {"comb_concat_inferred_heads",   true,  CV_64S, {{3}, {-1}, {D}},               true},
+        {"comb_concat_neg_product",      true,  CV_64S, {{3}, {-2}, {-6}},              false},
+        {"comb_concat_narrowed_qkv",     true,  CV_64S, {{hi + 3}, {NH}, {D}},          false},
+        {"comb_concat_narrowed_qkv_neg", true,  CV_64S, {{-hi + 3}, {NH}, {D}},         false},
+        {"comb_concat_narrowed_heads",   true,  CV_64S, {{3}, {hi + NH}, {D}},          false},
+        {"comb_concat_narrowed_h_neg",   true,  CV_64S, {{3}, {-hi + NH}, {D}},         false},
+        {"comb_concat_narrowed_dim",     true,  CV_64S, {{3}, {NH}, {hi + D}},          false},
+        {"comb_concat_narrowed_d_neg",   true,  CV_64S, {{3}, {NH}, {-hi + D}},         false},
+        {"comb_concat_mul_overflow",     true,  CV_64S, {{3}, {1073741827}, {4}},       false},
+        {"sep_concat_i32_inferred",      false, CV_32S, {{-1}, {D}},                    true},
+        {"comb_concat_i32_zero",         true,  CV_32S, {{3}, {0}, {D}},                false},
+        {"sep_concat_f32_heads",         false, CV_32F, {{NH}, {D}},                    false},
+    };
+    for (const ConcatCase& c : cases)
+    {
+        SCOPED_TRACE(c.name);
+        std::vector<Mat> tail;
+        for (const auto& vals : c.tail)
+            tail.push_back(makeShape(vals, c.type));
+        Net net = buildAttentionShapeTestNet(c.combined, W, Mat(), false, x.shape(), tail, c.type);
+        net.setInput(x);
+        if (c.validUnfused)
+            normAssert(ref[c.combined ? 1 : 0], net.forward());
+        else
+            EXPECT_THROW(net.forward(), cv::Exception);
+        EXPECT_EQ(fusedCount(net, "Attention"), 0);
+    }
+}
+
 TEST(Fusion, RMSNormCollapsesToOneLayer)
 {
     const std::string model = findDataFile("dnn/onnx/models/rms_norm_expanded.onnx");
