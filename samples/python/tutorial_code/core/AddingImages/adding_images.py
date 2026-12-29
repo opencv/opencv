@@ -13,7 +13,7 @@ print(''' Simple Linear Blender
 -----------------------
 * Enter alpha [0.0-1.0]: ''')
 input_alpha = float(raw_input().strip())
-if 0 <= alpha <= 1:
+if 0 <= input_alpha <= 1:
     alpha = input_alpha
 # [load]
 src1 = cv.imread(cv.samples.findFile('LinuxLogo.jpg'))
