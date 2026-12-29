@@ -507,7 +507,7 @@ static void updateWarpingMatrixECC(Mat& map_matrix, const Mat& update, const int
     }
     if (motionType == MOTION_EUCLIDEAN) {
         double new_theta = updatePtr[0];
-        new_theta += asin(mapPtr[3]);
+        new_theta += std::atan2(mapPtr[3], mapPtr[0]);
 
         mapPtr[2] += updatePtr[1];
         mapPtr[5] += updatePtr[2];
@@ -688,7 +688,7 @@ static void buildPyramidECC(InputArray inputImage,
     inputImage.getMat().convertTo(imgPyramid[0], CV_8UC1);
     maskPyramid.resize(nlevels);
     if (!mask.empty()) {
-        mask.getMat().convertTo(maskPyramid[0], CV_8UC1);
+        mask.getMat().convertTo(maskPyramid[0], CV_8UC1, mask.depth() == CV_Bool ? 255.0 : 1.0);
     }
     for (int pyrLevel = 0; pyrLevel < nlevels - 1; ++pyrLevel) {
         Size size = Size((imgPyramid[pyrLevel].cols + 1) / 2, (imgPyramid[pyrLevel].rows + 1) / 2);
