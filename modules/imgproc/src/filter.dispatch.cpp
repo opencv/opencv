@@ -585,13 +585,15 @@ static bool ocl_filter2D( InputArray _src, OutputArray _dst, int ddepth,
 
     bool isolated = (borderType & BORDER_ISOLATED) != 0;
     borderType &= ~BORDER_ISOLATED;
+    const char * const borderMap[] = { "BORDER_CONSTANT", "BORDER_REPLICATE", "BORDER_REFLECT",
+                                       "BORDER_WRAP", "BORDER_REFLECT_101" };
+    if (borderType < 0 || borderType >= (int)(sizeof(borderMap) / sizeof(borderMap[0])))
+        return false;
+
     const cv::ocl::Device &device = cv::ocl::Device::getDefault();
     bool doubleSupport = device.doubleFPConfig() > 0;
     if (wdepth == CV_64F && !doubleSupport)
         return false;
-
-    const char * const borderMap[] = { "BORDER_CONSTANT", "BORDER_REPLICATE", "BORDER_REFLECT",
-                                       "BORDER_WRAP", "BORDER_REFLECT_101" };
 
     cv::Mat kernelMat = _kernel.getMat();
     cv::Size sz = _src.size(), wholeSize;
@@ -734,8 +736,19 @@ static bool ocl_filter2D( InputArray _src, OutputArray _dst, int ddepth,
         }
     }
 
-    _dst.create(sz, dtype);
-    UMat dst = _dst.getUMat();
+    kernelMat.release();
+
+    const bool aliased = _dst.isUMat() &&
+        (src.u == _dst.getUMat().u ||
+         (_kernel.isUMat() && _kernel.getUMat().u == _dst.getUMat().u));
+    UMat dst;
+    if (aliased)
+        dst.create(sz, dtype);
+    else
+    {
+        _dst.create(sz, dtype);
+        dst = _dst.getUMat();
+    }
 
     int srcOffsetX = (int)((src.offset % src.step) / src.elemSize());
     int srcOffsetY = (int)(src.offset / src.step);
@@ -745,7 +758,12 @@ static bool ocl_filter2D( InputArray _src, OutputArray _dst, int ddepth,
     k.args(ocl::KernelArg::PtrReadOnly(src), (int)src.step, srcOffsetX, srcOffsetY,
            srcEndX, srcEndY, ocl::KernelArg::WriteOnly(dst), (float)delta);
 
-    return k.run(2, globalsize, localsize, false);
+    if (!k.run(2, globalsize, localsize, false))
+        return false;
+
+    if (aliased)
+        dst.copyTo(_dst);
+    return true;
 }
 
 static bool ocl_sepRowFilter2D(const UMat & src, UMat & buf, const Mat & kernelX, int anchor,
@@ -1528,8 +1546,17 @@ void filter2D(InputArray _src, OutputArray _dst, int ddepth,
     if( ddepth < 0 )
         ddepth = src.depth();
 
-    _dst.create( src.size(), CV_MAKETYPE(ddepth, src.channels()) );
-    Mat dst = _dst.getMat();
+    const bool aliasedUMat = _dst.isUMat() &&
+        ((_src.isUMat() && _src.getUMat().u == _dst.getUMat().u) ||
+         (_kernel.isUMat() && _kernel.getUMat().u == _dst.getUMat().u));
+    Mat dst;
+    if (aliasedUMat)
+        dst.create( src.size(), CV_MAKETYPE(ddepth, src.channels()) );
+    else
+    {
+        _dst.create( src.size(), CV_MAKETYPE(ddepth, src.channels()) );
+        dst = _dst.getMat();
+    }
     Point anchor = normalizeAnchor(anchor0, kernel.size());
 
     Point ofs;
@@ -1543,6 +1570,13 @@ void filter2D(InputArray _src, OutputArray _dst, int ddepth,
                   kernel.data, kernel.step,  kernel.cols, kernel.rows,
                   anchor.x, anchor.y,
                   delta, borderType, src.isSubmatrix());
+
+    if (aliasedUMat)
+    {
+        src.release();
+        kernel.release();
+        dst.copyTo(_dst);
+    }
 }
 
 void filter2D( InputArray src, OutputArray dst, InputArray kernel,
