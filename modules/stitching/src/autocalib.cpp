@@ -54,6 +54,35 @@ static inline bool decomposeCholesky(double* A, size_t astep, int m)
     return true;
 }
 
+static bool selectFocalCandidate(double d1, double d2, double v1, double v2, double &focal)
+{
+    const bool v1_ok = std::isfinite(v1) && v1 > 0;
+    const bool v2_ok = std::isfinite(v2) && v2 > 0;
+    if (v1_ok && v2_ok)
+    {
+        if (v1 < v2)
+        {
+            std::swap(v1, v2);
+            std::swap(d1, d2);
+        }
+        const double f = std::sqrt(std::abs(d1) > std::abs(d2) ? v1 : v2);
+        if (!std::isfinite(f) || f <= 0)
+            return false;
+        focal = f;
+        return true;
+    }
+
+    const double candidate = v1_ok ? v1 : v2;
+    if (!v1_ok && !v2_ok)
+        return false;
+
+    const double f = std::sqrt(candidate);
+    if (!std::isfinite(f) || f <= 0)
+        return false;
+    focal = f;
+    return true;
+}
+
 } // namespace
 
 
@@ -69,33 +98,17 @@ void focalsFromHomography(const Mat& H, double &f0, double &f1, bool &f0_ok, boo
     double d1, d2; // Denominators
     double v1, v2; // Focal squares value candidates
 
-    f1_ok = true;
     d1 = h[6] * h[7];
     d2 = (h[7] - h[6]) * (h[7] + h[6]);
     v1 = -(h[0] * h[1] + h[3] * h[4]) / d1;
     v2 = (h[0] * h[0] + h[3] * h[3] - h[1] * h[1] - h[4] * h[4]) / d2;
-    if (v1 < v2)
-    {
-        std::swap(v1, v2);
-        std::swap(d1, d2);
-    }
-    if (v1 > 0 && v2 > 0) f1 = std::sqrt(std::abs(d1) > std::abs(d2) ? v1 : v2);
-    else if (v1 > 0) f1 = std::sqrt(v1);
-    else f1_ok = false;
+    f1_ok = selectFocalCandidate(d1, d2, v1, v2, f1);
 
-    f0_ok = true;
     d1 = h[0] * h[3] + h[1] * h[4];
     d2 = h[0] * h[0] + h[1] * h[1] - h[3] * h[3] - h[4] * h[4];
     v1 = -h[2] * h[5] / d1;
     v2 = (h[5] * h[5] - h[2] * h[2]) / d2;
-    if (v1 < v2)
-    {
-        std::swap(v1, v2);
-        std::swap(d1, d2);
-    }
-    if (v1 > 0 && v2 > 0) f0 = std::sqrt(std::abs(d1) > std::abs(d2) ? v1 : v2);
-    else if (v1 > 0) f0 = std::sqrt(v1);
-    else f0_ok = false;
+    f0_ok = selectFocalCandidate(d1, d2, v1, v2, f0);
 }
 
 
@@ -118,7 +131,11 @@ void estimateFocal(const std::vector<ImageFeatures> &features, const std::vector
             bool f0ok, f1ok;
             focalsFromHomography(m.H, f0, f1, f0ok, f1ok);
             if (f0ok && f1ok)
-                all_focals.push_back(std::sqrt(f0 * f1));
+            {
+                const double f = std::sqrt(f0) * std::sqrt(f1);
+                if (std::isfinite(f) && f > 0)
+                    all_focals.push_back(f);
+            }
         }
     }
 
