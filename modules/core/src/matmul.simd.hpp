@@ -3488,10 +3488,18 @@ double dotProd_8u(const uchar* src1, const uchar* src2, int len)
     while (i < len0)
     {
         blockSize = std::min(len0 - i, blockSize0);
-        v_uint32 v_sum = vx_setzero_u32();
+        v_uint32 v_sum = vx_setzero_u32(), v_sum1 = vx_setzero_u32();
         const int cWidth = VTraits<v_uint16>::vlanes();
 
         int j = 0;
+        // two sums, or the latency of the dot product instruction limits the loop
+        for (; j <= blockSize - cWidth * 4; j += cWidth * 4)
+        {
+            v_sum = v_dotprod_expand_fast(vx_load(src1 + j), vx_load(src2 + j), v_sum);
+            v_sum1 = v_dotprod_expand_fast(vx_load(src1 + j + cWidth * 2), vx_load(src2 + j + cWidth * 2), v_sum1);
+        }
+        v_sum = v_add(v_sum, v_sum1);
+
         for (; j <= blockSize - cWidth * 2; j += cWidth * 2)
         {
             v_uint8 v_src1 = vx_load(src1 + j);
@@ -3528,10 +3536,18 @@ double dotProd_8s(const schar* src1, const schar* src2, int len)
     while (i < len0)
     {
         blockSize = std::min(len0 - i, blockSize0);
-        v_int32 v_sum = vx_setzero_s32();
+        v_int32 v_sum = vx_setzero_s32(), v_sum1 = vx_setzero_s32();
         const int cWidth = VTraits<v_int16>::vlanes();
 
         int j = 0;
+        // two sums, or the latency of the dot product instruction limits the loop
+        for (; j <= blockSize - cWidth * 4; j += cWidth * 4)
+        {
+            v_sum = v_dotprod_expand_fast(vx_load(src1 + j), vx_load(src2 + j), v_sum);
+            v_sum1 = v_dotprod_expand_fast(vx_load(src1 + j + cWidth * 2), vx_load(src2 + j + cWidth * 2), v_sum1);
+        }
+        v_sum = v_add(v_sum, v_sum1);
+
         for (; j <= blockSize - cWidth * 2; j += cWidth * 2)
         {
             v_int8 v_src1 = vx_load(src1 + j);
