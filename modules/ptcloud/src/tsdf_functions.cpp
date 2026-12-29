@@ -53,11 +53,12 @@ void integrateTsdfVolumeUnit(const VolumeSettings& settings, const Matx44f& came
 {
     Matx44f volumePose;
     settings.getVolumePose(volumePose);
-    integrateTsdfVolumeUnit(settings, volumePose, cameraPose, _depth, _pixNorms, _volume);
+    integrateTsdfVolumeUnit(settings, VolumeType::TSDF, volumePose, cameraPose, _depth, _pixNorms, _volume);
 }
 
 
-void integrateTsdfVolumeUnit(const VolumeSettings& settings, const Matx44f& volumePose, const Matx44f& cameraPose,
+void integrateTsdfVolumeUnit(const VolumeSettings& settings, VolumeType volumeType,
+                             const Matx44f& volumePose, const Matx44f& cameraPose,
                              InputArray _depth, InputArray _pixNorms, InputArray _volume)
 {
     Depth depth = _depth.getMat();
@@ -107,7 +108,6 @@ void integrateTsdfVolumeUnit(const VolumeSettings& settings, const Matx44f& volu
                 TsdfVoxel* volDataY = volDataX + y * volStrides[1];
                 // optimization of camSpace transformation (vector addition instead of matmul at each z)
                 Point3f basePt = vol2cam * (Point3f((float)x, (float)y, 0) * voxelSize);
-                v_float32x4 camSpacePt(basePt.x, basePt.y, basePt.z, 0);
 
                 int startZ, endZ;
                 if (abs(zStepPt.z) > 1e-5)
@@ -139,13 +139,11 @@ void integrateTsdfVolumeUnit(const VolumeSettings& settings, const Matx44f& volu
                 }
                 startZ = std::max(0, startZ);
                 endZ = std::min(int(volResolution.z), endZ);
-                for (int z = startZ; z < endZ; z++)
+                // HashTSDF has historically sampled one step from the block origin.
+                Point3f firstPt = basePt + zStepPt * (volumeType == VolumeType::TSDF ? startZ : 1);
+                v_float32x4 camSpacePt(firstPt.x, firstPt.y, firstPt.z, 0);
+                for (int z = startZ; z < endZ; z++, camSpacePt = v_add(camSpacePt, zStep))
                 {
-                    // optimization of the following:
-                    //Point3f volPt = Point3f(x, y, z)*voxelSize;
-                    //Point3f camSpacePt = vol2cam * volPt;
-                    camSpacePt = v_add(camSpacePt, zStep);
-
                     float zCamSpace = v_get0(v_reinterpret_as_f32(v_rotate_right<2>(v_reinterpret_as_u32(camSpacePt))));
                     if (zCamSpace <= 0.f)
                         continue;
@@ -243,7 +241,6 @@ void integrateTsdfVolumeUnit(const VolumeSettings& settings, const Matx44f& volu
                 TsdfVoxel* volDataY = volDataX + y * volStrides[1];
                 // optimization of camSpace transformation (vector addition instead of matmul at each z)
                 Point3f basePt = vol2cam * (Point3f(float(x), float(y), 0.0f) * voxelSize);
-                Point3f camSpacePt = basePt;
                 // zStep == vol2cam*(Point3f(x, y, 1)*voxelSize) - basePt;
                 // zStep == vol2cam*[Point3f(x, y, 1) - Point3f(x, y, 0)]*voxelSize
                 Point3f zStep = Point3f(vol2cam.matrix(0, 2),
@@ -280,13 +277,9 @@ void integrateTsdfVolumeUnit(const VolumeSettings& settings, const Matx44f& volu
                 startZ = std::max(0, startZ);
                 endZ = std::min(int(volResolution.z), endZ);
 
-                for (int z = startZ; z < endZ; z++)
+                Point3f camSpacePt = basePt + zStep * (volumeType == VolumeType::TSDF ? startZ : 1);
+                for (int z = startZ; z < endZ; z++, camSpacePt += zStep)
                 {
-                    // optimization of the following:
-                    //Point3f volPt = Point3f(x, y, z)*volume.voxelSize;
-                    //Point3f camSpacePt = vol2cam * volPt;
-
-                    camSpacePt += zStep;
                     if (camSpacePt.z <= 0)
                         continue;
 

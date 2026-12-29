@@ -254,7 +254,8 @@ void integrateHashTsdfVolumeUnit(
             if (volumeUnit.isActive)
             {
                 //! The volume unit should already be added into the Volume from the allocator
-                integrateTsdfVolumeUnit(settings, volumeUnit.pose, cameraPose, depth, pixNorms, volUnitsData.row(volumeUnit.index));
+                integrateTsdfVolumeUnit(settings, VolumeType::HashTSDF, volumeUnit.pose, cameraPose,
+                                        depth, pixNorms, volUnitsData.row(volumeUnit.index));
 
                 //! Ensure all active volumeUnits are set to inactive for next integration
                 volumeUnit.isActive = false;

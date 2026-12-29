@@ -1291,6 +1291,56 @@ void VolumeTestFixture::valid_points_test()
     ASSERT_NEAR(percentValidity, 50, 6);
 }
 
+TEST(Volume, planeDepthAcrossVolumeOrigins)
+{
+    OpenCLStatusRevert oclStatus;
+    oclStatus.off();
+
+    const float h = 1.f / 64;
+    const Matx44f camera = Matx44f::eye();
+    VolumeSettings settings(VolumeType::TSDF);
+    settings.setVolumeResolution(Vec3i::all(128));
+    settings.setVoxelSize(h);
+    settings.setTsdfTruncateDistance(2 * h);
+    Mat depth(settings.getIntegrateHeight(), settings.getIntegrateWidth(), CV_32F, Scalar(settings.getDepthFactor()));
+
+    auto validDepths = [](const Mat_<Vec4f>& points)
+    {
+        std::vector<float> depths;
+        for (const Vec4f& p : points)
+            if (std::isfinite(p[2]) && p[2] > 0)
+                depths.push_back(p[2]);
+        std::sort(depths.begin(), depths.end());
+        return depths;
+    };
+
+    std::vector<float> raycast[2], cloud[2];
+    for (int i = 0; i < 2; ++i)
+    {
+        Matx44f pose = Matx44f::eye();
+        pose(0, 3) = pose(1, 3) = -64 * h;
+        pose(2, 3) = (i == 0 ? 16 : -8) * h;
+        settings.setVolumePose(pose);
+        Volume volume(VolumeType::TSDF, settings);
+        volume.integrate(depth, camera);
+
+        Mat points, normals;
+        volume.raycast(camera, points, normals);
+        const Rect center(points.cols / 2 - 15, points.rows / 2 - 15, 30, 30);
+        raycast[i] = validDepths(points(center));
+        ASSERT_EQ((size_t)center.area(), raycast[i].size());
+
+        volume.fetchPointsNormals(points, normals);
+        cloud[i] = validDepths(points);
+        ASSERT_FALSE(cloud[i].empty());
+    }
+
+    EXPECT_EQ(cloud[0].size(), cloud[1].size());
+    auto median = [](const std::vector<float>& z) { return z[z.size() / 2]; };
+    EXPECT_LT(std::abs(median(raycast[0]) - median(raycast[1])), 0.25f * h);
+    EXPECT_LT(std::abs(median(cloud[0]) - median(cloud[1])), 0.25f * h);
+}
+
 TEST_P(VolumeTestFixture, valid_points)
 {
     valid_points_test();
