@@ -381,4 +381,22 @@ INSTANTIATE_TEST_CASE_P(/*nothing*/, Imgproc_Threshold_Masked_OutOfRange,
     )
 );
 
+TEST(Imgproc_Threshold, trunc_16S_below_range)
+{
+    const Mat src = Mat_<short>({1, 5}, {SHRT_MIN, -100, 0, 100, SHRT_MAX});
+    const Mat mask = Mat_<uchar>({1, 5}, {255, 0, 255, 0, 255});
+
+    for (double thresh : { SHRT_MIN - 1.0, -40000.0 })
+    {
+        Mat dst;
+        cv::threshold(src, dst, thresh, 0, THRESH_TRUNC);
+        EXPECT_EQ(0, cvtest::norm(dst, Mat(src.size(), CV_16S, Scalar(SHRT_MIN)), NORM_INF)) << "thresh=" << thresh;
+
+        Mat dstMasked(src.size(), CV_16S, Scalar(42));
+        cv::thresholdWithMask(src, dstMasked, mask, thresh, 0, THRESH_TRUNC);
+        const Mat expectedMasked = Mat_<short>({1, 5}, {SHRT_MIN, 42, SHRT_MIN, 42, SHRT_MIN});
+        EXPECT_EQ(0, cvtest::norm(dstMasked, expectedMasked, NORM_INF)) << "masked, thresh=" << thresh;
+    }
+}
+
 }} // namespace
