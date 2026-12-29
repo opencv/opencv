@@ -121,7 +121,10 @@ public:
         setParamsFrom(params);
 
         CV_CheckTrue(params.has("blocksize"), "DepthSpaceLayer: blocksize is required");
+        CV_CheckTrue(params.get("blocksize").isInt(), "DepthSpaceLayer: blocksize must be an integer");
         blocksize = params.get<int>("blocksize");
+        CV_CheckGT(blocksize, 0, "DepthSpaceLayer: blocksize must be positive");
+        CV_CheckLE(blocksize, INT_MAX / blocksize, "DepthSpaceLayer: blocksize * blocksize must fit in int");
 
         auto mode = params.get<std::string>("mode", "DCR");
         if (mode == "CRD") {
@@ -150,11 +153,14 @@ public:
         CV_CheckEQ(inputs.size(), static_cast<size_t>(1), "DepthSpaceLayer: accepts only one input");
         const auto &input = inputs.front();
         CV_CheckEQ(input.size(), static_cast<size_t>(4), "DepthSpaceLayer: input needs to be 4-dimensional [N, C, H, W]");
+        CV_CheckFalse(input.hasSymbols(), "DepthSpaceLayer: input dimensions must not be negative");
         int batch = input[0], input_depth = input[1], input_height = input[2], input_width = input[3];
         int output_depth = -1, output_height = -1, output_width = -1;
 
         CV_CheckEQ(input_depth % (blocksize * blocksize), 0,
                    "DepthSpaceLayer: requires input depth to be a multiple of (blocksize * blocksize)");
+        CV_CheckLE(input_height, INT_MAX / blocksize, "DepthSpaceLayer: output height must fit in int");
+        CV_CheckLE(input_width, INT_MAX / blocksize, "DepthSpaceLayer: output width must fit in int");
         output_depth = input_depth / blocksize / blocksize;
         output_height = input_height * blocksize;
         output_width = input_width * blocksize;
@@ -315,7 +321,10 @@ public:
         setParamsFrom(params);
 
         CV_CheckTrue(params.has("blocksize"), "SpaceToDepthLayer: blocksize is required");
+        CV_CheckTrue(params.get("blocksize").isInt(), "SpaceToDepthLayer: blocksize must be an integer");
         blocksize = params.get<int>("blocksize");
+        CV_CheckGT(blocksize, 0, "SpaceToDepthLayer: blocksize must be positive");
+        CV_CheckLE(blocksize, INT_MAX / blocksize, "SpaceToDepthLayer: blocksize * blocksize must fit in int");
 
         auto mode = params.get<std::string>("mode", "DCR");
         if (mode == "CRD") {
@@ -345,11 +354,13 @@ public:
         CV_CheckEQ(inputs.size(), static_cast<size_t>(1), "SpaceToDepthLayer: accepts only one input");
         const auto &input = inputs.front();
         CV_CheckEQ(input.size(), static_cast<size_t>(4), "SpaceToDepthLayer: input needs to be 4-dimensional [N, C, H, W]");
+        CV_CheckFalse(input.hasSymbols(), "SpaceToDepthLayer: input dimensions must not be negative");
         int batch = input[0], input_depth = input[1], input_height = input[2], input_width = input[3];
         int output_depth = -1, output_height = -1, output_width = -1;
 
         CV_CheckEQ(input_height % blocksize, 0, "SpaceToDepthLayer: requires input height to be a multiple of blocksize");
         CV_CheckEQ(input_width % blocksize, 0, "SpaceToDepthLayer: requires input width to be a multiple of blocksize");
+        CV_CheckLE(input_depth, INT_MAX / (blocksize * blocksize), "SpaceToDepthLayer: output depth must fit in int");
         output_depth = input_depth * blocksize * blocksize;
         output_height = input_height / blocksize;
         output_width = input_width / blocksize;
