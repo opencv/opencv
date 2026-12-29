@@ -3706,6 +3706,7 @@ struct PReLUFunctor : public ChannelsPReLUFunctor
         if (stripeStart < 0)
             CV_Error(Error::StsNotImplemented, "PReLUFunctor requires stripe offset parameter");
 
+        CV_Assert( 0 <= cn0 && cn0 < cn1 && cn1 * planeSize == scale.total() );
         const float* scaleptr = scale.ptr<float>() + cn0 * planeSize + stripeStart;
         for( int cn = cn0; cn < cn1; cn++, srcptr += planeSize, dstptr += planeSize, scaleptr += planeSize )
         {
@@ -4254,6 +4255,7 @@ private:
         const int C0 = src.size[4];
         const int Ci = (int)src.shape().C;
 
+        CV_CheckLE((size_t)Ci, func.scale.total(), "DNN/PReLU: the slope must have a value for every channel");
         const float* scaleptr = func.scale.ptr<float>();
 
         const size_t inStep0 = src.step.p[0] / sizeof(float);
@@ -4372,7 +4374,9 @@ Ptr<Layer> ChannelsPReLULayer::create(const LayerParams& params)
         return l;
     }
     CV_Assert(params.blobs.size() == 1);
-    Mat scale = params.blobs[0];
+    CV_CheckFalse(params.blobs[0].empty(), "DNN/PReLU: the slope must not be empty");
+    Mat scale;
+    params.blobs[0].convertTo(scale, CV_32F);  // as in setSlope(): a FLOAT16 model has a CV_16F slope
     float slope = *scale.ptr<float>();
     if (scale.total() == 1 || countNonZero(scale != slope) == 0)
     {
