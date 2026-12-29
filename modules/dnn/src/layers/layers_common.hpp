@@ -90,6 +90,10 @@ double getWeightScale(const Mat& weightsMat);
 void tensorToIntVec(const Mat& tensor, std::vector<int>& vec);
 void tensorToFloatVec(const Mat& tensor, std::vector<float>& vec);
 void tensorToScalar(const Mat& tensor, int type, void* value);
+
+// The depth a Cast2 layer converts to, or -1 when its 'to' attribute is absent or exotic. Its
+// getTypes() reports the storage depth instead, FP32 for a half target unless FP16 is enabled.
+int cast2TargetDepth(const LayerInfo& layer);
 template<typename _Tp> _Tp tensorToScalar(const Mat& tensor)
 {
     _Tp value = _Tp(0);
