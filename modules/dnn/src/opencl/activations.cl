@@ -124,8 +124,8 @@ __kernel void MishForward(const int count, __global const T* in, __global T* out
 __kernel void BNLLForward(const int n, __global const T* in, __global T* out) {
   int index = get_global_id(0);
   if (index < n) {
-    T x = in[index];
-    out[index] = x > 0 ? x + log(1.0f + exp(-x)) : log(1.0f + exp(x));
+    float x = in[index];
+    out[index] = x > 0 ? x + log1p(exp(-x)) : log1p(exp(x));
   }
 }
 

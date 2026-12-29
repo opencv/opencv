@@ -4774,6 +4774,23 @@ TEST(Layer_Test_TanH, NoNaN_LargeInput)
     }
 }
 
+TEST(Layer_Test_BNLL, NegativeTail)
+{
+    Ptr<BNLLLayer> layer = BNLLLayer::create(LayerParams());
+    Mat x(1, 129, CV_32F, Scalar(-20.f));
+    Mat slice(x.size(), x.type());
+    std::vector<Mat> inputs{x}, outputs;
+    runLayer(layer, inputs, outputs);
+    layer->forwardSlice(x.ptr<float>(), slice.ptr<float>(), x.cols, x.cols, 0, 1);
+
+    const double expected = std::log1p(std::exp(-20.0));
+    for (int i : {0, x.cols - 1})
+    {
+        EXPECT_NEAR(expected, outputs[0].at<float>(i), expected * 1e-5);
+        EXPECT_NEAR(expected, slice.at<float>(i), expected * 1e-5);
+    }
+}
+
 // Softmax/LogSoftmax before ONNX opset 13 coerce the input to the 2D tensor
 // [a_0*...*a_{axis-1}, a_axis*...*a_{n-1}], so axis=1 on a 2x3x4 input normalises the 12
 // values of the flattened tail per sample instead of the 3 values of the axis.

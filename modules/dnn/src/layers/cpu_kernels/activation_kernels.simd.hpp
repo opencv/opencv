@@ -573,19 +573,6 @@ static void activationSoftplus(const void* input, void* output, size_t len, cons
 #endif
     for (; i < len; i++) out[i] = std::max(inp[i], 0.f) + std::log1p(std::exp(-std::abs(inp[i])));
 }
-static void activationBNLL(const void* input, void* output, size_t len, const float*)
-{
-    const float* inp = (const float*)input; float* out = (float*)output; size_t i = 0;
-#if (CV_SIMD || CV_SIMD_SCALABLE)
-    const int vlanes = VTraits<v_float32>::vlanes();
-    v_float32 one = vx_setall_f32(1.f), z = vx_setzero_f32();
-    for (; i + vlanes <= len; i += vlanes) {
-        v_float32 x = vx_load(inp + i);
-        vx_store(out + i, v_add(v_max(x, z), v_log(v_add(one, v_exp(v_sub(z, v_abs(x)))))));
-    }
-#endif
-    for (; i < len; i++) { float a = inp[i]; out[i] = std::max(a, 0.f) + logf(1.f + expf(-std::abs(a))); }
-}
 static void activationAsinh(const void* input, void* output, size_t len, const float*)
 {
     const float* inp = (const float*)input; float* out = (float*)output; size_t i = 0;
@@ -650,8 +637,8 @@ ActivationFunc getActivationFunc_(int type)
     case ACTIV_SINH: return activationSinh;
     case ACTIV_COSH: return activationCosh;
     case ACTIV_TAN: return activationTan;
-    case ACTIV_SOFTPLUS: return activationSoftplus;
-    case ACTIV_BNLL: return activationBNLL;
+    case ACTIV_SOFTPLUS:
+    case ACTIV_BNLL: return activationSoftplus;
     case ACTIV_ASINH: return activationAsinh;
     case ACTIV_ACOSH: return activationAcosh;
     case ACTIV_ATANH: return activationAtanh;
