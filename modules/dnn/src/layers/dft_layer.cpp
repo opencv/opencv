@@ -111,13 +111,35 @@ static void runTypedDFT(const Mat& src,
             }
         );
     }
+    else if (inverse)
+    {
+        // Pack real input as (re, 0) for complex-to-complex IDFT.
+        dftAlongAxisWorker<T, ComplexVec>(
+            src, dst, dimSizesSrc, stridesSrc, stridesDst,
+            iterDims, outerSizes, outerStep, totalOuter,
+            axis, N, outN, strideAxisSrc, strideAxisDst,
+            matTypeComplex, 0, true,
+            [&](Mat& inRow, const T* in, int origLen, int len, size_t stride){
+                ComplexVec* ptr = inRow.ptr<ComplexVec>(0);
+                const int copyLen = std::min(origLen, len);
+                for (int n = 0; n < copyLen; ++n)
+                {
+                    size_t offSrc = (size_t)n * stride;
+                    ptr[n][0] = in[offSrc];
+                    ptr[n][1] = T(0);
+                }
+                const ComplexVec zeroVal(T(0), T(0));
+                for (int n = copyLen; n < len; ++n) ptr[n] = zeroVal;
+            }
+        );
+    }
     else
     {
         dftAlongAxisWorker<T, ComplexVec>(
             src, dst, dimSizesSrc, stridesSrc, stridesDst,
             iterDims, outerSizes, outerStep, totalOuter,
             axis, N, outN, strideAxisSrc, strideAxisDst,
-            matTypeReal, DFT_COMPLEX_OUTPUT, inverse,
+            matTypeReal, DFT_COMPLEX_OUTPUT, false,
             [&](Mat& inRow, const T* in, int origLen, int len, size_t stride){
                 T* ptr = inRow.ptr<T>(0);
                 for (int n = 0; n < origLen; ++n)
