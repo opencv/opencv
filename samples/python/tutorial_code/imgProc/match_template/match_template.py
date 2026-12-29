@@ -16,25 +16,30 @@ max_Trackbar = 5
 
 def main(argv):
 
-    if (len(sys.argv) < 3):
+    if len(argv) < 2:
         print('Not enough parameters')
-        print('Usage:\nmatch_template_demo.py <image_name> <template_name> [<mask_name>]')
+        print('Usage:\nmatch_template.py <image_name> <template_name> [<mask_name>]')
         return -1
 
     ## [load_image]
     global img
     global templ
-    img = cv.imread(sys.argv[1], cv.IMREAD_COLOR)
-    templ = cv.imread(sys.argv[2], cv.IMREAD_COLOR)
+    img = cv.imread(argv[0], cv.IMREAD_COLOR)
+    templ = cv.imread(argv[1], cv.IMREAD_COLOR)
 
-    if (len(sys.argv) > 3):
-        global use_mask
-        use_mask = True
-        global mask
-        mask = cv.imread( sys.argv[3], cv.IMREAD_COLOR )
+    global use_mask, mask
+    use_mask = len(argv) > 2
+    if use_mask:
+        mask = cv.imread(argv[2], cv.IMREAD_COLOR)
 
     if ((img is None) or (templ is None) or (use_mask and (mask is None))):
         print('Can\'t read one of the images')
+        return -1
+    if templ.shape[0] > img.shape[0] or templ.shape[1] > img.shape[1]:
+        print('The template must fit inside the source image')
+        return -1
+    if use_mask and mask.shape[:2] != templ.shape[:2]:
+        print('The mask and template must have the same size')
         return -1
     ## [load_image]
 
@@ -94,4 +99,4 @@ def MatchingMethod(param):
     pass
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    sys.exit(main(sys.argv[1:]))
