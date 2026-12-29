@@ -18,6 +18,12 @@
 namespace cv {
 namespace dnn {
 
+// The rule of NaryEltwiseLayer, which this layer replaces: 1 is repeated, other sizes are cropped to the smaller one.
+static int broadcastSize(int a, int b)
+{
+    return a == 1 ? b : b == 1 ? a : std::min(a, b);
+}
+
 // A broadcast repeats whole contiguous runs, so the index arithmetic belongs once per run
 // rather than once per element.
 static Mat broadcastExpand(const Mat& src, const MatShape& dstShape)
@@ -32,6 +38,13 @@ static Mat broadcastExpand(const Mat& src, const MatShape& dstShape)
     Mat out(dstShape, src.type());
     if (out.empty())
         return out;
+
+    // In block layout a single channel is stored in lane 0 of each block, so that lane is repeated.
+    int64_t lanes = 1;
+    if (srcShape.layout == DATA_LAYOUT_BLOCK && srcShape.C == 1 && dstShape.C > 1) {
+        lanes = srcShape.back();
+        srcShape.back() = 1;
+    }
 
     // Innermost axes either all repeat one element, or all match and copy a contiguous run.
     int d = ndst - 1;
@@ -49,7 +62,7 @@ static Mat broadcastExpand(const Mat& src, const MatShape& dstShape)
 
     const int nouter = d + 1;
     std::vector<int64_t> srcStrides(ndst, 0), rowStrides(nouter);
-    { int64_t s = 1; for (int i = ndst-1; i >= 0; i--) {
+    { int64_t s = lanes; for (int i = ndst-1; i >= 0; i--) {
         srcStrides[i] = (srcShape[i] > 1) ? s : 0; s *= srcShape[i]; } }
     { int64_t s = 1; for (int i = nouter-1; i >= 0; i--) {
         rowStrides[i] = s; s *= dstShape[i]; } }
@@ -183,9 +196,13 @@ public:
         }
         MatShape outShape(ndims, 1);
         for (const auto& s : inputs) {
+            if (outLayout == DATA_LAYOUT_BLOCK) {
+                CV_CheckEQ((int)s.size(), ndims, "Eltwise2Int8: inputs in block layout must have the same rank");
+                CV_CheckTrue(s.C == outC || s.C == 1, "Eltwise2Int8: inputs in block layout have different numbers of channels");
+            }
             int off = ndims - (int)s.size();
             for (int d = 0; d < (int)s.size(); d++)
-                outShape[d + off] = std::max(outShape[d + off], s[d]);
+                outShape[d + off] = broadcastSize(outShape[d + off], s[d]);
         }
         outShape.layout = outLayout;
         outShape.C = outC;
@@ -259,13 +276,15 @@ public:
                 const MatShape& sh = inputs[k].shape();
                 int off = ndims - (int)sh.size();
                 for (int d = 0; d < (int)sh.size(); d++)
-                    broadShape[d + off] = std::max(broadShape[d + off], sh[d]);
+                    broadShape[d + off] = broadcastSize(broadShape[d + off], sh[d]);
             }
             broadShape.layout = outLayout;
             broadShape.C = outC;
-            for (int k = 0; k < ninputs; k++)
+            for (int k = 0; k < ninputs; k++) {
+                CV_CheckTrue(broadShape.empty() || !inputs[k].empty(), "Eltwise2Int8: an input has no data");
                 if (inputs[k].shape() != broadShape)
                     inputs[k] = broadcastExpand(inputs[k], broadShape);
+            }
         }
 
         const Mat& inp0 = inputs[0];

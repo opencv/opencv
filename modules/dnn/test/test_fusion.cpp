@@ -1280,6 +1280,88 @@ TEST_P(Fusion_MatMulToGemm, HigherRankAndColumnBias)
 }
 INSTANTIATE_TEST_CASE_P(/**/, Fusion_MatMulToGemm, dnnBackendsAndTargets());
 
+static Mat runBinary(const Ptr<Layer>& layer, const Mat& a, const Mat& b)
+{
+    std::vector<Mat> inputs{a, b}, outputs;
+    runLayer(layer, inputs, outputs);
+    return outputs[0];
+}
+
+typedef std::pair<std::vector<int>, std::vector<int> > ShapePair;
+static const ShapePair quantizedEltwiseShapes[] = {
+    {{2, 3, 4}, {3, 1}}, {{2, 1, 4, 1}, {3, 1, 5}}, {{5}, {1}}, {{3, 4}, {}},
+    {{2, 4}, {64, 4}}, {{2, 1, 1}, {256, 3, 4}}, {{4, 2}, {4, 64}}, {{1, 3, 64}, {2, 5, 1}}, {{200}, {3}},
+    {{0, 2, 3}, {2, 1}}, {{2, 3, 4}, {0, 1, 1}}, {{0}, {5}}, {{2, 0}, {1}}
+};
+
+// The int8 layer that replaces a quantized Add or Mul must broadcast and crop its inputs as NaryEltwise does.
+typedef testing::TestWithParam<tuple<ShapePair, std::string, MatDepth, bool> > Fusion_QuantizedEltwiseBroadcast;
+TEST_P(Fusion_QuantizedEltwiseBroadcast, MatchesNaryEltwise)
+{
+    const ShapePair shapes = get<0>(GetParam());
+    const std::string op = get<1>(GetParam());
+    const int depth = get<2>(GetParam());
+    const bool swap = get<3>(GetParam());
+
+    Mat a(shapes.first, depth), b(shapes.second, depth);
+    for (Mat* m : {&a, &b})
+        if (!m->empty())
+            randu(*m, 0, 10);
+    if (swap)
+        std::swap(a, b);
+
+    LayerParams lp;
+    lp.set("operation", op);
+    Eltwise2Int8Params params;
+    params.input_scales = {1.f, 1.f};
+    params.input_zeropoints = {0, 0};
+    params.operation = op;
+    const Mat ref = runBinary(NaryEltwiseLayer::create(lp), a, b);
+    const Mat out = runBinary(Eltwise2Int8Layer::create(params), a, b);
+    ASSERT_EQ(ref.shape(), out.shape());
+    if (!ref.empty())
+    {
+        EXPECT_EQ(0, cvtest::norm(ref, out, NORM_INF));
+    }
+}
+INSTANTIATE_TEST_CASE_P(/**/, Fusion_QuantizedEltwiseBroadcast, testing::Combine(
+    testing::ValuesIn(quantizedEltwiseShapes),
+    testing::Values("add", "mul"),
+    testing::Values(CV_8U, CV_8S),
+    testing::Bool()));
+
+TEST(Fusion, QuantizedEltwiseBlockLayoutChannels)
+{
+    const auto block = [](const std::vector<int>& shape, int C) { return MatShape(shape, DATA_LAYOUT_BLOCK, C); };
+    Eltwise2Int8Params params;
+    params.input_scales = {1.f, 1.f};
+    params.input_zeropoints = {0, 0};
+    Ptr<Layer> layer = Eltwise2Int8Layer::create(params);
+    std::vector<MatShape> outputs, internals;
+
+    const MatShape c12 = block({2, 2, 6, 5, 8}, 12);
+    for (const MatShape& s : {c12, block({2, 1, 6, 5, 8}, 1), block({1, 2, 1, 5, 8}, 12)})
+    {
+        layer->getMemoryShapes({s, c12}, 1, outputs, internals);
+        EXPECT_EQ(c12, outputs[0]);
+    }
+
+    // One channel is stored in lane 0 of a block, and it must be added to all 12 channels.
+    // forward() is called directly because runLayer() clones the inputs, which drops the block layout.
+    Mat a(block({2, 1, 6, 5, 8}, 1), CV_8S, Scalar(0)), b(c12, CV_8S, Scalar(4)), ref(c12, CV_8S, Scalar(7));
+    a.reshape(1, (int)a.total() / 8).col(0).setTo(3);
+    std::vector<Mat> inputs{a, b}, out, noInternals;
+    layer->forward(inputs, out, noInternals);
+    ASSERT_EQ(1u, out.size());
+    ASSERT_EQ(DATA_LAYOUT_BLOCK, out[0].shape().layout);
+    ASSERT_EQ(c12, out[0].shape());
+    for (int c = 0; c < 12; c++)
+    {
+        const std::vector<Range> r{Range::all(), Range(c / 8, c / 8 + 1), Range::all(), Range::all(), Range(c % 8, c % 8 + 1)};
+        EXPECT_EQ(0, cvtest::norm(ref(r), out[0](r), NORM_INF)) << "channel " << c;
+    }
+}
+
 // A patch embedding with 3 input channels reads the plain input, so it needs no layout conversion.
 // Other small convs, like this padded 5x5 one, keep block layout and the blocked kernel.
 TEST(Fusion, OnlyPatchEmbeddingConvSkipsBlockLayout)
