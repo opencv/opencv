@@ -4020,6 +4020,46 @@ TEST(Core_MeanStdDev, four_channels_zero_mask)
     EXPECT_EQ(Scalar::all(0), sd);
 }
 
+// Constant CV_16F images: mean, meanStdDev and sum must give the exact half value, zero deviation.
+typedef testing::TestWithParam< tuple<double, int, bool> > Core_MeanStdDev_16F;
+
+TEST_P(Core_MeanStdDev_16F, constant)
+{
+    const double v = get<0>(GetParam());
+    const int cn = get<1>(GetParam());
+    const bool useMask = get<2>(GetParam());
+
+    const double exact = (double)(float)cv::hfloat((float)v);
+    Mat src(512, 512, CV_MAKETYPE(CV_16F, cn), Scalar::all(v));
+    Mat mask;
+    if (useMask)
+    {
+        mask.create(src.size(), CV_8U);
+        for (int y = 0; y < mask.rows; y++)
+            for (int x = 0; x < mask.cols; x++)
+                mask.at<uchar>(y, x) = (uchar)((x + y) % 3 != 0);
+    }
+    Scalar m, sd;
+    meanStdDev(src, m, sd, mask);
+    const Scalar mean1 = mean(src, mask);
+    const Scalar total = sum(src);
+    for (int k = 0; k < cn; k++)
+    {
+        EXPECT_NEAR(exact, m[k], 1e-12 * exact);
+        EXPECT_NEAR(0., sd[k], 1e-6 * exact);
+        EXPECT_NEAR(exact, mean1[k], 1e-12 * exact);
+        if (!useMask)
+        {
+            EXPECT_NEAR(exact * src.total(), total[k], 1e-12 * exact * src.total());
+        }
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_MeanStdDev_16F, testing::Combine(
+    testing::Values(0.7, 1.0, 0.1, 100.3, 1000.7),
+    testing::Values(1, 2, 3, 4),
+    testing::Bool()));
+
 TEST(Core_MeanStdDev, bool_input)
 {
     uchar src_buf[] = { 0, 1, 0, 255, 1, 0 };   // any non-zero byte means true
