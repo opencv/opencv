@@ -3147,19 +3147,19 @@ void warpAffineLinearInvoker_8UC1(const uint8_t *src_data, size_t src_step, int 
                 CV_WARPAFFINE_VECTOR_COMPUTE_MAPPED_COORD2(LINEAR, C1);
     #if defined(CV_NEON_AARCH64) && CV_NEON_AARCH64
                 uint8x8_t p00g, p01g, p10g, p11g;
-    #endif
-                if (v_reduce_min(inner_mask) != 0) {
-    #if defined(CV_NEON_AARCH64) && CV_NEON_AARCH64
+                if (srcstep >= 6 && v_reduce_min(inner_mask) != 0) {
                     CV_WARP_VECTOR_LINEAR_SHUFFLE_ALLWITHIN_NEON_U8(C1);
-    #else
-                    CV_WARP_VECTOR_SHUFFLE_ALLWITHIN(LINEAR, C1, 8U);
-    #endif
                 } else {
                     CV_WARP_VECTOR_SHUFFLE_NOTALLWITHIN(LINEAR, C1, 8U);
-    #if defined(CV_NEON_AARCH64) && CV_NEON_AARCH64
                     CV_WARP_VECTOR_LINEAR_SHUFFLE_NOTALLWITHIN_NEON_U8(C1);
-    #endif
                 }
+    #else
+                if (v_reduce_min(inner_mask) != 0) {
+                    CV_WARP_VECTOR_SHUFFLE_ALLWITHIN(LINEAR, C1, 8U);
+                } else {
+                    CV_WARP_VECTOR_SHUFFLE_NOTALLWITHIN(LINEAR, C1, 8U);
+                }
+    #endif
     #if defined(CV_NEON_AARCH64) && CV_NEON_AARCH64
                 CV_WARP_LINEAR_VECTOR_INTER_LOAD_U8U16_NEON(C1);
     #else
@@ -4078,7 +4078,7 @@ void warpAffineLinearApproxInvoker_8UC1(const uint8_t *src_data, size_t src_step
                 // [TODO] apply halide trick
                 CV_WARPAFFINE_VECTOR_COMPUTE_MAPPED_COORD2(LINEAR, C1);
                 uint8x8_t p00g, p01g, p10g, p11g;
-                if (v_reduce_min(inner_mask) != 0) {
+                if (srcstep >= 6 && v_reduce_min(inner_mask) != 0) {
                     CV_WARP_VECTOR_LINEAR_SHUFFLE_ALLWITHIN_NEON_U8(C1);
                 } else {
                     CV_WARP_VECTOR_SHUFFLE_NOTALLWITHIN(LINEAR, C1, 8U);
@@ -4397,19 +4397,19 @@ void warpPerspectiveLinearInvoker_8UC1(const uint8_t *src_data, size_t src_step,
                 CV_WARPPERSPECTIVE_VECTOR_COMPUTE_MAPPED_COORD2(LINEAR, C1);
     #if defined(CV_NEON_AARCH64) && CV_NEON_AARCH64
                 uint8x8_t p00g, p01g, p10g, p11g;
-    #endif
-                if (v_reduce_min(inner_mask) != 0) {
-    #if defined(CV_NEON_AARCH64) && CV_NEON_AARCH64
+                if (srcstep >= 6 && v_reduce_min(inner_mask) != 0) {
                     CV_WARP_VECTOR_LINEAR_SHUFFLE_ALLWITHIN_NEON_U8(C1);
-    #else
-                    CV_WARP_VECTOR_SHUFFLE_ALLWITHIN(LINEAR, C1, 8U);
-    #endif
                 } else {
                     CV_WARP_VECTOR_SHUFFLE_NOTALLWITHIN(LINEAR, C1, 8U);
-    #if defined(CV_NEON_AARCH64) && CV_NEON_AARCH64
                     CV_WARP_VECTOR_LINEAR_SHUFFLE_NOTALLWITHIN_NEON_U8(C1);
-    #endif
                 }
+    #else
+                if (v_reduce_min(inner_mask) != 0) {
+                    CV_WARP_VECTOR_SHUFFLE_ALLWITHIN(LINEAR, C1, 8U);
+                } else {
+                    CV_WARP_VECTOR_SHUFFLE_NOTALLWITHIN(LINEAR, C1, 8U);
+                }
+    #endif
     #if defined(CV_NEON_AARCH64) && CV_NEON_AARCH64
                 CV_WARP_LINEAR_VECTOR_INTER_LOAD_U8U16_NEON(C1);
     #else
@@ -5334,7 +5334,7 @@ void warpPerspectiveLinearApproxInvoker_8UC1(const uint8_t *src_data, size_t src
                 // [TODO] apply halide trick
                 CV_WARPPERSPECTIVE_VECTOR_COMPUTE_MAPPED_COORD2(LINEAR, C1);
                 uint8x8_t p00g, p01g, p10g, p11g;
-                if (v_reduce_min(inner_mask) != 0) {
+                if (srcstep >= 6 && v_reduce_min(inner_mask) != 0) {
                     CV_WARP_VECTOR_LINEAR_SHUFFLE_ALLWITHIN_NEON_U8(C1);
                 } else {
                     CV_WARP_VECTOR_SHUFFLE_NOTALLWITHIN(LINEAR, C1, 8U);
@@ -5657,19 +5657,19 @@ void remapLinearInvoker_8UC1(const uint8_t *src_data, size_t src_step, int src_r
                 CV_REMAP_VECTOR_COMPUTE_MAPPED_COORD2(LINEAR, C1);
     #if defined(CV_NEON_AARCH64) && CV_NEON_AARCH64
                 uint8x8_t p00g, p01g, p10g, p11g;
-    #endif
-                if (v_reduce_min(inner_mask) != 0) {
-    #if defined(CV_NEON_AARCH64) && CV_NEON_AARCH64
+                if (srcstep >= 6 && v_reduce_min(inner_mask) != 0) {
                     CV_WARP_VECTOR_LINEAR_SHUFFLE_ALLWITHIN_NEON_U8(C1);
-    #else
-                    CV_WARP_VECTOR_SHUFFLE_ALLWITHIN(LINEAR, C1, 8U);
-    #endif
                 } else {
                     CV_WARP_VECTOR_SHUFFLE_NOTALLWITHIN(LINEAR, C1, 8U);
-    #if defined(CV_NEON_AARCH64) && CV_NEON_AARCH64
                     CV_WARP_VECTOR_LINEAR_SHUFFLE_NOTALLWITHIN_NEON_U8(C1);
-    #endif
                 }
+    #else
+                if (v_reduce_min(inner_mask) != 0) {
+                    CV_WARP_VECTOR_SHUFFLE_ALLWITHIN(LINEAR, C1, 8U);
+                } else {
+                    CV_WARP_VECTOR_SHUFFLE_NOTALLWITHIN(LINEAR, C1, 8U);
+                }
+    #endif
     #if defined(CV_NEON_AARCH64) && CV_NEON_AARCH64
                 CV_WARP_LINEAR_VECTOR_INTER_LOAD_U8U16_NEON(C1);
     #else
@@ -6751,7 +6751,7 @@ void remapLinearApproxInvoker_8UC1(const uint8_t *src_data, size_t src_step, int
                 // [TODO] apply halide trick
                 CV_REMAP_VECTOR_COMPUTE_MAPPED_COORD2(LINEAR, C1);
                 uint8x8_t p00g, p01g, p10g, p11g;
-                if (v_reduce_min(inner_mask) != 0) {
+                if (srcstep >= 6 && v_reduce_min(inner_mask) != 0) {
                     CV_WARP_VECTOR_LINEAR_SHUFFLE_ALLWITHIN_NEON_U8(C1);
                 } else {
                     CV_WARP_VECTOR_SHUFFLE_NOTALLWITHIN(LINEAR, C1, 8U);
