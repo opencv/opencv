@@ -302,6 +302,106 @@ TEST(Core_ReduceND, reduce_nd_input)
     EXPECT_EQ(16.f, c.at<float>(0));
 }
 
+// The norm can be representable even when individual squares are not.
+TEST(Core_ReduceND, l2_finite_extremes)
+{
+    const float large = std::ldexp(1.f, 70);
+    const float small = std::ldexp(1.f, -90);
+    float data[] = {large, -large, large, -large,
+                    small, -small, small, -small};
+    Mat src32(2, 4, CV_32F, data);
+    for (int depth : {CV_32F, CV_16BF})
+    {
+        Mat src;
+        src32.convertTo(src, depth);
+        for (int ddepth : {-1, CV_32F, CV_64F})
+        {
+            Mat dst, values;
+            cv::reduce(src, dst, {REDUCE_L2, {1}, true, ddepth});
+            ASSERT_EQ(std::vector<int>({2, 1}), shapeOf(dst));
+            ASSERT_EQ(ddepth < 0 ? depth : ddepth, dst.depth());
+            dst.convertTo(values, CV_64F);
+            EXPECT_EQ(2.*large, values.at<double>(0));
+            EXPECT_EQ(2.*small, values.at<double>(1));
+        }
+
+        // Transposed values exercise vertical reduction on a non-contiguous ROI.
+        Mat padded(4, 5, depth, Scalar(0)), roi = padded.colRange(1, 3);
+        Mat transposed = src32.t();
+        transposed.convertTo(roi, depth);
+        ASSERT_FALSE(roi.isContinuous());
+        Mat dst, values;
+        cv::reduce(roi, dst, {REDUCE_L2, {-2}});
+        ASSERT_EQ(depth, dst.depth());
+        ASSERT_EQ(std::vector<int>({1, 2}), shapeOf(dst));
+        dst.convertTo(values, CV_64F);
+        EXPECT_EQ(2.*large, values.at<double>(0));
+        EXPECT_EQ(2.*small, values.at<double>(1));
+    }
+}
+
+TEST(Core_ReduceND, l2_finite_extremes_multi_axis)
+{
+    const float large = std::ldexp(1.f, 70);
+    const float small = std::ldexp(1.f, -90);
+    const int shape[] = {2, 2, 2};
+    Mat src32(3, shape, CV_32FC2);
+    for (int i = 0; i < 2; ++i)
+        for (int j = 0; j < 2; ++j)
+            for (int k = 0; k < 2; ++k)
+            {
+                const int idx[] = {i, j, k};
+                src32.at<Vec2f>(idx) = Vec2f(j ? -large : large, k ? -small : small);
+            }
+    for (int depth : {CV_32F, CV_16BF})
+    {
+        Mat src, dst, values;
+        src32.convertTo(src, depth);
+        cv::reduce(src, dst, {REDUCE_L2, {2, 0}, false});
+        ASSERT_EQ(std::vector<int>({2}), shapeOf(dst));
+        ASSERT_EQ(CV_MAKETYPE(depth, 2), dst.type());
+        dst.convertTo(values, CV_64F);
+        for (int j = 0; j < 2; ++j)
+        {
+            EXPECT_EQ(2.*large, values.at<Vec2d>(j)[0]);
+            EXPECT_EQ(2.*small, values.at<Vec2d>(j)[1]);
+        }
+    }
+}
+
+TEST(Core_ReduceND, l2_finite_extremes_large)
+{
+    // Cross conversion-block boundaries (1024) and the parallel split threshold.
+    const float magnitude = std::ldexp(1.f, -80);
+    Mat src32(1, 65536, CV_32F, Scalar(magnitude));
+    for (int depth : {CV_32F, CV_16BF})
+    {
+        Mat src, dst, values;
+        src32.convertTo(src, depth);
+        cv::reduce(src, dst, {REDUCE_L2, {1}});
+        ASSERT_EQ(depth, dst.depth());
+        dst.convertTo(values, CV_64F);
+        EXPECT_EQ(256.*magnitude, values.at<double>(0));
+    }
+}
+
+TEST(Core_ReduceND, l2_tiled_output)
+{
+    // An odd, multi-channel output just above the temporary buffer limit.
+    const int rows = 513, cols = 1024;
+    const int shape[] = {2, 1, rows, cols};
+    Mat src(4, shape, CV_32FC2, Scalar(3, 0));
+    const Range ranges[] = {Range(1, 2), Range::all(), Range::all(), Range::all()};
+    Mat second = src(ranges);
+    second.setTo(Scalar(4, -7));
+    Mat padded(rows, cols + 2, CV_32FC2, Scalar(-1, -1));
+    Mat dst = padded.colRange(1, cols + 1);
+    cv::reduce(src, dst, {REDUCE_L2, {0, 1}, false});
+    EXPECT_EQ(0., norm(dst, Mat(rows, cols, CV_32FC2, Scalar(5, 7)), NORM_INF));
+    EXPECT_EQ(0., norm(padded.col(0), Mat(rows, 1, CV_32FC2, Scalar(-1, -1)), NORM_INF));
+    EXPECT_EQ(0., norm(padded.col(cols + 1), padded.col(0), NORM_INF));
+}
+
 TEST(Core_ReduceND, special_cases)
 {
     Mat a({3, 0, 4}, CV_32F), d;
