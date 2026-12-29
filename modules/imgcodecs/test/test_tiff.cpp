@@ -1517,6 +1517,372 @@ INSTANTIATE_TEST_CASE_P(Imgcodecs_Tiff, Imgcodecs_Tiff_compress_level,
     testing::ValuesIn(supportedMethod_minLevel_maxLevel)
 );
 
+//==================================================================================================
+// In-memory TIFF fixtures for the orientation tests below (issue #30635).
+// In PLANARCONFIG_SEPARATE files all strips (or tiles) of the first sample are stored first,
+// then all strips of the second sample, and so on. OpenCV always writes PLANARCONFIG_CONTIG,
+// so the fixtures below are assembled byte by byte.
+
+static const uint16_t TIFF_PLANARCONFIG_CONTIG = 1;
+static const uint16_t TIFF_PLANARCONFIG_SEPARATE = 2;
+
+static void putLE16(std::vector<uchar>& buf, uint32_t v)
+{
+    buf.push_back((uchar)(v & 0xff));
+    buf.push_back((uchar)((v >> 8) & 0xff));
+}
+
+static void putLE32(std::vector<uchar>& buf, uint32_t v)
+{
+    putLE16(buf, v & 0xffff);
+    putLE16(buf, v >> 16);
+}
+
+static void patchLE32(std::vector<uchar>& buf, size_t pos, uint32_t v)
+{
+    for (int i = 0; i < 4; i++)
+        buf[pos + i] = (uchar)((v >> (8 * i)) & 0xff);
+}
+
+static uint64_t sampleBitsAt(const Mat& img, int y, int x, int ch)
+{
+    const size_t esz = img.elemSize1();
+    const uchar* p = img.ptr(y) + (static_cast<size_t>(x) * img.channels() + ch) * esz;
+    if (esz == 1)
+    {
+        uchar v;
+        memcpy(&v, p, 1);
+        return v;
+    }
+    if (esz == 2)
+    {
+        ushort v;
+        memcpy(&v, p, 2);
+        return v;
+    }
+    if (esz == 4)
+    {
+        uint32_t v;
+        memcpy(&v, p, 4);
+        return v;
+    }
+    uint64_t v;
+    memcpy(&v, p, 8);
+    return v;
+}
+
+// Appends one page to an uncompressed little-endian TIFF. The image is written in R,G,B(,A)
+// sample order while img is B,G,R(,A). ifdLinkPos tracks the IFD chain across pages and must
+// start at 0 with an empty file.
+static void appendTiffPage(std::vector<uchar>& file, size_t& ifdLinkPos, const Mat& img,
+                           uint16_t planarConfig, int rowsPerStrip, Size tileSize = Size(),
+                           int bitsOverride = 0, int orientation = 0)
+{
+    const int w = img.cols, h = img.rows, spp = img.channels();
+    const bool tiled = tileSize.width > 0;
+    CV_Assert(tiled || rowsPerStrip > 0);
+    const int bits = bitsOverride ? bitsOverride : (int)(img.elemSize1() * 8);
+    const uint16_t sampleFormat = (img.depth() == CV_32F || img.depth() == CV_64F) ? 3 : 1;
+    const int planes = planarConfig == TIFF_PLANARCONFIG_SEPARATE ? spp : 1;
+    const int samplesPerBlockPixel = planarConfig == TIFF_PLANARCONFIG_SEPARATE ? 1 : spp;
+
+    if (file.empty())
+    {
+        file.push_back('I');
+        file.push_back('I');
+        putLE16(file, 42);
+        ifdLinkPos = file.size();
+        putLE32(file, 0);
+    }
+
+    const auto fileChannel = [spp](int s)
+    {
+        return spp >= 3 ? (s == 0 ? 2 : (s == 2 ? 0 : s)) : s;
+    };
+
+    // plane < 0 emits all samples interleaved (contiguous); rows are byte-aligned
+    const auto putRow = [&](int y, int x0, int cols, int plane)
+    {
+        std::vector<uint64_t> vals;
+        for (int x = x0; x < x0 + cols; x++)
+        {
+            if (plane < 0)
+                for (int s = 0; s < spp; s++)
+                    vals.push_back(sampleBitsAt(img, y, x, fileChannel(s)));
+            else
+                vals.push_back(sampleBitsAt(img, y, x, fileChannel(plane)));
+        }
+        if (bits % 8 == 0)
+        {
+            for (size_t i = 0; i < vals.size(); i++)
+                for (int b = 0; b < bits / 8; b++)
+                    file.push_back((uchar)((vals[i] >> (8 * b)) & 0xff));
+        }
+        else
+        {
+            uint32_t acc = 0;
+            int nbits = 0;
+            for (size_t i = 0; i < vals.size(); i++)
+            {
+                CV_Assert(vals[i] < ((uint64_t)1 << bits));
+                acc = (acc << bits) | (uint32_t)vals[i];
+                nbits += bits;
+                while (nbits >= 8)
+                {
+                    nbits -= 8;
+                    file.push_back((uchar)((acc >> nbits) & 0xff));
+                }
+            }
+            if (nbits > 0)
+                file.push_back((uchar)((acc << (8 - nbits)) & 0xff));
+        }
+    };
+
+    std::vector<uint32_t> blockOffsets, blockCounts;
+    const auto alignEven = [&]() { if (file.size() % 2) file.push_back(0); };
+    const auto beginBlock = [&]() { alignEven(); blockOffsets.push_back((uint32_t)file.size()); };
+    const auto endBlock = [&]()
+    {
+        blockCounts.push_back((uint32_t)file.size() - blockOffsets.back());
+    };
+    const auto padZeros = [&](size_t n) { file.insert(file.end(), n, (uchar)0); };
+
+    if (tiled)
+    {
+        // packed rows can only be zero-padded at byte granularity, so packed tiled
+        // fixtures need the width to be a whole number of tiles
+        CV_Assert(bits % 8 == 0 || w % tileSize.width == 0);
+        const int tw = tileSize.width, th = tileSize.height;
+        const size_t fullRowBytes = (size_t)divUp(tw * samplesPerBlockPixel * bits, 8);
+        for (int plane = 0; plane < planes; plane++)
+        {
+            for (int ty = 0; ty < h; ty += th)
+            {
+                for (int tx = 0; tx < w; tx += tw)
+                {
+                    beginBlock();
+                    const int cols = std::min(tw, w - tx);
+                    const size_t colsBytes = (size_t)divUp(cols * samplesPerBlockPixel * bits, 8);
+                    for (int row = 0; row < th; row++)
+                    {
+                        const int y = ty + row;
+                        if (y < h)
+                        {
+                            putRow(y, tx, cols,
+                                   planarConfig == TIFF_PLANARCONFIG_SEPARATE ? plane : -1);
+                            padZeros(fullRowBytes - colsBytes);
+                        }
+                        else
+                        {
+                            padZeros(fullRowBytes);
+                        }
+                    }
+                    endBlock();
+                }
+            }
+        }
+    }
+    else
+    {
+        for (int plane = 0; plane < planes; plane++)
+        {
+            for (int y0 = 0; y0 < h; y0 += rowsPerStrip)
+            {
+                beginBlock();
+                for (int y = y0; y < std::min(h, y0 + rowsPerStrip); y++)
+                    putRow(y, 0, w, planarConfig == TIFF_PLANARCONFIG_SEPARATE ? plane : -1);
+                endBlock();
+            }
+        }
+    }
+
+    const auto putShortArray = [&](const std::vector<uint16_t>& v) -> uint32_t
+    {
+        alignEven();
+        const uint32_t off = (uint32_t)file.size();
+        for (size_t i = 0; i < v.size(); i++)
+            putLE16(file, v[i]);
+        return off;
+    };
+    const auto putLongArray = [&](const std::vector<uint32_t>& v) -> uint32_t
+    {
+        alignEven();
+        const uint32_t off = (uint32_t)file.size();
+        for (size_t i = 0; i < v.size(); i++)
+            putLE32(file, v[i]);
+        return off;
+    };
+
+    struct IfdEntry
+    {
+        uint16_t tag, type;
+        uint32_t count, value;
+    };
+    std::vector<IfdEntry> entries;
+    const auto add = [&entries](uint16_t tag, uint16_t type, uint32_t count, uint32_t value)
+    {
+        IfdEntry e = {tag, type, count, value};
+        entries.push_back(e);
+    };
+
+    add(256, 4, 1, (uint32_t)w);
+    add(257, 4, 1, (uint32_t)h);
+    if (spp == 1)
+        add(258, 3, 1, (uint32_t)bits);
+    else if (spp == 2)
+        add(258, 3, 2, (uint32_t)bits | ((uint32_t)bits << 16));
+    else
+        add(258, 3, (uint32_t)spp, putShortArray(std::vector<uint16_t>(spp, (uint16_t)bits)));
+    add(259, 3, 1, 1);
+    add(262, 3, 1, spp >= 3 ? 2 : 1);
+    const uint32_t nblocks = (uint32_t)blockOffsets.size();
+    if (tiled)
+    {
+        add(322, 4, 1, (uint32_t)tileSize.width);
+        add(323, 4, 1, (uint32_t)tileSize.height);
+        add(324, 4, nblocks, nblocks == 1 ? blockOffsets[0] : putLongArray(blockOffsets));
+        add(325, 4, nblocks, nblocks == 1 ? blockCounts[0] : putLongArray(blockCounts));
+    }
+    else
+    {
+        add(273, 4, nblocks, nblocks == 1 ? blockOffsets[0] : putLongArray(blockOffsets));
+        add(278, 4, 1, (uint32_t)rowsPerStrip);
+        add(279, 4, nblocks, nblocks == 1 ? blockCounts[0] : putLongArray(blockCounts));
+    }
+    add(277, 3, 1, (uint32_t)spp);
+    add(284, 3, 1, planarConfig);
+    if (orientation > 0)
+        add(274, 3, 1, (uint32_t)orientation);
+    if (spp == 2 || spp == 4)
+        add(338, 3, 1, 2);   // one extra sample, unassociated alpha
+    if (spp == 1)
+        add(339, 3, 1, sampleFormat);
+    else if (spp == 2)
+        add(339, 3, 2, (uint32_t)sampleFormat | ((uint32_t)sampleFormat << 16));
+    else
+        add(339, 3, (uint32_t)spp, putShortArray(std::vector<uint16_t>(spp, sampleFormat)));
+
+    std::sort(entries.begin(), entries.end(),
+              [](const IfdEntry& a, const IfdEntry& b) { return a.tag < b.tag; });
+
+    alignEven();
+    patchLE32(file, ifdLinkPos, (uint32_t)file.size());
+    putLE16(file, (uint32_t)entries.size());
+    for (size_t i = 0; i < entries.size(); i++)
+    {
+        putLE16(file, entries[i].tag);
+        putLE16(file, entries[i].type);
+        putLE32(file, entries[i].count);
+        putLE32(file, entries[i].value);
+    }
+    ifdLinkPos = file.size();
+    putLE32(file, 0);
+}
+
+static Mat makePlanarTestMat(int type, Size size)
+{
+    Mat img(size, type);
+    const int cn = img.channels();
+    for (int y = 0; y < size.height; y++)
+    {
+        for (int x = 0; x < size.width; x++)
+        {
+            for (int c = 0; c < cn; c++)
+            {
+                const int seed = x * 619 + y * 131 + c * 21845;
+                switch (img.depth())
+                {
+                case CV_8U:  img.ptr<uchar>(y)[x * cn + c] = (uchar)(seed % 256); break;
+                case CV_16U: img.ptr<ushort>(y)[x * cn + c] = (ushort)(seed % 65536); break;
+                case CV_32F:
+                    img.ptr<float>(y)[x * cn + c] = (float)x + y * 0.25f + c * 1000.5f;
+                    break;
+                case CV_64F: img.ptr<double>(y)[x * cn + c] = x + y * 0.25 + c * 1000.5; break;
+                default: CV_Assert(0);
+                }
+            }
+        }
+    }
+    return img;
+}
+
+typedef tuple<perf::MatType, int, int> TiffOrientationParams;
+typedef testing::TestWithParam<TiffOrientationParams> Imgcodecs_Tiff_Orientation;
+
+// Orientation tag on a non-square image, as strips and as tiles (issue #30635).
+TEST_P(Imgcodecs_Tiff_Orientation, decode_orientation)
+{
+    const int type = get<0>(GetParam());
+    const int orientation = get<1>(GetParam());
+    const int rowsPerStrip = get<2>(GetParam());
+    // 32x32 avoids the libtiff raw-buffer size check hit by smaller 8-bit tiles.
+    const Size tileSize = rowsPerStrip > 0 ? Size() : Size(32, 32);
+    const Mat truth = makePlanarTestMat(type, Size(75, 45));
+
+    std::vector<uchar> file;
+    size_t link = 0;
+    appendTiffPage(file, link, truth, TIFF_PLANARCONFIG_CONTIG, rowsPerStrip,
+                   tileSize, 0, orientation);
+
+    Mat expected;
+    switch (orientation)
+    {
+    case 2: cv::flip(truth, expected, 1); break;
+    case 3: cv::flip(truth, expected, -1); break;
+    case 4: cv::flip(truth, expected, 0); break;
+    case 5: cv::transpose(truth, expected); break;
+    case 6: cv::rotate(truth, expected, ROTATE_90_CLOCKWISE); break;
+    case 7:
+        cv::rotate(truth, expected, ROTATE_90_CLOCKWISE);
+        cv::flip(expected, expected, 0);
+        break;
+    default: cv::rotate(truth, expected, ROTATE_90_COUNTERCLOCKWISE); break;
+    }
+
+    Mat decoded;
+    imdecode(file, IMREAD_UNCHANGED, &decoded);
+    ASSERT_EQ(expected.size(), decoded.size());
+    EXPECT_PRED_FORMAT2(cvtest::MatComparator(0, 0), expected, decoded);
+
+    const string filename = cv::tempfile(".tiff");
+    FILE* fp = fopen(filename.c_str(), "wb");
+    ASSERT_TRUE(fp != NULL);
+    ASSERT_EQ((size_t)1, fwrite(&file[0], file.size(), 1, fp));
+    fclose(fp);
+    const Mat decodedFile = imread(filename, IMREAD_UNCHANGED);
+    EXPECT_PRED_FORMAT2(cvtest::MatComparator(0, 0), expected, decodedFile);
+    EXPECT_EQ(0, remove(filename.c_str()));
+}
+
+INSTANTIATE_TEST_CASE_P(Orientations, Imgcodecs_Tiff_Orientation,
+        testing::Combine(
+            testing::Values(perf::MatType(CV_8UC1), perf::MatType(CV_8UC3),
+                            perf::MatType(CV_16UC1), perf::MatType(CV_16UC3)),
+            testing::Values(2, 3, 4, 5, 6, 7, 8),
+            testing::Values(45, 16, 0)
+        )
+);
+
+// Square images with orientation 5-8 are transposed in place.
+TEST(Imgcodecs_Tiff, orientation_square_in_place)
+{
+    const Mat truth = makePlanarTestMat(CV_8UC3, Size(32, 32));
+    std::vector<uchar> file;
+    size_t link = 0;
+    appendTiffPage(file, link, truth, TIFF_PLANARCONFIG_CONTIG, 32, Size(), 0, 6);
+
+    const string filename = cv::tempfile(".tiff");
+    FILE* fp = fopen(filename.c_str(), "wb");
+    ASSERT_TRUE(fp != NULL);
+    ASSERT_EQ((size_t)1, fwrite(&file[0], file.size(), 1, fp));
+    fclose(fp);
+    Mat expected;
+    cv::rotate(truth, expected, ROTATE_90_CLOCKWISE);
+    const Mat decoded = imread(filename, IMREAD_UNCHANGED);
+    EXPECT_PRED_FORMAT2(cvtest::MatComparator(0, 0), expected, decoded);
+    EXPECT_EQ(0, remove(filename.c_str()));
+}
+
 #endif
 
 }} // namespace
