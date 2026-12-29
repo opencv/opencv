@@ -7455,4 +7455,35 @@ TEST(Layer_Test_ScatterND, IndexBoundsCheck)
     }
 }
 
+// ONNX: with noop_with_empty_axes no axis is reduced, but abs, square and log are still applied
+TEST(Layer_Test_Reduce2, noop_with_empty_axes)
+{
+    float data[] = {1.f, 2.f, 3.f, 4.f, 0.5f, 6.f};
+    Mat inp(2, 3, CV_32F, data), negative = -inp, square = inp.mul(inp), logInp;
+    cv::log(inp, logInp);
+
+    const std::vector<std::tuple<std::string, Mat, Mat> > cases = {
+        {"sum", inp, inp}, {"mean", inp, inp}, {"max", inp, inp}, {"min", inp, inp}, {"prod", inp, inp},
+        {"log_sum_exp", inp, inp}, {"l1", negative, inp}, {"l2", negative, inp},
+        {"sum_square", inp, square}, {"log_sum", inp, logInp}
+    };
+    for (const auto& c : cases)
+    {
+        SCOPED_TRACE(std::get<0>(c));
+        LayerParams lp;
+        lp.type = "Reduce2";
+        lp.name = "reduceNoop";
+        lp.set("reduce", std::get<0>(c));
+        lp.set("noop_with_empty_axes", true);
+        Ptr<Layer> layer = LayerFactory::createLayerInstance("Reduce2", lp);
+        ASSERT_TRUE(layer);
+
+        std::vector<Mat> inputs{std::get<1>(c)}, outputs;
+        runLayer(layer, inputs, outputs);
+        ASSERT_EQ(outputs.size(), 1u);
+        ASSERT_EQ(shape(outputs[0]), shape(inp));
+        normAssert(std::get<2>(c), outputs[0], "", 1e-6, 1e-5);
+    }
+}
+
 }} // namespace

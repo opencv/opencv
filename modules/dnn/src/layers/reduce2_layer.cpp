@@ -282,8 +282,15 @@ public:
         Mat& dst = outputs[0];
 
         if (axes.empty() && noop_with_empty_axes) {
-            src.copyTo(dst);
-            return;
+            if (reduce_type != ReduceType::L1 && reduce_type != ReduceType::L2 &&
+                reduce_type != ReduceType::SUM_SQUARE && reduce_type != ReduceType::LOG_SUM) {
+                src.copyTo(dst);
+                return;
+            }
+            // no axis is reduced, but abs, square and log still apply: reduce over an added axis of size 1
+            axes.push_back((int)inpShape.size());
+            inpShape.push_back(1);
+            src = src.reshape(0, inpShape);
         }
         if (src.depth() == CV_Bool)
             CV_Assert(reduce_type == ReduceType::MAX || reduce_type == ReduceType::MIN);
