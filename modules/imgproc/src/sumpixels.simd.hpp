@@ -77,19 +77,283 @@ struct Integral_SIMD
 
 #if CV_SIMD && CV_SIMD_WIDTH <= 64
 
-template <>
-struct Integral_SIMD<uchar, int, double>
+static inline void v_store_sqsum_block(double* dst, const double* prev,
+                                       const v_int32& lo, const v_int32& hi)
+{
+#if CV_SIMD_64F
+    const int vl = VTraits<v_float64>::vlanes();
+#if CV_MSA || CV_RVV071
+    // MSA and RVV 0.7.1 convert through float. Widen to int64 to keep prefixes above 2^24 exact.
+    v_int64 lo_w0, lo_w1, hi_w0, hi_w1;
+    v_expand(lo, lo_w0, lo_w1);
+    v_expand(hi, hi_w0, hi_w1);
+    const v_float64 lo0 = v_cvt_f64(lo_w0), lo1 = v_cvt_f64(lo_w1);
+    const v_float64 hi0 = v_cvt_f64(hi_w0), hi1 = v_cvt_f64(hi_w1);
+#else
+    const v_float64 lo0 = v_cvt_f64(lo), lo1 = v_cvt_f64_high(lo);
+    const v_float64 hi0 = v_cvt_f64(hi), hi1 = v_cvt_f64_high(hi);
+#endif
+    v_store(dst,          v_add(lo0, vx_load(prev)));
+    v_store(dst + vl,     v_add(lo1, vx_load(prev + vl)));
+    v_store(dst + 2 * vl, v_add(hi0, vx_load(prev + 2 * vl)));
+    v_store(dst + 3 * vl, v_add(hi1, vx_load(prev + 3 * vl)));
+#else
+    const int vl = VTraits<v_int32>::vlanes();
+    int prefix[2 * VTraits<v_int32>::max_nlanes];
+    v_store(prefix, lo);
+    v_store(prefix + vl, hi);
+    for (int k = 0; k < 2 * vl; ++k)
+        dst[k] = prev[k] + prefix[k];
+#endif
+}
+
+static inline void v_store_sqsum_block(float* dst, const float* prev,
+                                       const v_int32& lo, const v_int32& hi)
+{
+    const int vl = VTraits<v_float32>::vlanes();
+    v_store(dst,      v_add(v_cvt_f32(lo), vx_load(prev)));
+    v_store(dst + vl, v_add(v_cvt_f32(hi), vx_load(prev + vl)));
+}
+
+static inline void v_store_sqsum_block(int* dst, const int* prev,
+                                       const v_int32& lo, const v_int32& hi)
+{
+    const int vl = VTraits<v_int32>::vlanes();
+    v_store(dst,      v_add(lo, vx_load(prev)));
+    v_store(dst + vl, v_add(hi, vx_load(prev + vl)));
+}
+
+static inline void v_sqsum_prefix(const v_uint16& px, v_int32& carry,
+                                  v_int32& lo, v_int32& hi)
+{
+    v_uint32 lo_u, hi_u;
+    v_mul_expand(px, px, lo_u, hi_u);
+    lo = v_reinterpret_as_s32(lo_u);
+    hi = v_reinterpret_as_s32(hi_u);
+    lo = v_add(lo, v_rotate_left<1>(lo));
+    lo = v_add(lo, v_rotate_left<2>(lo));
+    hi = v_add(hi, v_rotate_left<1>(hi));
+    hi = v_add(hi, v_rotate_left<2>(hi));
+#if CV_SIMD_WIDTH >= 32
+    lo = v_add(lo, v_rotate_left<4>(lo));
+    hi = v_add(hi, v_rotate_left<4>(hi));
+#if CV_SIMD_WIDTH == 64
+    lo = v_add(lo, v_rotate_left<8>(lo));
+    hi = v_add(hi, v_rotate_left<8>(hi));
+#endif
+#endif
+    lo = v_add(lo, carry);
+    hi = v_add(hi, v_broadcast_highest(lo));
+    carry = v_broadcast_highest(hi);
+}
+
+static inline bool can_vectorize_sqsum_row(int width, int cn)
+{
+#if CV_NEON
+    // Keep the single- and three-channel cases on the scalar path on NEON.
+    if (cn == 1 || cn == 3)
+        return false;
+#endif
+    // The per-channel horizontal sum of squares must fit in int32.
+    return width <= INT_MAX / (255 * 255) &&
+           (cn <= 3 || (cn == 4 && (CV_SIMD_WIDTH == 16 || (CV_AVX2 && CV_SIMD_WIDTH == 32))));
+}
+
+template <typename QT>
+static inline QT add_sqsum_prefix(QT previous, int prefix)
+{
+    return previous + static_cast<QT>(prefix);
+}
+
+static inline int add_sqsum_prefix(int previous, int prefix)
+{
+    // Match the modular int32 addition in the SIMD store and avoid signed overflow.
+    return static_cast<int>(static_cast<unsigned>(previous) + static_cast<unsigned>(prefix));
+}
+
+// Compute the three horizontal prefixes in interleaved order. The last three
+// lanes of the preceding block carry the prefixes for the next three lanes.
+static inline v_int32 v_integral_prefix3(v_int32 x, const v_int32& prev)
+{
+#if CV_AVX2 && CV_SIMD_WIDTH == 32
+    // Scan independently of prev, then add the last three prefixes cyclically.
+    x = v_add(x, v_rotate_left<3>(x));
+    x = v_add(x, v_rotate_left<6>(x));
+    const __m256i lanes = _mm256_setr_epi32(5, 6, 7, 5, 6, 7, 5, 6);
+    return v_add(x, v_int32(_mm256_permutevar8x32_epi32(prev.val, lanes)));
+#else
+    const int vl = VTraits<v_int32>::nlanes;
+    x = v_add(x, v_rotate_right<vl - 3>(prev));
+    x = v_add(x, v_rotate_left<3>(x));
+#if CV_SIMD_WIDTH >= 32
+    x = v_add(x, v_rotate_left<6>(x));
+#if CV_SIMD_WIDTH == 64
+    x = v_add(x, v_rotate_left<12>(x));
+#endif
+#endif
+    return x;
+#endif
+}
+
+template <typename ST, typename QT>
+static inline void integral_sqsum_3channel(const uchar* src, size_t srcstep,
+                                         ST* sum, size_t sumstep, QT* sqsum, size_t sqsumstep,
+                                         int width, int height)
+{
+    const int cn = 3;
+    const int vl = VTraits<v_int32>::nlanes;
+    width *= cn;
+    memset(sum, 0, (width + cn) * sizeof(ST));
+    memset(sqsum, 0, (width + cn) * sizeof(QT));
+    for (int y = 0; y < height; ++y)
+    {
+        const uchar* src_row = src + srcstep * y;
+        const ST* prev_sum = reinterpret_cast<const ST*>(reinterpret_cast<const uchar*>(sum) + sumstep * y) + cn;
+        const QT* prev_sqsum = reinterpret_cast<const QT*>(reinterpret_cast<const uchar*>(sqsum) + sqsumstep * y) + cn;
+        ST* sum_row = reinterpret_cast<ST*>(reinterpret_cast<uchar*>(sum) + sumstep * (y + 1)) + cn;
+        QT* sqsum_row = reinterpret_cast<QT*>(reinterpret_cast<uchar*>(sqsum) + sqsumstep * (y + 1)) + cn;
+        for (int c = -cn; c < 0; ++c)
+        {
+            sum_row[c] = 0;
+            sqsum_row[c] = 0;
+        }
+
+        v_int32 sum_carry = vx_setzero_s32(), square_carry = vx_setzero_s32();
+        int x = 0;
+        for (; x <= width - 2 * vl; x += 2 * vl)
+        {
+            const v_uint16 pixels = vx_load_expand(src_row + x);
+            v_uint32 lo, hi;
+            v_expand(pixels, lo, hi);
+            const v_int32 sum_lo = v_integral_prefix3(v_reinterpret_as_s32(lo), sum_carry);
+            sum_carry = v_integral_prefix3(v_reinterpret_as_s32(hi), sum_lo);
+            v_store_sqsum_block(sum_row + x, prev_sum + x, sum_lo, sum_carry);
+
+            // Every square fits in an unsigned 16-bit lane.
+            v_expand(v_mul_wrap(pixels, pixels), lo, hi);
+            const v_int32 square_lo = v_integral_prefix3(v_reinterpret_as_s32(lo), square_carry);
+            square_carry = v_integral_prefix3(v_reinterpret_as_s32(hi), square_lo);
+            v_store_sqsum_block(sqsum_row + x, prev_sqsum + x, square_lo, square_carry);
+        }
+
+        int sum_tail[] = {v_extract_n<vl - 3>(sum_carry), v_extract_n<vl - 2>(sum_carry), v_extract_n<vl - 1>(sum_carry)};
+        int square_tail[] = {v_extract_n<vl - 3>(square_carry), v_extract_n<vl - 2>(square_carry), v_extract_n<vl - 1>(square_carry)};
+        for (int c = 0; x < width; ++x)
+        {
+            const int pixel = src_row[x];
+            sum_tail[c] += pixel;
+            square_tail[c] += pixel * pixel;
+            sum_row[x] = add_sqsum_prefix(prev_sum[x], sum_tail[c]);
+            sqsum_row[x] = add_sqsum_prefix(prev_sqsum[x], square_tail[c]);
+            c = (c + 1) % cn;
+        }
+    }
+    vx_cleanup();
+}
+
+template <int cn, typename QT>
+static inline void integral_sqsum_row(const uchar* src, QT* sqsum, size_t step, int row, int width)
+{
+    const QT* prev = reinterpret_cast<const QT*>(reinterpret_cast<const uchar*>(sqsum) + step * row) + cn;
+    QT* dst = reinterpret_cast<QT*>(reinterpret_cast<uchar*>(sqsum) + step * (row + 1)) + cn;
+    const int vl = VTraits<v_int32>::vlanes();
+    int carry[4] = { 0, 0, 0, 0 };
+    int j = 0;
+
+    for (int c = 0; c < cn; ++c)
+        dst[c - cn] = 0;
+
+    if (cn == 1)
+    {
+        v_int32 sum = vx_setzero_s32();
+        for (; j <= width - 2 * vl; j += 2 * vl)
+        {
+            v_int32 lo, hi;
+            v_sqsum_prefix(vx_load_expand(src + j), sum, lo, hi);
+            v_store_sqsum_block(dst + j, prev + j, lo, hi);
+        }
+        carry[0] = v_get0(sum);
+    }
+    else if (cn == 2)
+    {
+        const v_uint16 mask = vx_setall_u16(0xff);
+        v_int32 sum1 = vx_setzero_s32(), sum2 = vx_setzero_s32();
+        for (; j <= width - 4 * vl; j += 4 * vl)
+        {
+            const v_uint16 pixels = v_reinterpret_as_u16(vx_load(src + j));
+            v_int32 lo1, hi1, lo2, hi2, a, b;
+            v_sqsum_prefix(v_and(pixels, mask), sum1, lo1, hi1);
+            v_sqsum_prefix(v_shr<8>(pixels), sum2, lo2, hi2);
+            v_zip(lo1, lo2, a, b);
+            v_store_sqsum_block(dst + j, prev + j, a, b);
+            v_zip(hi1, hi2, a, b);
+            v_store_sqsum_block(dst + j + 2 * vl, prev + j + 2 * vl, a, b);
+        }
+        carry[0] = v_get0(sum1);
+        carry[1] = v_get0(sum2);
+    }
+#if CV_SIMD_WIDTH == 16 || (CV_AVX2 && CV_SIMD_WIDTH == 32)
+    else
+    {
+        // As in the four-channel sum, scan in strides of one pixel and
+        // carry the final four channel prefixes to the next vector.
+        v_int32 sum = vx_setzero_s32();
+        for (; j <= width - 2 * vl; j += 2 * vl)
+        {
+            const v_uint16 pixels = vx_load_expand(src + j);
+            v_uint32 lo_u, hi_u;
+            v_mul_expand(pixels, pixels, lo_u, hi_u);
+            v_int32 lo = v_reinterpret_as_s32(lo_u), hi = v_reinterpret_as_s32(hi_u);
+#if CV_SIMD_WIDTH == 32
+            lo = v_add(lo, v_rotate_left<4>(lo));
+            hi = v_add(hi, v_rotate_left<4>(hi));
+            lo = v_add(lo, sum);
+            hi = v_add(hi, v_combine_high(lo, lo));
+            sum = v_combine_high(hi, hi);
+#else
+            lo = v_add(lo, sum);
+            hi = v_add(hi, lo);
+            sum = hi;
+#endif
+            v_store_sqsum_block(dst + j, prev + j, lo, hi);
+        }
+#if CV_SIMD_WIDTH == 32
+        v_store_low(carry, sum);
+#else
+        v_store(carry, sum);
+#endif
+    }
+#endif
+
+    for (; j < width; j += cn)
+    {
+        for (int c = 0; c < cn; ++c)
+        {
+            const int pixel = src[j + c];
+            carry[c] += pixel * pixel;
+            dst[j + c] = add_sqsum_prefix(prev[j + c], carry[c]);
+        }
+    }
+}
+
+template <typename QT>
+struct Integral_SIMD<uchar, int, QT>
 {
     Integral_SIMD() {}
 
     bool operator()(const uchar * src, size_t _srcstep,
                     int * sum, size_t _sumstep,
-                    double * sqsum, size_t,
+                    QT * sqsum, size_t _sqsumstep,
                     int * tilted, size_t,
                     int width, int height, int cn) const
     {
-        if (sqsum || tilted || cn > 4)
+        if (tilted || cn > 4 || (sqsum && !can_vectorize_sqsum_row(width, cn)))
             return false;
+        if (sqsum && cn == 3)
+        {
+            integral_sqsum_3channel(src, _srcstep, sum, _sumstep, sqsum, _sqsumstep, width, height);
+            return true;
+        }
 #if !CV_SSE4_1 && CV_SSE2
         // 3 channel code is slower for SSE2 & SSE3
         if (cn == 3)
@@ -100,6 +364,8 @@ struct Integral_SIMD<uchar, int, double>
 
         // the first iteration
         memset(sum, 0, (width + cn) * sizeof(int));
+        if (sqsum)
+            memset(sqsum, 0, (width + cn) * sizeof(QT));
 
         if (cn == 1)
         {
@@ -146,6 +412,9 @@ struct Integral_SIMD<uchar, int, double>
 
                 for (int v = sum_row[j - 1] - prev_sum_row[j - 1]; j < width; ++j)
                     sum_row[j] = (v += src_row[j]) + prev_sum_row[j];
+
+                if (sqsum)
+                    integral_sqsum_row<1>(src_row, sqsum, _sqsumstep, i, width);
             }
         }
         else if (cn == 2)
@@ -219,6 +488,9 @@ struct Integral_SIMD<uchar, int, double>
                     sum_row[j]     = (v1 += src_row[j])     + prev_sum_row[j];
                     sum_row[j + 1] = (v2 += src_row[j + 1]) + prev_sum_row[j + 1];
                 }
+
+                if (sqsum)
+                    integral_sqsum_row<2>(src_row, sqsum, _sqsumstep, i, width);
             }
         }
 #if CV_SSE4_1 || !CV_SSE2
@@ -382,6 +654,9 @@ struct Integral_SIMD<uchar, int, double>
                     sum_row[j + 2] = (v3 += src_row[j + 2]) + prev_sum_row[j + 2];
                     sum_row[j + 3] = (v4 += src_row[j + 3]) + prev_sum_row[j + 3];
                 }
+
+                if (sqsum)
+                    integral_sqsum_row<4>(src_row, sqsum, _sqsumstep, i, width);
             }
         }
         else
@@ -394,24 +669,31 @@ struct Integral_SIMD<uchar, int, double>
     }
 };
 
-template <>
-struct Integral_SIMD<uchar, float, double>
+template <typename QT>
+struct Integral_SIMD<uchar, float, QT>
 {
     Integral_SIMD() {}
 
     bool operator()(const uchar * src, size_t _srcstep,
         float * sum, size_t _sumstep,
-        double * sqsum, size_t,
+        QT * sqsum, size_t _sqsumstep,
         float * tilted, size_t,
         int width, int height, int cn) const
     {
-        if (sqsum || tilted || cn > 4)
+        if (tilted || cn > 4 || (sqsum && !can_vectorize_sqsum_row(width, cn)))
             return false;
+        if (sqsum && cn == 3)
+        {
+            integral_sqsum_3channel(src, _srcstep, sum, _sumstep, sqsum, _sqsumstep, width, height);
+            return true;
+        }
 
         width *= cn;
 
         // the first iteration
         memset(sum, 0, (width + cn) * sizeof(float));
+        if (sqsum)
+            memset(sqsum, 0, (width + cn) * sizeof(QT));
 
         if (cn == 1)
         {
@@ -459,6 +741,9 @@ struct Integral_SIMD<uchar, float, double>
 
                 for (float v = sum_row[j - 1] - prev_sum_row[j - 1]; j < width; ++j)
                     sum_row[j] = (v += src_row[j]) + prev_sum_row[j];
+
+                if (sqsum)
+                    integral_sqsum_row<1>(src_row, sqsum, _sqsumstep, i, width);
             }
         }
         else if (cn == 2)
@@ -533,6 +818,9 @@ struct Integral_SIMD<uchar, float, double>
                     sum_row[j]     = (v1 += src_row[j])     + prev_sum_row[j];
                     sum_row[j + 1] = (v2 += src_row[j + 1]) + prev_sum_row[j + 1];
                 }
+
+                if (sqsum)
+                    integral_sqsum_row<2>(src_row, sqsum, _sqsumstep, i, width);
             }
         }
         else if (cn == 3)
@@ -696,6 +984,9 @@ struct Integral_SIMD<uchar, float, double>
                     sum_row[j + 2] = (v3 += src_row[j + 2]) + prev_sum_row[j + 2];
                     sum_row[j + 3] = (v4 += src_row[j + 3]) + prev_sum_row[j + 3];
                 }
+
+                if (sqsum)
+                    integral_sqsum_row<4>(src_row, sqsum, _sqsumstep, i, width);
             }
         }
         else
@@ -726,16 +1017,21 @@ struct Integral_SIMD<uchar, double, double>
             calculate_integral_avx512(src, _srcstep, sum, _sumstep, sqsum, _sqsumstep, width, height, cn);
             return true;
         }
-#else
-        CV_UNUSED(_sqsumstep);
 #endif
-        if (sqsum || tilted || cn > 4)
+        if (tilted || cn > 4 || (sqsum && !can_vectorize_sqsum_row(width, cn)))
             return false;
+        if (sqsum && cn == 3)
+        {
+            integral_sqsum_3channel(src, _srcstep, sum, _sumstep, sqsum, _sqsumstep, width, height);
+            return true;
+        }
 
         width *= cn;
 
         // the first iteration
         memset(sum, 0, (width + cn) * sizeof(double));
+        if (sqsum)
+            memset(sqsum, 0, (width + cn) * sizeof(double));
 
         if (cn == 1)
         {
@@ -792,6 +1088,9 @@ struct Integral_SIMD<uchar, double, double>
 
                 for (double v = sum_row[j - 1] - prev_sum_row[j - 1]; j < width; ++j)
                     sum_row[j] = (v += src_row[j]) + prev_sum_row[j];
+
+                if (sqsum)
+                    integral_sqsum_row<1>(src_row, sqsum, _sqsumstep, i, width);
             }
         }
         else if (cn == 2)
@@ -887,6 +1186,9 @@ struct Integral_SIMD<uchar, double, double>
                     sum_row[j]     = (v1 += src_row[j])     + prev_sum_row[j];
                     sum_row[j + 1] = (v2 += src_row[j + 1]) + prev_sum_row[j + 1];
                 }
+
+                if (sqsum)
+                    integral_sqsum_row<2>(src_row, sqsum, _sqsumstep, i, width);
             }
         }
         else if (cn == 3)
@@ -1094,6 +1396,9 @@ struct Integral_SIMD<uchar, double, double>
                     sum_row[j + 2] = (v3 += src_row[j + 2]) + prev_sum_row[j + 2];
                     sum_row[j + 3] = (v4 += src_row[j + 3]) + prev_sum_row[j + 3];
                 }
+
+                if (sqsum)
+                    integral_sqsum_row<4>(src_row, sqsum, _sqsumstep, i, width);
             }
         }
         else
