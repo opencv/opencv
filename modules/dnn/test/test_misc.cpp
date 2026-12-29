@@ -108,6 +108,110 @@ TEST(blobRectToImageRect, no_resize)
 }
 
 
+static std::vector<Point2f> samplePointsIn(const Size& inputSize)
+{
+    return {Point2f(0.f, 0.f),
+            Point2f(inputSize.width / 4.f, inputSize.height / 3.f),
+            Point2f(inputSize.width / 2.f, inputSize.height / 2.f),
+            Point2f((float)inputSize.width, (float)inputSize.height)};
+}
+
+TEST(blobPointsToImagePoints, DNN_PMODE_NULL)
+{
+    const int inW = 50 + (rand() % 100) / 4 * 4, inH = 50 + (rand() % 100) / 4 * 4;
+    const int imgW = 200 + (rand() % 100) / 4 * 4, imgH = 200 + (rand() % 100) / 4 * 4;
+    Size inputSize(inW, inH), imgSize(imgW, imgH);
+    SCOPED_TRACE(cv::format("blob %dx%d, image %dx%d", inW, inH, imgW, imgH));
+    std::vector<Point2f> pBlob = samplePointsIn(inputSize);
+    Image2BlobParams paramNet;
+    paramNet.size = inputSize;
+    paramNet.paddingmode = DNN_PMODE_NULL;
+
+    std::vector<Point2f> pImg;
+    paramNet.blobPointsToImagePoints(pBlob, pImg, imgSize);
+    ASSERT_EQ(pImg.size(), pBlob.size());
+    for (size_t i = 0; i < pBlob.size(); i++)
+    {
+        EXPECT_FLOAT_EQ(pImg[i].x, pBlob[i].x * imgSize.width / (float)inputSize.width);
+        EXPECT_FLOAT_EQ(pImg[i].y, pBlob[i].y * imgSize.height / (float)inputSize.height);
+    }
+}
+
+TEST(blobPointsToImagePoints, DNN_PMODE_CROP_CENTER)
+{
+    const int inW = 50 + (rand() % 100) / 4 * 4, inH = 50 + (rand() % 100) / 4 * 4;
+    const int imgW = 200 + (rand() % 100) / 4 * 4, imgH = 200 + (rand() % 100) / 4 * 4;
+    Size inputSize(inW, inH), imgSize(imgW, imgH);
+    SCOPED_TRACE(cv::format("blob %dx%d, image %dx%d", inW, inH, imgW, imgH));
+    std::vector<Point2f> pBlob = samplePointsIn(inputSize);
+    Image2BlobParams paramNet;
+    paramNet.size = inputSize;
+    paramNet.paddingmode = DNN_PMODE_CROP_CENTER;
+
+    std::vector<Point2f> pImg;
+    paramNet.blobPointsToImagePoints(pBlob, pImg, imgSize);
+    ASSERT_EQ(pImg.size(), pBlob.size());
+    float resizeFactor = std::max(inputSize.width / (float)imgSize.width,
+                                  inputSize.height / (float)imgSize.height);
+    float offsetX = -0.5f * (imgSize.width * resizeFactor - inputSize.width);
+    float offsetY = -0.5f * (imgSize.height * resizeFactor - inputSize.height);
+    for (size_t i = 0; i < pBlob.size(); i++)
+    {
+        EXPECT_FLOAT_EQ(pImg[i].x, (pBlob[i].x - offsetX) / resizeFactor);
+        EXPECT_FLOAT_EQ(pImg[i].y, (pBlob[i].y - offsetY) / resizeFactor);
+    }
+}
+
+TEST(blobPointsToImagePoints, DNN_PMODE_LETTERBOX)
+{
+    const int inW = 50 + (rand() % 100) / 4 * 4, inH = 50 + (rand() % 100) / 4 * 4;
+    const int imgW = 200 + (rand() % 100) / 4 * 4, imgH = 200 + (rand() % 100) / 4 * 4;
+    Size inputSize(inW, inH), imgSize(imgW, imgH);
+    SCOPED_TRACE(cv::format("blob %dx%d, image %dx%d", inW, inH, imgW, imgH));
+    std::vector<Point2f> pBlob = samplePointsIn(inputSize);
+    Image2BlobParams paramNet;
+    paramNet.size = inputSize;
+    paramNet.paddingmode = DNN_PMODE_LETTERBOX;
+
+    std::vector<Point2f> pImg;
+    paramNet.blobPointsToImagePoints(pBlob, pImg, imgSize);
+    ASSERT_EQ(pImg.size(), pBlob.size());
+    float resizeFactor = std::min(inputSize.width / (float)imgSize.width,
+                                  inputSize.height / (float)imgSize.height);
+    float left = (float)((inputSize.width - int(imgSize.width * resizeFactor)) / 2);
+    float top = (float)((inputSize.height - int(imgSize.height * resizeFactor)) / 2);
+    for (size_t i = 0; i < pBlob.size(); i++)
+    {
+        EXPECT_FLOAT_EQ(pImg[i].x, (pBlob[i].x - left) / resizeFactor);
+        EXPECT_FLOAT_EQ(pImg[i].y, (pBlob[i].y - top) / resizeFactor);
+    }
+}
+
+TEST(blobPointsToImagePoints, empty_size_member)
+{
+    Size imgSize(200 + (rand() % 100) / 4 * 4, 200 + (rand() % 100) / 4 * 4);
+    std::vector<Point2f> pBlob = samplePointsIn(imgSize);
+
+    // An empty size member means the image size, as in blobFromImagesWithParams(), so the points
+    // come back unchanged instead of being divided by zero.
+    const ImagePaddingMode modes[] = {DNN_PMODE_NULL, DNN_PMODE_CROP_CENTER, DNN_PMODE_LETTERBOX};
+    for (ImagePaddingMode mode : modes)
+    {
+        Image2BlobParams paramNet;
+        paramNet.paddingmode = mode;
+        ASSERT_TRUE(paramNet.size.empty());
+
+        std::vector<Point2f> pImg;
+        paramNet.blobPointsToImagePoints(pBlob, pImg, imgSize);
+        ASSERT_EQ(pImg.size(), pBlob.size());
+        for (size_t i = 0; i < pBlob.size(); i++)
+        {
+            EXPECT_FLOAT_EQ(pImg[i].x, pBlob[i].x) << "mode " << (int)mode << " point " << i;
+            EXPECT_FLOAT_EQ(pImg[i].y, pBlob[i].y) << "mode " << (int)mode << " point " << i;
+        }
+    }
+}
+
 TEST(blobFromImage_4ch, Regression)
 {
     Mat ch[4];
@@ -454,6 +558,31 @@ TEST(blobFromImageWithParams_4ch, letter_box)
     Mat blob = dnn::blobFromImageWithParams(img, param);
     Mat targetBlob = dnn::blobFromImage(targetImg, 1.0, targeSize); // only convert data from uint8 to float32.
     EXPECT_EQ(0, cvtest::norm(targetBlob, blob, NORM_INF));
+}
+
+TEST(blobFromImageWithParams_CustomPadding, letter_box_roi)
+{
+    Mat parent(30, 20, CV_8UC3, Scalar::all(200));
+    Mat roi = parent(Rect(0, 10, 20, 10));
+
+    Image2BlobParams param;
+    param.size = Size(20, 20);
+    param.paddingmode = DNN_PMODE_LETTERBOX;
+    param.borderValue = Scalar::all(7);
+
+    // 20x10 into 20x20 scales by 1, so the resize is a copy and the ROI still points into its
+    // parent when the 5-row bars above and below it are filled.
+    Mat blob = dnn::blobFromImageWithParams(roi, param);
+    ASSERT_EQ(blob.dims, 4);
+    ASSERT_EQ(blob.size[2], 20);
+
+    const Mat bars(5, 20, CV_32F, Scalar::all(7));
+    for (int c = 0; c < 3; c++)
+    {
+        Mat plane(20, 20, CV_32F, blob.ptr<float>(0, c));
+        EXPECT_EQ(0, cvtest::norm(plane.rowRange(0, 5), bars, NORM_INF)) << "channel " << c;
+        EXPECT_EQ(0, cvtest::norm(plane.rowRange(15, 20), bars, NORM_INF)) << "channel " << c;
+    }
 }
 
 TEST(blobFromImagesWithParams_4ch, multi_image)
