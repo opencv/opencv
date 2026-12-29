@@ -30,8 +30,6 @@ public:
 
 private:
     bool newEngine;
-    // true when the 4D graph input is channels-first (NCHW) rather than TFLite's usual NHWC.
-    bool preferNCHWInput;
     const opencv_tflite::Model* model;
     const flatbuffers::Vector<flatbuffers::Offset<opencv_tflite::Tensor> >* modelTensors;
     std::map<int, Mat> allTensors;
@@ -171,8 +169,6 @@ TFLiteImporter::TFLiteImporter(Net& dstNet, const char* modelBuffer, size_t bufS
     CV_Assert(model->buffers());
     CV_CheckEQ((size_t)model->subgraphs()->size(), 1u, "");
 
-    preferNCHWInput = graphInputIsNCHW();
-
     modelTensors = model->subgraphs()->Get(0)->tensors();
     CV_Assert(modelTensors);
     for (int i = 0; i < modelTensors->size(); ++i) {
@@ -221,7 +217,11 @@ bool TFLiteImporter::graphInputIsNCHW()
         if (op_inputs->size() < 2 ||
             getBuiltinCode(model->operator_codes()->Get(op->opcode_index())) != BuiltinOperator_TRANSPOSE)
             return false;
-        const Mat perm = parseTensor(*subgraph->tensors()->Get(op_inputs->Get(1)));
+        // Input validation allows -1 for omitted inputs, but TRANSPOSE requires a permutation tensor.
+        const int permIdx = op_inputs->Get(1);
+        if (permIdx < 0)
+            return false;
+        const Mat perm = parseTensor(*modelTensors->Get(permIdx));
         if (perm.total() != 4 || perm.type() != CV_32S)
             return false;
         return perm.at<int>(0) == 0 && perm.at<int>(1) == 2 &&
@@ -294,6 +294,8 @@ void TFLiteImporter::populateNet()
         for (int idx : *op->outputs())
             CV_Check(idx, 0 <= idx && idx < numTensors, "DNN/TFLite: operator output tensor index is out of range");
     }
+
+    const bool preferNCHWInput = graphInputIsNCHW();
     size_t subgraph_inputs_size = subgraph_inputs->size();
     std::vector<std::string> inputsNames(subgraph_inputs_size);
     std::vector<MatShape> inputsShapes(subgraph_inputs_size);

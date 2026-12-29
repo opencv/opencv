@@ -581,6 +581,267 @@ TEST(Test_TFLite_Importer, reject_out_of_range_tensor_index)
     }
 }
 
+// Minimal FlatBuffers writer for tiny in-memory TFLite models (opencv_test_dnn has no FlatBuffers headers).
+// The buffer is built back to front, like flatbuffers::FlatBufferBuilder. Objects are referred to by
+// their distance from the end of the buffer. Every table field takes a 4-byte slot. This is valid for
+// the byte, int, uint and offset fields used below.
+class TFLiteModelWriter
+{
+public:
+    struct Field
+    {
+        enum Kind { NONE, SCALAR, REF } kind;
+        uint32_t value;
+    };
+    static Field none() { return Field{Field::NONE, 0}; }
+    static Field scalar(int64_t v) { return Field{Field::SCALAR, (uint32_t)v}; }
+    static Field ref(uint32_t r) { return Field{Field::REF, r}; }
+
+    uint32_t ints(const std::vector<int>& v)
+    {
+        alignFor(4 * v.size());
+        for (size_t i = v.size(); i > 0; --i)
+            put32((uint32_t)v[i - 1]);
+        put32((uint32_t)v.size());
+        return size();
+    }
+
+    uint32_t bytes(const std::vector<uchar>& v)
+    {
+        alignFor(v.size());
+        buf.insert(buf.begin(), v.begin(), v.end());
+        put32((uint32_t)v.size());
+        return size();
+    }
+
+    uint32_t string(const std::string& s)
+    {
+        alignFor(s.size() + 1);
+        buf.insert(buf.begin(), (uchar)0);
+        buf.insert(buf.begin(), s.begin(), s.end());
+        put32((uint32_t)s.size());
+        return size();
+    }
+
+    uint32_t refs(const std::vector<uint32_t>& v)
+    {
+        alignFor(4 * v.size());
+        for (size_t i = v.size(); i > 0; --i)
+            put32(size() + 4 - v[i - 1]);
+        put32((uint32_t)v.size());
+        return size();
+    }
+
+    uint32_t table(const std::vector<Field>& fields)
+    {
+        alignFor(0);
+        std::vector<uint16_t> offsets(fields.size() + fields.size() % 2, 0);  // keep vtable 4-byte aligned
+        uint16_t inlineSize = 4;
+        for (size_t i = 0; i < fields.size(); ++i)
+        {
+            if (fields[i].kind != Field::NONE)
+            {
+                offsets[i] = inlineSize;
+                inlineSize += 4;
+            }
+        }
+        for (size_t i = fields.size(); i > 0; --i)
+        {
+            const Field& f = fields[i - 1];
+            if (f.kind == Field::SCALAR)
+                put32(f.value);
+            else if (f.kind == Field::REF)
+                put32(size() + 4 - f.value);
+        }
+        const uint16_t vtableSize = (uint16_t)(4 + 2 * offsets.size());
+        put32(vtableSize);  // soffset from the table to its vtable, which directly precedes it
+        const uint32_t tableRef = size();
+        for (size_t i = offsets.size(); i > 0; --i)
+            put16(offsets[i - 1]);
+        put16(inlineSize);
+        put16(vtableSize);
+        return tableRef;
+    }
+
+    std::vector<uchar> finish(uint32_t root, const char identifier[4])
+    {
+        alignFor(0);
+        buf.insert(buf.begin(), identifier, identifier + 4);
+        put32(size() + 4 - root);
+        return buf;
+    }
+
+private:
+    std::vector<uchar> buf;
+
+    uint32_t size() const { return (uint32_t)buf.size(); }
+    // Pad so that the next n bytes written in front end up 4-byte aligned.
+    void alignFor(size_t n) { buf.insert(buf.begin(), (4 - (buf.size() + n) % 4) % 4, (uchar)0); }
+    void put16(uint16_t v)
+    {
+        const uchar b[] = {(uchar)v, (uchar)(v >> 8)};
+        buf.insert(buf.begin(), b, b + 2);
+    }
+    void put32(uint32_t v)
+    {
+        const uchar b[] = {(uchar)v, (uchar)(v >> 8), (uchar)(v >> 16), (uchar)(v >> 24)};
+        buf.insert(buf.begin(), b, b + 4);
+    }
+};
+
+struct TFLiteTensorDesc
+{
+    std::string name;
+    std::vector<int> shape;
+    int type;                   // TFLite TensorType
+    std::vector<int> data;      // non-empty for constant INT32 tensors
+};
+
+enum { TFLITE_FLOAT32 = 0, TFLITE_INT32 = 2 };       // TensorType
+enum { TFLITE_RELU = 19, TFLITE_TRANSPOSE = 39 };    // BuiltinOperator
+
+// Model with one subgraph, one operator code and one operator. Graph input is tensor 0,
+// graph outputs are the operator outputs.
+static std::vector<uchar> makeSingleOpTFLiteModel(const std::vector<TFLiteTensorDesc>& tensors, int builtinCode,
+                                                  uint32_t opcodeIndex, const std::vector<int>& opInputs,
+                                                  const std::vector<int>& opOutputs)
+{
+    typedef TFLiteModelWriter W;
+    W w;
+    std::vector<uint32_t> buffers(1, w.table({}));  // buffer 0 is the empty buffer of non-constant tensors
+    std::vector<uint32_t> tensorRefs;
+    for (const TFLiteTensorDesc& t : tensors)
+    {
+        uint32_t bufferIdx = 0;
+        if (!t.data.empty())
+        {
+            std::vector<uchar> data;
+            for (int v : t.data)
+                for (int s = 0; s < 32; s += 8)
+                    data.push_back((uchar)((uint32_t)v >> s));
+            const uint32_t dataRef = w.bytes(data);
+            bufferIdx = (uint32_t)buffers.size();
+            buffers.push_back(w.table({W::ref(dataRef)}));  // Buffer.data
+        }
+        const uint32_t shape = w.ints(t.shape);
+        const uint32_t name = w.string(t.name);
+        // Tensor: shape, type, buffer, name
+        tensorRefs.push_back(w.table({W::ref(shape), W::scalar(t.type), W::scalar(bufferIdx), W::ref(name)}));
+    }
+    // Operator: opcode_index, inputs, outputs
+    const uint32_t opIns = w.ints(opInputs), opOuts = w.ints(opOutputs);
+    const uint32_t op = w.table({W::scalar(opcodeIndex), W::ref(opIns), W::ref(opOuts)});
+    // SubGraph: tensors, inputs, outputs, operators, name
+    const uint32_t sgTensors = w.refs(tensorRefs), sgInputs = w.ints({0}), sgOutputs = w.ints(opOutputs);
+    const uint32_t sgOps = w.refs({op}), sgName = w.string("main");
+    const uint32_t subgraph = w.table({W::ref(sgTensors), W::ref(sgInputs), W::ref(sgOutputs),
+                                       W::ref(sgOps), W::ref(sgName)});
+    // OperatorCode: deprecated_builtin_code, custom_code, version, builtin_code
+    const uint32_t opCode = w.table({W::scalar(builtinCode), W::none(), W::scalar(1), W::scalar(builtinCode)});
+    // Model: version, operator_codes, subgraphs, description, buffers
+    const uint32_t opCodes = w.refs({opCode}), subgraphs = w.refs({subgraph}), modelBuffers = w.refs(buffers);
+    const uint32_t model = w.table({W::scalar(3), W::ref(opCodes), W::ref(subgraphs), W::none(), W::ref(modelBuffers)});
+    return w.finish(model, "TFL3");
+}
+
+// x -> TRANSPOSE(perm) -> y, with x declared as [1, 2, 3, 4].
+// perm [0, 2, 3, 1] is the pattern that marks the graph input as NCHW.
+static std::vector<uchar> makeTransposeTFLiteModel(uint32_t opcodeIndex = 0, int permIdx = 1)
+{
+    return makeSingleOpTFLiteModel({
+            {"x", {1, 2, 3, 4}, TFLITE_FLOAT32, {}},
+            {"perm", {4}, TFLITE_INT32, {0, 2, 3, 1}},
+            {"y", {1, 3, 4, 2}, TFLITE_FLOAT32, {}}},
+        TFLITE_TRANSPOSE, opcodeIndex, {0, permIdx}, {2});
+}
+
+static Mat makeRangeInput(const std::vector<int>& shape)
+{
+    Mat input(shape, CV_32F);
+    for (size_t i = 0; i < input.total(); ++i)
+        input.ptr<float>()[i] = (float)i - 12.f;
+    return input;
+}
+
+// The model must pass the FlatBuffers verifier and be rejected by the importer's index validation.
+static void expectIndexRejected(const std::vector<uchar>& model, const std::string& message)
+{
+    try
+    {
+        readNetFromTFLite(model);
+        ADD_FAILURE() << "model was not rejected";
+    }
+    catch (const cv::Exception& e)
+    {
+        EXPECT_NE(std::string::npos, e.err.find(message)) << e.err;
+    }
+}
+
+// Layout detection must still run after index validation and keep an NCHW input as is.
+TEST(Test_TFLite_Importer, nchw_input_from_transpose)
+{
+    Net net = readNetFromTFLite(makeTransposeTFLiteModel());
+    Mat input = makeRangeInput({1, 2, 3, 4});
+    testInputShapes(net, {input});  // input is not converted from NHWC
+    net.setInput(input);
+    Mat out = net.forward();
+    // The NCHW->NHWC transpose only retags the layout, so the output matches the input.
+    ASSERT_EQ(shape(out), shape(input));
+    EXPECT_EQ(0, cvtest::norm(out, input, NORM_INF));
+}
+
+// Control: an input whose first consumer is not a TRANSPOSE stays NHWC.
+TEST(Test_TFLite_Importer, nhwc_input_control)
+{
+    Net net = readNetFromTFLite(makeSingleOpTFLiteModel({
+            {"x", {1, 3, 4, 2}, TFLITE_FLOAT32, {}},
+            {"y", {1, 3, 4, 2}, TFLITE_FLOAT32, {}}},
+        TFLITE_RELU, 0, {0}, {1}));
+    Mat input = makeRangeInput({1, 2, 3, 4});
+    testInputShapes(net, {input});  // NHWC [1, 3, 4, 2] is exposed as NCHW [1, 2, 3, 4]
+    net.setInput(input);
+    Mat out = net.forward();
+    Mat ref = max(input, 0);
+    ASSERT_EQ(shape(out), shape(ref));
+    EXPECT_EQ(0, cvtest::norm(out, ref, NORM_INF));
+}
+
+// The first consumer of the graph input has an out-of-range opcode_index. Layout detection reads
+// operator_codes[opcode_index], so validation must reject the model before that.
+// Far out-of-range values crash the import if layout detection runs first.
+TEST(Test_TFLite_Importer, reject_out_of_range_opcode_index)
+{
+    for (uint32_t idx : {1u, 1000u, 0x40000000u, 0xFFFFFFFFu})
+    {
+        SCOPED_TRACE(cv::format("opcode index %u", idx));
+        expectIndexRejected(makeTransposeTFLiteModel(idx, 1), "operator code index is out of range");
+    }
+}
+
+// TRANSPOSE on the graph input with an out-of-range permutation tensor index, which layout detection reads.
+TEST(Test_TFLite_Importer, reject_out_of_range_transpose_perm_index)
+{
+    for (int idx : {3, 1000, 0x40000000, -2, std::numeric_limits<int>::min()})
+    {
+        SCOPED_TRACE(cv::format("permutation index %d", idx));
+        expectIndexRejected(makeTransposeTFLiteModel(0, idx), "operator input tensor index is out of range");
+    }
+}
+
+// -1 (omitted optional input) passes index validation but must not be used to look up the permutation
+// tensor. Layout detection then just treats the input as NHWC; the import may still fail later.
+TEST(Test_TFLite_Importer, transpose_omitted_perm_index)
+{
+    try
+    {
+        readNetFromTFLite(makeTransposeTFLiteModel(0, -1));
+    }
+    catch (const cv::Exception&)
+    {
+        // a regular import error is fine, only out-of-bounds access is not
+    }
+}
+
 INSTANTIATE_TEST_CASE_P(/**/, Test_TFLite, dnnBackendsAndTargets());
 
 }}  // namespace
