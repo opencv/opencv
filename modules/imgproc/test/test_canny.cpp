@@ -147,6 +147,43 @@ static void Canny_reference( const Mat& src, const Mat& dx, const Mat& dy, Mat& 
     }
 }
 
+TEST(Imgproc_Canny, customGradientMinimumShortMagnitude)
+{
+    const int centerX = 16;
+    Mat dx = Mat::zeros(5, 32, CV_16SC1);
+    Mat dy = Mat::zeros(5, 32, CV_16SC1);
+    dx.at<short>(2, centerX) = -32768;
+    dy.at<short>(2, centerX) = -32768;
+
+    Mat edges;
+    Canny(dx, dy, edges, 30000.0, 30000.0, true);
+    EXPECT_EQ(255, edges.at<uchar>(2, centerX));
+    EXPECT_EQ(1, countNonZero(edges));
+
+    // L1 magnitude also needs to handle abs(-32768) in the SIMD path.
+    Canny(dx, dy, edges, 65535.0, 65535.0, false);
+    EXPECT_EQ(255, edges.at<uchar>(2, centerX));
+    EXPECT_EQ(1, countNonZero(edges));
+}
+
+TEST(Imgproc_Canny, customGradientDirectionMinimumShortNms)
+{
+    const int centerX = 16;
+    Mat dx = Mat::zeros(5, 32, CV_16SC1);
+    Mat dy = Mat::zeros(5, 32, CV_16SC1);
+    dx.at<short>(2, centerX) = -32768;
+    dy.at<short>(2, centerX) = -20000;
+    // This stronger vertical neighbour suppresses the center only if its
+    // direction is incorrectly classified as vertical instead of diagonal.
+    dx.at<short>(1, centerX) = -32768;
+    dy.at<short>(1, centerX) = -20001;
+
+    Mat edges;
+    Canny(dx, dy, edges, 30000.0, 30000.0, true);
+    EXPECT_EQ(255, edges.at<uchar>(2, centerX));
+    EXPECT_EQ(2, countNonZero(edges));
+}
+
 //==============================================================================
 
 // aperture, true gradient
