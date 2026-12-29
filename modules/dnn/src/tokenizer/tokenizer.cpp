@@ -126,6 +126,8 @@ std::vector<int> BpeTokenizerImpl::encode(const std::string& text) {
 
 std::string BpeTokenizerImpl::decode(const std::vector<int>& tokens) {
     CV_Assert(coreBPE_);
+    if (tokens.empty())
+        return {};
     std::vector<uint32_t> t32(tokens.begin(), tokens.end());
     const std::vector<std::uint8_t> optBytes = coreBPE_->decodeBytes(t32);
     if (optBytes.empty())
