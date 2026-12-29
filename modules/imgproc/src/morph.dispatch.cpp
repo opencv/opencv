@@ -617,6 +617,8 @@ static bool ocl_morph3x3_8UC1( InputArray _src, OutputArray _dst, InputArray _ke
         return false;
     UMat dst = _dst.getUMat();
     UMat extraMat = _extraMat.getUMat();
+    if (haveExtraMat && extraMat.u == dst.u)
+        extraMat = extraMat.clone();
 
     int idxArg = k.set(0, ocl::KernelArg::PtrReadOnly(src));
     idxArg = k.set(idxArg, (int)src.step);
@@ -666,6 +668,8 @@ static bool ocl_morphSmall( InputArray _src, OutputArray _dst, InputArray _kerne
 
     const char * const borderMap[] = { "BORDER_CONSTANT", "BORDER_REPLICATE",
                                        "BORDER_REFLECT", 0, "BORDER_REFLECT_101" };
+    if (borderType < 0 || borderType >= (int)(sizeof(borderMap) / sizeof(borderMap[0])) || !borderMap[borderType])
+        return false;
     size_t globalsize[2] = { (size_t)size.width, (size_t)size.height };
 
     UMat src = _src.getUMat();
@@ -767,6 +771,8 @@ static bool ocl_morphSmall( InputArray _src, OutputArray _dst, InputArray _kerne
     }
 
     UMat extraMat = _extraMat.getUMat();
+    if (haveExtraMat && extraMat.u == dst.u)
+        extraMat = extraMat.clone();
 
     int idxArg = kernel.set(0, ocl::KernelArg::PtrReadOnly(source));
     idxArg = kernel.set(idxArg, (int)source.step);
@@ -913,7 +919,7 @@ static bool ocl_morphOp(InputArray _src, OutputArray _dst, InputArray _kernel,
     _dst.create(src.size(), src.type());
     UMat dst = _dst.getUMat();
 
-    if (iterations == 1 && src.u != dst.u)
+    if (iterations == 1 && src.u != dst.u && (!haveExtraMat || extraMat.u != dst.u))
     {
         Size wholesize;
         Point ofs;
@@ -930,6 +936,9 @@ static bool ocl_morphOp(InputArray _src, OutputArray _dst, InputArray _kernel,
 
         return kernels[0].run(2, globalThreads, localThreads, false);
     }
+
+    if (haveExtraMat && extraMat.u == dst.u)
+        extraMat = extraMat.clone();
 
     for (int i = 0; i < iterations; i++)
     {
@@ -1077,8 +1086,8 @@ static bool ocl_morphologyEx(InputArray _src, OutputArray _dst, int op,
                              int borderType, const Scalar& borderValue)
 {
     _dst.createSameSize(_src, _src.type());
-    bool submat = _dst.isSubmatrix();
     UMat temp;
+    bool submat = _dst.isSubmatrix() && _src.getUMat().u != _dst.getUMat().u;
     _OutputArray _temp = submat ? _dst : _OutputArray(temp);
 
     switch( op )

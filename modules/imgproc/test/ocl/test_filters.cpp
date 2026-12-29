@@ -902,6 +902,81 @@ OCL_INSTANTIATE_TEST_CASE_P(Filter, MorphologyEx, Combine(
                             Values(1, 2, 3),
                             Bool()));
 
+PARAM_TEST_CASE(MorphologyEx_Aliasing, MatType, int, MorphOp)
+{
+    int type;
+    int ksize;
+    int op;
+    double tol;
+    Mat kernel;
+
+    virtual void SetUp()
+    {
+        type = GET_PARAM(0);
+        ksize = GET_PARAM(1);
+        op = GET_PARAM(2);
+        tol = (CV_MAT_DEPTH(type) == CV_8U) ? 0.0 : 1e-5;
+        kernel = Mat::ones(ksize, ksize, CV_8UC1);
+    }
+};
+
+OCL_TEST_P(MorphologyEx_Aliasing, InplaceFull)
+{
+    Mat full(64, 64, type);
+    theRNG().fill(full, RNG::UNIFORM, 0, 256);
+
+    Mat ref;
+    OCL_OFF(cv::morphologyEx(full, ref, op, kernel));
+
+    UMat uFull;
+    full.copyTo(uFull);
+    OCL_ON(cv::morphologyEx(uFull, uFull, op, kernel));
+    EXPECT_MAT_NEAR(ref, uFull, tol);
+}
+
+OCL_TEST_P(MorphologyEx_Aliasing, InplaceSubmatrix)
+{
+    Mat parent(48, 48, type);
+    theRNG().fill(parent, RNG::UNIFORM, 0, 256);
+    const Rect roi(4, 4, 32, 32);
+
+    Mat cpuParent = parent.clone();
+    Mat cpuRoi = cpuParent(roi);
+    OCL_OFF(cv::morphologyEx(cpuRoi, cpuRoi, op, kernel));
+
+    UMat uParent;
+    parent.copyTo(uParent);
+    UMat uRoi = uParent(roi);
+    OCL_ON(cv::morphologyEx(uRoi, uRoi, op, kernel));
+    EXPECT_MAT_NEAR(cpuRoi, uRoi, tol);
+}
+
+OCL_TEST_P(MorphologyEx_Aliasing, OverlappingROIs)
+{
+    Mat parent(48, 48, type);
+    theRNG().fill(parent, RNG::UNIFORM, 0, 256);
+    const Rect srcRect(4, 4, 32, 32);
+    const Rect dstRect(8, 8, 32, 32);
+
+    Mat cpuParent = parent.clone();
+    Mat cpuSrc = cpuParent(srcRect);
+    Mat cpuDst = cpuParent(dstRect);
+    OCL_OFF(cv::morphologyEx(cpuSrc, cpuDst, op, kernel));
+
+    UMat uParent;
+    parent.copyTo(uParent);
+    UMat uSrc = uParent(srcRect);
+    UMat uDst = uParent(dstRect);
+    EXPECT_EQ(uSrc.u, uDst.u);
+    OCL_ON(cv::morphologyEx(uSrc, uDst, op, kernel));
+    EXPECT_MAT_NEAR(cpuDst, uDst, tol);
+}
+
+OCL_INSTANTIATE_TEST_CASE_P(Filter, MorphologyEx_Aliasing, Combine(
+                            Values((MatType)CV_8UC1, (MatType)CV_32FC1),
+                            Values(3, 5),
+                            Values((MorphOp)MORPH_OPEN, (MorphOp)MORPH_CLOSE, (MorphOp)MORPH_GRADIENT, (MorphOp)MORPH_TOPHAT, (MorphOp)MORPH_BLACKHAT)));
+
 
 } } // namespace opencv_test::ocl
 
