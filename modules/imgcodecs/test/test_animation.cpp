@@ -236,6 +236,32 @@ TEST(Imgcodecs_WebP, imwriteanimation_rgb)
     EXPECT_EQ(0, remove(output.c_str()));
 }
 
+TEST(Imgcodecs_WebP, imdecodeanimation_non_contiguous_column_vector)
+{
+    Animation source;
+    source.frames.push_back(Mat(8, 8, CV_8UC3, Scalar(0, 0, 255)));
+    source.frames.push_back(Mat(8, 8, CV_8UC3, Scalar(255, 0, 0)));
+    source.durations = {100, 120};
+
+    vector<uchar> encoded;
+    ASSERT_TRUE(imencodeanimation(".webp", source, encoded));
+
+    Animation contiguous;
+    ASSERT_TRUE(imdecodeanimation(encoded, contiguous));
+    ASSERT_EQ(2u, contiguous.frames.size());
+
+    Mat storage((int)encoded.size(), 2, CV_8UC1);
+    Mat strided = storage(Rect(0, 0, 1, (int)encoded.size()));
+    Mat(encoded).copyTo(strided);
+    ASSERT_FALSE(strided.isContinuous());
+
+    Animation decoded;
+    ASSERT_TRUE(imdecodeanimation(strided, decoded));
+    ASSERT_EQ(contiguous.frames.size(), decoded.frames.size());
+    for (size_t i = 0; i < decoded.frames.size(); ++i)
+        EXPECT_EQ(0, cvtest::norm(contiguous.frames[i], decoded.frames[i], NORM_INF));
+}
+
 TEST(Imgcodecs_WebP, imwritemulti_rgba)
 {
     Animation s_animation;

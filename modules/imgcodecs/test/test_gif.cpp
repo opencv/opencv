@@ -436,6 +436,8 @@ TEST(Imgcodecs_Gif, encode_single_channel_animation)
     EXPECT_NO_THROW(ret = imdecodeanimation(buf, decoded));
     ASSERT_TRUE(ret);
     ASSERT_EQ(anim.frames.size(), decoded.frames.size());
+
+
     for (size_t i = 0; i < anim.frames.size(); i++)
     {
         SCOPED_TRACE(cv::format("frame %d", (int)i));
