@@ -43,7 +43,7 @@ public:
 
 protected:
     bool parseHeader(std::ifstream &file, int& nTexCoords);
-    void parseBody(std::ifstream &file,
+    bool parseBody(std::ifstream &file,
                    std::vector<Point3f>& points, std::vector<Point3f>& normals, std::vector<Point3f>& rgb,
                    std::vector<Point3f>& texCoords,
                    std::vector<std::vector<int32_t>>& indices);

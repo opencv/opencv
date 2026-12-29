@@ -359,6 +359,77 @@ TEST(PointCloud, LoadPlyMalformedElementLine)
     std::remove(path.c_str());
 }
 
+TEST(PointCloud, LoadPlyTruncatedBody)
+{
+    const std::string xyz = "property float x\nproperty float y\nproperty float z\n";
+    const std::string face = "property list uchar int vertex_indices\n";
+    const std::string vertices = "0 0 0\n1 0 0\n0 1 0\n";
+    const std::string ascii = "ply\nformat ascii 1.0\n", binary = "ply\nformat binary_little_endian 1.0\n";
+
+    // the header promises more elements than the file holds
+    const std::vector<std::string> contents =
+    {
+        ascii + "element vertex 4\n" + xyz + "end_header\n" + vertices,
+        ascii + "element vertex 3\n" + xyz + "end_header\n0 0 0\n1 0 0\n0 1",
+        ascii + "element vertex 9000000000000000000\n" + xyz + "end_header\n" + vertices,
+        binary + "element vertex 2\n" + xyz + "end_header\n" + std::string(12, '\0'),
+        binary + "element vertex 9000000000000000000\n" + xyz + "end_header\n",
+        ascii + "element vertex 3\n" + xyz + "element face 2\n" + face + "end_header\n" + vertices + "3 0 1 2\n",
+        ascii + "element vertex 3\n" + xyz + "element face 1\n" + face + "end_header\n" + vertices + "3 0 1",
+        ascii + "element vertex 3\n" + xyz + "element face 9000000000000000000\n" + face + "end_header\n" + vertices + "3 0 1 2\n",
+    };
+
+    const std::string path = tempfile("truncated_body.ply");
+    for (size_t i = 0; i < contents.size(); i++)
+    {
+        SCOPED_TRACE(i);
+        std::ofstream file(path, std::ios::binary);
+        file << contents[i];
+        file.close();
+
+        std::vector<cv::Point3f> points, meshPoints;
+        std::vector<std::vector<int32_t>> indices;
+        EXPECT_NO_THROW(cv::loadPointCloud(path, points));
+        EXPECT_TRUE(points.empty());
+        EXPECT_NO_THROW(cv::loadMesh(path, meshPoints, indices));
+        EXPECT_TRUE(meshPoints.empty());
+        EXPECT_TRUE(indices.empty());
+    }
+    std::remove(path.c_str());
+}
+
+TEST(PointCloud, LoadPlyCompleteBody)
+{
+    const std::string header = "ply\nformat ascii 1.0\nelement vertex 3\n"
+                               "property float x\nproperty float y\nproperty float z\n";
+    const std::string path = tempfile("complete_body.ply");
+    std::vector<cv::Point3f> points;
+    std::vector<std::vector<int32_t>> indices;
+
+    // the last value may be followed directly by the end of the file
+    {
+        std::ofstream file(path, std::ios::binary);
+        file << header << "element face 1\nproperty list uchar int vertex_indices\nend_header\n"
+             << "0 0 0\n1 0 0\n0 1 0\n3 0 1 2";
+    }
+    cv::loadMesh(path, points, indices);
+    EXPECT_EQ(size_t(3), points.size());
+    ASSERT_EQ(size_t(1), indices.size());
+    EXPECT_EQ((std::vector<int32_t>{0, 1, 2}), indices[0]);
+
+    // faces that declare no properties have nothing to read
+    {
+        std::ofstream file(path, std::ios::binary);
+        file << header << "element face 9000000000000000000\nend_header\n0 0 0\n1 0 0\n0 1 0\n";
+    }
+    points.clear();
+    indices.clear();
+    EXPECT_NO_THROW(cv::loadMesh(path, points, indices));
+    EXPECT_EQ(size_t(3), points.size());
+    EXPECT_TRUE(indices.empty());
+    std::remove(path.c_str());
+}
+
 TEST(PointCloud, LoadObjFaceExtraSlashFields)
 {
     std::string path = tempfile("extra_slash_face.obj");

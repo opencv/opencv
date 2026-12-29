@@ -6,6 +6,7 @@
 #include "io_ply.hpp"
 #include "utils.hpp"
 #include <opencv2/core/utils/logger.hpp>
+#include <algorithm>
 #include <fstream>
 #include <string>
 #include <iomanip>
@@ -29,7 +30,15 @@ void PlyDecoder::readData(std::vector<Point3f>& points, std::vector<Point3f>& no
     std::ifstream file(m_filename, std::ios::binary);
     if (parseHeader(file, nTexCoords))
     {
-        parseBody(file, points, normals, rgb, texCoords, indices);
+        if (!parseBody(file, points, normals, rgb, texCoords, indices))
+        {
+            points.clear();
+            normals.clear();
+            rgb.clear();
+            texCoords.clear();
+            indices.clear();
+            nTexCoords = 0;
+        }
     }
 }
 
@@ -386,7 +395,7 @@ bool PlyDecoder::parseHeader(std::ifstream &file, int& nTexCoords)
 template <typename T>
 T readNext(std::ifstream &file, DataFormat format)
 {
-    T val;
+    T val = T();
     if (format == DataFormat::ASCII)
     {
         file >> val;
@@ -412,11 +421,11 @@ uchar readNext<uchar>(std::ifstream &file, DataFormat format)
 {
     if (format == DataFormat::ASCII)
     {
-        int val;
+        int val = 0;
         file >> val;
         return (uchar)val;
     }
-    uchar val;
+    uchar val = 0;
     file.read((char *)&val, sizeof(uchar));
     // 1 byte does not have to be endian-swapped
     return val;
@@ -509,19 +518,23 @@ bool PlyDecoder::readNamedProperties(const std::vector<std::string>& names, Mat&
     return true;
 }
 
-void PlyDecoder::parseBody(std::ifstream &file,
+bool PlyDecoder::parseBody(std::ifstream &file,
                            std::vector<Point3f>& points, std::vector<Point3f>& normals,
                            std::vector<Point3f>& rgb, std::vector<Point3f>& texCoords,
                            std::vector<std::vector<int32_t>> &indices)
 {
-    points.reserve(m_vertexCount);
+    // The counts come from the header and may exceed what the file holds,
+    // so do not allocate for all the elements up front.
+    const size_t maxReserve = 1 << 16;
+    const size_t vertexReserve = std::min(m_vertexCount, maxReserve);
+    points.reserve(vertexReserve);
     if (m_hasColour)
     {
-        rgb.reserve(m_vertexCount);
+        rgb.reserve(vertexReserve);
     }
     if (m_hasNormal)
     {
-        normals.reserve(m_vertexCount);
+        normals.reserve(vertexReserve);
     }
 
     struct VertexFields
@@ -611,6 +624,12 @@ void PlyDecoder::parseBody(std::ifstream &file,
             }
         }
 
+        if (!file)
+        {
+            CV_LOG_ERROR(NULL, "Failed to read vertex " << i << " of " << m_vertexCount << " from PLY file");
+            return false;
+        }
+
         points.push_back({ vertexData.vf.vx, vertexData.vf.vy, vertexData.vf.vz });
         if (m_hasColour)
         {
@@ -626,7 +645,11 @@ void PlyDecoder::parseBody(std::ifstream &file,
         }
     }
 
-    indices.reserve(m_faceCount);
+    // faces without properties have no data in the file
+    if (m_faceDescription.properties.empty())
+        return true;
+
+    indices.reserve(std::min(m_faceCount, maxReserve));
     for (size_t i = 0; i < m_faceCount; i++)
     {
         for (const auto& p : m_faceDescription.properties)
@@ -634,10 +657,10 @@ void PlyDecoder::parseBody(std::ifstream &file,
             if (p.isList)
             {
                 size_t nVerts = readNext<uchar>(file, m_inputDataFormat);
-                if (nVerts < 3)
+                if (file && nVerts < 3)
                 {
                     CV_LOG_ERROR(NULL, "Face should have at least 3 vertices but has " << nVerts);
-                    return;
+                    return true;
                 }
                 // PLY can have faces with >3 vertices in TRIANGLE_FAN format
                 // in this case we load them as separate triangles
@@ -675,7 +698,15 @@ void PlyDecoder::parseBody(std::ifstream &file,
                 }
             }
         }
+
+        if (!file)
+        {
+            CV_LOG_ERROR(NULL, "Failed to read face " << i << " of " << m_faceCount << " from PLY file");
+            return false;
+        }
     }
+
+    return true;
 }
 
 void PlyEncoder::writeData(const std::vector<Point3f>& points, const std::vector<Point3f>& normals, const std::vector<Point3f>& rgb,
