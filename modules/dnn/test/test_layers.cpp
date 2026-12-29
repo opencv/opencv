@@ -229,6 +229,78 @@ TEST_P(Layer_SDPA_Kernels, Accuracy)
 INSTANTIATE_TEST_CASE_P(/**/, Layer_SDPA_Kernels, testing::Combine(
     testing::Values(1, 5), testing::Values(1, 7, 259), testing::Values(1, 17, 65)));
 
+TEST(Layer_Pad2, wrap_after_crop)
+{
+    LayerParams params;
+    params.type = "Pad2";
+    params.name = "pad2";
+    params.set("mode", "wrap");
+
+    Ptr<Layer> layer = Pad2Layer::create(params);
+
+    Mat input({4}, CV_32F);
+    for (int i = 0; i < 4; ++i)
+        input.ptr<float>()[i] = static_cast<float>(i);
+
+    auto check = [&](int before, int after,
+                     const std::vector<float>& expected)
+    {
+        SCOPED_TRACE(cv::format("pads = [%d, %d]", before, after));
+
+        Mat pads({2}, CV_32S);
+        pads.ptr<int>()[0] = before;
+        pads.ptr<int>()[1] = after;
+
+        std::vector<Mat> inputs{input, pads}, outputs, internals;
+        layer->forward(inputs, outputs, internals);
+
+        ASSERT_EQ(1u, outputs.size());
+        ASSERT_EQ(MatShape({static_cast<int>(expected.size())}),
+                  shape(outputs[0]));
+
+        for (size_t i = 0; i < expected.size(); ++i)
+            EXPECT_EQ(expected[i], outputs[0].ptr<float>()[i]);
+    };
+
+    check(-1, 2, {1, 2, 3, 1, 2});
+    check(2, -1, {1, 2, 0, 1, 2});
+    check(-2, 5, {2, 3, 2, 3, 2, 3, 2});
+    check(0, 2, {0, 1, 2, 3, 0, 1});
+}
+
+TEST(Layer_Pad2, WrapPaddingWithCrop5D)
+{
+    float data[] = {
+        0, 1, 2, 3,
+        4, 5, 6, 7
+    };
+
+    float expectedData[] = {
+        1, 2, 3, 1,
+        5, 6, 7, 5
+    };
+
+    Mat input(MatShape{1, 1, 1, 2, 4}, CV_32F, data);
+    Mat expected(MatShape{1, 1, 1, 2, 4}, CV_32F, expectedData);
+
+    LayerParams params;
+    params.type = "Pad2";
+    params.name = "pad2";
+    params.set("mode", "wrap");
+
+    Ptr<Layer> layer = Pad2Layer::create(params);
+
+    int padData[] = {0, 0, 0, 0, -1, 0, 0, 0, 0, 1};
+    Mat pads(MatShape{10}, CV_32S, padData);
+
+    std::vector<Mat> inputs{input, pads}, outputs, internals;
+    layer->forward(inputs, outputs, internals);
+
+    ASSERT_EQ(1u, outputs.size());
+    ASSERT_EQ(shape(expected), shape(outputs[0]));
+    normAssert(expected, outputs[0]);
+}
+
 // An empty query gives an empty output instead of an exception.
 TEST(Layer_SDPA, empty_query)
 {
