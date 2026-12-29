@@ -72,7 +72,7 @@ static void dequantizeLinear(const _InpTp* inp_, const _ScaleTp* scale_,
                              int64_t slice_size_, int block_size_)
 {
     int bsz_ = std::max(block_size_, 1);
-    int nblocks_per_axis = (sz_a_ + bsz_ - 1) / bsz_;
+    int nblocks_per_axis = (int)(((int64_t)sz_a_ + bsz_ - 1) / bsz_);
     int64_t nmacro_blocks = nslices * nblocks_per_axis;
     CV_Assert(nmacro_blocks <= (int64_t)INT_MAX);
 
@@ -85,8 +85,8 @@ static void dequantizeLinear(const _InpTp* inp_, const _ScaleTp* scale_,
         int64_t zp_step = zp_ ? scale_step : 0;
 
         for (int i = r.start; i < r.end; i += delta) {
-            int slice_idx = i / nblocks_per_axis;
-            int block_idx = i - slice_idx * nblocks_per_axis;
+            int64_t slice_idx = i / nblocks_per_axis;
+            int block_idx = i % nblocks_per_axis;
             int64_t block_ofs, scale_ofs;
             if (block_size > 0) {
                 delta = std::min(nblocks_per_axis - block_idx, r.end - i);
@@ -214,11 +214,16 @@ static void dequantizeLinear(const Mat& inp, const Mat& scale_, const Mat& zp_,
     CV_Assert(scale.isContinuous());
     CV_Assert(out.isContinuous());
 
+    const bool emptyInp = inp.total() == 0;
+    const bool hasZp = zp_.shape().dims >= 0;  // dims < 0: the optional zero_point is omitted
+    // Check the caller's Mats, because convertTo() gives a header without data an uninitialized buffer.
+    CV_Assert(emptyInp || (inp.data && scale_.data && (!hasZp || zp_.data)));
+
     // E5M2 rides in CV_16F, but widenHalfConstants() may already have promoted a constant
     // zero_point to CV_32F, so the two can reach here at different widths.
-    if (!zp.empty() && zp.type() != inp.type() &&
-        (inp.type() == CV_16F || inp.type() == CV_32F) &&
-        (zp.type() == CV_16F || zp.type() == CV_32F))
+    const bool wideFp8Pair = (inp.type() == CV_16F || inp.type() == CV_32F) &&
+                             (zp.type() == CV_16F || zp.type() == CV_32F);
+    if (!zp.empty() && zp.type() != inp.type() && wideFp8Pair)
         zp_.convertTo(zp, inp.type());
 
     int inptype = inp.type();
@@ -241,9 +246,9 @@ static void dequantizeLinear(const Mat& inp, const Mat& scale_, const Mat& zp_,
         inptype == CV_16F || inptype == CV_32F)
         CV_Assert(block_size == 0);  // block-wise FP8 dequantization not yet supported
 
-    if (!zp.empty()) {
+    if (hasZp) {
         CV_Assert(zp.isContinuous());
-        CV_Assert(zptype == inptype);
+        CV_Assert(zptype == inptype || wideFp8Pair);  // an empty zero_point is not converted above
         // ONNX's own test data pairs a rank-0 scale with a [1] zero_point.
         CV_Assert(zpshape == scshape || (zpshape.total() == 1 && scshape.total() == 1));
     }
@@ -252,9 +257,9 @@ static void dequantizeLinear(const Mat& inp, const Mat& scale_, const Mat& zp_,
         axis = normalize_axis(axis, ndims);
     else
         axis = 0;
-    for (i = 0; i < axis; i++)
+    for (i = 0; i < axis && !emptyInp; i++)
         nslices *= inpshape[i];
-    for (i = axis+1; i < ndims; i++)
+    for (i = axis+1; i < ndims && !emptyInp; i++)
         slice_size *= inpshape[i];
     int sz_a = ndims > 0 ? inpshape[axis] : 1;
 
@@ -283,12 +288,17 @@ static void dequantizeLinear(const Mat& inp, const Mat& scale_, const Mat& zp_,
             int inp_i = inpshape[i];
             int sc_i = scshape[i];
             if (i == axis) {
-                CV_Assert((inp_i + block_size - 1)/block_size == sc_i);
+                CV_Assert(((int64_t)inp_i + block_size - 1)/block_size == sc_i);
             } else {
                 CV_Assert(sc_i == inp_i);
             }
         }
     }
+
+    // Mat::fit() keeps the old allocation for a zero-sized tensor, so inp.data and out.data
+    // may be stale rather than NULL. The kernels below must not run on them.
+    if (emptyInp)
+        return;
 
     // Fast path: per-tensor dequantization uint8→float with AVX2 + proper parallelism
 #if defined(__x86_64__) || defined(_M_X64)
