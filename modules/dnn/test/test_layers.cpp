@@ -7372,6 +7372,300 @@ TEST(Layer_Test_LayerNorm2, OptionalMeanAndInvStdDevOutputs)
     }
 }
 
+TEST(Layer_Test_LayerNorm2, BroadcastScaleAndBias)
+{
+    auto makeFilledMat = [](const std::vector<int>& dims, int type, double base, double step) {
+        Mat m(static_cast<int>(dims.size()), dims.empty() ? nullptr : dims.data(), type);
+        const size_t n = m.total();
+        if (type == CV_64F)
+        {
+            double* p = m.ptr<double>();
+            for (size_t i = 0; i < n; ++i)
+                p[i] = base + step * static_cast<double>(i);
+        }
+        else
+        {
+            float* p = m.ptr<float>();
+            for (size_t i = 0; i < n; ++i)
+                p[i] = static_cast<float>(base + step * static_cast<double>(i));
+        }
+        return m;
+    };
+
+    auto getElemAsDouble = [](const Mat& m, size_t idx) -> double {
+        return (m.type() == CV_64F) ? m.ptr<const double>()[idx]
+                                    : static_cast<double>(m.ptr<const float>()[idx]);
+    };
+
+    auto computeRef = [&](const Mat& x, const Mat& scale, const Mat* bias, int axis, float eps,
+                          Mat& refY, Mat& refMean, Mat& refInvStd) {
+        const MatShape xShape = shape(x);
+        const int xNdims = xShape.dims;
+        const int axisNorm = axis < 0 ? axis + xNdims : axis;
+        const size_t loops = total(xShape, 0, axisNorm);
+        const size_t normSize = total(xShape, axisNorm);
+
+        MatShape statShape = xShape;
+        for (int d = axisNorm; d < xNdims; ++d)
+            statShape[d] = 1;
+
+        refY.create(xShape, CV_64F);
+        refMean.create(statShape, CV_64F);
+        refInvStd.create(statShape, CV_64F);
+
+        auto makeStrides = [&](const MatShape& pShape) {
+            std::vector<size_t> strides(xNdims, 0);
+            const int offset = xNdims - pShape.dims;
+            size_t running = 1;
+            for (int d = xNdims - 1; d >= 0; --d)
+            {
+                const int dim = d < offset ? 1 : pShape[d - offset];
+                strides[d] = (dim == 1) ? 0 : running;
+                running *= static_cast<size_t>(dim);
+            }
+            return strides;
+        };
+
+        Mat scaleCont = scale.isContinuous() ? scale : scale.clone();
+        Mat biasCont = (bias && !bias->isContinuous()) ? bias->clone() : (bias ? *bias : Mat());
+        const std::vector<size_t> sStrides = makeStrides(shape(scaleCont));
+        const std::vector<size_t> bStrides = bias ? makeStrides(shape(biasCont)) : std::vector<size_t>();
+
+        double* yPtr = refY.ptr<double>();
+        double* meanPtr = refMean.ptr<double>();
+        double* invPtr = refInvStd.ptr<double>();
+
+        for (size_t row = 0; row < loops; ++row)
+        {
+            double sum = 0.0;
+            for (size_t j = 0; j < normSize; ++j)
+                sum += getElemAsDouble(x, row * normSize + j);
+            const double mean = sum / static_cast<double>(normSize);
+
+            double varSum = 0.0;
+            for (size_t j = 0; j < normSize; ++j)
+            {
+                const double diff = getElemAsDouble(x, row * normSize + j) - mean;
+                varSum += diff * diff;
+            }
+            const double invStd = 1.0 / std::sqrt(varSum / static_cast<double>(normSize) + static_cast<double>(eps));
+            meanPtr[row] = mean;
+            invPtr[row] = invStd;
+
+            for (size_t j = 0; j < normSize; ++j)
+            {
+                const size_t flat = row * normSize + j;
+                size_t rem = flat;
+                size_t sIdx = 0;
+                size_t bIdx = 0;
+                for (int d = xNdims - 1; d >= 0; --d)
+                {
+                    const size_t dim = static_cast<size_t>(xShape[d]);
+                    const size_t coord = rem % dim;
+                    rem /= dim;
+                    sIdx += coord * sStrides[d];
+                    if (bias)
+                        bIdx += coord * bStrides[d];
+                }
+                const double normVal = (getElemAsDouble(x, flat) - mean) * invStd;
+                double outVal = normVal * getElemAsDouble(scaleCont, sIdx);
+                if (bias)
+                    outVal += getElemAsDouble(biasCont, bIdx);
+                yPtr[flat] = outVal;
+            }
+        }
+    };
+
+    auto runCase = [&](const std::string& label, const std::vector<int>& xDims, int axis,
+                       const std::vector<int>& scaleDims, bool withBias, const std::vector<int>& biasDims,
+                       int type, bool constWeights, int noutputs = 1) {
+        SCOPED_TRACE(cv::format("%s type=%d constWeights=%d noutputs=%d",
+                                label.c_str(), type, (int)constWeights, noutputs));
+        const float eps = 1e-5f;
+        const double tol = (type == CV_64F) ? 1e-10 : 1e-5;
+
+        Mat x = makeFilledMat(xDims, type, -1.5, 0.35);
+        Mat scale = makeFilledMat(scaleDims, type, 0.75, 0.25);
+        Mat bias = withBias ? makeFilledMat(biasDims, type, -0.5, 0.2) : Mat();
+
+        Mat refY64, refMean64, refInvStd64;
+        computeRef(x, scale, withBias ? &bias : nullptr, axis, eps, refY64, refMean64, refInvStd64);
+
+        LayerParams lp;
+        lp.type = "LayerNormalization2";
+        lp.name = "test_layernorm2_broadcast";
+        lp.set("axis", axis);
+        lp.set("epsilon", eps);
+
+        std::vector<Mat> inputs = {x};
+        if (constWeights)
+        {
+            lp.blobs.push_back(scale);
+            if (withBias)
+                lp.blobs.push_back(bias);
+        }
+        else
+        {
+            inputs.push_back(scale);
+            if (withBias)
+                inputs.push_back(bias);
+        }
+
+        Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+        ASSERT_TRUE(layer);
+
+        std::vector<MatShape> inpShapes, outShapes, intShapes;
+        std::vector<cv::dnn::MatType> inpTypes, outTypes, intTypes;
+        for (const Mat& m : inputs)
+        {
+            inpShapes.push_back(shape(m));
+            inpTypes.push_back(cv::dnn::MatType(m.type()));
+        }
+
+        layer->getMemoryShapes(inpShapes, noutputs, outShapes, intShapes);
+        ASSERT_EQ(outShapes.size(), static_cast<size_t>(noutputs));
+        layer->getTypes(inpTypes, noutputs, static_cast<int>(intShapes.size()), outTypes, intTypes);
+
+        std::vector<Mat> outputs(noutputs), internals(intShapes.size());
+        for (int i = 0; i < noutputs; ++i)
+            outputs[i].create(outShapes[i], outTypes[i]);
+
+        layer->finalize(inputs, outputs);
+        layer->forward(inputs, outputs, internals);
+
+        Mat outY64;
+        outputs[0].convertTo(outY64, CV_64F);
+        EXPECT_EQ(shape(outputs[0]), shape(refY64));
+        EXPECT_LE(cvtest::norm(outY64, refY64, NORM_INF), tol);
+
+        if (noutputs >= 2)
+        {
+            Mat outMean64;
+            outputs[1].convertTo(outMean64, CV_64F);
+            EXPECT_EQ(shape(outputs[1]), shape(refMean64));
+            EXPECT_LE(cvtest::norm(outMean64, refMean64, NORM_INF), tol);
+        }
+        if (noutputs >= 3)
+        {
+            Mat outInv64;
+            outputs[2].convertTo(outInv64, CV_64F);
+            EXPECT_EQ(shape(outputs[2]), shape(refInvStd64));
+            EXPECT_LE(cvtest::norm(outInv64, refInvStd64, NORM_INF), tol);
+        }
+    };
+
+    for (bool constWeights : {true, false})
+    {
+        // Issue #32005: broadcastable [1, 4] scale for [2, 4] input with default axis=-1
+        runCase("issue_32005_no_bias", {2, 4}, -1, {1, 4}, false, {}, CV_32F, constWeights);
+        runCase("issue_32005_with_bias", {2, 4}, -1, {1, 4}, true, {1, 4}, CV_32F, constWeights);
+        runCase("diff_scale_bias_shapes", {2, 4}, -1, {1, 4}, true, {4}, CV_32F, constWeights);
+
+        // Scalar / unit-dimension broadcasting (0D, [1], [1, 1])
+        runCase("scalar_1d_scale_2d_bias", {2, 4}, -1, {1}, true, {1, 4}, CV_32F, constWeights);
+        runCase("scalar_0d_scale_bias", {2, 4}, -1, {}, true, {}, CV_32F, constWeights);
+        runCase("unit_2d_scale_no_bias", {2, 4}, -1, {1, 1}, false, {}, CV_32F, constWeights);
+
+        // Multi-dimensional inner broadcasting (outer dims are all 1)
+        runCase("3d_axis1_1d_scale_2d_bias", {2, 3, 4}, 1, {4}, true, {1, 4}, CV_32F, constWeights);
+        runCase("3d_axis1_col_scale_row_bias", {2, 3, 4}, 1, {3, 1}, true, {1, 1, 4}, CV_32F, constWeights);
+        runCase("3d_axis1_leading1_exact_inner", {2, 3, 4}, 1, {1, 3, 4}, true, {3, 4}, CV_32F, constWeights);
+        runCase("3d_neg_axis2_inner_bcast", {2, 3, 4}, -2, {1, 4}, true, {3, 1}, CV_32F, constWeights);
+        runCase("3d_axis0_bcast", {2, 3, 4}, 0, {1, 1, 4}, true, {2, 1, 1}, CV_32F, constWeights);
+
+        // Outer-dimension unidirectional broadcasting (varying along outer axes [0..axis-1])
+        runCase("2d_outer_full_scale", {2, 4}, -1, {2, 4}, false, {}, CV_32F, constWeights);
+        runCase("2d_outer_col_scale_row_bias", {2, 4}, -1, {2, 1}, true, {1, 4}, CV_32F, constWeights);
+        runCase("3d_axis2_outer_bcast_3outs", {2, 3, 4}, 2, {2, 1, 4}, true, {1, 3, 1}, CV_32F, constWeights, 3);
+        runCase("3d_axis1_outer_and_inner_bcast", {2, 3, 4}, 1, {2, 1, 4}, true, {2, 3, 1}, CV_32F, constWeights, 3);
+    }
+
+    // CV_64F verification across fast-path, inner-broadcast, and outer-broadcast paths
+    runCase("f64_issue_32005", {2, 4}, -1, {1, 4}, true, {4}, CV_64F, true);
+    runCase("f64_inner_bcast", {2, 3, 4}, 1, {1, 4}, true, {3, 1}, CV_64F, false);
+    runCase("f64_outer_bcast", {2, 3, 4}, 2, {2, 1, 4}, true, {1, 3, 1}, CV_64F, false, 3);
+
+    // Non-continuous scale/bias ROI views
+    {
+        Mat x = makeFilledMat({2, 4}, CV_32F, -1.0, 0.5);
+        Mat fullScale = makeFilledMat({2, 6}, CV_32F, 0.5, 0.2);
+        Mat fullBias = makeFilledMat({2, 6}, CV_32F, -0.3, 0.1);
+        Mat scaleRoi = fullScale(Rect(1, 0, 4, 1)); // shape [1, 4], non-continuous (step > 4)
+        Mat biasRoi = fullBias(Rect(0, 0, 4, 2));    // shape [2, 4], non-continuous
+        ASSERT_FALSE(biasRoi.isContinuous());
+
+        Mat refY64, refMean64, refInvStd64;
+        computeRef(x, scaleRoi, &biasRoi, -1, 1e-5f, refY64, refMean64, refInvStd64);
+
+        LayerParams lp;
+        lp.type = "LayerNormalization2";
+        lp.name = "test_layernorm2_noncont";
+        lp.set("axis", -1);
+        lp.set("epsilon", 1e-5f);
+        Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+        ASSERT_TRUE(layer);
+
+        std::vector<Mat> inputs = {x, scaleRoi, biasRoi};
+        std::vector<MatShape> inpShapes = {shape(x), shape(scaleRoi), shape(biasRoi)}, outShapes, intShapes;
+        layer->getMemoryShapes(inpShapes, 1, outShapes, intShapes);
+        std::vector<Mat> outputs(1), internals;
+        outputs[0].create(outShapes[0], CV_32F);
+        layer->finalize(inputs, outputs);
+        layer->forward(inputs, outputs, internals);
+
+        Mat outY64;
+        outputs[0].convertTo(outY64, CV_64F);
+        EXPECT_LE(cvtest::norm(outY64, refY64, NORM_INF), 1e-5);
+    }
+}
+
+TEST(Layer_Test_LayerNorm2, InvalidBroadcastShapesRejected)
+{
+    auto expectReject = [](const std::string& label, const MatShape& xShape, int axis,
+                           const MatShape& scaleShape, const MatShape* biasShape = nullptr) {
+        SCOPED_TRACE(label);
+        LayerParams lp;
+        lp.type = "LayerNormalization2";
+        lp.name = "test_layernorm2_invalid";
+        lp.set("axis", axis);
+        Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+        ASSERT_TRUE(layer);
+
+        std::vector<MatShape> inpShapes = {xShape, scaleShape};
+        if (biasShape)
+            inpShapes.push_back(*biasShape);
+        std::vector<MatShape> outShapes, intShapes;
+        EXPECT_THROW(layer->getMemoryShapes(inpShapes, 1, outShapes, intShapes), cv::Exception);
+    };
+
+    // Incompatible dimensions
+    expectReject("scale_dim_mismatch_1x3", MatShape({2, 4}), -1, MatShape({1, 3}));
+    expectReject("scale_dim_mismatch_3x4", MatShape({2, 4}), -1, MatShape({3, 4}));
+    expectReject("scale_transposed_4x1", MatShape({2, 4}), -1, MatShape({4, 1}));
+    expectReject("scale_3d_right_align_mismatch", MatShape({2, 3, 4}), 1, MatShape({2, 4}));
+
+    // Bidirectional (would expand X) rather than unidirectional broadcast to X
+    expectReject("scale_expands_x_outer", MatShape({1, 4}), -1, MatShape({2, 4}));
+    expectReject("scale_expands_x_inner", MatShape({2, 1}), -1, MatShape({1, 4}));
+
+    // Parameter rank exceeds input rank
+    expectReject("scale_rank_gt_x_leading1", MatShape({2, 4}), -1, MatShape({1, 1, 4}));
+    expectReject("scale_rank_gt_x", MatShape({2, 4}), -1, MatShape({1, 2, 4}));
+
+    // Invalid bias shape with valid scale
+    MatShape badBiasDim({1, 3});
+    MatShape badBiasRank({1, 1, 4});
+    MatShape badBiasExpand({2, 4});
+    expectReject("bias_dim_mismatch", MatShape({2, 4}), -1, MatShape({1, 4}), &badBiasDim);
+    expectReject("bias_rank_gt_x", MatShape({2, 4}), -1, MatShape({1, 4}), &badBiasRank);
+    expectReject("bias_expands_x", MatShape({1, 4}), -1, MatShape({1, 4}), &badBiasExpand);
+
+    // Axis out of valid [-rank(X), rank(X)) range
+    expectReject("axis_eq_rank", MatShape({2, 4}), 2, MatShape({4}));
+    expectReject("axis_eq_rank_full_scale", MatShape({2, 4}), 2, MatShape({2, 4}));
+    expectReject("axis_lt_neg_rank", MatShape({2, 4}), -3, MatShape({4}));
+}
+
 TEST(Layer_Test_ScatterND, IndexBoundsCheck)
 {
     LayerParams lp;
