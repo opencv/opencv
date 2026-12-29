@@ -605,6 +605,7 @@ CV__DNN_INLINE_NS_BEGIN
         std::vector<int> kernel_shape, strides, dilations, pads;
         AutoPadding auto_pad;
         bool ceil_mode;
+        bool is_global_pooling;
         int p;
 
         static Ptr<LpPoolLayer> create(const LayerParams& params);

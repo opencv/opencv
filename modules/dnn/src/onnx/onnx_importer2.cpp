@@ -1518,6 +1518,8 @@ void ONNXImporter2::parseGlobalPool(LayerParams &layerParams, const opencv_onnx:
 void ONNXImporter2::parseLpPool(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
 {
     layerParams.type = "LpPool";
+    if (node_proto.op_type() == "GlobalLpPool")
+        layerParams.set("global_pooling", true);
     addLayer(layerParams, node_proto);
 }
 
@@ -3828,7 +3830,7 @@ void ONNXImporter2::buildDispatchMap_ONNX_AI()
     dispatch["MaxPool"] = &ONNXImporter2::parseMaxPool;
     dispatch["AveragePool"] = &ONNXImporter2::parseAveragePool;
     dispatch["GlobalAveragePool"] = dispatch["GlobalMaxPool"] = &ONNXImporter2::parseGlobalPool;
-    dispatch["LpPool"] = &ONNXImporter2::parseLpPool;
+    dispatch["LpPool"] = dispatch["GlobalLpPool"] = &ONNXImporter2::parseLpPool;
     dispatch["ReduceMax"] = dispatch["ReduceMin"] = dispatch["ReduceMean"] = dispatch["ReduceSum"] =
             dispatch["ReduceSumSquare"] = dispatch["ReduceProd"] = dispatch["ReduceL1"] =
             dispatch["ReduceL2"] = dispatch["ReduceLogSum"] = dispatch["ReduceLogSumExp"] = &ONNXImporter2::parseReduce;
