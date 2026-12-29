@@ -738,6 +738,67 @@ TEST(Imgproc_Blur, inplace_roi)
     }
 }
 
+TEST(Imgproc_Blur, accuracy)
+{
+    const int types[] = { CV_8UC1, CV_8UC3, CV_16UC1, CV_16SC1, CV_32FC1, CV_32FC3, CV_64FC1 };
+    const int borders[] = { BORDER_CONSTANT, BORDER_REPLICATE, BORDER_REFLECT, BORDER_REFLECT_101 };
+    struct BlurParams { Size ksize; Point anchor; };
+    const BlurParams params[] = {
+        { Size(1, 1), Point(-1, -1) },
+        { Size(2, 2), Point(-1, -1) },
+        { Size(3, 3), Point(-1, -1) },
+        { Size(5, 5), Point(-1, -1) },
+        { Size(3, 5), Point(-1, -1) },
+        { Size(4, 2), Point(-1, -1) },
+        { Size(5, 3), Point(0, 0) },
+        { Size(4, 3), Point(3, 2) },
+        { Size(7, 5), Point(-1, -1) },
+        { Size(9, 7), Point(2, 4) }
+    };
+
+    RNG rng(0x12345678);
+    for (int type : types)
+    {
+        const int depth = CV_MAT_DEPTH(type);
+        const double eps = (depth <= CV_16S) ? 1.0 : (depth == CV_32F ? 1e-5 : 1e-10);
+
+        Mat src(23, 29, type);
+        if (depth == CV_8U)
+            rng.fill(src, RNG::UNIFORM, 0, 256);
+        else if (depth == CV_16U)
+            rng.fill(src, RNG::UNIFORM, 0, 65536);
+        else if (depth == CV_16S)
+            rng.fill(src, RNG::UNIFORM, -32768, 32768);
+        else
+            rng.fill(src, RNG::UNIFORM, -10.0, 10.0);
+
+        for (const BlurParams& p : params)
+        {
+            const Mat kernel(p.ksize, CV_64F, Scalar::all(1.0 / p.ksize.area()));
+
+            for (int border : borders)
+            {
+                SCOPED_TRACE(testing::Message()
+                    << "type=" << typeToString(type)
+                    << " ksize=" << p.ksize
+                    << " anchor=" << p.anchor
+                    << " border=" << border);
+
+                Mat expected;
+                cvtest::filter2D(src, expected, depth, kernel, p.anchor, 0, border);
+
+                Mat actual;
+                cv::blur(src, actual, p.ksize, p.anchor, border);
+                EXPECT_MAT_NEAR(expected, actual, eps);
+
+                Mat inplace = src.clone();
+                cv::blur(inplace, inplace, p.ksize, p.anchor, border);
+                EXPECT_MAT_NEAR(expected, inplace, eps);
+            }
+        }
+    }
+}
+
 TEST(Imgproc_GaussianBlur, identity_copies_all_depths)
 {
     for (const int depth : {CV_16F, CV_16BF, CV_Bool, CV_64U, CV_64S, CV_32U})
