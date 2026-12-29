@@ -3388,14 +3388,18 @@ TEST_P(Layer_Test_Resize, downscale_uses_given_scales)
     normAssert(out.reshape(1, std::vector<int>{outH, outW}), ref);
 }
 
-// ONNX antialias filter taps for one axis: a triangle of support 1/scale, stretched
-// when downscaling, sampled at (dst + 0.5)/scale - 0.5 and edge-clamped.
+// ONNX antialias filter taps for one axis (linear triangle or Keys cubic of
+// support radius/scale when downscaling), sampled at (dst + 0.5)/scale - 0.5
+// with edge clamping (excludeOutside == false) or out-of-bounds exclusion.
 static void resizeAAReferenceWeights(int inS, int outS, float scale,
                                      std::vector<std::vector<int> >& idx,
-                                     std::vector<std::vector<float> >& wgt)
+                                     std::vector<std::vector<float> >& wgt,
+                                     bool cubic = false, float cubicA = -0.75f,
+                                     bool excludeOutside = false)
 {
     const float step = 1.f / scale;
-    const float support = step >= 1.f ? step : 1.f;
+    const float radius = cubic ? 2.f : 1.f;
+    const float support = step >= 1.f ? radius * step : radius;
     const float inv = step >= 1.f ? 1.f / step : 1.f;
     idx.assign(outS, std::vector<int>());
     wgt.assign(outS, std::vector<float>());
@@ -3408,8 +3412,21 @@ static void resizeAAReferenceWeights(int inS, int outS, float scale,
         float total = 0.f;
         for (int x = lo; x <= hi; ++x)
         {
+            if (excludeOutside && (x < 0 || x >= inS))
+                continue;
             const float t = std::abs((x - center) * inv);
-            const float w = t < 1.f ? 1.f - t : 0.f;
+            float w = 0.f;
+            if (cubic)
+            {
+                if (t < 1.f)
+                    w = ((cubicA + 2.f) * t - (cubicA + 3.f)) * t * t + 1.f;
+                else if (t < 2.f)
+                    w = cubicA * (((t - 5.f) * t + 8.f) * t - 4.f);
+            }
+            else if (t < 1.f)
+            {
+                w = 1.f - t;
+            }
             acc[std::min(std::max(x, 0), inS - 1)] += w;
             total += w;
         }
@@ -3486,6 +3503,139 @@ TEST_P(Layer_Test_Resize, antialias_downscale_uses_given_scales)
         }
 
     normAssert(out.reshape(1, std::vector<int>{outH, outW}), ref);
+}
+
+// ONNX Resize with antialias=1 must honor exclude_outside=1 by dropping
+// out-of-bounds taps and renormalizing the remaining in-bounds weights.
+TEST_P(Layer_Test_Resize, antialias_exclude_outside)
+{
+    int backendId = get<0>(GetParam());
+    int targetId = get<1>(GetParam());
+    if (backendId != DNN_BACKEND_OPENCV)
+        throw SkipTestException("Resize2 layer is implemented for the OpenCV backend only");
+
+    const bool fp16 = targetId == DNN_TARGET_OPENCL_FP16 || targetId == DNN_TARGET_CPU_FP16;
+    const double l1_1d = fp16 ? 5e-2 : 1e-5;
+    const double lInf_1d = fp16 ? 1e-1 : 1e-4;
+    const double l1_2d = fp16 ? 2e-2 : 1e-5;
+    const double lInf_2d = fp16 ? 5e-2 : 1e-4;
+
+    auto runResize = [&](const Mat& inp, float scaleY, float scaleX,
+                         const String& interp, const String& coordMode,
+                         bool excludeOutside, float cubicA = -0.75f) -> Mat
+    {
+        LayerParams lp;
+        lp.type = "Resize2";
+        lp.name = "testLayer";
+        lp.set("zoom_factor_y", (double)scaleY);
+        lp.set("zoom_factor_x", (double)scaleX);
+        lp.set("interpolation", interp);
+        lp.set("coordinate_transformation_mode", coordMode);
+        lp.set("antialias", 1);
+        lp.set("exclude_outside", excludeOutside);
+        if (interp == "cubic")
+            lp.set("cubic_coeff_a", cubicA);
+
+        Net net;
+        net.addLayerToPrev(lp.name, lp.type, lp);
+        net.setInput(inp);
+        net.setPreferableBackend(backendId);
+        net.setPreferableTarget(targetId);
+        return net.forward();
+    };
+
+    // 1. Reported 1D case (1x1x1x4 -> 1x1x1x2, half_pixel, linear).
+    Mat inp1d(std::vector<int>{1, 1, 1, 4}, CV_32F);
+    inp1d.ptr<float>()[0] = 0.f;
+    inp1d.ptr<float>()[1] = 100.f;
+    inp1d.ptr<float>()[2] = 200.f;
+    inp1d.ptr<float>()[3] = 100.f;
+
+    Mat refClamped(std::vector<int>{1, 1, 1, 2}, CV_32F);
+    refClamped.ptr<float>()[0] = 62.5f;
+    refClamped.ptr<float>()[1] = 137.5f;
+    normAssert(refClamped, runResize(inp1d, 1.f, 0.5f, "opencv_linear", "half_pixel", false),
+               "1d linear half_pixel exclude_outside=0", l1_1d, lInf_1d);
+
+    Mat refExcluded(std::vector<int>{1, 1, 1, 2}, CV_32F);
+    refExcluded.ptr<float>()[0] = 500.f / 7.f;
+    refExcluded.ptr<float>()[1] = 1000.f / 7.f;
+    normAssert(refExcluded, runResize(inp1d, 1.f, 0.5f, "opencv_linear", "half_pixel", true),
+               "1d linear half_pixel exclude_outside=1", l1_1d, lInf_1d);
+
+    // 2. Asymmetric coordinate transformation mode.
+    Mat refAsym(std::vector<int>{1, 1, 1, 2}, CV_32F);
+    refAsym.ptr<float>()[0] = 100.f / 3.f;
+    refAsym.ptr<float>()[1] = 150.f;
+    normAssert(refAsym, runResize(inp1d, 1.f, 0.5f, "bilinear", "asymmetric", true),
+               "1d linear asymmetric exclude_outside=1", l1_1d, lInf_1d);
+
+    // 3. Non-float dtype (CV_8U).
+    Mat inpU8;
+    inp1d.convertTo(inpU8, CV_8U);
+    Mat outU8 = runResize(inpU8, 1.f, 0.5f, "opencv_linear", "half_pixel", true);
+    ASSERT_EQ(CV_8U, outU8.depth());
+    ASSERT_EQ(2, (int)outU8.total());
+    EXPECT_EQ(71, (int)outU8.ptr<uint8_t>()[0]);
+    EXPECT_EQ(143, (int)outU8.ptr<uint8_t>()[1]);
+
+    // 4. 2D linear and cubic downscale (4x5 -> 2x2) and cubic upscale (3x4 -> 6x8).
+    struct Case2D
+    {
+        int inH, inW;
+        float scale;
+        const char* interp;
+        bool cubic;
+        float cubicA;
+    };
+    const Case2D cases[] = {
+        {4, 5, 0.5f, "opencv_linear", false, -0.75f},
+        {4, 5, 0.5f, "cubic", true, -0.75f},
+        {4, 5, 0.5f, "cubic", true, -0.5f},
+        {3, 4, 2.0f, "cubic", true, -0.75f},
+    };
+    for (const auto& c : cases)
+    {
+        Mat inp2d(c.inH, c.inW, CV_32F);
+        for (int y = 0; y < c.inH; ++y)
+            for (int x = 0; x < c.inW; ++x)
+                inp2d.at<float>(y, x) = (float)(y * c.inW + x);
+
+        const Mat out = runResize(blobFromImage(inp2d), c.scale, c.scale,
+                                  c.interp, "half_pixel", true, c.cubicA);
+        const int outH = cvFloor(c.inH * c.scale), outW = cvFloor(c.inW * c.scale);
+        ASSERT_EQ(outH, out.size[2]);
+        ASSERT_EQ(outW, out.size[3]);
+
+        std::vector<std::vector<int> > xi, yi;
+        std::vector<std::vector<float> > xw, yw;
+        resizeAAReferenceWeights(c.inW, outW, c.scale, xi, xw, c.cubic, c.cubicA, true);
+        resizeAAReferenceWeights(c.inH, outH, c.scale, yi, yw, c.cubic, c.cubicA, true);
+
+        Mat tmp(c.inH, outW, CV_32F, Scalar(0));
+        for (int y = 0; y < c.inH; ++y)
+            for (int ox = 0; ox < outW; ++ox)
+            {
+                float acc = 0.f;
+                for (size_t k = 0; k < xi[ox].size(); ++k)
+                    acc += xw[ox][k] * inp2d.at<float>(y, xi[ox][k]);
+                tmp.at<float>(y, ox) = acc;
+            }
+
+        Mat ref(outH, outW, CV_32F);
+        for (int oy = 0; oy < outH; ++oy)
+            for (int ox = 0; ox < outW; ++ox)
+            {
+                float acc = 0.f;
+                for (size_t k = 0; k < yi[oy].size(); ++k)
+                    acc += yw[oy][k] * tmp.at<float>(yi[oy][k], ox);
+                ref.at<float>(oy, ox) = acc;
+            }
+
+        const String msg = format("2d %dx%d scale=%.1f %s a=%.2f",
+                                  c.inH, c.inW, c.scale, c.interp, c.cubicA);
+        normAssert(ref, out.reshape(1, std::vector<int>{outH, outW}), msg.c_str(), l1_2d, lInf_2d);
+    }
 }
 
 // align_corners lines up the corners of the input and the output, so its step is
