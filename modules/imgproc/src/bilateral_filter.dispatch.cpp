@@ -241,18 +241,17 @@ bilateralFilter_32f( const Mat& src, Mat& dst, int d,
 
     radius = bilateralRadius(d, sigma_space);
     d = radius*2 + 1;
-    // compute the min/max range for the input image (even if multichannel)
+    // temporary copy of the image with borders for easy processing
+    Mat temp;
+    copyMakeBorder( src, temp, radius, radius, radius, radius, borderType );
 
-    minMaxLoc( src.reshape(1), &minValSrc, &maxValSrc );
+    // compute the min/max range including border pixels (even if multichannel)
+    minMaxLoc( temp.reshape(1), &minValSrc, &maxValSrc );
     if(std::abs(minValSrc - maxValSrc) < FLT_EPSILON)
     {
         src.copyTo(dst);
         return;
     }
-
-    // temporary copy of the image with borders for easy processing
-    Mat temp;
-    copyMakeBorder( src, temp, radius, radius, radius, radius, borderType );
 
     // allocate lookup tables
     AutoBuffer<float> _space_weight(d*d);
@@ -260,8 +259,10 @@ bilateralFilter_32f( const Mat& src, Mat& dst, int d,
     float* space_weight = &_space_weight[0];
     int* space_ofs = &_space_ofs[0];
 
-    // assign a length which is slightly more than needed
-    len = (float)(maxValSrc - minValSrc) * cn;
+    // cap LUT range where exp(-x^2 / (2 * sigma_color^2)) underflows to 0 in float32
+    // so far-away border or outlier values do not stretch the LUT bin width
+    const double maxEffectiveLen = sigma_color * 15.0;
+    len = (float)std::min((maxValSrc - minValSrc) * cn, maxEffectiveLen);
     kExpNumBins = kExpNumBinsPerChannel * cn;
     AutoBuffer<float> _expLUT(kExpNumBins+2);
     float* expLUT = &_expLUT[0];

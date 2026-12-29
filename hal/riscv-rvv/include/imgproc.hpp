@@ -82,11 +82,12 @@ int boxFilter(const uchar* src_data, size_t src_step, uchar* dst_data, size_t ds
 /* ############ bilateralFilter ############ */
 
 int bilateralFilter(const uchar* src_data, size_t src_step, uchar* dst_data, size_t dst_step,
-                    int width, int height, int depth, int cn, int d, double sigma_color,
-                    double sigma_space, int border_type);
+                    int width, int height, int depth, int cn,
+                    int margin_left, int margin_top, int margin_right, int margin_bottom,
+                    int d, double sigma_color, double sigma_space, int border_type);
 
-#undef cv_hal_bilateralFilter
-#define cv_hal_bilateralFilter cv::rvv_hal::imgproc::bilateralFilter
+#undef cv_hal_bilateralFilter_offset
+#define cv_hal_bilateralFilter_offset cv::rvv_hal::imgproc::bilateralFilter
 
 /* ############ pyramid ############ */
 
