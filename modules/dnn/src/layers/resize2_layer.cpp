@@ -207,33 +207,26 @@ static inline void buildCubicIndexAndWeights(std::vector<std::array<int,4>>& ids
     {
         float src = computeSrcGeneric(o, scale, inLen, len,
                                       coordMode, tf_crop_and_resize_mode, start_coord, end_coord);
+        if (tf_crop_and_resize_mode && (src < 0.f || src > float(inLen - 1)))
+        {
+            outOfBounds[o] = 1;
+            ids[o] = {0, 0, 0, 0};
+            weights[o] = {0.f, 0.f, 0.f, 0.f};
+            continue;
+        }
+
         int i = int(std::floor(src));
         float d = src - i;
         float sw = 0.f;
-        bool hasOutOfBounds = false;
         interpolateCubicResize(d, cubicA, weights[o].data());
 
-        if (!tf_crop_and_resize_mode && !excludeOutside)
+        if (!excludeOutside)
         {
             for (int k = -1; k <= 2; ++k)
             {
                 int idx = clamp(i + k, 0, inLen - 1);
                 ids[o][k+1] = idx;
                 sw += weights[o][k+1];
-            }
-        }
-        else if (tf_crop_and_resize_mode)
-        {
-            for (int k = -1; k <= 2; ++k)
-            {
-                int idx = i + k;
-                unsigned valid = (unsigned)idx < (unsigned)inLen;
-                ids[o][k+1] = valid ? idx : -1;
-                float w = weights[o][k+1];
-                float wv = valid ? w : 0.f;
-                weights[o][k+1] = wv;
-                sw += wv;
-                hasOutOfBounds |= !valid;
             }
         }
         else
@@ -253,9 +246,6 @@ static inline void buildCubicIndexAndWeights(std::vector<std::array<int,4>>& ids
         if (sw != 0.f)
             for (int k = 0; k < 4; ++k)
                 weights[o][k] /= sw;
-
-        if (tf_crop_and_resize_mode && hasOutOfBounds)
-            outOfBounds[o] = 1;
     }
 }
 
@@ -878,7 +868,8 @@ public:
     Resize2LayerImpl(const LayerParams& params) : zoomFactorWidth(params.get<float>("zoom_factor_x", params.get<float>("zoom_factor", 0))),
                                                  zoomFactorHeight(params.get<float>("zoom_factor_y", params.get<float>("zoom_factor", 0))),
                                                  scaleWidth(0), scaleHeight(0), cubicCoeffA(params.get<float>("cubic_coeff_a", -0.75f)),
-                                                 roi_start_y(0.0f), roi_end_y(1.0f), roi_start_x(0.0f), roi_end_x(1.0f),
+                                                 roi_start_y(params.get<float>("y1", 0.0f)), roi_end_y(params.get<float>("y2", 1.0f)),
+                                                 roi_start_x(params.get<float>("x1", 0.0f)), roi_end_x(params.get<float>("x2", 1.0f)),
                                                  extrapolation_value(params.get<float>("extrapolation_value", 0.0f))
     {
         setParamsFrom(params);
@@ -969,7 +960,7 @@ public:
         if (actualInputs[0] != DATA_LAYOUT_BLOCK)
             return 0;
 
-        if (interpolation == "nearest" || interpolation == "bilinear" || interpolation == "opencv_linear" || interpolation == "cubic") {
+        if (!antialias && (interpolation == "nearest" || interpolation == "bilinear" || interpolation == "opencv_linear" || interpolation == "cubic")) {
             desiredInputs[0] = DATA_LAYOUT_BLOCK;
             outputs.assign(requiredOutputs, DATA_LAYOUT_BLOCK);
         } else {
@@ -978,7 +969,8 @@ public:
             desiredInputs[0] = defaultLayout;
             outputs.assign(requiredOutputs, DATA_LAYOUT_UNKNOWN);
         }
-        return outputs[0] == DATA_LAYOUT_BLOCK ? getNetImpl(this)->defaultC0 : 0;
+        Net::Impl* netimpl_ = getNetImpl(this);
+        return (outputs[0] == DATA_LAYOUT_BLOCK && netimpl_) ? netimpl_->defaultC0 : 0;
     }
 
     MatShape getOutShape(const MatShape& inpShape, const std::vector<int>& sizes,
@@ -1031,7 +1023,8 @@ public:
         if (inputs[0].dims == 3) {
             CV_CheckEQ(ninputs, (size_t)1, "1-D Resize2 expects sizes baked as width param");
             outputs[0][2] = zoomFactorWidth > 0 ? cvFloor(inputs[0][2] * zoomFactorWidth) : outWidth0;
-            return outputs[0][2] == inputs[0][2];
+            return !cropAndResize && outputs[0][2] == inputs[0][2] &&
+                   (zoomFactorWidth <= 0.f || zoomFactorWidth == 1.f);
         }
 
         // New ONNX importer may provide "sizes" or "scales" via constant blobs
@@ -1046,14 +1039,24 @@ public:
 
             if (!sizes.empty() || !scales.empty()) {
                 outputs[0] = getOutShape(inputs[0], sizes, scales);
-                // in-place if spatial dims unchanged
-                return (outputs[0][2] == inputs[0][2]) && (outputs[0][3] == inputs[0][3]);
+                bool hasNonUnitScale = false;
+                if (!scales.empty()) {
+                    int hIdx, wIdx;
+                    spatialIndices(scales.size(), hIdx, wIdx);
+                    hasNonUnitScale = (scales[hIdx] != 1.f || scales[wIdx] != 1.f);
+                }
+                // in-place only if spatial dims and sampling coordinates are unchanged
+                return !cropAndResize && !hasNonUnitScale &&
+                       (outputs[0][2] == inputs[0][2]) && (outputs[0][3] == inputs[0][3]);
             }
         }
 
+        bool hasNonUnitScale = false;
         if (ninputs == 1) {
             outputs[0][2] = zoomFactorHeight > 0 ? cvFloor(inputs[0][2] * zoomFactorHeight) : outHeight0;
             outputs[0][3] = zoomFactorWidth > 0 ? cvFloor(inputs[0][3] * zoomFactorWidth) : outWidth0;
+            hasNonUnitScale = (zoomFactorHeight > 0.f && zoomFactorHeight != 1.f) ||
+                              (zoomFactorWidth > 0.f && zoomFactorWidth != 1.f);
         } else if (ninputs == 2 && inputs[1].dims == 4) {
             outputs[0][2] = inputs[1][2];
             outputs[0][3] = inputs[1][3];
@@ -1069,9 +1072,15 @@ public:
             Mat scalesTensor = netimpl_->argTensor(this->inputs[(ninputs == 2) ? 1 : 2]);
             tensorToFloatVec(scalesTensor, scales);
             outputs[0] = getOutShape(inputs[0], sizes, scales);
+            if (!scales.empty()) {
+                int hIdx, wIdx;
+                spatialIndices(scales.size(), hIdx, wIdx);
+                hasNonUnitScale = (scales[hIdx] != 1.f || scales[wIdx] != 1.f);
+            }
         }
-        // We can work in-place (do nothing) if input shape == output shape.
-        return (outputs[0][2] == inputs[0][2]) && (outputs[0][3] == inputs[0][3]);
+        // We can work in-place (do nothing) only if input/output shapes and sampling match.
+        return !cropAndResize && !hasNonUnitScale &&
+               (outputs[0][2] == inputs[0][2]) && (outputs[0][3] == inputs[0][3]);
     }
 
     // Only resizeNearest has a genuine CV_32S path; other modes reject it below.
@@ -1241,6 +1250,9 @@ public:
             scaleWidth  = 1.f / onnxScaleW;
         }
 
+        const bool isIdentity = (outShape == inpShape) && !cropAndResize &&
+                                (onnxScaleH == 0.f || onnxScaleH == 1.f) &&
+                                (onnxScaleW == 0.f || onnxScaleW == 1.f);
         auto kind = outputs_arr.kind();
         Mat out_;
         UMat uout_;
@@ -1249,7 +1261,7 @@ public:
             outputs[0].fit(fold1d ? outShape1d : outShape, inp_.type());
             out_ = fold1d ? outputs[0].reshape(1, outShape) : outputs[0];
 
-            if (outShape == inpShape)
+            if (isIdentity)
             {
                 inp_.copyTo(out_);
                 return;
@@ -1260,7 +1272,7 @@ public:
             std::vector<UMat>& u_outputs = outputs_arr.getUMatVecRef();
             u_outputs[0].fit(fold1d ? outShape1d : outShape, inp_.type());
             uout_ = fold1d ? u_outputs[0].reshape(1, outShape) : u_outputs[0];
-            if (outShape == inpShape)
+            if (isIdentity)
             {
                 inp_.copyTo(uout_);
                 return;
