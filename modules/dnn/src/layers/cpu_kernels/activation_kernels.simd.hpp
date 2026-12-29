@@ -593,16 +593,16 @@ static void activationAsinh(const void* input, void* output, size_t len, const f
     const int vlanes = VTraits<v_float32>::vlanes();
     v_float32 one = vx_setall_f32(1.f), z = vx_setzero_f32();
     const v_float32 maxSafe = vx_setall_f32(sqrtf(FLT_MAX));
+    const v_float32 log2 = vx_setall_f32(std::log(2.f));
     for (; i + vlanes <= len; i += vlanes) {
         v_float32 x = vx_load(inp + i), ax = v_abs(x);
-        // Avoid overflowing x*x for large finite inputs.
-        if (v_check_any(v_gt(ax, maxSafe))) {
-            for (int j = 0; j < vlanes; ++j)
-                out[i + j] = asinhf(inp[i + j]);
-            continue;
-        }
-        v_float32 t = v_log(v_add(ax, v_sqrt(v_add(v_mul(x, x), one))));
-        vx_store(out + i, v_select(v_lt(x, z), v_sub(z, t), t));
+        // For large magnitudes use log(|x|) + log(2) without squaring or doubling x.
+        const v_float32 large = v_gt(ax, maxSafe);
+        const v_float32 u = v_select(large, one, ax);
+        const v_float32 arg = v_add(u, v_sqrt(v_add(v_mul(u, u), one)));
+        const v_float32 t = v_log(v_select(large, ax, arg));
+        const v_float32 y = v_add(t, v_and(large, log2));
+        vx_store(out + i, v_select(v_lt(x, z), v_sub(z, y), y));
     }
 #endif
     for (; i < len; i++) out[i] = asinhf(inp[i]);
@@ -614,15 +614,16 @@ static void activationAcosh(const void* input, void* output, size_t len, const f
     const int vlanes = VTraits<v_float32>::vlanes();
     v_float32 one = vx_setall_f32(1.f);
     const v_float32 maxSafe = vx_setall_f32(sqrtf(FLT_MAX));
+    const v_float32 log2 = vx_setall_f32(std::log(2.f));
     for (; i + vlanes <= len; i += vlanes) {
         v_float32 x = vx_load(inp + i);
-        // Avoid overflowing x*x for large finite inputs.
-        if (v_check_any(v_gt(v_abs(x), maxSafe))) {
-            for (int j = 0; j < vlanes; ++j)
-                out[i + j] = acoshf(inp[i + j]);
-            continue;
-        }
-        vx_store(out + i, v_log(v_add(x, v_sqrt(v_sub(v_mul(x, x), one)))));
+        // Use log(x) + log(2) for large x. Keep negative inputs outside the log domain.
+        const v_float32 large = v_gt(v_abs(x), maxSafe);
+        const v_float32 u = v_select(large, one, x);
+        const v_float32 arg = v_add(u, v_sqrt(v_sub(v_mul(u, u), one)));
+        const v_float32 t = v_log(v_select(large, x, arg));
+        const v_float32 y = v_add(t, v_and(large, log2));
+        vx_store(out + i, y);
     }
 #endif
     for (; i < len; i++) out[i] = acoshf(inp[i]);
