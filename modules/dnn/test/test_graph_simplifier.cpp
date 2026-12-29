@@ -43,10 +43,13 @@ class Test_Graph_Simplifier : public ::testing::Test {
 TEST_F(Test_Graph_Simplifier, GeluSubGraph) {
     test("gelu", "Gelu");
     test("bias_gelu", std::vector<std::string>{"Gelu", "NaryEltwise"});
+    test("gelu_value_float_swapped", "Gelu");
 }
 
 TEST_F(Test_Graph_Simplifier, GeluApproximationSubGraph) {
     test("gelu_approximation", "GeluApproximation");
+    test("gelu_approximation_swapped", "GeluApproximation");
+    test("gelu_approximation_not_gelu", std::vector<std::string>{"NaryEltwise", "TanH"});
 }
 
 TEST_F(Test_Graph_Simplifier, LayerNormSubGraph) {
@@ -102,6 +105,7 @@ TEST_F(Test_Graph_Simplifier, HardSwishSubgraph) {
 
 TEST_F(Test_Graph_Simplifier, CeluSubgraph) {
     test_conformance("test_celu_expanded", "Celu");
+    test("celu_mul_alpha_second", "Celu");
 }
 
 TEST_F(Test_Graph_Simplifier, NormalizeSubgraph) {
