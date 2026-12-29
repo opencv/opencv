@@ -1,6 +1,7 @@
 // This file is part of OpenCV project.
 // It is subject to the license terms in the LICENSE file found in the top-level directory
 // of this distribution and at http://opencv.org/license.html.
+// Copyright (C) 2026, Intel Corporation, all rights reserved.
 #include "perf_precomp.hpp"
 
 namespace opencv_test {
@@ -35,6 +36,100 @@ PERF_TEST_P(Img_Aperture_L2_thresholds, canny,
     PERF_SAMPLE_END();
 
     SANITY_CHECK(edges);
+}
+
+typedef tuple<string, bool> Img_L2_t;
+typedef perf::TestBaseWithParam<Img_L2_t> Img_L2;
+
+PERF_TEST_P(Img_L2, cannyDeriv,
+            testing::Combine(
+                testing::Values("cv/shared/lena.png", "stitching/b1.png"),
+                testing::Bool()
+                ))
+{
+    string filename = getDataPath(get<0>(GetParam()));
+    bool useL2 = get<1>(GetParam());
+
+    Mat img = imread(filename, IMREAD_GRAYSCALE);
+    if (img.empty())
+        FAIL() << "Unable to load source image " << filename;
+
+    Mat dx, dy;
+    cv::Sobel(img, dx, CV_16S, 1, 0);
+    cv::Sobel(img, dy, CV_16S, 0, 1);
+
+    Mat edges(img.size(), CV_8UC1);
+    double low = 50, high = 100;
+
+    declare.in(dx, dy).out(edges);
+
+    TEST_CYCLE() cv::Canny(dx, dy, edges, low, high, useL2);
+
+    SANITY_CHECK_NOTHING();
+}
+
+// boat2 resized to 1080p, thresholds at 0.5 and 0.8 of the 8-bit range.
+static Mat loadCanny1080p(const string& filename)
+{
+    Mat img = imread(filename, IMREAD_GRAYSCALE);
+    if (img.empty() || img.size() == sz1080p)
+        return img;
+    Mat resized;
+    resize(img, resized, sz1080p, 0, 0, INTER_LINEAR);
+    return resized;
+}
+
+PERF_TEST_P(Img_L2, cannyDeriv_1080p,
+            testing::Combine(
+                testing::Values("stitching/boat2.jpg"),
+                testing::Bool()
+                ))
+{
+    string filename = getDataPath(get<0>(GetParam()));
+    bool useL2 = get<1>(GetParam());
+
+    Mat img = loadCanny1080p(filename);
+    if (img.empty())
+        FAIL() << "Unable to load source image " << filename;
+
+    Mat dx, dy;
+    cv::Sobel(img, dx, CV_16S, 1, 0);
+    cv::Sobel(img, dy, CV_16S, 0, 1);
+
+    Mat edges(img.size(), CV_8UC1);
+    double low = 127.5, high = 204.0;
+
+    declare.in(dx, dy).out(edges);
+
+    TEST_CYCLE() cv::Canny(dx, dy, edges, low, high, useL2);
+
+    SANITY_CHECK_NOTHING();
+}
+
+PERF_TEST_P(Img_Aperture_L2_thresholds, canny_1080p,
+            testing::Combine(
+                testing::Values("stitching/boat2.jpg"),
+                testing::Values(3, 5),
+                testing::Bool(),
+                testing::Values(make_tuple(127.5, 204.0))
+                ))
+{
+    string filename = getDataPath(get<0>(GetParam()));
+    int aperture = get<1>(GetParam());
+    bool useL2 = get<2>(GetParam());
+    double low = get<0>(get<3>(GetParam()));
+    double high = get<1>(get<3>(GetParam()));
+
+    Mat img = loadCanny1080p(filename);
+    if (img.empty())
+        FAIL() << "Unable to load source image " << filename;
+    Mat edges(img.size(), CV_8UC1);
+
+    declare.in(img).out(edges);
+
+    TEST_CYCLE() cv::Canny(img, edges, low, high, aperture, useL2);
+
+    SANITY_CHECK_NOTHING();
 }
 
 } // namespace
