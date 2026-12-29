@@ -7170,6 +7170,28 @@ TEST(Layer_Test_Hardmax_Axis, keepsNegativeAxisAcrossRanks)
     EXPECT_EQ(0, cvtest::norm(outputs[0], Mat(3, sz, CV_32F, expected), NORM_INF));
 }
 
+TEST(Layer_Test_Hardmax_Axis, ZeroSizedInput)
+{
+    // The one-element run comes first, so that the zero-sized runs reuse its 4-byte output buffer
+    Net net = readNetFromONNX(findDataFile("dnn/onnx/conformance/node/test_hardmax_axis_1/model.onnx"), ENGINE_OPENCV);
+    for (const MatShape& inpShape : {MatShape{1, 1, 1}, MatShape{1, 0, 64}, MatShape{0, 3, 4}, MatShape{2, 3, 0}, MatShape{1, 1, 1}})
+    {
+        net.setInput(Mat(inpShape, CV_32F, Scalar(2.f)));
+        normAssert(Mat(inpShape, CV_32F, Scalar(1.f)), net.forward());
+    }
+
+    // With opset 11 the axis covers all trailing dimensions
+    Net coercedNet = readNetFromONNX(findDataFile("dnn/onnx/models/hardmax_11_default.onnx"), ENGINE_OPENCV);
+    coercedNet.setInput(Mat(MatShape{2, 0, 3}, CV_32F));
+    EXPECT_EQ(coercedNet.forward().shape(), (MatShape{2, 0, 3}));
+}
+
+TEST(Layer_Test_Hardmax_Axis, MissingInput)
+{
+    Net net = readNetFromONNX(findDataFile("dnn/onnx/conformance/node/test_hardmax_axis_0/model.onnx"), ENGINE_OPENCV);
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(net.forward(), "the input is missing");
+}
+
 TEST(Layer_Test_Gather2, Int64IndexBoundsCheck)
 {
     LayerParams lp;
