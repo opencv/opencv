@@ -186,10 +186,11 @@ int computeCumulativeEnergy(const Mat& eigenvalues, double retainedVariance)
 
     int L;
 
-    for(L = 0; L < eigenvalues.rows; L++)
+    // The first L components retain g(L - 1) of the total variance
+    for(L = 1; L < eigenvalues.rows; L++)
     {
-        double energy = g.at<T>(L, 0) / g.at<T>(g.rows - 1, 0);
-        if(energy > retainedVariance)
+        double energy = g.at<T>(L - 1, 0) / g.at<T>(g.rows - 1, 0);
+        if(energy >= retainedVariance)
             break;
     }
 

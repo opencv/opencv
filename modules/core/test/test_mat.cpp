@@ -391,6 +391,22 @@ void Core_ReduceTest::run( int )
     ts->set_failed_test_info( code );
 }
 
+TEST(Core_PCA, retained_variance_component_count)
+{
+    // Four uncorrelated features with equal variance, so every component retains 25%
+    Mat samples(8, 4, CV_32F, Scalar(0));
+    for (int i = 0; i < 4; i++)
+    {
+        samples.at<float>(2*i, i) = 1.f;
+        samples.at<float>(2*i + 1, i) = -1.f;
+    }
+
+    EXPECT_EQ(2, PCA(samples, Mat(), PCA::DATA_AS_ROW, 0.5).eigenvectors.rows);
+    EXPECT_EQ(3, PCA(samples, Mat(), PCA::DATA_AS_ROW, 0.6).eigenvectors.rows);
+    EXPECT_EQ(3, PCA(samples, Mat(), PCA::DATA_AS_ROW, 0.75).eigenvectors.rows);
+    EXPECT_EQ(4, PCA(samples, Mat(), PCA::DATA_AS_ROW, 0.9).eigenvectors.rows);
+}
+
 TEST(Core_PCA, accuracy)
 {
     const Size sz(200, 500);
