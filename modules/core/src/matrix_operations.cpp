@@ -463,6 +463,34 @@ reduceC_( const Mat& srcmat, Mat& dstmat)
 
 typedef void (*ReduceFunc)( const Mat& src, Mat& dst );
 
+// REDUCE_AVG without a full-size temporary: blocks are summed into a small buffer and scaled into dst.
+static void reduceAvg_( const Mat& src, Mat& dst, int dim, ReduceFunc sumFunc, int sumDepth )
+{
+    const int cn = src.channels(), n = dim == 0 ? src.rows : src.cols, len = dim == 0 ? src.cols : src.rows;
+    const int blockLen = std::max(8192 / cn, 1);
+    auto body = [&](const Range& range)
+    {
+        Mat sum;
+        for( int j = range.start; j < range.end; )
+        {
+            const Range r(j, range.end - j < 2*blockLen ? range.end : j + blockLen);
+            Mat d = dim == 0 ? dst.colRange(r) : dst.rowRange(r);
+            sum.create(d.size(), CV_MAKETYPE(sumDepth, cn));
+            sumFunc( dim == 0 ? src.colRange(r) : src.rowRange(r), sum );
+            sum.convertTo(d, d.type(), 1./n);
+            j = r.end;
+        }
+    };
+    if( len < 2*blockLen )
+        body(Range(0, len)); // one block: sumFunc runs in parallel itself, with finer stripes
+    else
+    {
+        // at least 16 values per stripe, so convertTo() uses vector code as for the whole output
+        const int maxStripes = len / std::max(16 / cn, 1);
+        parallel_for_(Range(0, len), body, dim == 0 ? std::min(len*(int)src.elemSize1()/64, maxStripes) : maxStripes);
+    }
+}
+
 }
 
 #define reduceSumR8u32s  reduceR_<uchar, int,   OpAdd<int>, OpNop<int> >
@@ -702,14 +730,25 @@ static bool ocl_reduce(InputArray _src, OutputArray _dst,
 
     if (op == REDUCE_AVG)
     {
-        if (sdepth < CV_32S && ddepth < CV_32S)
-            ddepth = CV_32S;
+        // Same accumulator choice as the CPU path, so it does not depend on dst being a UMat.
+        // Without FP64, 16-bit sums use CV_32S as long as they fit: 32768*65535 < INT_MAX.
+        const bool fits32s = sdepth == CV_8U || sdepth == CV_8S ||
+            (!doubleSupport && (sdepth == CV_16U || sdepth == CV_16S) &&
+             (dim == 0 ? _src.rows() : _src.cols()) <= 32768);
+        if (ddepth == CV_8U || ddepth == CV_8S || ddepth == CV_16U ||
+            ddepth == CV_16S || ddepth == CV_32S)
+            ddepth = fits32s ? CV_32S : CV_64F;
+        if (ddepth == CV_64F && !doubleSupport)
+            return false;
     }
 
     const char * const ops[5] = { "OCL_CV_REDUCE_SUM", "OCL_CV_REDUCE_AVG",
                                   "OCL_CV_REDUCE_MAX", "OCL_CV_REDUCE_MIN",
                                   "OCL_CV_REDUCE_SUM2"};
     int wdepth = std::max(ddepth, CV_32F);
+    // a CV_64F accumulator needs a double scale, as on the CPU
+    const bool doubleScale = wdepth == CV_64F;
+    const char* scaleOpt = doubleScale ? " -D scaleT=double" : " -D scaleT=float";
     if (useOptimized)
     {
         size_t tileHeight = (size_t)(wgs / buf_cols);
@@ -731,7 +770,7 @@ static bool ocl_reduce(InputArray _src, OutputArray _dst,
                                             ocl::convertTypeStr(sdepth, ddepth, 1, cvt[1], sizeof(cvt[1])),
                                             ocl::convertTypeStr(wdepth, ddepth0, 1, cvt[2], sizeof(cvt[2])),
                                             doubleSupport ? " -D DOUBLE_SUPPORT" : "");
-        ocl::Kernel k("reduce_horz_opt", ocl::core::reduce2_oclsrc, build_opt);
+        ocl::Kernel k("reduce_horz_opt", ocl::core::reduce2_oclsrc, build_opt + scaleOpt);
         if (k.empty())
             return false;
         UMat src = _src.getUMat();
@@ -739,7 +778,10 @@ static bool ocl_reduce(InputArray _src, OutputArray _dst,
         _dst.create(dsize, dtype);
         UMat dst = _dst.getUMat();
 
-        if (op0 == REDUCE_AVG)
+        if (op0 == REDUCE_AVG && doubleScale)
+            k.args(ocl::KernelArg::ReadOnly(src),
+                      ocl::KernelArg::WriteOnlyNoSize(dst), 1.0 / src.cols);
+        else if (op0 == REDUCE_AVG)
             k.args(ocl::KernelArg::ReadOnly(src),
                       ocl::KernelArg::WriteOnlyNoSize(dst), 1.0f / src.cols);
         else
@@ -763,7 +805,7 @@ static bool ocl_reduce(InputArray _src, OutputArray _dst,
                                       ocl::convertTypeStr(wdepth, ddepth0, 1, cvt[1], sizeof(cvt[1])),
                                       doubleSupport ? " -D DOUBLE_SUPPORT" : "");
 
-        ocl::Kernel k("reduce", ocl::core::reduce2_oclsrc, build_opt);
+        ocl::Kernel k("reduce", ocl::core::reduce2_oclsrc, build_opt + scaleOpt);
         if (k.empty())
             return false;
 
@@ -775,8 +817,11 @@ static bool ocl_reduce(InputArray _src, OutputArray _dst,
         ocl::KernelArg srcarg = ocl::KernelArg::ReadOnly(src),
                 temparg = ocl::KernelArg::WriteOnlyNoSize(dst);
 
-        if (op0 == REDUCE_AVG)
-            k.args(srcarg, temparg, 1.0f / (dim == 0 ? src.rows : src.cols));
+        const int n = dim == 0 ? src.rows : src.cols;
+        if (op0 == REDUCE_AVG && doubleScale)
+            k.args(srcarg, temparg, 1.0 / n);
+        else if (op0 == REDUCE_AVG)
+            k.args(srcarg, temparg, 1.0f / n);
         else
             k.args(srcarg, temparg);
 
@@ -843,7 +888,7 @@ void cv::reduce(InputArray _src, OutputArray _dst, int dim, int op, int dtype)
     }
 
     _dst.create(dim == 0 ? 1 : src.rows, dim == 0 ? src.cols : 1, dtype);
-    Mat dst = _dst.getMat(), temp = dst;
+    Mat dst = _dst.getMat();
 
     const bool wideSum = (op == REDUCE_SUM || op == REDUCE_AVG) &&
         (ddepth == CV_32F || ddepth == CV_64F) && (sdepth == CV_8U || sdepth == CV_8S) &&
@@ -852,12 +897,14 @@ void cv::reduce(InputArray _src, OutputArray _dst, int dim, int op, int dtype)
     if( op == REDUCE_AVG )
     {
         op = REDUCE_SUM;
-        if( sdepth < CV_32S && ddepth < CV_32S )
-            ddepth = CV_32S;
+        // An average is summed before it is divided, so an integer destination is accumulated
+        // wider. Destinations are listed, not compared: CV_Bool, CV_64U, CV_64S and CV_32U sit
+        // above CV_32S in the enum.
+        if( ddepth == CV_8U || ddepth == CV_8S || ddepth == CV_16U ||
+            ddepth == CV_16S || ddepth == CV_32S )
+            ddepth = (sdepth == CV_8U || sdepth == CV_8S) ? CV_32S : CV_64F;
         else if( wideSum )
             ddepth = CV_64F; // Scale the sum before rounding to the output depth.
-        if( ddepth != dst.depth() )
-            temp.create(dst.size(), CV_MAKETYPE(ddepth, cn));
     }
 
     ReduceFunc func = 0;
@@ -1088,10 +1135,22 @@ void cv::reduce(InputArray _src, OutputArray _dst, int dim, int op, int dtype)
         CV_Error( cv::Error::StsUnsupportedFormat,
                   "Unsupported combination of input and output array formats" );
 
-    func( src, temp );
-
-    if( op0 == REDUCE_AVG )
-        temp.convertTo(dst, dst.type(), 1./(dim == 0 ? src.rows : src.cols));
+    if( op0 == REDUCE_AVG && ddepth != dst.depth() )
+    {
+        // dst is written before the whole src is read, so overlapping arrays need a separate output
+        const bool overlap = src.data < dst.ptr(dst.rows - 1) + dst.cols*dst.elemSize() &&
+                             dst.data < src.ptr(src.rows - 1) + src.cols*src.elemSize();
+        Mat out = overlap ? Mat(dst.size(), dst.type()) : dst;
+        reduceAvg_( src, out, dim, func, ddepth );
+        if( overlap )
+            out.copyTo(dst);
+    }
+    else
+    {
+        func( src, dst );
+        if( op0 == REDUCE_AVG )
+            dst.convertTo(dst, dst.type(), 1./(dim == 0 ? src.rows : src.cols));
+    }
 }
 
 
