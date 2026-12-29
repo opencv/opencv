@@ -2660,6 +2660,30 @@ TEST_P(Test_ONNX_layers, Quantized_Convolution)
     }
 }
 
+TEST(Test_ONNX_importer, Quantized_Convolution_fp16_input_scale_stays_unfused)
+{
+    Net net = readNetFromONNX(_tf("models/quantized_conv_int8_weights_qdq_fp16_input_scale.onnx"));
+    ASSERT_FALSE(net.empty());
+    const std::vector<String> names = net.getLayerNames();
+    int quantizeLinearCount = 0;
+    int conv2Int8Count = 0;
+    bool inputQuantizeLinearPresent = false;
+    for (size_t i = 0; i < names.size(); ++i)
+    {
+        const String type = net.getLayer(net.getLayerId(names[i]))->type;
+        if (type == "QuantizeLinear")
+        {
+            quantizeLinearCount++;
+            inputQuantizeLinearPresent = inputQuantizeLinearPresent || names[i] == "input_QuantizeLinear";
+        }
+        else if (type == "Conv2Int8")
+            conv2Int8Count++;
+    }
+    EXPECT_EQ(1, conv2Int8Count);
+    EXPECT_EQ(1, quantizeLinearCount);
+    EXPECT_TRUE(inputQuantizeLinearPresent);
+}
+
 TEST_P(Test_ONNX_layers, ConvInteger)
 {
     if (backend == DNN_BACKEND_INFERENCE_ENGINE_NGRAPH)
@@ -4462,6 +4486,47 @@ TEST(Test_ONNX_importer, parse_qconv_empty_x_scale)
     Net net;
     EXPECT_NO_THROW(net = readNetFromONNX(_tf("models/qconv_empty_x_scale.onnx")));
     EXPECT_TRUE(net.empty());
+}
+
+TEST_P(Test_ONNX_layers, QuantizeLinear_opset23_default_fp16_scale_precision)
+{
+    testONNXModels("quantizelinear_opset23_default_fp16_scale_precision");
+}
+
+TEST_P(Test_ONNX_layers, QuantizeLinear_opset23_explicit_zero_fp16_scale_precision)
+{
+    testONNXModels("quantizelinear_opset23_explicit_zero_fp16_scale_precision");
+}
+
+TEST_P(Test_ONNX_layers, QuantizeLinear_opset23_default_fp16_scale_from_constant)
+{
+    testONNXModels("quantizelinear_opset23_default_fp16_scale_from_constant");
+}
+
+TEST_P(Test_ONNX_layers, QuantizeLinear_opset23_default_fp32_scale_from_constant_attributes)
+{
+    testONNXModels("quantizelinear_opset23_fp32_scale_value_float_constant");
+    testONNXModels("quantizelinear_opset23_fp32_scale_value_floats_constant");
+}
+
+TEST_P(Test_ONNX_layers, QuantizeLinear_opset21_default_precision_uses_legacy_fp32)
+{
+    testONNXModels("quantizelinear_opset21_default_precision_legacy_fp32");
+}
+
+TEST_P(Test_ONNX_layers, QuantizeLinear_opset23_computed_fp32_scale_abs)
+{
+    testONNXModels("quantizelinear_opset23_computed_fp32_scale_abs", npy, 0, 0, false, true, 2);
+}
+
+TEST_P(Test_ONNX_layers, QuantizeLinear_opset23_computed_fp16_scale_abs)
+{
+    testONNXModels("quantizelinear_opset23_computed_fp16_scale_abs", npy, 0, 0, false, true, 2);
+}
+
+TEST_P(Test_ONNX_layers, QuantizeLinear_opset23_fp16_scale_initializer_capture_if)
+{
+    testONNXModels("quantizelinear_opset23_fp16_scale_initializer_capture_if", npy, 0, 0, false, true, 1);
 }
 
 TEST(Test_ONNX_importer, parse_bool_tensor_int32)
