@@ -983,6 +983,32 @@ PERF_TEST_P_(Layer_RMSNorm, RMSNorm)
     test_layer({N, H, W});
 }
 
+// Two pre-norm feed-forward blocks of a language model
+typedef TestBaseWithParam<tuple<Backend, Target> > Layer_RMSNormFeedForward;
+PERF_TEST_P_(Layer_RMSNormFeedForward, RMSNormFeedForward)
+{
+    const int C = 768, F = 3072;
+    Mat X(MatShape{4, 512, C}, CV_32F), S(MatShape{C}, CV_32F), W1(MatShape{C, F}, CV_32F), W2(MatShape{F, C}, CV_32F);
+    randu(X, -1.f, 1.f);
+    randu(S, 0.5f, 1.5f);
+    randu(W1, -0.036f, 0.036f);
+    randu(W2, -0.018f, 0.018f);
+
+    Net net = readNetFromONNX(findDataFile("dnn/onnx/models/rms_norm_prenorm_ffn.onnx"), ENGINE_OPENCV);
+    net.setPreferableBackend(get<0>(GetParam()));
+    net.setPreferableTarget(get<1>(GetParam()));
+    net.setInput(X, "X");
+    net.setInput(S, "S");
+    net.setInput(W1, "W1");
+    net.setInput(W2, "W2");
+    net.forward();
+    net.forward();  // CUDA records its graph here
+
+    TEST_CYCLE() net.forward();
+
+    SANITY_CHECK_NOTHING();
+}
+
 
 INSTANTIATE_TEST_CASE_P(/**/, Layer_Slice, dnnBackendsAndTargets(false, false));
 INSTANTIATE_TEST_CASE_P(/**/, Layer_NaryEltwise, testing::Values(std::make_tuple(DNN_BACKEND_OPENCV, DNN_TARGET_CPU)));
@@ -1001,6 +1027,7 @@ INSTANTIATE_TEST_CASE_P(/**/, Layer_AttentionOnnxAi, testing::Values(1, 64, 512)
 INSTANTIATE_TEST_CASE_P(/**/, Layer_GroupNorm, testing::Values(std::make_tuple(DNN_BACKEND_OPENCV, DNN_TARGET_CPU)));
 INSTANTIATE_TEST_CASE_P(/**/, Layer_MVN, testing::Values(std::make_tuple(DNN_BACKEND_OPENCV, DNN_TARGET_CPU)));
 INSTANTIATE_TEST_CASE_P(/**/, Layer_RMSNorm, testing::Values(std::make_tuple(DNN_BACKEND_OPENCV, DNN_TARGET_CPU)));
+INSTANTIATE_TEST_CASE_P(/**/, Layer_RMSNormFeedForward, dnnBackendsAndTargets(false, false));
 
 typedef TestBaseWithParam<tuple<Vec4i, int, bool, tuple<Backend, Target> > > Layer_FullyConnected;
 PERF_TEST_P_(Layer_FullyConnected, fc)

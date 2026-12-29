@@ -114,10 +114,13 @@ public:
                 return false;
             // storage types, not toCvDepth_: resolveStorageDepth() may keep a half target as FP32
             const int inType = netimpl_->argData(inputs[0]).type;
-            const int outType = netimpl_->argData(outputs[0]).type;
+            int outType = netimpl_->argData(outputs[0]).type;
+            // an intermediate arg has no type until the first forward, but `to` already gives the output type
+            if (outType < 0 && hasToParam)
+                outType = resolveStorageDepth(toCvDepth_, false);
             if (inType >= 0 && inType == outType)
                 return isCudaNodeType(inType);
-            // an intermediate arg has no type until the first forward; check only the known side(s)
+            // the input type may still be unknown
             auto castable = [](int t) { return t < 0 || t == CV_Bool || t == CV_32S || t == CV_64S || t == CV_32F; };
             if (!castable(inType) || !castable(outType))
                 return false;
