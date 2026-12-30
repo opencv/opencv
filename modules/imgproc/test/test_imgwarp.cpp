@@ -2327,6 +2327,17 @@ TEST(Imgproc_Warp, border_values_nan)
     }
 }
 
+TEST(Imgproc_Warp, cubic_signaling_nan_coordinates)
+{
+    Mat src(4, 4, CV_32F, Scalar(2));
+    src.col(0).setTo(1);
+    Mat mapx(1, 64, CV_32F), mapy(1, 64, CV_32F, Scalar(1.25)), result;
+    Mat(mapx.size(), CV_32S, mapx.data).setTo(0x7fa00000);
+    remap(src, result, mapx, mapy, INTER_CUBIC, BORDER_REPLICATE);
+    // like the scalar path, every NaN coordinate takes the left edge
+    EXPECT_EQ(cvtest::norm(result, Mat(result.size(), result.type(), Scalar(1)), NORM_INF), 0.);
+}
+
 TEST(Imgproc_Remap, lanczos4_unsupported_depth)
 {
     Mat_<float> mapx({2, 2}, {0, 1, 0, 1});
