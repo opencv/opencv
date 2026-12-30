@@ -96,6 +96,30 @@ INSTANTIATE_TEST_CASE_P(/*nothing*/, Imgcodecs_Resize,
 
 //==================================================================================================
 
+#ifdef HAVE_JPEG
+TEST(Imgcodecs_ResizeMulti, jpeg)
+{
+    const string filename = findDataFile("../cv/imgproc/stuff.jpg");
+    const int mode = IMREAD_REDUCED_COLOR_4;
+    const Mat single = imread(filename, mode);
+    ASSERT_FALSE(single.empty());
+    ASSERT_EQ(Size(160, 120), single.size());
+
+    vector<Mat> pages;
+    ASSERT_TRUE(imreadmulti(filename, pages, mode));
+    ASSERT_EQ(1u, pages.size());
+    EXPECT_PRED_FORMAT2(cvtest::MatComparator(0, 0), single, pages[0]);
+
+    std::ifstream file(filename.c_str(), std::ios::binary);
+    ASSERT_TRUE(file.is_open());
+    vector<uchar> buf((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    pages.clear();
+    ASSERT_TRUE(imdecodemulti(buf, mode, pages));
+    ASSERT_EQ(1u, pages.size());
+    EXPECT_PRED_FORMAT2(cvtest::MatComparator(0, 0), single, pages[0]);
+}
+#endif
+
 TEST(Imgcodecs_Image, read_write_bmp)
 {
     const size_t IMAGE_COUNT = 10;

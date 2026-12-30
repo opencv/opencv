@@ -82,6 +82,20 @@ static Size validateInputImageSize(const Size& size)
 }
 
 
+static int getScaleDenom(int flags)
+{
+    if (flags > IMREAD_LOAD_GDAL)
+    {
+        if (flags & IMREAD_REDUCED_GRAYSCALE_2)
+            return 2;
+        if (flags & IMREAD_REDUCED_GRAYSCALE_4)
+            return 4;
+        if (flags & IMREAD_REDUCED_GRAYSCALE_8)
+            return 8;
+    }
+    return 1;
+}
+
 static inline int calcType(int type, int flags)
 {
     if(flags != IMREAD_UNCHANGED)
@@ -537,16 +551,7 @@ imread_( const String& filename, int flags, OutputArray mat,
         return 0;
     }
 
-    int scale_denom = 1;
-    if( flags > IMREAD_LOAD_GDAL )
-    {
-        if( flags & IMREAD_REDUCED_GRAYSCALE_2 )
-            scale_denom = 2;
-        else if( flags & IMREAD_REDUCED_GRAYSCALE_4 )
-            scale_denom = 4;
-        else if( flags & IMREAD_REDUCED_GRAYSCALE_8 )
-            scale_denom = 8;
-    }
+    const int scale_denom = getScaleDenom(flags);
 
     // Try to decode image by RGB instead of BGR.
     if (flags & IMREAD_COLOR_RGB && flags != IMREAD_UNCHANGED)
@@ -676,6 +681,9 @@ imreadmulti_(const String& filename, int flags, std::vector<Mat>& mats, int star
     if (flags & IMREAD_COLOR_RGB && flags != IMREAD_UNCHANGED)
         decoder->setRGB(true);
 
+    const int scale_denom = getScaleDenom(flags);
+    decoder->setScale(scale_denom);
+
     /// set the filename in the driver
     decoder->setSource(filename);
 
@@ -722,7 +730,12 @@ imreadmulti_(const String& filename, int flags, std::vector<Mat>& mats, int star
         try
         {
             if (decoder->readData(mat))
+            {
+                // JPEG already applies the requested scale during decoding.
+                if (decoder->setScale(scale_denom) > 1)
+                    resize(mat, mat, Size(size.width / scale_denom, size.height / scale_denom), 0, 0, INTER_LINEAR_EXACT);
                 success = true;
+            }
         }
         catch (const cv::Exception& e)
         {
@@ -1321,16 +1334,7 @@ imdecode_( const Mat& buf, int flags, Mat& mat,
     if( !decoder )
         return false;
 
-    int scale_denom = 1;
-    if( flags > IMREAD_LOAD_GDAL )
-    {
-        if( flags & IMREAD_REDUCED_GRAYSCALE_2 )
-            scale_denom = 2;
-        else if( flags & IMREAD_REDUCED_GRAYSCALE_4 )
-            scale_denom = 4;
-        else if( flags & IMREAD_REDUCED_GRAYSCALE_8 )
-            scale_denom = 8;
-    }
+    const int scale_denom = getScaleDenom(flags);
 
     // Try to decode image by RGB instead of BGR.
     if (flags & IMREAD_COLOR_RGB && flags != IMREAD_UNCHANGED)
@@ -1503,6 +1507,9 @@ imdecodemulti_(const Mat& buf, int flags, std::vector<Mat>& mats, int start, int
         count = std::numeric_limits<int>::max();
     }
 
+    const int scale_denom = getScaleDenom(flags);
+    decoder->setScale(scale_denom);
+
     if (!decoder->setSource(buf_row))
     {
         filename = tempfile();
@@ -1577,7 +1584,12 @@ imdecodemulti_(const Mat& buf, int flags, std::vector<Mat>& mats, int start, int
         try
         {
             if (decoder->readData(mat))
+            {
+                // JPEG already applies the requested scale during decoding.
+                if (decoder->setScale(scale_denom) > 1)
+                    resize(mat, mat, Size(size.width / scale_denom, size.height / scale_denom), 0, 0, INTER_LINEAR_EXACT);
                 success = true;
+            }
         }
         catch (const cv::Exception& e)
         {
