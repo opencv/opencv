@@ -1253,6 +1253,7 @@ void SparsePyrLKOpticalFlowImpl::calc( InputArray _prevImg, InputArray _nextImg,
         err = errMat.ptr<float>();
     }
 
+    int effectiveMaxLevel = maxLevel;
     std::vector<Mat> prevPyr, nextPyr;
     int levels1 = -1;
     int lvlStep1 = 1;
@@ -1283,8 +1284,7 @@ void SparsePyrLKOpticalFlowImpl::calc( InputArray _prevImg, InputArray _nextImg,
                 && ofs.y + prevPyr[lvlStep1].rows + winSize.height <= fullSize.height);
         }
 
-        if(levels1 < maxLevel)
-            maxLevel = levels1;
+        effectiveMaxLevel = std::min(effectiveMaxLevel, levels1);
     }
 
     if(_nextImg.kind() == _InputArray::STD_VECTOR_MAT)
@@ -1311,32 +1311,32 @@ void SparsePyrLKOpticalFlowImpl::calc( InputArray _prevImg, InputArray _nextImg,
                 && ofs.y + nextPyr[lvlStep2].rows + winSize.height <= fullSize.height);
         }
 
-        if(levels2 < maxLevel)
-            maxLevel = levels2;
+        effectiveMaxLevel = std::min(effectiveMaxLevel, levels2);
     }
 
     if (levels1 < 0)
-        maxLevel = buildOpticalFlowPyramid(_prevImg, prevPyr, winSize, maxLevel, false);
+        effectiveMaxLevel = buildOpticalFlowPyramid(_prevImg, prevPyr, winSize, effectiveMaxLevel, false);
 
     if (levels2 < 0)
-        maxLevel = buildOpticalFlowPyramid(_nextImg, nextPyr, winSize, maxLevel, false);
+        effectiveMaxLevel = buildOpticalFlowPyramid(_nextImg, nextPyr, winSize, effectiveMaxLevel, false);
 
-    if( (criteria.type & TermCriteria::COUNT) == 0 )
-        criteria.maxCount = 30;
+    TermCriteria effectiveCriteria = criteria;
+    if( (effectiveCriteria.type & TermCriteria::COUNT) == 0 )
+        effectiveCriteria.maxCount = 30;
     else
-        criteria.maxCount = std::min(std::max(criteria.maxCount, 0), 100);
-    if( (criteria.type & TermCriteria::EPS) == 0 )
-        criteria.epsilon = 0.01;
+        effectiveCriteria.maxCount = std::min(std::max(effectiveCriteria.maxCount, 0), 100);
+    if( (effectiveCriteria.type & TermCriteria::EPS) == 0 )
+        effectiveCriteria.epsilon = 0.01;
     else
-        criteria.epsilon = std::min(std::max(criteria.epsilon, 0.), 10.);
-    criteria.epsilon *= criteria.epsilon;
+        effectiveCriteria.epsilon = std::min(std::max(effectiveCriteria.epsilon, 0.), 10.);
+    effectiveCriteria.epsilon *= effectiveCriteria.epsilon;
 
     // dI/dx ~ Ix, dI/dy ~ Iy
     Mat derivIBuf;
     if(lvlStep1 == 1)
         derivIBuf.create(prevPyr[0].rows + winSize.height*2, prevPyr[0].cols + winSize.width*2, CV_MAKETYPE(derivDepth, prevPyr[0].channels() * 2));
 
-    for( level = maxLevel; level >= 0; level-- )
+    for( level = effectiveMaxLevel; level >= 0; level-- )
     {
         Mat derivI;
         if(lvlStep1 == 1)
@@ -1358,7 +1358,7 @@ void SparsePyrLKOpticalFlowImpl::calc( InputArray _prevImg, InputArray _nextImg,
         parallel_for_(Range(0, npoints), LKTrackerInvoker(prevPyr[level * lvlStep1], derivI,
                                                           nextPyr[level * lvlStep2], prevPts, nextPts,
                                                           status, err,
-                                                          winSize, criteria, level, maxLevel,
+                                                          winSize, effectiveCriteria, level, effectiveMaxLevel,
                                                           flags, (float)minEigThreshold));
     }
 }
