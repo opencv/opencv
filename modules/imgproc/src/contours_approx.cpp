@@ -199,6 +199,8 @@ static bool calc_new_start(vector<ApproxItem>& ares, size_t& res)
         return false;
     }
     i1--;
+    for (size_t i = 0; i < i1; ++i)
+        ares[i].removed = true;
 
     size_t i2;
     // remove all following items from the end
@@ -214,9 +216,10 @@ static bool calc_new_start(vector<ApproxItem>& ares, size_t& res)
     {
         // find first non-removed element from the start
         i1 = get_next_idx(ares, 0);
-        // append first item to the end
+        // move first item to the end
         ares.push_back(ares[0]);
         (ares.end() - 1)->removed = false;
+        ares[0].removed = true;
     }
     res = i1;
     return true;
@@ -233,6 +236,8 @@ static void pass_cleanup(vector<ApproxItem>& ares, size_t start_idx)
         ApproxItem& item = ares[i];
         if (item.removed)
             continue;
+        if (count == 1)
+            first = i;
         size_t next_idx = get_next_idx(ares, i);
         if (next_idx == len || next_idx - i != 1)
         {
@@ -252,11 +257,9 @@ static void pass_cleanup(vector<ApproxItem>& ares, size_t start_idx)
                 }
                 else
                 {
-                    first = get_next_idx(ares, first);
                     clear_until(ares, first, i);
                 }
             }
-            first = i;
             count = 1;
         }
         else
