@@ -2509,6 +2509,19 @@ void ONNXImporter2::parseHannWindow(LayerParams& layerParams, const opencv_onnx:
 void ONNXImporter2::parseHammingWindow(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
 {
     layerParams.type = "HammingWindow";
+    // HammingWindow-29 adds the alpha and beta attributes, with defaults 0.54 and 0.46.
+    // HammingWindow-17 has no attributes for them and always uses 25/46 and 21/46.
+    int onnx_opset = onnx_opset_map.count(str_domain_ai_onnx) ? onnx_opset_map.at(str_domain_ai_onnx) : 17;
+    if (onnx_opset >= 29)
+    {
+        layerParams.set("alpha", layerParams.get<double>("alpha", 0.54));
+        layerParams.set("beta", layerParams.get<double>("beta", 0.46));
+    }
+    else
+    {
+        layerParams.set("alpha", 25.0 / 46.0);
+        layerParams.set("beta", 21.0 / 46.0);
+    }
     addLayer(layerParams, node_proto);
 }
 

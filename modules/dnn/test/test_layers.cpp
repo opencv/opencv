@@ -243,6 +243,51 @@ TEST(Layer_SDPA, empty_query)
     EXPECT_EQ(MatShape({1, 0, 8}), shape(outputs[0]));
 }
 
+// HammingWindow-29 gives the coefficients as the alpha and beta attributes. Without them the layer
+// keeps the HammingWindow-17 coefficients 25/46 and 21/46. N = 10 covers both the SIMD loop and the
+// scalar tail.
+TEST(Layer_Test_HammingWindow, alpha_beta)
+{
+    const int N = 10;
+    Mat size(std::vector<int>{1}, CV_64S, Scalar(N));
+    auto run = [&](LayerParams& lp) {
+        Ptr<Layer> layer = LayerFactory::createLayerInstance("HammingWindow", lp);
+        std::vector<Mat> inputs{size}, outputs, internals;
+        layer->forward(inputs, outputs, internals);
+        return outputs[0];
+    };
+    for (int periodic : {0, 1})
+    {
+        for (int outputType : {1, 11})  // ONNX FLOAT and DOUBLE
+        {
+            const double D = periodic ? N : N - 1;
+            const double coeffs[3][2] = {{25.0 / 46.0, 21.0 / 46.0}, {0.5, 0.5}, {0.54, 0.46}};
+            for (int c = 0; c < 3; c++)
+            {
+                const double alpha = coeffs[c][0], beta = coeffs[c][1];
+                LayerParams lp;
+                lp.set("periodic", periodic);
+                lp.set("output_type", outputType);
+                if (c > 0)  // the first case checks the defaults
+                {
+                    lp.set("alpha", alpha);
+                    lp.set("beta", beta);
+                }
+                Mat out = run(lp);
+                out.convertTo(out, CV_64F);
+                ASSERT_EQ((int)out.total(), N);
+                for (int n = 0; n < N; n++)
+                {
+                    const double expected = alpha - beta * std::cos(2.0 * CV_PI * n / D);
+                    EXPECT_NEAR(out.at<double>(n), expected, 1e-6)
+                        << "n = " << n << ", alpha = " << alpha << ", beta = " << beta
+                        << ", periodic = " << periodic << ", output_type = " << outputType;
+                }
+            }
+        }
+    }
+}
+
 // QuantizeLinear requires exactly one output, which the shared runLayer() does not request.
 static Mat runQuantizeLinear(LayerParams& lp, std::vector<Mat>& inputs)
 {
