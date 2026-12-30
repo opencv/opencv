@@ -772,9 +772,10 @@ static inline float aaCubic(float x, float a)
     return 0.f;
 }
 
-// Per-output filter taps for one axis. After clamping out-of-bound samples to
-// the edge (exclude_outside == false), the contributing indices are contiguous,
-// so each output stores a start index 'lo', a 'cnt' and an offset into 'w'.
+// Per-output filter taps for one axis. Whether out-of-bound samples are clamped
+// to the edge (exclude_outside == false) or dropped (exclude_outside == true),
+// the contributing indices are contiguous, so each output stores a start index
+// 'lo', a 'cnt' and an offset into 'w'.
 struct AAWeights
 {
     std::vector<int> lo, cnt, ofs;
@@ -782,7 +783,8 @@ struct AAWeights
 };
 
 static void buildAAWeights(AAWeights& p, int inS, int outS, float xscale,
-                           bool cubic, float cubicA, ResizeCoord coordMode, bool cropAndResize)
+                           bool cubic, float cubicA, bool excludeOutside,
+                           ResizeCoord coordMode, bool cropAndResize)
 {
     const float scaleC = 1.f / xscale;                  // input/output direction
     const float radius = cubic ? 2.f : 1.f;
@@ -797,20 +799,22 @@ static void buildAAWeights(AAWeights& p, int inS, int outS, float xscale,
         const float center = computeSrcGeneric(y, scaleC, inS, outS, coordMode, cropAndResize);
         const int xmin = (int)std::floor(center - support + 0.5f);
         const int xmax = (int)std::floor(center + support + 0.5f);  // inclusive
-        const int lo = std::min(std::max(xmin, 0), inS - 1);
-        const int hi = std::min(std::max(xmax, 0), inS - 1);
-        const int cnt = hi - lo + 1;
+        const int lo = excludeOutside ? std::max(xmin, 0) : clamp(xmin, 0, inS - 1);
+        const int hi = excludeOutside ? std::min(xmax, inS - 1) : clamp(xmax, 0, inS - 1);
+        const int cnt = std::max(0, hi - lo + 1);
         tmp.assign(cnt, 0.f);
         float tot = 0.f;
-        for (int x = xmin; x <= xmax; x++)
+        const int xStart = excludeOutside ? lo : xmin;
+        const int xEnd   = excludeOutside ? hi : xmax;
+        for (int x = xStart; x <= xEnd; x++)
         {
             const float wt = cubic ? aaCubic((x - center)*inv, cubicA)
                                    : aaTriangle((x - center)*inv);
-            const int idx = std::min(std::max(x, 0), inS - 1);
+            const int idx = excludeOutside ? x : clamp(x, 0, inS - 1);
             tmp[idx - lo] += wt;
             tot += wt;
         }
-        p.lo[y] = lo; p.cnt[y] = cnt; p.ofs[y] = (int)p.w.size();
+        p.lo[y] = cnt > 0 ? lo : 0; p.cnt[y] = cnt; p.ofs[y] = (int)p.w.size();
         for (int k = 0; k < cnt; k++)
             p.w.push_back(tot != 0.f ? tmp[k] / tot : 0.f);
     }
@@ -819,7 +823,8 @@ static void buildAAWeights(AAWeights& p, int inS, int outS, float xscale,
 template<typename T>
 void resizeAntialias(const Mat& inp, Mat& out,
                      float xscaleH, float xscaleW,
-                     bool cubic, float cubicA, ResizeCoord coordMode, bool cropAndResize)
+                     bool cubic, float cubicA, bool excludeOutside,
+                     ResizeCoord coordMode, bool cropAndResize)
 {
     CV_Assert(inp.dims == 4 && out.dims == 4 && inp.isContinuous() && out.isContinuous());
     const int N = inp.size[0], C = inp.size[1];
@@ -827,8 +832,8 @@ void resizeAntialias(const Mat& inp, Mat& out,
     const int outH = out.size[2], outW = out.size[3];
 
     AAWeights px, py;
-    buildAAWeights(px, inW, outW, xscaleW, cubic, cubicA, coordMode, cropAndResize);
-    buildAAWeights(py, inH, outH, xscaleH, cubic, cubicA, coordMode, cropAndResize);
+    buildAAWeights(px, inW, outW, xscaleW, cubic, cubicA, excludeOutside, coordMode, cropAndResize);
+    buildAAWeights(py, inH, outH, xscaleH, cubic, cubicA, excludeOutside, coordMode, cropAndResize);
 
     const int planes = N * C;
     parallel_for_(Range(0, planes), [&](const Range& r) {
@@ -1299,11 +1304,11 @@ public:
             const float xsH = onnxScaleH > 0.f ? onnxScaleH : float(outShape[2]) / inpShape[2];
             const float xsW = onnxScaleW > 0.f ? onnxScaleW : float(outShape[3]) / inpShape[3];
             switch (depth) {
-            case CV_8S:  resizeAntialias<int8_t>(inp, out, xsH, xsW, cubic, cubicCoeffA, coordTransModeE, cropAndResize); break;
-            case CV_8U:  resizeAntialias<uint8_t>(inp, out, xsH, xsW, cubic, cubicCoeffA, coordTransModeE, cropAndResize); break;
-            case CV_16F: resizeAntialias<hfloat>(inp, out, xsH, xsW, cubic, cubicCoeffA, coordTransModeE, cropAndResize); break;
-            case CV_16BF: resizeAntialias<bfloat>(inp, out, xsH, xsW, cubic, cubicCoeffA, coordTransModeE, cropAndResize); break;
-            case CV_32F: resizeAntialias<float>(inp, out, xsH, xsW, cubic, cubicCoeffA, coordTransModeE, cropAndResize); break;
+            case CV_8S:  resizeAntialias<int8_t>(inp, out, xsH, xsW, cubic, cubicCoeffA, excludeOutside, coordTransModeE, cropAndResize); break;
+            case CV_8U:  resizeAntialias<uint8_t>(inp, out, xsH, xsW, cubic, cubicCoeffA, excludeOutside, coordTransModeE, cropAndResize); break;
+            case CV_16F: resizeAntialias<hfloat>(inp, out, xsH, xsW, cubic, cubicCoeffA, excludeOutside, coordTransModeE, cropAndResize); break;
+            case CV_16BF: resizeAntialias<bfloat>(inp, out, xsH, xsW, cubic, cubicCoeffA, excludeOutside, coordTransModeE, cropAndResize); break;
+            case CV_32F: resizeAntialias<float>(inp, out, xsH, xsW, cubic, cubicCoeffA, excludeOutside, coordTransModeE, cropAndResize); break;
             default: CV_Error(Error::StsUnsupportedFormat, "Unsupported depth");
             }
         }
@@ -1559,7 +1564,7 @@ protected:
     ResizeCoord coordTransModeE;  // ONNX "coordinate_transformation_mode" attribute
     bool cropAndResize;           // ... when it is "tf_crop_and_resize"
     ResizeNearest nearestModeE;   // ONNX "nearest_mode" attribute
-    bool excludeOutside; // ONNX attribute for cubic
+    bool excludeOutside; // ONNX "exclude_outside" attribute
     float cubicCoeffA;
     float roi_start_y, roi_end_y, roi_start_x, roi_end_x;
     float extrapolation_value; // Extrapolation value for tf_crop_and_resize mode
