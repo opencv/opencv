@@ -2932,9 +2932,9 @@ static bool ocl_resize( InputArray _src, OutputArray _dst, Size dsize,
     // INTER_AREA (fast) also is equal to INTER_LINEAR
     if( interpolation == INTER_LINEAR && is_area_fast && iscale_x == 2 && iscale_y == 2 )
         /*interpolation = INTER_AREA*/CV_UNUSED(0); // INTER_AREA is slower
-
-    if( !(cn <= 4 &&
+     if( !(cn <= 4 &&
            (interpolation == INTER_NEAREST || interpolation == INTER_LINEAR ||
+            (interpolation == INTER_CUBIC && (depth == CV_8U || depth == CV_16U || depth == CV_16S || depth == CV_32F)) ||
             (interpolation == INTER_AREA && inv_fx >= 1 && inv_fy >= 1) )) )
         return false;
 
@@ -3060,6 +3060,24 @@ static bool ocl_resize( InputArray _src, OutputArray _dst, Size dsize,
         k.create("resizeNN", ocl::imgproc::resize_oclsrc,
                  format("-D INTER_NEAREST -D T=%s -D T1=%s -D CN=%d",
                         ocl::vecopTypeToStr(type), ocl::vecopTypeToStr(depth), cn));
+        if (k.empty())
+            return false;
+
+        k.args(ocl::KernelArg::ReadOnly(src), ocl::KernelArg::WriteOnly(dst),
+               (float)inv_fx, (float)inv_fy);
+    }
+        else if (interpolation == INTER_CUBIC)
+    {
+        int wdepth = CV_32F;
+        int wtype = CV_MAKETYPE(wdepth, cn);
+        char buf[2][50];
+        k.create("resizeCubic", ocl::imgproc::resize_oclsrc,
+                 format("-D INTER_CUBIC -D SRC_DEPTH=%d -D T=%s -D T1=%s "
+                        "-D WT=%s -D CONVERT_TO_WT=%s -D CONVERT_TO_DT=%s -D CN=%d",
+                        depth, ocl::typeToStr(type), ocl::typeToStr(depth), ocl::typeToStr(wtype),
+                        ocl::convertTypeStr(depth, wdepth, cn, buf[0], sizeof(buf[0])),
+                        ocl::convertTypeStr(wdepth, depth, cn, buf[1], sizeof(buf[1])),
+                        cn));
         if (k.empty())
             return false;
 

@@ -219,7 +219,73 @@ __kernel void resizeLN(__global const uchar * srcptr, int src_step, int src_offs
         storepix(uval, dstptr + mad24(dy, dst_step, mad24(dx, TSIZE, dst_offset)));
     }
 }
+#elif defined INTER_CUBIC
 
+static inline void cubic_coeffs(float x, float* c)
+{
+    const float A = -0.75f;
+    c[0] = ((A * (x + 1.0f) - 5.0f * A) * (x + 1.0f) + 8.0f * A) * (x + 1.0f) - 4.0f * A;
+    c[1] = ((A + 2.0f) * x - (A + 3.0f)) * x * x + 1.0f;
+    c[2] = ((A + 2.0f) * (1.0f - x) - (A + 3.0f)) * (1.0f - x) * (1.0f - x) + 1.0f;
+    c[3] = 1.0f - c[0] - c[1] - c[2];
+}
+
+__kernel void resizeCubic(__global const uchar * srcptr, int src_step, int src_offset, int src_rows, int src_cols,
+                          __global uchar * dstptr, int dst_step, int dst_offset, int dst_rows, int dst_cols,
+                          float ifx, float ify)
+{
+    int dx = get_global_id(0);
+    int dy = get_global_id(1);
+
+    if (dx < dst_cols && dy < dst_rows)
+    {
+        // 1. Map destination pixel center to source coordinates
+        float sx = (dx + 0.5f) * ifx - 0.5f;
+        float sy = (dy + 0.5f) * ify - 0.5f;
+        int ix = (int)floor(sx);
+        int iy = (int)floor(sy);
+        float u = sx - ix;
+        float v = sy - iy;
+
+        // 2. Compute 4 horizontal & 4 vertical cubic weights (A = -0.75)
+        float wx[4], wy[4];
+        cubic_coeffs(u, wx);
+        cubic_coeffs(v, wy);
+
+        // 3. Clamp 4x4 neighbor coordinates to valid image bounds
+        int x0 = clamp(ix - 1, 0, src_cols - 1);
+        int x1 = clamp(ix,     0, src_cols - 1);
+        int x2 = clamp(ix + 1, 0, src_cols - 1);
+        int x3 = clamp(ix + 2, 0, src_cols - 1);
+
+        int y0 = clamp(iy - 1, 0, src_rows - 1);
+        int y1 = clamp(iy,     0, src_rows - 1);
+        int y2 = clamp(iy + 1, 0, src_rows - 1);
+        int y3 = clamp(iy + 2, 0, src_rows - 1);
+
+        int ys[4] = { y0, y1, y2, y3 };
+
+        // 4. Two-step 4x4 blend (plain 32-bit int math — avoids 24-bit mad24 overflow at 4K!)
+        WT val = (WT)(0.0f);
+        for (int r = 0; r < 4; r++)
+        {
+            int row_ofs = ys[r] * src_step + src_offset;
+            WT row_val = CONVERT_TO_WT(loadpix(srcptr + row_ofs + x0 * TSIZE)) * wx[0]
+                       + CONVERT_TO_WT(loadpix(srcptr + row_ofs + x1 * TSIZE)) * wx[1]
+                       + CONVERT_TO_WT(loadpix(srcptr + row_ofs + x2 * TSIZE)) * wx[2]
+                       + CONVERT_TO_WT(loadpix(srcptr + row_ofs + x3 * TSIZE)) * wx[3];
+            val += row_val * wy[r];
+        }
+
+        // 5. Round/clamp (integer depths) or keep float (CV_32F), then store
+#if SRC_DEPTH <= 4
+        T uval = CONVERT_TO_DT(rint(val));
+#else
+        T uval = CONVERT_TO_DT(val);
+#endif
+        storepix(uval, dstptr + dy * dst_step + dx * TSIZE + dst_offset);
+    }
+}
 #elif defined INTER_NEAREST
 
 __kernel void resizeNN(__global const uchar * srcptr, int src_step, int src_offset, int src_rows, int src_cols,
