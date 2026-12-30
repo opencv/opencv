@@ -44,6 +44,7 @@
 
 #include <opencv2/dnn/dnn.hpp>
 #include <opencv2/core/cvdef.h>  // CV_MAX_DIM
+#include <climits>
 #include <iostream>
 #include <ostream>
 #include <sstream>
@@ -148,7 +149,26 @@ MatShape shape(InputArray input)
 }
 #endif
 
-namespace {inline bool is_neg(int i) { return i < 0; }}
+namespace {
+inline bool is_neg(int i) { return i < 0; }
+
+// Bounding each step by |INT_MIN|, not INT_MAX, keeps INT_MIN a valid result and
+// the product order-independent; |elems| <= 2^31 makes the int64 multiply safe.
+static inline int totalImpl(const int* dims, int start, int end)
+{
+    const int64 maxAbs = -(int64)INT_MIN;
+    int64 elems = 1;
+    for (int i = start; i < end; i++)
+    {
+        elems *= dims[i];
+        if (elems < -maxAbs || elems > maxAbs)
+            CV_Error(Error::StsOutOfRange, "DNN/shape: element count does not fit into int");
+    }
+    if (elems > INT_MAX)
+        CV_Error(Error::StsOutOfRange, "DNN/shape: element count does not fit into int");
+    return (int)elems;
+}
+}  // namespace
 
 static inline MatShape shape(int a0, int a1=-1, int a2=-1, int a3=-1)
 {
@@ -172,12 +192,14 @@ static inline int total(const MatShape& shape, int start = -1, int end = -1)
     CV_CheckLE(start, end, "");
     CV_CheckLE(end, dims, "");
 
-    int elems = 1;
+    // Scanning first keeps a zero product exact whatever the other factors overflow to.
     for (int i = start; i < end; i++)
     {
-        elems *= shape[i];
+        if (shape[i] == 0)
+            return 0;
     }
-    return elems;
+
+    return totalImpl(shape.data(), start, end);
 }
 
 // TODO: rename to countDimsElements()
@@ -195,12 +217,8 @@ static inline int total(const Mat& mat, int start = -1, int end = -1)
     CV_CheckLE(start, end, "");
     CV_CheckLE(end, dims, "");
 
-    int elems = 1;
-    for (int i = start; i < end; i++)
-    {
-        elems *= mat.size[i];
-    }
-    return elems;
+    // mat.empty() already returned for a zero-sized Mat, so no zero scan here.
+    return totalImpl(mat.size.p, start, end);
 }
 
 static inline MatShape concat(const MatShape& a, const MatShape& b)
