@@ -382,7 +382,8 @@ public:
 
     /**
      * @brief return the value of power function with index \f$x\f$.
-     * \f[q^x = ||q||(cos(x\theta) + \boldsymbol{u}sin(x\theta))).\f]
+     * \f[q^x = \|q\|^x(\cos(x\theta) + \boldsymbol{u}\sin(x\theta)).\f]
+     * For a negative real quaternion, the imaginary axis is chosen to be \f$\boldsymbol{i}\f$.
      * @param q a quaternion.
      * @param x index of exponentiation.
      * @param assumeUnit if QUAT_ASSUME_UNIT, quaternion q assume to be a unit quaternion and this function will save some computations.
@@ -405,7 +406,8 @@ public:
 
     /**
      * @brief return the value of power function with index \f$x\f$.
-     * \f[q^x = ||q||(\cos(x\theta) + \boldsymbol{u}\sin(x\theta))).\f]
+     * \f[q^x = \|q\|^x(\cos(x\theta) + \boldsymbol{u}\sin(x\theta)).\f]
+     * For a negative real quaternion, the imaginary axis is chosen to be \f$\boldsymbol{i}\f$.
      * @param x index of exponentiation.
      * @param assumeUnit if QUAT_ASSUME_UNIT, this quaternion assume to be a unit quaternion and this function will save some computations.
      *

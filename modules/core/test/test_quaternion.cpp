@@ -219,6 +219,46 @@ TEST(Core_Quat, smallVectorTrigonometric64f)
     testSmallVectorTrigonometric<double>();
 }
 
+template <typename T>
+void testRealQuaternionPowers()
+{
+    const T tol = 8 * std::numeric_limits<T>::epsilon();
+    const Quat<T> real(4, 0, 0, 0);
+    EXPECT_EQ(real.sqrt(), Quat<T>(2, 0, 0, 0));
+    EXPECT_EQ(real.power(0), Quat<T>(1, 0, 0, 0));
+    EXPECT_EQ(real.power(-1), Quat<T>(T(0.25), 0, 0, 0));
+    EXPECT_EQ(Quat<T>(-1, 0, 0, 0).power(2, QUAT_ASSUME_UNIT), Quat<T>(1, 0, 0, 0));
+    EXPECT_EQ(Quat<T>(-4, 0, 0, 0).sqrt(), Quat<T>(0, 2, 0, 0));
+    EXPECT_EQ(Quat<T>().sqrt(), Quat<T>());
+    EXPECT_NEAR(real.asinh().w, std::asinh(real.w), tol);
+    EXPECT_NEAR(real.acosh().w, std::acosh(real.w), tol);
+
+    // The square root must preserve the vector direction even when its
+    // magnitude is too small to affect the rounded quaternion norm.
+    const T v = T(1e-8);
+    const Quat<T> q(4, 0, v, -v);
+    const Quat<T> root = q.sqrt();
+    EXPECT_NEAR(root.w, T(2), tol);
+    EXPECT_NEAR(root.y, v / 4, tol * v);
+    EXPECT_NEAR(root.z, -v / 4, tol * v);
+    const Quat<T> negative(-4, 0, -v, 0);
+    EXPECT_NEAR(negative.sqrt().y, T(-2), tol);
+    const Quat<T> squared = negative * negative;
+    const Quat<T> cubed = squared * negative;
+    EXPECT_NEAR(negative.power(2).y, squared.y, tol * std::abs(squared.y));
+    EXPECT_NEAR(negative.power(3).y, cubed.y, tol * std::abs(cubed.y));
+}
+
+TEST(Core_Quat, realPowers32f)
+{
+    testRealQuaternionPowers<float>();
+}
+
+TEST(Core_Quat, realPowers64f)
+{
+    testRealQuaternionPowers<double>();
+}
+
 TEST_F(QuatTest, test_operator)
 {
     Quatd minusQ{-1, -2, -3, -4};
