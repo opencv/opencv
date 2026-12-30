@@ -1524,6 +1524,39 @@ INSTANTIATE_TEST_CASE_P(/*nothing*/, Layer_Reduce_Test, Combine(
     Values(0, 1))
 );
 
+TEST(Layer_Reduce, RejectInvalidInput)
+{
+    const MatShape valid({2, 3}), scalar = MatShape::scalar();
+    std::vector<MatShape> outShapes, tempShapes;
+    std::vector<dnn::MatType> outTypes, tempTypes;
+
+    for (const std::vector<int>& axes : std::vector<std::vector<int> >{{}, {0}})
+    {
+        SCOPED_TRACE(axes.empty() ? "no axes" : "axis 0");
+        LayerParams lp;
+        lp.set("reduce", "max");
+        lp.set("axes", DictValue::arrayInt(axes.data(), (int)axes.size()));
+        Ptr<Layer> layer = ReduceLayer::create(lp);
+
+        for (const MatShape& empty : {MatShape({0, 3}), MatShape({2, 0}), MatShape()})
+            CV_TEST_EXPECT_EXCEPTION_MESSAGE(layer->getMemoryShapes({empty}, 1, outShapes, tempShapes), "input without elements is not supported");
+
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(layer->getMemoryShapes({}, 1, outShapes, tempShapes), "exactly one input is expected");
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(layer->getMemoryShapes({valid, valid}, 1, outShapes, tempShapes), "exactly one input is expected");
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(layer->getTypes({}, 1, 0, outTypes, tempTypes), "exactly one input is expected");
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(layer->getTypes({CV_32F, CV_32F}, 1, 0, outTypes, tempTypes), "exactly one input is expected");
+
+        if (axes.empty())
+        {
+            layer->getMemoryShapes({scalar}, 1, outShapes, tempShapes);
+            ASSERT_EQ(outShapes.size(), (size_t)1);
+            EXPECT_TRUE(outShapes[0].isScalar());
+        }
+        else
+            CV_TEST_EXPECT_EXCEPTION_MESSAGE(layer->getMemoryShapes({scalar}, 1, outShapes, tempShapes), "scalar input has no axes to reduce");
+    }
+}
+
 
 typedef testing::TestWithParam<tuple<std::vector<int>>> Layer_Permute_Test;
 TEST_P(Layer_Permute_Test, Accuracy_01D)
