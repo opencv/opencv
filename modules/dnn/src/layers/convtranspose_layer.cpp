@@ -37,6 +37,7 @@ public:
         // ONNX output_shape (spatial only); fixes the output, paddings derived from it.
         explicit_out_shape = params.getVector<int>("output_shape_spatial");
         ngroups = params.get<int>("group", 1);
+        CV_CheckGT(ngroups, 0, "ConvTranspose group must be greater than 0");
     }
 
     void applyExplicitOutShape(MatShape& outshape) const
@@ -463,6 +464,9 @@ public:
         CV_Assert(ninputs >= 1);
 
         MatShape wshape = ninputs > 1 ? inpshapes[1] : wshape0;
+        CV_CheckGT((int)wshape.size(), 1, "ConvTranspose weights must have at least 2 dimensions");
+        if (wshape[0] > 0)
+            CV_CheckEQ(wshape[0] % ngroups, 0, "ConvTranspose group must divide input channels");
         outshapes.assign(1, deconvInferShape(inpshapes[0], wshape, emptyKernelShape,
                                              ngroups, strides, dilations,
                                              pads, adjust_pads, auto_pad));
