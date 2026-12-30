@@ -1045,6 +1045,118 @@ TEST_P(Test_Caffe_layers, layer_prelu_fc)
     testLayerUsingCaffeModels("layer_prelu_fc", true, false, l1, lInf);
 }
 
+static Ptr<Layer> makePReLULayer(const Mat& scale)
+{
+    LayerParams params;
+    params.name = "prelu"; params.type = "PReLU";
+    params.blobs.push_back(scale);
+    return ChannelsPReLULayer::create(params);
+}
+
+static Mat makeVaryingSlope(const MatShape& slopeShape)
+{
+    Mat scale(slopeShape, CV_32F);
+    for (int i = 0; i < (int)scale.total(); ++i)
+        scale.ptr<float>()[i] = 0.05f * (float)(i + 1);
+    return scale;
+}
+
+TEST(Layer_Test_PReLU, ValidatesScaleBlob)
+{
+    LayerParams params;
+    EXPECT_THROW(ChannelsPReLULayer::create(params), cv::Exception);
+    params.blobs.assign(2, Mat(1, 1, CV_32F, Scalar(0.25f)));
+    EXPECT_THROW(ChannelsPReLULayer::create(params), cv::Exception);
+    std::vector<int8_t> oneS8(1, 1);
+    std::vector<hfloat> oneF16(1, hfloat(0.25f));
+    const struct { Mat scale; const char* error; } cases[] = {
+        {Mat(), "scale blob must not be empty"},
+        {Mat(0, 4, CV_32F), "scale blob must not be empty"},
+        {Mat(1, 1, CV_8S, oneS8.data()), "scale blob must have type CV_32F"},
+        {Mat(1, 1, CV_16F, oneF16.data()), "scale blob must have type CV_32F"},
+        {Mat(1, 1, CV_32FC3, Scalar::all(0.25f)), "scale blob must have type CV_32F"},
+        {Mat(4, 4, CV_32F, Scalar(0.25f))(Rect(0, 0, 2, 2)), "scale blob must be continuous"},
+        {makeVaryingSlope({4, 4})(Rect(0, 0, 2, 2)), "scale blob must be continuous"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i)
+    {
+        SCOPED_TRACE(cv::format("case %d", (int)i));
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(makePReLULayer(cases[i].scale), cases[i].error);
+    }
+}
+
+TEST(Layer_Test_PReLU, UniformAndSpatialSlopes)
+{
+    for (const MatShape& s : {MatShape{1, 3, 1, 1}, MatShape{2, 3, 4}})
+    {
+        SCOPED_TRACE(toString(s, "uniform slope"));
+        const Ptr<Layer> layer = makePReLULayer(Mat(s, CV_32F, Scalar(0.25f)));
+        EXPECT_FALSE(layer.dynamicCast<ReLULayer>().empty());
+        std::vector<Mat> in{Mat(MatShape{2, 2, 3, 4}, CV_32F, Scalar(-2.f))}, out;
+        runLayer(layer, in, out);
+        normAssert(Mat(MatShape{2, 2, 3, 4}, CV_32F, Scalar(-0.5f)), out[0], "", 1e-6, 1e-6);
+    }
+    Mat chanScale(MatShape{1, 3, 1, 1}, CV_32F, Scalar(0.25f));
+    chanScale.ptr<float>()[2] = 0.5f;
+    EXPECT_TRUE(makePReLULayer(chanScale).dynamicCast<ReLULayer>().empty());
+    const struct { Mat scale; MatShape inpShape; int planeSize; bool channelwise; } controls[] = {
+        {chanScale, {2, 3, 2, 2}, 4, true},
+        {makeVaryingSlope({2, 3, 4}), {3, 2, 3, 4}, 12, false},
+    };
+    for (const auto& c : controls)
+    {
+        SCOPED_TRACE(toString(c.inpShape, c.channelwise ? "channelwise input" : "spatial input"));
+        Mat inp(c.inpShape, CV_32F), ref(c.inpShape, CV_32F);
+        const int sampleSize = (int)(inp.total() / c.inpShape[0]);
+        for (int i = 0; i < (int)inp.total(); ++i)
+        {
+            const float v = 0.125f * (float)(i % 11 - 7);
+            const float s = c.scale.ptr<float>()[c.channelwise ? (i / c.planeSize) % c.inpShape[1] : i % sampleSize];
+            inp.ptr<float>()[i] = v;
+            ref.ptr<float>()[i] = v >= 0.f ? v : s * v;
+        }
+        std::vector<Mat> in{inp}, out;
+        runLayer(makePReLULayer(c.scale), in, out);
+        ASSERT_EQ(shape(ref), shape(out[0]));
+        normAssert(ref, out[0], "", 1e-5, 1e-5);
+    }
+}
+
+TEST(Layer_Test_PReLU, RejectsInvalidForwardInputs)
+{
+    const struct { MatShape scaleShape, inputShape; const char* error; } cases[] = {
+        {{1, 3, 1, 1}, {1, 2, 2, 2}, "slope count must match"},
+        {{1, 3, 1, 1}, {1, 4, 2, 2}, "slope count must match"},
+        {{2, 3}, {1, 2, 2, 2}, "must hold exactly one"},
+        {{2, 3, 4}, {2, 2, 3, 5}, "must hold exactly one"},
+        {{2, 2, 3, 4}, {2, 2, 3, 4}, "must hold exactly one"},
+        {{3, 2, 3}, {3, 2, 3}, "must hold exactly one"},
+    };
+    for (const auto& c : cases)
+    {
+        SCOPED_TRACE(toString(c.scaleShape, "slope") + " " + toString(c.inputShape, "input"));
+        std::vector<Mat> in{Mat(c.inputShape, CV_32F, Scalar(-1.f))}, out;
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(runLayer(makePReLULayer(makeVaryingSlope(c.scaleShape)), in, out), c.error);
+    }
+    const Ptr<Layer> chanLayer = makePReLULayer(makeVaryingSlope({3}));
+    const Mat inp(MatShape{1, 3, 2, 2}, CV_32F, Scalar(-1.f));
+    std::vector<Mat> in1{inp}, in2{inp, inp}, out1{inp.clone()}, out2{inp.clone(), inp.clone()}, internals;
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(chanLayer->forward(in1, out2, internals), "number of inputs and outputs must match");
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(chanLayer->forward(in2, out1, internals), "number of inputs and outputs must match");
+    EXPECT_NO_THROW(chanLayer->forward(in2, out2, internals));
+    const Mat badInp(MatShape{1, 2, 2, 2}, CV_32F, Scalar(-1.f));
+    std::vector<Mat> inBad2{inp, badInp}, outBad2{inp.clone(), badInp.clone()};
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(chanLayer->forward(inBad2, outBad2, internals), "slope count must match");
+    const Ptr<Layer> emptyInputLayers[] = {chanLayer, makePReLULayer(makeVaryingSlope({2, 2, 2}))};
+    for (size_t i = 0; i < sizeof(emptyInputLayers) / sizeof(emptyInputLayers[0]); ++i)
+        for (const MatShape& es : {MatShape{1, 0, 2, 2}, MatShape{1, 3, 0, 2}})
+        {
+            SCOPED_TRACE(toString(es, i == 0 ? "channel slope, input" : "spatial slope, input"));
+            std::vector<Mat> eIn{Mat(es, CV_32F)}, eOut{Mat(es, CV_32F)};
+            EXPECT_NO_THROW(emptyInputLayers[i]->forward(eIn, eOut, internals));
+        }
+}
+
 TEST_P(Test_Caffe_layers, Reshape_Split_Slice)
 {
 #if defined(INF_ENGINE_RELEASE) && INF_ENGINE_VER_MAJOR_LT(2023000000)
