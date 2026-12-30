@@ -40,6 +40,7 @@
 //M*/
 
 #include "test_precomp.hpp"
+#include <limits>
 #include <opencv2/core/ocl.hpp>
 #include <opencv2/core/fast_math.hpp>
 #include <opencv2/core/parallel/parallel_backend.hpp>
@@ -4383,6 +4384,42 @@ TEST(Layer_If, subgraph_name_scoping)
         } else {
             EXPECT_FLOAT_EQ(brP[0], 100.f);
             EXPECT_FLOAT_EQ(brP[1], 200.f);
+        }
+    }
+}
+
+TEST(Layer_MaxPool, minimum_values_with_indices)
+{
+    LayerParams params;
+    const int spatial[] = {2, 2};
+    params.set("kernel_size", DictValue::arrayInt(spatial, 2));
+    params.set("stride", DictValue::arrayInt(spatial, 2));
+    Ptr<Layer> layer = MaxPoolLayer::create(params);
+    layer->outputs.resize(2);
+
+    const int inputSize[] = {1, 1, 4, 5};
+    const int types[] = {CV_8U, CV_8S, CV_32F, CV_64F, CV_32F, CV_64F};
+    const double negInf = -std::numeric_limits<double>::infinity();
+    const double values[] = {0, -128, std::numeric_limits<float>::lowest(),
+                             std::numeric_limits<double>::lowest(), negInf, negInf};
+    const int64_t expected[] = {0, 2, 10, 12};
+    for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); ++i)
+    {
+        SCOPED_TRACE(i);
+        std::vector<Mat> inputs{Mat(4, inputSize, types[i], Scalar(values[i]))};
+        std::vector<Mat> outputs(2), internals;
+        layer->forward(inputs, outputs, internals);
+
+        ASSERT_EQ(4u, outputs[0].total());
+        ASSERT_EQ(4u, outputs[1].total());
+        ASSERT_EQ(types[i], outputs[0].type());
+        ASSERT_EQ(CV_64S, outputs[1].type());
+        Mat asDouble;
+        outputs[0].convertTo(asDouble, CV_64F);
+        for (size_t j = 0; j < 4; ++j)
+        {
+            EXPECT_EQ(values[i], asDouble.ptr<double>()[j]);
+            EXPECT_EQ(expected[j], outputs[1].ptr<int64_t>()[j]);
         }
     }
 }
