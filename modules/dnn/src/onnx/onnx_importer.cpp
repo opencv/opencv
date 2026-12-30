@@ -2589,22 +2589,42 @@ void ONNXImporter::parseCast(LayerParams& layerParams, const opencv_onnx::NodePr
 
 void ONNXImporter::parseConstantFill(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
 {
+    CV_CheckEQ(node_proto.input_size(), 1, "DNN/ONNX: ConstantFill/ConstantOfShape requires 1 input");
+    CV_CheckEQ(node_proto.output_size(), 1, "DNN/ONNX: ConstantFill/ConstantOfShape requires 1 output");
+
     int depth = CV_32F;
     float fill_value;
     if (!layerParams.blobs.empty())
     {
         CV_Assert(!layerParams.has("value"));
+        CV_CheckEQ(layerParams.blobs.size(), (size_t)1,
+                   "DNN/ONNX: ConstantFill/ConstantOfShape expects a single value tensor");
+        CV_CheckEQ(layerParams.blobs[0].total(), (size_t)1,
+                   "DNN/ONNX: ConstantFill/ConstantOfShape value tensor must have 1 element");
         depth = layerParams.blobs[0].depth();
         Mat floats;
         layerParams.blobs[0].convertTo(floats, CV_32F);
-        fill_value = floats.at<float>(0, 0);
+        fill_value = *floats.ptr<float>();
     }
     else
-        fill_value = layerParams.get("value", 0);
+        fill_value = layerParams.get<float>("value", 0.f);
 
     MatShape inpShape = getBlob(node_proto, 0);
-    for (int i = 0; i < inpShape.size(); i++)
-        CV_CheckGT(inpShape[i], 0, "");
+    if (inpShape.empty())
+        CV_Error(Error::StsNotImplemented,
+                 "DNN/ONNX: ConstantFill/ConstantOfShape scalar output (empty shape tensor) is unsupported in this importer path");
+
+    // Mat::create() does not detect a byte size that overflows a 64-bit size_t.
+    const size_t maxBytes = static_cast<size_t>(std::numeric_limits<ptrdiff_t>::max());
+    size_t totalBytes = CV_ELEM_SIZE(depth);
+    for (size_t i = 0; i < inpShape.size(); i++)
+    {
+        CV_CheckGT(inpShape[i], 0, "DNN/ONNX: ConstantFill/ConstantOfShape supports only positive shape dimensions");
+        if (static_cast<size_t>(inpShape[i]) > maxBytes / totalBytes)
+            CV_Error(Error::StsOutOfRange,
+                     "DNN/ONNX: ConstantFill/ConstantOfShape output tensor size overflows addressable memory");
+        totalBytes *= static_cast<size_t>(inpShape[i]);
+    }
     Mat tensor(inpShape.size(), &inpShape[0], depth, Scalar(fill_value));
     addConstant(node_proto.output(0), tensor);
 }
