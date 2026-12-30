@@ -212,6 +212,7 @@ TEST(RGBD_DepthTo3dMisc, maskPathDouble)
     refDepthTo3d<double>(depth, K, ref);
     ASSERT_EQ(CV_64FC4, points3d.type());
     ASSERT_EQ(Size(2, 1), points3d.size());
+    ASSERT_TRUE(cv::checkRange(points3d));
     EXPECT_LE(cvtest::norm(ref.at<Vec4d>(0, 2), points3d.at<Vec4d>(0), NORM_INF), 1e-15);
     EXPECT_LE(cvtest::norm(ref.at<Vec4d>(1, 0), points3d.at<Vec4d>(1), NORM_INF), 1e-15);
 }
