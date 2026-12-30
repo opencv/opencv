@@ -39,6 +39,70 @@ struct InstanceNormAffineFusion
         return op_idx >= 0 ? dynamic_cast<_LayerType*>(newprog.at(op_idx).get()) : 0;
     }
 
+    // An operand can be reused as a per-channel affine only if broadcasting it against
+    // @p outShape selects the channel axis (axis 1) and leaves every other axis untouched.
+    static bool isChannelAffine(const Mat& operand, const MatShape& outShape, int channels)
+    {
+        if (operand.empty() || operand.type() != CV_32F || channels <= 0 ||
+            operand.total() != (size_t)channels)
+            return false;
+        if (outShape.dims < 2 || operand.dims > outShape.dims || outShape[1] != channels)
+            return false;
+        int shift = outShape.dims - operand.dims;
+        for (int d = 0; d < operand.dims; d++)
+            if (d + shift == 1 ? operand.size[d] != channels : operand.size[d] != 1)
+                return false;
+        return true;
+    }
+
+    bool getAffineOutShape(const Reshape2Layer* reshape2_lyr, Arg add_out, MatShape& out) const
+    {
+        auto declared = [&](Arg a) -> bool {
+            if (a.idx <= 0)
+                return false;
+            auto it = netimpl->declaredShapes.find(a.idx);
+            if (it == netimpl->declaredShapes.end() || it->second.dims <= 0)
+                return false;
+            out = it->second;
+            return true;
+        };
+        if (reshape2_lyr->outputs.size() == 1 && declared(reshape2_lyr->outputs[0]))
+            return true;
+        MatShape spec = reshape2_lyr->newShapeDesc;
+        if (spec.dims < 0 && reshape2_lyr->inputs.size() >= 2 &&
+            netimpl->isConstArg(reshape2_lyr->inputs[1])) {
+            const Mat& t = netimpl->argTensor(reshape2_lyr->inputs[1]);
+            if (!t.empty() && t.isContinuous() && (t.type() == CV_32S || t.type() == CV_64S))
+                spec = tensorToShape(t);
+        }
+        if (spec.dims > 0) {
+            bool all_pos = true;
+            for (int d = 0; d < spec.dims; d++)
+                if (spec[d] <= 0) { all_pos = false; break; }
+            if (all_pos) {
+                out = spec;
+                return true;
+            }
+        }
+        return declared(add_out);
+    }
+
+    bool canFuseAffine(const Reshape2Layer* reshape2_lyr,
+                       Arg mul_scale_arg, Arg add_bias_arg,
+                       const std::vector<Arg>& outArgs) const
+    {
+        Mat mul_scale_mat = netimpl->argTensor(mul_scale_arg);
+        Mat add_bias_mat = netimpl->argTensor(add_bias_arg);
+        size_t channel_total = mul_scale_mat.total();
+        int channels = channel_total > 0 && channel_total <= (size_t)INT_MAX
+                       ? (int)channel_total : 0;
+        MatShape outShape;
+        return !outArgs.empty() &&
+               getAffineOutShape(reshape2_lyr, outArgs[0], outShape) &&
+               isChannelAffine(mul_scale_mat, outShape, channels) &&
+               isChannelAffine(add_bias_mat, outShape, channels);
+    }
+
     bool fuseGraph(Ptr<Graph>& graph)
     {
         vector<Arg> removed_args;
@@ -126,7 +190,9 @@ struct InstanceNormAffineFusion
                                                 all_ones = (std::abs(sp[k] - 1.f) < 1e-6f);
                                             for (size_t k = 0; k < in_bias.total() && all_zeros; k++)
                                                 all_zeros = (std::abs(bp[k]) < 1e-6f);
-                                            if (all_ones && all_zeros) {
+                                            if (all_ones && all_zeros &&
+                                                canFuseAffine(reshape2_lyr, mul_scale_arg,
+                                                              add_bias_arg, outputs)) {
                                                 Arg orig_inp = reshape1_lyr->inputs[0];
                                                 Mat mul_scale_mat = netimpl->argTensor(mul_scale_arg);
                                                 if (in_scale.total() == mul_scale_mat.total()) {
