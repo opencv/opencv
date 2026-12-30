@@ -2506,15 +2506,22 @@ void ONNXImporter::parsePad(LayerParams& layerParams, const opencv_onnx::NodePro
     {
         // Paddings are in order begin0, begin1, .. beginN, end0, end1, ..., endN.
         // We need to shuffle it to begin0, end0, begin1, end1, ...
-        Mat paddings = getBlob(node_proto, 1).reshape(1, 2);
-        paddings = paddings.t();
+        const Mat pads = getBlob(node_proto, 1);
+        CV_CheckTypeEQ(pads.type(), CV_32SC1, "DNN/ONNX: Pad 'pads' tensor must be CV_32SC1");
+        Mat paddings = pads.reshape(1, 2).t();
         layerParams.set("paddings", DictValue::arrayInt(paddings.ptr<int>(), paddings.total()));
 
         // check for non-null constant_value
         if (node_proto.input_size() == 3 && !node_proto.input(2).empty())
         {
             Mat value = getBlob(node_proto, 2);
-            float padValue = (depth == CV_8S) ? (float)value.ptr<int8_t>()[0] : value.ptr<float>()[0];
+            float padValue;
+            if (depth == CV_8S)
+                padValue = getScalarFromMat<int8_t>(value);
+            else if (value.type() == CV_32SC1)
+                padValue = static_cast<float>(getScalarFromMat<int>(value));
+            else
+                padValue = getScalarFromMat<float>(value);
             layerParams.set("value", padValue);
         }
     }

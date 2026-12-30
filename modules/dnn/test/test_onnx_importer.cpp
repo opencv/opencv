@@ -3528,6 +3528,58 @@ TEST_P(Test_ONNX_layers, RandomNormalLike_complex)
     EXPECT_EQ(countNonZero(out != out2), 0);
 }
 
+// OpenCV 5.x imports Pad through ONNXImporter2. Keep these tests on the 4.x ONNXImporter::parsePad path.
+#if CV_VERSION_MAJOR < 5
+TEST(Test_ONNX_Importer, PadValidInputs)
+{
+    const struct {
+        const char* model;
+        float fill;
+    } cases[] = {
+        {"models/pad_valid_float_const.onnx", 7.5f},
+        {"models/pad_valid_int64_const.onnx", -3.f},
+        {"models/pad_valid_int8_const.onnx", 12.f},
+    };
+
+    int inpDims[] = {1, 1, 2, 2}, refDims[] = {1, 1, 3, 3};
+    float inpData[] = {1, 2, 3, 4};
+    for (const auto& tc : cases)
+    {
+        SCOPED_TRACE(tc.model);
+        // The models pad one row at the top and one column at the right.
+        const float v = tc.fill;
+        float refData[] = {v, v, v, 1, 2, v, 3, 4, v};
+
+        Net net = readNetFromONNX(_tf(tc.model));
+        net.setPreferableBackend(DNN_BACKEND_OPENCV);
+        net.setPreferableTarget(DNN_TARGET_CPU);
+        net.setInput(Mat(4, inpDims, CV_32F, inpData));
+        normAssert(Mat(4, refDims, CV_32F, refData), net.forward());
+    }
+}
+
+TEST(Test_ONNX_Importer, PadInvalidInputs)
+{
+    const struct {
+        const char* model;
+        const char* reason;
+    } cases[] = {
+        {"models/pad_invalid_pads_type_int8.onnx", "Pad 'pads' tensor must be CV_32SC1"},
+        {"models/pad_invalid_const_empty.onnx", "m.total() == 1"},
+        {"models/pad_invalid_const_int8_on_float.onnx", "scalar Mat type mismatch"},
+        {"models/pad_invalid_const_int32_multi_elem.onnx", "m.total() == 1"},
+        {"models/pad_invalid_int8_const_empty.onnx", "m.total() == 1"},
+        {"models/pad_invalid_int8_const_float_type.onnx", "scalar Mat type mismatch"},
+    };
+
+    for (const auto& tc : cases)
+    {
+        SCOPED_TRACE(tc.model);
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(readNetFromONNX(_tf(tc.model)), tc.reason);
+    }
+}
+#endif
+
 // OpenCV 5.x imports these nodes through ONNXImporter2, which has a separate
 // Concat implementation. Keep these focused tests on the 4.x folded path.
 #if CV_VERSION_MAJOR < 5
