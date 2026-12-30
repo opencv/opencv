@@ -243,6 +243,44 @@ TEST(Layer_SDPA, empty_query)
     EXPECT_EQ(MatShape({1, 0, 8}), shape(outputs[0]));
 }
 
+// HammingWindow-29 gives the coefficients as the alpha and beta attributes. Without them the layer
+// keeps the HammingWindow-17 coefficients 25/46 and 21/46, so that case leaves them unset to check
+// the default. N = 10 covers both the SIMD loop and the scalar tail.
+typedef testing::TestWithParam<tuple<int, int, Vec2d> > Layer_Test_HammingWindow;
+TEST_P(Layer_Test_HammingWindow, alpha_beta)
+{
+    const int periodic = get<0>(GetParam());
+    const int outputType = get<1>(GetParam());  // ONNX data type
+    const double alpha = get<2>(GetParam())[0], beta = get<2>(GetParam())[1];
+    const bool isDefault = alpha == 25.0 / 46.0 && beta == 21.0 / 46.0;
+    const int N = 10;
+    const double D = periodic ? N : N - 1;
+
+    LayerParams lp;
+    lp.set("periodic", periodic);
+    lp.set("output_type", outputType);
+    if (!isDefault)
+    {
+        lp.set("alpha", alpha);
+        lp.set("beta", beta);
+    }
+    Ptr<Layer> layer = LayerFactory::createLayerInstance("HammingWindow", lp);
+    std::vector<Mat> inputs{Mat(std::vector<int>{1}, CV_64S, Scalar(N))}, outputs, internals;
+    layer->forward(inputs, outputs, internals);
+    ASSERT_EQ(1u, outputs.size());
+    Mat out;
+    outputs[0].convertTo(out, CV_64F);
+    ASSERT_EQ(N, (int)out.total());
+    for (int n = 0; n < N; n++)
+        EXPECT_NEAR(alpha - beta * std::cos(2.0 * CV_PI * n / D), out.at<double>(n), 1e-6) << "n = " << n;
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_HammingWindow, Combine(
+    Values(0, 1),   // periodic
+    Values(1, 11),  // ONNX FLOAT and DOUBLE
+    Values(Vec2d(25.0 / 46.0, 21.0 / 46.0), Vec2d(0.5, 0.5), Vec2d(0.54, 0.46))
+));
+
 // QuantizeLinear requires exactly one output, which the shared runLayer() does not request.
 static Mat runQuantizeLinear(LayerParams& lp, std::vector<Mat>& inputs)
 {

@@ -18,7 +18,7 @@ namespace dnn {
       - HannWindow:     https://onnx.ai/onnx/operators/onnx__HannWindow.html
       - HammingWindow:  https://onnx.ai/onnx/operators/onnx__HammingWindow.html
 
-    Supported opsets: 17
+    Supported opsets: 17, and 29 for HammingWindow (alpha and beta attributes)
 */
 
 enum class WindowKind
@@ -217,15 +217,15 @@ static void HannWindowFill(Mat& out, int N, double N1, bool useDouble)
 }
 
 template<typename T>
-static void HammingWindowFill(Mat& out, int N, double N1, bool useDouble)
+static void HammingWindowFill(Mat& out, int N, double N1, bool useDouble, double alpha_, double beta_)
 {
     CV_Assert(out.dims == 1);
     CV_Assert((int)out.total() == N);
 
     if (useDouble)
     {
-        const double alpha = 25.0 / 46.0;
-        const double beta = 1.0 - alpha;
+        const double alpha = alpha_;
+        const double beta = beta_;
         const double pi = CV_PI;
         const double coeff = (2.0 * pi) / N1;
 
@@ -266,8 +266,8 @@ static void HammingWindowFill(Mat& out, int N, double N1, bool useDouble)
     }
     else
     {
-        const float alpha = (float)(25.0 / 46.0);
-        const float beta = 1.0f - alpha;
+        const float alpha = (float)alpha_;
+        const float beta = (float)beta_;
         const float pi = (float)CV_PI;
         const float coeff = (2.0f * pi) / (float)N1;
 
@@ -316,6 +316,8 @@ public:
         : outputType(onnxDataTypeToCV(static_cast<OnnxDataType>(
               params.get<int>("output_type", static_cast<int>(ONNX_FLOAT))))),
           periodic(params.get<int>("periodic", 1)),
+          alpha(params.get<double>("alpha", 25.0 / 46.0)),
+          beta(params.get<double>("beta", 21.0 / 46.0)),
           kind(kind_)
     {
         this->setParamsFrom(params);
@@ -455,10 +457,10 @@ private:
         case WindowKind::Hamming:
             switch (depth)
             {
-            case CV_64F: HammingWindowFill<double>(Y, N, N1, true); break;
-            case CV_32F: HammingWindowFill<float>(Y, N, N1, false); break;
-            case CV_16F: HammingWindowFill<hfloat>(Y, N, N1, false); break;
-            case CV_16BF: HammingWindowFill<bfloat>(Y, N, N1, false); break;
+            case CV_64F: HammingWindowFill<double>(Y, N, N1, true, alpha, beta); break;
+            case CV_32F: HammingWindowFill<float>(Y, N, N1, false, alpha, beta); break;
+            case CV_16F: HammingWindowFill<hfloat>(Y, N, N1, false, alpha, beta); break;
+            case CV_16BF: HammingWindowFill<bfloat>(Y, N, N1, false, alpha, beta); break;
             default:
                 CV_Error(Error::BadDepth, "HammingWindow: unsupported output depth");
             }
@@ -475,6 +477,8 @@ private:
 
     int outputType;
     int periodic;
+    double alpha;  // HammingWindow only
+    double beta;   // HammingWindow only
     WindowKind kind;
 };
 
