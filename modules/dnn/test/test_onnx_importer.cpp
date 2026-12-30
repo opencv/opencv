@@ -29,6 +29,59 @@ static std::string _tf(TString filename, bool required = true)
     return findDataFile(std::string("dnn/onnx/") + filename, required);
 }
 
+TEST(Test_ONNX_importer, qLinearAveragePoolLayout)
+{
+    // Identical input bytes, scale 0.5 and zero point 7 for both input and output.
+    Mat input(MatShape({1, 2, 3, 2}), CV_8U);
+    for (int i = 0; i < 12; ++i)
+        input.ptr<uchar>()[i] = (uchar)(2 * i);
+
+    const struct
+    {
+        const char* model;
+        MatShape outputShape;
+        std::vector<uchar> values;
+    } cases[] = {
+        {"qlinear_avgpool_nhwc", MatShape({1, 1, 2, 2}), {8, 10, 12, 14}},
+        {"qlinear_avgpool_nchw", MatShape({1, 2, 2, 1}), {3, 7, 15, 19}},
+        {"qlinear_avgpool_default", MatShape({1, 2, 2, 1}), {3, 7, 15, 19}},
+        {"qlinear_global_avgpool_nhwc", MatShape({1, 1, 1, 2}), {10, 12}},
+        {"qlinear_global_avgpool_nchw", MatShape({1, 2, 1, 1}), {5, 17}},
+        {"qlinear_global_avgpool_default", MatShape({1, 2, 1, 1}), {5, 17}},
+    };
+    for (const auto& test : cases)
+    {
+        SCOPED_TRACE(test.model);
+        Net net = readNetFromONNX(_tf(std::string("models/") + test.model + ".onnx"), ENGINE_OPENCV);
+        net.setInput(input);
+        Mat output = net.forward();
+        EXPECT_EQ(test.outputShape, output.shape());
+        ASSERT_EQ(CV_8U, output.type());
+        ASSERT_EQ(test.values.size(), output.total());
+        for (size_t i = 0; i < test.values.size(); ++i)
+            EXPECT_EQ(test.values[i], output.ptr<uchar>()[i]);
+    }
+}
+
+TEST(Test_ONNX_importer, qLinearGlobalAveragePoolIntermediateRank)
+{
+    // Identity produces an intermediate without ONNX value_info.
+    for (int rank : {3, 5})
+    {
+        const std::string name = format("qlinear_global_avgpool_channels_last_%dd", rank);
+        Net net = readNetFromONNX(_tf("models/" + name + ".onnx"), ENGINE_OPENCV);
+        Mat input(rank == 3 ? MatShape({1, 6, 2}) : MatShape({1, 1, 2, 3, 2}), CV_8U);
+        for (int i = 0; i < 12; ++i)
+            input.ptr<uchar>()[i] = (uchar)(2 * i);
+        net.setInput(input);
+        Mat output = net.forward();
+        ASSERT_EQ(rank == 3 ? MatShape({1, 1, 2}) : MatShape({1, 1, 1, 1, 2}), output.shape());
+        ASSERT_EQ(CV_8U, output.type());
+        EXPECT_EQ(10, output.ptr<uchar>()[0]);
+        EXPECT_EQ(12, output.ptr<uchar>()[1]);
+    }
+}
+
 TEST(Test_ONNX_importer, lpNormalizationSmallAndZeroSlices)
 {
     const MatShape dims({2, 2, 3});
