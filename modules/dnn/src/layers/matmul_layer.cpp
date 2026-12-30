@@ -145,6 +145,11 @@ class MatMulLayerImpl CV_FINAL : public MatMulLayer {
         MatShape shape_Ap, shape_Bp, common_shape, out_shape;
         matmulShapes(shape_A, shape_B, trans_a, trans_b, shape_Ap, shape_Bp, common_shape, out_shape);
         int N = common_shape.back();
+        // The output has no axis for a 1-D operand, so a transpose flag must not move the vector length there.
+        if (shape_A.size() == 1)
+            CV_CheckEQ(common_shape[common_shape.size() - 2], 1, "DNN/MatMul: can't transpose 1-D input A");
+        if (shape_B.size() == 1)
+            CV_CheckEQ(N, 1, "DNN/MatMul: can't transpose 1-D input B");
 
         // Check if bias is broadcastable
         if (num_inputs == 3) {
