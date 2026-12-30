@@ -27,6 +27,7 @@ class MatMulNBitsLayerImpl CV_FINAL : public MatMulNBitsLayer {
         bits = params.get<int>("bits", 4);
         block_size = params.get<int>("block_size");
 
+        CV_Check(K, K > 0, "DNN/MatMulNBits: K must be positive");
         CV_Check(bits, bits == 4 || bits == 8,
                  "DNN/MatMulNBits: only 4/8-bit weights are supported");
         CV_Check(block_size, block_size > 0 && (block_size * bits) % 8 == 0,
