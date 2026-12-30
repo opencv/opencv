@@ -3193,10 +3193,12 @@ Size resolveDstSize(Size ssize, const ResizeParams& params)
 void resolveScales(Size ssize, Size dsize, const ResizeParams& params,
                    double& inv_scale_x, double& inv_scale_y)
 {
-    const bool fromScale = params.dsize.empty() ||
-        (params.coordMode != ResizeCoord::PIXEL_CENTER && params.fx > 0 && params.fy > 0);
-    inv_scale_x = fromScale ? params.fx : (double)dsize.width /ssize.width;
-    inv_scale_y = fromScale ? params.fy : (double)dsize.height/ssize.height;
+    const bool fromScale_x = params.dsize.empty() ||
+        (params.coordMode != ResizeCoord::PIXEL_CENTER && params.fx > 0);
+    const bool fromScale_y = params.dsize.empty() ||
+        (params.coordMode != ResizeCoord::PIXEL_CENTER && params.fy > 0);
+    inv_scale_x = fromScale_x ? params.fx : (double)dsize.width /ssize.width;
+    inv_scale_y = fromScale_y ? params.fy : (double)dsize.height/ssize.height;
     CV_Assert(inv_scale_x > 0 && inv_scale_y > 0);
 }
 

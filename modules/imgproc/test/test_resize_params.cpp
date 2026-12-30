@@ -78,6 +78,34 @@ TEST(Resize_Params, BackwardCompat)
     }
 }
 
+TEST(Resize_Params, IndependentAxisScales)
+{
+    //Create a source image
+    float pixels[] = {0, 12, 24};
+    Mat srcx(1, 3, CV_32F, pixels);
+    Mat srcy(3, 1, CV_32F, pixels);
+
+    //Define the expected result
+    float expected_pixels[] = {0, 8, 16, 24};
+    Mat expectedx(1, 4, CV_32F, expected_pixels);
+    Mat expectedy(4, 1, CV_32F, expected_pixels);
+
+    //Configure resize params
+    ResizeParams paramsx(Size(4, 1), 1.5, 0, INTER_LINEAR);
+    ResizeParams paramsy(Size(1, 4), 0, 1.5, INTER_LINEAR);
+    paramsx.coordMode = ResizeCoord::ASYMMETRIC;
+    paramsy.coordMode = ResizeCoord::ASYMMETRIC;
+
+    //Perform the resize
+    Mat dstx, dsty;
+    resize(srcx, dstx, paramsx);
+    resize(srcy, dsty, paramsy);
+
+    //Compare actual and expected results
+    EXPECT_LE(cv::norm(dstx, expectedx, NORM_INF), 1e-5);
+    EXPECT_LE(cv::norm(dsty, expectedy, NORM_INF), 1e-5);
+}
+
 TEST(Resize_Params, RejectsInvalidInputs)
 {
     Mat src = makeTestImage(CV_8UC3, Size(64, 64), 1), dst;
@@ -153,11 +181,14 @@ static Size referenceGeometry(const ResizeParams& p, Size ssize, AxisGeom& gx, A
 {
     const Size dsize = p.dsize.empty() ? Size(saturate_cast<int>(ssize.width*p.fx), saturate_cast<int>(ssize.height*p.fy))
                                        : p.dsize;
-    const bool fromScale = p.dsize.empty() || (p.coordMode != ResizeCoord::PIXEL_CENTER && p.fx > 0 && p.fy > 0);
+    const bool fromScale_x = p.dsize.empty() ||
+        (p.coordMode != ResizeCoord::PIXEL_CENTER && p.fx > 0);
+    const bool fromScale_y = p.dsize.empty() ||
+        (p.coordMode != ResizeCoord::PIXEL_CENTER && p.fy > 0);
     gx.inLen = ssize.width;  gx.outLen = dsize.width;
     gy.inLen = ssize.height; gy.outLen = dsize.height;
-    gx.invScale = fromScale ? p.fx : (double)dsize.width/ssize.width;
-    gy.invScale = fromScale ? p.fy : (double)dsize.height/ssize.height;
+    gx.invScale = fromScale_x ? p.fx : (double)dsize.width/ssize.width;
+    gy.invScale = fromScale_y ? p.fy : (double)dsize.height/ssize.height;
     return dsize;
 }
 
