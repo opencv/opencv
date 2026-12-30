@@ -55,6 +55,8 @@ public:
                                  std::vector<MatShape> &internals) const CV_OVERRIDE
     {
         CV_CheckEQ(inputs.size(), 3ull, "ScatterND: require three inputs.");
+        CV_CheckGE(inputs[1].size(), (size_t)1, "ScatterND: indices must have rank >= 1.");
+        CV_CheckGE(inputs[1].back(), 1, "ScatterND: indices.shape[-1] must be at least 1.");
 
         size_t r = inputs[0].size(), q = inputs[1].size(), p = inputs[2].size(), k = inputs[1].back();
         CV_CheckEQ(r + q - inputs[1].back() - 1, p, "ScatterND: updates should have rank of data.dims + indices.dims - indices.size[-1] - 1");
