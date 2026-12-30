@@ -167,6 +167,103 @@ TEST(MatchTemplate, ccoeff_normed_large_low_contrast_image_21788)
     EXPECT_LE(cv::norm(cpuResult, gpuResult, NORM_INF), 5e-2);
 }
 
+PARAM_TEST_CASE(MatchTemplate_Aliasing, MatType, MatchTemplType)
+{
+    int type;
+    int method;
+    bool isNormed;
+
+    virtual void SetUp()
+    {
+        type = GET_PARAM(0);
+        method = GET_PARAM(1);
+        isNormed = (method == TM_SQDIFF_NORMED || method == TM_CCORR_NORMED || method == TM_CCOEFF_NORMED);
+    }
+};
+
+OCL_TEST_P(MatchTemplate_Aliasing, SubmatrixResultAliasingImage)
+{
+    Mat parent(24, 24, type);
+    theRNG().fill(parent, RNG::UNIFORM, 0, 100);
+    Mat templ(5, 5, type);
+    theRNG().fill(templ, RNG::UNIFORM, 0, 100);
+
+    UMat uParent, uTempl;
+    parent.copyTo(uParent);
+    templ.copyTo(uTempl);
+    UMat uRes = uParent(Rect(0, 0, 20, 20));
+    if (type == CV_32FC1)
+    {
+        EXPECT_EQ(uParent.u, uRes.u);
+    }
+
+    Mat ref;
+    OCL_OFF(cv::matchTemplate(parent, templ, ref, method));
+    OCL_ON(cv::matchTemplate(uParent, uTempl, uRes, method));
+
+    if (isNormed)
+    {
+        EXPECT_MAT_NEAR(ref, uRes, 3e-2);
+    }
+    else
+    {
+        EXPECT_MAT_NEAR_RELATIVE(ref, uRes, 1.5e-2);
+    }
+}
+
+OCL_TEST_P(MatchTemplate_Aliasing, SubmatrixResultAliasingTempl)
+{
+    Mat img(24, 24, type);
+    theRNG().fill(img, RNG::UNIFORM, 1, 100);
+    Mat parent(20, 20, type);
+    theRNG().fill(parent, RNG::UNIFORM, 1, 100);
+    Mat templ = parent(Rect(2, 2, 5, 5));
+
+    UMat uImg, uParent;
+    img.copyTo(uImg);
+    parent.copyTo(uParent);
+    UMat uTempl = uParent(Rect(2, 2, 5, 5));
+    UMat uRes = uParent(Rect(0, 0, 20, 20));
+    if (type == CV_32FC1)
+    {
+        EXPECT_EQ(uTempl.u, uRes.u);
+    }
+
+    Mat ref;
+    OCL_OFF(cv::matchTemplate(img, templ, ref, method));
+    OCL_ON(cv::matchTemplate(uImg, uTempl, uRes, method));
+
+    if (isNormed)
+    {
+        EXPECT_MAT_NEAR(ref, uRes, 3e-2);
+    }
+    else
+    {
+        EXPECT_MAT_NEAR_RELATIVE(ref, uRes, 1.5e-2);
+    }
+}
+
+OCL_TEST_P(MatchTemplate_Aliasing, Inplace1x1Template)
+{
+    Mat img(24, 24, type);
+    theRNG().fill(img, RNG::UNIFORM, 1, 100);
+    Mat templ(1, 1, type, Scalar(2));
+
+    UMat uImg, uTempl;
+    img.copyTo(uImg);
+    templ.copyTo(uTempl);
+
+    Mat ref;
+    OCL_OFF(cv::matchTemplate(img, templ, ref, method));
+    OCL_ON(cv::matchTemplate(uImg, uTempl, uImg, method));
+
+    EXPECT_MAT_NEAR(ref, uImg, isNormed ? 3e-2 : 1e-2);
+}
+
+OCL_INSTANTIATE_TEST_CASE_P(ImageProc, MatchTemplate_Aliasing, Combine(
+                                Values((MatType)CV_8UC1, (MatType)CV_32FC1),
+                                MatchTemplType::all()));
+
 } } // namespace opencv_test::ocl
 
 #endif

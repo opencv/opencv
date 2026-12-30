@@ -521,7 +521,15 @@ static bool ocl_matchTemplate( InputArray _img, InputArray _templ, OutputArray _
     };
     const Caller caller = callers[method];
 
-    return caller(_img, _templ, _result);
+    UMat img = _img.getUMat(), templ = _templ.getUMat();
+    _result.create(matchResultSize(img.size(), templ.size()), CV_32F);
+    UMat result = _result.getUMat();
+    if (img.u == result.u)
+        img = img.clone();
+    if (templ.u == result.u)
+        templ = templ.clone();
+
+    return caller(img, templ, _result);
 }
 
 #endif
@@ -1030,8 +1038,24 @@ void cv::matchTemplate( InputArray _img, InputArray _templ, OutputArray _result,
         std::swap(img, templ);
 
     Size corrSize = matchResultSize(img.size(), templ.size());
+    if (_result.isUMat())
+    {
+        UMat resU = _result.getUMat();
+        if (_img.isUMat() && _img.getUMat().u == resU.u)
+            img = img.clone();
+        if (_templ.isUMat() && _templ.getUMat().u == resU.u)
+            templ = templ.clone();
+    }
     _result.create(corrSize, CV_32F);
     Mat result = _result.getMat();
+
+    auto overlaps = [](const Mat& a, const Mat& b) -> bool {
+        return a.data && b.data && a.datastart < b.dataend && b.datastart < a.dataend;
+    };
+    if (overlaps(img, result))
+        img = img.clone();
+    if (overlaps(templ, result))
+        templ = templ.clone();
 
     {
         int hal_res = cv_hal_matchTemplate(img.data, img.step, img.cols, img.rows,
