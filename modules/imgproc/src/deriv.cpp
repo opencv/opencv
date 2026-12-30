@@ -252,7 +252,6 @@ void cv::Sobel( InputArray _src, OutputArray _dst, int ddepth, int dx, int dy,
     if (ddepth < 0)
         ddepth = sdepth;
     int dtype = CV_MAKE_TYPE(ddepth, cn);
-    _dst.create( _src.size(), dtype );
 
     int ktype = std::max(CV_32F, std::max(ddepth, sdepth));
 
@@ -275,7 +274,10 @@ void cv::Sobel( InputArray _src, OutputArray _dst, int ddepth, int dx, int dy,
     CV_OCL_RUN(ocl::isOpenCLActivated() && _dst.isUMat() && _src.dims() <= 2 && (size_t)_src.rows() > kx.total() && (size_t)_src.cols() > kx.total(),
                ocl_sepFilter2D(_src, _dst, ddepth, kx, ky, Point(-1, -1), delta, borderType))
 
+    // _src and _dst can be the same array: keep the input data before dst is created
+    UMat srcUMat = _src.isUMat() ? _src.getUMat() : UMat();
     Mat src = _src.getMat();
+    _dst.create( _src.size(), dtype );
     Mat dst = _dst.getMat();
 
     Point ofs;
@@ -301,7 +303,6 @@ void cv::Scharr( InputArray _src, OutputArray _dst, int ddepth, int dx, int dy,
     if (ddepth < 0)
         ddepth = sdepth;
     int dtype = CV_MAKETYPE(ddepth, cn);
-    _dst.create( _src.size(), dtype );
 
     int ktype = std::max(CV_32F, std::max(ddepth, sdepth));
 
@@ -325,7 +326,10 @@ void cv::Scharr( InputArray _src, OutputArray _dst, int ddepth, int dx, int dy,
                (size_t)_src.rows() > kx.total() && (size_t)_src.cols() > kx.total(),
                ocl_sepFilter2D(_src, _dst, ddepth, kx, ky, Point(-1, -1), delta, borderType))
 
+    // _src and _dst can be the same array: keep the input data before dst is created
+    UMat srcUMat = _src.isUMat() ? _src.getUMat() : UMat();
     Mat src = _src.getMat();
+    _dst.create( _src.size(), dtype );
     Mat dst = _dst.getMat();
 
     Point ofs;
@@ -617,7 +621,12 @@ void cv::Laplacian( InputArray _src, OutputArray _dst, int ddepth, int ksize,
     int stype = _src.type(), sdepth = CV_MAT_DEPTH(stype), cn = CV_MAT_CN(stype);
     if (ddepth < 0)
         ddepth = sdepth;
-    _dst.create( _src.size(), CV_MAKETYPE(ddepth, cn) );
+
+    // _src and _dst can be the same array: keep the input data before dst is created
+    UMat srcUMat = _src.isUMat() ? _src.getUMat() : UMat();
+    Mat srcMat = _src.isUMat() ? Mat() : _src.getMat();
+    const _InputArray src0 = _src.isUMat() ? _InputArray(srcUMat) : _InputArray(srcMat);
+    _dst.create( src0.size(), CV_MAKETYPE(ddepth, cn) );
 
     // the kernel is filled as float or double; std::max over depths picks CV_16F and up
     int ktype = sdepth == CV_64F || ddepth == CV_64F ? CV_64F : CV_32F;
@@ -647,15 +656,15 @@ void cv::Laplacian( InputArray _src, OutputArray _dst, int ddepth, int ksize,
         if( scale != 1 )
             kernel *= scale;
 
-        CV_OCL_RUN(_dst.isUMat() && _src.dims() <= 2,
-                   ocl_Laplacian3_8UC1(_src, _dst, ddepth, kernel, delta, borderType));
+        CV_OCL_RUN(_dst.isUMat() && src0.dims() <= 2,
+                   ocl_Laplacian3_8UC1(src0, _dst, ddepth, kernel, delta, borderType));
     }
 
-    CV_IPP_RUN(!(cv::ocl::isOpenCLActivated() && _dst.isUMat()), ipp_Laplacian(_src, _dst, ksize, scale, delta, borderType));
+    CV_IPP_RUN(!(cv::ocl::isOpenCLActivated() && _dst.isUMat()), ipp_Laplacian(src0, _dst, ksize, scale, delta, borderType));
 
     if( ksize == 1 || ksize == 3 )
     {
-        Mat src = _src.getMat();
+        Mat src = src0.getMat();
         Mat dst = _dst.getMat();
 
         Point ofs;
@@ -671,7 +680,7 @@ void cv::Laplacian( InputArray _src, OutputArray _dst, int ddepth, int ksize,
                 ksize, borderType & ~BORDER_ISOLATED,
                 (uint8_t)0);
 
-        filter2D( _src, _dst, ddepth, kernel, Point(-1, -1), delta, borderType );
+        filter2D( src0, _dst, ddepth, kernel, Point(-1, -1), delta, borderType );
     }
     else
     {
@@ -681,10 +690,10 @@ void cv::Laplacian( InputArray _src, OutputArray _dst, int ddepth, int ksize,
         getSobelKernels( kd, ks, 2, 0, ksize, false, ktype );
 
         CV_OCL_RUN(_dst.isUMat(),
-                   ocl_Laplacian5(_src, _dst, kd, ks, scale,
+                   ocl_Laplacian5(src0, _dst, kd, ks, scale,
                                   delta, borderType, wdepth, ddepth))
 
-        Mat src = _src.getMat(), dst = _dst.getMat();
+        Mat src = src0.getMat(), dst = _dst.getMat();
         Point ofs;
         Size wsz(src.cols, src.rows);
         if(!(borderType&BORDER_ISOLATED))
