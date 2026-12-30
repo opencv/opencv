@@ -1246,6 +1246,36 @@ TEST(Imgproc_Warp, regression_28554)
 }
 
 
+TEST(Imgproc_Warp, large_translation_periodic_borders)
+{
+    Mat_<uchar> src(5, 7), expected(5, 33);
+    for (int i = 0; i < (int)src.total(); ++i)
+        src(i / src.cols, i % src.cols) = (uchar)i;
+
+    // Drop whole periods of all three borders: the remaining shift is (3, -2).
+    const double dx = 7 * 12 * 200000 + 3;
+    const double dy = -5 * 8 * 2500000 - 2;
+    const Mat M(Matx33d(1, 0, dx, 0, 1, dy, 0, 0, 1));
+    for (int border : {BORDER_WRAP, BORDER_REFLECT, BORDER_REFLECT_101})
+    {
+        for (int y = 0; y < expected.rows; ++y)
+            for (int x = 0; x < expected.cols; ++x)
+                expected(y, x) = src(borderInterpolate(y - 2, src.rows, border),
+                                     borderInterpolate(x + 3, src.cols, border));
+
+        for (int interpolation : {INTER_NEAREST, INTER_LINEAR})
+        {
+            SCOPED_TRACE(cv::format("border=%d interpolation=%d", border, interpolation));
+            Mat dst;
+            const int flags = interpolation | WARP_INVERSE_MAP;
+            warpAffine(src, dst, M.rowRange(0, 2), expected.size(), flags, border);
+            EXPECT_EQ(0, cvtest::norm(expected, dst, NORM_INF));
+            warpPerspective(src, dst, M, expected.size(), flags, border);
+            EXPECT_EQ(0, cvtest::norm(expected, dst, NORM_INF));
+        }
+    }
+}
+
 TEST(Imgproc_GetAffineTransform, singularity)
 {
     Point2f A_sample[3];
