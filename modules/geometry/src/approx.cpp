@@ -67,13 +67,6 @@ approxPolyDP_( const Point_<T>* src_contour, int count0, Point_<T>* dst_contour,
         pt = src_contour[pos]; \
         if( ++pos >= count ) pos = 0
 
-    #define READ_DST_PT(pt, pos) \
-        pt = dst_contour[pos]; \
-        if( ++pos >= count ) pos = 0
-
-    #define WRITE_PT(pt) \
-        dst_contour[new_count++] = pt
-
     typedef cv::Point_<T> PT;
     int             init_iters = 3;
     Range           slice(0, 0), right_slice(0, 0);
@@ -149,8 +142,15 @@ approxPolyDP_( const Point_<T>* src_contour, int count0, Point_<T>* dst_contour,
             PUSH_SLICE(slice);
         }
         else
-            WRITE_PT(start_pt);
+        {
+            dst_contour[0] = start_pt;
+            return 1;
+        }
     }
+
+    // Each pending or accepted slice covers at least one distinct input edge.
+    // Store accepted vertices at the other end of the stack until cleanup.
+    auto vertex = [&](int k) -> int& { return stack[count0 - 1 - k].start; };
 
     // 3. run recursive process
     while( top > 0 )
@@ -202,13 +202,11 @@ approxPolyDP_( const Point_<T>* src_contour, int count0, Point_<T>* dst_contour,
         else
         {
             le_eps = true;
-            // read starting point
-            start_pt = src_contour[slice.start];
         }
 
         if( le_eps )
         {
-            WRITE_PT(start_pt);
+            vertex(new_count++) = slice.start;
         }
         else
         {
@@ -220,52 +218,82 @@ approxPolyDP_( const Point_<T>* src_contour, int count0, Point_<T>* dst_contour,
     }
 
     if( !is_closed )
-        WRITE_PT( src_contour[count-1] );
+        vertex(new_count++) = count - 1;
 
     // last stage: do final clean-up of the approximated contour -
     // remove extra points on the [almost] straight lines.
     is_closed = is_closed0;
     count = new_count;
     pos = is_closed ? count - 1 : 0;
-    READ_DST_PT(start_pt, pos);
-    wpos = pos;
-    READ_DST_PT(pt, pos);
+    auto readVertex = [&]()
+    {
+        const int idx = vertex(pos);
+        if( ++pos >= count ) pos = 0;
+        return idx;
+    };
+    auto canRemove = [&](int first, int middle, int last)
+    {
+        const Point2d a = src_contour[first], p = src_contour[middle], b = src_contour[last];
+        const Point2d ab = b - a;
+        const double length2 = ab.dot(ab);
+        const double cross = ab.cross(p - a);
+        if( !(cross * cross <= 0.5 * eps * length2 && length2 > 0 && (p - a).dot(b - p) >= 0) )
+            return false;
 
+        // Check skipped source points against the finite segment, wrapping at the original size.
+        for( int k = (first + 1) % count0; k != last; k = (k + 1) % count0 )
+        {
+            if( k == middle )
+                continue;
+            const Point2d q = src_contour[k];
+            const Point2d aq = q - a;
+            const double projection = aq.dot(ab);
+            if( projection < 0 || projection > length2 )
+            {
+                const Point2d delta = projection < 0 ? aq : q - b;
+                if( delta.dot(delta) > eps )
+                    return false;
+            }
+            else
+            {
+                const double area = ab.cross(aq);
+                if( area * area > eps * length2 )
+                    return false;
+            }
+        }
+        return true;
+    };
+
+    int first = readVertex();
+    wpos = pos;
+    int middle = readVertex();
     for( i = !is_closed; i < count - !is_closed && new_count > 2; i++ )
     {
-        double dx, dy, dist, successive_inner_product;
-        READ_DST_PT( end_pt, pos );
-
-        dx = end_pt.x - start_pt.x;
-        dy = end_pt.y - start_pt.y;
-        dist = fabs((pt.x - start_pt.x)*dy - (pt.y - start_pt.y)*dx);
-        successive_inner_product = (pt.x - start_pt.x) * (end_pt.x - pt.x) +
-        (pt.y - start_pt.y) * (end_pt.y - pt.y);
-
-        if( dist * dist <= 0.5*eps*(dx*dx + dy*dy) && ( dx != 0 || dy != 0 ) &&
-           successive_inner_product >= 0 )
+        const int last = readVertex();
+        if( canRemove(first, middle, last) )
         {
             new_count--;
-            dst_contour[wpos] = start_pt = end_pt;
+            vertex(wpos) = first = last;
             if(++wpos >= count) wpos = 0;
-            READ_DST_PT(pt, pos);
+            middle = readVertex();
             i++;
             continue;
         }
-        dst_contour[wpos] = start_pt = pt;
+        vertex(wpos) = first = middle;
         if(++wpos >= count) wpos = 0;
-        pt = end_pt;
+        middle = last;
     }
 
     if( !is_closed )
-        dst_contour[wpos] = pt;
+        vertex(wpos) = middle;
+
+    for( i = 0; i < new_count; ++i )
+        dst_contour[i] = src_contour[vertex(i)];
 
     return new_count;
 
     #undef PUSH_SLICE
     #undef READ_PT
-    #undef READ_DST_PT
-    #undef WRITE_PT
 }
 
 }
