@@ -2221,9 +2221,10 @@ inline v_uint64 v_popcount(const v_int64& a)
 #define OPENCV_HAL_IMPL_RVV_SIGNMASK_OP(_Tpvec) \
 inline int v_signmask(const _Tpvec& a) \
 { \
-    uint8_t ans[4] = {0}; \
-    __riscv_vsm(ans, __riscv_vmslt(a, 0, VTraits<_Tpvec>::vlanes()), VTraits<_Tpvec>::vlanes()); \
-    return *(reinterpret_cast<int*>(ans)) & (((__int128_t)1 << VTraits<_Tpvec>::vlanes()) - 1); \
+    uint8_t ans[CV_RVV_MAX_VLEN / 64 > 4 ? CV_RVV_MAX_VLEN / 64 : 4] = {0}; \
+    const int vlanes = VTraits<_Tpvec>::vlanes(); \
+    __riscv_vsm(ans, __riscv_vmslt(a, 0, vlanes), vlanes); \
+    return *(reinterpret_cast<int*>(ans)) & (vlanes < 32 ? ((1 << vlanes) - 1) : -1); \
 } \
 inline int v_scan_forward(const _Tpvec& a) \
 { \
