@@ -31,11 +31,30 @@ namespace dnn
 
 class TransposeLayerImpl CV_FINAL : public TransposeLayer
 {
+    // Intermediate ONNX tensors need not have rank information at import time.
+    // Resolve channel moves only once the input shape is available.
+    int channelMove = 0;
+
+    int inputAxis(int i, int ndims) const
+    {
+        if (channelMove == 0)
+            return perm.empty() ? ndims - i - 1 : perm[i];
+
+        CV_CheckGE(ndims, 3, "Expected at least one spatial dimension");
+        if (i == 0)
+            return 0;
+        if (channelMove > 0)
+            return i == ndims - 1 ? 1 : i + 1;
+        return i == 1 ? ndims - 1 : i - 1;
+    }
+
 public:
     TransposeLayerImpl(const LayerParams& params)
     {
         setParamsFrom(params);
         perm = params.getVector<int>("perm");
+        if (params.has("to_channels_last"))
+            channelMove = params.get<int>("to_channels_last") ? 1 : -1;
     }
 
     virtual bool supportBackend(int backendId) CV_OVERRIDE
@@ -65,7 +84,7 @@ public:
         const int ndims = inputs_arr.shape(0).dims;
         std::vector<std::size_t> order(ndims);
         for (int i = 0; i < ndims; i++) {
-            int j = perm.empty() ? ndims - i - 1 : perm[i];
+            int j = inputAxis(i, ndims);
             order[i] = (std::size_t)(j < 0 ? j + ndims : j);
         }
         if (inputs_arr.depth(0) == CV_Bool)
@@ -81,7 +100,7 @@ public:
         CV_Assert(perm.empty() || perm.size() == (size_t)inpShape.dims);
 
         for (int i = 0; i < inpShape.dims; i++) {
-            int j = perm.empty() ? inpShape.dims - i - 1 : perm[i];
+            int j = inputAxis(i, inpShape.dims);
             CV_Assert(0 <= j && j < inpShape.dims);
             outShape[i] = inpShape[j];
         }
@@ -160,7 +179,7 @@ public:
         int ndims = inp.dims;
         std::vector<int> order(ndims);
         for (int i = 0; i < ndims; i++) {
-            int j = perm.empty() ? ndims - i - 1 : perm[i];
+            int j = inputAxis(i, ndims);
             order[i] = j < 0 ? j + ndims : j;
         }
         cv::transpose(inp, order, out);

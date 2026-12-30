@@ -3168,6 +3168,25 @@ void ONNXImporter2::parseQAvgPool(LayerParams& layerParams, const opencv_onnx::N
     std::vector<Arg> inp = node_inputs;
     std::vector<Arg> out = node_outputs;
 
+    // Transpose the quantized tensors rather than the larger float intermediates.
+    const bool channelsLast = layerParams.get<int>("channels_last", 0) != 0;
+    auto transpose = [&](Arg input, Arg output, bool toChannelsLast)
+    {
+        LayerParams lp;
+        lp.name = bn + (toChannelsLast ? "/channels_last" : "/channels_first");
+        lp.type = "Transpose";
+        lp.set("to_channels_last", toChannelsLast);
+        node_inputs = {input};
+        node_outputs = {output};
+        addLayer(lp, node_proto);
+    };
+    if (channelsLast)
+    {
+        Arg input = net.getArg(bn + "/channels_first");
+        transpose(inp[0], input, false);
+        inp[0] = input;
+    }
+
     Arg dq_x;
     dq_x = addDequantize(bn + "/dequant_x", {inp[0], inp[1], inp[2]}, node_proto);
 
@@ -3185,7 +3204,14 @@ void ONNXImporter2::parseQAvgPool(LayerParams& layerParams, const opencv_onnx::N
     std::vector<Arg> q_sc_zp = {inp[3]};
     if (ninputs == 5)
         q_sc_zp.push_back(inp[4]);
-    addQuantize(bn + "/quant_y", pool_out, q_sc_zp, out, node_proto);
+    if (channelsLast)
+    {
+        Arg quantized = net.getArg(bn + "/quant_y");
+        addQuantize(bn + "/quant_y", pool_out, q_sc_zp, {quantized}, node_proto);
+        transpose(quantized, out[0], true);
+    }
+    else
+        addQuantize(bn + "/quant_y", pool_out, q_sc_zp, out, node_proto);
 }
 
 void ONNXImporter2::parseQConcat(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
