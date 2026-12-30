@@ -953,5 +953,16 @@ TEST(Calib3d_CornerOrdering, issue_26830) {
     ASSERT_EQ(cornersMinimumSizeMatchesPatternSize, cornersMinimumSizeSmallerThanPatternSize);
 }
 
+TEST(Calib3d_ChessboardDetector, regression_28028)
+{
+    const std::string path = cvtest::findDataFile("calib3d/chessboard_13x9_28028.jpg");
+    const Mat image = imread(path);
+    ASSERT_FALSE(image.empty()) << path;
+
+    std::vector<Point2f> corners;
+    const int flags = CALIB_CB_ADAPTIVE_THRESH | CALIB_CB_FAST_CHECK | CALIB_CB_NORMALIZE_IMAGE;
+    EXPECT_TRUE(findChessboardCorners(image, Size(13, 9), corners, flags));
+}
+
 }} // namespace
 /* End of file. */
