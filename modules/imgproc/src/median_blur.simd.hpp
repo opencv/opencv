@@ -624,9 +624,13 @@ struct MinMaxVec16f
     arg_type load(const hfloat* ptr) { return vx_load(ptr); }
     void store(hfloat* ptr, const arg_type &val) { v_store(ptr, val); }
 #else
-    typedef v_float32 arg_type;
-    arg_type load(const hfloat* ptr) { return vx_load_expand(ptr); }
-    void store(hfloat* ptr, const arg_type &val) { v_pack_store(ptr, val); }
+    // A median only compares values, and half bits with the magnitude of negative numbers
+    // inverted compare as int16 in the same order. This needs no conversion to float.
+    typedef v_int16 arg_type;
+    static arg_type key(const arg_type& v)
+    { return v_xor(v, v_and(v_shr<15>(v), vx_setall_s16(0x7fff))); }
+    arg_type load(const hfloat* ptr) { return key(vx_load((const short*)ptr)); }
+    void store(hfloat* ptr, const arg_type &val) { v_store((short*)ptr, key(val)); }
 #endif
     void operator()(arg_type& a, arg_type& b) const
     {
@@ -648,7 +652,7 @@ typedef MinMax16f MinMaxVec16f;
 
 template<class Op, class VecOp>
 static void
-medianBlur_SortNet( const Mat& _src, Mat& _dst, int m )
+medianBlur_SortNet( const Mat& _src, Mat& _dst, int m, const Range& rows )
 {
     CV_INSTRUMENT_REGION();
 
@@ -688,7 +692,8 @@ medianBlur_SortNet( const Mat& _src, Mat& _dst, int m )
         }
 
         size.width *= cn;
-        for( i = 0; i < size.height; i++, dst += dstep )
+        dst += (size_t)rows.start*dstep;
+        for( i = rows.start; i < rows.end; i++, dst += dstep )
         {
             const T* row0 = src + (size_t)std::max(i - 1, 0)*sstep;
             const T* row1 = src + (size_t)i*sstep;
@@ -774,7 +779,8 @@ medianBlur_SortNet( const Mat& _src, Mat& _dst, int m )
         }
 
         size.width *= cn;
-        for( i = 0; i < size.height; i++, dst += dstep )
+        dst += (size_t)rows.start*dstep;
+        for( i = rows.start; i < rows.end; i++, dst += dstep )
         {
             const T* row[5];
             row[0] = src + (size_t)std::max(i - 2, 0)*sstep;
@@ -903,15 +909,23 @@ void medianBlur(const Mat& src0, /*const*/ Mat& dst, int ksize)
             src0.copyTo(src);
 
         if( src.depth() == CV_8U )
-            medianBlur_SortNet<MinMax8u, MinMaxVec8u>( src, dst, ksize );
+            medianBlur_SortNet<MinMax8u, MinMaxVec8u>( src, dst, ksize, Range(0, dst.rows) );
         else if( src.depth() == CV_16U )
-            medianBlur_SortNet<MinMax16u, MinMaxVec16u>( src, dst, ksize );
+            medianBlur_SortNet<MinMax16u, MinMaxVec16u>( src, dst, ksize, Range(0, dst.rows) );
         else if( src.depth() == CV_16S )
-            medianBlur_SortNet<MinMax16s, MinMaxVec16s>( src, dst, ksize );
+            medianBlur_SortNet<MinMax16s, MinMaxVec16s>( src, dst, ksize, Range(0, dst.rows) );
         else if( src.depth() == CV_32F )
-            medianBlur_SortNet<MinMax32f, MinMaxVec32f>( src, dst, ksize );
+            medianBlur_SortNet<MinMax32f, MinMaxVec32f>( src, dst, ksize, Range(0, dst.rows) );
         else if( src.depth() == CV_16F )
-            medianBlur_SortNet<MinMax16f, MinMaxVec16f>( src, dst, ksize );
+        {
+            const auto sortNet = [&](const Range& rows)
+            { medianBlur_SortNet<MinMax16f, MinMaxVec16f>( src, dst, ksize, rows ); };
+            // a single row or column is filtered along its length, not by rows
+            if( src.rows == 1 || src.cols == 1 )
+                sortNet(Range(0, src.rows));
+            else
+                parallel_for_(Range(0, src.rows), sortNet, (double)src.total()*src.channels()/(1 << 13));
+        }
         else
             CV_Error(cv::Error::StsUnsupportedFormat, "");
 
