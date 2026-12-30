@@ -1365,8 +1365,16 @@ void ONNXImporter::parseSlice(LayerParams& layerParams, const opencv_onnx::NodeP
     addLayer(layerParams, node_proto);
 }
 
+static int nextSlicePoint(int previous, int length)
+{
+    CV_CheckGE(length, 0, "DNN/ONNX: Split lengths must be non-negative");
+    CV_CheckLE(length, std::numeric_limits<int>::max() - previous, "DNN/ONNX: sum of Split lengths overflows int");
+    return previous + length;
+}
+
 void ONNXImporter::parseSplit(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
 {
+    CV_CheckGE(node_proto.input_size(), 1, "DNN/ONNX: Split node must have at least 1 input");
     int axis = layerParams.get<int>("axis", 0);
     MatShape inpShape = outShapes[node_proto.input(0)];
     axis = normalize_axis(axis, inpShape.size());
@@ -1384,10 +1392,10 @@ void ONNXImporter::parseSplit(LayerParams& layerParams, const opencv_onnx::NodeP
         {
             CV_Assert(numSplits >= 1);
 
-            std::vector<int> slicePoints(numSplits - 1, splits.get<int>(0));
+            std::vector<int> slicePoints(numSplits - 1, nextSlicePoint(0, splits.get<int>(0)));
             for (int i = 1; i < splits.size() - 1; ++i)
             {
-                slicePoints[i] = slicePoints[i - 1] + splits.get<int>(i);
+                slicePoints[i] = nextSlicePoint(slicePoints[i - 1], splits.get<int>(i));
             }
             layerParams.set("slice_point", DictValue::arrayInt(&slicePoints[0], slicePoints.size()));
         }
@@ -1396,6 +1404,9 @@ void ONNXImporter::parseSplit(LayerParams& layerParams, const opencv_onnx::NodeP
     {
         CV_Assert(constBlobs.find(node_proto.input(1)) != constBlobs.end());
         Mat splitsBlob = getBlob(node_proto, 1);
+        CV_CheckGT(splitsBlob.total(), (size_t)0, "DNN/ONNX: Split sizes tensor must not be empty");
+        CV_CheckTypeEQ(splitsBlob.type(), CV_32SC1, "DNN/ONNX: Split sizes tensor must be CV_32SC1");
+        CV_Assert(splitsBlob.isContinuous());
         int splitSize = splitsBlob.total();
         if (splitSize == 1)
         {
@@ -1403,10 +1414,10 @@ void ONNXImporter::parseSplit(LayerParams& layerParams, const opencv_onnx::NodeP
         }
         else
         {
-            std::vector<int> slicePoints(splitSize - 1, splitsBlob.at<int>(0));
+            std::vector<int> slicePoints(splitSize - 1, nextSlicePoint(0, splitsBlob.at<int>(0)));
             for (int i = 1; i < splitSize - 1; ++i)
             {
-                slicePoints[i] = slicePoints[i - 1] + splitsBlob.at<int>(i);
+                slicePoints[i] = nextSlicePoint(slicePoints[i - 1], splitsBlob.at<int>(i));
             }
             layerParams.set("slice_point", DictValue::arrayInt(&slicePoints[0], slicePoints.size()));
         }
