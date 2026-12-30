@@ -42,6 +42,7 @@
 
 #include "precomp.hpp"
 #include "fisheye.hpp"
+#include "opencv2/geometry/detail/fisheye.hpp"
 #include <limits>
 
 namespace cv {
@@ -886,15 +887,32 @@ cv::Mat cv::internal::NormalizePixels(const Mat& imagePoints, const IntrinsicPar
 
     CV_Assert(!imagePoints.empty() && imagePoints.type() == CV_64FC2);
 
-    Mat distorted((int)imagePoints.total(), 1, CV_64FC2), undistorted;
-    const Vec2d* ptr   = imagePoints.ptr<Vec2d>();
-    Vec2d* ptr_d = distorted.ptr<Vec2d>();
+    Mat undistorted((int)imagePoints.total(), 1, CV_64FC2);
+    const Vec2d* pixels = imagePoints.ptr<Vec2d>();
+    Vec2d* normalized = undistorted.ptr<Vec2d>();
+    const Vec2d invFocalLength(1.0 / param.f[0], 1.0 / param.f[1]);
+    constexpr int maxCount = 10;
+    constexpr double epsilon = 1e-8;
+
+    // Pose initialization uses provisional intrinsics. Keeping the clamped
+    // inverse for its homography seed lets calibration use observations with
+    // an imperfect focal length and refine the pose with the fisheye model.
     for (size_t i = 0; i < imagePoints.total(); ++i)
     {
-        ptr_d[i] = (ptr[i] - param.c).mul(Vec2d(1.0 / param.f[0], 1.0 / param.f[1]));
-        ptr_d[i][0] -= param.alpha * ptr_d[i][1];
+        Vec2d point = (pixels[i] - param.c).mul(invFocalLength);
+        point[0] -= param.alpha * point[1];
+
+        const double theta_d = std::min(std::sqrt(point.dot(point)), CV_PI / 2);
+        bool converged = false;
+        if (theta_d <= epsilon)
+        {
+            normalized[i] = Vec2d::all(0.0);
+            continue;
+        }
+        const double theta = fisheye::detail::solveThetaFromThetaD(theta_d, param.k, maxCount, true, epsilon, converged);
+        normalized[i] = converged && theta >= 0.0 ? point * (std::tan(theta) / theta_d)
+                                                 : Vec2d::all(fisheye::detail::undistortionFailureCoordinate);
     }
-    cv::fisheye::undistortPoints(distorted, undistorted, Matx33d::eye(), param.k);
     return undistorted;
 }
 
@@ -907,12 +925,12 @@ bool cv::internal::InitExtrinsics(const Mat& _imagePoints, const Mat& _objectPoi
     Mat objectPoints = _objectPoints.reshape(1).t();
 
     // Since https://github.com/opencv/opencv/pull/17454 (commit
-    // 657c8d1c65b88173521b7955ed2f2ac725a5a5b2), fisheye::undistortPoints
-    // marks points it cannot undistort with a sentinel coordinate instead of
-    // reporting an error. This happens for poor intermediate intrinsics,
+    // 657c8d1c65b88173521b7955ed2f2ac725a5a5b2), the inverse marks points
+    // it cannot undistort with a sentinel coordinate instead of reporting
+    // an error. This happens for poor intermediate intrinsics,
     // e.g., after a bad initial guess. Such points are outliers that corrupt
     // the homography and must be skipped.
-    constexpr double undistortionFailureCoordinate = -1e6;
+    using fisheye::detail::undistortionFailureCoordinate;
     constexpr int minimumHomographyPoints = 4;
     Mat validImagePoints;
     Mat validObjectPoints;
