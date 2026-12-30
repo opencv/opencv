@@ -1014,11 +1014,7 @@ TEST_P(videowriter_acceleration, write)
 
     // Read video and check PSNR on every frame
     {
-        VideoCapture reader(
-            filename,
-            CAP_ANY /*backend*/,
-            { CAP_PROP_HW_ACCELERATION, VIDEO_ACCELERATION_NONE }
-        );
+        VideoCapture reader(filename);
         ASSERT_TRUE(reader.isOpened());
         double min_psnr = 1000;
         Mat reference(sz, CV_8UC3);
