@@ -7455,4 +7455,39 @@ TEST(Layer_Test_ScatterND, IndexBoundsCheck)
     }
 }
 
+// ONNX: with noop_with_empty_axes no axis is reduced, but abs, square and log are still applied
+typedef testing::TestWithParam<std::string> Layer_Test_Reduce2;
+TEST_P(Layer_Test_Reduce2, noop_with_empty_axes)
+{
+    const std::string reduce = GetParam();
+    Mat inp = Mat_<float>({2, 3}, {1.f, -2.f, 3.f, -4.f, 0.5f, -6.f}), ref = inp.clone();
+    if (reduce == "l1" || reduce == "l2")
+        ref = cv::abs(inp);
+    else if (reduce == "sum_square")
+        ref = inp.mul(inp);
+    else if (reduce == "log_sum")
+    {
+        inp = cv::abs(inp);  // log needs positive values
+        cv::log(inp, ref);
+    }
+
+    LayerParams lp;
+    lp.type = "Reduce2";
+    lp.name = "reduceNoop";
+    lp.set("reduce", reduce);
+    lp.set("noop_with_empty_axes", true);
+    Ptr<Layer> layer = LayerFactory::createLayerInstance("Reduce2", lp);
+    ASSERT_TRUE(layer);
+
+    std::vector<Mat> inputs{inp}, outputs;
+    runLayer(layer, inputs, outputs);
+    ASSERT_EQ(outputs.size(), 1u);
+    ASSERT_EQ(shape(outputs[0]), shape(inp));
+    normAssert(ref, outputs[0], "", 1e-6, 1e-5);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_Reduce2, Values(
+    "sum", "mean", "max", "min", "prod", "log_sum_exp", "l1", "l2", "sum_square", "log_sum"
+));
+
 }} // namespace
