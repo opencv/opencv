@@ -1450,8 +1450,10 @@ That is, the kernel is not mirrored around the anchor point. If you need a real 
 the kernel using #flip and set the new anchor to `(kernel.cols - anchor.x - 1, kernel.rows -
 anchor.y - 1)`.
 
+CV_16F inputs are widened to CV_32F (CV_64F for a CV_64F output), filtered and converted to ddepth.
+
 The function uses the DFT-based algorithm in case of sufficiently large kernels (~`11 x 11` or
-larger) and the direct algorithm for small kernels. CV_16F inputs use the direct algorithm.
+larger) and the direct algorithm for small kernels.
 
 @param src input image.
 @param dst output image of the same size and the same number of channels as src.

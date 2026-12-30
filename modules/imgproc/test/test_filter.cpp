@@ -1263,7 +1263,7 @@ TEST_P(Imgproc_Laplacian_KernelType, unsupported_depth_throws)
 }
 
 INSTANTIATE_TEST_CASE_P(/**/, Imgproc_Laplacian_KernelType, testing::Combine(
-    testing::Values(CV_16F, CV_16BF, CV_Bool, CV_32U, CV_8F_E4M3FN, CV_8F_E4M3FNUZ),
+    testing::Values(CV_16BF, CV_Bool, CV_32U, CV_8F_E4M3FN, CV_8F_E4M3FNUZ),
     testing::Values(1, 3)));
 
 // https://github.com/opencv/opencv/issues/16857
@@ -2284,19 +2284,125 @@ TEST(Imgproc_Linear16f, inferred_gaussian_kernel)
     expectLinear16fClose(expected, actual);
 }
 
-TEST(Imgproc_Linear16f, large_full_image)
+// A 13x13 kernel on a whole image goes through the DFT.
+typedef testing::TestWithParam<tuple<int, int> > Imgproc_Linear16fLargeKernel;
+
+TEST_P(Imgproc_Linear16fLargeKernel, matches_float32)
 {
-    Mat values(81, 83, CV_32FC(5));
+    const int cn = get<0>(GetParam()), ddepth = get<1>(GetParam());
+    Mat values(81, 83, CV_32FC(cn));
     theRNG().fill(values, RNG::UNIFORM, -2.f, 2.f);
     Mat source, wide, actual, reference, expected;
     values.convertTo(source, CV_16F);
     source.convertTo(wide, CV_32F);
-    applyLinear16f(HALF_FILTER2D, wide, reference, 13, CV_32F, BORDER_REFLECT_101);
-    reference.convertTo(expected, CV_16F);
-    applyLinear16f(HALF_FILTER2D, source, actual, 13, CV_32F, BORDER_REFLECT_101);
-    expectLinear16fClose(expected, actual);
+    const int referenceDepth = ddepth == CV_16F ? CV_32F : ddepth;
+    source.convertTo(wide, referenceDepth);
+    applyLinear16f(HALF_FILTER2D, wide, reference, 13, CV_32F, BORDER_REFLECT_101, referenceDepth);
+    applyLinear16f(HALF_FILTER2D, source, actual, 13, CV_32F, BORDER_REFLECT_101, ddepth);
+    if (ddepth == CV_16F)
+    {
+        reference.convertTo(expected, CV_16F);
+        expectLinear16fClose(expected, actual);
+    }
+    else
+    {
+        ASSERT_EQ(reference.type(), actual.type());
+        EXPECT_LE(cvtest::norm(reference, actual, NORM_INF), ddepth == CV_64F ? 1e-10 : 1e-5);
+    }
 }
 
+INSTANTIATE_TEST_CASE_P(Imgproc, Imgproc_Linear16fLargeKernel, testing::Combine(
+    testing::Values(1, 5),
+    testing::Values(CV_16F, CV_32F, CV_64F)));
+
+
+// An image of many bands, filtered in the middle of a parent matrix, in place and with isolated borders.
+typedef testing::TestWithParam<tuple<int, int> > Imgproc_Linear16fBands;
+
+TEST_P(Imgproc_Linear16fBands, matches_float32)
+{
+    const int method = get<0>(GetParam()), border = get<1>(GetParam());
+    const Rect roi(3, 5, 640, 1000);
+    Mat values(roi.height + 9, roi.width + 7, CV_32FC3), storage, wide;
+    theRNG().fill(values, RNG::UNIFORM, -2.f, 2.f);
+    values.convertTo(storage, CV_16F);
+    storage.convertTo(wide, CV_32F);
+    Mat reference, expected, actual;
+    applyLinear16f(method, wide(roi), reference, 3, CV_32F, border);
+    reference.convertTo(expected, CV_16F);
+    applyLinear16f(method, storage(roi), actual, 3, CV_32F, border);
+    expectLinear16fClose(expected, actual);
+
+    Mat inPlace = storage(roi);
+    applyLinear16f(method, inPlace, inPlace, 3, CV_32F, border);
+    expectLinear16fClose(expected, inPlace);
+}
+
+INSTANTIATE_TEST_CASE_P(Imgproc, Imgproc_Linear16fBands, testing::Combine(
+    testing::Values(HALF_FILTER2D, HALF_SEP_FILTER2D, HALF_BOX, HALF_GAUSSIAN),
+    testing::Values((int)BORDER_REFLECT_101, (int)BORDER_REPLICATE, (int)(BORDER_REFLECT_101 | BORDER_ISOLATED))));
+
+// With one thread and without IPP the bands run one after another, so a band that reads rows which an
+// earlier one has already overwritten is caught every time.
+TEST(Imgproc_Linear16f, in_place_bands)
+{
+    const int threads = getNumThreads();
+    const bool useIPP = cv::ipp::useIPP();
+    setNumThreads(1);
+    cv::ipp::setUseIPP(false);
+
+    Mat values(1009, 647, CV_32FC3), storage;
+    theRNG().fill(values, RNG::UNIFORM, -2.f, 2.f);
+    values.convertTo(storage, CV_16F);
+    const Rect rois[] = { Rect(3, 5, 640, 1000), Rect(0, 0, 647, 1009) };
+    for (const Rect& roi : rois)
+        for (int method : { HALF_FILTER2D, HALF_SEP_FILTER2D, HALF_GAUSSIAN })
+            for (int border : { (int)BORDER_REFLECT_101, (int)(BORDER_REFLECT_101 | BORDER_ISOLATED) })
+                for (int ddepth : { CV_16F, CV_32F })
+                {
+                    SCOPED_TRACE(format("roi=%dx%d method=%d border=%d ddepth=%d",
+                                        roi.width, roi.height, method, border, ddepth));
+                    Mat expected, parent = storage.clone();
+                    Mat image = roi.size() == storage.size() ? parent : parent(roi);
+                    applyLinear16f(method, image, expected, 3, CV_32F, border, ddepth);
+                    applyLinear16f(method, image, image, 3, CV_32F, border, ddepth);
+                    ASSERT_EQ(expected.type(), image.type());
+                    EXPECT_EQ(0, cvtest::norm(expected, image, NORM_INF));
+                }
+
+    setNumThreads(threads);
+    cv::ipp::setUseIPP(useIPP);
+}
+
+TEST(Imgproc_Linear16f, in_place_umat)
+{
+    Mat values(100, 120, CV_32FC3), source;
+    theRNG().fill(values, RNG::UNIFORM, -2.f, 2.f);
+    values.convertTo(source, CV_16F);
+    const Mat kernel(3, 3, CV_32F, Scalar(1. / 9));
+    for (int border : { (int)BORDER_REFLECT_101, (int)(BORDER_REFLECT_101 | BORDER_ISOLATED) })
+        for (int ddepth : { CV_16F, CV_32F })
+        {
+            SCOPED_TRACE(format("border=%d ddepth=%d", border, ddepth));
+            Mat expected;
+            cv::filter2D(source, expected, ddepth, kernel, Point(-1, -1), 0, border);
+            UMat image;
+            source.copyTo(image);
+            cv::filter2D(image, image, ddepth, kernel, Point(-1, -1), 0, border);
+            ASSERT_EQ(expected.type(), image.type());
+            EXPECT_EQ(0, cvtest::norm(expected, image.getMat(ACCESS_READ), NORM_INF));
+        }
+}
+
+TEST(Imgproc_Linear16f, ddepth_with_channels)
+{
+    const Mat source(20, 30, CV_16FC3, Scalar::all(1));
+    Mat filtered, boxed;
+    cv::filter2D(source, filtered, CV_32FC3, Mat(3, 3, CV_32F, Scalar(1. / 9)));
+    cv::boxFilter(source, boxed, source.type(), Size(3, 3));
+    EXPECT_EQ(CV_32FC3, filtered.type());
+    EXPECT_EQ(source.type(), boxed.type());
+}
 
 TEST(Imgproc_Linear16f, floating_output_depths)
 {

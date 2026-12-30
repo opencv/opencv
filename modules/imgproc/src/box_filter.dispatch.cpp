@@ -121,9 +121,6 @@ static bool ocl_boxFilter( InputArray _src, OutputArray _dst, int ddepth,
     if (ddepth < 0)
         ddepth = sdepth;
 
-    if (sdepth == CV_16F || ddepth == CV_16F)
-        return false;
-
     if (cn > 4 || (!doubleSupport && (sdepth == CV_64F || ddepth == CV_64F)) ||
         _src.offset() % esz != 0 || _src.step() % esz != 0)
         return false;
@@ -338,6 +335,15 @@ void boxFilter(InputArray _src, OutputArray _dst, int ddepth,
     CV_Assert(!_src.empty());
     CV_Assert(ksize.width > 0 && ksize.height > 0);
 
+    if( _src.depth() == CV_16F )
+    {
+        // the running sum restarts in every band, which only pays off with several threads
+        filterHalf(_src, _dst, ddepth < 0 ? CV_16F : ddepth, ksize, borderType, getNumThreads() == 1,
+                   [&](InputArray src, OutputArray dst, int depth, int border)
+                   { boxFilter(src, dst, depth, ksize, anchor, normalize, border); });
+        return;
+    }
+
     CV_ACCEL_RUN(_src.isUMat(),
                  accel::run(&accel::ImgprocOps::boxFilter, "imgproc", _src, _dst, _src.size(),
                             CV_MAKETYPE(ddepth < 0 ? _src.depth() : ddepth, _src.channels()), ksize, anchor, normalize,
@@ -375,7 +381,7 @@ void boxFilter(InputArray _src, OutputArray _dst, int ddepth,
 
     borderType = (borderType&~BORDER_ISOLATED);
 
-    if((sdepth == CV_32F || sdepth == CV_64F) && src.type() == dst.type() && (ksize.height <= 5 && ksize.width <= 5))
+    if(sdepth >= CV_32F && src.type() == dst.type() && (ksize.height <= 5 && ksize.width <= 5))
     {
         CV_CPU_DISPATCH(blockSum, (src, dst, ksize, anchor, wsz, ofs, normalize, borderType),
             CV_CPU_DISPATCH_MODES_ALL);

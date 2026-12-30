@@ -349,7 +349,7 @@ Ptr<FilterEngine> createSeparableLinearFilter(
     Mat rowKernel, columnKernel;
 
     bool isBitExactMode = false;
-    int bdepth = sdepth == CV_64F || ddepth == CV_64F ? CV_64F : CV_32F;
+    int bdepth = std::max(CV_32F,std::max(sdepth, ddepth));
     int bits = 0;
 
     if( sdepth == CV_8U &&
@@ -572,8 +572,6 @@ static bool ocl_filter2D( InputArray _src, OutputArray _dst, int ddepth,
 {
     int type = _src.type(), sdepth = CV_MAT_DEPTH(type), cn = CV_MAT_CN(type);
     ddepth = ddepth < 0 ? sdepth : ddepth;
-    if (sdepth == CV_16F || ddepth == CV_16F)
-        return false;
     int dtype = CV_MAKE_TYPE(ddepth, cn), wdepth = std::max(std::max(sdepth, ddepth), CV_32F),
             wtype = CV_MAKE_TYPE(wdepth, cn);
     if (cn > 4)
@@ -980,9 +978,6 @@ bool ocl_sepFilter2D(
     if (ddepth < 0)
         ddepth = sdepth;
 
-    if (sdepth == CV_16F || ddepth == CV_16F)
-        return false;
-
     if (anchor.x < 0)
         anchor.x = kernelX.cols >> 1;
     if (anchor.y < 0)
@@ -1261,8 +1256,6 @@ static bool dftFilter2D(int stype, int dtype, int kernel_type,
     {
         int sdepth = CV_MAT_DEPTH(stype);
         int ddepth = CV_MAT_DEPTH(dtype);
-        if (sdepth == CV_16F)
-            return false;
         int dft_filter_size = checkHardwareSupport(CV_CPU_SSE3) && ((sdepth == CV_8U && (ddepth == CV_8U || ddepth == CV_16S)) || (sdepth == CV_32F && ddepth == CV_32F)) ? 130 : 50;
         if (kernel_width * kernel_height < dft_filter_size)
             return false;
@@ -1527,6 +1520,15 @@ void filter2D(InputArray _src, OutputArray _dst, int ddepth,
     CV_Assert(!_src.empty());
     CV_Assert(!_kernel.empty());
 
+    if( _src.depth() == CV_16F )
+    {
+        // 50 taps is the smallest kernel that takes the DFT path, which does not accept a ROI
+        filterHalf(_src, _dst, ddepth < 0 ? CV_16F : ddepth, _kernel.size(), borderType, _kernel.total() >= 50,
+                   [&](InputArray src, OutputArray dst, int depth, int border)
+                   { filter2D(src, dst, depth, _kernel, anchor0, delta, border); });
+        return;
+    }
+
     CV_OCL_RUN(_dst.isUMat() && _src.dims() <= 2,
                ocl_filter2D(_src, _dst, ddepth, _kernel, anchor0, delta, borderType))
 
@@ -1577,6 +1579,14 @@ void sepFilter2D(InputArray _src, OutputArray _dst, int ddepth,
     CV_Assert(!_src.empty());
     CV_Assert(!_kernelX.empty());
     CV_Assert(!_kernelY.empty());
+
+    if( _src.depth() == CV_16F )
+    {
+        filterHalf(_src, _dst, ddepth < 0 ? CV_16F : ddepth, Size((int)_kernelX.total(), (int)_kernelY.total()),
+                   borderType, false, [&](InputArray src, OutputArray dst, int depth, int border)
+                   { sepFilter2D(src, dst, depth, _kernelX, _kernelY, anchor, delta, border); });
+        return;
+    }
 
     CV_OCL_RUN(_dst.isUMat() && _src.dims() <= 2 && (size_t)_src.rows() >= _kernelY.total() && (size_t)_src.cols() >= _kernelX.total(),
                ocl_sepFilter2D(_src, _dst, ddepth, _kernelX, _kernelY, anchor, delta, borderType))

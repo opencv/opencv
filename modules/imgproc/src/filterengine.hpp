@@ -325,6 +325,85 @@ public:
 };
 
 
+//! CV_16F data is filtered as CV_32F (CV_64F for a CV_64F output) and the result is converted back.
+//! The image is processed in bands, so that the widened rows stay in cache and their buffer is reused.
+//! margin is the distance that the filter may read around a pixel. wholeImage is for calls that
+//! need or prefer all of it at once, such as the DFT-based filter.
+template<typename Filter>
+void filterHalf(InputArray _src, OutputArray _dst, int ddepth, Size margin, int borderType,
+                bool wholeImage, const Filter& filter)
+{
+    ddepth = CV_MAT_DEPTH(ddepth);
+    CV_CheckDepth(ddepth, ddepth == CV_16F || ddepth == CV_32F || ddepth == CV_64F, "");
+
+    // _src and _dst can be the same array: these keep the input alive when dst is created
+    const UMat inputUMat = _src.isUMat() ? _src.getUMat() : UMat();
+    const Mat input = _src.isUMat() ? inputUMat.getMat(ACCESS_READ) : _src.getMat();
+    CV_CheckLE(input.dims, 2, "");
+    Mat src = input;
+    if( borderType & BORDER_ISOLATED )
+        src = Mat(input.size(), input.type(), input.data, input.step);
+    const int border = borderType & ~BORDER_ISOLATED;
+
+    _dst.create(src.size(), CV_MAKETYPE(ddepth, src.channels()));
+    Mat dst = _dst.getMat();
+
+    Size whole;
+    Point srcOfs;
+    src.locateROI(whole, srcOfs);
+    if( dst.datastart == input.datastart )
+    {
+        Mat region = src;
+        region.adjustROI(margin.height, margin.height, margin.width, margin.width);
+        Point regionOfs;
+        region.locateROI(whole, regionOfs);
+        src = region.clone()(Rect(srcOfs - regionOfs, src.size()));
+        src.locateROI(whole, srcOfs);
+    }
+
+    const int wdepth = ddepth == CV_64F ? CV_64F : CV_32F;
+    const int bandBytes = 1 << 18;
+    const int rowBytes = src.cols * src.channels() * (int)CV_ELEM_SIZE1(wdepth);
+    // bands overlap by the kernel, so they are tall enough to make that cheap, but not so tall
+    // that some threads are left without one
+    const int cacheRows = std::max(16 * margin.height, divUp(bandBytes, rowBytes));
+    const int threadRows = std::max(4 * margin.height, divUp(src.rows, getNumThreads()));
+    // IPP takes whole images only, so on one thread bands would just turn it off
+    const bool oneBand = wholeImage || border == BORDER_WRAP || (getNumThreads() == 1 && ipp::useIPP());
+    const int bandRows = oneBand ? src.rows : std::min(cacheRows, threadRows);
+
+    const auto filterBands = [&](const Range& range)
+    {
+        Mat wideRegion, result;
+        for( int i = range.start; i < range.end; i++ )
+        {
+            const Range band(i * bandRows, std::min(src.rows, (i + 1) * bandRows));
+            Mat region = src.rowRange(band);
+            region.adjustROI(margin.height, margin.height, margin.width, margin.width);
+            Size regionWhole;
+            Point regionOfs;
+            region.locateROI(regionWhole, regionOfs);
+            region.convertTo(wideRegion, wdepth);
+            const Mat wide = wideRegion(Rect(Point(srcOfs.x, srcOfs.y + band.start) - regionOfs,
+                                             Size(src.cols, band.size())));
+            Mat out = dst.rowRange(band);
+            if( ddepth == CV_16F )
+            {
+                filter(wide, result, wdepth, border);
+                result.convertTo(out, CV_16F);
+            }
+            else
+                filter(wide, out, ddepth, border);
+        }
+    };
+    const Range bands(0, divUp(src.rows, bandRows));
+    // a single band stays out of parallel_for_, so that the filter itself can run in parallel
+    if( bands.size() == 1 )
+        filterBands(bands);
+    else
+        parallel_for_(bands, filterBands);
+}
+
 //! returns type (one of KERNEL_*) of 1D or 2D kernel specified by its coefficients.
 int getKernelType(InputArray kernel, Point anchor);
 

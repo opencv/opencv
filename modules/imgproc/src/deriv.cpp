@@ -251,9 +251,18 @@ void cv::Sobel( InputArray _src, OutputArray _dst, int ddepth, int dx, int dy,
     int stype = _src.type(), sdepth = CV_MAT_DEPTH(stype), cn = CV_MAT_CN(stype);
     if (ddepth < 0)
         ddepth = sdepth;
+    if( sdepth == CV_16F )
+    {
+        const int reach = std::max(ksize, 3);
+        filterHalf(_src, _dst, ddepth, Size(reach, reach), borderType, false,
+                   [&](InputArray src, OutputArray dst, int depth, int border)
+                   { Sobel(src, dst, depth, dx, dy, ksize, scale, delta, border); });
+        return;
+    }
+
     int dtype = CV_MAKE_TYPE(ddepth, cn);
 
-    int ktype = sdepth == CV_64F || ddepth == CV_64F ? CV_64F : CV_32F;
+    int ktype = std::max(CV_32F, std::max(ddepth, sdepth));
 
     Mat kx, ky;
     getDerivKernels( kx, ky, dx, dy, ksize, false, ktype );
@@ -302,9 +311,17 @@ void cv::Scharr( InputArray _src, OutputArray _dst, int ddepth, int dx, int dy,
     int stype = _src.type(), sdepth = CV_MAT_DEPTH(stype), cn = CV_MAT_CN(stype);
     if (ddepth < 0)
         ddepth = sdepth;
+    if( sdepth == CV_16F )
+    {
+        filterHalf(_src, _dst, ddepth, Size(3, 3), borderType, false,
+                   [&](InputArray src, OutputArray dst, int depth, int border)
+                   { Scharr(src, dst, depth, dx, dy, scale, delta, border); });
+        return;
+    }
+
     int dtype = CV_MAKETYPE(ddepth, cn);
 
-    int ktype = sdepth == CV_64F || ddepth == CV_64F ? CV_64F : CV_32F;
+    int ktype = std::max(CV_32F, std::max(ddepth, sdepth));
 
     Mat kx, ky;
     getScharrKernels( kx, ky, dx, dy, false, ktype );
@@ -622,12 +639,22 @@ void cv::Laplacian( InputArray _src, OutputArray _dst, int ddepth, int ksize,
     if (ddepth < 0)
         ddepth = sdepth;
 
+    if( sdepth == CV_16F )
+    {
+        const int reach = std::max(ksize, 3);
+        filterHalf(_src, _dst, ddepth, Size(reach, reach), borderType, false,
+                   [&](InputArray src, OutputArray dst, int depth, int border)
+                   { Laplacian(src, dst, depth, ksize, scale, delta, border); });
+        return;
+    }
+
     // _src and _dst can be the same array: keep the input data before dst is created
     UMat srcUMat = _src.isUMat() ? _src.getUMat() : UMat();
     Mat srcMat = _src.isUMat() ? Mat() : _src.getMat();
     const _InputArray src0 = _src.isUMat() ? _InputArray(srcUMat) : _InputArray(srcMat);
     _dst.create( src0.size(), CV_MAKETYPE(ddepth, cn) );
 
+    // the kernel is filled as float or double; std::max over depths picks CV_16F and up
     int ktype = sdepth == CV_64F || ddepth == CV_64F ? CV_64F : CV_32F;
     Mat kernel;
 
@@ -688,7 +715,7 @@ void cv::Laplacian( InputArray _src, OutputArray _dst, int ddepth, int ksize,
         Mat kd, ks;
         getSobelKernels( kd, ks, 2, 0, ksize, false, ktype );
 
-        CV_OCL_RUN(_dst.isUMat() && sdepth != CV_16F && ddepth != CV_16F,
+        CV_OCL_RUN(_dst.isUMat(),
                    ocl_Laplacian5(src0, _dst, kd, ks, scale,
                                   delta, borderType, wdepth, ddepth))
 

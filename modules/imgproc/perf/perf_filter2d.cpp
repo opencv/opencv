@@ -218,7 +218,7 @@ PERF_TEST_P( ImgProc_Filter2D16f_Perf, filter2D_16f,
              Combine(
                  Values( szVGA, sz1080p ),
                  Values( CV_16FC1, CV_16FC3 ),
-                 Values( 3, 5 ),
+                 Values( 3, 5, 11 ),
                  Values( CV_16F, CV_32F )
              )
 )
