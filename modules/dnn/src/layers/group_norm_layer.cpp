@@ -31,6 +31,7 @@ public:
 
         epsilon = params.get<float>("epsilon", 1e-5);
         num_groups = params.get<int>("num_groups");
+        CV_CheckGT(num_groups, 0, "DNN/GroupNorm: num_groups must be positive");
     }
 
     virtual bool supportBackend(int backendId) CV_OVERRIDE {
@@ -48,6 +49,12 @@ public:
         CV_CheckGE(input.size(), static_cast<size_t>(3), "DNN/GroupNorm: input dimension >= 3 is required");
 
         int C = input.layout == DATA_LAYOUT_BLOCK ? input.C : input[1];
+        // Negative dimensions denote symbolic shapes.
+        if (C >= 0) {
+            CV_CheckGE(C, num_groups, "DNN/GroupNorm: channels must be at least num_groups");
+            CV_CheckEQ(C % num_groups, 0,
+                       "DNN/GroupNorm: channels must be divisible by num_groups");
+        }
         int scale_dim = std::accumulate(scale.begin(), scale.end(), 1, std::multiplies<int>());
         CV_CheckEQ(scale_dim, C, "DNN/InstanceNorm: scale must be a 1d tensor and match the channel of input");
         int bias_dim = std::accumulate(bias.begin(), bias.end(), 1, std::multiplies<int>());
@@ -191,7 +198,7 @@ public:
 
 private:
     float epsilon;
-    size_t num_groups;
+    int num_groups;
 };
 
 Ptr<GroupNormLayer> GroupNormLayer::create(const LayerParams &params) {

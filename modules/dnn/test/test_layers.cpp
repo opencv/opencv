@@ -2698,6 +2698,51 @@ INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_GlobalPoolingBlock, testing::Combine(
     testing::Bool()),
     GlobalPoolingParamName());
 
+TEST(Layer_Test_GroupNorm, InvalidNumGroups)
+{
+    LayerParams lp;
+    for (int groups : {0, -1})
+    {
+        lp.set("num_groups", groups);
+        EXPECT_THROW(GroupNormLayer::create(lp), cv::Exception) << groups;
+    }
+}
+
+TEST(Layer_Test_GroupNorm, GroupChannels)
+{
+    const MatShape planar{1, 6, 2, 2};
+    const MatShape blocked(std::vector<int>{1, 1, 2, 2, 8}, DATA_LAYOUT_BLOCK, 6);
+    const MatShape channels{6};
+    std::vector<MatShape> outputs, internals;
+
+    for (const MatShape& input : {planar, blocked})
+    {
+        const std::vector<MatShape> inputs{input, channels, channels};
+        LayerParams lp;
+        for (int groups : {4, 7})
+        {
+            lp.set("num_groups", groups);
+            Ptr<Layer> layer = GroupNormLayer::create(lp);
+            EXPECT_THROW(layer->getMemoryShapes(inputs, 1, outputs, internals), cv::Exception)
+                << groups;
+        }
+        lp.set("num_groups", 3);
+        Ptr<Layer> layer = GroupNormLayer::create(lp);
+        ASSERT_NO_THROW(layer->getMemoryShapes(inputs, 1, outputs, internals));
+        ASSERT_EQ(outputs.size(), (size_t)1);
+        EXPECT_EQ(input, outputs[0]);
+    }
+
+    LayerParams lp;
+    lp.set("num_groups", 3);
+    Ptr<Layer> layer = GroupNormLayer::create(lp);
+    const std::vector<MatShape> emptyChannels{MatShape{1, 0, 2, 2}, MatShape{0}, MatShape{0}};
+    EXPECT_THROW(layer->getMemoryShapes(emptyChannels, 1, outputs, internals), cv::Exception);
+
+    const std::vector<MatShape> symbolicChannels{MatShape{1, -1, 2, 2}, MatShape{-1}, MatShape{-1}};
+    EXPECT_NO_THROW(layer->getMemoryShapes(symbolicChannels, 1, outputs, internals));
+}
+
 // Normalization of rows whose mean is large against their spread. E[x^2] - E[x]^2 in float loses
 // the variance there; each layer is compared with an FP64 computation from the same input.
 static Mat normRowsRef64F(const Mat& x, int rows, int len, double eps, Mat* invStdDev = NULL)
