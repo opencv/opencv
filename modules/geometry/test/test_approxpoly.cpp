@@ -126,6 +126,29 @@ TEST(Geometry_ApproxPoly, distance_between_point_and_segment)
     ASSERT_EQ(result, expectedResult);
 }
 
+TEST(Geometry_ApproxPoly, cleanup_preserves_epsilon)
+{
+    const std::vector<Point> curve = {{0, 100}, {270, 129}, {320, 123}, {340, 117}, {360, 13}};
+    std::vector<Point> result;
+
+    approxPolyDP(curve, result, 10.0, false);
+
+    // Removing (320, 123) would leave (270, 129) more than 15 pixels from the result.
+    const std::vector<Point> expected = {curve[0], curve[2], curve[3], curve[4]};
+    EXPECT_EQ(expected, result);
+}
+
+TEST(Geometry_ApproxPoly, cleanup_wraps_source_interval)
+{
+    const std::vector<Point2f> curve = {{270, 129}, {320, 123}, {340, 117}, {360, 13}, {0, 100}};
+    std::vector<Point2f> result;
+
+    approxPolyDP(curve, result, 10.0, true);
+
+    // The shortcut from the last input point to (340, 117) crosses index zero.
+    EXPECT_LE(std::abs(pointPolygonTest(result, curve[0], true)), 10.0);
+}
+
 TEST(Geometry_ApproxPoly, cleanup_horizontal_segment)
 {
     const std::vector<Point> curve = {
