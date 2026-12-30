@@ -74,6 +74,35 @@ PERF_TEST_P( TestRemap, Remap,
     }
 }
 
+// Two channels have their own copy of in-bounds pixels in the nearest-neighbor kernel.
+typedef TestBaseWithParam< tuple<Size, MatType, int> > TestRemapNearestTwoChannels;
+
+PERF_TEST_P( TestRemapNearestTwoChannels, RemapNearestTwoChannels,
+             Combine(
+                Values( szVGA, sz1080p ),
+                Values( CV_8UC2, CV_16UC2 ),
+                Values( (int)BORDER_CONSTANT, (int)BORDER_REFLECT_101, (int)BORDER_WRAP )
+             )
+)
+{
+    const Size sz = get<0>(GetParam());
+    const int type = get<1>(GetParam()), borderType = get<2>(GetParam());
+
+    Mat src(sz, type), dst(sz, type), mapx(sz, CV_32FC1), mapy(sz, CV_32FC1);
+    for (int y = 0; y < sz.height; y++)
+        for (int x = 0; x < sz.width; x++)
+        {
+            mapx.at<float>(y, x) = x + 20.25f;
+            mapy.at<float>(y, x) = y - 9.5f;
+        }
+
+    declare.in(src, WARMUP_RNG).out(dst);
+
+    TEST_CYCLE_MULTIRUN(10) remap(src, dst, mapx, mapy, INTER_NEAREST, borderType);
+
+    SANITY_CHECK_NOTHING();
+}
+
 // Multi-channel images take the generic kernels, whose row-parallel loop must still use every thread.
 typedef TestBaseWithParam< tuple<Size, MatType, int> > TestRemapManyChannels;
 

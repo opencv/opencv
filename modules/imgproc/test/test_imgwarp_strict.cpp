@@ -1772,6 +1772,15 @@ void CV_WarpPerspective_Test::warpPerspective(const Mat& _src, Mat& _dst)
             mapy = Mat();
 
         double* tM = M.ptr<double>(0);
+        // A coordinate beyond int16 keeps its pixel under a periodic border only if moved by whole periods.
+        auto toShort = [this](int v, int len) -> short
+        {
+            const int period = borderType == BORDER_WRAP ? len : borderType == BORDER_REFLECT ? 2 * len :
+                               borderType == BORDER_REFLECT_101 ? std::max(2 * len - 2, 1) : 0;
+            if (period && (v < SHRT_MIN || v > SHRT_MAX))
+                v %= period;
+            return saturate_cast<short>(v);
+        };
         for (int dy = 0; dy < dsize.height; ++dy)
         {
             short* yMx = mapx.ptr<short>(dy);
@@ -1783,8 +1792,8 @@ void CV_WarpPerspective_Test::warpPerspective(const Mat& _src, Mat& _dst)
 
                 if (inter == INTER_NEAREST)
                 {
-                    yMx[0] = saturate_cast<short>((tM[0] * dx + tM[1] * dy + tM[2]) * den);
-                    yMx[1] = saturate_cast<short>((tM[3] * dx + tM[4] * dy + tM[5]) * den);
+                    yMx[0] = toShort(saturate_cast<int>((tM[0] * dx + tM[1] * dy + tM[2]) * den), ssize.width);
+                    yMx[1] = toShort(saturate_cast<int>((tM[3] * dx + tM[4] * dy + tM[5]) * den), ssize.height);
                     continue;
                 }
 
@@ -1792,8 +1801,8 @@ void CV_WarpPerspective_Test::warpPerspective(const Mat& _src, Mat& _dst)
                 int v0 = saturate_cast<int>((tM[0] * dx + tM[1] * dy + tM[2]) * den);
                 int v1 = saturate_cast<int>((tM[3] * dx + tM[4] * dy + tM[5]) * den);
 
-                yMx[0] = saturate_cast<short>(v0 >> INTER_BITS);
-                yMx[1] = saturate_cast<short>(v1 >> INTER_BITS);
+                yMx[0] = toShort(v0 >> INTER_BITS, ssize.width);
+                yMx[1] = toShort(v1 >> INTER_BITS, ssize.height);
                 mapy.ptr<short>(dy)[dx] = saturate_cast<short>((v1 & (INTER_TAB_SIZE - 1)) *
                                                                INTER_TAB_SIZE + (v0 & (INTER_TAB_SIZE - 1)));
             }

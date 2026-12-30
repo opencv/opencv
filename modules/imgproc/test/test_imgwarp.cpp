@@ -1614,6 +1614,269 @@ INSTANTIATE_TEST_CASE_P(/**/, Imgproc_WarpPerspective_Nearest, testing::Combine(
     testing::Values(1, 2, 3, 4, 5, 9),
     testing::Values(BORDER_CONSTANT, BORDER_REPLICATE, BORDER_REFLECT_101, BORDER_WRAP, BORDER_TRANSPARENT)));
 
+// https://github.com/opencv/opencv/issues/31892
+typedef testing::TestWithParam<tuple<int, int, int> > Imgproc_Warp_FarPeriodic;
+
+// A periodic border repeats the source, so a translation by 40000 samples the source pixel that the same
+// translation reduced by the border period does.
+TEST_P(Imgproc_Warp_FarPeriodic, int16)
+{
+    const int type = get<0>(GetParam());
+    const int interpolation = get<1>(GetParam());
+    const int borderType = get<2>(GetParam());
+    if (interpolation == INTER_LANCZOS4 && CV_MAT_CN(type) > 4)
+        throw SkipTestException("Lanczos warps take up to 4 channels");
+
+    const Size ssize(11, 7), dsize(150, 5);
+    Mat src(ssize, type);
+    theRNG().fill(src, RNG::UNIFORM, 0, 100);
+
+    const int translations[] = {40000, -40000, 1000003, 3000001};
+    for (const int t : translations)
+    {
+        Mat expected(dsize, type);
+        for (int y = 0; y < dsize.height; y++)
+            for (int x = 0; x < dsize.width; x++)
+                memcpy(expected.ptr(y, x), src.ptr(borderInterpolate(y + t, ssize.height, borderType),
+                                                   borderInterpolate(x + t, ssize.width, borderType)), src.elemSize());
+
+        Mat mapx(dsize, CV_32F), mapy(dsize, CV_32F), mapxy, dst;
+        for (int y = 0; y < dsize.height; y++)
+        {
+            for (int x = 0; x < dsize.width; x++)
+            {
+                mapx.at<float>(y, x) = static_cast<float>(x + t);
+                mapy.at<float>(y, x) = static_cast<float>(y + t);
+            }
+        }
+        merge(std::vector<Mat>{mapx, mapy}, mapxy);
+
+        warpAffine(src, dst, Matx23d(1, 0, t, 0, 1, t), dsize, interpolation | WARP_INVERSE_MAP, borderType);
+        EXPECT_LE(cvtest::norm(dst, expected, NORM_INF), 1e-4) << "warpAffine " << t;
+        warpPerspective(src, dst, Matx33d(1, 0, t, 0, 1, t, 0, 0, 1), dsize, interpolation | WARP_INVERSE_MAP, borderType);
+        EXPECT_LE(cvtest::norm(dst, expected, NORM_INF), 1e-4) << "warpPerspective " << t;
+        remap(src, dst, mapx, mapy, interpolation, borderType);
+        EXPECT_LE(cvtest::norm(dst, expected, NORM_INF), 1e-4) << "remap planar " << t;
+        remap(src, dst, mapxy, noArray(), interpolation, borderType);
+        EXPECT_LE(cvtest::norm(dst, expected, NORM_INF), 1e-4) << "remap interleaved " << t;
+    }
+}
+
+// 220 and 84 are whole periods of 11 and 7 columns and rows for all periodic borders, so shifting a
+// fractional translation by them must not change the result.
+TEST_P(Imgproc_Warp_FarPeriodic, fraction)
+{
+    const int type = get<0>(GetParam());
+    const int interpolation = get<1>(GetParam());
+    const int borderType = get<2>(GetParam());
+    if (interpolation == INTER_LANCZOS4 && CV_MAT_CN(type) > 4)
+        throw SkipTestException("Lanczos warps take up to 4 channels");
+
+    Mat src(7, 11, type);
+    theRNG().fill(src, RNG::UNIFORM, 0, 100);
+    const Size dsize(150, 5);
+
+    const auto warp = [&](double tx, double ty, int method)
+    {
+        Mat dst, mapx(dsize, CV_32F), mapy(dsize, CV_32F);
+        for (int y = 0; y < dsize.height; y++)
+        {
+            for (int x = 0; x < dsize.width; x++)
+            {
+                mapx.at<float>(y, x) = static_cast<float>(x + tx);
+                mapy.at<float>(y, x) = static_cast<float>(y + ty);
+            }
+        }
+        if (method == 0)
+            warpAffine(src, dst, Matx23d(1, 0, tx, 0, 1, ty), dsize, interpolation | WARP_INVERSE_MAP, borderType);
+        else if (method == 1)
+            warpPerspective(src, dst, Matx33d(1, 0, tx, 0, 1, ty, 0, 0, 1), dsize,
+                            interpolation | WARP_INVERSE_MAP, borderType);
+        else
+            remap(src, dst, mapx, mapy, interpolation, borderType);
+        return dst;
+    };
+
+    for (int method = 0; method < 3; method++)
+    {
+        const Mat expected = warp(0.25, 0.25, method);
+        for (const int k : {200, -200, 15000})
+            EXPECT_LE(cvtest::norm(warp(220*k + 0.25, 84*k + 0.25, method), expected, NORM_INF), 1e-4)
+                << "method " << method << " k " << k;
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Imgproc_Warp_FarPeriodic, testing::Combine(
+    testing::Values(CV_8UC1, CV_8UC2, CV_16UC2, CV_16SC1, CV_64FC1, CV_8UC(6)),
+    testing::Values((int)INTER_NEAREST, (int)INTER_LINEAR, (int)INTER_LANCZOS4),
+    testing::Values((int)BORDER_REFLECT, (int)BORDER_REFLECT_101, (int)BORDER_WRAP)));
+
+// Far terms of a coordinate may cancel, and a perspective scale varies along the row.
+TEST(Imgproc_Warp, far_wrap_large_terms)
+{
+    const Size ssize(11, 7), dsize(150, 5);
+    for (const int type : {CV_8UC2, CV_16SC1})
+        for (const int borderType : {BORDER_REFLECT, BORDER_REFLECT_101, BORDER_WRAP})
+            for (const int interpolation : {INTER_NEAREST, INTER_LINEAR})
+            {
+                Mat src(ssize, type), expected(dsize, type), dst;
+                theRNG().fill(src, RNG::UNIFORM, 0, 100);
+
+                for (int y = 0; y < dsize.height; y++)
+                    for (int x = 0; x < dsize.width; x++)
+                        memcpy(expected.ptr(y, x), src.ptr(borderInterpolate(y, ssize.height, borderType),
+                               borderInterpolate(3000000 - 30000*x, ssize.width, borderType)), src.elemSize());
+                warpAffine(src, dst, Matx23d(-30000, 0, 3000000, 0, 1, 0), dsize,
+                           interpolation | WARP_INVERSE_MAP, borderType);
+                EXPECT_EQ(0, cvtest::norm(dst, expected, NORM_INF)) << "warpAffine";
+
+                for (const int t : {40000, 1 << 27})  // t*(x+1) is exact in float
+                {
+                    const Mat pixel = src(Rect(borderInterpolate(t, ssize.width, borderType), 0, 1, 1));
+                    repeat(pixel, dsize.height, dsize.width, expected);
+                    warpPerspective(src, dst, Matx33d(t, 0, t, 0, 0, 0, 1, 0, 1), dsize,
+                                    interpolation | WARP_INVERSE_MAP, borderType);
+                    EXPECT_EQ(0, cvtest::norm(dst, expected, NORM_INF)) << "warpPerspective " << t;
+                }
+            }
+}
+
+// Far half-integer coordinates round before the border is applied. The width is odd, so reducing them by
+// the wrap period first would round half of them to the other neighbor.
+TEST(Imgproc_Warp, far_wrap_nearest_half_integer)
+{
+    Mat src(1, 11, CV_8UC2);
+    for (int x = 0; x < src.cols; x++)
+        src.at<Vec2b>(x) = Vec2b((uchar)x, (uchar)(x + 100));
+
+    const std::vector<float> coords = {40011.5f, -40011.5f, 40012.5f, -40012.5f, 1000003.5f, -1000003.5f};
+    const Mat mapx = Mat(coords, true).reshape(1, 1), mapy = Mat::zeros(mapx.size(), CV_32F);
+    Mat mapxy;
+    merge(std::vector<Mat>{mapx, mapy}, mapxy);
+
+    Mat expected(mapx.size(), src.type());
+    for (int x = 0; x < expected.cols; x++)
+        expected.at<Vec2b>(x) = src.at<Vec2b>(borderInterpolate(cvRound(coords[x]), src.cols, BORDER_WRAP));
+
+    Mat dst;
+    remap(src, dst, mapx, mapy, INTER_NEAREST, BORDER_WRAP);
+    EXPECT_EQ(0, cvtest::norm(dst, expected, NORM_INF)) << "planar";
+    remap(src, dst, mapxy, noArray(), INTER_NEAREST, BORDER_WRAP);
+    EXPECT_EQ(0, cvtest::norm(dst, expected, NORM_INF)) << "interleaved";
+}
+
+// A reflect period of a source longer than 16383 does not fit int16 on one side, so far coordinates are
+// reduced to the range around zero.
+TEST(Imgproc_Warp, far_reflect_long_source)
+{
+    const int len = 20000;
+    for (const bool vertical : {false, true})
+    {
+        const Size ssize = vertical ? Size(3, len) : Size(len, 3), dsize = vertical ? Size(3, 150) : Size(150, 3);
+        Mat src(ssize, CV_16SC1);
+        theRNG().fill(src, RNG::UNIFORM, -1000, 1000);
+        // 35000 past a whole number of periods is beyond SHRT_MAX
+        for (const int t : {155000, -125000})
+            for (const int interpolation : {INTER_NEAREST, INTER_LINEAR})
+            {
+                const int tx = vertical ? 0 : t, ty = vertical ? t : 0;
+                Mat expected(dsize, src.type()), mapx(dsize, CV_32F), mapy(dsize, CV_32F), dst;
+                for (int y = 0; y < dsize.height; y++)
+                    for (int x = 0; x < dsize.width; x++)
+                    {
+                        expected.at<short>(y, x) = src.at<short>(borderInterpolate(y + ty, ssize.height, BORDER_REFLECT),
+                                                                 borderInterpolate(x + tx, ssize.width, BORDER_REFLECT));
+                        mapx.at<float>(y, x) = static_cast<float>(x + tx);
+                        mapy.at<float>(y, x) = static_cast<float>(y + ty);
+                    }
+
+                warpAffine(src, dst, Matx23d(1, 0, tx, 0, 1, ty), dsize, interpolation | WARP_INVERSE_MAP, BORDER_REFLECT);
+                EXPECT_EQ(0, cvtest::norm(dst, expected, NORM_INF)) << "warpAffine " << t;
+                warpPerspective(src, dst, Matx33d(1, 0, tx, 0, 1, ty, 0, 0, 1), dsize,
+                                interpolation | WARP_INVERSE_MAP, BORDER_REFLECT);
+                EXPECT_EQ(0, cvtest::norm(dst, expected, NORM_INF)) << "warpPerspective " << t;
+                remap(src, dst, mapx, mapy, interpolation, BORDER_REFLECT);
+                EXPECT_EQ(0, cvtest::norm(dst, expected, NORM_INF)) << "remap " << t;
+            }
+    }
+}
+
+TEST(Imgproc_Warp, far_periodic_relative_map)
+{
+    Mat src(7, 11, CV_8UC2);
+    theRNG().fill(src, RNG::UNIFORM, 0, 100);
+    const Size dsize(150, 5);
+    for (const int borderType : {BORDER_REFLECT, BORDER_REFLECT_101, BORDER_WRAP})
+        for (const int interpolation : {INTER_NEAREST, INTER_LINEAR})
+            for (const int t : {40000, -1000003})
+            {
+                const Mat mapx(dsize, CV_32F, Scalar(t)), mapy(dsize, CV_32F, Scalar(t));
+                Mat expected(dsize, src.type()), mapxy, dst;
+                for (int y = 0; y < dsize.height; y++)
+                    for (int x = 0; x < dsize.width; x++)
+                        expected.at<Vec2b>(y, x) = src.at<Vec2b>(borderInterpolate(y + t, src.rows, borderType),
+                                                                 borderInterpolate(x + t, src.cols, borderType));
+                merge(std::vector<Mat>{mapx, mapy}, mapxy);
+
+                remap(src, dst, mapx, mapy, interpolation | WARP_RELATIVE_MAP, borderType);
+                EXPECT_EQ(0, cvtest::norm(dst, expected, NORM_INF)) << "planar " << t;
+                remap(src, dst, mapxy, noArray(), interpolation | WARP_RELATIVE_MAP, borderType);
+                EXPECT_EQ(0, cvtest::norm(dst, expected, NORM_INF)) << "interleaved " << t;
+            }
+}
+
+// FLT_MAX is an integer, so it has a source pixel. NaN and Inf have none, but still must give one.
+TEST(Imgproc_Warp, periodic_extreme_map)
+{
+    // two channels: remap packs their coordinates into int16
+    Mat src(1, 11, CV_8UC2);
+    for (int x = 0; x < src.cols; x++)
+        src.at<Vec2b>(x) = Vec2b::all(static_cast<uchar>(x + 1));
+    const float inf = std::numeric_limits<float>::infinity(), nan = std::numeric_limits<float>::quiet_NaN();
+    const std::vector<float> values = {FLT_MAX, -FLT_MAX, inf, -inf, nan};
+    std::vector<float> coords;  // a row longer than the vector width, so that the vector code converts them
+    for (int i = 0; i < 8; i++)
+        coords.insert(coords.end(), values.begin(), values.end());
+    const Mat mapx = Mat(coords, true).reshape(1, 1), mapy = Mat::zeros(mapx.size(), CV_32F);
+    Mat mapxy;
+    merge(std::vector<Mat>{mapx, mapy}, mapxy);
+
+    for (const int borderType : {BORDER_REFLECT, BORDER_REFLECT_101, BORDER_WRAP})
+        for (const int interpolation : {INTER_NEAREST, INTER_LINEAR})
+            for (const bool planar : {true, false})
+            {
+                Mat dst;
+                if (planar)
+                    remap(src, dst, mapx, mapy, interpolation, borderType);
+                else
+                    remap(src, dst, mapxy, noArray(), interpolation, borderType);
+                const int period = borderType == BORDER_WRAP ? src.cols :
+                                   borderType == BORDER_REFLECT ? 2*src.cols : 2*src.cols - 2;
+                for (int i = 0; i < static_cast<int>(coords.size()); i++)
+                {
+                    if (!std::isfinite(coords[i]))
+                        continue;
+                    const int sx = static_cast<int>(std::fmod(coords[i], static_cast<float>(period)));
+                    EXPECT_EQ(src.at<Vec2b>(borderInterpolate(sx, src.cols, borderType)), dst.at<Vec2b>(i))
+                        << "border " << borderType << " coordinate " << coords[i];
+                }
+                EXPECT_EQ(0, countNonZero(dst.reshape(1) == 0)) << "border " << borderType;
+            }
+}
+
+TEST(Imgproc_Warp, nan_matrix_replicate)
+{
+    Mat src(7, 11, CV_8UC2), dst;
+    theRNG().fill(src, RNG::UNIFORM, 0, 100);
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const Mat expected(5, 150, CV_8UC2, Scalar(src.at<Vec2b>(0, 0)[0], src.at<Vec2b>(0, 0)[1]));
+    for (const int interpolation : {INTER_NEAREST, INTER_LINEAR})
+    {
+        warpAffine(src, dst, Matx23d::all(nan), expected.size(), interpolation | WARP_INVERSE_MAP, BORDER_REPLICATE);
+        EXPECT_EQ(0, cvtest::norm(dst, expected, NORM_INF));
+    }
+}
+
 // https://github.com/opencv/opencv/issues/29589
 TEST(Imgproc_Warp, reject_nd_input)
 {
