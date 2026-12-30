@@ -242,7 +242,10 @@ void testRealQuaternionPowers()
     EXPECT_NEAR(root.y, v / 4, tol * v);
     EXPECT_NEAR(root.z, -v / 4, tol * v);
     const Quat<T> negative(-4, 0, -v, 0);
-    EXPECT_NEAR(negative.sqrt().y, T(-2), tol);
+    const Quat<T> negativeRoot = negative.sqrt();
+    EXPECT_NEAR(negativeRoot.y, T(-2), tol);
+    EXPECT_NEAR(negativeRoot.w, v / 4, tol * v);
+    EXPECT_NEAR((negativeRoot * negativeRoot).y, negative.y, tol * v);
     const Quat<T> squared = negative * negative;
     const Quat<T> cubed = squared * negative;
     EXPECT_NEAR(negative.power(2).y, squared.y, tol * std::abs(squared.y));

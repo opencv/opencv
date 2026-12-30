@@ -395,12 +395,17 @@ inline Quat<T> Quat<T>::power(const T alpha, QuatAssumeType assumeUnit) const
     // For integer powers near the negative real axis, use q^n = (-1)^n (-q)^n
     // to avoid rounding a small angle away against pi.
     const bool negate = w < 0 && integral;
-    const T phase = alpha * (negate ? std::atan2(-vNorm, -w) : std::atan2(vNorm, w));
+    // For a square root, halve the small angle from the negative real
+    // axis and swap sine and cosine to recover the complementary angle.
+    const bool complement = w < 0 && alpha == T(0.5);
+    const T phase = alpha * std::atan2(negate ? -vNorm : vNorm, (negate || complement) ? -w : w);
     T magnitude = assumeUnit ? T(1) : std::pow(std::hypot(w, vNorm), alpha);
     if (negate && std::fmod(alpha, T(2)) != 0)
         magnitude = -magnitude;
-    const T real = magnitude * std::cos(phase);
-    const T imag = magnitude * std::sin(phase);
+    T real = magnitude * std::cos(phase);
+    T imag = magnitude * std::sin(phase);
+    if (complement)
+        std::swap(real, imag);
     if (vNorm == 0) // Negative real base with a nonintegral exponent: choose +i.
         return Quat<T>(real, imag, 0, 0);
     return Quat<T>(real, imag * (x / vNorm), imag * (y / vNorm), imag * (z / vNorm));
