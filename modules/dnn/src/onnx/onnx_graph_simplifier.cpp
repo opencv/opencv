@@ -937,6 +937,8 @@ public:
                 return false;
 
             std::vector<int64_t> axes = extractAxis(net, matchedNodesIds[mean]);
+            if (axes.empty())
+                return false;
             // check whether it is -1 or last_axis or [axis, ..., last_axis]
             int64_t input_ndims = static_cast<int64_t>(net.dynamicCast<ONNXGraphWrapper>()->getTensorShapeSize(matchedNodesIds[mean], 0));
 
