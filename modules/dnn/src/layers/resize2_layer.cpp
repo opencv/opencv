@@ -781,10 +781,10 @@ struct AAWeights
     std::vector<float> w;
 };
 
-static void buildAAWeights(AAWeights& p, int inS, int outS, float xscale,
+static void buildAAWeights(AAWeights& p, int inS, int outS, float xscale, float coordScale,
                            bool cubic, float cubicA, ResizeCoord coordMode, bool cropAndResize)
 {
-    const float scaleC = 1.f / xscale;                  // input/output direction
+    const float scaleC = 1.f / xscale;                  // filter support scale
     const float radius = cubic ? 2.f : 1.f;
     const float support = scaleC >= 1.f ? radius*scaleC : radius;
     const float inv = scaleC >= 1.f ? 1.f/scaleC : 1.f;
@@ -794,7 +794,7 @@ static void buildAAWeights(AAWeights& p, int inS, int outS, float xscale,
     std::vector<float> tmp;
     for (int y = 0; y < outS; y++)
     {
-        const float center = computeSrcGeneric(y, scaleC, inS, outS, coordMode, cropAndResize);
+        const float center = computeSrcGeneric(y, coordScale, inS, outS, coordMode, cropAndResize);
         const int xmin = (int)std::floor(center - support + 0.5f);
         const int xmax = (int)std::floor(center + support + 0.5f);  // inclusive
         const int lo = std::min(std::max(xmin, 0), inS - 1);
@@ -819,6 +819,7 @@ static void buildAAWeights(AAWeights& p, int inS, int outS, float xscale,
 template<typename T>
 void resizeAntialias(const Mat& inp, Mat& out,
                      float xscaleH, float xscaleW,
+                     float coordScaleH, float coordScaleW,
                      bool cubic, float cubicA, ResizeCoord coordMode, bool cropAndResize)
 {
     CV_Assert(inp.dims == 4 && out.dims == 4 && inp.isContinuous() && out.isContinuous());
@@ -827,8 +828,8 @@ void resizeAntialias(const Mat& inp, Mat& out,
     const int outH = out.size[2], outW = out.size[3];
 
     AAWeights px, py;
-    buildAAWeights(px, inW, outW, xscaleW, cubic, cubicA, coordMode, cropAndResize);
-    buildAAWeights(py, inH, outH, xscaleH, cubic, cubicA, coordMode, cropAndResize);
+    buildAAWeights(px, inW, outW, xscaleW, coordScaleW, cubic, cubicA, coordMode, cropAndResize);
+    buildAAWeights(py, inH, outH, xscaleH, coordScaleH, cubic, cubicA, coordMode, cropAndResize);
 
     const int planes = N * C;
     parallel_for_(Range(0, planes), [&](const Range& r) {
@@ -1299,11 +1300,26 @@ public:
             const float xsH = onnxScaleH > 0.f ? onnxScaleH : float(outShape[2]) / inpShape[2];
             const float xsW = onnxScaleW > 0.f ? onnxScaleW : float(outShape[3]) / inpShape[3];
             switch (depth) {
-            case CV_8S:  resizeAntialias<int8_t>(inp, out, xsH, xsW, cubic, cubicCoeffA, coordTransModeE, cropAndResize); break;
-            case CV_8U:  resizeAntialias<uint8_t>(inp, out, xsH, xsW, cubic, cubicCoeffA, coordTransModeE, cropAndResize); break;
-            case CV_16F: resizeAntialias<hfloat>(inp, out, xsH, xsW, cubic, cubicCoeffA, coordTransModeE, cropAndResize); break;
-            case CV_16BF: resizeAntialias<bfloat>(inp, out, xsH, xsW, cubic, cubicCoeffA, coordTransModeE, cropAndResize); break;
-            case CV_32F: resizeAntialias<float>(inp, out, xsH, xsW, cubic, cubicCoeffA, coordTransModeE, cropAndResize); break;
+            case CV_8S:
+                resizeAntialias<int8_t>(inp, out, xsH, xsW, scaleHeight, scaleWidth,
+                                        cubic, cubicCoeffA, coordTransModeE, cropAndResize);
+                break;
+            case CV_8U:
+                resizeAntialias<uint8_t>(inp, out, xsH, xsW, scaleHeight, scaleWidth,
+                                         cubic, cubicCoeffA, coordTransModeE, cropAndResize);
+                break;
+            case CV_16F:
+                resizeAntialias<hfloat>(inp, out, xsH, xsW, scaleHeight, scaleWidth,
+                                        cubic, cubicCoeffA, coordTransModeE, cropAndResize);
+                break;
+            case CV_16BF:
+                resizeAntialias<bfloat>(inp, out, xsH, xsW, scaleHeight, scaleWidth,
+                                        cubic, cubicCoeffA, coordTransModeE, cropAndResize);
+                break;
+            case CV_32F:
+                resizeAntialias<float>(inp, out, xsH, xsW, scaleHeight, scaleWidth,
+                                       cubic, cubicCoeffA, coordTransModeE, cropAndResize);
+                break;
             default: CV_Error(Error::StsUnsupportedFormat, "Unsupported depth");
             }
         }
