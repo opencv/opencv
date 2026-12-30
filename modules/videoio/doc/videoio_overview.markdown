@@ -58,6 +58,32 @@ cap.open(filename, cv::CAP_MSMF);
 @sa cv::VideoCapture::open() , cv::VideoCapture::VideoCapture()
 
 
+Opening a camera by name on macOS
+---------------------------------
+
+On macOS, the AVFoundation backend opens cameras by index only. If you pass a camera name to the
+string overload of cv::VideoCapture, it is treated as a video file name and the camera is not opened.
+To open a camera by its name, list the cameras with cv::videoio_registry::enumerateDevices()
+(declared in opencv2/videoio/registry.hpp), find the entry with the matching cv::VideoDeviceInfo::cam_name,
+and open it with its cv::VideoDeviceInfo::cam_idx and cv::VideoDeviceInfo::backend:
+
+```cpp
+#include <opencv2/videoio/registry.hpp>
+
+cv::VideoCapture cap;
+for (const auto& device : cv::videoio_registry::enumerateDevices(cv::CAP_AVFOUNDATION))
+{
+    if (device.cam_name == "FaceTime HD Camera")
+    {
+        cap.open(device.cam_idx, device.backend);
+        break;
+    }
+}
+```
+
+On macOS, the camera indices follow the order of the AVFoundation devices sorted by their uniqueID.
+
+
 How to enable backends
 ----------------------
 
