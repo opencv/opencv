@@ -47,7 +47,7 @@ namespace opencv_test
 {
 using namespace perf;
 
-CV_ENUM(Method, RANSAC, LMEDS)
+CV_ENUM(Method, RANSAC, LMEDS, USAC_DEFAULT, USAC_MAGSAC)
 typedef tuple<int, double, Method, size_t> AffineParams;
 typedef TestBaseWithParam<AffineParams> EstimateAffine;
 #define ESTIMATE_PARAMS Combine(Values(100000, 5000, 100), Values(0.99, 0.95, 0.9), Method::all(), Values(10, 0))
