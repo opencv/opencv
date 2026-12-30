@@ -94,6 +94,13 @@
 
 #ifdef OP_REDUCE_PRE
 
+#ifdef OCL_CV_REDUCE_SUM2
+// Each lane has already squared its input values.
+#define MERGE_PARTIAL(acc, value) acc += value
+#else
+#define MERGE_PARTIAL PROCESS_ELEM
+#endif
+
 __kernel void reduce_horz_opt(__global const uchar * srcptr, int src_step, int src_offset, int rows, int cols,
                      __global uchar * dstptr, int dst_step, int dst_offset
 #ifdef OCL_CV_REDUCE_AVG
@@ -137,7 +144,7 @@ __kernel void reduce_horz_opt(__global const uchar * srcptr, int src_step, int s
         #pragma unroll
         for (int c = 0; c < cn; ++c)
         {
-            PROCESS_ELEM(lsmem[liy][x][c], lsmem[liy][x +  BUF_COLS / 2][c]);
+            MERGE_PARTIAL(lsmem[liy][x][c], lsmem[liy][x + BUF_COLS / 2][c]);
         }
     }
     barrier(CLK_LOCAL_MEM_FENCE);
@@ -157,7 +164,7 @@ __kernel void reduce_horz_opt(__global const uchar * srcptr, int src_step, int s
             #pragma unroll
             for (int c = 0; c < cn; ++c)
             {
-                PROCESS_ELEM(tmp[c], lsmem[liy][xin][c]);
+                MERGE_PARTIAL(tmp[c], lsmem[liy][xin][c]);
             }
         }
 

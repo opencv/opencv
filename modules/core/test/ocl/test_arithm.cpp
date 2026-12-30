@@ -2028,6 +2028,15 @@ OCL_TEST_P(ReduceSum2, Mat)
     }
 }
 
+OCL_TEST(ReduceSum2, WideRows)
+{
+    UMat src(2, 129, CV_8U, Scalar::all(2)), dst;
+    src.row(1).col(31).setTo(32);
+    OCL_ON(cv::reduce(src, dst, 1, REDUCE_SUM2, CV_32F));
+    const Mat_<float> expected({2, 1}, {129 * 4, 128 * 4 + 32 * 32});
+    EXPECT_MAT_N_DIFF(expected, dst, 0);
+}
+
 //////////////////////////////////////// Instantiation /////////////////////////////////////////
 
 OCL_INSTANTIATE_TEST_CASE_P(Arithm, Lut, Combine(::testing::Values(CV_8U, CV_8S), OCL_ALL_DEPTHS, OCL_ALL_CHANNELS, Bool(), Bool()));
