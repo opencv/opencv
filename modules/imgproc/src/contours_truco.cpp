@@ -663,18 +663,23 @@ void findTRUContours(InputArray _src, OutputArrayOfArrays _contours, int minSize
     // Fast path: caller passed std::vector<std::vector<cv::Point>> directly.
     // Write into it without any intermediate copy.
     if (_contours.kind() == _InputArray::STD_VECTOR_VECTOR) {
+        CV_CheckTypeEQ(_contours.type(), CV_32SC2, "Contours must have type CV_32SC2");
         auto* vec = reinterpret_cast<std::vector<std::vector<cv::Point>>*>(_contours.getObj());
-        findTRUContoursImpl(padded, *vec, minSize,method);
+        findTRUContoursImpl(padded, *vec, minSize, method);
     }
     else{ // Slow path: generic OutputArray — build in a temp vector then copy.
         std::vector<std::vector<cv::Point>> tempContours;
-        findTRUContoursImpl(padded, tempContours, minSize,method);
+        findTRUContoursImpl(padded, tempContours, minSize, method);
 
         _contours.create((int)tempContours.size(), 1, 0, -1, true);
         for (size_t i = 0; i < tempContours.size(); i++) {
             _contours.create((int)tempContours[i].size(), 1, CV_32SC2, (int)i, true);
-            Mat m = _contours.getMat((int)i);
-            std::memcpy(m.data, tempContours[i].data(), tempContours[i].size() * sizeof(cv::Point));
+            if (!tempContours[i].empty())
+            {
+                Mat m = _contours.getMat((int)i);
+                CV_Assert(m.isContinuous());
+                std::memcpy(m.data, tempContours[i].data(), tempContours[i].size() * sizeof(cv::Point));
+            }
         }
     }
 }
