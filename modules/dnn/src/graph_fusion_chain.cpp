@@ -120,36 +120,39 @@ private:
         int d = t.dims;
         if (!(d == 3 || (d == 4 && t.size[0] == 1)) || t.size[d-2] != 1 || t.size[d-1] != 1)
             return 0;
-        return isRank4(flow) ? 1 : 0;
+        return flowRank(flow) == 4 ? 1 : 0;
     }
 
-    //! Intermediates have no shape at fusion time, so the rank is taken from the declared shape
-    //! reached through ops that keep their input's rank; anything else counts as unknown.
-    bool isRank4(Arg a) const
+    //! Follow the producers back to a known rank, tracking any leading dimensions
+    //! introduced by broadcasting constants. Return -1 if the rank cannot be proven.
+    int flowRank(Arg a) const
     {
+        int constRank = 0;
         for (int last = (int)prog().size();;) {
             int dims = net_.argData(a).shape.dims;
-            if (dims > 0)
-                return dims == 4;
+            auto it = net_.declaredShapes.find(a.idx);
+            if (dims < 0 && it != net_.declaredShapes.end())
+                dims = it->second.dims;
+            if (dims >= 0)
+                return std::max(dims, constRank);
             int p = a.idx > 0 && a.idx < (int)producerOf_.size() ? producerOf_[a.idx] : -1;
             if (p < 0 || p >= last)
-                return false;
+                return -1;
             last = p;
             const LayerInfo* l = prog()[p].get();
             int next = -1;
             if (dynamic_cast<const NaryEltwiseLayer*>(l)) {
-                // with constants of rank <= 4 only, the output keeps the other input's rank
                 for (size_t k = 0; k < l->inputs.size(); k++) {
                     if (!net_.isConstArg(l->inputs[k]))
                         next = next < 0 ? (int)k : INT_MAX;
-                    else if (net_.argTensor(l->inputs[k]).dims > 4)
-                        return false;
+                    else
+                        constRank = std::max(constRank, net_.argTensor(l->inputs[k]).dims);
                 }
             } else if (keepsRank(l)) {
                 next = 0;
             }
             if (next < 0 || next >= (int)l->inputs.size())
-                return false;
+                return -1;
             a = l->inputs[next];
         }
     }
@@ -246,11 +249,15 @@ private:
             bool isScalar = false;
             float scalarVal = 0.f;
             if (isFusableConstArg(sideInputs[i], isScalar, scalarVal)) {
-                if (isScalar)
+                if (isScalar) {
+                    const int dims = net_.argTensor(sideInputs[i]).dims;
+                    if (dims > 0 && dims > flowRank(cur))
+                        return false;
                     out.consts[i].value = scalarVal;
-                else
+                } else {
                     out.consts[i].bufferId = bufferSlotFor(sideInputs[i],
                                                            onChannelAxis(sideInputs[i], cur), c);
+                }
                 continue;
             }
             if (!acceptsTensors || !isFusableTensorArg(sideInputs[i], anchor))

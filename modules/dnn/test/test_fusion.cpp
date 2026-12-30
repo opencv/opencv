@@ -889,6 +889,34 @@ TEST(Fusion, InputScalarOfHigherRankIsNotFolded)
     normAssert(blobFromNPY(findDataFile("dnn/onnx/data/output_" + name + ".npy")), out);
 }
 
+TEST(Fusion, Conv1dSingletonMulKeepsBroadcastRank)
+{
+    const struct { const char* name; MatShape shape; int remainingMul; } cases[] = {
+        {"conv1d_mul_rank4", MatShape({1, 1, 3, 5}), 1},
+        {"conv1d_mul_rank3", MatShape({1, 3, 5}), 0},
+    };
+
+    Mat input({1, 2, 5}, CV_32F);
+    for (int i = 0; i < 10; i++)
+        input.ptr<float>()[i] = (i + 1) / 8.f;
+    Mat reference({1, 3, 5}, CV_32F);
+    for (int c = 0; c < 3; c++)
+        for (int i = 0; i < 5; i++)
+            reference.ptr<float>()[c * 5 + i] = (c + 1) * (i + 1) / 4.f;
+
+    for (const auto& test : cases) {
+        SCOPED_TRACE(test.shape.str());
+        Net net = readNetFromONNX(findDataFile(std::string("dnn/onnx/models/") + test.name + ".onnx"), ENGINE_OPENCV);
+        ASSERT_TRUE(net.getMainGraph());
+        net.setInput(input, "X");
+        Mat actual = net.forward();
+        EXPECT_EQ(test.remainingMul, fusedCount(net, "NaryEltwise"));
+        EXPECT_EQ(test.shape, actual.shape());
+        ASSERT_EQ(reference.total(), actual.total());
+        EXPECT_LE(cvtest::norm(reference, actual.reshape(1, reference.shape()), NORM_INF), 1e-5);
+    }
+}
+
 static void checkBatchNormFoldsIntoConv(const std::string& name)
 {
     Net net = readNetFromONNX(findDataFile("dnn/onnx/models/" + name + ".onnx"), ENGINE_OPENCV);
