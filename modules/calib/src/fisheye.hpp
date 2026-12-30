@@ -26,10 +26,6 @@ void projectPoints(cv::InputArray objectPoints, cv::OutputArray imagePoints,
 void ComputeExtrinsicRefine(const Mat& imagePoints, const Mat& objectPoints, Mat& rvec,
                             Mat&  tvec, Mat& J, const int MaxIter,
                             const IntrinsicParams& param);
-CV_EXPORTS Mat ComputeHomography(Mat m, Mat M);
-
-CV_EXPORTS Mat NormalizePixels(const Mat& imagePoints, const IntrinsicParams& param);
-
 CV_EXPORTS bool isNormalMatrixSingular(const Mat& JJ2, int numberOfIntrinsics);
 
 CV_EXPORTS bool InitExtrinsics(const Mat& _imagePoints, const Mat& _objectPoints, const IntrinsicParams& param, Mat& omckk, Mat& Tckk);

@@ -2409,6 +2409,8 @@ The function computes projections of 3D points to the image plane given intrinsi
 camera parameters. Optionally, the function computes Jacobians - matrices of partial derivatives of
 image points coordinates (as functions of all the input parameters) with respect to the particular
 parameters, intrinsic and/or extrinsic.
+The ray angle uses \f$\operatorname{atan2}(\sqrt{x^2 + y^2}, z)\f$ in camera
+coordinates, so rays at and beyond 90 degrees retain their direction.
  */
 CV_EXPORTS void projectPoints(InputArray objectPoints, OutputArray imagePoints, const Affine3d& affine,
     InputArray K, InputArray D, double alpha = 0, OutputArray jacobian = noArray());
