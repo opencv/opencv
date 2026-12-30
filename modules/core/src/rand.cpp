@@ -623,7 +623,7 @@ void RNG::fill( InputOutputArray _mat, int disttype,
                 for( j = 0; j < cn; j++ )
                 {
                     ds[j].delta = ip[j][1];
-                    ds[j].diff = ip[j][0];
+                    ds[j].diff = (uint64_t)ip[j][0] + 1;
                     if (depth != CV_64U && depth != CV_64S) {
                         unsigned d = ds[j].d = (unsigned)(ip[j][0]+1);
                         int l = 0;
