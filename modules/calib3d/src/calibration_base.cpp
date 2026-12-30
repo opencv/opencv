@@ -1536,11 +1536,12 @@ void cv::projectPoints( InputArray _opoints,
 
 void cv::getUndistortRectangles(InputArray _cameraMatrix, InputArray _distCoeffs,
               InputArray R, InputArray newCameraMatrix, Size imgSize,
-              Rect_<double>& inner, Rect_<double>& outer )
+              Rect_<double>& inner, Rect_<double>& outer, bool ignoreInvalidPoints)
 {
     const int N = 9;
+    const int nPts = 4*(N-1);
     int x, y, k;
-    Mat _pts(1, 4*(N-1), CV_64FC2);
+    Mat _pts(1, nPts, CV_64FC2);
     Point2d* pts = _pts.ptr<Point2d>();
 
     // generate a grid of points across the image to estimate the distortion deformation
@@ -1560,36 +1561,74 @@ void cv::getUndistortRectangles(InputArray _cameraMatrix, InputArray _distCoeffs
         }
     }
 
+    // Check the border points undistort correctly. Skip failed points if ignoreInvalidPoints.
+    // A point fails if its reprojection error is large compared to how far undistortion moved it.
+    const double maxRelError = 0.1;
+    const double minError = 0.5; // pixels, tolerance for points with almost no distortion
+    std::vector<uchar> valid(nPts, (uchar)1);
+    if (ignoreInvalidPoints)
+    {
+        Mat normPts, objPts, reproj, undist;
+        undistortPoints(_pts, normPts, _cameraMatrix, _distCoeffs);
+        convertPointsToHomogeneous(normPts, objPts);
+        projectPoints(objPts, Vec3d::zeros(), Vec3d::zeros(), _cameraMatrix, _distCoeffs, reproj);
+        projectPoints(objPts, Vec3d::zeros(), Vec3d::zeros(), _cameraMatrix, noArray(), undist);
+        const Point2d* rp = reproj.ptr<Point2d>();
+        const Point2d* up = undist.ptr<Point2d>();
+        for( k = 0; k < nPts; k++ )
+        {
+            const double error = norm(rp[k] - pts[k]);
+            const double moved = norm(up[k] - pts[k]);
+            valid[k] = error <= maxRelError * moved + minError;
+        }
+    }
+
     undistortPoints(_pts, _pts, _cameraMatrix, _distCoeffs, R, newCameraMatrix);
 
     double iX0=-FLT_MAX, iX1=FLT_MAX, iY0=-FLT_MAX, iY1=FLT_MAX;
     double oX0=FLT_MAX, oX1=-FLT_MAX, oY0=FLT_MAX, oY1=-FLT_MAX;
-    // find the inscribed rectangle.
+    // find the inscribed and circumscribed rectangles.
     // the code will likely not work with extreme rotation matrices (R) (>45%)
-    for( y = k = 0; y < N; y++ )
+    auto updateBounds = [&](bool useAll)
     {
-        for( x = 0; x < N; x++ )
+        for( y = k = 0; y < N; y++ )
         {
-            if (x != 0 && x != N - 1 && y != 0 && y != N - 1)
+            for( x = 0; x < N; x++ )
             {
-                continue;
+                if (x != 0 && x != N - 1 && y != 0 && y != N - 1)
+                {
+                    continue;
+                }
+
+                const bool ok = useAll || valid[k];
+                Point2d p = pts[k++];
+                if (!ok)
+                {
+                    continue;
+                }
+
+                oX0 = MIN(oX0, p.x);
+                oX1 = MAX(oX1, p.x);
+                oY0 = MIN(oY0, p.y);
+                oY1 = MAX(oY1, p.y);
+
+                if( x == 0 )
+                    iX0 = MAX(iX0, p.x);
+                if( x == N-1 )
+                    iX1 = MIN(iX1, p.x);
+                if( y == 0 )
+                    iY0 = MAX(iY0, p.y);
+                if( y == N-1 )
+                    iY1 = MIN(iY1, p.y);
             }
-
-            Point2d p = pts[k++];
-            oX0 = MIN(oX0, p.x);
-            oX1 = MAX(oX1, p.x);
-            oY0 = MIN(oY0, p.y);
-            oY1 = MAX(oY1, p.y);
-
-            if( x == 0 )
-                iX0 = MAX(iX0, p.x);
-            if( x == N-1 )
-                iX1 = MIN(iX1, p.x);
-            if( y == 0 )
-                iY0 = MAX(iY0, p.y);
-            if( y == N-1 )
-                iY1 = MIN(iY1, p.y);
         }
+    };
+
+    updateBounds(false);
+    if (iX0 == -FLT_MAX || iX1 == FLT_MAX || iY0 == -FLT_MAX || iY1 == FLT_MAX)
+    {
+        // a side has no valid points: fall back to using all points (legacy behavior).
+        updateBounds(true);
     }
     inner = Rect_<double>(iX0, iY0, iX1-iX0, iY1-iY0);
     outer = Rect_<double>(oX0, oY0, oX1-oX0, oY1-oY0);
@@ -1598,6 +1637,15 @@ void cv::getUndistortRectangles(InputArray _cameraMatrix, InputArray _distCoeffs
 cv::Mat cv::getOptimalNewCameraMatrix( InputArray _cameraMatrix, InputArray _distCoeffs,
                                   Size imgSize, double alpha, Size newImgSize,
                                   Rect* validPixROI, bool centerPrincipalPoint )
+{
+    return getOptimalNewCameraMatrix( _cameraMatrix, _distCoeffs, imgSize, alpha, newImgSize,
+                                      validPixROI, centerPrincipalPoint, false );
+}
+
+cv::Mat cv::getOptimalNewCameraMatrix( InputArray _cameraMatrix, InputArray _distCoeffs,
+                                  Size imgSize, double alpha, Size newImgSize,
+                                  Rect* validPixROI, bool centerPrincipalPoint,
+                                  bool ignoreInvalidPoints )
 {
     Rect_<double> inner, outer;
     newImgSize = newImgSize.width*newImgSize.height != 0 ? newImgSize : imgSize;
@@ -1613,7 +1661,8 @@ cv::Mat cv::getOptimalNewCameraMatrix( InputArray _cameraMatrix, InputArray _dis
         double cx = (newImgSize.width-1)*0.5;
         double cy = (newImgSize.height-1)*0.5;
 
-        getUndistortRectangles( _cameraMatrix, _distCoeffs, Mat(), cameraMatrix, imgSize, inner, outer );
+        getUndistortRectangles( _cameraMatrix, _distCoeffs, Mat(), cameraMatrix, imgSize, inner, outer,
+                                ignoreInvalidPoints );
         double s0 = std::max(std::max(std::max((double)cx/(cx0 - inner.x), (double)cy/(cy0 - inner.y)),
                                       (double)cx/(inner.x + inner.width - cx0)),
                              (double)cy/(inner.y + inner.height - cy0));
@@ -1639,7 +1688,8 @@ cv::Mat cv::getOptimalNewCameraMatrix( InputArray _cameraMatrix, InputArray _dis
     {
         // Get inscribed and circumscribed rectangles in normalized
         // (independent of camera matrix) coordinates
-        getUndistortRectangles( _cameraMatrix, _distCoeffs, Mat(), Mat(), imgSize, inner, outer );
+        getUndistortRectangles( _cameraMatrix, _distCoeffs, Mat(), Mat(), imgSize, inner, outer,
+                                ignoreInvalidPoints );
 
         // Projection mapping inner rectangle to viewport
         double fx0 = (newImgSize.width  - 1) / inner.width;
@@ -1661,7 +1711,8 @@ cv::Mat cv::getOptimalNewCameraMatrix( InputArray _cameraMatrix, InputArray _dis
 
         if( validPixROI )
         {
-            getUndistortRectangles( _cameraMatrix, _distCoeffs, Mat(), M, imgSize, inner, outer );
+            getUndistortRectangles( _cameraMatrix, _distCoeffs, Mat(), M, imgSize, inner, outer,
+                                    ignoreInvalidPoints );
         }
     }
     if( validPixROI )
