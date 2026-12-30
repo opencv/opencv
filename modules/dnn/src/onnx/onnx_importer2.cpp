@@ -2326,7 +2326,9 @@ void ONNXImporter2::parseResize2(LayerParams& layerParams, const opencv_onnx::No
             if (netimpl->isConstArg(resolved) && netimpl->argTensor(resolved).total() == 3)
                 sizesArg = resolved;
         }
-        if (netimpl->isConstArg(sizesArg))
+        String keepAspect = layerParams.get<String>("keep_aspect_ratio_policy", "stretch");
+        bool hasAxes = layerParams.has("axes");
+        if (netimpl->isConstArg(sizesArg) && keepAspect == "stretch" && !hasAxes)
         {
             Mat shapes_ = netimpl->argTensor(sizesArg), shapes;
             size_t nsz = shapes_.total();

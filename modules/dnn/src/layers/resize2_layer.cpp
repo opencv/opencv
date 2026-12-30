@@ -989,25 +989,53 @@ public:
         // by an "axes" input equal to {2,3}. To stay backwards-compatible, we keep
         // the legacy 4-element handling but also accept 2-element vectors.
 
+        const bool hasAxes = !axesAttr.empty();
         CV_Assert((sizes.empty() ^ scales.empty()) &&
                   (sizes.empty() ? (scales.size() == 4 || scales.size() == 2)
-                                 : (sizes.size() == 4 || sizes.size() == 2)));
+                                 : (hasAxes ? sizes.size() == axesAttr.size()
+                                            : (sizes.size() == 4 || sizes.size() == 2))));
 
         MatShape outShape = inpShape;
         const int inH = inpShape[2], inW = inpShape[3];
         if (!sizes.empty()) {
-            int hIdx, wIdx;
-            spatialIndices(sizes.size(), hIdx, wIdx);
-            int szH = sizes[hIdx], szW = sizes[wIdx];
-            if (keepAspectPolicy == "not_larger" || keepAspectPolicy == "not_smaller") {
-                float scH = float(szH) / inH, scW = float(szW) / inW;
-                float sc = keepAspectPolicy == "not_larger" ? std::min(scH, scW)
-                                                            : std::max(scH, scW);
-                outShape[2] = int(std::round(sc * inH));
-                outShape[3] = int(std::round(sc * inW));
+            std::vector<int> resizedAxes;
+            std::vector<int> targetSizes;
+            if (hasAxes) {
+                for (size_t k = 0; k < axesAttr.size(); k++) {
+                    int ax = axesAttr[k] < 0 ? axesAttr[k] + inpShape.dims : axesAttr[k];
+                    CV_Check(ax, ax >= 0 && ax < inpShape.dims, "Resize2: axes out of range");
+                    resizedAxes.push_back(ax);
+                    targetSizes.push_back(sizes[k]);
+                }
+            } else if (sizes.size() == 4) {
+                for (int k = 0; k < 4; k++) {
+                    resizedAxes.push_back(k);
+                    targetSizes.push_back(sizes[k]);
+                }
             } else {
-                outShape[2] = szH;
-                outShape[3] = szW;
+                resizedAxes = {2, 3};
+                targetSizes = sizes;
+            }
+            if (keepAspectPolicy == "not_larger" || keepAspectPolicy == "not_smaller") {
+                double sc = keepAspectPolicy == "not_larger"
+                    ? std::numeric_limits<double>::max() : 0.0;
+                for (size_t k = 0; k < resizedAxes.size(); k++) {
+                    const int ax = resizedAxes[k];
+                    CV_CheckGT(inpShape[ax], 0, "Resize2: input dimension must be positive");
+                    double ratio = double(targetSizes[k]) / double(inpShape[ax]);
+                    sc = keepAspectPolicy == "not_larger" ? std::min(sc, ratio)
+                                                          : std::max(sc, ratio);
+                }
+                for (int ax : resizedAxes) {
+                    if (ax == 2 || ax == 3)
+                        outShape[ax] = int(std::floor(sc * inpShape[ax] + 0.5));
+                }
+            } else {
+                for (size_t k = 0; k < resizedAxes.size(); k++) {
+                    const int ax = resizedAxes[k];
+                    if (ax == 2 || ax == 3)
+                        outShape[ax] = targetSizes[k];
+                }
             }
         } else {
             int hIdx, wIdx;
