@@ -1640,6 +1640,194 @@ TEST(Imgproc_Resize, issue_26497)
     EXPECT_LE(maxv, 3.);
 }
 
+// IPP itself returns NaN for a constant Inf image
+struct IppOff
+{
+    const bool used = cv::ipp::useIPP();
+    IppOff() { cv::ipp::setUseIPP(false); }
+    ~IppOff() { cv::ipp::setUseIPP(used); }
+};
+
+// A source pixel with zero weight must not reach the output: 0 * Inf and Inf - Inf are NaN.
+typedef testing::TestWithParam<tuple<perf::MatType, Size> > Imgproc_Resize_Infinity;
+TEST_P(Imgproc_Resize_Infinity, constant_region)
+{
+    const int type = get<0>(GetParam()), depth = CV_MAT_DEPTH(type), cn = CV_MAT_CN(type);
+    const Size dsize = get<1>(GetParam()), ssize(9, 4);
+    const double inf = std::numeric_limits<double>::infinity();
+
+    const IppOff ippOff;
+
+    Mat src(ssize, type), dst, values;
+    src.reshape(1).setTo(inf);
+    resize(src, dst, dsize, 0, 0, INTER_LINEAR);
+    dst.reshape(1).convertTo(values, CV_64F);
+    EXPECT_EQ(0, countNonZero(values != inf));
+
+    // ones with an Inf column or row: a destination pixel is 1 where its source coordinate
+    // is clear of it, and Inf elsewhere
+    for (bool column : {true, false})
+    {
+        src.reshape(1).setTo(1);
+        Mat line = column ? src.col(1) : src.row(1);
+        line.reshape(1).setTo(inf);
+        resize(src, dst, dsize, 0, 0, INTER_LINEAR);
+        ASSERT_EQ(depth, dst.depth());
+        dst.reshape(1).convertTo(values, CV_64F);
+        for (int y = 0; y < values.rows; y++)
+            for (int x = 0; x < values.cols; x++)
+            {
+                const double pos = column ? (x / cn + 0.5) * ssize.width / dsize.width - 0.5
+                                          : (y + 0.5) * ssize.height / dsize.height - 0.5;
+                const double v = values.at<double>(y, x);
+                if (pos > 0 && pos < 2)
+                    ASSERT_EQ(inf, v) << "column=" << column << " x=" << x << " y=" << y;
+                else
+                    ASSERT_NEAR(1, v, 1e-6) << "column=" << column << " x=" << x << " y=" << y;
+            }
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Imgproc_Resize_Infinity, testing::Combine(
+    testing::Values(CV_32FC1, CV_32FC2, CV_32FC3, CV_32FC4, CV_32FC(5), CV_64FC1, CV_64FC3),
+    // at 49x a weight rounds to exactly 1
+    testing::Values(Size(3, 4), Size(7, 7), Size(8, 8), Size(18, 8), Size(31, 13), Size(441, 196))
+));
+
+// At an odd integer downscale every sample hits a source pixel, whose neighbors carry no weight
+TEST(Imgproc_Resize, odd_downscale_infinity)
+{
+    const IppOff ippOff;
+    const float inf = std::numeric_limits<float>::infinity();
+    for (int type : {CV_32FC1, CV_32FC2, CV_32FC3, CV_32FC4, CV_64FC1, CV_64FC3})
+    {
+        Mat src(15, 33, type, Scalar::all(inf)), dst;
+        for (int y = 1; y < src.rows; y += 3)
+            for (int x = 1; x < src.cols; x += 3)
+                src(Rect(x, y, 1, 1)).setTo(Scalar::all(y*100 + x));
+        resize(src, dst, Size(11, 5), 0, 0, INTER_LINEAR);
+        Mat expected(5, 11, type);
+        for (int y = 0; y < expected.rows; y++)
+            for (int x = 0; x < expected.cols; x++)
+                expected(Rect(x, y, 1, 1)).setTo(Scalar::all((3*y + 1)*100 + 3*x + 1));
+        // a NaN differs from any value, while norm() would skip it
+        EXPECT_EQ(0, countNonZero(Mat(dst != expected).reshape(1))) << typeToString(type);
+    }
+}
+
+// One infinite column or row reaches exactly the pixels that give it a nonzero weight. The weights that are
+// zero are found here in integers: in floating point such a sample may miss its source pixel by a rounding
+// error, on the first one above all.
+TEST(Imgproc_Resize, infinity_exact_weights)
+{
+    const IppOff ippOff;
+    const float inf = std::numeric_limits<float>::infinity();
+    const Size ssize(12, 11);
+    // whether dst pixel d takes source pixel j
+    const auto takes = [](int d, int j, int slen, int dlen, int interpolation)
+    {
+        int s, num, den;
+        if (interpolation == INTER_LINEAR)
+        {
+            num = std::max((2*d + 1)*slen - dlen, 0), den = 2*dlen;
+            s = num/den;
+        }
+        else
+        {
+            s = d*slen/dlen;
+            num = std::max((d + 1)*slen - (s + 1)*dlen, 0), den = slen;
+        }
+        return j == std::min(s, slen - 1) || (num % den != 0 && j == std::min(s + 1, slen - 1));
+    };
+    for (int type : {CV_32FC1, CV_64FC1})
+        for (int interpolation : {INTER_LINEAR, INTER_AREA})
+            for (Size dsize : {Size(36, 33), Size(60, 55), Size(84, 77), Size(30, 22), Size(19, 17)})
+                for (const bool row : {false, true})
+                    for (int j = 0; j < (row ? ssize.height : ssize.width); j++)
+                    {
+                        Mat src(ssize, type, Scalar::all(1)), dst;
+                        (row ? src.row(j) : src.col(j)).setTo(Scalar::all(inf));
+                        resize(src, dst, dsize, 0, 0, interpolation);
+                        dst.convertTo(dst, CV_64F);
+                        int wrong = 0;
+                        for (int y = 0; y < dsize.height; y++)
+                            for (int x = 0; x < dsize.width; x++)
+                            {
+                                const bool isInf = row ? takes(y, j, ssize.height, dsize.height, interpolation)
+                                                       : takes(x, j, ssize.width, dsize.width, interpolation);
+                                const double v = dst.at<double>(y, x);
+                                wrong += isInf ? v != inf : !(std::abs(v - 1) < 1e-5);
+                            }
+                        ASSERT_EQ(0, wrong) << typeToString(type) << " " << dsize << " interpolation "
+                                            << interpolation << (row ? " row " : " column ") << j;
+                    }
+}
+
+// OpenCL resizes only sources larger than 10x10
+TEST(Imgproc_Resize, infinity_umat)
+{
+    const IppOff ippOff;  // UMat resize falls back to the CPU without OpenCL
+    const float inf = std::numeric_limits<float>::infinity();
+    for (int type : {CV_32FC1, CV_32FC3, CV_64FC1})
+    {
+        Mat src(11, 12, type, Scalar::all(1));
+        src.col(1).setTo(Scalar::all(inf));
+        src.row(7).setTo(Scalar::all(inf));
+        UMat usrc;
+        src.copyTo(usrc);
+        // at 3x and 5x many samples hit a source pixel exactly, so their other tap has no weight
+        for (Size dsize : {Size(36, 33), Size(60, 55), Size(19, 17), Size(4, 11)})
+        {
+            Mat expected;
+            resize(src, expected, dsize, 0, 0, INTER_LINEAR);
+            UMat udst;
+            resize(usrc, udst, dsize, 0, 0, INTER_LINEAR);
+            Mat actual = udst.getMat(ACCESS_READ).clone();
+            actual.convertTo(actual, CV_64F);
+            expected.convertTo(expected, CV_64F);
+            const double* a = actual.ptr<double>();
+            const double* e = expected.ptr<double>();
+            int wrong = 0;
+            for (size_t i = 0; i < expected.total() * expected.channels(); i++)
+                wrong += cvIsInf(e[i]) || cvIsInf(a[i]) ? a[i] != e[i] : !(std::abs(a[i] - e[i]) < 1e-5);
+            EXPECT_EQ(0, wrong) << typeToString(type) << " " << dsize;
+        }
+    }
+}
+
+// OpenCL must take the source pixels the CPU takes, whose sample positions are computed in double and rounded
+// to float. At these sizes a less exact position lands on another pixel or gets another zero weight.
+TEST(Imgproc_Resize, umat_float_position_rounding)
+{
+    const IppOff ippOff;
+    const float inf = std::numeric_limits<float>::infinity();
+    for (const std::pair<int, int>& len : {std::make_pair(8192, 8191), std::make_pair(6299, 8174),
+                                          std::make_pair(11827, 15346), std::make_pair(15390, 15367),
+                                          std::make_pair(15548, 20480), std::make_pair(11, 1551), std::make_pair(11, 27950)})
+        for (const bool vertical : {false, true})
+        {
+            Mat line(1, len.first, CV_32FC1);
+            for (int i = 0; i < len.first; i++)
+                line.at<float>(i) = i % 3 == 0 ? inf : 1000.f*(i & 1);
+            Mat src = repeat(line, 12, 1);
+            Size dsize(len.second, 12);
+            if (vertical)
+                src = src.t(), dsize = Size(12, len.second);
+            Mat expected;
+            resize(src, expected, dsize, 0, 0, INTER_LINEAR);
+            UMat usrc, udst;
+            src.copyTo(usrc);
+            resize(usrc, udst, dsize, 0, 0, INTER_LINEAR);
+            const Mat actual = udst.getMat(ACCESS_READ).clone();
+            const float* a = actual.ptr<float>();
+            const float* e = expected.ptr<float>();
+            int wrong = 0;
+            for (size_t i = 0; i < expected.total(); i++)
+                wrong += cvIsInf(e[i]) || cvIsInf(a[i]) ? a[i] != e[i] : !(std::abs(a[i] - e[i]) < 0.05f);
+            EXPECT_EQ(0, wrong) << len.first << " -> " << len.second << (vertical ? " rows" : " columns");
+        }
+}
+
 TEST(Imgproc_getPerspectiveTransform, issue_26916)
 {
     double src_data[] = {320, 512, 960, 512, 0, 1024, 1280, 1024};

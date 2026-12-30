@@ -72,6 +72,27 @@ PERF_TEST_P(MatInfo_SizePair, resizeUpLinearNonExact,
     SANITY_CHECK_NOTHING();
 }
 
+// CV_64F, and odd integer downscales, where every sample hits a source pixel
+PERF_TEST_P(MatInfo_SizePair, resizeLinearFloat,
+            testing::Combine
+                (
+                testing::Values( CV_32FC1, CV_32FC2, CV_32FC3, CV_32FC4, CV_32FC(5), CV_64FC1, CV_64FC3 ),
+                testing::Values( Size_Size_t(szVGA, sz720p), Size_Size_t(sz1080p, Size(640, 360)),
+                                 Size_Size_t(sz1080p, Size(384, 216)) )
+                )
+            )
+{
+    const int matType = get<0>(GetParam());
+    const Size from = get<0>(get<1>(GetParam())), to = get<1>(get<1>(GetParam()));
+
+    Mat src(from, matType), dst(to, matType);
+    declare.in(src, WARMUP_RNG).out(dst);
+
+    TEST_CYCLE_MULTIRUN(10) resize(src, dst, to, 0, 0, INTER_LINEAR);
+
+    SANITY_CHECK_NOTHING();
+}
+
 PERF_TEST_P(MatInfo_Size_Size, resizeDownLinear,
             testing::Values(
                 MatInfo_Size_Size_t(CV_8UC1, szVGA, szQVGA),
