@@ -2346,6 +2346,163 @@ TEST(Imgproc_Hist_Compare, invalid_method)
     EXPECT_THROW(compareHist(h1, h2, HISTCMP_KL_DIV + 1), cv::Exception);
 }
 
+// See https://github.com/opencv/opencv/issues/29706
+typedef testing::TestWithParam<double> Imgproc_Hist_Compare_Correl;
+
+TEST_P(Imgproc_Hist_Compare_Correl, near_constant)
+{
+    const double spread = GetParam();
+    const int n = 256;
+    const double mean = 16777215.0;
+    RNG& rng = theRNG();
+
+    Mat h1(n, 1, CV_32FC1), h2(n, 1, CV_32FC1);
+    for (int i = 0; i < n; i++)
+    {
+        const double t = 2.0*i/(n - 1) - 1.0;
+        h1.at<float>(i, 0) = (float)(mean + mean*spread*(rng.gaussian(1.0) + 0.5*t));
+        h2.at<float>(i, 0) = (float)(mean + mean*spread*(rng.gaussian(1.0) + 0.5*(2.0*t*t - 1.0)));
+    }
+
+    EXPECT_DOUBLE_EQ(compareHist(h1, h1, HISTCMP_CORREL), 1.0);
+
+    const double r = compareHist(h1, h2, HISTCMP_CORREL);
+    ASSERT_FALSE(cvIsNaN(r));
+    EXPECT_LE(r, 1.0);
+    EXPECT_GE(r, -1.0);
+
+    long double m1 = 0, m2 = 0;
+    for (int i = 0; i < n; i++) { m1 += h1.at<float>(i, 0); m2 += h2.at<float>(i, 0); }
+    m1 /= n; m2 /= n;
+    long double cov = 0, v1 = 0, v2 = 0;
+    for (int i = 0; i < n; i++)
+    {
+        long double da = (long double)h1.at<float>(i, 0) - m1;
+        long double db = (long double)h2.at<float>(i, 0) - m2;
+        cov += da*db; v1 += da*da; v2 += db*db;
+    }
+    // A spread below one ULP leaves the histogram exactly constant, and there is no
+    // reference to compare against then - only the requirement that a degenerate
+    // variance yields 1 rather than -1 or NaN.
+    if (v1 > 0 && v2 > 0)
+        EXPECT_NEAR(r, (double)(cov/std::sqrt(v1*v2)), 1e-9);
+    else
+        EXPECT_DOUBLE_EQ(r, 1.0);
+
+    int dims[] = { n };
+    SparseMat sparse(1, dims, CV_32F);
+    for (int i = 0; i < n; i++)
+        sparse.ref<float>(i) = h1.at<float>(i, 0);
+    EXPECT_DOUBLE_EQ(compareHist(sparse, sparse, HISTCMP_CORREL), 1.0);
+
+    // Written out rather than reached through a small enough spread, so it does not
+    // depend on where the drawn values fall relative to a float32 ULP. One of the
+    // two variances is exactly zero here, which is the degenerate case above.
+    Mat flat(n, 1, CV_32FC1, Scalar(mean));
+    EXPECT_DOUBLE_EQ(compareHist(flat, flat, HISTCMP_CORREL), 1.0);
+    Mat almost = flat.clone();
+    almost.at<float>(n/2, 0) = (float)mean + 1.f;
+    EXPECT_DOUBLE_EQ(compareHist(almost, almost, HISTCMP_CORREL), 1.0);
+    EXPECT_DOUBLE_EQ(compareHist(almost, flat, HISTCMP_CORREL), 1.0);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Imgproc_Hist_Compare_Correl,
+                        testing::Values(1e-1, 1e-3, 1e-5, 1e-7));
+
+// See https://github.com/opencv/opencv/issues/13990
+TEST(Imgproc_Hist_Compare, correl_multichannel_13990)
+{
+    const int rows = 64, chans = 8, n = rows*chans;
+    RNG& rng = theRNG();
+
+    Mat flat1(n, 1, CV_32FC1), flat2(n, 1, CV_32FC1);
+    rng.fill(flat1, RNG::UNIFORM, 0.f, 1000.f);
+    rng.fill(flat2, RNG::UNIFORM, 0.f, 1000.f);
+    for (int i = 0; i < n; i++)
+    {
+        flat1.at<float>(i, 0) += (float)i;
+        flat2.at<float>(i, 0) += (float)(n - i);
+    }
+
+    Mat multi1(rows, 1, CV_MAKETYPE(CV_32F, chans), flat1.data);
+    Mat multi2(rows, 1, CV_MAKETYPE(CV_32F, chans), flat2.data);
+
+    EXPECT_NEAR(compareHist(multi1, multi2, HISTCMP_CORREL),
+                compareHist(flat1, flat2, HISTCMP_CORREL), 1e-12);
+    EXPECT_DOUBLE_EQ(compareHist(multi1, multi2, HISTCMP_INTERSECT),
+                     compareHist(flat1, flat2, HISTCMP_INTERSECT));
+    EXPECT_DOUBLE_EQ(compareHist(multi1, multi1, HISTCMP_CORREL), 1.0);
+
+    // A non-continuous multi-channel ROI walks several planes, which the centred
+    // form has to traverse identically on both of its passes.
+    Mat padded1 = Mat::zeros(rows, 3, CV_MAKETYPE(CV_32F, chans));
+    Mat padded2 = Mat::zeros(rows, 3, CV_MAKETYPE(CV_32F, chans));
+    multi1.copyTo(padded1.col(1));
+    multi2.copyTo(padded2.col(1));
+    EXPECT_NEAR(compareHist(padded1.col(1), padded2.col(1), HISTCMP_CORREL),
+                compareHist(flat1, flat2, HISTCMP_CORREL), 1e-12);
+    EXPECT_DOUBLE_EQ(compareHist(padded1.col(1), padded1.col(1), HISTCMP_CORREL), 1.0);
+}
+
+// A SparseMat need not be mostly empty; a fully populated one is as ill-conditioned
+// as a dense histogram. Three levels repeating out of phase correlate at exactly
+// -1/2. See https://github.com/opencv/opencv/pull/29824#issuecomment-6347699043
+TEST(Imgproc_Hist_Compare, correl_sparse_fully_populated)
+{
+    const int n = 126;
+    int dims[] = { n };
+    SparseMat h1(1, dims, CV_32F), h2(1, dims, CV_32F);
+    for (int i = 0; i < n; i++)
+    {
+        h1.ref<float>(i) = 1e10f + 4096.f*(i % 3);
+        h2.ref<float>(i) = 1e10f + 4096.f*((i + 1) % 3);
+    }
+    ASSERT_EQ((size_t)n, h1.nzcount());
+    ASSERT_EQ((size_t)n, h2.nzcount());
+
+    EXPECT_NEAR(compareHist(h1, h2, HISTCMP_CORREL), -0.5, 1e-12);
+    EXPECT_NEAR(compareHist(h2, h1, HISTCMP_CORREL), -0.5, 1e-12);
+    EXPECT_DOUBLE_EQ(compareHist(h1, h1, HISTCMP_CORREL), 1.0);
+
+    // The C interface compares sparse histograms through the same code.
+    CvHistogram* c1 = cvCreateHist(1, dims, CV_HIST_SPARSE);
+    CvHistogram* c2 = cvCreateHist(1, dims, CV_HIST_SPARSE);
+    for (int i = 0; i < n; i++)
+    {
+        cvSetReal1D(c1->bins, i, h1.value<float>(i));
+        cvSetReal1D(c2->bins, i, h2.value<float>(i));
+    }
+    EXPECT_NEAR(cvCompareHist(c1, c2, CV_COMP_CORREL), -0.5, 1e-12);
+    cvReleaseHist(&c1);
+    cvReleaseHist(&c2);
+}
+
+// Bins that one histogram stores and the other does not, and bins that neither
+// stores, all count as zeros. Here [3 0 0 0] against [0 3 0 0]: the means are 3/4,
+// the covariance sums to -9/4 and both variances to 27/4, so the result is -1/3.
+TEST(Imgproc_Hist_Compare, correl_sparse_implicit_zeros)
+{
+    int dims[] = { 4 };
+    SparseMat h1(1, dims, CV_32F), h2(1, dims, CV_32F);
+    h1.ref<float>(0) = 3.f;
+    h2.ref<float>(1) = 3.f;
+    EXPECT_DOUBLE_EQ(compareHist(h1, h2, HISTCMP_CORREL), -1.0/3);
+
+    // A stored zero has to count the same as an absent bin.
+    h1.ref<float>(1) = 0.f;
+    ASSERT_EQ((size_t)2, h1.nzcount());
+    EXPECT_DOUBLE_EQ(compareHist(h1, h2, HISTCMP_CORREL), -1.0/3);
+}
+
+TEST(Imgproc_Hist_Compare, empty_input)
+{
+    Mat h(4, 1, CV_32F, Scalar(1)), empty(0, 0, CV_32F);
+    EXPECT_THROW(compareHist(h, empty, HISTCMP_CORREL), cv::Exception);
+    EXPECT_THROW(compareHist(empty, h, HISTCMP_CORREL), cv::Exception);
+    EXPECT_THROW(compareHist(empty, empty, HISTCMP_CORREL), cv::Exception);
+    EXPECT_THROW(compareHist(h, empty, HISTCMP_INTERSECT), cv::Exception);
+}
+
 // See https://github.com/opencv/opencv/issues/29938
 TEST(Imgproc_Hist_Calc, calcBackProject_3d_regression_29938)
 {
