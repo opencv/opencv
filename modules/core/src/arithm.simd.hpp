@@ -922,6 +922,56 @@ static int vecCompareKernel(const void* src0_, size_t s0y, size_t s0x,
     return 0;
 }
 
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+#ifdef _MSC_VER
+#  define CV_EW_NOINLINE __declspec(noinline)
+#else
+#  define CV_EW_NOINLINE __attribute__((noinline))
+#endif
+
+// Processes ewidth/width rows of a short row broadcast per iteration and returns the number of rows done.
+// Kept out of line: inlined, it made the compiler generate slower code for the per-row loop of the caller.
+template<typename T, typename Tr, typename Wvec, class Op, typename ST, int SCBUF_SIZE>
+static CV_EW_NOINLINE int compactRowBroadcast(const T* src0, size_t s0y, const T* src1, size_t s1y,
+                                              Tr* dst, int width, int height, int ewidth, ST scalar)
+{
+    using Wlane = typename VTraits<Wvec>::lane_type;
+    const int VECSZ = VTraits<Wvec>::vlanes(), dy = ewidth / width;
+    [[maybe_unused]] Wvec vscalar;
+    vx_setall_as(&scalar, vscalar);
+    Wlane scbuf[SCBUF_SIZE];
+    expandScalar(s0y == 0 ? src0 : src1, 1, width, scbuf, ewidth);
+    for (int x = 0; x < ewidth; x += VECSZ)
+        v_store(scbuf + x, Op::preproc(vx_load(scbuf + x), vscalar));
+
+    int y = 0;
+    if (s0y == 0) {
+        for (; y + dy <= height; y += dy, src1 += s1y*dy, dst += size_t(width)*dy) {
+            for (int x = 0; x < ewidth; x += VECSZ*2) {
+                Wvec a0, a1, b0, b1;
+                vx_load_pair_as(scbuf + x, a0, a1);
+                vx_load_pair_as(src1 + x, b0, b1);
+                auto c0 = Op::vec(a0, b0, vscalar), c1 = Op::vec(a1, b1, vscalar);
+                v_store_pair_as(dst + x, c0, c1);
+            }
+        }
+    }
+    else {
+        for (; y + dy <= height; y += dy, src0 += s0y*dy, dst += size_t(width)*dy) {
+            for (int x = 0; x < ewidth; x += VECSZ*2) {
+                Wvec a0, a1, b0, b1;
+                vx_load_pair_as(src0 + x, a0, a1);
+                vx_load_pair_as(scbuf + x, b0, b1);
+                auto c0 = Op::vec(a0, b0, vscalar), c1 = Op::vec(a1, b1, vscalar);
+                v_store_pair_as(dst + x, c0, c1);
+            }
+        }
+    }
+    return y;
+}
+#undef CV_EW_NOINLINE
+#endif
+
 // Unified binary kernel: T0 x T1 -> Tr (operands same depth for arithmetic; cast is separate).
 //   Wvec     = work vector. Native (v_uint8/...) drives the same-type saturating path
 //              (v_add saturates 8/16-bit, wraps 32-bit); v_float32 drives the widening hub.
@@ -1013,7 +1063,7 @@ static int vecBinaryKernel(const void* src0_, size_t s0y, size_t s0x,
     }
     // Short row broadcast (5..COMPACT_ROW_LANES-1 elements): per-channel pixels collapsed to one row and ordinary 1xW rows alike.
     // Expand the row to a whole number of 2-vector blocks and process that many rows per iteration.
-    else if (int ewidth = 0, dy = 0;
+    else if (int ewidth = 0;
              width > 4 && width < COMPACT_ROW_LANES &&
              s0x == 1 && s1x == 1 &&
              ((s0y == 0 && s1y == (size_t)width && src0_ != dst_) ||
@@ -1021,34 +1071,12 @@ static int vecBinaryKernel(const void* src0_, size_t s0y, size_t s0x,
              dsty == (size_t)width &&
              width <= SCBUF_SIZE && 2*VECSZ <= SCBUF_SIZE &&
              (ewidth = std::lcm(width, 2*VECSZ)) <= SCBUF_SIZE &&
-             height >= (dy = ewidth / width)) {
-        Wlane scbuf[SCBUF_SIZE];
-        expandScalar(s0y == 0 ? src0 : src1, 1, width, scbuf, ewidth);
-        for (int x = 0; x < ewidth; x += VECSZ)
-            v_store(scbuf + x, Op::preproc(vx_load(scbuf + x), vscalar));
-
-        if (s0y == 0) {
-            for (; y + dy <= height; y += dy, src1 += s1y*dy, dst += dsty*dy) {
-                for (int x = 0; x < ewidth; x += VECSZ*2) {
-                    Wvec a0, a1, b0, b1;
-                    vx_load_pair_as(scbuf + x, a0, a1);
-                    vx_load_pair_as(src1 + x, b0, b1);
-                    auto c0 = Op::vec(a0, b0, vscalar), c1 = Op::vec(a1, b1, vscalar);
-                    v_store_pair_as(dst + x, c0, c1);
-                }
-            }
-        }
-        else {
-            for (; y + dy <= height; y += dy, src0 += s0y*dy, dst += dsty*dy) {
-                for (int x = 0; x < ewidth; x += VECSZ*2) {
-                    Wvec a0, a1, b0, b1;
-                    vx_load_pair_as(src0 + x, a0, a1);
-                    vx_load_pair_as(scbuf + x, b0, b1);
-                    auto c0 = Op::vec(a0, b0, vscalar), c1 = Op::vec(a1, b1, vscalar);
-                    v_store_pair_as(dst + x, c0, c1);
-                }
-            }
-        }
+             height >= ewidth / width) {
+        y = compactRowBroadcast<T, Tr, Wvec, Op, ST, SCBUF_SIZE>(src0, s0y, src1, s1y, dst, width,
+                                                                 height, ewidth, scalar);
+        src0 += s0y*y;
+        src1 += s1y*y;
+        dst += dsty*y;
     }
 #endif
     for (; y < height; y++, src0 += s0y, src1 += s1y, dst += dsty)
