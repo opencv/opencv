@@ -78,8 +78,10 @@ public:
     {
         for (int r = range.start; r < range.end; ++r)
         {
-            const int b = batch64 ? static_cast<int>(batch64[r]) : batch32[r];
+            const int64 b = batch64 ? batch64[r] : batch32[r];
             CV_Assert(0 <= b && b < N);
+            if (C == 0)
+                continue;
 
             float x1, y1, x2, y2;
             if (Rdepth == CV_32F)
@@ -105,15 +107,24 @@ public:
             const float bin_size_w = roi_width / output_width;
             const float bin_size_h = roi_height / output_height;
 
-            const int gw = std::max((sampling_ratio > 0) ? sampling_ratio
-                                 : cvCeil(roi_width / output_width), 1);
-            const int gh = std::max((sampling_ratio > 0) ? sampling_ratio
-                                 : cvCeil(roi_height / output_height), 1);
+            int gw = sampling_ratio;
+            int gh = sampling_ratio;
+            if (sampling_ratio <= 0)
+            {
+                // Reject bin sizes above INT_MAX before cvCeil() saturates; NaN gives one sample.
+                CV_Assert(!(static_cast<double>(bin_size_w) > INT_MAX) &&
+                          !(static_cast<double>(bin_size_h) > INT_MAX));
+                gw = (bin_size_w > 1.f) ? cvCeil(bin_size_w) : 1;
+                gh = (bin_size_h > 1.f) ? cvCeil(bin_size_h) : 1;
+            }
+            CV_Assert(static_cast<int64>(gw) * gh <= INT_MAX);
             const int sample_count_i = gw * gh;
             const float inv_sample_count = 1.f / static_cast<float>(sample_count_i);
             const float step_y = bin_size_h / gh;
             const float step_x = bin_size_w / gw;
 
+            CV_Assert(static_cast<size_t>(outSpatial) <=
+                      std::numeric_limits<size_t>::max() / sizeof(BilinearSample) / static_cast<size_t>(sample_count_i));
             AutoBuffer<BilinearSample> samples(static_cast<size_t>(outSpatial) * sample_count_i);
             for (int outIdx = 0; outIdx < outSpatial; ++outIdx)
             {
@@ -188,14 +199,16 @@ private:
     static inline BilinearSample precomputeBilinearSample(int height, int width, float y, float x)
     {
         BilinearSample s;
-        if (y < -1.f || y > height || x < -1.f || x > width)
+        // NaN coordinates must fail this check too
+        if (!(y >= -1.f && y <= height && x >= -1.f && x <= width))
             return s;
 
         y = std::min(std::max(y, 0.f), static_cast<float>(height - 1));
         x = std::min(std::max(x, 0.f), static_cast<float>(width - 1));
 
-        const int y_low = static_cast<int>(y);
-        const int x_low = static_cast<int>(x);
+        // float can round height - 1 and width - 1 up, double holds them exactly
+        const int y_low = static_cast<int>(std::min<double>(y, height - 1.));
+        const int x_low = static_cast<int>(std::min<double>(x, width - 1.));
         const int y_high = std::min(y_low + 1, height - 1);
         const int x_high = std::min(x_low + 1, width - 1);
 
@@ -287,6 +300,8 @@ public:
         CV_Assert(rois.size() == 2);
         CV_Assert(rois[1] == 4);
         CV_Assert(batch_indices.size() == 1 || (batch_indices.size() == 2 && batch_indices[1] == 1));
+        // forward() uses int for the number of output elements per ROI
+        CV_Assert(static_cast<int64>(output_height) * output_width <= INT_MAX / std::max(X[1], 1));
 
         MatShape out(4);
         out[0] = rois[0];
@@ -351,6 +366,7 @@ public:
 
         CV_Assert(Y.dims == 4);
         CV_Assert(Y.size[0] == num_rois && Y.size[1] == C && Y.size[2] == output_height && Y.size[3] == output_width);
+        CV_Assert(Y.empty() || !X.empty());
 
         const bool isMaxMode = (mode_ == RoiAlignMode::MAX);
         const float offset = (coord_mode_ == CoordTransformMode::HALF_PIXEL) ? 0.5f : 0.0f;

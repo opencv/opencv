@@ -5510,6 +5510,98 @@ TEST(Layer_Test_CropAndResize, SingletonCrop)
     }
 }
 
+static Ptr<Layer> createRoiAlign(int height, int width, int samplingRatio)
+{
+    LayerParams lp;
+    lp.type = "RoiAlign";
+    lp.name = "test_roi_align";
+    lp.set("output_height", height);
+    lp.set("output_width", width);
+    lp.set("sampling_ratio", samplingRatio);
+    return LayerFactory::createLayerInstance(lp.type, lp);
+}
+
+static Mat runRoiAlign(const Ptr<Layer>& layer, const Mat& inp, std::vector<float> rois, int64_t batchIndex = 0)
+{
+    const int n = (int)rois.size() / 4;
+    std::vector<int64_t> batch(n, batchIndex);
+    std::vector<Mat> inputs = {inp, Mat({n, 4}, CV_32F, rois.data()), Mat({n}, CV_64S, batch.data())}, outputs;
+    runLayer(layer, inputs, outputs);
+    return outputs[0];
+}
+
+TEST(Layer_Test_RoiAlign, NaNRoi)
+{
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    Mat inp({1, 1, 4, 4}, CV_32F, Scalar(1));
+    for (int samplingRatio : {2, 0})
+    {
+        // the whole input, then NaN in y only and in x only
+        Mat out = runRoiAlign(createRoiAlign(1, 1, samplingRatio), inp,
+                              {0, 0, 4, 4, 0, nan, 4, 4, nan, 0, 4, 4});
+        EXPECT_EQ(1.f, out.ptr<float>()[0]) << samplingRatio;
+        EXPECT_EQ(0.f, out.ptr<float>()[1]) << samplingRatio;
+        EXPECT_EQ(0.f, out.ptr<float>()[2]) << samplingRatio;
+    }
+}
+
+TEST(Layer_Test_RoiAlign, SizeOverflow)
+{
+    const float inf = std::numeric_limits<float>::infinity();
+    Mat inp({1, 1, 4, 4}, CV_32F, Scalar(1));
+    // 65536 * 65536 samples per bin, from the attribute and from the ROI size
+    EXPECT_THROW(runRoiAlign(createRoiAlign(1, 1, 65536), inp, {0, 0, 4, 4}), cv::Exception);
+    EXPECT_THROW(runRoiAlign(createRoiAlign(1, 1, 0), inp, {0, 0, 65536, 65536}), cv::Exception);
+    // single-axis bin size above INT_MAX before cvCeil() saturates
+    EXPECT_THROW(runRoiAlign(createRoiAlign(1, 1, 0), inp, {0, 0, 2147483648.f, 1}), cv::Exception);
+    EXPECT_THROW(runRoiAlign(createRoiAlign(1, 1, 0), inp, {0, 0, 1, 2147483648.f}), cv::Exception);
+    EXPECT_THROW(runRoiAlign(createRoiAlign(1, 1, 0), inp, {0, 0, inf, 1}), cv::Exception);
+    EXPECT_THROW(runRoiAlign(createRoiAlign(1, 1, 0), inp, {0, 0, 1, inf}), cv::Exception);
+
+    // sample buffer size_t byte overflow (outSpatial * sample_count_i * sizeof(BilinearSample))
+    const int sr = (sizeof(size_t) == 4) ? 256 : 46340;
+    const int outW = (sizeof(size_t) == 4) ? 65536 : 178964309;
+    EXPECT_THROW(runRoiAlign(createRoiAlign(1, outW, sr), Mat({1, 1, 1, 1}, CV_16F, Scalar(0)), {0, 0, 1, 1}), cv::Exception);
+
+    // output elements per ROI, with one and with two channels
+    std::vector<MatShape> inShapes = {inp.shape(), MatShape({1, 4}), MatShape({1})}, outShapes, internals;
+    EXPECT_THROW(createRoiAlign(65536, 65536, 1)->getMemoryShapes(inShapes, 1, outShapes, internals), cv::Exception);
+    EXPECT_NO_THROW(createRoiAlign(1, INT_MAX, 1)->getMemoryShapes(inShapes, 1, outShapes, internals));
+    inShapes[0][1] = 2;
+    EXPECT_THROW(createRoiAlign(32768, 32768, 1)->getMemoryShapes(inShapes, 1, outShapes, internals), cv::Exception);
+
+    // (int)(1LL << 32) is 0
+    EXPECT_THROW(runRoiAlign(createRoiAlign(1, 1, 1), inp, {0, 0, 4, 4}, 1LL << 32), cv::Exception);
+}
+
+TEST(Layer_Test_RoiAlign, EmptyInput)
+{
+    Ptr<Layer> layer = createRoiAlign(1, 1, 1);
+    for (const MatShape& inpShape : {MatShape({1, 1, 0, 4}), MatShape({1, 1, 4, 0})})
+    {
+        Mat inp(inpShape, CV_32F);
+        EXPECT_THROW(runRoiAlign(layer, inp, {0, 0, 1, 1}), cv::Exception) << inpShape;
+        EXPECT_EQ(shape(runRoiAlign(layer, inp, {})), MatShape({0, 1, 1, 1})) << inpShape;
+    }
+    // zero channels yields an empty output without sampling H==0, while still checking batch index
+    Mat zeroChan(MatShape({1, 0, 0, 4}), CV_32F);
+    EXPECT_EQ(shape(runRoiAlign(layer, zeroChan, {0, 0, 1, 1}, 0)), MatShape({1, 0, 1, 1}));
+    EXPECT_THROW(runRoiAlign(layer, zeroChan, {0, 0, 1, 1}, 1), cv::Exception);
+}
+
+TEST(Layer_Test_RoiAlign, LargeInput)
+{
+    const int size = (1 << 24) + 4;  // (float)(size - 1) == size
+    for (const MatShape& inpShape : {MatShape({1, 1, size, 1}), MatShape({1, 1, 1, size})})
+    {
+        Mat inp(inpShape, CV_32F, Scalar(0));
+        inp.ptr<float>()[size - 1] = 1.f;
+        const float x = (float)inpShape[3], y = (float)inpShape[2];
+        Mat out = runRoiAlign(createRoiAlign(1, 1, 1), inp, {x, y, x, y});
+        EXPECT_EQ(1.f, out.ptr<float>()[0]) << inpShape;
+    }
+}
+
 typedef testing::TestWithParam<tuple<Backend, Target> > Layer_Test_CropAndResize_Backends;
 TEST_P(Layer_Test_CropAndResize_Backends, BoxOutsideImage)
 {
