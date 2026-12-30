@@ -571,16 +571,21 @@ class AttentionSubGraph : public Subgraph {
                 int slice_end = extractConstant(net, matchedNodesIds[slice_node_id], 2).at<int64_t>(0);
                 if (slice_end == std::numeric_limits<int>::max()) {
                     qkv_hidden_sizes.push_back(0); // workaround for Slice with end=INT_MAX
+                } else if (slice_end <= slice_start) {
+                    return false;
                 } else {
                     int64_t hidden_size = static_cast<int64_t>(slice_end - slice_start);
                     qkv_hidden_sizes.push_back(hidden_size);
                 }
+                return true;
             };
-            fill_qkv_hidden_sizes(slice_q);
-            fill_qkv_hidden_sizes(slice_k);
-            fill_qkv_hidden_sizes(slice_v); // TODO: take care of INT64_MAX
+            if (!fill_qkv_hidden_sizes(slice_q) || !fill_qkv_hidden_sizes(slice_k) ||
+                !fill_qkv_hidden_sizes(slice_v))
+                return false;
             CV_CheckEQ(qkv_hidden_sizes.size(), static_cast<size_t>(3), "ONNXSimplifier/Attention: invalid qkv hidden sizes");
             CV_CheckEQ(int(qkv_hidden_sizes[0]), int(qkv_hidden_sizes[1]), "ONNXSimplifier/Attention: invalid qkv hidden sizes, q_hidden_size == v_hidden_size is required");
+            if (qkv_hidden_sizes[0] <= 0 || qkv_hidden_sizes[1] <= 0)
+                return false;
             // get attrs - num_heads, scale
             num_heads = extractConstant(net, matchedNodesIds[reshape_q], 1).at<int64_t>(1);
             scale = extractConstant(net, matchedNodesIds[div_q], 1).at<float>(0);
@@ -682,16 +687,21 @@ class AttentionSingleHeadSubGraph : public Subgraph {
                 int slice_end = extractConstant(net, matchedNodesIds[slice_node_id], 2).at<int64_t>(0);
                 if (slice_end == std::numeric_limits<int>::max()) {
                     qkv_hidden_sizes.push_back(0); // workaround for Slice with end=INT_MAX
+                } else if (slice_end <= slice_start) {
+                    return false;
                 } else {
                     int64_t hidden_size = static_cast<int64_t>(slice_end - slice_start);
                     qkv_hidden_sizes.push_back(hidden_size);
                 }
+                return true;
             };
-            fill_qkv_hidden_sizes(slice_q);
-            fill_qkv_hidden_sizes(slice_k);
-            fill_qkv_hidden_sizes(slice_v);
+            if (!fill_qkv_hidden_sizes(slice_q) || !fill_qkv_hidden_sizes(slice_k) ||
+                !fill_qkv_hidden_sizes(slice_v))
+                return false;
             CV_CheckEQ(qkv_hidden_sizes.size(), static_cast<size_t>(3), "ONNXSimplifier/Attention: invalid qkv hidden sizes");
             CV_CheckEQ(int(qkv_hidden_sizes[0]), int(qkv_hidden_sizes[1]), "ONNXSimplifier/Attention: invalid qkv hidden sizes, q_hidden_size == v_hidden_size is required");
+            if (qkv_hidden_sizes[0] <= 0 || qkv_hidden_sizes[1] <= 0)
+                return false;
             // get attrs - num_heads, scale
             num_heads = 1;
             scale = extractConstant(net, matchedNodesIds[div_q], 1).at<float>(0);
