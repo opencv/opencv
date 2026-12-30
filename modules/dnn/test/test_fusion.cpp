@@ -1317,6 +1317,86 @@ TEST(Fusion, PatchEmbeddingConvMatchesReference)
                outs[1], "2x3 patch");
 }
 
+// Patch-embedding classification runs in setWeights() before convInferShape().
+// Invalid dilation/pad arity or conflicting auto_pad+pads must not read past
+// dilations[] or arm the plain-input patch-embedding path.
+TEST(Fusion, PatchEmbeddingAttributeBounds)
+{
+    const Mat weights({16, 3, 4, 4}, CV_32F, Scalar(0.25f));
+    Mat inpBlock(MatShape({1, 1, 8, 8, 8}, DATA_LAYOUT_BLOCK, 3), CV_32F, Scalar(0.f));
+    for (int p = 0; p < 8 * 8; p++)
+        for (int c = 0; c < 3; c++)
+            inpBlock.ptr<float>()[p * 8 + c] = 1.f;
+    const Mat inpPlain(MatShape({1, 3, 8, 8}, DATA_LAYOUT_NCHW), CV_32F, Scalar(1.f));
+    const Mat expectedPlain = refConv(inpPlain, weights, Mat(), Vec2i(4, 4), Vec4i(0, 0, 0, 0));
+
+    const struct Case {
+        const char* label;
+        std::vector<int> dilations;
+        std::vector<int> pads;
+        const char* autoPad;
+        bool expectValid;
+        bool expectPatchEmbed;
+    } cases[] = {
+        {"dilations_1_elem",        {1},                {},                 "NOTSET", false, false},
+        {"dilations_3_elem_ones",   {1, 1, 1},          {},                 "NOTSET", false, false},
+        {"dilations_3_elem_mixed",  {1, 1, 2},          {},                 "NOTSET", false, false},
+        {"pads_2_elem",             {},                 {0, 0},             "NOTSET", false, false},
+        {"pads_6_elem",             {},                 {0, 0, 0, 0, 0, 0}, "NOTSET", false, false},
+        {"valid_autopad_with_pads", {},                 {0, 0, 0, 0},       "VALID",  false, false},
+        {"dilations_2_1",           {2, 1},             {},                 "NOTSET", true,  false},
+        {"dilations_1_2",           {1, 2},             {},                 "NOTSET", true,  false},
+        {"nonzero_pad",             {1, 1},             {0, 1, 0, 0},       "NOTSET", true,  false},
+        {"valid_default",           {},                 {},                 "NOTSET", true,  true},
+        {"valid_explicit_1_1",      {1, 1},             {0, 0, 0, 0},       "NOTSET", true,  true},
+        {"valid_autopad_no_pads",   {1, 1},             {},                 "VALID",  true,  true},
+    };
+
+    const int strides[] = {4, 4};
+    Net net;
+    for (const Case& c : cases)
+    {
+        SCOPED_TRACE(c.label);
+        LayerParams lp;
+        lp.set("stride", DictValue::arrayInt(strides, 2));
+        if (!c.dilations.empty())
+            lp.set("dilation", DictValue::arrayInt(c.dilations.data(), (int)c.dilations.size()));
+        if (!c.pads.empty())
+            lp.set("pad", DictValue::arrayInt(c.pads.data(), (int)c.pads.size()));
+        lp.set("auto_pad", c.autoPad);
+
+        Ptr<Layer> layer = LayerFactory::createLayerInstance("Conv2", lp);
+        ASSERT_TRUE(layer);
+        layer->netimpl = net.getImpl();
+        layer->inputs.assign(2, Arg());
+
+        std::vector<Mat> outputs, internals;
+        if (c.expectValid)
+            EXPECT_NO_THROW(layer->forward(std::vector<Mat>{inpBlock, weights}, outputs, internals));
+        else
+            EXPECT_THROW(layer->forward(std::vector<Mat>{inpBlock, weights}, outputs, internals), cv::Exception);
+
+        layer->inputs.resize(1);
+        std::vector<DataLayout> desired, outLayouts;
+        layer->getLayouts({DATA_LAYOUT_NCHW}, desired, 1, outLayouts);
+        const DataLayout expectedLayout = (c.expectPatchEmbed && mlasAvailable())
+                                          ? DATA_LAYOUT_NCHW : DATA_LAYOUT_BLOCK;
+        EXPECT_EQ(expectedLayout, desired[0]);
+        EXPECT_EQ(expectedLayout, outLayouts[0]);
+
+        if (c.expectPatchEmbed && mlasAvailable())
+        {
+            std::vector<MatShape> outShapes, tempShapes;
+            layer->getMemoryShapes({inpPlain.shape()}, 1, outShapes, tempShapes);
+            ASSERT_EQ(1u, tempShapes.size());
+            std::vector<Mat> plainOuts, plainTemps = {Mat(tempShapes[0], CV_32F)};
+            layer->forward(std::vector<Mat>{inpPlain}, plainOuts, plainTemps);
+            ASSERT_EQ(1u, plainOuts.size());
+            normAssert(expectedPlain, plainOuts[0]);
+        }
+    }
+}
+
 // A 1x9 kernel also has 9 taps but must not take the 3x3 path; the 3x3 conv uses stride (2, 1) and (2, 2).
 TEST(Fusion, NineTapAndStrided3x3Conv)
 {
