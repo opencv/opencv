@@ -196,4 +196,24 @@ TEST(RGBD_DepthTo3dMisc, maskPathSanity)
     EXPECT_FLOAT_EQ(z, p[2]);
 }
 
+TEST(RGBD_DepthTo3dMisc, maskPathDouble)
+{
+    // The depths don't fit in float, so the result must be computed in double.
+    Mat depth(2, 3, CV_64FC1, Scalar(1.));
+    depth.at<double>(0, 2) = 2.0000000001;
+    depth.at<double>(1, 0) = 3.0000000002;
+    Mat mask(depth.size(), CV_8U, Scalar(0));
+    mask.at<uchar>(0, 2) = mask.at<uchar>(1, 0) = 255;
+
+    Matx33d K(300.1, 0., 1.1, 0., 310.1, 0.7, 0., 0., 1.);
+
+    Mat points3d, ref;
+    depthTo3d(depth, K, points3d, mask);
+    refDepthTo3d<double>(depth, K, ref);
+    ASSERT_EQ(CV_64FC4, points3d.type());
+    ASSERT_EQ(Size(2, 1), points3d.size());
+    EXPECT_LE(cvtest::norm(ref.at<Vec4d>(0, 2), points3d.at<Vec4d>(0), NORM_INF), 1e-15);
+    EXPECT_LE(cvtest::norm(ref.at<Vec4d>(1, 0), points3d.at<Vec4d>(1), NORM_INF), 1e-15);
+}
+
 }} // namespace

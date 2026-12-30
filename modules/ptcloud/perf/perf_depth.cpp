@@ -43,7 +43,6 @@ INSTANTIATE_TEST_CASE_P(/*nothing*/, DepthTo3dTest,
     )
 );
 
-// depthTo3dMask accepts CV_16U/CV_16S/CV_32F only; withMask covers CV_32FC1 here.
 typedef TestBaseWithParam<DepthTo3dParams> DepthTo3dMaskTest;
 
 PERF_TEST_P_(DepthTo3dMaskTest, withMask)
@@ -70,7 +69,7 @@ PERF_TEST_P_(DepthTo3dMaskTest, withMask)
 INSTANTIATE_TEST_CASE_P(/*nothing*/, DepthTo3dMaskTest,
     testing::Combine(
         testing::Values(szVGA, sz720p, sz1080p, Size(127, 61)),
-        testing::Values(CV_32FC1)
+        testing::Values(CV_32FC1, CV_64FC1)
     )
 );
 
