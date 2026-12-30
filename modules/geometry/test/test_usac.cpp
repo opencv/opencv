@@ -529,4 +529,81 @@ TEST(usac_FM_8PTS, only_for_fundamental) {
     EXPECT_NO_THROW(cv::findFundamentalMat(pts1, pts2, cv::USAC_FM_8PTS));
 }
 
+TEST(usac_Affine2D, min_points) {
+    const std::vector<int> flags = {USAC_DEFAULT, USAC_PARALLEL, USAC_FAST, USAC_ACCURATE, USAC_PROSAC, USAC_MAGSAC};
+    const cv::UsacParams usac_params;
+
+    for (int n = 0; n < 3; ++n) {
+        std::vector<cv::Point2f> src(n), dst(n);
+        cv::Mat src_mat = cv::Mat::zeros(n, 2, CV_32F), dst_mat = cv::Mat::zeros(n, 2, CV_32F);
+        cv::Mat inliers;
+        for (int flag : flags) {
+            EXPECT_THROW(cv::estimateAffine2D(src, dst, inliers, flag), cv::Exception);
+            EXPECT_THROW(cv::estimateAffine2D(src_mat, dst_mat, inliers, flag), cv::Exception);
+        }
+        EXPECT_THROW(cv::estimateAffine2D(src, dst, inliers, usac_params), cv::Exception);
+        EXPECT_THROW(cv::estimateAffine2D(src_mat, dst_mat, inliers, usac_params), cv::Exception);
+    }
+
+    // Two homogeneous 2D points (2 x 3 after reshape) must not be transposed into 3 points
+    {
+        std::vector<cv::Point3f> src_h = {cv::Point3f(1.f, 2.f, 1.f), cv::Point3f(4.f, 5.f, 1.f)};
+        std::vector<cv::Point3f> dst_h = {cv::Point3f(3.f, 4.f, 1.f), cv::Point3f(7.f, 8.f, 1.f)};
+        cv::Mat inliers;
+        EXPECT_THROW(cv::estimateAffine2D(src_h, dst_h, inliers, USAC_DEFAULT), cv::Exception);
+        EXPECT_THROW(cv::estimateAffine2D(src_h, dst_h, inliers, usac_params), cv::Exception);
+    }
+
+    // Mismatched sizes must throw
+    {
+        std::vector<cv::Point2f> pts0, pts3(3), pts4(4);
+        cv::Mat inliers;
+        EXPECT_THROW(cv::estimateAffine2D(pts0, pts3, inliers, USAC_DEFAULT), cv::Exception);
+        EXPECT_THROW(cv::estimateAffine2D(pts3, pts4, inliers, USAC_DEFAULT), cv::Exception);
+        EXPECT_THROW(cv::estimateAffine2D(pts3, pts4, inliers, usac_params), cv::Exception);
+    }
+
+    // Exact minimum (3 non-collinear points) must succeed across USAC methods and UsacParams
+    const cv::Mat aff_ref = cv::Mat_<double>({2, 3}, {1.5, -0.5, 10.0, 0.25, 2.0, -5.0});
+    std::vector<cv::Point2f> fpts = {cv::Point2f(0.f, 0.f), cv::Point2f(10.f, 0.f), cv::Point2f(0.f, 10.f)};
+    std::vector<cv::Point2f> tpts;
+    cv::transform(fpts, tpts, aff_ref);
+
+    for (int flag : {USAC_DEFAULT, USAC_FAST, USAC_ACCURATE, USAC_PROSAC, USAC_MAGSAC}) {
+        std::vector<uchar> inliers;
+        cv::Mat aff_est = cv::estimateAffine2D(fpts, tpts, inliers, flag);
+        ASSERT_FALSE(aff_est.empty());
+        EXPECT_NEAR(0., cvtest::norm(aff_est, aff_ref, NORM_INF), 1e-3);
+        EXPECT_EQ(countNonZero(inliers), 3);
+    }
+    {
+        std::vector<uchar> inliers;
+        cv::Mat aff_est = cv::estimateAffine2D(fpts, tpts, inliers, usac_params);
+        ASSERT_FALSE(aff_est.empty());
+        EXPECT_NEAR(0., cvtest::norm(aff_est, aff_ref, NORM_INF), 1e-3);
+        EXPECT_EQ(countNonZero(inliers), 3);
+    }
+}
+
+TEST(usac_Homography, min_points) {
+    const cv::UsacParams usac_params;
+    for (int n = 0; n < 4; ++n) {
+        std::vector<cv::Point2f> src(n), dst(n);
+        cv::Mat mask;
+        EXPECT_THROW(cv::findHomography(src, dst, USAC_DEFAULT, 3.0, mask), cv::Exception);
+        EXPECT_THROW(cv::findHomography(src, dst, mask, usac_params), cv::Exception);
+    }
+    std::vector<cv::Point2f> src = {
+        cv::Point2f(0.f, 0.f), cv::Point2f(10.f, 0.f),
+        cv::Point2f(10.f, 10.f), cv::Point2f(0.f, 10.f)
+    };
+    std::vector<cv::Point2f> dst = {
+        cv::Point2f(2.f, 3.f), cv::Point2f(12.f, 3.f),
+        cv::Point2f(12.f, 13.f), cv::Point2f(2.f, 13.f)
+    };
+    cv::Mat mask;
+    EXPECT_FALSE(cv::findHomography(src, dst, USAC_DEFAULT, 3.0, mask).empty());
+    EXPECT_FALSE(cv::findHomography(src, dst, mask, usac_params).empty());
+}
+
 }}  // namespace

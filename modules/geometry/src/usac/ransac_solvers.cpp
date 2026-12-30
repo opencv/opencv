@@ -206,6 +206,9 @@ UniversalRANSAC::UniversalRANSAC (Ptr<Model> &params_, cv::InputArray points1, c
         }
     }
 
+    CV_CheckGE(points_size, params->getSampleSize(),
+               "The input arrays do not have enough points for the selected estimation method");
+
     if (params->getSampler() == SamplingMethod::SAMPLING_NAPSAC || params->getLO() == LocalOptimMethod::LOCAL_OPTIM_GC) {
         if (params->getNeighborsSearch() == NeighborSearchMethod::NEIGH_GRID) {
             graph = GridNeighborhoodGraph::create(points, points_size,
@@ -1122,11 +1125,16 @@ bool UniversalRANSAC::run(Ptr<RansacOutput> &ransac_output) {
  */
 int mergePoints (InputArray pts1_, InputArray pts2_, Mat &pts, bool ispnp) {
     Mat pts1 = pts1_.getMat(), pts2 = pts2_.getMat();
+    if (pts1.empty() || pts2.empty()) {
+        CV_CheckEQ(pts1.empty(), pts2.empty(), "Point matches need to have the same size");
+        pts.release();
+        return 0;
+    }
     auto convertPoints = [] (Mat &points, int pt_dim) {
         points.convertTo(points, CV_32F); // convert points to have float precision
         if (points.channels() > 1)
             points = points.reshape(1, (int)points.total()); // convert point to have 1 channel
-        if (points.rows < points.cols)
+        else if (points.rows < points.cols && points.cols != pt_dim)
             transpose(points, points); // transpose so points will be in rows
         CV_CheckGE(points.cols, pt_dim, "Invalid dimension of point");
         if (points.cols != pt_dim) // in case when image points are 3D convert them to 2D
@@ -1135,6 +1143,8 @@ int mergePoints (InputArray pts1_, InputArray pts2_, Mat &pts, bool ispnp) {
 
     convertPoints(pts1, 2); // pts1 are always image points
     convertPoints(pts2, ispnp ? 3 : 2); // for PnP points are 3D
+
+    CV_CheckEQ(pts1.rows, pts2.rows, "Point matches need to have the same size");
 
     // points are of size [Nx2 Nx2] = Nx4 for H, F, E
     // points are of size [Nx2 Nx3] = Nx5 for PnP
