@@ -7099,12 +7099,12 @@ bicubicCoeffs(float xs0, float ys0,
     return all_inliers;
 }
 
-template<bool perLaneBackground, typename _Tp, typename _Fp>
+template<typename _Tp, typename _Fp>
 CV_DISABLE_UBSAN
 static void bicubicFetchPixels(const _Tp* src, size_t srcstep, Size size, int cn,
                                const int32_t* tl_x, const int32_t* tl_y,
                                int32_t* goodx, int row, _Fp* pixbuf, int len,
-                               int borderType, const _Tp* defVal)
+                               int borderType, const _Tp* defVal, bool perLaneBackground = false)
 {
     int width = size.width, height = size.height;
     srcstep /= sizeof(_Tp);
@@ -7112,7 +7112,7 @@ static void bicubicFetchPixels(const _Tp* src, size_t srcstep, Size size, int cn
         _Tp defR = defVal[0], defG = cn > 1 ? defVal[1] : _Tp();
         _Tp defB = cn > 2 ? defVal[2] : _Tp(), defA = cn > 3 ? defVal[3] : _Tp();
         for (int i = 0; i < len; i++) {
-            if constexpr (perLaneBackground) {
+            if (perLaneBackground) {
                 defR = defVal[0];
                 defG = cn > 1 ? defVal[1] : _Tp();
                 defB = cn > 2 ? defVal[2] : _Tp();
@@ -7359,8 +7359,8 @@ static void bicubicRef(const float* srcx, const float* srcy, int len,
             float wys[] = {wy0, wy1, wy2, wy3};
             const chtype* defVal = borderType == BORDER_TRANSPARENT ? dst : borderVal;
             for (int row = 0; row < 4; row++) {
-                bicubicFetchPixels<false>((const chtype*)src, srcstep, size, NCHANNELS, &tl_x, &tl_y,
-                                          goodx, row, &pixbuf[0][0], 1, borderType, defVal);
+                bicubicFetchPixels((const chtype*)src, srcstep, size, NCHANNELS, &tl_x, &tl_y,
+                                   goodx, row, &pixbuf[0][0], 1, borderType, defVal);
                 float wy = wys[row];
                 for (int c = 0; c < NCHANNELS; c++) {
                     V0 = acctype(pixbuf[c][0]);
@@ -8338,12 +8338,8 @@ bicubicVec(const float* srcx, const float* srcy, int len,
             acc_r = acc_g = acc_b = acc_a = v_setzero_<vecfptype>();
 
             for (int row = 0; row < 4; row++) {
-                if (transparent)
-                    bicubicFetchPixels<true>((const chtype*)src, srcstep, size, NCHANNELS, tl_x, tl_y,
-                                             goodx, row, &pixbuf[0][0], BATCH, BORDER_TRANSPARENT, defVal);
-                else
-                    bicubicFetchPixels<false>((const chtype*)src, srcstep, size, NCHANNELS, tl_x, tl_y,
-                                              goodx, row, &pixbuf[0][0], BATCH, borderType, defVal);
+                bicubicFetchPixels((const chtype*)src, srcstep, size, NCHANNELS, tl_x, tl_y,
+                                    goodx, row, &pixbuf[0][0], BATCH, borderType, defVal, transparent);
                 vecfptype wy = wys[row];
                 V0 = vx_load(&pixbuf[0][0]);
                 V1 = vx_load(&pixbuf[0][BATCH]);
