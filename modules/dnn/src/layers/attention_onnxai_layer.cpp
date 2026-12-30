@@ -251,16 +251,13 @@ class AttentionOnnxAiLayerImpl CV_FINAL : public AttentionOnnxAiLayer {
             }
         }
 
+        CV_CheckGT(q_hn, 0, "q_num_heads must be greater than 0");
+        CV_CheckGT(kv_hn, 0, "kv_num_heads must be greater than 0");
         CV_CheckTrue(q_hn % kv_hn == 0,
                      "q_num_heads must be divisible by kv_num_heads");
 
         if (input_dims == 3)
         {
-            CV_CheckTrue(kv_hn > 0,
-                         "For 3D input, kv_num_heads must be greater than 0 (this normally means that kv_num_heads is not set)");
-            CV_CheckTrue(q_hn > 0,
-                         "For 3D input, q_num_heads must be greater than 0 (this normally means that q_num_heads is not set)");
-
             int v_head_size = inputs[2][2] / kv_hn;
             MatShape output_shape{batch_size, seq_len_q, v_head_size * q_num_heads};
             outputs.push_back(output_shape);
