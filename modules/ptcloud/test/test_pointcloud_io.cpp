@@ -475,4 +475,145 @@ TEST(PointCloud, SavePlyAttributeCountMismatch)
     std::remove(path.c_str());
 }
 
+TEST(PointCloud, SaveMeshMatIndices)
+{
+    // Build a small 4-vertex, 2-triangle mesh as cv::Mat (the exact format loadMesh outputs)
+    const std::vector<cv::Point3f> vertsVec = {
+        {0.f, 0.f, 0.f}, {1.f, 0.f, 0.f}, {1.f, 1.f, 0.f}, {0.f, 1.f, 0.f}
+    };
+    const std::vector<cv::Point3f> normsVec = {
+        {0.f, 0.f, 1.f}, {0.f, 0.f, 1.f}, {0.f, 0.f, 1.f}, {0.f, 0.f, 1.f}
+    };
+    const std::vector<cv::Point2f> tcVec = {
+        {0.f, 0.f}, {1.f, 0.f}, {1.f, 1.f}, {0.f, 1.f}
+    };
+    const std::vector<cv::Vec3i> expectedTris = { {0, 1, 2}, {0, 2, 3} };
+
+    Mat vertsMat(1, 4, CV_32FC3);
+    Mat normsMat(1, 4, CV_32FC3);
+    Mat tcRowMat(1, 4, CV_32FC2);
+    for (int i = 0; i < 4; ++i)
+    {
+        vertsMat.at<cv::Point3f>(0, i) = vertsVec[i];
+        normsMat.at<cv::Point3f>(0, i) = normsVec[i];
+        tcRowMat.at<cv::Point2f>(0, i) = tcVec[i];
+    }
+
+    // 1. 1xM CV_32SC3 Mat + 1xN CV_32FC2 texCoords (OBJ & PLY round-trip)
+    Mat triRowMat(1, 2, CV_32SC3);
+    triRowMat.at<cv::Vec3i>(0, 0) = expectedTris[0];
+    triRowMat.at<cv::Vec3i>(0, 1) = expectedTris[1];
+
+    for (const char* ext : { ".ply", ".obj" })
+    {
+        const std::string path = tempfile((std::string("save_mesh_mat_row") + ext).c_str());
+        ASSERT_NO_THROW(cv::saveMesh(path, vertsMat, triRowMat, normsMat, noArray(), tcRowMat));
+
+        Mat loadedVerts, loadedIdx, loadedNorms, loadedColors, loadedTc;
+        ASSERT_NO_THROW(cv::loadMesh(path, loadedVerts, loadedIdx, loadedNorms, loadedColors, loadedTc));
+        ASSERT_EQ(loadedIdx.type(), CV_32SC3);
+        ASSERT_EQ(loadedIdx.total(), size_t(2));
+        EXPECT_EQ(loadedIdx.at<cv::Vec3i>(0, 0), expectedTris[0]);
+        EXPECT_EQ(loadedIdx.at<cv::Vec3i>(0, 1), expectedTris[1]);
+        EXPECT_EQ(loadedVerts.total(), size_t(4));
+        EXPECT_EQ(loadedTc.total(), size_t(4));
+
+        // Round-trip the Mat returned directly by loadMesh back into saveMesh
+        const std::string rtPath = tempfile((std::string("save_mesh_mat_rt") + ext).c_str());
+        ASSERT_NO_THROW(cv::saveMesh(rtPath, loadedVerts, loadedIdx, loadedNorms, noArray(), loadedTc));
+        std::vector<cv::Point3f> rtVerts;
+        std::vector<cv::Vec3i> rtIdx;
+        cv::loadMesh(rtPath, rtVerts, rtIdx);
+        EXPECT_EQ(rtVerts, vertsVec);
+        EXPECT_EQ(rtIdx, expectedTris);
+
+        std::remove(path.c_str());
+        std::remove(rtPath.c_str());
+    }
+
+    // 2. Non-continuous Mx1 CV_32SC3 ROI Mat
+    {
+        Mat padded(2, 2, CV_32SC3, cv::Scalar::all(99));
+        padded.at<cv::Vec3i>(0, 0) = expectedTris[0];
+        padded.at<cv::Vec3i>(1, 0) = expectedTris[1];
+        Mat roiIdx = padded.col(0);
+        ASSERT_FALSE(roiIdx.isContinuous());
+
+        const std::string path = tempfile("save_mesh_mat_roi.ply");
+        ASSERT_NO_THROW(cv::saveMesh(path, vertsMat, roiIdx));
+        std::vector<cv::Point3f> loadedVerts;
+        std::vector<cv::Vec3i> loadedIdx;
+        cv::loadMesh(path, loadedVerts, loadedIdx);
+        EXPECT_EQ(loadedVerts, vertsVec);
+        EXPECT_EQ(loadedIdx, expectedTris);
+        std::remove(path.c_str());
+    }
+
+    // 3. Mx3 CV_32SC1 Mat (the triangle layout returned by createMeshBPA) and Mx4 quad Mat
+    {
+        const int triData[6] = { 0, 1, 2, 0, 2, 3 };
+        Mat tri2d(2, 3, CV_32SC1, const_cast<int*>(triData));
+        const std::string triPath = tempfile("save_mesh_mat_mx3.ply");
+        ASSERT_NO_THROW(cv::saveMesh(triPath, vertsMat, tri2d));
+        std::vector<cv::Point3f> loadedVerts;
+        std::vector<cv::Vec3i> loadedIdx;
+        cv::loadMesh(triPath, loadedVerts, loadedIdx);
+        EXPECT_EQ(loadedIdx, expectedTris);
+        std::remove(triPath.c_str());
+
+        const int quadData[4] = { 0, 1, 2, 3 };
+        Mat quad2d(1, 4, CV_32SC1, const_cast<int*>(quadData));
+        const std::string quadPath = tempfile("save_mesh_mat_quad.obj");
+        ASSERT_NO_THROW(cv::saveMesh(quadPath, vertsMat, quad2d));
+        std::vector<std::vector<int32_t>> loadedQuads;
+        cv::loadMesh(quadPath, loadedVerts, loadedQuads);
+        ASSERT_EQ(loadedQuads.size(), size_t(1));
+        EXPECT_EQ(loadedQuads[0], (std::vector<int32_t>{0, 1, 2, 3}));
+        std::remove(quadPath.c_str());
+
+        // Existing std::vector<Vec3i> path remains supported
+        const std::string vecPath = tempfile("save_mesh_vec3i.ply");
+        ASSERT_NO_THROW(cv::saveMesh(vecPath, vertsVec, expectedTris));
+        loadedIdx.clear();
+        cv::loadMesh(vecPath, loadedVerts, loadedIdx);
+        EXPECT_EQ(loadedIdx, expectedTris);
+        std::remove(vecPath.c_str());
+    }
+
+    // 4. std::vector<Mat> (the InputArrayOfArrays layout used by Python bindings)
+    {
+        const int f0[3] = { 0, 1, 2 };
+        const int f1[3] = { 0, 2, 3 };
+        std::vector<Mat> vecMatIdx = {
+            Mat(1, 3, CV_32SC1, const_cast<int*>(f0)).clone(),
+            Mat(1, 3, CV_32SC1, const_cast<int*>(f1)).clone()
+        };
+        const std::string path = tempfile("save_mesh_vec_mat.ply");
+        ASSERT_NO_THROW(cv::saveMesh(path, vertsMat, vecMatIdx));
+        std::vector<cv::Point3f> loadedVerts;
+        std::vector<cv::Vec3i> loadedIdx;
+        cv::loadMesh(path, loadedVerts, loadedIdx);
+        EXPECT_EQ(loadedIdx, expectedTris);
+        std::remove(path.c_str());
+    }
+
+    // 5. Empty indices and invalid index matrices
+    {
+        const std::string emptyPath = tempfile("save_mesh_empty_idx.ply");
+        ASSERT_NO_THROW(cv::saveMesh(emptyPath, vertsMat, noArray()));
+        std::vector<cv::Point3f> loadedVerts;
+        std::vector<std::vector<int32_t>> loadedIdx;
+        cv::loadMesh(emptyPath, loadedVerts, loadedIdx);
+        EXPECT_EQ(loadedVerts, vertsVec);
+        EXPECT_TRUE(loadedIdx.empty());
+        std::remove(emptyPath.c_str());
+
+        const std::string badPath = tempfile("save_mesh_bad_idx.ply");
+        EXPECT_THROW(cv::saveMesh(badPath, vertsMat, Mat::zeros(2, 1, CV_32SC2)), cv::Exception);
+        EXPECT_THROW(cv::saveMesh(badPath, vertsMat, Mat::zeros(2, 2, CV_32SC1)), cv::Exception);
+        EXPECT_THROW(cv::saveMesh(badPath, vertsMat, Mat::zeros(2, 1, CV_32FC3)), cv::Exception);
+        std::remove(badPath.c_str());
+    }
+}
+
 }} /* namespace opencv_test */
