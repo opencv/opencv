@@ -39,4 +39,27 @@ PERF_TEST_P(Size_MatType, dilate, TYPICAL_MATS_MORPH)
     SANITY_CHECK(dst);
 }
 
+typedef perf::TestBaseWithParam<tuple<Size, MatType, int> > Size_MatType_Op16f;
+
+PERF_TEST_P(Size_MatType_Op16f, morphology16f,
+            testing::Combine(testing::Values(szVGA, sz1080p),
+                             testing::Values(CV_16FC1, CV_16FC3),
+                             testing::Values((int)MORPH_ERODE, (int)MORPH_DILATE, (int)MORPH_GRADIENT)))
+{
+    const Size sz = get<0>(GetParam());
+    const int type = get<1>(GetParam());
+    const int op = get<2>(GetParam());
+
+    Mat wide(sz, CV_MAKETYPE(CV_32F, CV_MAT_CN(type))), src, dst;
+    randu(wide, -100, 100);
+    wide.convertTo(src, CV_16F);
+    const Mat kernel = getStructuringElement(MORPH_RECT, Size(3, 3));
+
+    declare.in(src);
+
+    TEST_CYCLE() morphologyEx(src, dst, op, kernel);
+
+    SANITY_CHECK_NOTHING();
+}
+
 } // namespace

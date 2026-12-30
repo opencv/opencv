@@ -1520,6 +1520,15 @@ void filter2D(InputArray _src, OutputArray _dst, int ddepth,
     CV_Assert(!_src.empty());
     CV_Assert(!_kernel.empty());
 
+    if( _src.depth() == CV_16F )
+    {
+        // 50 taps is the smallest kernel that takes the DFT path, which does not accept a ROI
+        filterHalf(_src, _dst, ddepth < 0 ? CV_16F : ddepth, _kernel.size(), borderType, _kernel.total() >= 50,
+                   [&](InputArray src, OutputArray dst, int depth, int border)
+                   { filter2D(src, dst, depth, _kernel, anchor0, delta, border); });
+        return;
+    }
+
     CV_OCL_RUN(_dst.isUMat() && _src.dims() <= 2,
                ocl_filter2D(_src, _dst, ddepth, _kernel, anchor0, delta, borderType))
 
@@ -1570,6 +1579,14 @@ void sepFilter2D(InputArray _src, OutputArray _dst, int ddepth,
     CV_Assert(!_src.empty());
     CV_Assert(!_kernelX.empty());
     CV_Assert(!_kernelY.empty());
+
+    if( _src.depth() == CV_16F )
+    {
+        filterHalf(_src, _dst, ddepth < 0 ? CV_16F : ddepth, Size((int)_kernelX.total(), (int)_kernelY.total()),
+                   borderType, false, [&](InputArray src, OutputArray dst, int depth, int border)
+                   { sepFilter2D(src, dst, depth, _kernelX, _kernelY, anchor, delta, border); });
+        return;
+    }
 
     CV_OCL_RUN(_dst.isUMat() && _src.dims() <= 2 && (size_t)_src.rows() >= _kernelY.total() && (size_t)_src.cols() >= _kernelX.total(),
                ocl_sepFilter2D(_src, _dst, ddepth, _kernelX, _kernelY, anchor, delta, borderType))

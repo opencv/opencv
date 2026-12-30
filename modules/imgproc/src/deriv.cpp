@@ -251,6 +251,15 @@ void cv::Sobel( InputArray _src, OutputArray _dst, int ddepth, int dx, int dy,
     int stype = _src.type(), sdepth = CV_MAT_DEPTH(stype), cn = CV_MAT_CN(stype);
     if (ddepth < 0)
         ddepth = sdepth;
+    if( sdepth == CV_16F )
+    {
+        const int reach = std::max(ksize, 3);
+        filterHalf(_src, _dst, ddepth, Size(reach, reach), borderType, false,
+                   [&](InputArray src, OutputArray dst, int depth, int border)
+                   { Sobel(src, dst, depth, dx, dy, ksize, scale, delta, border); });
+        return;
+    }
+
     int dtype = CV_MAKE_TYPE(ddepth, cn);
 
     int ktype = std::max(CV_32F, std::max(ddepth, sdepth));
@@ -302,6 +311,14 @@ void cv::Scharr( InputArray _src, OutputArray _dst, int ddepth, int dx, int dy,
     int stype = _src.type(), sdepth = CV_MAT_DEPTH(stype), cn = CV_MAT_CN(stype);
     if (ddepth < 0)
         ddepth = sdepth;
+    if( sdepth == CV_16F )
+    {
+        filterHalf(_src, _dst, ddepth, Size(3, 3), borderType, false,
+                   [&](InputArray src, OutputArray dst, int depth, int border)
+                   { Scharr(src, dst, depth, dx, dy, scale, delta, border); });
+        return;
+    }
+
     int dtype = CV_MAKETYPE(ddepth, cn);
 
     int ktype = std::max(CV_32F, std::max(ddepth, sdepth));
@@ -621,6 +638,15 @@ void cv::Laplacian( InputArray _src, OutputArray _dst, int ddepth, int ksize,
     int stype = _src.type(), sdepth = CV_MAT_DEPTH(stype), cn = CV_MAT_CN(stype);
     if (ddepth < 0)
         ddepth = sdepth;
+
+    if( sdepth == CV_16F )
+    {
+        const int reach = std::max(ksize, 3);
+        filterHalf(_src, _dst, ddepth, Size(reach, reach), borderType, false,
+                   [&](InputArray src, OutputArray dst, int depth, int border)
+                   { Laplacian(src, dst, depth, ksize, scale, delta, border); });
+        return;
+    }
 
     // _src and _dst can be the same array: keep the input data before dst is created
     UMat srcUMat = _src.isUMat() ? _src.getUMat() : UMat();
