@@ -180,6 +180,30 @@ struct CharucoDetector::CharucoDetectorImpl {
         Mat(filteredIds).copyTo(selectedIds);
     }
 
+    bool poseFitsMarkers(const Mat& objPoints, const Mat& imgPoints, const Mat& rvec, const Mat& tvec) {
+        vector<Point2f> projected;
+        projectPoints(objPoints, rvec, tvec, charucoParameters.cameraMatrix,
+                      charucoParameters.distCoeffs, projected);
+        const Point2f* detected = imgPoints.ptr<Point2f>();
+
+        // Board::matchImagePoints groups the four corners of each matched marker.
+        double relativeError = 0.0;
+        for (size_t i = 0; i < projected.size(); i += 4) {
+            double shortestSide = std::numeric_limits<double>::max();
+            double markerError = 0.0;
+            for (size_t corner = 0; corner < 4; ++corner) {
+                const size_t j = i + corner;
+                shortestSide = min(shortestSide, norm(detected[j] - detected[i + (corner + 1) % 4]));
+                markerError += norm(projected[j] - detected[j]);
+            }
+            if (shortestSide <= 0.0)
+                return false;
+            relativeError += markerError / shortestSide;
+        }
+        // A fit should miss by no more than 10% of the local marker side on average.
+        return relativeError <= 0.10 * projected.size();
+    }
+
     /** Interpolate charuco corners using approximated pose estimation */
     void interpolateCornersCharucoApproxCalib(InputArrayOfArrays markerCorners, InputArray markerIds,
                                               InputArray image, OutputArray charucoCorners, OutputArray charucoIds) {
@@ -194,7 +218,12 @@ struct CharucoDetector::CharucoDetectorImpl {
         if (objPoints.total() < 4ull)  // need, at least, 4 corners
             return;
 
-        solvePnP(objPoints, imgPoints, charucoParameters.cameraMatrix, charucoParameters.distCoeffs, approximatedRvec, approximatedTvec);
+        const bool poseFound = solvePnP(objPoints, imgPoints, charucoParameters.cameraMatrix,
+                                        charucoParameters.distCoeffs, approximatedRvec, approximatedTvec);
+        if (!poseFound || !poseFitsMarkers(objPoints, imgPoints, approximatedRvec, approximatedTvec)) {
+            interpolateCornersCharucoLocalHom(markerCorners, markerIds, image, charucoCorners, charucoIds);
+            return;
+        }
 
         // project chessboard corners
         vector<Point2f> allChessboardImgPoints;
