@@ -714,6 +714,12 @@ public:
             out.fit(outshape, CV_32S);
         }
 
+        if (outshape.total() == 0) {
+            if (outkind == _InputArray::STD_VECTOR_UMAT)
+                out.copyTo(output_arrs.getUMatVecRef()[0]);
+            return;
+        }
+
         if (inpshape != prevInpshape || wshape0 != prevWshape) {
             cs.initConv(inpshape, wshape0, outshape, ngroups,
                         strides, dilations, pads, auto_pad, ceil_mode,
@@ -832,6 +838,14 @@ public:
             outs.resize(1);
             outs[0].fit(outshape, outtype);
             out.fit(outshape, outtype);
+        }
+
+        if (outshape.total() == 0) {
+            if (outkind == _InputArray::STD_VECTOR_UMAT) {
+                std::vector<UMat>& outs = output_arrs.getUMatVecRef();
+                out.copyTo(outs[0]);
+            }
+            return;
         }
 
         if (inpshape != prevInpshape) {

@@ -141,6 +141,8 @@ static void convInt8BlockNEON(const void* inp_, const void* residual_,
     const int* ofsZYX = cs.coordtab.data();
 
     size_t outtotal = outshape.total();
+    if (N <= 0 || outtotal == 0)
+        return;
     if ((Kg % K0) != 0) memset(out, 0, outtotal * sizeof(out_t));
 
     const int8x16_t v_xor = inputIsU8 ? vdupq_n_s8((int8_t)0x80) : vdupq_n_s8(0);
@@ -1449,6 +1451,8 @@ static void convInt8BlockVNNI_kxk(const void* inp_, const void* residual_,
     const int* ofsZYX = cs.coordtab.data();
 
     size_t outtotal = outshape.total();
+    if (N <= 0 || outtotal == 0)
+        return;
     if ((Kg % K0) != 0) memset(out, 0, outtotal * sizeof(out_t));
 
     int nkb = N * ngroups * Kblk;
@@ -1817,6 +1821,8 @@ static void convInt8BlockVNNI_1x1(const void* inp_, const void* residual_,
     int iplanesize = Pi * C0;
     int planesize  = P * K0;
 
+    if (N <= 0 || outshape.total() == 0)
+        return;
     if ((Kg % K0) != 0)
         memset(out, 0, outshape.total() * sizeof(out_t));
 
@@ -2030,6 +2036,8 @@ static bool convInt8BlockDepthwiseVNNI(const void* inp_, void* out_, const ConvS
         return false;
 
     const int N = outshape[0], K1 = outshape[1], Ho = outshape[2], Wo = outshape[3];
+    if (N <= 0 || outshape.total() == 0)
+        return true;
     const int K = outshape.channels();
     const int Hi = inpshape[2], Wi = inpshape[3];
     const int padT = cs.pads[1], padL = cs.pads[2];
@@ -2476,6 +2484,8 @@ static void convInt8BlockImpl(const void* inp_, const void* residual_,
                               bool inputIsU8)
 {
     // Depthwise convolution has a dedicated kernel.
+    if (cs.outshape.total() == 0)
+        return;
     if (cs.depthwise) {
         const int* dw_bias = biasVNNI_ ? biasVNNI_ : bias;
 #if CV_AVX_VNNI || CV_AVX_512VNNI

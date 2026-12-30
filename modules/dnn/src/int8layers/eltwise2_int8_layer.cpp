@@ -610,8 +610,10 @@ public:
         if (!activ_int8.empty())
         {
             activ = activ_int8;
-            if (!activ_int8->blobs.empty())
-                activationLUT = activ_int8->blobs[0];
+            if (!activ_int8->activationLUT.empty())
+                activationLUT = activ_int8->activationLUT;
+            else if (!activ_int8->blobs.empty())
+                activ_int8->blobs[0].copyTo(activationLUT);
             return true;
         }
         return false;
