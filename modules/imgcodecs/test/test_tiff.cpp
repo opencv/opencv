@@ -1318,6 +1318,57 @@ TEST(Imgcodecs_Tiff, read_multipage_indexed)
     }
 }
 
+TEST(Imgcodecs_Tiff, read_reduced_multipage)
+{
+    const vector<Mat> pages = {
+        Mat(48, 80, CV_8UC3, Scalar(0, 50, 30)),
+        Mat(48, 80, CV_8UC3, Scalar(0, 50, 60)),
+        Mat(51, 83, CV_8UC3, Scalar(0, 50, 90))
+    };
+    const string filename = cv::tempfile(".tiff");
+    ASSERT_TRUE(imwrite(filename, pages));
+
+    vector<uchar> buf;
+    ASSERT_TRUE(imencodemulti(".tiff", pages, buf));
+
+    const int modes[] = {IMREAD_REDUCED_COLOR_2, IMREAD_REDUCED_GRAYSCALE_4,
+                         IMREAD_REDUCED_COLOR_8, IMREAD_UNCHANGED};
+    const int scales[] = {2, 4, 8, 1};
+    for (size_t i = 0; i < sizeof(modes) / sizeof(modes[0]); ++i)
+    {
+        const int mode = modes[i];
+        const int scale = scales[i];
+        SCOPED_TRACE(mode);
+        vector<Mat> from_file, from_buffer;
+        ASSERT_TRUE(imreadmulti(filename, from_file, mode));
+        ASSERT_TRUE(imdecodemulti(buf, mode, from_buffer));
+        ASSERT_EQ(pages.size(), from_file.size());
+        ASSERT_EQ(pages.size(), from_buffer.size());
+        for (size_t j = 0; j < pages.size(); ++j)
+        {
+            vector<uchar> single_buf;
+            ASSERT_TRUE(imencode(".tiff", pages[j], single_buf));
+            const Mat single = imdecode(single_buf, mode);
+            ASSERT_FALSE(single.empty());
+            EXPECT_EQ(Size(pages[j].cols / scale, pages[j].rows / scale), single.size());
+            EXPECT_PRED_FORMAT2(cvtest::MatComparator(0, 0), single, from_file[j]);
+            EXPECT_PRED_FORMAT2(cvtest::MatComparator(0, 0), single, from_buffer[j]);
+        }
+
+        vector<Mat> selected_file, selected_buffer;
+        ASSERT_TRUE(imreadmulti(filename, selected_file, 1, 2, mode));
+        ASSERT_TRUE(imdecodemulti(buf, mode, selected_buffer, Range(1, 3)));
+        ASSERT_EQ(2u, selected_file.size());
+        ASSERT_EQ(2u, selected_buffer.size());
+        for (size_t j = 0; j < selected_file.size(); ++j)
+        {
+            EXPECT_PRED_FORMAT2(cvtest::MatComparator(0, 0), from_file[j + 1], selected_file[j]);
+            EXPECT_PRED_FORMAT2(cvtest::MatComparator(0, 0), from_buffer[j + 1], selected_buffer[j]);
+        }
+    }
+    EXPECT_EQ(0, remove(filename.c_str()));
+}
+
 TEST(Imgcodecs_Tiff, read_bigtiff_images)
 {
     const string root = cvtest::TS::ptr()->get_data_path();
