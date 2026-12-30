@@ -15,6 +15,21 @@ CV__DNN_INLINE_NS_BEGIN
 using std::vector;
 using std::string;
 
+// True when a bias constant broadcasts along the projection's output-channel
+// (last) axis only, so it can be flattened into a per-channel bias vector.
+static bool isPerChannelBias(const Mat& b, int total_hidden)
+{
+    if (b.empty() || b.type() != CV_32F || total_hidden <= 0 ||
+        b.total() != (size_t)total_hidden)
+        return false;
+    if (b.dims == 0)
+        return total_hidden == 1;
+    for (int d = 0; d + 1 < b.dims; d++)
+        if (b.size[d] != 1)
+            return false;
+    return b.size[b.dims - 1] == total_hidden;
+}
+
 // Concatenates the Q, K and V biases; a missing one becomes zeros, since the Attention layer
 // always needs the full bias. Returns false if a present bias does not match its projection.
 static bool concatQKVBias(const Mat (&b)[3], const int (&n)[3], Mat& bias_qkv)
@@ -25,7 +40,7 @@ static bool concatQKVBias(const Mat (&b)[3], const int (&n)[3], Mat& bias_qkv)
     for (int i = 0; i < 3; dst += n[i++]) {
         if (b[i].empty())
             continue;
-        if (b[i].type() != CV_32F || b[i].total() != (size_t)n[i] || !b[i].isContinuous())
+        if (!b[i].isContinuous() || !isPerChannelBias(b[i], n[i]))
             return false;
         std::memcpy(dst, b[i].ptr<float>(), n[i] * sizeof(float));
     }
@@ -492,7 +507,7 @@ struct ModelFusionAttention
         bool has_bias = false;
         if (prog[qkv_matmul_idx]->blobs.size() >= 2) {
             bias_mat = prog[qkv_matmul_idx]->blobs[1];
-            has_bias = bias_mat.total() == (size_t)total_hidden && bias_mat.type() == CV_32F;
+            has_bias = isPerChannelBias(bias_mat, total_hidden);
             if (!has_bias) return false;
         }
         int next = singleConsumer(cur);
@@ -505,7 +520,7 @@ struct ModelFusionAttention
                 for (Arg in : prog[next]->inputs) {
                     if (netimpl->isConstArg(in)) {
                         Mat t = netimpl->argTensor(in);
-                        if (t.type() == CV_32F && (int)t.total() == total_hidden)
+                        if (isPerChannelBias(t, total_hidden))
                             b_candidate = t;
                     }
                 }
