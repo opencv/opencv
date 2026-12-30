@@ -340,6 +340,7 @@ static void computeOneToOneMatchedOverlaps( const std::vector<EllipticKeyPoint>&
             fac=3;
 
         maxDist = maxDist*4;
+        float scale = fac;
         fac = 1.f/(fac*fac);
 
         EllipticKeyPoint keypoint1a = EllipticKeyPoint( kp1.center, Scalar(fac*kp1.ellipse[0], fac*kp1.ellipse[1], fac*kp1.ellipse[2]) );
@@ -351,6 +352,7 @@ static void computeOneToOneMatchedOverlaps( const std::vector<EllipticKeyPoint>&
 
             if( norm(diff) < maxDist )
             {
+                diff *= scale;
                 EllipticKeyPoint keypoint2a = EllipticKeyPoint( kp2.center, Scalar(fac*kp2.ellipse[0], fac*kp2.ellipse[1], fac*kp2.ellipse[2]) );
                 //find the largest eigenvalue
                 int maxx =  (int)ceil(( keypoint1a.boundingBox.width > (diff.x+keypoint2a.boundingBox.width)) ?
