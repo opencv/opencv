@@ -386,20 +386,29 @@ inline Quat<T> power(const Quat<T> &q1, const T alpha, QuatAssumeType assumeUnit
 template <typename T>
 inline Quat<T> Quat<T>::power(const T alpha, QuatAssumeType assumeUnit) const
 {
-    if (x * x + y * y + z * z > CV_QUAT_EPS)
-    {
-        T angle = getAngle(assumeUnit);
-        Vec<T, 3> axis = getAxis(assumeUnit);
-        if (assumeUnit)
-        {
-            return createFromAngleAxis(alpha * angle, axis);
-        }
-        return std::pow(norm(), alpha) * createFromAngleAxis(alpha * angle, axis);
-    }
-    else
-    {
-        return std::pow(norm(), alpha) * Quat<T>(w, x, y, z);
-    }
+    const T vNorm = std::hypot(x, y, z);
+    const bool integral = alpha == std::trunc(alpha);
+    if (vNorm == 0 && (w >= 0 || integral))
+        return Quat<T>(std::pow(w, alpha), 0, 0, 0);
+
+    // atan2 retains the phase even when w / norm() rounds to +/-1.
+    // For integer powers near the negative real axis, use q^n = (-1)^n (-q)^n
+    // to avoid rounding a small angle away against pi.
+    const bool negate = w < 0 && integral;
+    // For a square root, halve the small angle from the negative real
+    // axis and swap sine and cosine to recover the complementary angle.
+    const bool complement = w < 0 && alpha == T(0.5);
+    const T phase = alpha * std::atan2(negate ? -vNorm : vNorm, (negate || complement) ? -w : w);
+    T magnitude = assumeUnit ? T(1) : std::pow(std::hypot(w, vNorm), alpha);
+    if (negate && std::fmod(alpha, T(2)) != 0)
+        magnitude = -magnitude;
+    T real = magnitude * std::cos(phase);
+    T imag = magnitude * std::sin(phase);
+    if (complement)
+        std::swap(real, imag);
+    if (vNorm == 0) // Negative real base with a nonintegral exponent: choose +i.
+        return Quat<T>(real, imag, 0, 0);
+    return Quat<T>(real, imag * (x / vNorm), imag * (y / vNorm), imag * (z / vNorm));
 }
 
 
@@ -588,7 +597,7 @@ inline Quat<T> asinh(const Quat<T> &q)
 template <typename T>
 inline Quat<T> Quat<T>::asinh() const
 {
-    return cv::log(*this + cv::power(*this * *this + Quat<T>(1, 0, 0, 0), 0.5));
+    return cv::log(*this + (*this * *this + Quat<T>(1, 0, 0, 0)).sqrt());
 }
 
 template <typename T>
@@ -600,7 +609,7 @@ inline Quat<T> acosh(const Quat<T> &q)
 template <typename T>
 inline Quat<T> Quat<T>::acosh() const
 {
-    return cv::log(*this + cv::power(*this * *this - Quat<T>(1,0,0,0), 0.5));
+    return cv::log(*this + (*this * *this - Quat<T>(1, 0, 0, 0)).sqrt());
 }
 
 template <typename T>
