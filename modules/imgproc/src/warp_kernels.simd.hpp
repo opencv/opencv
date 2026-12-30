@@ -7401,8 +7401,8 @@ bicubicClampCoords(const float* coords, int length)
     // x86 max returns its second operand when the first one is NaN, so NaN already lands on the lower bound.
     return v_min(v_max(values, lower), upper);
 #else
-    // NEON and WASM propagate NaN through max, so map it to the lower bound explicitly.
-    return v_min(v_max(v_select(v_not_nan(values), values, lower), lower), upper);
+    // NEON and WASM propagate NaN through max; a comparison with NaN is false, so it takes the lower bound.
+    return v_min(v_select(v_gt(values, lower), values, lower), upper);
 #endif
 }
 
