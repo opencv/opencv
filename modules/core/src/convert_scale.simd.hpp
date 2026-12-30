@@ -78,6 +78,41 @@ cvtabs_32f( const bool* src_, size_t sstep,
 }
 
 template<typename _Ts, typename _Td> inline void
+cvtabs_64f( const _Ts* src, size_t sstep, _Td* dst, size_t dstep,
+            Size size, double a, double b )
+{
+#if (CV_SIMD_64F || (CV_SIMD_SCALABLE_64F && !(defined(__GNUC__) && !defined(__clang__))) )
+    v_float64 va = vx_setall_f64(a), vb = vx_setall_f64(b);
+    const int VECSZ = VTraits<v_float64>::vlanes()*2;
+#endif
+    sstep /= sizeof(src[0]);
+    dstep /= sizeof(dst[0]);
+
+    for( int i = 0; i < size.height; i++, src += sstep, dst += dstep )
+    {
+        int j = 0;
+#if (CV_SIMD_64F || (CV_SIMD_SCALABLE_64F && !(defined(__GNUC__) && !defined(__clang__))) )
+        for( ; j < size.width; j += VECSZ )
+        {
+            if( j > size.width - VECSZ )
+            {
+                if( j == 0 || src == (_Ts*)dst )
+                    break;
+                j = size.width - VECSZ;
+            }
+            v_float64 v0, v1;
+            vx_load_pair_as(src + j, v0, v1);
+            v0 = v_fma(v0, va, vb);
+            v1 = v_fma(v1, va, vb);
+            v_store_pair_as(dst + j, v_abs(v0), v_abs(v1));
+        }
+#endif
+        for( ; j < size.width; j++ )
+            dst[j] = saturate_cast<_Td>(std::abs(src[j]*a + b));
+    }
+}
+
+template<typename _Ts, typename _Td> inline void
 cvt_32f( const _Ts* src, size_t sstep, _Td* dst, size_t dstep,
          Size size, float a, float b )
 {
@@ -245,7 +280,7 @@ DEF_CVT_SCALE_ABS_FUNC(32s8u, cvtabs_32f, int,    uchar, float)
 DEF_CVT_SCALE_ABS_FUNC(32f8u, cvtabs_32f, float,  uchar, float)
 DEF_CVT_SCALE_ABS_FUNC(64u8u, cvtabs_32f, uint64_t, uchar, float)
 DEF_CVT_SCALE_ABS_FUNC(64s8u, cvtabs_32f, int64_t, uchar, float)
-DEF_CVT_SCALE_ABS_FUNC(64f8u, cvtabs_32f, double, uchar, float)
+DEF_CVT_SCALE_ABS_FUNC(64f8u, cvtabs_64f, double, uchar, double)
 DEF_CVT_SCALE_ABS_FUNC(16f8u, cvtabs_32f, hfloat, uchar, float)
 DEF_CVT_SCALE_ABS_FUNC(16bf8u, cvtabs_32f, bfloat, uchar, float)
 
@@ -256,7 +291,7 @@ DEF_CVT_SCALE_FUNC(16s8u,  cvt_32f, short,  uchar, float)
 DEF_CVT_SCALE_FUNC(32u8u,  cvt_32f, unsigned, uchar, float)
 DEF_CVT_SCALE_FUNC(32s8u,  cvt_32f, int,    uchar, float)
 DEF_CVT_SCALE_FUNC(32f8u,  cvt_32f, float,  uchar, float)
-DEF_CVT_SCALE_FUNC(64f8u,  cvt_32f, double, uchar, float)
+DEF_CVT_SCALE_FUNC(64f8u,  cvt_64f, double, uchar, double)
 DEF_CVT_SCALE_FUNC(64u8u,  cvt_32f, uint64_t, uchar, float)
 DEF_CVT_SCALE_FUNC(64s8u,  cvt_32f, int64_t, uchar, float)
 DEF_CVT_SCALE_FUNC(16f8u,  cvt_32f, hfloat, uchar, float)
@@ -269,7 +304,7 @@ DEF_CVT_SCALE_FUNC(16s8s,  cvt_32f, short,  schar, float)
 DEF_CVT_SCALE_FUNC(32u8s,  cvt_32f, unsigned, schar, float)
 DEF_CVT_SCALE_FUNC(32s8s,  cvt_32f, int,    schar, float)
 DEF_CVT_SCALE_FUNC(32f8s,  cvt_32f, float,  schar, float)
-DEF_CVT_SCALE_FUNC(64f8s,  cvt_32f, double, schar, float)
+DEF_CVT_SCALE_FUNC(64f8s,  cvt_64f, double, schar, double)
 DEF_CVT_SCALE_FUNC(64u8s,  cvt_32f, uint64_t, schar, float)
 DEF_CVT_SCALE_FUNC(64s8s,  cvt_32f, int64_t, schar, float)
 DEF_CVT_SCALE_FUNC(16f8s,  cvt_32f, hfloat, schar, float)
@@ -282,7 +317,7 @@ DEF_CVT_SCALE2BOOL_FUNC(16s8b, short, float)
 DEF_CVT_SCALE2BOOL_FUNC(32u8b, unsigned, float)
 DEF_CVT_SCALE2BOOL_FUNC(32s8b, int, float)
 DEF_CVT_SCALE2BOOL_FUNC(32f8b, float, float)
-DEF_CVT_SCALE2BOOL_FUNC(64f8b, double, float)
+DEF_CVT_SCALE2BOOL_FUNC(64f8b, double, double)
 DEF_CVT_SCALE2BOOL_FUNC(64u8b, uint64_t, float)
 DEF_CVT_SCALE2BOOL_FUNC(64s8b, int64_t, float)
 DEF_CVT_SCALE2BOOL_FUNC(16f8b, hfloat, float)
@@ -295,7 +330,7 @@ DEF_CVT_SCALE_FUNC(16s16u, cvt_32f, short,  ushort, float)
 DEF_CVT_SCALE_FUNC(32u16u, cvt_32f, unsigned, ushort, float)
 DEF_CVT_SCALE_FUNC(32s16u, cvt_32f, int,    ushort, float)
 DEF_CVT_SCALE_FUNC(32f16u, cvt_32f, float,  ushort, float)
-DEF_CVT_SCALE_FUNC(64f16u, cvt_32f, double, ushort, float)
+DEF_CVT_SCALE_FUNC(64f16u, cvt_64f, double, ushort, double)
 DEF_CVT_SCALE_FUNC(64u16u, cvt_32f, uint64_t, ushort, float)
 DEF_CVT_SCALE_FUNC(64s16u, cvt_32f, int64_t, ushort, float)
 DEF_CVT_SCALE_FUNC(16f16u, cvt1_32f, hfloat, ushort, float)
@@ -308,7 +343,7 @@ DEF_CVT_SCALE_FUNC(16s,    cvt_32f, short,  short, float)
 DEF_CVT_SCALE_FUNC(32u16s, cvt_32f, unsigned, short, float)
 DEF_CVT_SCALE_FUNC(32s16s, cvt_32f, int,    short, float)
 DEF_CVT_SCALE_FUNC(32f16s, cvt_32f, float,  short, float)
-DEF_CVT_SCALE_FUNC(64f16s, cvt_32f, double, short, float)
+DEF_CVT_SCALE_FUNC(64f16s, cvt_64f, double, short, double)
 DEF_CVT_SCALE_FUNC(64u16s, cvt_32f, uint64_t, short, float)
 DEF_CVT_SCALE_FUNC(64s16s, cvt_32f, int64_t, short, float)
 DEF_CVT_SCALE_FUNC(16f16s, cvt1_32f, hfloat, short, float)
@@ -399,7 +434,7 @@ DEF_CVT_SCALE_FUNC(16s16f, cvt1_32f, short,  hfloat, float)
 DEF_CVT_SCALE_FUNC(32u16f, cvt1_32f, unsigned, hfloat, float)
 DEF_CVT_SCALE_FUNC(32s16f, cvt1_32f, int,    hfloat, float)
 DEF_CVT_SCALE_FUNC(32f16f, cvt1_32f, float,  hfloat, float)
-DEF_CVT_SCALE_FUNC(64f16f, cvt1_32f, double, hfloat, float)
+DEF_CVT_SCALE_FUNC(64f16f, cvt_64f, double, hfloat, double)
 DEF_CVT_SCALE_FUNC(64u16f, cvt1_32f, uint64_t, hfloat, float)
 DEF_CVT_SCALE_FUNC(64s16f, cvt1_32f, int64_t, hfloat, float)
 DEF_CVT_SCALE_FUNC(16f,    cvt1_32f, hfloat, hfloat, float)
@@ -412,7 +447,7 @@ DEF_CVT_SCALE_FUNC(16s16bf, cvt1_32f, short,  bfloat, float)
 DEF_CVT_SCALE_FUNC(32u16bf, cvt1_32f, unsigned, bfloat, float)
 DEF_CVT_SCALE_FUNC(32s16bf, cvt1_32f, int,    bfloat, float)
 DEF_CVT_SCALE_FUNC(32f16bf, cvt1_32f, float,  bfloat, float)
-DEF_CVT_SCALE_FUNC(64f16bf, cvt1_32f, double, bfloat, float)
+DEF_CVT_SCALE_FUNC(64f16bf, cvt_64f, double, bfloat, double)
 DEF_CVT_SCALE_FUNC(64u16bf, cvt1_32f, uint64_t, bfloat, float)
 DEF_CVT_SCALE_FUNC(64s16bf, cvt1_32f, int64_t, bfloat, float)
 DEF_CVT_SCALE_FUNC(16f16bf, cvt1_32f, hfloat, bfloat, float)

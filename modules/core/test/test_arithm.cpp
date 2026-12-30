@@ -3905,6 +3905,56 @@ TEST(Core_ConvertTo, regression_12121)
     }
 }
 
+TEST(Core_ConvertTo, regression_32070)
+{
+    const double base = 4294967296.0; // 2^32 (exceeds float32 precision)
+    const int widths[] = { 1, 4, 8, 16, 33 };
+
+    for (int cols : widths)
+    {
+        Mat src255(1, cols, CV_64F, Scalar(base + 255.0));
+        Mat dst8u;
+        src255.convertTo(dst8u, CV_8U, 1.0, -base);
+        EXPECT_EQ(0, cv::countNonZero(dst8u != 255)) << "CV_8U cols=" << cols;
+
+        Mat srcNeg(1, cols, CV_64F, Scalar(base - 42.0));
+        Mat dst8s;
+        srcNeg.convertTo(dst8s, CV_8S, 1.0, -base);
+        EXPECT_EQ(0, cv::countNonZero(dst8s != -42)) << "CV_8S cols=" << cols;
+
+        Mat src16u(1, cols, CV_64F, Scalar(base + 1234.0));
+        Mat dst16u;
+        src16u.convertTo(dst16u, CV_16U, 1.0, -base);
+        EXPECT_EQ(0, cv::countNonZero(dst16u != 1234)) << "CV_16U cols=" << cols;
+
+        Mat src16s(1, cols, CV_64F, Scalar(base - 1234.0));
+        Mat dst16s;
+        src16s.convertTo(dst16s, CV_16S, 1.0, -base);
+        EXPECT_EQ(0, cv::countNonZero(dst16s != -1234)) << "CV_16S cols=" << cols;
+
+        Mat dst16f;
+        src255.convertTo(dst16f, CV_16F, 1.0, -base);
+        Mat dst16f_ref(1, cols, CV_16F, Scalar(255.0));
+        EXPECT_EQ(0, cv::countNonZero(dst16f != dst16f_ref)) << "CV_16F cols=" << cols;
+
+        Mat dst16bf;
+        src255.convertTo(dst16bf, CV_16BF, 1.0, -base);
+        Mat dst16bf_ref(1, cols, CV_16BF, Scalar(255.0));
+        EXPECT_EQ(0, cv::countNonZero(dst16bf != dst16bf_ref)) << "CV_16BF cols=" << cols;
+
+        Mat srcZero(1, cols, CV_64F, Scalar(base));
+        Mat dstBool;
+        srcZero.convertTo(dstBool, CV_Bool, 1.0, -base);
+        EXPECT_EQ(0, cv::countNonZero(dstBool)) << "CV_Bool zero cols=" << cols;
+        src255.convertTo(dstBool, CV_Bool, 1.0, -base);
+        EXPECT_EQ(cols, cv::countNonZero(dstBool)) << "CV_Bool nonzero cols=" << cols;
+
+        Mat dstAbs;
+        cv::convertScaleAbs(srcNeg, dstAbs, 1.0, -base);
+        EXPECT_EQ(0, cv::countNonZero(dstAbs != 42)) << "convertScaleAbs cols=" << cols;
+    }
+}
+
 // convertTo(CV_Bool) must treat -0.0 as zero for every floating-point depth
 typedef testing::TestWithParam<perf::MatDepth> Core_ConvertTo_NegativeZeroToBool;
 

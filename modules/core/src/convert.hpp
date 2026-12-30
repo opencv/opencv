@@ -765,6 +765,56 @@ static inline void v_store_pair_as(hfloat* ptr, const v_float64& a, const v_floa
     v_pack_store(ptr, v);
 }
 
+static inline void v_store_pair_as(bfloat* ptr, const v_float64& a, const v_float64& b)
+{
+    v_float32 v = v_cvt_f32(a, b);
+    v_pack_store(ptr, v);
+}
+
+static inline void v_store_pair_as(uchar* ptr, const v_float64& a, const v_float64& b)
+{
+    const int n = VTraits<v_float64>::vlanes();
+    const v_float64 lo = vx_setall_f64(-1.0), hi = vx_setall_f64(256.0);
+    v_int32 ic = v_combine_low(v_round(v_min(v_max(a, lo), hi)), v_round(v_min(v_max(b, lo), hi)));
+    int buf[VTraits<v_int32>::max_nlanes];
+    v_store(buf, ic);
+    for (int i = 0; i < 2 * n; i++)
+        ptr[i] = saturate_cast<uchar>(buf[i]);
+}
+
+static inline void v_store_pair_as(schar* ptr, const v_float64& a, const v_float64& b)
+{
+    const int n = VTraits<v_float64>::vlanes();
+    const v_float64 lo = vx_setall_f64(-129.0), hi = vx_setall_f64(128.0);
+    v_int32 ic = v_combine_low(v_round(v_min(v_max(a, lo), hi)), v_round(v_min(v_max(b, lo), hi)));
+    int buf[VTraits<v_int32>::max_nlanes];
+    v_store(buf, ic);
+    for (int i = 0; i < 2 * n; i++)
+        ptr[i] = saturate_cast<schar>(buf[i]);
+}
+
+static inline void v_store_pair_as(ushort* ptr, const v_float64& a, const v_float64& b)
+{
+    const int n = VTraits<v_float64>::vlanes();
+    const v_float64 lo = vx_setall_f64(-1.0), hi = vx_setall_f64(65536.0);
+    v_int32 ic = v_combine_low(v_round(v_min(v_max(a, lo), hi)), v_round(v_min(v_max(b, lo), hi)));
+    int buf[VTraits<v_int32>::max_nlanes];
+    v_store(buf, ic);
+    for (int i = 0; i < 2 * n; i++)
+        ptr[i] = saturate_cast<ushort>(buf[i]);
+}
+
+static inline void v_store_pair_as(short* ptr, const v_float64& a, const v_float64& b)
+{
+    const int n = VTraits<v_float64>::vlanes();
+    const v_float64 lo = vx_setall_f64(-32769.0), hi = vx_setall_f64(32768.0);
+    v_int32 ic = v_combine_low(v_round(v_min(v_max(a, lo), hi)), v_round(v_min(v_max(b, lo), hi)));
+    int buf[VTraits<v_int32>::max_nlanes];
+    v_store(buf, ic);
+    for (int i = 0; i < 2 * n; i++)
+        ptr[i] = saturate_cast<short>(buf[i]);
+}
+
 // f64 -> {u64, s64, u32}: no correct vector path yet - v_round(f64,f64) narrows to v_int32, which
 // truncates the 64-bit range (u64/s64) and the upper half of u32. Scalar for now (matches the scalar
 // tail these functions already fall back to); a proper f64->s64/u64 intrinsic can replace it later.
