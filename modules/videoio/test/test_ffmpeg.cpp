@@ -1189,8 +1189,6 @@ TEST(videoio_ffmpeg, seek_with_negative_dts)
     }
 }
 
-// The test requires FFmpeg wrapper rebuild on Windows
-#ifndef _WIN32
 // MPEG-TS has no seek index and FFmpeg searches it by DTS. With B-frames the first key frame's DTS
 // is lower than the stream start_time (a PTS), so seeking to the first GOP used to skip it.
 // related issue: https://github.com/opencv/opencv/issues/9053
@@ -1263,7 +1261,6 @@ TEST(videoio_ffmpeg, seek_mpegts_bframes)
     }
     remove(filename.c_str());
 }
-#endif
 
 // In raw mode (CAP_PROP_FORMAT=-1) a seek lands on the nearest preceding key frame packet.
 // Requesting a key frame of an H.264 stream with B-frames must return that key frame, not the previous GOP.
@@ -1321,8 +1318,6 @@ TEST(videoio_ffmpeg, seek_raw_mode_bframes_keyframe)
     remove(filename.c_str());
 }
 
-// The test requires FFmpeg wrapper rebuild on Windows
-#ifndef _WIN32
 // MJPEG stream whose chroma subsampling changes mid-stream at constant
 // frame size must not reuse a conversion context built for the previous frame.
 // related issue: https://github.com/opencv/opencv/issues/29699
@@ -1438,9 +1433,8 @@ TEST_P(videoio_ffmpeg_hdr, keep_decoded_values_30955)
     }
 }
 INSTANTIATE_TEST_CASE_P(/**/, videoio_ffmpeg_hdr, testing::Values("hlg", "pq"));
-#endif
 
-// The test requires FFmpeg wrapper rebuild on Windows
+// The OPENCV_FFMPEG_WRITER_OPTIONS env variable is not properly promoted to ddl on Windows
 #ifndef _WIN32
 // related issue: https://github.com/opencv/opencv/issues/24570
 TEST(videoio_ffmpeg_writer_options, regression_24570)

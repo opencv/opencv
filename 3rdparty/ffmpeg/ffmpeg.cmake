@@ -1,16 +1,19 @@
-# Binaries branch name: ffmpeg/4.x_20260715
-# Binaries were created for OpenCV: 6b640b424c516d27217700392a7ed6a362e040a5
-ocv_update(FFMPEG_BINARIES_COMMIT "bd9418020a5c342be979c56d6e6434261959d3af")
-ocv_update(FFMPEG_FILE_HASH_BIN32 "31968b434799d3dd56969b15aac3efa8")
-ocv_update(FFMPEG_FILE_HASH_BIN64 "84757ed0f16ddedce99227529d3165e9")
-ocv_update(FFMPEG_FILE_HASH_CMAKE "e09efc33312d1173be8a9446f3b088fe")
+# Binaries branch name: ffmpeg/4.x_20261228
+# Binaries were created for OpenCV: c88a05074307ca2d9e74aa720bde86207390da87
+ocv_update(FFMPEG_BINARIES_COMMIT "5cf63e9fd69a85ed8503313c11e442593b3d68ec")
+ocv_update(FFMPEG_FILE_HASH_BIN32 "a04806369a9f6af58acfe7cff14fc801")
+ocv_update(FFMPEG_FILE_HASH_BIN64 "02890b7c83a29f07ffc51f02f92ddba3")
+ocv_update(FFMPEG_FILE_HASH_BIN64_ARM "660332f17313bd93fac67b0bf1685c7d")
+ocv_update(FFMPEG_FILE_HASH_CMAKE "b39b4f1cc54dd9723007b7a7abe4273e")
 
 function(download_win_ffmpeg script_var)
   set(${script_var} "" PARENT_SCOPE)
 
-  set(ids BIN32 BIN64 CMAKE)
+  set(ids BIN32 BIN64 BIN64_ARM CMAKE)
   set(name_BIN32 "opencv_videoio_ffmpeg.dll")
   set(name_BIN64 "opencv_videoio_ffmpeg_64.dll")
+  set(name_BIN64_ARM "opencv_videoio_ffmpeg_arm64.dll")
+
   set(name_CMAKE "ffmpeg_version.cmake")
 
   set(FFMPEG_DOWNLOAD_DIR "${OpenCV_BINARY_DIR}/3rdparty/ffmpeg")
