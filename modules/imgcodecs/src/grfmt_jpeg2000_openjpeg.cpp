@@ -471,16 +471,25 @@ OPJ_SIZE_T opjReadFromBuffer(void* dist, OPJ_SIZE_T count, detail::OpjMemoryBuff
     }
 }
 
-OPJ_SIZE_T opjSkipFromBuffer(OPJ_SIZE_T count, detail::OpjMemoryBuffer* buffer) {
-    const OPJ_SIZE_T bytesToSkip = std::min(buffer->availableBytes(), count);
+
+OPJ_OFF_T opjSkipFromBuffer(OPJ_OFF_T count, detail::OpjMemoryBuffer* buffer)
+{
+    if (count < 0)
+        return -1;
+
+    const OPJ_SIZE_T available = buffer->availableBytes();
+    const OPJ_SIZE_T bytesToSkip = (static_cast<uint64_t>(count) < static_cast<uint64_t>(available))
+        ? static_cast<OPJ_SIZE_T>(count)
+        : available;
+
     if (bytesToSkip > 0)
     {
         buffer->pos += bytesToSkip;
-        return bytesToSkip;
+        return static_cast<OPJ_OFF_T>(bytesToSkip);
     }
     else
     {
-        return static_cast<OPJ_SIZE_T>(-1);
+        return -1;
     }
 }
 
