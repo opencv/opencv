@@ -3982,6 +3982,30 @@ public:
     }
 };
 
+TEST(Layer_Test_Power, scale_shift_fusion)
+{
+    float values[] = {-2.f, 0.f, 3.f};
+    Mat input(1, 3, CV_32F, values);
+    for (float power : {1.f, 2.f})
+    {
+        SCOPED_TRACE(power);
+        LayerParams first, second;
+        first.set("power", power);
+        first.set("scale", 2.f);
+        second.set("scale", 3.f);
+        second.set("shift", 1.f);
+
+        Net net;
+        net.addLayerToPrev("power", "Power", first);
+        int scaleShiftId = net.addLayerToPrev("scale_shift", "Power", second);
+
+        std::vector<int> expectedFusedLayers;
+        if (power == 1.f)
+            expectedFusedLayers.push_back(scaleShiftId);
+        TestLayerFusion::test(input, net, DNN_BACKEND_OPENCV, DNN_TARGET_CPU, expectedFusedLayers);
+    }
+}
+
 typedef TestWithParam<tuple<bool, std::string, tuple<Backend, Target> > > ConvolutionActivationFusion;
 TEST_P(ConvolutionActivationFusion, Accuracy)
 {
