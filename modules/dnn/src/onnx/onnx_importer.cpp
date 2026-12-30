@@ -1664,6 +1664,7 @@ void ONNXImporter::parseLSTM(LayerParams& layerParams, const opencv_onnx::NodePr
     IterShape_t shapeIt = outShapes.find(lstm_proto.input(0));
     CV_Assert(shapeIt != outShapes.end());
     const MatShape x_shape = shapeIt->second;
+    CV_CheckEQ(x_shape.size(), (size_t)3, "LSTM input must have rank 3");
 
     //if layout is 1, change batch and sequence dims
     const int layout = layerParams.get<int>("layout", 0);
@@ -2106,32 +2107,32 @@ void ONNXImporter::parseConvTranspose(LayerParams& layerParams, const opencv_onn
         CV_Error(Error::StsNotImplemented,
                  "Required attribute 'kernel_size' is not present.");
 
+    // The deconvolution layer reads one value of each attribute per kernel axis.
+    const int dims = layerParams.get("kernel_size").size();
+    CV_Check(dims, dims == 2 || dims == 3, "Only 2D and 3D ConvTranspose are supported");
+    CV_CheckEQ(outShapes[node_proto.input(0)].size(), (size_t)dims + 2, "ConvTranspose input rank must match the kernel");
+    for (const auto& attr : node_proto.attribute())
+    {
+        const std::string& name = attr.name();
+        if (name == "strides" || name == "dilations" || name == "pads")
+            CV_CheckEQ(attr.ints_size(), name == "pads" ? 2 * dims : dims, "ConvTranspose attribute size must match the kernel");
+    }
+
     if (layerParams.has("output_shape"))
     {
+        // ONNX says output_shape is spatial-only, but some exporters prepend N and C.
+        // The layer derives the pads from it, because the input size may be known only at run time.
         const DictValue& outShape = layerParams.get("output_shape");
-        DictValue strides = layerParams.get("stride");
-        DictValue kernel = layerParams.get("kernel_size");
-
-        String padMode;
-        std::vector<int> adjust_pads;
-        if (layerParams.has("pad_mode"))
-        {
-            padMode = toUpperCase(layerParams.get<String>("pad_mode"));
-            if (padMode != "SAME" && padMode != "VALID")
-                CV_Error(Error::StsError, "Unsupported padding mode " + padMode);
-
-            for (int i = 0; i < strides.size(); i++)
-            {
-                int sz = outShape.get<int>(2 + i);
-                int stride = strides.get<int>(i);
-                adjust_pads.push_back(padMode == "SAME"? (sz - 1) % stride :
-                                                         (sz - kernel.get<int>(i)) % stride);
-            }
-            layerParams.set("adj", DictValue::arrayInt(&adjust_pads[0], adjust_pads.size()));
-        }
+        CV_Check(outShape.size(), outShape.size() == dims || outShape.size() == dims + 2,
+                 "ConvTranspose output_shape size must match the kernel");
+        std::vector<int> outSpatial(dims);
+        for (int i = 0; i < dims; i++)
+            outSpatial[i] = outShape.get<int>(outShape.size() - dims + i);
+        layerParams.set("output_shape_spatial", DictValue::arrayInt(outSpatial.data(), dims));
     }
-    else if (layerParams.has("output_padding"))
+    if (layerParams.has("output_padding"))
     {
+        CV_CheckEQ(layerParams.get("output_padding").size(), dims, "ConvTranspose attribute size must match the kernel");
         replaceLayerParam(layerParams, "output_padding", "adj");
     }
     addLayer(layerParams, node_proto);
@@ -3567,13 +3568,18 @@ void ONNXImporter::parseQConv(LayerParams& layerParams, const opencv_onnx::NodeP
     int8_t out_zp = getScalarFromMat<int8_t>(getBlob(node_proto, 7));
 
     Mat bias = (ninputs == 9) ? getBlob(node_proto, 8) : Mat::zeros(1, outCn, CV_32S);
+    CV_CheckTypeEQ(bias.type(), CV_32S, "Quantized bias must be int32");
+    CV_CheckEQ(bias.total(), (size_t)outCn, "Quantized bias length must equal output channels");
+    if (!bias.isContinuous())
+        bias = bias.clone();
+    const int* biasValues = bias.ptr<int>();
 
     Mat weights_2d = weights.reshape(1, outCn);
     Mat biasFused(1, outCn, CV_32S);
     Mat outputMultiplier(1, outCn, CV_32F);
     for (int i = 0; i < outCn; i++)
     {
-        biasFused.at<int>(i) = bias.at<int>(i) - inp_zp*(cv::sum(weights_2d.row(i))[0]);
+        biasFused.at<int>(i) = biasValues[i] - inp_zp*(cv::sum(weights_2d.row(i))[0]);
         outputMultiplier.at<float>(i) = (inp_sc * wt_sc.at<float>(i)) / out_sc;
     }
 
@@ -3689,16 +3695,33 @@ void ONNXImporter::parseQGemm(LayerParams& layerParams, const opencv_onnx::NodeP
     int8_t out_zp = ninputs == 9 ? getScalarFromMat<int8_t>(getBlob(node_proto, 8)) : 0;
 
     Mat bias;
-    if (constBlobs.find(node_proto.input(6)) != constBlobs.end())
+    int biasRank = 1;
+    const bool hasBias = ninputs > 6 && !node_proto.input(6).empty();
+    if (hasBias)
+    {
+        if (constBlobs.find(node_proto.input(6)) == constBlobs.end())
+            CV_Error(Error::StsNotImplemented, "ONNX/QGemm: non-constant bias C is not supported");
         bias = getBlob(node_proto, 6);
-    if (bias.empty())
+        // A folded rank-1 tensor can be stored as an N x 1 Mat without ONNX rank metadata.
+        const auto biasInfo = constBlobsExtraInfo.find(node_proto.input(6));
+        if (biasInfo != constBlobsExtraInfo.end())
+            biasRank = biasInfo->second.real_ndims;
+    }
+    else
         bias = Mat::zeros(1, outCn, CV_32S);
+    CV_CheckTypeEQ(bias.depth(), CV_32S, "Quantized bias must be int32");
+    // C is unidirectionally broadcast to (M, N). The fused bias is a single row,
+    // so only shapes that do not vary along M are supported.
+    const bool biasScalar = bias.total() == 1;
+    const bool biasPerColumn = bias.total() == (size_t)outCn && (biasRank < 2 || bias.size[0] == 1);
+    if (biasRank > 2 || bias.dims > 2 || (!biasScalar && !biasPerColumn))
+        CV_Error(Error::StsNotImplemented, "ONNX/QGemm: supported bias C shapes are [], [1], [N], [1, 1] and [1, N]");
 
     Mat biasFused(1, outCn, CV_32S);
     Mat outputMultiplier(1, outCn, CV_32F);
     for (int i = 0; i < outCn; i++)
     {
-        biasFused.at<int>(i) = bias.at<int>(i) - inp_zp*(cv::sum(weights.row(i))[0]);
+        biasFused.at<int>(i) = bias.at<int>(biasScalar ? 0 : i) - inp_zp*(cv::sum(weights.row(i))[0]);
         outputMultiplier.at<float>(i) = (inp_sc * wt_sc.at<float>(i)) / out_sc;
     }
 

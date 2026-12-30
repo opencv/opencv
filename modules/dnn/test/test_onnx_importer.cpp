@@ -3906,6 +3906,183 @@ TEST(Test_ONNX_Importer, CumSumValidControls)
     }
 }
 
+static std::string importerModel(const char* name)
+{
+    return _tf(std::string("models/importer_") + name + ".onnx");
+}
+
+TEST(Test_ONNX_Importer, QuantizedBiasAndLSTMRank)
+{
+    const char* biasShape = "supported bias C shapes are [], [1], [N], [1, 1] and [1, N]";
+    const struct { const char* model; const char* error; } cases[] = {
+        {"lstm_rank3", NULL},
+        {"lstm_rank2", "LSTM input must have rank 3"},
+        {"qconv_bias", NULL},
+        {"qconv_float_bias", "Quantized bias must be int32"},
+        {"qconv_short_bias", "Quantized bias length must equal output channels"},
+        {"qgemm_float_bias", "Quantized bias must be int32"},
+        {"qgemm_variable", "non-constant bias C is not supported"},
+        {"qgemm_bias_column", biasShape},
+        {"qgemm_bias_matrix", biasShape},
+        {"qgemm_bias_invalid_rank", biasShape},
+    };
+    for (const auto& c : cases)
+    {
+        SCOPED_TRACE(c.model);
+        const std::string path = importerModel(c.model);
+        if (c.error)
+            CV_TEST_EXPECT_EXCEPTION_MESSAGE(readNetFromONNX(path), c.error);
+        else
+            EXPECT_NO_THROW(readNetFromONNX(path));
+    }
+
+    // The input zero point is 0, so the fused bias in blobs[1] is the broadcast C.
+    const struct { const char* model; Vec2i expected; } biases[] = {
+        {"qgemm_omitted", Vec2i(0, 0)},
+        {"qgemm_bias_scalar", Vec2i(4, 4)},
+        {"qgemm_bias_vector", Vec2i(2, 4)},
+        {"qgemm_bias_row", Vec2i(2, 4)},
+    };
+    for (const auto& c : biases)
+    {
+        SCOPED_TRACE(c.model);
+        const Mat bias = readNetFromONNX(importerModel(c.model)).getLayer(1)->blobs.at(1);
+        ASSERT_EQ(shape(bias), shape(1, 2));
+        EXPECT_EQ(Vec2i(bias.ptr<int>()), c.expected);
+    }
+}
+
+// ConvTranspose(x, w) with the kernel size taken from the weight. A 0 input dimension is dynamic.
+// With relu, x passes through a Relu first.
+static std::string convTransposeModel(const std::vector<int>& input, int kernel, const char* autoPad,
+                                      const std::map<std::string, std::vector<int> >& attrs, bool relu = false)
+{
+    using namespace onnx_fixture;
+    Model m;
+    m.graphName = "deconv";
+    m.inputName = "x";
+    m.outputName = "y";
+    m.inputType = m.outputType = FLOAT;
+    m.inputDims = m.outputDims = input;
+    std::vector<float> weight(kernel * kernel);
+    for (size_t i = 0; i < weight.size(); i++)
+        weight[i] = i + 1.f;
+    m.initializers.emplace_back("w", tensor("w", {1, 1, kernel, kernel}, FLOAT, floats(weight)));
+    // NodeProto.attribute = 5; AttributeProto: name = 1, s = 4, ints = 8.
+    std::string deconv = node("ConvTranspose", {relu ? "relu_x" : "x", "w"}, "y", "deconv") +
+                         bytesField(5, bytesField(1, "auto_pad") + bytesField(4, autoPad));
+    for (const auto& attr : attrs)
+    {
+        std::string value = bytesField(1, attr.first);
+        for (int v : attr.second)
+            value += varintField(8, v);
+        deconv += bytesField(5, value);
+    }
+    if (relu)
+        return serialize(m, {node("Relu", {"x"}, "relu_x", "relu"), deconv});
+    return serialize(m, {deconv});
+}
+
+static Mat forwardONNX(const std::string& model, const Mat& input, bool reshape = false)
+{
+    Net net = readNetFromONNX(model.data(), model.size());
+    net.setPreferableBackend(DNN_BACKEND_OPENCV);
+    if (reshape)
+    {
+        net.setInput(Mat(std::vector<int>{1, 1, 2, 7}, CV_32F, Scalar(1)));
+        net.forward();
+    }
+    net.setInput(input);
+    return net.forward().clone();
+}
+
+TEST(Test_ONNX_Importer, ConvTransposeOutputShape)
+{
+    // The dynamic height and width reach ConvTranspose through Relu. The full outputs are 9 x 9 and 11 x 13.
+    const std::string afterRelu = convTransposeModel({1, 1, 0, 0}, 3, "NOTSET",
+                                                     {{"strides", {2, 2}}, {"output_shape", {5, 5}}}, true);
+    const struct { int height, width; double sum; } reluCases[] = {{4, 4, 320}, {5, 6, 280}};
+    for (const auto& c : reluCases)
+    {
+        const Mat out = forwardONNX(afterRelu, Mat(std::vector<int>{1, 1, c.height, c.width}, CV_32F, Scalar(1)));
+        EXPECT_EQ(shape(out), shape(1, 1, 5, 5));
+        EXPECT_EQ(cv::sum(out)[0], c.sum);
+    }
+
+    // output_shape selects the part of the full output that starts at (top, left), padded with zeros at the end.
+    const struct
+    {
+        const char* autoPad;
+        int kernel, stride, outputPadding, height, width, top, left;
+    } cases[] = {
+        // The full output is 9 x 7.
+        {"SAME_UPPER", 3, 2, 0, 7, 6, 1, 0},
+        {"SAME_UPPER", 3, 2, 0, 5, 4, 2, 1},
+        {"VALID", 3, 2, 0, 9, 8, 0, 0},
+        {"VALID", 3, 2, 0, 5, 4, 2, 2},
+        {"NOTSET", 3, 2, 0, 8, 5, 1, 1},
+        {"NOTSET", 3, 2, 1, 7, 6, 2, 1},
+        // The full output is 7 x 5, with a stride larger than the kernel, and 4 x 3.
+        {"SAME_UPPER", 1, 2, 0, 8, 6, 0, 0},
+        {"NOTSET", 1, 1, 0, 2, 1, 1, 1},
+    };
+    const std::vector<int> inputShape = {2, 1, 4, 3};
+    Mat input(inputShape, CV_32F);
+    randu(input, -10, 10);
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+    {
+        SCOPED_TRACE(cv::format("case %d", (int)i));
+        const auto& c = cases[i];
+        std::map<std::string, std::vector<int> > attrs = {{"strides", {c.stride, c.stride}}};
+        const Mat full = forwardONNX(convTransposeModel(inputShape, c.kernel, "NOTSET", attrs), input);
+        Mat ref(std::vector<int>{2, 1, 12, 12}, CV_32F, Scalar(0));
+        full.copyTo(ref(std::vector<Range>{Range::all(), Range::all(), Range(0, full.size[2]), Range(0, full.size[3])}));
+        ref = ref(std::vector<Range>{Range::all(), Range::all(), Range(c.top, c.top + c.height),
+                                     Range(c.left, c.left + c.width)}).clone();
+
+        attrs["output_padding"] = {c.outputPadding, c.outputPadding};
+        attrs["output_shape"] = {c.height, c.width};
+        normAssert(ref, forwardONNX(convTransposeModel(inputShape, c.kernel, c.autoPad, attrs), input), "static", 0, 0);
+        attrs["output_shape"] = {2, 1, c.height, c.width};
+        normAssert(ref, forwardONNX(convTransposeModel({0, 1, 0, 0}, c.kernel, c.autoPad, attrs), input, true), "dynamic", 0, 0);
+    }
+
+    const std::string overflow = convTransposeModel(inputShape, 3, "NOTSET",
+                                                    {{"strides", {INT_MAX, 1}}, {"output_shape", {5, 5}}});
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(forwardONNX(overflow, input), "total <= INT_MAX");
+}
+
+TEST(Test_ONNX_Importer, ConvTransposeRejectsInvalidAttributes)
+{
+    const std::vector<int> nchw = {1, 1, 4, 3};
+    const std::vector<int> ncdhw = {1, 1, 4, 3, 2};
+    const char* attrSize = "ConvTranspose attribute size must match the kernel";
+    const struct
+    {
+        std::vector<int> input;
+        std::map<std::string, std::vector<int> > attrs;
+        const char* error;
+    } cases[] = {
+        {{1, 1, 4}, {{"kernel_shape", {3}}}, "Only 2D and 3D ConvTranspose are supported"},
+        {{1, 1, 4}, {}, "ConvTranspose input rank must match the kernel"},
+        {nchw, {{"strides", {2, 2, 2}}}, attrSize},
+        {nchw, {{"dilations", {1, 1, 1}}}, attrSize},
+        {nchw, {{"output_padding", {0, 0, 0}}}, attrSize},
+        {ncdhw, {{"kernel_shape", {3, 3, 3}}, {"pads", {1, 1, 1, 1}}}, attrSize},
+        {ncdhw, {{"kernel_shape", {3, 3, 3}}, {"pads", {1, 1}}}, attrSize},
+        {nchw, {{"output_shape", {1, 5, 5}}}, "ConvTranspose output_shape size must match the kernel"},
+        {nchw, {{"output_shape", {0, 5}}}, "output_shape must be positive"},
+        {nchw, {{"output_shape", {1, 1, 5, 5}}, {"strides", {0, 2}}}, "strides[i] > 0"},
+        {nchw, {{"output_shape", {5, 5}}, {"dilations", {1, 2}}}, "output_shape does not support dilation"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+    {
+        SCOPED_TRACE(cv::format("case %d", (int)i));
+        const std::string model = convTransposeModel(cases[i].input, 3, "SAME_UPPER", cases[i].attrs);
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(readNetFromONNX(model.data(), model.size()), cases[i].error);
+    }
+}
+
 TEST(Test_ONNX_Importer, ExpandConstantRank1)
 {
     const Mat expected(2, 3, CV_32F, Scalar(7.5f));

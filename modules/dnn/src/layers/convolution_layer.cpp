@@ -1477,7 +1477,25 @@ public:
     UMat umat_weights;
     UMat umat_biases;
 
-    DeConvolutionLayerImpl(const LayerParams& params) : BaseConvolutionLayerImpl(params) {}
+    // ONNX output_shape without batch and channels. It fixes the output size, the pads are derived from it.
+    std::vector<int> explicitOutShape;
+    std::vector<size_t> outputPadding;
+    bool samePadding;
+
+    DeConvolutionLayerImpl(const LayerParams& params) : BaseConvolutionLayerImpl(params), samePadding(padMode == "SAME")
+    {
+        if (!params.has("output_shape_spatial"))
+            return;
+        const DictValue& outShape = params.get("output_shape_spatial");
+        for (int i = 0; i < (int)kernel_size.size(); i++)
+        {
+            explicitOutShape.push_back(outShape.get<int>(i));
+            CV_CheckGT(explicitOutShape[i], 0, "output_shape must be positive");
+            CV_CheckEQ(dilations[i], (size_t)1, "Deconvolution with output_shape does not support dilation");
+        }
+        outputPadding = adjust_pads;
+        padMode = "";  // all backends use the derived pads
+    }
 
     MatShape computeColRowShape(const MatShape &inpShape, const MatShape &outShape) const CV_OVERRIDE
     {
@@ -1549,6 +1567,8 @@ public:
         }
         else
             CV_Error(Error::StsError, "Unsupported padding mode " + padMode);
+        for (size_t i = 0; i < explicitOutShape.size(); i++)
+            outShape[2 + i] = explicitOutShape[i];
 
         CV_Assert(outCn % blobs[0].size[1] == 0);
         int ngroups = outCn / blobs[0].size[1];
@@ -1559,7 +1579,8 @@ public:
 
         outputs.resize(1, outShape);
 
-        if (!is1x1())
+        // Without the buffer, the product is written directly to an output of the input size.
+        if (!is1x1() || !std::equal(outShape.begin() + 2, outShape.end(), inputs[0].begin() + 2))
             internals.push_back(computeColRowShape(inputs[0], outputs[0]));
 
         return false;
@@ -1580,9 +1601,20 @@ public:
             outShape.push_back(outputs[0].size[i]);
         }
         getConvPoolPaddings(outShape, kernel_size, strides, padMode, pads_begin, pads_end);
+        for (size_t i = 0; i < explicitOutShape.size(); i++)
+        {
+            // total_padding from the ONNX specification. A negative one extends the output at the end.
+            const int64 total = (int64)strides[i] * (inpShape[i] - 1) + (int64)outputPadding[i] +
+                                (int64)kernel_size[i] - outShape[i];
+            CV_Assert(total <= INT_MAX);
+            const size_t padding = (size_t)std::max(total, (int64)0);
+            pads_begin[i] = samePadding ? padding / 2 : padding - padding / 2;
+            pads_end[i] = padding - pads_begin[i];
+            adjust_pads[i] = outputPadding[i] + (size_t)std::max(-total, (int64)0);
+        }
         if (pads_begin.size() == 2) {
             for (int i = 0; i < pads_begin.size(); i++) {
-                if (pads_begin[i] != pads_end[i])
+                if (pads_begin[i] != pads_end[i] && explicitOutShape.empty())
                     CV_Error(Error::StsNotImplemented, "Unsupported asymmetric padding in deconvolution layer");
             }
             pad = Size(pads_begin[1], pads_begin[0]);
@@ -2014,7 +2046,7 @@ public:
 
         int outCn = numOutput;
         int inpCn = inputs[0].size[1];
-        bool is1x1flag = is1x1();
+        bool is1x1flag = internals.empty();
         int nstripes = getNumThreads();
 
         if( weightsMat.empty() )
