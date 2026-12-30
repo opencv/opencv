@@ -492,6 +492,28 @@ TEST_F(fisheyeTest, solvePnPRansac)
 
 TEST_F(fisheyeTest, estimateNewCameraMatrixForUndistortRectifySingleAxis)
 {
+    const cv::Size sizes[] = {cv::Size(440, 200), cv::Size(200, 440)};
+    const cv::Point2d centers[] = {cv::Point2d(300., 100.), cv::Point2d(100., 300.)};
+    const double theta = std::sqrt(0.8 * 0.8 + 1.);
+    const double focal = 100. * theta / std::tan(theta);
+
+    for (int i = 0; i < 2; ++i)
+    {
+        SCOPED_TRACE(sizes[i]);
+        const cv::Point2d& center = centers[i];
+        const cv::Matx33d camera(100., 0., center.x, 0., 100., center.y, 0., 0., 1.);
+        const cv::Matx33d expected(focal, 0., center.x, 0., focal, center.y, 0., 0., 1.);
+        cv::Matx33d actual;
+
+        // One midpoint on the long axis is invalid, so only the short axis contributes.
+        cv::fisheye::estimateNewCameraMatrixForUndistortRectify(camera, cv::Vec4d::all(0.),
+                                                              sizes[i], cv::noArray(), actual);
+        EXPECT_MAT_NEAR(cv::Mat(expected), cv::Mat(actual), 1e-9);
+    }
+}
+
+TEST_F(fisheyeTest, estimateNewCameraMatrixForUndistortRectifyRolledSingleAxis)
+{
     const cv::Matx33d camera(800., 0., 960., 0., 250., 540., 0., 0., 1.);
     const cv::Matx33d roll(0., -1., 0., 1., 0., 0., 0., 0., 1.);
     cv::Matx33d actual;
@@ -503,6 +525,15 @@ TEST_F(fisheyeTest, estimateNewCameraMatrixForUndistortRectifySingleAxis)
     const double focal = 540. / std::tan(1.2);
     const cv::Matx33d expected(focal, 0., 960., 0., focal / 3.2, 540., 0., 0., 1.);
     EXPECT_MAT_NEAR(cv::Mat(expected), cv::Mat(actual), 1e-9);
+}
+
+TEST_F(fisheyeTest, estimateNewCameraMatrixForUndistortRectifyNoValidAxis)
+{
+    const cv::Matx33d camera(100., 0., 200., 0., 100., 200., 0., 0., 1.);
+    cv::Matx33d actual;
+    EXPECT_THROW(cv::fisheye::estimateNewCameraMatrixForUndistortRectify(
+                     camera, cv::Vec4d::all(0.), cv::Size(400, 400), cv::noArray(), actual),
+                 cv::Exception);
 }
 
 TEST_F(fisheyeTest, undistortImage)

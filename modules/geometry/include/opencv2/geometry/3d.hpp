@@ -2489,6 +2489,9 @@ CV_EXPORTS_W void undistortPoints(InputArray distorted, OutputArray undistorted,
 
 /** @brief Estimates new camera intrinsic matrix for undistortion or rectification.
 
+If neither image axis has two valid undistorted edge midpoints, the function
+raises a `cv::Error::StsOutOfRange` error.
+
 @param K Camera intrinsic matrix \f$cameramatrix{K}\f$.
 @param image_size Size of the image
 @param D Input vector of distortion coefficients \f$\distcoeffsfisheye\f$.
@@ -2499,8 +2502,6 @@ CV_EXPORTS_W void undistortPoints(InputArray distorted, OutputArray undistorted,
 length. Balance is in range of [0, 1].
 @param new_size the new size
 @param fov_scale Divisor for new focal length.
-@throws cv::Exception with code cv::Error::StsOutOfRange if neither image axis has two
-valid undistorted edge midpoints.
  */
 CV_EXPORTS_W void estimateNewCameraMatrixForUndistortRectify(InputArray K, InputArray D, const Size &image_size, InputArray R,
     OutputArray P, double balance = 0.0, const Size& new_size = Size(), double fov_scale = 1.0);

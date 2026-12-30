@@ -3,10 +3,11 @@
 // of this distribution and at http://opencv.org/license.html.
 
 #include "precomp.hpp"
+#include "opencv2/geometry/detail/fisheye.hpp"
 
 namespace cv {
 
-static const Vec2d invalidFisheyePoint(-1000000.0, -1000000.0);
+static const Vec2d invalidFisheyePoint = Vec2d::all(fisheye::detail::undistortionFailureCoordinate);
 
 struct JacobianRow
 {
@@ -310,36 +311,6 @@ void cv::fisheye::distortPoints(InputArray _undistorted, OutputArray distorted, 
     cv::fisheye::distortPoints(normalized, distorted, K, D, alpha);
 }
 
-// Compensate distortion iteratively using Newton's method. The vectorized loop in
-// undistortPoints() mirrors this solver.
-// theta_d = theta * (1 + k1 * theta^2 + k2 * theta^4 + k3 * theta^6 + k4 * theta^8) =>
-// f(theta) := theta * (1 + k1 * theta^2 + k2 * theta^4 + k3 * theta^6 + k4 * theta^8) - theta_d = 0
-// Newton's method: new_theta = theta - theta_fix, theta_fix := f(theta) / f'(theta)
-// f'(theta) = 1 + 3 * k1 * theta^2 + 5 * k2 * theta^4 + 7 * k3 * theta^6 + 9 * k4 * theta^8
-static inline double solveThetaFromThetaD(double theta_d, const Vec4d& k, int maxCount,
-                                          bool isEps, double epsilon, bool& converged)
-{
-    double theta = theta_d;
-    converged = false;
-
-    for (int j = 0; j < maxCount; j++)
-    {
-        double theta2 = theta*theta, theta4 = theta2*theta2, theta6 = theta4*theta2, theta8 = theta6*theta2;
-        double k0_theta2 = k[0] * theta2, k1_theta4 = k[1] * theta4, k2_theta6 = k[2] * theta6, k3_theta8 = k[3] * theta8;
-        double theta_fix = (theta * (1 + k0_theta2 + k1_theta4 + k2_theta6 + k3_theta8) - theta_d) /
-                           (1 + 3*k0_theta2 + 5*k1_theta4 + 7*k2_theta6 + 9*k3_theta8);
-        theta = theta - theta_fix;
-
-        if (isEps && (fabs(theta_fix) < epsilon))
-        {
-            converged = true;
-            break;
-        }
-    }
-
-    return theta;
-}
-
 void cv::fisheye::undistortPoints( InputArray distorted, OutputArray undistorted, InputArray K, InputArray D,
                                    InputArray R, InputArray P, TermCriteria criteria)
 {
@@ -502,7 +473,7 @@ void cv::fisheye::undistortPoints( InputArray distorted, OutputArray undistorted
         double theta = theta_d;
 
         if (solve)
-            theta = solveThetaFromThetaD(theta_d, k, maxCount, isEps, criteria.epsilon, converged);
+            theta = detail::solveThetaFromThetaD(theta_d, k, maxCount, isEps, criteria.epsilon, converged);
 
         if ((converged || !isEps) && theta >= 0.0 && theta < CV_PI / 2.)
         {
