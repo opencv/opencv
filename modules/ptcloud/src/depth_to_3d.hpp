@@ -43,8 +43,8 @@ rescaleDepthTemplated<double>(const Mat& in, Mat& out)
  * @param depth the depth image, containing depth with the value T
  * @param the mask, containing CV_8UC1
  */
-template <typename T>
-size_t convertDepthToFloat(const cv::Mat& depth, const cv::Mat& mask, float scale, cv::Mat_<float> &u_mat, cv::Mat_<float> &v_mat, cv::Mat_<float> &z_mat)
+template <typename T, typename FT>
+size_t convertDepthToFloat(const cv::Mat& depth, const cv::Mat& mask, float scale, cv::Mat_<FT> &u_mat, cv::Mat_<FT> &v_mat, cv::Mat_<FT> &z_mat)
 {
     CV_Assert(depth.size == mask.size);
 
@@ -55,9 +55,9 @@ size_t convertDepthToFloat(const cv::Mat& depth, const cv::Mat& mask, float scal
     if ((mask.depth() != CV_8S) && (mask.depth() != CV_8U) && (mask.depth() != CV_Bool))
         mask.convertTo(uchar_mask, CV_8U);
 
-    u_mat = cv::Mat_<float>(depth_size.area(), 1);
-    v_mat = cv::Mat_<float>(depth_size.area(), 1);
-    z_mat = cv::Mat_<float>(depth_size.area(), 1);
+    u_mat = cv::Mat_<FT>(depth_size.area(), 1);
+    v_mat = cv::Mat_<FT>(depth_size.area(), 1);
+    z_mat = cv::Mat_<FT>(depth_size.area(), 1);
 
     // Raw data from the Kinect has int
     size_t n_points = 0;
@@ -69,12 +69,14 @@ size_t convertDepthToFloat(const cv::Mat& depth, const cv::Mat& mask, float scal
         for (int u = 0; u < depth_size.width; u++, ++r)
             if (*r)
             {
-                u_mat((int)n_points, 0) = (float)u;
-                v_mat((int)n_points, 0) = (float)v;
+                u_mat((int)n_points, 0) = (FT)u;
+                v_mat((int)n_points, 0) = (FT)v;
                 T depth_i = depth.at<T>(v, u);
 
-                if (cvIsNaN((float)depth_i) || (depth_i == std::numeric_limits<T>::min()) || (depth_i == std::numeric_limits<T>::max()))
-                    z_mat((int)n_points, 0) = std::numeric_limits<float>::quiet_NaN();
+                if constexpr (std::is_same_v<T, double>)
+                    z_mat((int)n_points, 0) = depth_i;
+                else if (cvIsNaN((float)depth_i) || (depth_i == std::numeric_limits<T>::min()) || (depth_i == std::numeric_limits<T>::max()))
+                    z_mat((int)n_points, 0) = std::numeric_limits<FT>::quiet_NaN();
                 else
                     z_mat((int)n_points, 0) = depth_i * scale;
 

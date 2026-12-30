@@ -50,6 +50,7 @@ void rescaleDepth(InputArray in_in, int type, OutputArray out_out, double depth_
  * @param mask the mask of the points to consider (can be empty)
  * @param points3d the resulting 3d points, a 3-channel matrix
  */
+template<typename T>
 static void depthTo3d_from_uvz(const cv::Mat& in_K, const cv::Mat& u_mat, const cv::Mat& v_mat, const cv::Mat& z_mat,
                                cv::Mat& points3d)
 {
@@ -59,18 +60,18 @@ static void depthTo3d_from_uvz(const cv::Mat& in_K, const cv::Mat& u_mat, const 
     CV_Assert((u_mat.type() == z_mat.type()) && (v_mat.type() == z_mat.type()));
 
     //grab camera params
-    cv::Mat_<float> K;
+    cv::Mat_<T> K;
 
-    if (in_K.depth() == CV_32F)
+    if (in_K.depth() == DataType<T>::depth)
         K = in_K;
     else
-        in_K.convertTo(K, CV_32F);
+        in_K.convertTo(K, DataType<T>::depth);
 
-    float fx = K(0, 0);
-    float fy = K(1, 1);
-    float s = K(0, 1);
-    float cx = K(0, 2);
-    float cy = K(1, 2);
+    T fx = K(0, 0);
+    T fy = K(1, 1);
+    T s = K(0, 1);
+    T cx = K(0, 2);
+    T cy = K(1, 2);
 
     std::vector<cv::Mat> coordinates(4);
 
@@ -82,7 +83,7 @@ static void depthTo3d_from_uvz(const cv::Mat& in_K, const cv::Mat& u_mat, const 
     coordinates[0] = coordinates[0].mul(z_mat);
     coordinates[1] = (v_mat - cy).mul(z_mat) * (1. / fy);
     coordinates[2] = z_mat;
-    coordinates[3] = Mat(u_mat.size(), CV_32F, Scalar(0));
+    coordinates[3] = Mat(u_mat.size(), DataType<T>::type, Scalar(0));
     cv::merge(coordinates, points3d);
 }
 
@@ -92,10 +93,11 @@ static void depthTo3d_from_uvz(const cv::Mat& in_K, const cv::Mat& u_mat, const 
  * @param mask the mask of the points to consider (can be empty)
  * @param points3d the resulting 3d points
  */
+template<typename T>
 static void depthTo3dMask(const cv::Mat& depth, const cv::Mat& K, const cv::Mat& mask, cv::Mat& points3d)
 {
     // Create 3D points in one go.
-    cv::Mat_<float> u_mat, v_mat, z_mat;
+    cv::Mat_<T> u_mat, v_mat, z_mat;
 
     cv::Mat_<uchar> uchar_mask = mask;
 
@@ -106,13 +108,13 @@ static void depthTo3dMask(const cv::Mat& depth, const cv::Mat& K, const cv::Mat&
     size_t n_points;
 
     if (depth.depth() == CV_16U)
-        n_points = convertDepthToFloat<ushort>(depth, mask, 1.0f / 1000.0f, u_mat, v_mat, z_mat);
+        n_points = convertDepthToFloat<ushort, T>(depth, mask, 1.0f / 1000.0f, u_mat, v_mat, z_mat);
     else if (depth.depth() == CV_16S)
-        n_points = convertDepthToFloat<short>(depth, mask, 1.0f / 1000.0f, u_mat, v_mat, z_mat);
+        n_points = convertDepthToFloat<short, T>(depth, mask, 1.0f / 1000.0f, u_mat, v_mat, z_mat);
     else
     {
-        CV_Assert(depth.type() == CV_32F);
-        n_points = convertDepthToFloat<float>(depth, mask, 1.0f, u_mat, v_mat, z_mat);
+        CV_Assert(depth.type() == DataType<T>::type);
+        n_points = convertDepthToFloat<T, T>(depth, mask, 1.0f, u_mat, v_mat, z_mat);
     }
 
     if (n_points == 0)
@@ -122,7 +124,7 @@ static void depthTo3dMask(const cv::Mat& depth, const cv::Mat& K, const cv::Mat&
     v_mat.resize(n_points);
     z_mat.resize(n_points);
 
-    depthTo3d_from_uvz(K, u_mat, v_mat, z_mat, points3d);
+    depthTo3d_from_uvz<T>(K, u_mat, v_mat, z_mat, points3d);
     points3d = points3d.reshape(4, 1);
 }
 
@@ -249,7 +251,7 @@ void depthTo3dSparse(InputArray depth_in, InputArray K_in, InputArray points_in,
 
     points3d_out.create(channels[0].rows, channels[0].cols, CV_32FC4);
     cv::Mat points3d = points3d_out.getMat();
-    depthTo3d_from_uvz(K_in.getMat(), channels[0], channels[1], z_mat, points3d);
+    depthTo3d_from_uvz<float>(K_in.getMat(), channels[0], channels[1], z_mat, points3d);
 }
 
 /**
@@ -276,7 +278,10 @@ void depthTo3d(InputArray depth_in, InputArray K_in, OutputArray points3d_out, I
     if (!mask.empty())
     {
         cv::Mat points3d;
-        depthTo3dMask(depth, K_new, mask, points3d);
+        if (K_new.depth() == CV_64F)
+            depthTo3dMask<double>(depth, K_new, mask, points3d);
+        else
+            depthTo3dMask<float>(depth, K_new, mask, points3d);
         points3d_out.create(points3d.size(), CV_MAKETYPE(K_new.depth(), 4));
         points3d.copyTo(points3d_out.getMat());
     }
