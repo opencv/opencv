@@ -452,6 +452,13 @@ static std::vector<uint8_t> int32Bytes(const std::vector<int32_t>& values)
     return bytes;
 }
 
+static std::vector<uint8_t> floatBytes(const std::vector<float>& values)
+{
+    std::vector<uint8_t> bytes(values.size() * sizeof(float));
+    std::memcpy(bytes.data(), values.data(), bytes.size());
+    return bytes;
+}
+
 static std::vector<uint8_t> firstBytes(const std::vector<uint8_t>& bytes, size_t count)
 {
     return std::vector<uint8_t>(bytes.begin(), bytes.begin() + count);
@@ -478,13 +485,18 @@ struct Case
     std::vector<int32_t> inputs{0};
     std::vector<int32_t> outputs{1};
     int poolOptions = 1;  // 0: none, 1: Pool2DOptions(2,2,2,2), 2: Conv2DOptions in the Pool2DOptions slot,
-                          // 3: FullyConnectedOptions
+                          // 3: FullyConnectedOptions, 4: DepthwiseConv2DOptions, 5: ReshapeOptions (shape of the
+                          // output), 6: ConcatenationOptions, 7: PackOptions
     int strideW = 2, strideH = 2, filterW = 2, filterH = 2;
     bool hasCustomOptions = false;
     std::vector<uint8_t> customOptions;
-    // tensors; every tensor but an optional unnamed one gets a name
+    // tensors; every tensor but an optional unnamed one gets a name, and an empty shape is left out
     std::vector<std::vector<int32_t> > shapes{{1, 4, 4, 1}, {1, 2, 2, 1}};
     int unnamedTensor = -1;
+    // types and quantization parameters of INT8 models, where an empty vector is left out
+    std::vector<TensorType> types;
+    std::vector<std::vector<float> > scales;
+    std::vector<std::vector<int64_t> > zeroPoints;
     std::vector<std::vector<uint8_t> > buffers{std::vector<uint8_t>()};
     std::vector<uint32_t> tensorBuffers{0, 0};
     std::vector<int32_t> graphInputs{0}, graphOutputs{1};
@@ -582,6 +594,62 @@ static Case dequantize()
     return c;
 }
 
+// CONV_2D or DEPTHWISE_CONV_2D of a [1, 2, 2, 1] input with a constant [1, 1, 1, 1] filter of 2 and
+// an omitted bias. The INT8 variant has an INT32 bias.
+static Case convolution(BuiltinOperator op, bool int8 = false)
+{
+    Case c;
+    c.deprecatedCode = op;
+    c.poolOptions = op == BuiltinOperator_CONV_2D ? 2 : 4;
+    c.shapes = {{1, 2, 2, 1}, {1, 1, 1, 1}, {1}, {1, 2, 2, 1}};
+    c.tensorBuffers = {0, 1, 2, 0};
+    c.buffers = {std::vector<uint8_t>(), floatBytes({2.f}), floatBytes({0.f})};
+    c.inputs = {0, 1, -1};
+    c.outputs = {3};
+    c.graphOutputs = {3};
+    if (int8)
+    {
+        c.types = {TensorType_INT8, TensorType_INT8, TensorType_INT32, TensorType_INT8};
+        c.scales.assign(4, {0.5f});
+        c.zeroPoints.assign(4, {0});
+        c.buffers = {std::vector<uint8_t>(), std::vector<uint8_t>{1}, int32Bytes({0})};
+        c.inputs = {0, 1, 2};
+    }
+    return c;
+}
+
+// A two-input operator over [1, 4] tensors whose second input is a constant tensor of 2.
+static Case binaryOp(BuiltinOperator op, int options = 0, bool int8 = false)
+{
+    Case c;
+    c.deprecatedCode = op;
+    c.poolOptions = options;
+    c.shapes = {{1, 4}, {1, 4}, {1, 4}};
+    c.tensorBuffers = {0, 1, 0};
+    c.buffers = {std::vector<uint8_t>(), floatBytes({2.f, 2.f, 2.f, 2.f})};
+    c.inputs = {0, 1};
+    c.outputs = {2};
+    c.graphOutputs = {2};
+    if (int8)
+    {
+        c.types.assign(3, TensorType_INT8);
+        c.scales.assign(3, {0.5f});
+        c.zeroPoints.assign(3, {0});
+    }
+    return c;
+}
+
+// RESHAPE whose optional shape tensor is omitted (-1).
+static Case reshape()
+{
+    Case c;
+    c.deprecatedCode = BuiltinOperator_RESHAPE;
+    c.poolOptions = 5;
+    c.shapes = {{1, 2, 2}, {1, 4}};
+    c.inputs = {0, -1};
+    return c;
+}
+
 static std::vector<char> build(const Case& c)
 {
     FlatBufferBuilder fbb;
@@ -597,9 +665,15 @@ static std::vector<char> build(const Case& c)
     for (size_t i = 0; i < c.shapes.size(); ++i)
     {
         const std::string name = i == 0 ? "input" : cv::format("tensor%d", (int)i);
-        tensors.push_back(CreateTensorDirect(fbb, &c.shapes[i], TensorType_FLOAT32, c.tensorBuffers[i],
+        Offset<QuantizationParameters> quantization;
+        if (i < c.scales.size() && !(c.scales[i].empty() && c.zeroPoints[i].empty()))
+            quantization = CreateQuantizationParametersDirect(fbb, nullptr, nullptr,
+                                                              c.scales[i].empty() ? nullptr : &c.scales[i],
+                                                              c.zeroPoints[i].empty() ? nullptr : &c.zeroPoints[i]);
+        tensors.push_back(CreateTensorDirect(fbb, c.shapes[i].empty() ? nullptr : &c.shapes[i],
+                                             c.types.empty() ? TensorType_FLOAT32 : c.types[i], c.tensorBuffers[i],
                                              (int)i == c.unnamedTensor ? nullptr : name.c_str(),
-                                             0, false, 0, nullptr, true));
+                                             quantization, false, 0, nullptr, true));
     }
 
     Offset<void> builtin;
@@ -619,6 +693,27 @@ static std::vector<char> build(const Case& c)
     {
         builtinType = BuiltinOptions_FullyConnectedOptions;
         builtin = CreateFullyConnectedOptions(fbb, ActivationFunctionType_NONE).Union();
+    }
+    else if (c.poolOptions == 4)
+    {
+        builtinType = BuiltinOptions_DepthwiseConv2DOptions;
+        builtin = CreateDepthwiseConv2DOptions(fbb, Padding_SAME, 1, 1, 1, ActivationFunctionType_NONE).Union();
+    }
+    else if (c.poolOptions == 5)
+    {
+        builtinType = BuiltinOptions_ReshapeOptions;
+        const std::vector<int32_t>& newShape = c.shapes[c.outputs[0]];
+        builtin = CreateReshapeOptionsDirect(fbb, newShape.empty() ? nullptr : &newShape).Union();
+    }
+    else if (c.poolOptions == 6)
+    {
+        builtinType = BuiltinOptions_ConcatenationOptions;
+        builtin = CreateConcatenationOptions(fbb, 1, ActivationFunctionType_NONE).Union();
+    }
+    else if (c.poolOptions == 7)
+    {
+        builtinType = BuiltinOptions_PackOptions;
+        builtin = CreatePackOptions(fbb, (int32_t)c.inputs.size(), 0).Union();
     }
 
     std::vector<Offset<Operator> > operators;
@@ -641,10 +736,12 @@ static std::vector<char> build(const Case& c)
 
 }  // namespace tflite_fixture
 
-static void expectTFLiteAccepted(const tflite_fixture::Case& c)
+static Net expectTFLiteAccepted(const tflite_fixture::Case& c)
 {
     const std::vector<char> model = tflite_fixture::build(c);
-    EXPECT_NO_THROW(readNetFromTFLite(model.data(), model.size()));
+    Net net;
+    EXPECT_NO_THROW(net = readNetFromTFLite(model.data(), model.size()));
+    return net;
 }
 
 static void expectTFLiteRejected(const tflite_fixture::Case& c, const char* reason)
@@ -659,6 +756,25 @@ static void expectTFLiteRejected(const tflite_fixture::Case& c, const char* reas
     catch (const cv::Exception& e)
     {
         EXPECT_NE(std::string(e.what()).find(reason), std::string::npos) << e.what();
+    }
+}
+
+// A valid model, a change that breaks it and the reason the changed model is rejected with.
+struct TFLiteDefect
+{
+    tflite_fixture::Case model;
+    void (*apply)(tflite_fixture::Case&);
+    const char* reason;
+};
+
+static void expectTFLiteRejected(const std::vector<TFLiteDefect>& defects)
+{
+    for (TFLiteDefect d : defects)
+    {
+        SCOPED_TRACE(d.reason);
+        expectTFLiteAccepted(d.model);
+        d.apply(d.model);
+        expectTFLiteRejected(d.model, d.reason);
     }
 }
 
@@ -747,11 +863,11 @@ TEST(Test_TFLite_Importer, DequantizeInputs)
 
     Case noInputs = dequantize();
     noInputs.inputs = {};
-    expectTFLiteRejected(noInputs, "DEQUANTIZE operator requires an input");
+    expectTFLiteRejected(noInputs, "DEQUANTIZE operator requires at least 1 input(s)");
 
     Case omittedInput = dequantize();
     omittedInput.inputs = {-1};
-    expectTFLiteRejected(omittedInput, "DEQUANTIZE input must not be omitted");
+    expectTFLiteRejected(omittedInput, "DEQUANTIZE input 0 must not be omitted");
 }
 
 TEST(Test_TFLite_Importer, PoolingOptions)
@@ -818,6 +934,144 @@ TEST(Test_TFLite_Importer, TransposeConvolutionOptions)
                          "custom_options too small");
     expectTFLiteRejected(transposeConv(transposeConvParams(0, 2)), "stride_w must be positive");
     expectTFLiteRejected(transposeConv(transposeConvParams(2, 0)), "stride_h must be positive");
+}
+
+TEST(Test_TFLite_Importer, OperatorInputArity)
+{
+    using namespace tflite_fixture;
+    // Every dispatched operator by its input contract: the minimum number of inputs, and whether the
+    // input after them is optional and may be omitted (-1).
+    const struct { int minInputs; bool optional; std::vector<std::string> operators; } contracts[] = {
+        {1, false, {"SQRT", "RSQRT", "NEG", "RELU", "HARD_SWISH", "LOGISTIC", "LEAKY_RELU", "MAX_POOL_2D",
+                    "AVERAGE_POOL_2D", "MaxPoolingWithArgmax2D", "CONCATENATION", "PACK", "QUANTIZE",
+                    "DEQUANTIZE", "SOFTMAX", "CAST"}},
+        {1, true, {"RESHAPE"}},
+        {2, false, {"ADD", "MUL", "SUB", "DIV", "SQUARED_DIFFERENCE", "MAXIMUM", "MINIMUM", "PRELU", "PAD",
+                    "MaxUnpooling2D", "RESIZE_BILINEAR", "RESIZE_NEAREST_NEIGHBOR", "SPLIT", "TRANSPOSE",
+                    "REDUCE_MAX", "MEAN", "SUM"}},
+        {2, true, {"CONV_2D", "DEPTHWISE_CONV_2D", "FULLY_CONNECTED", "Convolution2DTransposeBias"}},
+        {3, false, {"TFLite_Detection_PostProcess"}},
+        {4, false, {"STRIDED_SLICE"}},
+    };
+    for (const auto& contract : contracts)
+    for (const std::string& name : contract.operators)
+    {
+        SCOPED_TRACE(name);
+        Case c = customOp(name.c_str(), std::vector<uint8_t>(), false);
+        for (BuiltinOperator op : EnumValuesBuiltinOperator())
+            if (name == EnumNameBuiltinOperator(op))
+                c.deprecatedCode = op;
+        c.shapes.assign(5, {1, 4});
+        c.tensorBuffers.assign(5, 0);
+        c.outputs = c.graphOutputs = {4};
+
+        const int last = contract.minInputs - 1;
+        c.inputs.clear();
+        for (int i = 0; i < last; ++i)
+            c.inputs.push_back(i);
+        expectTFLiteRejected(c, cv::format("%s operator requires at least %d input(s)", name.c_str(),
+                                           contract.minInputs).c_str());
+
+        c.inputs.push_back(-1);
+        expectTFLiteRejected(c, cv::format("%s %sinput %d must not be omitted", name.c_str(),
+                                           contract.optional ? "required " : "", last).c_str());
+
+        // An omitted input after the required ones and the optional one.
+        c.inputs.back() = last;
+        c.inputs.resize(contract.minInputs + (contract.optional ? 2 : 1), -1);
+        expectTFLiteRejected(c, cv::format("%s input %d must not be omitted", name.c_str(),
+                                           (int)c.inputs.size() - 1).c_str());
+    }
+}
+
+TEST(Test_TFLite_Importer, OmittedOptionalInputs)
+{
+    using namespace tflite_fixture;
+    Case fullyConnected = fullyConnectedWithoutBias();
+    fullyConnected.buffers[1] = floatBytes(std::vector<float>(8, 1.f));
+    Case deconvolution = transposeConv(transposeConvParams());
+    deconvolution.inputs = {0, 1, -1};
+    deconvolution.buffers[1] = floatBytes(std::vector<float>(4, 1.f));
+
+    // The output of each operator for an input of ones.
+    const struct { Case model; MatShape input, output; float value; } operators[] = {
+        {convolution(BuiltinOperator_CONV_2D), {1, 1, 2, 2}, {1, 1, 2, 2}, 2.f},
+        {convolution(BuiltinOperator_DEPTHWISE_CONV_2D), {1, 1, 2, 2}, {1, 1, 2, 2}, 2.f},
+        {fullyConnected, {1, 4}, {1, 2}, 4.f},
+        {deconvolution, {1, 1, 2, 2}, {1, 1, 4, 4}, 1.f},
+        {reshape(), {1, 2, 2}, {1, 4}, 1.f},
+    };
+    for (const auto& t : operators)
+    {
+        SCOPED_TRACE(EnumNameBuiltinOperator((BuiltinOperator)t.model.deprecatedCode));
+        Net net = expectTFLiteAccepted(t.model);
+        net.setInput(Mat(t.input, CV_32F, Scalar(1.f)));
+        normAssert(Mat(t.output, CV_32F, Scalar(t.value)), net.forward());
+    }
+}
+
+TEST(Test_TFLite_Importer, EltwiseBuiltinOptions)
+{
+    using namespace tflite_fixture;
+    const struct { BuiltinOperator op; float value; } operators[] = {
+        {BuiltinOperator_ADD, 5.f}, {BuiltinOperator_SUB, 1.f}, {BuiltinOperator_MUL, 6.f}, {BuiltinOperator_DIV, 1.5f},
+    };
+    for (const auto& t : operators)
+    for (int options : {0, 5})  // no options and the options of another operator mean no fused activation
+    {
+        SCOPED_TRACE(cv::format("%s, options %d", EnumNameBuiltinOperator(t.op), options));
+        Net net = expectTFLiteAccepted(binaryOp(t.op, options));
+        net.setInput(Mat(1, 4, CV_32F, Scalar(3.f)));
+        normAssert(Mat(1, 4, CV_32F, Scalar(t.value)), net.forward());
+    }
+}
+
+TEST(Test_TFLite_Importer, OperandShapesAndNames)
+{
+    using namespace tflite_fixture;
+    const Case conv = convolution(BuiltinOperator_CONV_2D), dwConv = convolution(BuiltinOperator_DEPTHWISE_CONV_2D);
+    const Case deconv = transposeConv(transposeConvParams()), pack = binaryOp(BuiltinOperator_PACK, 7);
+    expectTFLiteRejected({
+        {conv, [](Case& c) { c.shapes[1] = {1, 1}; }, "TFLite: convolution filter must be a non-empty 4D"},
+        {conv, [](Case& c) { c.shapes[1] = {0, 1, 1, 1}; }, "TFLite: convolution filter must be a non-empty 4D"},
+        {dwConv, [](Case& c) { c.shapes[1] = {1, 1}; }, "depthwise convolution filter must be a non-empty 4D"},
+        {dwConv, [](Case& c) { c.shapes[1] = {0, 1, 1, 1}; }, "depthwise convolution filter must be a non-empty 4D"},
+        {deconv, [](Case& c) { c.shapes[1] = {2, 2}; }, "deconvolution filter must be a non-empty 4D"},
+        {deconv, [](Case& c) { c.shapes[1] = {0, 2, 2, 1}; }, "deconvolution filter must be a non-empty 4D"},
+        {reshape(), [](Case& c) { c.shapes[1].clear(); }, "new_shape()"},
+        {binaryOp(BuiltinOperator_ADD), [](Case& c) { c.unnamedTensor = 1; }, "tensorName"},
+        {binaryOp(BuiltinOperator_CONCATENATION, 6), [](Case& c) { c.unnamedTensor = 1; }, "tensorName"},
+        {pack, [](Case& c) { c.unnamedTensor = 1; }, "inpName"},
+        {pack, [](Case& c) { c.shapes[1].clear(); }, "inpShape"},
+    });
+}
+
+TEST(Test_TFLite_Importer, Int8Quantization)
+{
+    using namespace tflite_fixture;
+    const Case conv = convolution(BuiltinOperator_CONV_2D, true);
+    const Case dwConv = convolution(BuiltinOperator_DEPTHWISE_CONV_2D, true);
+    const Case add = binaryOp(BuiltinOperator_ADD, 0, true);
+    // Tensor 1 is the filter of the convolutions and the second input of ADD.
+    void (*noQuantization)(Case&) = [](Case& c) { c.scales[1].clear(); c.zeroPoints[1].clear(); };
+    expectTFLiteRejected({
+        {conv, [](Case& c) { c.inputs[2] = -1; }, "INT8 convolution requires a bias"},
+        {conv, [](Case& c) { c.scales[1].clear(); }, "INT8 convolution filter is missing quantization scale"},
+        {conv, noQuantization, "INT8 convolution filter is missing quantization parameters"},
+        {dwConv, [](Case& c) { c.inputs[2] = -1; }, "INT8 depthwise convolution requires a bias"},
+        {dwConv, [](Case& c) { c.scales[1].clear(); }, "depthwise convolution filter is missing quantization scale"},
+        {dwConv, noQuantization, "INT8 depthwise convolution filter is missing quantization parameters"},
+        {add, noQuantization, "input tensor is missing quantization parameters"},
+        {add, [](Case& c) { c.zeroPoints[0] = {INT64_MIN}; }, "input tensor quantization zero_point out of int range"},
+        {add, [](Case& c) { c.scales[2].clear(); c.zeroPoints[2].clear(); },
+              "output tensor is missing quantization parameters"},
+        {add, [](Case& c) { c.scales[2].clear(); }, "output tensor is missing quantization scale"},
+        {add, [](Case& c) { c.scales[2] = {0.5f, 0.5f}; }, "output tensor quantization scale must have 1 element"},
+        {add, [](Case& c) { c.scales[2] = {0.f}; }, "output quantization scale must be non-zero"},
+        {add, [](Case& c) { c.zeroPoints[2].clear(); }, "output tensor is missing quantization zero_point"},
+        {add, [](Case& c) { c.zeroPoints[2] = {0, 0}; }, "output tensor quantization zero_point must have 1 element"},
+        {add, [](Case& c) { c.zeroPoints[2] = {INT64_MAX}; }, "output tensor quantization zero_point out of int range"},
+    });
 }
 
 }}  // namespace
