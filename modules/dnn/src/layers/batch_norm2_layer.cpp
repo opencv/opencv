@@ -62,6 +62,9 @@ static void batchnorm(const Mat& inp, Mat& out, const Mat& scale,
     CV_Assert(inp.isContinuous());
     CV_Assert(out.isContinuous());
 
+    if (inp.empty())
+        return;
+
     int planesize_ = 1;
     for (int i = 1; i < shape.dims; i++) {
         planesize_ *= shape[i];
