@@ -523,7 +523,7 @@ static void maxPoolNchwWithIndices(const _Tp* inp, _Tp* out, int64_t* outIdx,
             int64_t*   idx_nc = outIdx + nc * outHW;
             for (int yo = 0; yo < H; yo++) {
                 for (int xo = 0; xo < W; xo++) {
-                    _Tp vmax = std::numeric_limits<_Tp>::lowest();
+                    _Tp vmax = (_Tp)0;
                     int64_t idxmax = -1;
                     for (int ky = 0; ky < kH; ky++) {
                         int yi = yo * sH - padH + ky * dilH;
@@ -534,7 +534,7 @@ static void maxPoolNchwWithIndices(const _Tp* inp, _Tp* out, int64_t* outIdx,
                             if ((unsigned)xi >= (unsigned)Wi)
                                 continue;
                             _Tp v = inp_nc[yi * Wi + xi];
-                            if (v > vmax) {
+                            if (idxmax < 0 || v > vmax) {
                                 vmax = v;
                                 idxmax = idxBase + yi * idxStepY + xi * idxStepX;
                             }
@@ -800,8 +800,9 @@ public:
         const int sW   = strides.size() > 1 ? (int)strides[1] : sH;
         const int dilH = dilations.size() > 0 ? (int)dilations[0] : 1;
         const int dilW = dilations.size() > 1 ? (int)dilations[1] : dilH;
-        const int padH = pads.size() > 0 ? (int)pads[0] : 0;
-        const int padW = pads.size() > 1 ? (int)pads[1] : padH;
+        int padH = 0, padH1 = 0, padW = 0, padW1 = 0;
+        getPadding(pads, 0, 2, auto_pad, {kH, Hi, sH, dilH}, padH, padH1);
+        getPadding(pads, 1, 2, auto_pad, {kW, Wi, sW, dilW}, padW, padW1);
 
         switch (inp.depth()) {
             case CV_32F:

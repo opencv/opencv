@@ -7455,4 +7455,228 @@ TEST(Layer_Test_ScatterND, IndexBoundsCheck)
     }
 }
 
+template<typename T>
+static void checkMaxPoolWithIndices(const Mat& inp,
+                                    const std::vector<int>& kernel,
+                                    const std::vector<int>& stride,
+                                    const std::vector<int>& dilation,
+                                    const std::vector<int>& pads,
+                                    const std::string& autoPad,
+                                    int storageOrder)
+{
+    LayerParams lp;
+    lp.type = "MaxPool";
+    lp.name = "test_maxpool_with_indices";
+    lp.set("kernel_size", DictValue::arrayInt(kernel.data(), (int)kernel.size()));
+    if (!stride.empty())
+        lp.set("stride", DictValue::arrayInt(stride.data(), (int)stride.size()));
+    if (!dilation.empty())
+        lp.set("dilation", DictValue::arrayInt(dilation.data(), (int)dilation.size()));
+    if (!pads.empty())
+        lp.set("pad", DictValue::arrayInt(pads.data(), (int)pads.size()));
+    if (!autoPad.empty())
+        lp.set("auto_pad", autoPad);
+    lp.set("storage_order", storageOrder);
+
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+    layer->outputs.resize(2);
+
+    std::vector<Mat> inputs = {inp};
+    std::vector<MatShape> inpShapes = {shape(inp)}, outShapes, intShapes;
+    std::vector<cv::dnn::MatType> inpTypes = {cv::dnn::MatType(inp.type())}, outTypes, intTypes;
+    layer->getMemoryShapes(inpShapes, 2, outShapes, intShapes);
+    ASSERT_EQ(outShapes.size(), (size_t)2);
+    layer->getTypes(inpTypes, 2, (int)intShapes.size(), outTypes, intTypes);
+    ASSERT_EQ(outTypes.size(), (size_t)2);
+    ASSERT_EQ(outTypes[0], inp.type());
+    ASSERT_EQ(outTypes[1], CV_64S);
+
+    std::vector<Mat> outputs(2), internals(intShapes.size());
+    outputs[0].create(outShapes[0], outTypes[0]);
+    outputs[1].create(outShapes[1], outTypes[1]);
+    layer->finalize(inputs, outputs);
+    layer->forward(inputs, outputs, internals);
+
+    const int N = inp.size[0], C = inp.size[1], Hi = inp.size[2], Wi = inp.size[3];
+    const int kH = kernel[0], kW = kernel[1];
+    const int sH = stride.empty() ? 1 : stride[0];
+    const int sW = stride.empty() ? 1 : stride[1];
+    const int dH = dilation.empty() ? 1 : dilation[0];
+    const int dW = dilation.empty() ? 1 : dilation[1];
+
+    auto computeDim = [&](int inSz, int kSz, int sSz, int dSz, int pBegin, int pEnd,
+                          int& outSz, int& padBegin) {
+        const int effK = (kSz - 1) * dSz + 1;
+        if (autoPad == "SAME_UPPER" || autoPad == "SAME_LOWER")
+        {
+            outSz = (inSz - 1) / sSz + 1;
+            const int total = std::max((outSz - 1) * sSz + effK - inSz, 0);
+            padBegin = (autoPad == "SAME_UPPER") ? (total / 2) : (total - total / 2);
+        }
+        else
+        {
+            padBegin = pBegin;
+            outSz = (inSz + pBegin + pEnd - effK) / sSz + 1;
+        }
+    };
+
+    int expH = 0, expW = 0, padH = 0, padW = 0;
+    computeDim(Hi, kH, sH, dH, pads.empty() ? 0 : pads[0], pads.empty() ? 0 : pads[2], expH, padH);
+    computeDim(Wi, kW, sW, dW, pads.empty() ? 0 : pads[1], pads.empty() ? 0 : pads[3], expW, padW);
+
+    ASSERT_EQ(outputs[0].dims, 4);
+    ASSERT_EQ(outputs[0].size[0], N);
+    ASSERT_EQ(outputs[0].size[1], C);
+    ASSERT_EQ(outputs[0].size[2], expH);
+    ASSERT_EQ(outputs[0].size[3], expW);
+    ASSERT_EQ(shape(outputs[1]), shape(outputs[0]));
+
+    const T* inpPtr = inp.ptr<T>();
+    const T* outValPtr = outputs[0].ptr<T>();
+    const int64_t* outIdxPtr = outputs[1].ptr<int64_t>();
+    const int inHW = Hi * Wi;
+    const int outHW = expH * expW;
+    const int64_t stepY = (storageOrder == 0) ? Wi : 1;
+    const int64_t stepX = (storageOrder == 0) ? 1 : Hi;
+
+    for (int nc = 0; nc < N * C; ++nc)
+    {
+        const int64_t idxBase = (int64_t)nc * inHW;
+        const T* inpPlane = inpPtr + nc * inHW;
+        const T* outValPlane = outValPtr + nc * outHW;
+        const int64_t* outIdxPlane = outIdxPtr + nc * outHW;
+        for (int yo = 0; yo < expH; ++yo)
+        {
+            for (int xo = 0; xo < expW; ++xo)
+            {
+                bool found = false;
+                T refVal = (T)0;
+                int64_t refIdx = idxBase;
+                for (int ky = 0; ky < kH; ++ky)
+                {
+                    const int yi = yo * sH - padH + ky * dH;
+                    if (yi < 0 || yi >= Hi)
+                        continue;
+                    for (int kx = 0; kx < kW; ++kx)
+                    {
+                        const int xi = xo * sW - padW + kx * dW;
+                        if (xi < 0 || xi >= Wi)
+                            continue;
+                        const T v = inpPlane[yi * Wi + xi];
+                        if (!found || v > refVal)
+                        {
+                            found = true;
+                            refVal = v;
+                            refIdx = idxBase + yi * stepY + xi * stepX;
+                        }
+                    }
+                }
+                const int outPos = yo * expW + xo;
+                EXPECT_EQ(outValPlane[outPos], refVal)
+                    << "value mismatch at nc=" << nc << " yo=" << yo << " xo=" << xo;
+                EXPECT_EQ(outIdxPlane[outPos], refIdx)
+                    << "index mismatch at nc=" << nc << " yo=" << yo << " xo=" << xo;
+            }
+        }
+    }
+}
+
+TEST(Layer_Test_MaxPool, WithIndices_AutoPad)
+{
+    const int dims34[] = {2, 2, 3, 4};
+    Mat inp34(4, dims34, CV_32F);
+    float* p34 = inp34.ptr<float>();
+    for (size_t i = 0; i < inp34.total(); ++i)
+        p34[i] = (float)((int)(i * 7 % 29) - 14);
+
+    const int dims45[] = {1, 2, 4, 5};
+    Mat inp45(4, dims45, CV_32F);
+    float* p45 = inp45.ptr<float>();
+    for (size_t i = 0; i < inp45.total(); ++i)
+        p45[i] = (float)((int)(i * 11 % 31) - 15);
+
+    for (int storageOrder : {0, 1})
+    {
+        for (const std::string& autoPad : {std::string("SAME_UPPER"), std::string("SAME_LOWER")})
+        {
+            // Symmetric odd-kernel SAME padding (padH=1, padW=1)
+            {
+                SCOPED_TRACE(cv::format("k=3x3 s=1 auto_pad=%s storage=%d", autoPad.c_str(), storageOrder));
+                checkMaxPoolWithIndices<float>(inp34, {3, 3}, {1, 1}, {1, 1}, {}, autoPad, storageOrder);
+            }
+            // Asymmetric even-kernel SAME padding (SAME_UPPER pad0=0 vs SAME_LOWER pad0=1)
+            {
+                SCOPED_TRACE(cv::format("k=2x2 s=1 auto_pad=%s storage=%d", autoPad.c_str(), storageOrder));
+                checkMaxPoolWithIndices<float>(inp34, {2, 2}, {1, 1}, {1, 1}, {}, autoPad, storageOrder);
+            }
+            // Strided + dilated SAME padding
+            {
+                SCOPED_TRACE(cv::format("k=2x2 s=2 d=2 auto_pad=%s storage=%d", autoPad.c_str(), storageOrder));
+                checkMaxPoolWithIndices<float>(inp45, {2, 2}, {2, 2}, {2, 2}, {}, autoPad, storageOrder);
+            }
+        }
+        // Explicit asymmetric padding should continue to match
+        {
+            SCOPED_TRACE(cv::format("explicit pads storage=%d", storageOrder));
+            checkMaxPoolWithIndices<float>(inp34, {2, 3}, {1, 2}, {1, 1}, {1, 2, 0, 1}, "NOTSET", storageOrder);
+        }
+    }
+}
+
+TEST(Layer_Test_MaxPool, WithIndices_MinAndInfValues)
+{
+    const int dims[] = {2, 2, 4, 5};
+
+    for (int storageOrder : {0, 1})
+    {
+        // CV_8U: lowest() == 0; all-zero windows at non-origin positions must report
+        // their first valid element's index rather than idxBase.
+        {
+            SCOPED_TRACE(cv::format("CV_8U storage=%d", storageOrder));
+            Mat inp8u(4, dims, CV_8U, Scalar::all(0));
+            inp8u.ptr<uint8_t>()[1] = 42;
+            checkMaxPoolWithIndices<uint8_t>(inp8u, {2, 2}, {2, 2}, {1, 1}, {}, "", storageOrder);
+            checkMaxPoolWithIndices<uint8_t>(inp8u, {3, 3}, {2, 2}, {1, 1}, {1, 1, 1, 1}, "", storageOrder);
+        }
+
+        // CV_8S: lowest() == -128; all-INT8_MIN windows must keep -128 (not 0) and exact indices.
+        {
+            SCOPED_TRACE(cv::format("CV_8S storage=%d", storageOrder));
+            Mat inp8s(4, dims, CV_8S, Scalar::all(std::numeric_limits<int8_t>::lowest()));
+            inp8s.ptr<int8_t>()[1] = -127;
+            checkMaxPoolWithIndices<int8_t>(inp8s, {2, 2}, {2, 2}, {1, 1}, {}, "", storageOrder);
+            checkMaxPoolWithIndices<int8_t>(inp8s, {3, 3}, {2, 2}, {1, 1}, {}, "SAME_LOWER", storageOrder);
+        }
+
+        // CV_32F: -FLT_MAX and -INFINITY windows must preserve their values and indices.
+        {
+            SCOPED_TRACE(cv::format("CV_32F lowest storage=%d", storageOrder));
+            Mat inp32f(4, dims, CV_32F, Scalar::all(std::numeric_limits<float>::lowest()));
+            inp32f.ptr<float>()[1] = -1.f;
+            checkMaxPoolWithIndices<float>(inp32f, {2, 2}, {2, 2}, {1, 1}, {}, "", storageOrder);
+        }
+        {
+            SCOPED_TRACE(cv::format("CV_32F -inf storage=%d", storageOrder));
+            Mat inp32f(4, dims, CV_32F, Scalar::all(-std::numeric_limits<float>::infinity()));
+            inp32f.ptr<float>()[1] = std::numeric_limits<float>::lowest();
+            checkMaxPoolWithIndices<float>(inp32f, {2, 2}, {2, 2}, {1, 1}, {}, "", storageOrder);
+        }
+
+        // CV_64F: -DBL_MAX and -INFINITY windows must preserve their values and indices.
+        {
+            SCOPED_TRACE(cv::format("CV_64F lowest storage=%d", storageOrder));
+            Mat inp64f(4, dims, CV_64F, Scalar::all(std::numeric_limits<double>::lowest()));
+            inp64f.ptr<double>()[1] = -1.0;
+            checkMaxPoolWithIndices<double>(inp64f, {2, 2}, {2, 2}, {1, 1}, {}, "", storageOrder);
+        }
+        {
+            SCOPED_TRACE(cv::format("CV_64F -inf storage=%d", storageOrder));
+            Mat inp64f(4, dims, CV_64F, Scalar::all(-std::numeric_limits<double>::infinity()));
+            inp64f.ptr<double>()[1] = std::numeric_limits<double>::lowest();
+            checkMaxPoolWithIndices<double>(inp64f, {2, 2}, {2, 2}, {1, 1}, {}, "", storageOrder);
+        }
+    }
+}
+
 }} // namespace
