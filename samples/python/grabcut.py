@@ -108,6 +108,9 @@ class App():
             filename = 'lena.jpg'
 
         self.img = cv.imread(cv.samples.findFile(filename))
+        if self.img is None:
+            print('Failed to load image file:', filename)
+            sys.exit(1)
         self.img2 = self.img.copy()                               # a copy of original image
         self.mask = np.zeros(self.img.shape[:2], dtype = np.uint8) # mask initialized to PR_BG
         self.output = np.zeros(self.img.shape, np.uint8)           # output image to be shown
