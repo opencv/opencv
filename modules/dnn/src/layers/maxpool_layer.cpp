@@ -534,7 +534,8 @@ static void maxPoolNchwWithIndices(const _Tp* inp, _Tp* out, int64_t* outIdx,
                             if ((unsigned)xi >= (unsigned)Wi)
                                 continue;
                             _Tp v = inp_nc[yi * Wi + xi];
-                            if (v > vmax) {
+                            // Accept the first non-NaN sample even if it equals or falls below the sentinel.
+                            if (v > vmax || (idxmax < 0 && v == v)) {
                                 vmax = v;
                                 idxmax = idxBase + yi * idxStepY + xi * idxStepX;
                             }
