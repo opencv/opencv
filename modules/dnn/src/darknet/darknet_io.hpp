@@ -95,6 +95,8 @@ namespace cv {
                 int width, height, channels;
                 std::vector<LayerParameter> layers;
                 std::vector<int> out_channels_vec;
+                std::vector<int> out_height_vec;
+                std::vector<int> out_width_vec;
 
                 std::map<int, std::map<std::string, std::string> > layers_cfg;
                 std::map<std::string, std::string> net_cfg;
