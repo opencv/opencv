@@ -2222,8 +2222,14 @@ inline v_uint64 v_popcount(const v_int64& a)
 inline int v_signmask(const _Tpvec& a) \
 { \
     uint8_t ans[4] = {0}; \
-    __riscv_vsm(ans, __riscv_vmslt(a, 0, VTraits<_Tpvec>::vlanes()), VTraits<_Tpvec>::vlanes()); \
-    return *(reinterpret_cast<int*>(ans)) & (((__int128_t)1 << VTraits<_Tpvec>::vlanes()) - 1); \
+    const int vlanes = VTraits<_Tpvec>::vlanes(); \
+    const size_t vl = static_cast<size_t>(vlanes < 32 ? vlanes : 32); \
+    __riscv_vsm(ans, __riscv_vmslt(a, 0, vl), vl); \
+    uint32_t res = static_cast<uint32_t>(ans[0]) | (static_cast<uint32_t>(ans[1]) << 8) | \
+                   (static_cast<uint32_t>(ans[2]) << 16) | (static_cast<uint32_t>(ans[3]) << 24); \
+    if (vl < 32) \
+        res &= (1u << vl) - 1u; \
+    return static_cast<int>(res); \
 } \
 inline int v_scan_forward(const _Tpvec& a) \
 { \
