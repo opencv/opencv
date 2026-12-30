@@ -137,22 +137,30 @@ class AttentionLayerImpl CV_FINAL : public AttentionLayer {
         setParamsFrom(params);
 
         CV_CheckTrue(params.has("num_heads"), "DNN/Attention: num_heads is required but missing");
-        num_heads = params.get<int>("num_heads"); // required, no default value
+        const int nh = params.get<int>("num_heads"); // required, no default value
+        CV_CheckGT(nh, 0, "DNN/Attention: num_heads must be positive");
+        num_heads = static_cast<size_t>(nh);
 
         CV_CheckTrue(params.has("qkv_hidden_sizes"), "DNN/Attention: qkv_hidden_sizes is required but missing");
         auto param_qkv_hidden_sizes = params.get("qkv_hidden_sizes");
         CV_CheckEQ(param_qkv_hidden_sizes.size(), 3, "DNN/Attention: qkv_hidden_sizes must and only have three elements");
 
+        const int q_hidden_size = param_qkv_hidden_sizes.get<int>(0);
+        const int k_hidden_size = param_qkv_hidden_sizes.get<int>(1);
+        CV_CheckGT(q_hidden_size, 0, "DNN/Attention: invalid qkv_hidden_sizes");
+        CV_CheckGT(k_hidden_size, 0, "DNN/Attention: invalid qkv_hidden_sizes");
         qkv_hidden_sizes.clear();
         qkv_hidden_sizes.resize(3);
-        qkv_hidden_sizes[0] = static_cast<size_t>(param_qkv_hidden_sizes.get<int>(0));
-        qkv_hidden_sizes[1] = static_cast<size_t>(param_qkv_hidden_sizes.get<int>(1));
+        qkv_hidden_sizes[0] = static_cast<size_t>(q_hidden_size);
+        qkv_hidden_sizes[1] = static_cast<size_t>(k_hidden_size);
         /* v_hidden_size needs to be initialized in finalize in case v_slice_end=INT_MAX */
 
         qkv_head_sizes.clear();
         qkv_head_sizes.resize(3);
         qkv_head_sizes[0] = static_cast<size_t>(qkv_hidden_sizes[0] / num_heads);
         qkv_head_sizes[1] = static_cast<size_t>(qkv_hidden_sizes[1] / num_heads);
+        CV_CheckGT(qkv_head_sizes[0], (size_t)0, "DNN/Attention: invalid qkv_head_sizes");
+        CV_CheckGT(qkv_head_sizes[1], (size_t)0, "DNN/Attention: invalid qkv_head_sizes");
 
         scale = 1.f / params.get<float>("scale", std::sqrt(qkv_head_sizes[0]));
 
@@ -345,8 +353,12 @@ class AttentionLayerImpl CV_FINAL : public AttentionLayer {
         const auto weight_shape = shape(weight);
         input_hidden_size = static_cast<size_t>(weight_shape[0]);
         hidden_size = weight_shape[1];
+        CV_CheckGT(hidden_size, qkv_hidden_sizes[0] + qkv_hidden_sizes[1],
+                   "DNN/Attention: invalid qkv_hidden_sizes");
         qkv_hidden_sizes[2] = hidden_size - qkv_hidden_sizes[0] - qkv_hidden_sizes[1];
         qkv_head_sizes[2] = static_cast<size_t>(qkv_hidden_sizes[2] / num_heads);
+        for (int t = 0; t < 3; t++)
+            CV_CheckGT(qkv_head_sizes[t], (size_t)0, "DNN/Attention: invalid qkv_head_sizes");
 
         const auto *weight_data = weight.ptr<const float>();
         const size_t col_ofs[3] = {0, qkv_hidden_sizes[0], qkv_hidden_sizes[0] + qkv_hidden_sizes[1]};
@@ -424,8 +436,12 @@ class AttentionLayerImpl CV_FINAL : public AttentionLayer {
         const auto &weight = blobs.empty() ? inputs[1] : blobs.front();
         const auto weight_shape = shape(weight);
         hidden_size = weight_shape[1];
+        CV_CheckGT(hidden_size, qkv_hidden_sizes[0] + qkv_hidden_sizes[1],
+                   "DNN/Attention: invalid qkv_hidden_sizes");
         qkv_hidden_sizes[2] = hidden_size - qkv_hidden_sizes[0] - qkv_hidden_sizes[1];
         qkv_head_sizes[2] = static_cast<size_t>(qkv_hidden_sizes[2] / num_heads);
+        for (int t = 0; t < 3; t++)
+            CV_CheckGT(qkv_head_sizes[t], (size_t)0, "DNN/Attention: invalid qkv_head_sizes");
     }
 
     void forward(InputArrayOfArrays inputs_arr, OutputArrayOfArrays outputs_arr, OutputArrayOfArrays internals_arr) CV_OVERRIDE {
