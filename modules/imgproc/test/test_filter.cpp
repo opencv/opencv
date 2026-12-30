@@ -1193,6 +1193,18 @@ static void expectHalfEqual(const Mat& expected, const Mat& actual)
                 << "row=" << y << " element=" << x;
 }
 
+TEST(Imgproc_MedianBlur16f_Overlap, output_two_rows_above_input)
+{
+    Mat values(400, 300, CV_32FC1), image;
+    theRNG().fill(values, RNG::UNIFORM, -2.f, 2.f);
+    values.convertTo(image, CV_16F);
+    const Mat expected = medianBlurReference16f(image.rowRange(2, image.rows).clone(), 3);
+    Mat dst = image.rowRange(0, image.rows - 2);
+    medianBlur(image.rowRange(2, image.rows), dst, 3);
+    // no input row is overwritten before its last read when rows are processed in order
+    expectHalfEqual(expected, dst);
+}
+
 typedef testing::TestWithParam<tuple<Size, int, int> > Imgproc_MedianBlur16f;
 
 TEST_P(Imgproc_MedianBlur16f, accuracy)

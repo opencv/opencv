@@ -920,8 +920,9 @@ void medianBlur(const Mat& src0, /*const*/ Mat& dst, int ksize)
         {
             const auto sortNet = [&](const Range& rows)
             { medianBlur_SortNet<MinMax16f, MinMaxVec16f>( src, dst, ksize, rows ); };
-            // a single row or column is filtered along its length, not by rows
-            if( src.rows == 1 || src.cols == 1 )
+            // a single row or column is filtered along its length, not by rows, and a partly
+            // overlapping output must be written in row order
+            if( src.rows == 1 || src.cols == 1 || src.datastart == dst.datastart )
                 sortNet(Range(0, src.rows));
             else
                 parallel_for_(Range(0, src.rows), sortNet, (double)src.total()*src.channels()/(1 << 13));
