@@ -388,6 +388,30 @@ OCL_PERF_TEST_P(BilateralFixture, Bilateral, OCL_TEST_SIZES)
 
     SANITY_CHECK(dst);
 }
+typedef tuple<Size, MatType, int> Bilateral32fParams;
+typedef TestBaseWithParam<Bilateral32fParams> Bilateral32fFixture;
+
+OCL_PERF_TEST_P(Bilateral32fFixture, Bilateral32f,
+                ::testing::Combine(
+                    ::testing::Values(szVGA, sz720p, sz1080p),
+                    ::testing::Values(CV_32FC1, CV_32FC3),
+                    ::testing::Values(7, 15)))
+{
+    Bilateral32fParams params = GetParam();
+    const Size srcSize = get<0>(params);
+    const int type = get<1>(params);
+    const int d = get<2>(params);
+    const double sigmacolor = 50.0, sigmaspace = 50.0;
+
+    checkDeviceMaxMemoryAllocSize(srcSize, type);
+
+    UMat src(srcSize, type), dst(srcSize, type);
+    declare.in(src, WARMUP_RNG).out(dst);
+
+    OCL_TEST_CYCLE() cv::bilateralFilter(src, dst, d, sigmacolor, sigmaspace);
+
+    SANITY_CHECK_NOTHING();
+}
 
 ///////////// MedianBlur ////////////////////////
 

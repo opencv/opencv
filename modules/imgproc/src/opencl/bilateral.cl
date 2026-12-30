@@ -31,7 +31,103 @@
 // and on any theory of liability, whether in contract, strict liability,
 // or tort (including negligence or otherwise) arising in any way out of
 // the use of this software, even if advised of the possibility of such damage.
+#ifdef BILATERAL_32F
 
+#if cn == 1
+#define loadpix(addr) (*(addr))
+#define storepix(val, addr) (*(addr) = (val))
+#define SUM(a) ((a))
+#define IS_NAN(v) isnan(v)
+#define TSIZE 1
+#elif cn == 3
+#define loadpix(addr) vload3(0, (addr))
+#define storepix(val, addr) vstore3((val), 0, (addr))
+#define SUM(a) ((a).x + (a).y + (a).z)
+#define IS_NAN(v) (isnan((v).x) || isnan((v).y) || isnan((v).z))
+#define TSIZE 3
+#else
+#error "bilateral_32f supports only cn == 1 or cn == 3"
+#endif
+static inline int map_border(int i, int len)
+{
+#if BORDER_MODE == 1 /* BORDER_REPLICATE */
+    return clamp(i, 0, len - 1);
+#elif BORDER_MODE == 2 /* BORDER_REFLECT */
+    if (len == 1) return 0;
+    int p = 2 * len;
+    i %= p;
+    if (i < 0) i += p;
+    return (i >= len) ? p - 1 - i : i;
+#elif BORDER_MODE == 3 /* BORDER_WRAP */
+    i %= len;
+    if (i < 0) i += len;
+    return i;
+#else /* BORDER_REFLECT_101 (4) */
+    if (len == 1) return 0;
+    int p = 2 * len - 2;
+    i %= p;
+    if (i < 0) i += p;
+    return (i >= len) ? p - i : i;
+#endif
+}
+
+__kernel void bilateral_32f(__global const float * src, int src_step, int src_offset,
+                            __global float * dst, int dst_step, int dst_offset,
+                            int dst_rows, int dst_cols,
+                            float gauss_color_coeff, float gauss_space_coeff)
+{
+    int x = get_global_id(0);
+    int y = get_global_id(1);
+
+    if (y < dst_rows && x < dst_cols)
+    {
+        int src_index = y * src_step + x * TSIZE + src_offset;
+        int dst_index = y * dst_step + x * TSIZE + dst_offset;
+
+        float_t val0 = loadpix(src + src_index);
+        int val0_is_nan = IS_NAN(val0);
+        float_t sum = (float_t)(0.0f);
+        float wsum = 0.0f;
+        int r2_max = radius * radius;
+
+        for (int dy = -radius; dy <= radius; dy++)
+        {
+            int ny = map_border(y + dy, dst_rows);
+            int row_ofs = ny * src_step + src_offset;
+            int dy2 = dy * dy;
+
+            for (int dx = -radius; dx <= radius; dx++)
+            {
+                int r2 = dy2 + dx * dx;
+                if (r2 > r2_max || r2 == 0)
+                    continue;
+
+                int nx = map_border(x + dx, dst_cols);
+                float_t val = loadpix(src + row_ofs + nx * TSIZE);
+                if (!IS_NAN(val))
+                {
+                    float e = (float)r2 * gauss_space_coeff;
+                    if (!val0_is_nan)
+                    {
+                        float_t dvec = fabs(val - val0);
+                        float diff = SUM(dvec);
+                        e += diff * diff * gauss_color_coeff;
+                    }
+                    float w = exp(e);
+                    sum += val * w;
+                    wsum += w;
+                }
+            }
+        }
+
+        if (val0_is_nan)
+            storepix(sum / wsum, dst + dst_index);
+        else
+            storepix((sum + val0) / (wsum + 1.0f), dst + dst_index);
+    }
+}
+
+#else
 #if cn != 3
 #define loadpix(addr) *(__global const uchar_t *)(addr)
 #define storepix(val, addr)  *(__global uchar_t *)(addr) = val
@@ -120,5 +216,6 @@ __kernel void bilateral_float4(__global const uchar * src, int src_step, int src
         vstore4(convert_uchar4_rtz(sum), 0, dst + dst_index);
     }
 }
+#endif
 #endif
 #endif

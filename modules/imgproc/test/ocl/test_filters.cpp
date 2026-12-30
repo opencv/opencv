@@ -144,6 +144,62 @@ OCL_TEST_P(Bilateral, Mat)
         Near();
     }
 }
+OCL_TEST(Bilateral32f, NaNAndROI)
+{
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+
+    // 1. NaN pixels (center, corners, and single-channel NaN for CV_32FC3)
+    for (int type : { CV_32FC1, CV_32FC3 })
+    {
+        Mat src(61, 97, type);
+        randu(src, Scalar::all(-50.0), Scalar::all(200.0));
+        const int cn = src.channels();
+        src.ptr<float>(30)[40 * cn] = nan;
+        src.ptr<float>(0)[0] = nan;
+        src.ptr<float>(60)[96 * cn + (cn - 1)] = nan;
+
+        Mat dstCpu;
+        UMat usrc, udst;
+        src.copyTo(usrc);
+
+        OCL_OFF(cv::bilateralFilter(src, dstCpu, 7, 40.0, 5.0, BORDER_REFLECT_101));
+        OCL_ON(cv::bilateralFilter(usrc, udst, 7, 40.0, 5.0, BORDER_REFLECT_101));
+
+        Mat dstGpu = udst.getMat(ACCESS_READ).clone();
+
+        // Check NaN appears at the exact same pixels in CPU and GPU
+        Mat nanCpu, nanGpu;
+        cv::compare(dstCpu, dstCpu, nanCpu, CMP_NE);
+        cv::compare(dstGpu, dstGpu, nanGpu, CMP_NE);
+        EXPECT_EQ(0.0, cvtest::norm(nanCpu, nanGpu, NORM_INF)) << "type=" << typeToString(type);
+
+        // Replace NaNs with 0 (since NaN == NaN is false) and compare all valid pixels
+        Mat ref = dstCpu.clone(), act = dstGpu.clone();
+        patchNaNs(ref, 0.0);
+        patchNaNs(act, 0.0);
+        EXPECT_LE(cvtest::norm(ref, act, NORM_INF | NORM_RELATIVE), 1e-5) << "type=" << typeToString(type);
+    }
+
+    // 2. Cropped ROI with BORDER_ISOLATED (tests non-zero src_offset / dst_offset on GPU)
+    // 3. Automatic radius (d = -1, derived from sigmaSpace)
+    for (int type : { CV_32FC1, CV_32FC3 })
+    {
+        Mat big(120, 160, type);
+        randu(big, Scalar::all(0.0), Scalar::all(255.0));
+               Rect srcRoi(17, 9, 100, 80);
+        Rect dstRoi(23, 15, 100, 80);
+
+        Mat dstCpu;
+        UMat ubig, udstBig(big.size(), type, Scalar::all(-123.0));
+        UMat udst = udstBig(dstRoi);
+        big.copyTo(ubig);
+
+        OCL_OFF(cv::bilateralFilter(big(srcRoi), dstCpu, -1, 30.0, 3.0, BORDER_REFLECT_101 | BORDER_ISOLATED));
+        OCL_ON(cv::bilateralFilter(ubig(srcRoi), udst, -1, 30.0, 3.0, BORDER_REFLECT_101 | BORDER_ISOLATED));
+        Mat dstGpu = udst.getMat(ACCESS_READ);
+        EXPECT_LE(cvtest::norm(dstCpu, dstGpu, NORM_INF | NORM_RELATIVE), 1e-5) << "type=" << typeToString(type);
+    }
+}
 
 /////////////////////////////////////////////////////////////////////////////////////////////////
 // Laplacian
@@ -781,7 +837,7 @@ OCL_TEST_P(MorphologyEx, Mat)
 #define FILTER_TYPES Values(CV_8UC1, CV_8UC3, CV_8UC4, CV_16UC1, CV_16UC3, CV_16UC4, CV_32FC1, CV_32FC3, CV_32FC4)
 
 OCL_INSTANTIATE_TEST_CASE_P(Filter, Bilateral, Combine(
-                            Values(CV_8UC1, CV_8UC3),
+                            Values(CV_8UC1, CV_8UC3,CV_32FC1, CV_32FC3),
                             Values(5, 9), // kernel size
                             Values(Size(0, 0)), // not used
                             FILTER_BORDER_SET_NO_ISOLATED,
