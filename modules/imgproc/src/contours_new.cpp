@@ -649,11 +649,16 @@ void cv::findContours(InputArray _image,
     }
 
     // Fast path: RETR_LIST without hierarchy → findTRUContours (parallel contour extraction)
-    if (mode == RETR_LIST && !_hierarchy.needed() && _image.type() == CV_8UC1)
+    if (mode == RETR_LIST && !_hierarchy.needed() && _image.type() == CV_8UC1 &&
+        (method == CHAIN_APPROX_NONE || method == CHAIN_APPROX_SIMPLE ||
+         method == CHAIN_APPROX_TC89_L1 || method == CHAIN_APPROX_TC89_KCOS) &&
+        ((_contours.kind() == _InputArray::STD_VECTOR_VECTOR && _contours.type() == CV_32SC2) ||
+         _contours.kind() == _InputArray::STD_VECTOR_MAT ||
+         _contours.kind() == _InputArray::STD_VECTOR_UMAT))
     {
         // findTRUContours requires FOREGROUND=255; binarize=true binarizes directly into the
         // padded buffer it allocates internally (findContours accepts any non-zero value).
-        findTRUContours(_image, _contours, 0, true,method);
+        findTRUContours(_image, _contours, 0, true, method);
         if (offset != Point())
         {
             if (_contours.kind() == _InputArray::STD_VECTOR_VECTOR)
@@ -663,10 +668,20 @@ void cv::findContours(InputArray _image,
                     for (auto& p : c)
                         p += offset;
             }
+            else if (_contours.kind() == _InputArray::STD_VECTOR_UMAT)
+            {
+                const Scalar shift(offset.x, offset.y);
+                const int n = (int)_contours.total();
+                for (int i = 0; i < n; i++)
+                {
+                    UMat u = _contours.getUMat(i);
+                    add(u, shift, u);
+                }
+            }
             else
             {
                 const Scalar shift(offset.x, offset.y);
-                const int n = (int)_contours.size().height;
+                const int n = (int)_contours.total();
                 for (int i = 0; i < n; i++)
                     _contours.getMat(i) += shift;
             }

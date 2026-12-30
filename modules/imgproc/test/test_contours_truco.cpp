@@ -251,4 +251,81 @@ TEST_P(Imgproc_FindTRUContours, mixed_figures)
 INSTANTIATE_TEST_CASE_P(Imgproc, Imgproc_FindTRUContours,
     testing::Values(CHAIN_APPROX_NONE,CHAIN_APPROX_SIMPLE, CHAIN_APPROX_TC89_L1, CHAIN_APPROX_TC89_KCOS));
 
+TEST(Imgproc_FindTRUContours_EdgeCases, offset_and_output_validation)
+{
+    Mat img = Mat::zeros(24, 24, CV_8UC1);
+    img(Rect(2, 2, 5, 5)) = 255;
+    img(Rect(14, 14, 5, 5)) = 255;
+    const Point offset(10, 20);
+
+    // Reference via Suzuki-Abe path (with hierarchy requested)
+    vector<vector<Point>> refContours;
+    vector<Vec4i> hierarchy;
+    findContours(img, refContours, hierarchy, RETR_LIST, CHAIN_APPROX_SIMPLE, offset);
+    ASSERT_EQ(refContours.size(), (size_t)2);
+    const std::vector<uint64_t> refHashes = contourHashes(refContours);
+
+    // 1. std::vector<Mat> with multiple contours and non-zero offset
+    {
+        vector<Mat> contoursMat;
+        findContours(img, contoursMat, RETR_LIST, CHAIN_APPROX_SIMPLE, offset);
+        ASSERT_EQ(contoursMat.size(), refContours.size());
+        vector<vector<Point>> got(contoursMat.size());
+        for (size_t i = 0; i < contoursMat.size(); ++i)
+        {
+            ASSERT_EQ(contoursMat[i].type(), CV_32SC2);
+            contoursMat[i].reshape(2, 1).copyTo(got[i]);
+        }
+        EXPECT_TRUE(trucoContoursMatch(refHashes, got));
+    }
+
+    // 2. std::vector<UMat> with multiple contours and non-zero offset
+    {
+        vector<UMat> contoursUMat;
+        findContours(img, contoursUMat, RETR_LIST, CHAIN_APPROX_SIMPLE, offset);
+        ASSERT_EQ(contoursUMat.size(), refContours.size());
+        vector<vector<Point>> got(contoursUMat.size());
+        for (size_t i = 0; i < contoursUMat.size(); ++i)
+        {
+            ASSERT_EQ(contoursUMat[i].type(), CV_32SC2);
+            contoursUMat[i].getMat(ACCESS_READ).reshape(2, 1).copyTo(got[i]);
+        }
+        EXPECT_TRUE(trucoContoursMatch(refHashes, got));
+    }
+
+    // 3. All-black (0 contours) and empty images with non-zero offset must not crash
+    {
+        Mat zeros = Mat::zeros(16, 16, CV_8UC1);
+        vector<Mat> contoursMat;
+        EXPECT_NO_THROW(findContours(zeros, contoursMat, RETR_LIST, CHAIN_APPROX_SIMPLE, offset));
+        EXPECT_TRUE(contoursMat.empty());
+
+        vector<UMat> contoursUMat;
+        EXPECT_NO_THROW(findContours(zeros, contoursUMat, RETR_LIST, CHAIN_APPROX_SIMPLE, offset));
+        EXPECT_TRUE(contoursUMat.empty());
+
+        Mat emptyImg(0, 0, CV_8UC1);
+        EXPECT_NO_THROW(findContours(emptyImg, contoursMat, RETR_LIST, CHAIN_APPROX_SIMPLE, offset));
+        EXPECT_TRUE(contoursMat.empty());
+    }
+
+    // 4. CV_CHAIN_CODE (method == 0) with RETR_LIST must fall back instead of type-punning
+    {
+        vector<vector<schar>> refCodes, gotCodes;
+        vector<Vec4i> codeHierarchy;
+        findContours(img, refCodes, codeHierarchy, RETR_LIST, 0);
+        findContours(img, gotCodes, RETR_LIST, 0);
+        EXPECT_EQ(gotCodes, refCodes);
+    }
+
+    // 5. Wrong STD_VECTOR_VECTOR element type and invalid method must throw
+    {
+        vector<vector<Point2f>> wrongType;
+        EXPECT_THROW(findContours(img, wrongType, RETR_LIST, CHAIN_APPROX_SIMPLE), cv::Exception);
+
+        vector<vector<Point>> badMethodOut;
+        EXPECT_THROW(findContours(img, badMethodOut, RETR_LIST, 99), cv::Exception);
+    }
+}
+
 }} // namespace
