@@ -69,6 +69,23 @@ static void pad(const Mat& inp, const std::vector<int>& pads_, int mode_, const 
         tab[i+delta].resize(outsz_i);
         int* tab_i = tab[i+delta].data();
         int before = pads_[i];
+
+        if (mode_ == BORDER_WRAP && outsz_i > 0 &&
+            (before < 0 || pads_[i + ndims] < 0))
+        {
+            // Wrap within the cropped input range.
+            const int left = std::max(before, 0);
+            const int length = outsz_i - left - std::max(pads_[i + ndims], 0);
+
+            CV_CheckGT(length, 0, "Pad2: wrap padding requires a non-empty cropped axis");
+
+            const int offset = left - before;
+            for (int j = 0; j < outsz_i; j++)
+                tab_i[j] = offset + borderInterpolate(j - left, length, mode_);
+
+            continue;
+        }
+
         for (int j = 0; j < outsz_i; j++)
             tab_i[j] = borderInterpolate(j - before, inpsz_i, mode_);
     }
