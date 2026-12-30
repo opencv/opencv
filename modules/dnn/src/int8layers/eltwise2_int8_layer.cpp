@@ -411,16 +411,9 @@ public:
                             val_hi = vaddq_f32(vaddq_f32(voff, vmulq_f32(vc0, af_hi)), vmulq_f32(vc1, bf_hi));
                         }
 
-#if CV_NEON_AARCH64
-                        int32x4_t ival_lo = vminq_s32(vmaxq_s32(vcvtnq_s32_f32(val_lo), vmin), vmax);
-                        int32x4_t ival_hi = vminq_s32(vmaxq_s32(vcvtnq_s32_f32(val_hi), vmin), vmax);
-#else
-                        float32x4_t half = vdupq_n_f32(0.5f);
-                        int32x4_t ival_lo = vminq_s32(vmaxq_s32(vcvtq_s32_f32(vaddq_f32(val_lo,
-                            vbslq_f32(vcgeq_f32(val_lo, vdupq_n_f32(0.f)), half, vnegq_f32(half)))), vmin), vmax);
-                        int32x4_t ival_hi = vminq_s32(vmaxq_s32(vcvtq_s32_f32(vaddq_f32(val_hi,
-                            vbslq_f32(vcgeq_f32(val_hi, vdupq_n_f32(0.f)), half, vnegq_f32(half)))), vmin), vmax);
-#endif
+                        // v_round rounds ties to even, like cvRound in the scalar tail, on ARMv7 too
+                        int32x4_t ival_lo = vminq_s32(vmaxq_s32(v_round(v_float32x4(val_lo)).val, vmin), vmax);
+                        int32x4_t ival_hi = vminq_s32(vmaxq_s32(v_round(v_float32x4(val_hi)).val, vmin), vmax);
 
                         int16x8_t p16 = vcombine_s16(vqmovn_s32(ival_lo), vqmovn_s32(ival_hi));
                         uint8x8_t p8u = vqmovun_s16(p16);
@@ -553,16 +546,9 @@ public:
                             val_hi = vaddq_f32(vaddq_f32(voff, vmulq_f32(vc0, af_hi)), vmulq_f32(vc1, bf_hi));
                         }
 
-#if CV_NEON_AARCH64
-                        int32x4_t ival_lo = vminq_s32(vmaxq_s32(vcvtnq_s32_f32(val_lo), vmin), vmax);
-                        int32x4_t ival_hi = vminq_s32(vmaxq_s32(vcvtnq_s32_f32(val_hi), vmin), vmax);
-#else
-                        float32x4_t half = vdupq_n_f32(0.5f);
-                        int32x4_t ival_lo = vminq_s32(vmaxq_s32(vcvtq_s32_f32(vaddq_f32(val_lo,
-                            vbslq_f32(vcgeq_f32(val_lo, vdupq_n_f32(0.f)), half, vnegq_f32(half)))), vmin), vmax);
-                        int32x4_t ival_hi = vminq_s32(vmaxq_s32(vcvtq_s32_f32(vaddq_f32(val_hi,
-                            vbslq_f32(vcgeq_f32(val_hi, vdupq_n_f32(0.f)), half, vnegq_f32(half)))), vmin), vmax);
-#endif
+                        // v_round rounds ties to even, like cvRound in the scalar tail, on ARMv7 too
+                        int32x4_t ival_lo = vminq_s32(vmaxq_s32(v_round(v_float32x4(val_lo)).val, vmin), vmax);
+                        int32x4_t ival_hi = vminq_s32(vmaxq_s32(v_round(v_float32x4(val_hi)).val, vmin), vmax);
 
                         int16x8_t p16 = vcombine_s16(vqmovn_s32(ival_lo), vqmovn_s32(ival_hi));
                         int8x8_t p8 = vqmovn_s16(p16);
