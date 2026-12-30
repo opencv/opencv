@@ -158,6 +158,31 @@ OCL_PERF_TEST_P(ResizeFixture, Resize,
 
     SANITY_CHECK(dst, eps);
 }
+typedef tuple<Size, MatType, double> ResizeCubicParams;
+typedef TestBaseWithParam<ResizeCubicParams> ResizeCubicFixture;
+
+OCL_PERF_TEST_P(ResizeCubicFixture, ResizeCubic,
+                ::testing::Combine(
+                    ::testing::Values(sz720p, sz1080p),
+                    ::testing::Values(CV_8UC1, CV_8UC3, CV_32FC1, CV_32FC3),
+                    ::testing::Values(0.5, 2.0, 3.0)))
+{
+    const ResizeCubicParams params = GetParam();
+    const Size srcSize = get<0>(params);
+    const int type = get<1>(params);
+    const double scale = get<2>(params);
+    const Size dstSize(cvRound(srcSize.width * scale), cvRound(srcSize.height * scale));
+
+    checkDeviceMaxMemoryAllocSize(srcSize, type);
+    checkDeviceMaxMemoryAllocSize(dstSize, type);
+
+    UMat src(srcSize, type), dst(dstSize, type);
+    declare.in(src, WARMUP_RNG).out(dst);
+
+    OCL_TEST_CYCLE() cv::resize(src, dst, dstSize, 0, 0, INTER_CUBIC);
+
+    SANITY_CHECK_NOTHING();
+}
 
 typedef tuple<Size, MatType, double> ResizeAreaParams;
 typedef TestBaseWithParam<ResizeAreaParams> ResizeAreaFixture;
