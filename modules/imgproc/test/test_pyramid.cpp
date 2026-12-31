@@ -115,6 +115,28 @@ static Mat pyrDownReference(const Mat& src, Size dsize, int borderType)
     return dst;
 }
 
+typedef testing::TestWithParam<tuple<Size, perf::MatType> > Imgproc_PyramidDown;
+
+TEST_P(Imgproc_PyramidDown, accuracy)
+{
+    Mat src(get<0>(GetParam()), get<1>(GetParam()));
+    theRNG().fill(src, RNG::UNIFORM, src.depth() == CV_8U ? 0 : -100, 100);
+
+    Mat dst;
+    pyrDown(src, dst);
+
+    const Size dsize((src.cols + 1) / 2, (src.rows + 1) / 2);
+    ASSERT_EQ(dsize, dst.size());
+    ASSERT_EQ(src.type(), dst.type());
+    const Mat expected = pyrDownReference(src, dsize, BORDER_REFLECT_101);
+    EXPECT_LE(cvtest::norm(dst, expected, NORM_INF), src.depth() == CV_32F ? 1e-4 : 0.0);
+}
+
+INSTANTIATE_TEST_CASE_P(/*nothing*/, Imgproc_PyramidDown, testing::Combine(
+    testing::Values(Size(1, 7), Size(8, 1), Size(17, 10), Size(18, 11), Size(35, 17), Size(32, 16)),
+    testing::Values(CV_8UC1, CV_8UC3, CV_16SC1, CV_32FC3)
+));
+
 TEST(Imgproc_PyrDown, right_border_tail_32f)
 {
     float srcData[] = { 0.f, 1.f, 2.f, 3.f };
