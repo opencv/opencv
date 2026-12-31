@@ -845,9 +845,10 @@ void cv::reduce(InputArray _src, OutputArray _dst, int dim, int op, int dtype)
     _dst.create(dim == 0 ? 1 : src.rows, dim == 0 ? src.cols : 1, dtype);
     Mat dst = _dst.getMat(), temp = dst;
 
+    const int length = dim == 0 ? src.rows : src.cols;
     const bool wideSum = (op == REDUCE_SUM || op == REDUCE_AVG) &&
         (ddepth == CV_32F || ddepth == CV_64F) && (sdepth == CV_8U || sdepth == CV_8S) &&
-        (dim == 0 ? src.rows : src.cols) > (sdepth == CV_8U ? INT_MAX / 255 : INT_MIN / -128);
+        length > (sdepth == CV_8U ? INT_MAX / 255 : INT_MIN / -128);
 
     if( op == REDUCE_AVG )
     {
@@ -856,9 +857,15 @@ void cv::reduce(InputArray _src, OutputArray _dst, int dim, int op, int dtype)
             ddepth = CV_32S;
         else if( wideSum )
             ddepth = CV_64F; // Scale the sum before rounding to the output depth.
-        if( ddepth != dst.depth() )
-            temp.create(dst.size(), CV_MAKETYPE(ddepth, cn));
     }
+
+    // The 16-bit to float SIMD kernels accumulate in 32-bit lanes.
+    if (op == REDUCE_SUM && ddepth == CV_32F &&
+        ((sdepth == CV_16U && length > INT_MAX / USHRT_MAX) ||
+         (sdepth == CV_16S && length > INT_MIN / SHRT_MIN)))
+        ddepth = CV_64F;
+    if (ddepth != dst.depth())
+        temp.create(dst.size(), CV_MAKETYPE(ddepth, cn));
 
     ReduceFunc func = 0;
     // Keep the int kernels unless the reduction length permits overflow.
@@ -1091,7 +1098,9 @@ void cv::reduce(InputArray _src, OutputArray _dst, int dim, int op, int dtype)
     func( src, temp );
 
     if( op0 == REDUCE_AVG )
-        temp.convertTo(dst, dst.type(), 1./(dim == 0 ? src.rows : src.cols));
+        temp.convertTo(dst, dst.type(), 1./length);
+    else if (ddepth != dst.depth())
+        temp.convertTo(dst, dst.type());
 }
 
 
