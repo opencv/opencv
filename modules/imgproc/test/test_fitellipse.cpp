@@ -78,6 +78,65 @@ TEST(Imgproc_FitEllipse_Issue_10270, accuracy) {
     EXPECT_LT(e.size.width*3, e.size.height);
 }
 
+TEST(Imgproc_FitEllipse_Issue_26078, accuracy) {
+    // Regression test for https://github.com/opencv/opencv/issues/26078
+    // The non-direct fit used to return a huge ellipse far away from the point set.
+    const int pts_data[][2] = {
+        {1434, 308}, {1434, 309}, {1433, 310}, {1427, 310}, {1427, 312}, {1426, 313}, {1422, 313}, {1422, 314},
+        {1421, 315}, {1415, 315}, {1415, 316}, {1414, 317}, {1408, 317}, {1408, 319}, {1407, 320}, {1403, 320},
+        {1403, 321}, {1402, 322}, {1396, 322}, {1396, 323}, {1395, 324}, {1389, 324}, {1389, 326}, {1388, 327},
+        {1382, 327}, {1382, 328}, {1381, 329}, {1376, 329}, {1376, 330}, {1375, 331}, {1369, 331}, {1369, 333},
+        {1368, 334}, {1362, 334}, {1362, 335}, {1361, 336}, {1359, 336}, {1359, 1016}, {1365, 1016}, {1366, 1017},
+        {1366, 1019}, {1430, 1019}, {1430, 1017}, {1431, 1016}, {1440, 1016}, {1440, 308}
+    };
+    const int n = (int)(sizeof(pts_data) / sizeof(pts_data[0]));
+
+    vector<Point2i> ptsi;
+    vector<Point2f> ptsf;
+    for (int i = 0; i < n; i++)
+    {
+        ptsi.push_back(Point2i(pts_data[i][0], pts_data[i][1]));
+        ptsf.push_back(Point2f((float)pts_data[i][0], (float)pts_data[i][1]));
+    }
+
+    // Bounding box diagonal in pixels, used to normalize the sanity checks.
+    const Rect bbox = boundingRect(ptsi);
+    const double diag = std::sqrt((double)bbox.width * bbox.width + (double)bbox.height * bbox.height);
+    ASSERT_GT(diag, 0.0);
+
+    for (int depth = 0; depth < 2; depth++)
+    {
+        Mat points;
+        vector<Point2f> pts;
+        if (depth == 0)
+        {
+            Mat(ptsi).copyTo(points);
+            pts = ptsf;
+        }
+        else
+        {
+            Mat(ptsf).copyTo(points);
+            pts = ptsf;
+        }
+
+        const RotatedRect e = fitEllipse(points);
+        const RotatedRect ref = fitEllipseDirect(points);
+
+        EXPECT_TRUE(std::isfinite(e.center.x) && std::isfinite(e.center.y));
+        EXPECT_TRUE(std::isfinite(e.size.width) && std::isfinite(e.size.height));
+        EXPECT_GT(e.size.width, 0.f);
+        EXPECT_GT(e.size.height, 0.f);
+
+        // The result must stay near the point set and be comparable to the stable direct fit.
+        EXPECT_LT(std::hypot(e.center.x - (bbox.x + bbox.width * 0.5f),
+                             e.center.y - (bbox.y + bbox.height * 0.5f)), 3.0 * diag);
+        EXPECT_LT(e.size.width, 8.0 * diag);
+        EXPECT_LT(e.size.height, 8.0 * diag);
+        EXPECT_LT(std::hypot(e.center.x - ref.center.x, e.center.y - ref.center.y), 0.1 * diag);
+        EXPECT_LT(rms_algebraic_dist(pts, e), 1e-1);
+    }
+}
+
 TEST(Imgproc_FitEllipse_JavaCase, accuracy) {
     vector<Point2f> pts;
     pts.push_back(Point2f(0, 0));

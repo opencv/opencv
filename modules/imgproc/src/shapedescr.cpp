@@ -472,6 +472,69 @@ static RotatedRect fitEllipseNoDirect( InputArray _points )
 
     return box;
 }
+
+// Check whether the fitted ellipse is geometrically plausible for the given point set.
+// The non-direct (Daniel Weiss) fit may produce a degenerate solution on ill-conditioned
+// inputs: a finite but extremely large/remote ellipse that cannot represent the points
+// (see https://github.com/opencv/opencv/issues/26078). Reject such solutions so that
+// fitEllipse() can fall back to a more stable estimation method.
+static bool isSaneEllipse( InputArray _points, const RotatedRect& box )
+{
+    if( !std::isfinite(box.center.x) || !std::isfinite(box.center.y) ||
+        !std::isfinite(box.size.width) || !std::isfinite(box.size.height) ||
+        !std::isfinite(box.angle) )
+        return false;
+
+    if( box.size.width <= 0.f || box.size.height <= 0.f )
+        return false;
+
+    Mat points = _points.getMat();
+    int n = points.checkVector(2);
+    int depth = points.depth();
+    if( n < 5 || (depth != CV_32F && depth != CV_32S) )
+        return false;
+
+    double minX = DBL_MAX, minY = DBL_MAX, maxX = -DBL_MAX, maxY = -DBL_MAX;
+    if( depth == CV_32F )
+    {
+        const Point2f* pts = points.ptr<Point2f>();
+        for( int i = 0; i < n; i++ )
+        {
+            minX = std::min(minX, (double)pts[i].x);
+            maxX = std::max(maxX, (double)pts[i].x);
+            minY = std::min(minY, (double)pts[i].y);
+            maxY = std::max(maxY, (double)pts[i].y);
+        }
+    }
+    else
+    {
+        const Point* pts = points.ptr<Point>();
+        for( int i = 0; i < n; i++ )
+        {
+            minX = std::min(minX, (double)pts[i].x);
+            maxX = std::max(maxX, (double)pts[i].x);
+            minY = std::min(minY, (double)pts[i].y);
+            maxY = std::max(maxY, (double)pts[i].y);
+        }
+    }
+
+    const double diag = std::sqrt((maxX - minX) * (maxX - minX) + (maxY - minY) * (maxY - minY));
+    if( !(diag > 0) || !std::isfinite(diag) )
+        return false;
+
+    const Point2f bboxCenter((float)((minX + maxX) * 0.5), (float)((minY + maxY) * 0.5));
+    const double centerDist = std::hypot((double)box.center.x - bboxCenter.x,
+                                         (double)box.center.y - bboxCenter.y);
+    // A normal ellipse fitted to a contour lies close to the point set. Allow a wide margin
+    // to keep results for partial contours, but reject solutions that are clearly off.
+    if( centerDist > 3.0 * diag )
+        return false;
+
+    if( box.size.width > 8.0 * diag || box.size.height > 8.0 * diag )
+        return false;
+
+    return true;
+}
 }
 
 cv::RotatedRect cv::fitEllipse( InputArray _points )
@@ -480,7 +543,24 @@ cv::RotatedRect cv::fitEllipse( InputArray _points )
 
     Mat points = _points.getMat();
     int n = points.checkVector(2);
-    return n == 5 ? fitEllipseDirect(points) : fitEllipseNoDirect(points);
+    if( n == 5 )
+        return fitEllipseDirect(points);
+
+    RotatedRect box = fitEllipseNoDirect(points);
+    if( isSaneEllipse(points, box) )
+        return box;
+
+    // The non-direct fit produced a degenerate result. Try the more stable methods
+    // and use the first plausible one, keeping the old result as the last resort.
+    RotatedRect direct = fitEllipseDirect(points);
+    if( isSaneEllipse(points, direct) )
+        return direct;
+
+    RotatedRect ams = fitEllipseAMS(points);
+    if( isSaneEllipse(points, ams) )
+        return ams;
+
+    return box;
 }
 
 cv::RotatedRect cv::fitEllipseAMS( InputArray _points )
