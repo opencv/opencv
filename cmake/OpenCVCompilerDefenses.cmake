@@ -44,30 +44,30 @@ if(MSVC)
   if(X86)
     set(OPENCV_LINKER_DEFENSES_FLAGS_COMMON "${OPENCV_LINKER_DEFENSES_FLAGS_COMMON} /safeseh")
   endif()
-elseif(CV_CLANG)
+elseif(CV_GCC OR CV_CLANG)
+  # Usually added by general options, except with OPENCV_SKIP_EXTRA_COMPILER_FLAGS
+  if(NOT CMAKE_CXX_FLAGS MATCHES "format-security")
+    ocv_add_defense_compiler_flag("-Wformat -Wformat-security")
+  endif()
+
   ocv_add_defense_compiler_flag("-fstack-protector-strong")
-  ocv_add_defense_compiler_flag_release("-D_FORTIFY_SOURCE=2")
-  if (NOT APPLE)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    ocv_add_defense_compiler_flag("-fstack-clash-protection")
+  endif()
+
+  # Level 3 needs __builtin_dynamic_object_size(), glibc warns about it with older compilers.
+  # -U: some distributions define the macro in their compilers.
+  if((CV_GCC AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 12)
+      OR (CV_CLANG AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 9)
+      OR ANDROID OR APPLE)
+    ocv_add_defense_compiler_flag_release("-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2")
+  else()
+    ocv_add_defense_compiler_flag_release("-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3")
+  endif()
+
+  if(NOT APPLE)
     set(OPENCV_LINKER_DEFENSES_FLAGS_COMMON "${OPENCV_LINKER_DEFENSES_FLAGS_COMMON} -z noexecstack -z relro -z now" )
   endif()
-elseif(CV_GCC)
-  ocv_add_defense_compiler_flag("-fstack-protector-strong")
-
-  # These flags is added by general options: -Wformat -Wformat-security
-  if(NOT CMAKE_CXX_FLAGS MATCHES "-Wformat" OR NOT CMAKE_CXX_FLAGS MATCHES "format-security")
-    message(FATAL_ERROR "Defense flags: uncompatible options")
-  endif()
-
-  if(ANDROID)
-    ocv_add_defense_compiler_flag_release("-D_FORTIFY_SOURCE=2")
-    if(NOT CMAKE_CXX_FLAGS_RELEASE MATCHES "-D_FORTIFY_SOURCE=2") # TODO Check this
-      ocv_add_defense_compiler_flag_release("-D_FORTIFY_SOURCE=1")
-    endif()
-  else()
-    ocv_add_defense_compiler_flag_release("-D_FORTIFY_SOURCE=2")
-  endif()
-
-  set(OPENCV_LINKER_DEFENSES_FLAGS_COMMON "${OPENCV_LINKER_DEFENSES_FLAGS_COMMON} -z noexecstack -z relro -z now" )
 else()
   # not supported
 endif()
