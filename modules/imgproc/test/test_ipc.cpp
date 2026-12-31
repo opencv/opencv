@@ -147,4 +147,59 @@ TEST(Imgproc_PhaseCorrelationIterative, accuracy_real_img)
     ASSERT_NEAR(ipcShift.y, (double)yShift, 1.);
 }
 
+TEST(Imgproc_PhaseCorrelationIterative, degenerate_zero_and_constant_images)
+{
+    Mat zeros = Mat::zeros(64, 64, CV_32FC1);
+    Point2d shiftZero = phaseCorrelateIterative(zeros, zeros);
+    EXPECT_TRUE(std::isfinite(shiftZero.x) && std::isfinite(shiftZero.y));
+    EXPECT_NEAR(shiftZero.x, 0.0, 1e-6);
+    EXPECT_NEAR(shiftZero.y, 0.0, 1e-6);
+
+    Mat oneZero = Mat::zeros(64, 64, CV_32FC1);
+    Mat oneConst = Mat::ones(64, 64, CV_32FC1);
+    Point2d shiftMixed = phaseCorrelateIterative(oneConst, oneZero);
+    EXPECT_TRUE(std::isfinite(shiftMixed.x) && std::isfinite(shiftMixed.y));
+    EXPECT_NEAR(shiftMixed.x, 0.0, 1e-6);
+    EXPECT_NEAR(shiftMixed.y, 0.0, 1e-6);
+
+    Mat zeros64 = Mat::zeros(64, 64, CV_64FC1);
+    Point2d shiftZero64 = phaseCorrelateIterative(zeros64, zeros64);
+    EXPECT_TRUE(std::isfinite(shiftZero64.x) && std::isfinite(shiftZero64.y));
+    EXPECT_NEAR(shiftZero64.x, 0.0, 1e-6);
+    EXPECT_NEAR(shiftZero64.y, 0.0, 1e-6);
+
+    Mat infImg = Mat::ones(64, 64, CV_32FC1) * std::numeric_limits<float>::infinity();
+    Point2d shiftInf = phaseCorrelateIterative(infImg, infImg);
+    EXPECT_TRUE(std::isfinite(shiftInf.x) && std::isfinite(shiftInf.y));
+
+    Mat anti = -oneConst;
+    Point2d shiftAnti = phaseCorrelateIterative(oneConst, anti);
+    EXPECT_TRUE(std::isfinite(shiftAnti.x) && std::isfinite(shiftAnti.y));
+}
+
+TEST(Imgproc_PhaseCorrelationIterative, degenerate_zero_sum_sidelobe_and_invalid_params)
+{
+    Mat img1(64, 64, CV_32FC1);
+    Mat img2(64, 64, CV_32FC1);
+    for (int y = 0; y < 64; ++y)
+    {
+        for (int x = 0; x < 64; ++x)
+        {
+            img1.at<float>(y, x) = std::sin(2.0f * static_cast<float>(CV_PI) * 4.0f * x / 64.0f);
+            img2.at<float>(y, x) = std::sin(2.0f * static_cast<float>(CV_PI) * 4.0f * y / 64.0f);
+        }
+    }
+    Point2d shiftOrtho = phaseCorrelateIterative(img1, img2);
+    EXPECT_TRUE(std::isfinite(shiftOrtho.x) && std::isfinite(shiftOrtho.y));
+
+    Mat negImg1 = -img1;
+    Point2d shiftInverted = phaseCorrelateIterative(img1, negImg1);
+    EXPECT_TRUE(std::isfinite(shiftInverted.x) && std::isfinite(shiftInverted.y));
+
+    EXPECT_THROW(phaseCorrelateIterative(img1, img1, 0, 10), cv::Exception);
+    EXPECT_THROW(phaseCorrelateIterative(img1, img1, -3, 10), cv::Exception);
+    EXPECT_THROW(phaseCorrelateIterative(img1, img1, 7, 0), cv::Exception);
+    EXPECT_THROW(phaseCorrelateIterative(img1, img1, 7, -1), cv::Exception);
+}
+
 }}  // namespace opencv_test

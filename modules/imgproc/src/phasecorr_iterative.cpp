@@ -23,7 +23,7 @@ void calculateCrossPowerSpectrum(const cv::Mat& dft1, const cv::Mat& dft2, cv::M
             const double mag = std::sqrt(re * re + im * im);
             // a zero-magnitude bin has undefined phase, zero it instead of dividing
             // by zero which yields NaN and corrupts the whole correlation landscape
-            if (mag > 0.0)
+            if (std::isfinite(mag) && mag > 0.0)
             {
                 cpsp[col][0] = static_cast<T>(re / mag);
                 cpsp[col][1] = static_cast<T>(im / mag);
@@ -70,7 +70,15 @@ int getL1size(int L2Usize, double L1ratio)
 cv::Point2d getPeakSubpixel(const cv::Mat& mat)
 {
     const auto m = moments(mat);
-    return cv::Point2d(m.m10 / m.m00, m.m01 / m.m00);
+    const cv::Point2d mid(mat.cols / 2, mat.rows / 2);
+    if (!std::isfinite(m.m00) || m.m00 <= DBL_EPSILON)
+        return mid;
+    const cv::Point2d peak(m.m10 / m.m00, m.m01 / m.m00);
+    if (!std::isfinite(peak.x) || !std::isfinite(peak.y) ||
+        peak.x < 0.0 || peak.x >= mat.cols ||
+        peak.y < 0.0 || peak.y >= mat.rows)
+        return mid;
+    return peak;
 }
 
 bool accuracyReached(const cv::Point2d& L1peak, const cv::Point2d& L1mid)
@@ -106,9 +114,13 @@ cv::Point2d
     Mat src1 = _src1.getMat();
     Mat src2 = _src2.getMat();
 
+    CV_Assert(!src1.empty() && !src2.empty());
+    CV_Assert(src1.dims <= 2 && src2.dims <= 2);
     CV_Assert(src1.type() == src2.type());
     CV_Assert(src1.size() == src2.size());
     CV_Assert(src1.type() == CV_32FC1 || src1.type() == CV_64FC1);
+    CV_Assert(L2size > 0);
+    CV_Assert(maxIters > 0);
 
     // apply DFT window to input images
     Mat window;
@@ -128,8 +140,11 @@ cv::Point2d
     Point2d L3mid(L3.cols / 2, L3.rows / 2);
 
     // calculate the maximum correlation location
+    double minVal = 0.0, maxVal = 0.0;
     Point2i L3peak;
-    minMaxLoc(L3, nullptr, nullptr, nullptr, &L3peak);
+    minMaxLoc(L3, &minVal, &maxVal, nullptr, &L3peak);
+    if (!std::isfinite(minVal) || !std::isfinite(maxVal) || maxVal - minVal <= DBL_EPSILON)
+        return Point2d(0.0, 0.0);
 
     // reduce the L2size as long as L2 is out of bounds of L3
     while (isOutOfBounds(L3peak, L3, L2size))
