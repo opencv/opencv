@@ -3,6 +3,7 @@
 // of this distribution and at http://opencv.org/license.html.
 
 #include "test_precomp.hpp"
+#include <cstring>
 
 namespace opencv_test { namespace {
 
@@ -59,6 +60,38 @@ TEST(Imgproc_PyrUp, pyrUp_regression_22194)
         ASSERT_EQ(dst_c[2], 1);
     }
 }
+
+typedef testing::TestWithParam<tuple<Size, perf::MatType> > Imgproc_PyramidUp;
+
+TEST_P(Imgproc_PyramidUp, accuracy)
+{
+    Mat src(get<0>(GetParam()), get<1>(GetParam()));
+    const bool is8u = src.depth() == CV_8U;
+    theRNG().fill(src, RNG::UNIFORM, is8u ? 0 : -1, is8u ? 256 : 1);
+
+    Mat dst;
+    pyrUp(src, dst);
+    ASSERT_EQ(src.size() * 2, dst.size());
+    ASSERT_EQ(src.type(), dst.type());
+
+    // Insert zeros, then apply the pyrDown kernel scaled by four.
+    Mat expanded = Mat::zeros(dst.size(), src.type());
+    for (int y = 0; y < src.rows; ++y)
+        for (int x = 0; x < src.cols; ++x)
+            std::memcpy(expanded.ptr(2 * y, 2 * x), src.ptr(y, x), src.elemSize());
+
+    const Mat_<float> k({1, 5}, {1, 4, 6, 4, 1});
+    Mat expected, actual;
+    cvtest::filter2D(expanded, expected, CV_32F, k.t() * k / 64, Point(-1, -1), 0, BORDER_REFLECT_101);
+    dst.convertTo(actual, CV_32F);
+    // Compare before rounding the reference so either tie-breaking rule is valid.
+    EXPECT_LE(cvtest::norm(actual, expected, NORM_INF), is8u ? 0.5 : 1e-6);
+}
+
+INSTANTIATE_TEST_CASE_P(/*nothing*/, Imgproc_PyramidUp, testing::Combine(
+    testing::Values(Size(1, 1), Size(1, 7), Size(8, 1), Size(16, 8), Size(17, 9)),
+    testing::Values(CV_8UC1, CV_8UC3, CV_32FC1, CV_32FC3)
+));
 
 static Mat pyrDownReference(const Mat& src, Size dsize, int borderType)
 {
