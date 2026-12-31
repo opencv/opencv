@@ -3009,7 +3009,16 @@ void ONNXImporter2::parseQConv(LayerParams& layerParams, const opencv_onnx::Node
         }
         else
         {
-            bias_arg = addDequantize(bn + "/dequant_bias", {inp[8], inp[1]}, node_proto);
+            // The int32 bias uses x_scale * w_scale, one value per output channel.
+            LayerParams mul;
+            mul.name = bn + "/bias_scale";
+            mul.type = "NaryEltwise";
+            mul.set("operation", "mul");
+            Arg bias_scale = net.getArg(mul.name);
+            node_inputs = {inp[1], inp[4]};
+            node_outputs = {bias_scale};
+            addLayer(mul, node_proto, 2);
+            bias_arg = addDequantize(bn + "/dequant_bias", {inp[8], bias_scale}, node_proto, 0);
         }
     }
 
