@@ -36,7 +36,6 @@ void ObjDecoder::readData(std::vector<Point3f>& points, std::vector<Point3f>& no
 
     int parsedTexCoords = 0;
     const bool meshMode = !(flags & READ_AS_IS_FLAG);
-    int legacyHeaderState = 0; // 0: start, 1: "# OBJ file writer", 2: "o Point_Cloud", -1: other
     bool duplicateVertices = false;
     bool hasFaceTexCoords = false;
     bool hasFaceNormals = false;
@@ -63,17 +62,8 @@ void ObjDecoder::readData(std::vector<Point3f>& points, std::vector<Point3f>& no
         ss >> key;
 
         if (key == "#")
-        {
-            if (legacyHeaderState == 0 && s == "# OBJ file writer")
-                legacyHeaderState = 1;
             continue;
-        }
-        if (legacyHeaderState == 1 && s == "o Point_Cloud")
-            legacyHeaderState = 2;
-        else if (legacyHeaderState != 2)
-            legacyHeaderState = -1;
-
-        if (key == "v")
+        else if (key == "v")
         {
             // (x, y, z, [w], [r, g, b])
             auto splitArr = split(s, ' ');
@@ -234,16 +224,21 @@ void ObjDecoder::readData(std::vector<Point3f>& points, std::vector<Point3f>& no
         }
     }
 
-    bool legacyBareFaces = (legacyHeaderState == 2) && !hasFaceTexCoords && !hasFaceNormals;
-    bool emitTexCoords = !texCoordList.empty() &&
-        (!meshMode || !hasMissingFaceTexCoords || (legacyBareFaces && texCoordList.size() == ptsList.size()));
-    bool emitNormals   = !nrmList.empty()      &&
-        (!meshMode || !hasMissingFaceNormals   || (legacyBareFaces && nrmList.size() == ptsList.size()));
+    // In mesh mode, require explicit face attribute references; bare faces (including legacy
+    // OpenCV writer output) are ambiguous with unused vn/vt tables and stay raw under READ_AS_IS_FLAG.
+    bool emitTexCoords = !texCoordList.empty() && (!meshMode || (hasFaceTexCoords && !hasMissingFaceTexCoords));
+    bool emitNormals   = !nrmList.empty()      && (!meshMode || (hasFaceNormals   && !hasMissingFaceNormals));
+    bool emitRgb       = !rgbList.empty()      && (!meshMode || rgbList.size() == ptsList.size());
+
+    if (meshMode && !duplicateVertices &&
+        ((emitTexCoords && texCoordList.size() != ptsList.size()) ||
+         (emitNormals   && nrmList.size()      != ptsList.size())))
+    {
+        duplicateVertices = true;
+    }
 
     if (duplicateVertices)
     {
-        bool emitRgb = (rgbList.size() == ptsList.size());
-
         for (int tri = 0; tri < (int)idxList.size(); tri++)
         {
             const auto& vi = idxList[tri];
@@ -280,7 +275,10 @@ void ObjDecoder::readData(std::vector<Point3f>& points, std::vector<Point3f>& no
         {
             normals = std::move(nrmList);
         }
-        rgb       = std::move(rgbList);
+        if (emitRgb)
+        {
+            rgb = std::move(rgbList);
+        }
         if (emitTexCoords)
         {
             texCoords = std::move(texCoordList);
