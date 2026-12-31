@@ -1455,6 +1455,9 @@ bool CvCapture_FFMPEG::open(const char* _filename, int index, const Ptr<IStreamR
                     break;
                 } else {
                     CV_LOG_ERROR(NULL, "Could not open codec " << codec->name << ", error: " << err);
+#ifdef CV_FFMPEG_CODECPAR
+                    avcodec_free_context(&context);
+#endif
                 }
 #if USE_AV_HW_CODECS
             }  // while (accel_iter.good())
