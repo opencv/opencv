@@ -106,6 +106,7 @@ public:
     {
         CV_Assert(!_query.empty() && _query.isContinuous());
         Mat query = _query.getMat(), indices, dists;
+        CV_Assert(query.dims <= 2 && query.cols == dim);
         CV_Assert(query.type() == cv::DataType<DataType>::type);
         CV_Assert(knn > 0 && knn <= index->get_n_items());
 
@@ -239,6 +240,7 @@ private:
 
 Ptr<ANNIndex> ANNIndex::create(int dim, ANNIndex::Distance distType)
 {
+    CV_Assert(dim > 0);
     switch (distType)
     {
         case ANNIndex::DIST_EUCLIDEAN:

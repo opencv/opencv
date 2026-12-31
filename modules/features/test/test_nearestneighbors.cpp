@@ -381,4 +381,56 @@ protected:
 
 TEST(Features2d_ANNIndex, regression) {CV_AnnoyTest test; test.safe_run();}
 
+TEST(Features2d_ANNIndex, query_dimension_validation)
+{
+    EXPECT_THROW(ANNIndex::create(0), cv::Exception);
+    EXPECT_THROW(ANNIndex::create(-1), cv::Exception);
+
+    const int dim = 4;
+    Mat data(10, dim, CV_32FC1);
+    for (int i = 0; i < data.rows; ++i)
+        for (int j = 0; j < data.cols; ++j)
+            data.at<float>(i, j) = static_cast<float>(i * dim + j);
+
+    Ptr<ANNIndex> index = ANNIndex::create(dim);
+    index->addItems(data);
+    index->build();
+
+    Mat indices, dists;
+    Mat validQuery = data.row(0).clone();
+    EXPECT_NO_THROW(index->knnSearch(validQuery, indices, dists, 1));
+    EXPECT_EQ(indices.rows, 1);
+    EXPECT_EQ(indices.cols, 1);
+    EXPECT_EQ(indices.at<int>(0, 0), 0);
+
+    std::vector<float> validVec(validQuery.ptr<float>(0), validQuery.ptr<float>(0) + dim);
+    std::vector<int> vecIdx;
+    std::vector<float> vecDist;
+    EXPECT_NO_THROW(index->knnSearch(validVec, vecIdx, vecDist, 1));
+    ASSERT_EQ(vecIdx.size(), 1u);
+    EXPECT_EQ(vecIdx[0], 0);
+
+    Mat smallCols(2, dim - 1, CV_32FC1, Scalar(1.0f));
+    EXPECT_THROW(index->knnSearch(smallCols, indices, dists, 1), cv::Exception);
+
+    Mat largeCols(2, dim + 2, CV_32FC1, Scalar(1.0f));
+    EXPECT_THROW(index->knnSearch(largeCols, indices, dists, 1), cv::Exception);
+
+    Mat colVec(dim, 1, CV_32FC1, Scalar(1.0f));
+    EXPECT_THROW(index->knnSearch(colVec, indices, dists, 1), cv::Exception);
+
+    std::vector<float> shortVec(dim - 1, 1.0f);
+    EXPECT_THROW(index->knnSearch(shortVec, vecIdx, vecDist, 1), cv::Exception);
+
+    std::vector<float> longVec(dim + 1, 1.0f);
+    EXPECT_THROW(index->knnSearch(longVec, vecIdx, vecDist, 1), cv::Exception);
+
+    Ptr<ANNIndex> hammingIndex = ANNIndex::create(dim, ANNIndex::DIST_HAMMING);
+    Mat hammingData(5, dim, CV_8UC1, Scalar(3));
+    hammingIndex->addItems(hammingData);
+    hammingIndex->build();
+    Mat badHammingQuery(1, dim - 1, CV_8UC1, Scalar(3));
+    EXPECT_THROW(hammingIndex->knnSearch(badHammingQuery, indices, dists, 1), cv::Exception);
+}
+
 }} // namespace
