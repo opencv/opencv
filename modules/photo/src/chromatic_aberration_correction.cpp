@@ -204,6 +204,14 @@ void correctChromaticAberration(InputArray input_image,
     Mat image = input_image.getMat();
     const Mat coeffMat = coefficients.getMat();
 
+    if (image.empty() || image.dims > 2) {
+        CV_Error(Error::StsBadArg, "Input image must be a non-empty 2D image");
+    }
+    if (calib_size.width <= 0 || calib_size.height <= 0) {
+        CV_Error_(Error::StsBadArg,
+                  ("Calibration size %dx%d must be positive", calib_size.width, calib_size.height));
+    }
+
     if (image.channels() == 1) {
         if (bayer_pattern < 0) {
             CV_Error_(Error::StsBadArg,
@@ -212,6 +220,12 @@ void correctChromaticAberration(InputArray input_image,
         Mat dem;
         demosaicing(image, dem, bayer_pattern);
         image = dem;
+    }
+
+    if (image.channels() != 3) {
+        CV_Error_(Error::StsBadArg,
+                  ("Expected 3-channel BGR image (or 1-channel Bayer image); got %d channels",
+                   image.channels()));
     }
 
     const int height = image.rows;

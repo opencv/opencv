@@ -141,4 +141,43 @@ TEST_F(ChromaticAberrationTest, DegreeDoesNotMatchCoeffCols)
                  cv::Exception);
 }
 
+TEST(Photo_ChromaticAberration, InputValidation)
+{
+    const cv::Size calibSize(32, 32);
+    cv::Mat coeffMat = cv::Mat::zeros(4, 1, CV_32F);
+    cv::Mat dst;
+
+    cv::Mat emptyU8;
+    EXPECT_THROW(cv::correctChromaticAberration(emptyU8, coeffMat, dst, calibSize, 0), cv::Exception);
+    EXPECT_THROW(cv::correctChromaticAberration(emptyU8, coeffMat, dst, calibSize, 0, cv::COLOR_BayerBG2BGR),
+                 cv::Exception);
+
+    cv::Mat emptyC3(0, 0, CV_8UC3);
+    EXPECT_THROW(cv::correctChromaticAberration(emptyC3, coeffMat, dst, cv::Size(0, 0), 0), cv::Exception);
+
+    int dims3[] = {2, calibSize.height, calibSize.width};
+    cv::Mat threeD(3, dims3, CV_8UC3, cv::Scalar::all(0));
+    EXPECT_THROW(cv::correctChromaticAberration(threeD, coeffMat, dst, cv::Size(-1, -1), 0), cv::Exception);
+
+    cv::Mat twoCh(calibSize, CV_8UC2, cv::Scalar::all(128));
+    EXPECT_THROW(cv::correctChromaticAberration(twoCh, coeffMat, dst, calibSize, 0), cv::Exception);
+
+    cv::Mat fourCh(calibSize, CV_8UC4, cv::Scalar::all(128));
+    EXPECT_THROW(cv::correctChromaticAberration(fourCh, coeffMat, dst, calibSize, 0), cv::Exception);
+
+    cv::Mat oneCh(calibSize, CV_8UC1, cv::Scalar::all(128));
+    EXPECT_THROW(cv::correctChromaticAberration(oneCh, coeffMat, dst, calibSize, 0, cv::COLOR_BayerBG2GRAY),
+                 cv::Exception);
+    EXPECT_NO_THROW(cv::correctChromaticAberration(oneCh, coeffMat, dst, calibSize, 0, cv::COLOR_BayerBG2BGR));
+    EXPECT_EQ(dst.size(), calibSize);
+    EXPECT_EQ(dst.type(), CV_8UC3);
+
+    cv::Mat validBgr(calibSize, CV_8UC3, cv::Scalar(10, 20, 30));
+    EXPECT_THROW(cv::correctChromaticAberration(validBgr, coeffMat, dst, cv::Size(0, calibSize.height), 0),
+                 cv::Exception);
+    EXPECT_NO_THROW(cv::correctChromaticAberration(validBgr, coeffMat, dst, calibSize, 0));
+    EXPECT_EQ(dst.size(), calibSize);
+    EXPECT_EQ(dst.type(), CV_8UC3);
+}
+
 }}
