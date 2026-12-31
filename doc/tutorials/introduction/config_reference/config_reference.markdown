@@ -288,7 +288,16 @@ Many algorithms have been implemented using CUDA acceleration, these functions a
 
 @see https://en.wikipedia.org/wiki/CUDA
 
-TODO: other options: `WITH_CUFFT`, `WITH_CUBLAS`, `WITH_NVCUVID`?
+`WITH_NVCUVID` (default: _ON_ when `WITH_CUDA` is enabled)
+
+For hardware video decoding with `cudacodec`, enable `WITH_CUDA` and set `OPENCV_EXTRA_MODULES_PATH` to the `modules` directory of _opencv_contrib_.
+Make `nvcuvid.h` and `cuviddec.h` from the `Interface` directory of the [NVIDIA Video Codec SDK](https://developer.nvidia.com/video-codec-sdk) available in the CUDA Toolkit's `include` directory.
+
+CMake checks for `nvcuvid.h` before looking for the decoder library.
+If CMake cannot find the library, set `CUDA_nvcuvid_LIBRARY` to its full path (for example, `-DCUDA_nvcuvid_LIBRARY=/path/to/libnvcuvid.so` on Linux).
+Check that `NVCUVID` appears on the `NVIDIA CUDA` line in the CMake configuration summary.
+
+TODO: other options: `WITH_CUFFT`, `WITH_CUBLAS`?
 
 ### OpenCL support
 
