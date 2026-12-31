@@ -236,6 +236,39 @@ static void checkMomentsEqual(const Moments& ref, const Moments& act, double rel
     }
 }
 
+TEST(Imgproc_Moments, accuracy)
+{
+    // Place unequal weights on both sides of the 32-pixel tile boundaries.
+    struct Pixel { int x, y; uchar value; };
+    const Pixel pixels[] = { {2, 5, 3}, {31, 17, 7}, {32, 6, 2}, {9, 32, 5}, {40, 36, 11} };
+    Mat1b image = Mat1b::zeros(37, 41);
+    for (const Pixel& pixel : pixels)
+        image(pixel.y, pixel.x) = pixel.value;
+
+    for (bool binary : {false, true})
+    {
+        SCOPED_TRACE(binary);
+        auto moment = [&](int p, int q)
+        {
+            double sum = 0;
+            for (const Pixel& pixel : pixels)
+                sum += (binary ? 1 : pixel.value) * std::pow(pixel.x, p) * std::pow(pixel.y, q);
+            return sum;
+        };
+        const Moments expected(moment(0, 0), moment(1, 0), moment(0, 1),
+                               moment(2, 0), moment(1, 1), moment(0, 2),
+                               moment(3, 0), moment(2, 1), moment(1, 2), moment(0, 3));
+
+        for (int depth : {CV_8U, CV_16U, CV_16S, CV_32F, CV_64F})
+        {
+            SCOPED_TRACE(depth);
+            Mat src;
+            image.convertTo(src, depth);
+            checkMomentsEqual(expected, cv::moments(src, binary), 1e-10);
+        }
+    }
+}
+
 typedef testing::TestWithParam<std::tuple<int, bool, Size> > Geometry_Moments_5xDepths;
 
 TEST_P(Geometry_Moments_5xDepths, matches_fp64_reference)
