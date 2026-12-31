@@ -22,12 +22,22 @@ void ObjDecoder::readData(std::vector<Point3f>& points, std::vector<Point3f>& no
                           std::vector<Point3f>& texCoords, int& nTexCoords,
                           std::vector<std::vector<int32_t>>& indices, int flags)
 {
+    points.clear();
+    normals.clear();
+    rgb.clear();
+    texCoords.clear();
+    indices.clear();
+    nTexCoords = 0;
+
     std::vector<Point3f> ptsList, nrmList, texCoordList, rgbList;
     std::vector<std::vector<int32_t>> idxList, texIdxList, normalIdxList;
 
-    nTexCoords = 0;
-
-    bool duplicateVertices = false;
+    int parsedTexCoords = 0;
+    const bool meshMode = !(flags & READ_AS_IS_FLAG);
+    bool separateTexIndices = false;
+    bool separateNormalIndices = false;
+    bool hasMissingFaceTexCoords = false;
+    bool hasMissingFaceNormals = false;
 
     std::ifstream file(m_filename, std::ios::binary);
     if (!file)
@@ -134,11 +144,10 @@ void ObjDecoder::readData(std::vector<Point3f>& points, std::vector<Point3f>& no
                     return;
                 }
 
-                if ((vertexIndex != texCoordIndex && texCoordIndex >= 0) ||
-                    (vertexIndex != normalIndex   && normalIndex   >= 0))
-                {
-                    duplicateVertices = !(flags & READ_AS_IS_FLAG);
-                }
+                hasMissingFaceTexCoords |= (texCoordIndex < 0);
+                hasMissingFaceNormals   |= (normalIndex < 0);
+                separateTexIndices      |= (vertexIndex != texCoordIndex);
+                separateNormalIndices   |= (vertexIndex != normalIndex);
 
                 vertexInd.push_back(vertexIndex - 1);
                 normInd.push_back(normalIndex - 1);
@@ -153,24 +162,24 @@ void ObjDecoder::readData(std::vector<Point3f>& points, std::vector<Point3f>& no
             // (u, [v, [w]])
             auto splitArr = split(s, ' ');
             int ncoords = (int)splitArr.size() - 1;
-            if (!nTexCoords)
+            if (!parsedTexCoords)
             {
-                nTexCoords = ncoords;
-                if (nTexCoords < 1 || nTexCoords > 3)
+                parsedTexCoords = ncoords;
+                if (parsedTexCoords < 1 || parsedTexCoords > 3)
                 {
                     CV_LOG_ERROR(NULL, "The amount of texture coordinates should be between 1 and 3");
                     return;
                 }
             }
 
-            if (ncoords != nTexCoords)
+            if (ncoords != parsedTexCoords)
             {
                 CV_LOG_ERROR(NULL, "All points should have the same number of texture coordinates");
                 return;
             }
 
             Vec3f tc;
-            for (int i = 0; i < nTexCoords; i++)
+            for (int i = 0; i < parsedTexCoords; i++)
             {
                 ss >> tc[i];
             }
@@ -185,33 +194,61 @@ void ObjDecoder::readData(std::vector<Point3f>& points, std::vector<Point3f>& no
         }
     }
 
-    if (duplicateVertices)
+    if (meshMode)
     {
-        points.clear();
-        normals.clear();
-        rgb.clear();
-        texCoords.clear();
-        indices.clear();
-
         for (int tri = 0; tri < (int)idxList.size(); tri++)
         {
-            auto vi = idxList[tri];
-            auto ti = texIdxList[tri];
-            auto ni = normalIdxList[tri];
+            const auto& vi = idxList[tri];
+            const auto& ti = texIdxList[tri];
+            const auto& ni = normalIdxList[tri];
+            for (int i = 0; i < (int)vi.size(); i++)
+            {
+                if (vi[i] >= (int)ptsList.size() ||
+                    (ti[i] >= 0 && ti[i] >= (int)texCoordList.size()) ||
+                    (ni[i] >= 0 && ni[i] >= (int)nrmList.size()))
+                {
+                    CV_LOG_ERROR(NULL, "Face index is out of range");
+                    return;
+                }
+            }
+        }
+    }
+
+    // Only complete face attributes can be mapped to mesh vertices.
+    const bool emitTexCoords = !texCoordList.empty() && (!meshMode || (!idxList.empty() && !hasMissingFaceTexCoords));
+    const bool emitNormals   = !nrmList.empty()      && (!meshMode || (!idxList.empty() && !hasMissingFaceNormals));
+    const bool emitRgb       = !rgbList.empty()      && (!meshMode || rgbList.size() == ptsList.size());
+
+    const bool duplicateVertices = meshMode &&
+        ((emitTexCoords && (separateTexIndices || texCoordList.size() != ptsList.size())) ||
+         (emitNormals && (separateNormalIndices || nrmList.size() != ptsList.size())));
+
+    if (duplicateVertices)
+    {
+        for (int tri = 0; tri < (int)idxList.size(); tri++)
+        {
+            const auto& vi = idxList[tri];
+            const auto& ti = texIdxList[tri];
+            const auto& ni = normalIdxList[tri];
 
             std::vector<int32_t> newvi;
             newvi.reserve(3);
             for (int i = 0; i < (int)vi.size(); i++)
             {
                 newvi.push_back((int)points.size());
-                points.push_back(ptsList.at(vi[i]));
-                if (!rgbList.empty())
+                points.push_back(ptsList[vi[i]]);
+                if (emitRgb)
                 {
-                    rgb.push_back(rgbList.at(vi[i]));
+                    rgb.push_back(rgbList[vi[i]]);
                 }
-
-                texCoords.push_back(texCoordList.at(ti[i]));
-                normals.push_back(nrmList.at(ni[i]));
+                if (emitTexCoords)
+                {
+                    texCoords.push_back(texCoordList[ti[i]]);
+                }
+                if (emitNormals)
+                {
+                    normals.push_back(nrmList[ni[i]]);
+                }
             }
 
             indices.push_back(newvi);
@@ -220,10 +257,24 @@ void ObjDecoder::readData(std::vector<Point3f>& points, std::vector<Point3f>& no
     else
     {
         points    = std::move(ptsList);
-        normals   = std::move(nrmList);
-        rgb       = std::move(rgbList);
-        texCoords = std::move(texCoordList);
+        if (emitNormals)
+        {
+            normals = std::move(nrmList);
+        }
+        if (emitRgb)
+        {
+            rgb = std::move(rgbList);
+        }
+        if (emitTexCoords)
+        {
+            texCoords = std::move(texCoordList);
+        }
         indices   = std::move(idxList);
+    }
+
+    if (emitTexCoords)
+    {
+        nTexCoords = parsedTexCoords;
     }
 
     file.close();
@@ -282,12 +333,28 @@ void ObjEncoder::writeData(const std::vector<Point3f>& points, const std::vector
         file << std::endl;
     }
 
+    bool hasNormals = !normals.empty() && normals.size() == points.size();
+    bool hasTexCoords = !texCoords.empty() && texCoords.size() == points.size();
+
     for (const auto& faceIndices : indices)
     {
-        file << "f ";
+        file << "f";
         for (const auto& index : faceIndices)
         {
-            file << index + 1 << " ";
+            int idx = index + 1;
+            file << " " << idx;
+            if (hasTexCoords && hasNormals)
+            {
+                file << "/" << idx << "/" << idx;
+            }
+            else if (hasTexCoords)
+            {
+                file << "/" << idx;
+            }
+            else if (hasNormals)
+            {
+                file << "//" << idx;
+            }
         }
         file << std::endl;
     }
