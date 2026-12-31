@@ -4179,7 +4179,9 @@ TEST_P(Test_ONNX_layers, Resize_nearest_CUDA)
                 continue;
             resizeLayers++;
             if (model.second)
+            {
                 EXPECT_EQ(target, layer->preferableTarget) << "Resize ran on the CPU";
+            }
         }
         EXPECT_EQ(1, resizeLayers);
     }
