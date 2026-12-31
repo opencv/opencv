@@ -404,6 +404,34 @@ class dnn_test(NewOpenCVTests):
             real_output = net.forward(real_output, ("237")) # Retval is a tuple with a np.array of shape [2, 5, 3]
             normAssert(self, real_output, gold_output, "Case 3", getDefaultThreshold(target))
 
+    def test_qlinearconv_dynamic_bias(self):
+        try:
+            from onnx import TensorProto, helper
+        except ImportError:
+            self.skipTest("ONNX is required to build the QLinearConv model")
+
+        x = helper.make_tensor_value_info('x', TensorProto.INT8, [1, 1, 1, 2])
+        w = helper.make_tensor_value_info('w', TensorProto.INT8, [2, 1, 1, 1])
+        bias = helper.make_tensor_value_info('bias', TensorProto.INT32, [2])
+        y = helper.make_tensor_value_info('y', TensorProto.INT8, [1, 2, 1, 2])
+        node = helper.make_node('QLinearConv', ['x', 'xs', 'zero', 'w', 'ws', 'wz', 'ys', 'zero', 'bias'], ['y'])
+        for scales, expected in (([0.5], [4, 6, 6, 8]), ([0.5, 0.25], [4, 6, 3, 4])):
+            with self.subTest(scales=scales):
+                shape = [] if len(scales) == 1 else [2]
+                params = [helper.make_tensor('xs', TensorProto.FLOAT, [], [0.5]),
+                          helper.make_tensor('ws', TensorProto.FLOAT, shape, scales),
+                          helper.make_tensor('ys', TensorProto.FLOAT, [], [0.125]),
+                          helper.make_tensor('zero', TensorProto.INT8, [], [0]),
+                          helper.make_tensor('wz', TensorProto.INT8, shape, [0] * len(scales))]
+                graph = helper.make_graph([node], 'qconv', [x, w, bias], [y], params)
+                model = helper.make_model(graph, opset_imports=[helper.make_opsetid('', 13)])
+                buffer = np.frombuffer(model.SerializeToString(), np.uint8)
+                net = cv.dnn.readNetFromONNX(buffer, cv.dnn.ENGINE_OPENCV)
+                net.setInput(np.array([[[[1, 2]]]], np.int8), 'x')
+                net.setInput(np.ones((2, 1, 1, 1), np.int8), 'w')
+                net.setInput(np.array([1, 2], np.int32), 'bias')
+                np.testing.assert_array_equal(net.forward(), np.array(expected, np.int8).reshape(1, 2, 1, 2))
+
     def test_set_param_3d(self):
         model_path = self.find_dnn_file('dnn/onnx/models/matmul_3d_init.onnx')
         input_file = self.find_dnn_file('dnn/onnx/data/input_matmul_3d_init.npy')
