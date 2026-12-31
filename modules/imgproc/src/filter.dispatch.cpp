@@ -372,6 +372,12 @@ Ptr<FilterEngine> createSeparableLinearFilter(
         {
             CV_LOG_DEBUG(NULL, "createSeparableLinearFilter: bit-exact column-kernel can't be applied: ksize=" << _columnKernel.total());
         }
+        else if (255. * norm(rowKernel, NORM_L1) * std::max(norm(columnKernel, NORM_L1), 1.) +
+                 std::abs(_delta) * (1 << (bits_ * 2)) > (double)INT_MAX)
+        {
+            CV_LOG_DEBUG(NULL, "createSeparableLinearFilter: bit-exact mode can't be applied, the 32-bit sum may overflow: "
+                         "row ksize=" << _rowKernel.total() << ", column ksize=" << _columnKernel.total());
+        }
         else
         {
             bdepth = CV_32S;
