@@ -11,6 +11,7 @@
 
 #include "../kernels/resize.hpp"
 
+#include <type_traits>
 #include <utility>
 
 namespace cv { namespace dnn { namespace cuda4dnn {
@@ -29,8 +30,6 @@ namespace cv { namespace dnn { namespace cuda4dnn {
     template <class T>
     class ResizeOp final : public CUDABackendNode {
     public:
-        using wrapper_type = GetCUDABackendWrapperType<T>;
-
         ResizeOp(csl::Stream stream_, const ResizeConfiguration& config)
             : stream(std::move(stream_))
         {
@@ -40,18 +39,15 @@ namespace cv { namespace dnn { namespace cuda4dnn {
         }
 
         void forward(
-            const std::vector<cv::Ptr<BackendWrapper>>& inputs,
-            const std::vector<cv::Ptr<BackendWrapper>>& outputs,
+            const std::vector<UMat>& inputs,
+            const std::vector<UMat>& outputs,
             csl::Workspace& workspace) override
         {
             // sometimes the target shape is taken from the second input; we don't use it however
             CV_Assert((inputs.size() == 1 || inputs.size() == 2) && outputs.size() == 1);
 
-            auto input_wrapper = inputs[0].dynamicCast<wrapper_type>();
-            auto input = input_wrapper->getView();
-
-            auto output_wrapper = outputs[0].dynamicCast<wrapper_type>();
-            auto output = output_wrapper->getSpan();
+            auto input = csl::viewOf<T>(inputs[0]);
+            auto output = csl::spanOf<T>(outputs[0]);
 
             const auto compute_scale = [this](std::size_t input_size, std::size_t output_size) {
                 return (align_corners && output_size > 1) ?
@@ -66,8 +62,10 @@ namespace cv { namespace dnn { namespace cuda4dnn {
 
             if (type == InterpolationType::NEAREST_NEIGHBOUR)
                 kernels::resize_nn<T>(stream, output, input, scale_height, scale_width, align_corners, half_pixel_centers);
-            else if (type == InterpolationType::BILINEAR)
+            else if constexpr (std::is_same<T, float>::value || std::is_same<T, half>::value)
                 kernels::resize_bilinear<T>(stream, output, input, scale_height, scale_width, half_pixel_centers);
+            else
+                CV_Error(Error::StsNotImplemented, "Bilinear resize needs a floating-point type.");
         }
 
     private:

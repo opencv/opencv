@@ -124,7 +124,19 @@ public:
 };
 
 TEST_P(DNNTestNetwork, YOLOv8n) {
-    processNet("dnn/onnx/models/yolov8n.onnx", "", Size(640, 640), "output0");
+    // The output holds box coordinates in pixels, up to 640.
+    double l1 = default_l1, lInf = default_lInf;
+    if (target == DNN_TARGET_CUDA_FP16)
+    {
+        l1 = 0.01;
+        lInf = 5;
+    }
+    else if (target == DNN_TARGET_CUDA)
+    {
+        l1 = 4e-3;
+        lInf = cudaTF32Enabled() ? 0.6 : 2e-2;
+    }
+    processNet("dnn/onnx/models/yolov8n.onnx", "", Size(640, 640), "output0", l1, lInf);
     expectNoFallbacksFromIE(net);
     expectNoFallbacksFromCUDA(net);
 }
