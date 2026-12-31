@@ -476,21 +476,48 @@ void setSize( UMat& m, int _dims, const int* _sz,
               const size_t* _steps, bool autoSteps )
 {
     CV_Assert( 0 <= _dims && _dims <= CV_MAX_DIM && _dims <= MatShape::MAX_DIMS);
+    if (_sz)
+    {
+        for (int i = 0; i < _dims; i++)
+            CV_Assert( _sz[i] >= 0 );
+    }
+
+    const size_t esz = CV_ELEM_SIZE(m.flags);
+    const size_t maxSize = static_cast<size_t>(std::numeric_limits<ptrdiff_t>::max());
+    size_t newSteps[MatShape::MAX_DIMS] = {0};
+    newSteps[std::max(_dims-1, 0)] = esz;
+    size_t total = esz;
+    size_t span = 0;
+    for (int i = _dims-1; i >= 0; i--)
+    {
+        const size_t s = _sz ? (size_t)_sz[i] : 0;
+        if (_steps)
+        {
+            const size_t st = (i == _dims-1) ? esz : _steps[i];
+            newSteps[i] = st;
+            if (s > 0)
+            {
+                if (st > maxSize / s)
+                    CV_Error(cv::Error::StsOutOfRange, "The total matrix size does not fit to \"ptrdiff_t\" type");
+                const size_t term = (i == _dims-1) ? s * st : (s - 1) * st;
+                if (term > maxSize - span)
+                    CV_Error(cv::Error::StsOutOfRange, "The total matrix size does not fit to \"ptrdiff_t\" type");
+                span += term;
+            }
+        }
+        else if (autoSteps)
+        {
+            newSteps[i] = total;
+            if (s > 0 && total > maxSize / s)
+                CV_Error(cv::Error::StsOutOfRange, "The total matrix size does not fit to \"ptrdiff_t\" type");
+            total *= s;
+        }
+    }
 
     m.dims = _dims;
     m.size = MatShape(_dims, _sz);
-    m.step[std::max(_dims-1, 0)] = CV_ELEM_SIZE(m.flags);
-    for (int i = _dims-2; i >= 0; i--) {
-        size_t autostep = m.size[i+1]*m.step[i+1];
-        if (_steps) {
-            m.step[i] = _steps[i];
-            //CV_Assert(m.step[i] >= autostep);
-        } else if (autoSteps) {
-            m.step[i] = autostep;
-        } else {
-            m.step[i] = 0;
-        }
-    }
+    for (int i = 0; i < std::max(_dims, 1); i++)
+        m.step[i] = newSteps[i];
 
     if( _dims <= 2 )
     {
@@ -600,6 +627,7 @@ UMat Mat::getUMat(AccessFlag accessFlags, UMatUsageFlags usageFlags) const
             CV_XADD(&(u->refcount), -1);
             CV_XADD(&(u->urefcount), -1);
         }
+        new_u->originalUMatData = NULL;
         new_u->currAllocator->deallocate(new_u);
         throw;
     }
@@ -753,13 +781,23 @@ void UMat::create(const MatShape& _shape, int _type, UMatUsageFlags _usageFlags)
 
 void UMat::fit(int _dims, const int* _sizes, int _type, UMatUsageFlags _usageFlags)
 {
+    CV_Assert(_dims <= CV_MAX_DIM && _dims <= MatShape::MAX_DIMS);
+    CV_Assert(_dims <= 0 || _sizes != nullptr);
     if (_usageFlags == cv::USAGE_DEFAULT)
         _usageFlags = usageFlags;
     size_t oldTotalBytes = u ? u->size : 0;
-    size_t esz = CV_ELEM_SIZE(_type), newTotal = _dims >= 0;
-    for (int i = 0; i < _dims; i++)
-        newTotal *= _sizes[i];
-    size_t newTotalBytes = newTotal*esz;
+    size_t esz = CV_ELEM_SIZE(_type);
+    size_t newTotalBytes = _dims >= 0 ? esz : 0;
+    const size_t maxSize = static_cast<size_t>(std::numeric_limits<ptrdiff_t>::max());
+    for (int i = _dims; i > 0; )
+    {
+        --i;
+        CV_Assert(_sizes[i] >= 0);
+        const size_t s = (size_t)_sizes[i];
+        if (s > 0 && newTotalBytes > maxSize / s)
+            CV_Error(cv::Error::StsOutOfRange, "The total matrix size does not fit to \"ptrdiff_t\" type");
+        newTotalBytes *= s;
+    }
     if (newTotalBytes > 0 &&
         (!isContinuous() ||
          newTotalBytes > oldTotalBytes ||

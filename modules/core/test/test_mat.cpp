@@ -3747,6 +3747,115 @@ TEST(Core_Mat, create_negative_size)
     EXPECT_TRUE(m.empty());
 }
 
+TEST(Core_Mat, create_and_fit_size_overflow)
+{
+    const int wrap1[] = { 1119412321, 998724481, 33, 1 };
+    const int wrap0[] = { 65536, 65536, 65536, 65536 };
+    const int leadingZeroOverflow[] = { 0, 1119412321, 998724481, 33 };
+    const int exactSizeMax[] = { 65535, 65537, 641, 6700417 };
+
+    Mat m;
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(m.create(4, wrap1, CV_8UC1), "The total matrix size does not fit");
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(Mat tmp(4, wrap1, CV_8UC1), "The total matrix size does not fit");
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(m.create(4, wrap0, CV_8UC1), "The total matrix size does not fit");
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(m.create(1 << 30, 1 << 30, CV_64FC2), "The total matrix size does not fit");
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(m.create(4, leadingZeroOverflow, CV_8UC1), "The total matrix size does not fit");
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(m.create(4, exactSizeMax, CV_8UC1), "The total matrix size does not fit");
+
+    // External-data N-D constructor rejects overflowing custom steps and cumulative span.
+    uchar buf[64] = {};
+    const int small3d[] = { 2, 2, 2 };
+    const size_t maxSz = static_cast<size_t>(std::numeric_limits<ptrdiff_t>::max());
+    const size_t mulOverflowSteps[] = { maxSz / 2 + 1, 2 };
+    const size_t spanOverflowSteps[] = { maxSz / 2, maxSz / 2 };
+    const int trailZero3d[] = { 3, 3, 0 };
+    const size_t trailZeroSpanSteps[] = { maxSz / 3, maxSz / 3 };
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(Mat tmp(3, small3d, CV_8UC1, buf, mulOverflowSteps), "The total matrix size does not fit");
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(Mat tmp(3, small3d, CV_8UC1, buf, spanOverflowSteps), "The total matrix size does not fit");
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(Mat tmp(3, trailZero3d, CV_8UC1, buf, trailZeroSpanSteps), "The total matrix size does not fit");
+    const size_t validSteps[] = { 16, 4 };
+    Mat extValid(3, small3d, CV_8UC1, buf, validSteps);
+    EXPECT_EQ((size_t)16, extValid.step[0]);
+    EXPECT_EQ((size_t)4, extValid.step[1]);
+    EXPECT_EQ((size_t)1, extValid.step[2]);
+    const int emptyLead3d[] = { 0, 2, 2 };
+    const int emptyTrail3d[] = { 2, 2, 0 };
+    EXPECT_NO_THROW(Mat extLeadEmpty(3, emptyLead3d, CV_8UC1, buf, validSteps));
+    EXPECT_NO_THROW(Mat extTrailEmpty(3, emptyTrail3d, CV_8UC1, buf, validSteps));
+
+    // Mat::fit must reject overflow, negative sizes, rank above MAX_DIMS, and null sizes
+    // without mutating an existing matrix.
+    Mat fitMat(4, 4, CV_32FC1, Scalar(7.f));
+    const int negSizes[] = { -1, 4 };
+    const int negZero[] = { -1, 0 };
+    int tooManyDims[MatShape::MAX_DIMS + 1];
+    for (int i = 0; i <= MatShape::MAX_DIMS; ++i)
+        tooManyDims[i] = 1;
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(fitMat.fit(4, wrap1, CV_8UC1), "The total matrix size does not fit");
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(fitMat.fit(4, leadingZeroOverflow, CV_8UC1), "The total matrix size does not fit");
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(fitMat.fit(4, exactSizeMax, CV_8UC1), "The total matrix size does not fit");
+    EXPECT_THROW(fitMat.fit(2, negSizes, CV_8UC1), cv::Exception);
+    EXPECT_THROW(fitMat.fit(2, negZero, CV_8UC1), cv::Exception);
+    EXPECT_THROW(fitMat.fit(MatShape::MAX_DIMS + 1, tooManyDims, CV_8UC1), cv::Exception);
+    EXPECT_THROW(fitMat.fit(2, (const int*)nullptr, CV_8UC1), cv::Exception);
+    EXPECT_EQ(2, fitMat.dims);
+    EXPECT_EQ(4, fitMat.rows);
+    EXPECT_EQ(4, fitMat.cols);
+    EXPECT_EQ(CV_32FC1, fitMat.type());
+    EXPECT_EQ(7.f, fitMat.at<float>(0, 0));
+
+    // Mat::fit preserves negative-rank empty sentinel (including INT_MIN) and 0-D scalar rank.
+    EXPECT_NO_THROW(fitMat.fit(std::numeric_limits<int>::min(), nullptr, CV_8UC1));
+    EXPECT_EQ(1, fitMat.dims);
+    EXPECT_EQ(CV_8UC1, fitMat.type());
+    EXPECT_TRUE(fitMat.empty());
+    EXPECT_EQ((size_t)0, fitMat.total());
+    EXPECT_NO_THROW(fitMat.fit(-1, nullptr, CV_16UC1));
+    EXPECT_EQ(1, fitMat.dims);
+    EXPECT_EQ(CV_16UC1, fitMat.type());
+    EXPECT_TRUE(fitMat.empty());
+    EXPECT_NO_THROW(fitMat.fit(0, nullptr, CV_32FC1));
+    EXPECT_EQ(0, fitMat.dims);
+    EXPECT_EQ(CV_32FC1, fitMat.type());
+    EXPECT_EQ((size_t)1, fitMat.total());
+
+    // Direct StdMatAllocator::allocate boundary validation.
+    MatAllocator* alloc = Mat::getStdAllocator();
+    size_t outStep[4] = {};
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(
+        alloc->allocate(4, wrap1, CV_8UC1, nullptr, outStep, ACCESS_RW, USAGE_DEFAULT),
+        "The total matrix size does not fit");
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(
+        alloc->allocate(4, exactSizeMax, CV_8UC1, nullptr, outStep, ACCESS_RW, USAGE_DEFAULT),
+        "The total matrix size does not fit");
+    size_t customStep[2] = { maxSz / 2, 1 };
+    const int sz4x4[] = { 4, 4 };
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(
+        alloc->allocate(2, sz4x4, CV_8UC1, buf, customStep, ACCESS_RW, USAGE_DEFAULT),
+        "The total matrix size does not fit");
+    EXPECT_THROW(alloc->allocate(-1, sz4x4, CV_8UC1, nullptr, nullptr, ACCESS_RW, USAGE_DEFAULT), cv::Exception);
+    EXPECT_THROW(alloc->allocate(std::numeric_limits<int>::min(), nullptr, CV_8UC1, nullptr, nullptr, ACCESS_RW, USAGE_DEFAULT), cv::Exception);
+    EXPECT_THROW(alloc->allocate(2, nullptr, CV_8UC1, nullptr, nullptr, ACCESS_RW, USAGE_DEFAULT), cv::Exception);
+    EXPECT_THROW(alloc->allocate(2, negSizes, CV_8UC1, nullptr, outStep, ACCESS_RW, USAGE_DEFAULT), cv::Exception);
+    EXPECT_THROW(alloc->allocate(2, negZero, CV_8UC1, nullptr, outStep, ACCESS_RW, USAGE_DEFAULT), cv::Exception);
+
+    UMatData* ok0 = alloc->allocate(0, nullptr, CV_32FC1, nullptr, outStep, ACCESS_RW, USAGE_DEFAULT);
+    ASSERT_NE((UMatData*)nullptr, ok0);
+    EXPECT_EQ((size_t)4, ok0->size);
+    alloc->deallocate(ok0);
+
+    // Valid controls remain intact after failed and sentinel calls.
+    EXPECT_NO_THROW(fitMat.fit({ 2, 3 }, CV_32FC1));
+    EXPECT_EQ(2, fitMat.rows);
+    EXPECT_EQ(3, fitMat.cols);
+    const int validZero[] = { 0, 4, 5 };
+    EXPECT_NO_THROW(m.create(3, validZero, CV_8UC1));
+    EXPECT_TRUE(m.empty());
+    EXPECT_NO_THROW(m.create(0, nullptr, CV_32FC1));
+    EXPECT_EQ(0, m.dims);
+    EXPECT_EQ((size_t)1, m.total());
+}
+
 TEST(Core_Mat, MultiChannelVecInitializer)
 {
     Vec<float, 8> v8(1.f, 2.f, 3.f, 4.f, 5.f, 6.f, 7.f, 8.f);
