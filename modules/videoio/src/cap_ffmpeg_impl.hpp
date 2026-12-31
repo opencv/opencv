@@ -52,6 +52,7 @@ using namespace cv;
 #endif
 #include <algorithm>
 #include <limits>
+#include <vector>
 #include <string.h>
 
 #ifndef __OPENCV_BUILD
@@ -548,8 +549,11 @@ struct CvCapture_FFMPEG
 
     void init();
 
-    void    seek(int64_t frame_number);
-    void    seek(double sec);
+    bool    seek(int64_t frame_number);
+    bool    seek(double sec);
+    bool    buildFrameIndex();
+    bool    seekWithIndex(int64_t frame_number);
+    bool    seekLegacy(int64_t frame_number);
     bool    slowSeek( int framenumber );
 
     int64_t get_total_frames() const;
@@ -588,6 +592,13 @@ struct CvCapture_FFMPEG
     AVPixelFormat     img_convert_ctx_format;
 
     int64_t frame_number, first_frame_number;
+
+    // Frame number -> presentation timestamp index (in stream time_base units, display order).
+    // Built on demand for seekable files, used for frame-accurate seeking of VFR/CFR videos.
+    std::vector<int64_t> frame_pts;
+    bool frame_index_built;
+    bool frame_index_valid;
+    int64_t frame_index_start_ts;
 
     int    rotation_angle; // valid 0, 90, 180, 270
     double eps_zero;
@@ -654,6 +665,11 @@ void CvCapture_FFMPEG::init()
     av_init_packet(&packet);
     img_convert_ctx = 0;
     img_convert_ctx_format = AV_PIX_FMT_NONE;
+
+    frame_pts.clear();
+    frame_index_built = false;
+    frame_index_valid = false;
+    frame_index_start_ts = 0;
 
     avcodec = 0;
     context = 0;
@@ -2276,6 +2292,9 @@ double CvCapture_FFMPEG::get_fps() const
 
 int64_t CvCapture_FFMPEG::get_total_frames() const
 {
+    if (frame_index_valid)
+        return (int64_t)frame_pts.size();
+
     int64_t nbf = ic->streams[video_stream]->nb_frames;
 
     if (nbf == 0)
@@ -2335,8 +2354,154 @@ void CvCapture_FFMPEG::get_rotation_angle()
 #endif
 }
 
-void CvCapture_FFMPEG::seek(int64_t _frame_number)
+// Build a frame-number -> PTS index by scanning all video packets of a seekable file.
+// Packet timestamps are sorted by PTS to get the display order. This is required for
+// frame-accurate seeking of VFR videos, where frame number and time are not linearly
+// related (see https://github.com/opencv/opencv/issues/9053).
+bool CvCapture_FFMPEG::buildFrameIndex()
 {
+    if (frame_index_built)
+        return frame_index_valid;
+
+    frame_index_built = true;
+    frame_index_valid = false;
+    frame_pts.clear();
+
+    static const bool USE_FRAME_INDEX =
+        cv::utils::getConfigurationParameterBool("OPENCV_FFMPEG_USE_FRAME_INDEX", true);
+    if (!USE_FRAME_INDEX)
+        return false;
+
+    if (!ic || video_stream < 0 || !video_st || rawMode)
+        return false;
+    // Only seekable inputs can be scanned and then restored; live streams are not supported.
+    if (!ic->pb || !(ic->pb->seekable & AVIO_SEEKABLE_NORMAL))
+        return false;
+
+    AVStream* st = ic->streams[video_stream];
+    frame_index_start_ts = (st->start_time != AV_NOPTS_VALUE_) ? st->start_time : 0;
+    if (first_video_dts != AV_NOPTS_VALUE_)
+        frame_index_start_ts = std::min(frame_index_start_ts, first_video_dts);
+
+    if (av_seek_frame(ic, video_stream, frame_index_start_ts, AVSEEK_FLAG_BACKWARD) < 0)
+        return false;
+    if (context)
+        avcodec_flush_buffers(context);
+
+    AVPacket pkt;
+    av_init_packet(&pkt);
+    pkt.data = NULL;
+    pkt.size = 0;
+
+    int64_t first_ts = AV_NOPTS_VALUE_;
+    int64_t missing_ts = 0;
+    int64_t total = 0;
+
+    while (av_read_frame(ic, &pkt) >= 0)
+    {
+        if (pkt.stream_index == video_stream && !(pkt.flags & AV_PKT_FLAG_DISCARD))
+        {
+            int64_t ts = pkt.pts;
+            if (ts == AV_NOPTS_VALUE_)
+            {
+                ts = pkt.dts;
+                missing_ts++;
+            }
+            if (ts != AV_NOPTS_VALUE_)
+            {
+                frame_pts.push_back(ts);
+                if (first_ts == AV_NOPTS_VALUE_)
+                    first_ts = ts;
+            }
+            total++;
+        }
+        av_packet_unref(&pkt);
+    }
+
+    // Restore the demuxer and the decoder to the beginning of the stream.
+    av_seek_frame(ic, video_stream, frame_index_start_ts, AVSEEK_FLAG_BACKWARD);
+    if (context)
+        avcodec_flush_buffers(context);
+    frame_number = 0;
+    picture_pts = AV_NOPTS_VALUE_;
+
+    const size_t valid_count = frame_pts.size();
+    if (valid_count == 0 || total <= 0 || missing_ts * 10 > total)
+        return false;
+
+    std::sort(frame_pts.begin(), frame_pts.end());
+    const size_t unique_count = (size_t)(std::unique(frame_pts.begin(), frame_pts.end()) - frame_pts.begin());
+    frame_pts.resize(unique_count);
+    // Too many duplicate timestamps mean the container does not provide a reliable frame index.
+    if (unique_count * 10 < valid_count * 9)
+        return false;
+
+    if (first_ts != AV_NOPTS_VALUE_ && st->start_time == AV_NOPTS_VALUE_)
+        frame_index_start_ts = first_ts;
+
+    frame_index_valid = true;
+    return true;
+}
+
+bool CvCapture_FFMPEG::seekWithIndex(int64_t _frame_number)
+{
+    CV_Assert(!rawMode);
+    AVStream* st = ic->streams[video_stream];
+    const int64_t total = (int64_t)frame_pts.size();
+
+    if (_frame_number < 0 || _frame_number > total)
+        return false;
+
+    if (_frame_number == 0)
+    {
+        if (av_seek_frame(ic, video_stream, frame_index_start_ts, AVSEEK_FLAG_BACKWARD) < 0)
+            return false;
+        if (context)
+            avcodec_flush_buffers(context);
+        frame_number = 0;
+        picture_pts = AV_NOPTS_VALUE_;
+        return true;
+    }
+
+    const int64_t target_raw = frame_pts[(size_t)(_frame_number - 1)];
+    if (av_seek_frame(ic, video_stream, target_raw, AVSEEK_FLAG_BACKWARD) < 0)
+        return false;
+    if (context)
+        avcodec_flush_buffers(context);
+
+    frame_number = 0;
+    picture_pts = AV_NOPTS_VALUE_;
+
+    bool first_decoded = false;
+    bool found = false;
+    int64_t target_norm = target_raw;
+    while (grabFrame())
+    {
+        if (!first_decoded)
+        {
+            first_decoded = true;
+            // grabFrame() normalizes picture_pts to a zero-based timeline on the first frame;
+            // map the raw target PTS to the same timeline before comparing.
+            target_norm = target_raw + from_avtb(ts_offset_avtb, st->time_base);
+        }
+        if (picture_pts != AV_NOPTS_VALUE_ && picture_pts >= target_norm)
+        {
+            found = true;
+            break;
+        }
+    }
+    if (!found)
+        return false;
+
+    // The next grabFrame()/read() must return frame _frame_number.
+    frame_number = _frame_number;
+    return true;
+}
+
+bool CvCapture_FFMPEG::seekLegacy(int64_t _frame_number)
+{
+    const int64_t requested = _frame_number;
+
     if (!rawMode) {
         CV_Assert(context);
     }
@@ -2418,11 +2583,34 @@ void CvCapture_FFMPEG::seek(int64_t _frame_number)
             break;
         }
     }
+
+    return rawMode || frame_number == requested;
 }
 
-void CvCapture_FFMPEG::seek(double sec)
+bool CvCapture_FFMPEG::seek(int64_t _frame_number)
 {
-    seek((int64_t)(sec * get_fps() + 0.5));
+    if (!rawMode)
+    {
+        CV_Assert(context);
+        if (buildFrameIndex())
+            return seekWithIndex(_frame_number);
+    }
+    return seekLegacy(_frame_number);
+}
+
+bool CvCapture_FFMPEG::seek(double sec)
+{
+    if (!rawMode && buildFrameIndex())
+    {
+        AVStream* st = ic->streams[video_stream];
+        const double time_base = r2d(st->time_base);
+        const int64_t target_raw = frame_index_start_ts + (int64_t)std::floor(sec / time_base + 0.5);
+        std::vector<int64_t>::const_iterator it = std::lower_bound(frame_pts.begin(), frame_pts.end(), target_raw);
+        if (it == frame_pts.end())
+            return seekWithIndex((int64_t)frame_pts.size());
+        return seekWithIndex((int64_t)(it - frame_pts.begin()));
+    }
+    return seek((int64_t)(sec * get_fps() + 0.5));
 }
 
 bool CvCapture_FFMPEG::setProperty( int property_id, double value )
@@ -2432,14 +2620,11 @@ bool CvCapture_FFMPEG::setProperty( int property_id, double value )
     switch( property_id )
     {
     case CAP_PROP_POS_MSEC:
-        seek(value/1000.0);
-        return true;
+        return seek(value/1000.0);
     case CAP_PROP_POS_FRAMES:
-        seek((int64_t)value);
-        return true;
+        return seek((int64_t)value);
     case CAP_PROP_POS_AVI_RATIO:
-        seek((int64_t)(value*ic->duration));
-        return true;
+        return seek((int64_t)(value * get_total_frames()));
     case CAP_PROP_FORMAT:
         if (!convertRGB)
             return false;
