@@ -455,6 +455,8 @@ void cvtColorTwoPlaneYUV2BGRpair( InputArray _ysrc, InputArray _uvsrc, OutputArr
     Size ysz = _ysrc.size(), uvs = _uvsrc.size();
     CV_Assert( dcn == 3 || dcn == 4 );
     CV_Assert( depth == CV_8U );
+    CV_CheckTypeEQ( stype, CV_8UC1, "Y plane must be CV_8UC1" );
+    CV_CheckTypeEQ( _uvsrc.type(), CV_8UC2, "UV plane must be interleaved CV_8UC2" );
     CV_Assert( ysz.width == uvs.width * 2 && ysz.height == uvs.height * 2 );
 
     Mat ysrc = _ysrc.getMat(), uvsrc = _uvsrc.getMat();

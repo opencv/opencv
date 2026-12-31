@@ -3450,6 +3450,20 @@ TEST(ImgProc_cvtColorTwoPlane, y_plane_padding_differs_from_uv_plane_padding_170
     EXPECT_DOUBLE_EQ(cvtest::norm(rgb_reference_mat, rgb_uv_padded_mat, NORM_INF), .0);
 }
 
+TEST(ImgProc_cvtColorTwoPlane, plane_types)
+{
+    Mat y(32, 64, CV_8UC1, Scalar(128)), uv(16, 32, CV_8UC2, Scalar::all(128)), dst;
+    EXPECT_NO_THROW(cvtColorTwoPlane(y, uv, dst, COLOR_YUV2BGR_NV12));
+
+    // same size as a valid UV plane, but half the bytes the kernel reads
+    Mat uv1(16, 32, CV_8UC1, Scalar(128));
+    EXPECT_THROW(cvtColorTwoPlane(y, uv1, dst, COLOR_YUV2BGR_NV12), cv::Exception);
+    EXPECT_THROW(cvtColorTwoPlane(y, uv1, dst, COLOR_YUV2BGR_NV21), cv::Exception);
+
+    Mat y3(32, 64, CV_8UC3, Scalar::all(128));
+    EXPECT_THROW(cvtColorTwoPlane(y3, uv, dst, COLOR_YUV2BGR_NV12), cv::Exception);
+}
+
 TEST(ImgProc_RGB2Lab, NaN_21111)
 {
     const float kNaN = std::numeric_limits<float>::quiet_NaN();
