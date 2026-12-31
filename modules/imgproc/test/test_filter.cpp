@@ -619,6 +619,45 @@ TEST(Imgproc_Laplace, accuracy) { CV_LaplaceTest test; test.safe_run(); }
 
 TEST(Imgproc_PreCornerDetect, accuracy) { CV_PreCornerDetectTest test; test.safe_run(); }
 
+typedef testing::TestWithParam<testing::tuple<int, int, int> > Imgproc_MinEigenVal;
+
+TEST_P(Imgproc_MinEigenVal, accuracy)
+{
+    const int depth = get<0>(GetParam());
+    const int blockSize = get<1>(GetParam());
+    const int border = get<2>(GetParam());
+    Mat src(11, 17, depth), dst;
+    randu(src, 0, depth == CV_8U ? 256 : 1);
+    cornerMinEigenVal(src, dst, blockSize, 3, border);
+    ASSERT_EQ(src.size(), dst.size());
+    ASSERT_EQ(CV_32FC1, dst.type());
+
+    // Normalize the 3x3 Sobel derivatives by the positive kernel sum and window size.
+    const double scale = 1.0 / (4 * blockSize * (depth == CV_8U ? 255 : 1));
+    Mat dx, dy;
+    cvtest::filter2D(src, dx, CV_32F, cvtest::calcSobelKernel2D(1, 0, 3) * scale, Point(1, 1), 0, border);
+    cvtest::filter2D(src, dy, CV_32F, cvtest::calcSobelKernel2D(0, 1, 3) * scale, Point(1, 1), 0, border);
+    const int r = blockSize / 2;
+    Mat paddedX, paddedY;
+    cvtest::copyMakeBorder(dx, paddedX, r, r, r, r, border);
+    cvtest::copyMakeBorder(dy, paddedY, r, r, r, r, border);
+
+    for (int y = 0; y < src.rows; ++y)
+        for (int x = 0; x < src.cols; ++x)
+        {
+            const Rect window(x, y, blockSize, blockSize);
+            const Mat gx = paddedX(window), gy = paddedY(window);
+            const double xy = gx.dot(gy);
+            Vec2d values;
+            ASSERT_TRUE(eigen(Matx22d(gx.dot(gx), xy, xy, gy.dot(gy)), values));
+            EXPECT_NEAR(values[1], dst.at<float>(y, x), 1e-6) << Point(x, y);
+        }
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Imgproc_MinEigenVal,
+                        testing::Combine(testing::Values(CV_8U, CV_32F), testing::Values(3, 5),
+                                         testing::Values(BORDER_REPLICATE, BORDER_REFLECT_101)));
+
 //////////////////////////////////////////////////////////////////////////////////
 typedef std::pair<perf::MatDepth, perf::MatDepth> Imgproc_DepthAndDepth;
 typedef testing::TestWithParam< Imgproc_DepthAndDepth> Imgproc_FilterSupportedFormats;
