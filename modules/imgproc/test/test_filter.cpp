@@ -1969,4 +1969,23 @@ TEST_P(Imgproc_Laplacian_InplaceSmallerDdepth, accuracy)
 
 INSTANTIATE_TEST_CASE_P(/**/, Imgproc_Laplacian_InplaceSmallerDdepth, testing::Values(5, 7));
 
+// large integer kernels must not overflow the 32-bit sum of the 8U -> 16S path
+typedef testing::TestWithParam<int> Imgproc_Sobel_8U16S_LargeKernel;
+
+TEST_P(Imgproc_Sobel_8U16S_LargeKernel, accuracy)
+{
+    const int ksize = GetParam();
+    Mat img(64, 64, CV_8UC1, Scalar(0));
+    img.colRange(32, 64).setTo(255);
+
+    Mat actual, expected32f, expected;
+    Sobel(img, actual, CV_16S, 1, 0, ksize);
+    Sobel(img, expected32f, CV_32F, 1, 0, ksize);
+    expected32f.convertTo(expected, CV_16S);
+
+    EXPECT_EQ(0, cvtest::norm(expected, actual, NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Imgproc_Sobel_8U16S_LargeKernel, testing::Values(13, 15, 17, 31));
+
 }} // namespace
