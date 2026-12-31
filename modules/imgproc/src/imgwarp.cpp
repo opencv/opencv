@@ -2612,6 +2612,32 @@ void warpAffineBlockline(int *adelta, int *bdelta, short* xy, short* alpha, int 
 }
 
 } // hal::
+
+// A float coordinate loses unit steps beyond 2^24. For pure translations
+// remove whole border periods in double before the CPU kernels cast the matrix.
+static void reducePeriodicTranslation(Mat& matrix, Size srcSize, Size dstSize, int interpolation, int borderType)
+{
+    if ((borderType != BORDER_WRAP && borderType != BORDER_REFLECT && borderType != BORDER_REFLECT_101) ||
+        (interpolation != INTER_NEAREST && interpolation != INTER_LINEAR))
+        return;
+
+    double* m = matrix.ptr<double>();
+    if (m[0] != 1 || m[1] != 0 || m[3] != 0 || m[4] != 1 ||
+        (matrix.rows == 3 && (m[6] != 0 || m[7] != 0 || m[8] != 1)))
+        return;
+
+    const auto reduce = [borderType](double& shift, int length, int extent)
+    {
+        if (std::abs(shift) + extent <= (1 << 24) || !std::isfinite(shift))
+            return;
+        // Use an even period for WRAP too, preserving nearest-even rounding at half pixels.
+        const int span = borderType == BORDER_REFLECT_101 ? std::max(1, length - 1) : length;
+        shift = std::remainder(shift, 2.0 * span);
+    };
+    reduce(m[2], srcSize.width, dstSize.width);
+    reduce(m[5], srcSize.height, dstSize.height);
+}
+
 } // cv::
 
 
@@ -2677,6 +2703,7 @@ void cv::warpAffine( InputArray _src, OutputArray _dst,
     if (dst.data == src.data)
         src = src.clone();
 
+    reducePeriodicTranslation(matM, src.size(), dst.size(), interpolation, borderType);
     if (genericWarp(src, matM, Mat(), Mat(), dst, interpolation, borderType, borderValue, false)) {
         return;
     }
@@ -3238,6 +3265,7 @@ void cv::warpPerspective( InputArray _src, OutputArray _dst, InputArray _M0,
     if( !(flags & WARP_INVERSE_MAP) )
         invert(matM, matM);
 
+    reducePeriodicTranslation(matM, src.size(), dst.size(), interpolation, borderType);
     if (genericWarp(src, matM, Mat(), Mat(), dst, interpolation, borderType, borderValue, false)) {
         return;
     }
