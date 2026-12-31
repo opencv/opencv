@@ -992,6 +992,47 @@ TEST(Imgproc_Sobel, borderTypes)
     EXPECT_DOUBLE_EQ(0.0, cvtest::norm(expected_dst, dst, NORM_INF));
 }
 
+TEST(Imgproc_MorphologyEx, accuracy)
+{
+    const Point anchor(-1, -1);
+    for (int type : {CV_8UC1, CV_8UC3, CV_32FC1})
+    {
+        Mat src(13, 19, type);
+        randu(src, type == CV_32FC1 ? -128 : 0, 256);
+
+        for (int shape : {MORPH_RECT, MORPH_CROSS})
+        {
+            const Mat kernel = getStructuringElement(shape, Size(5, 3));
+            for (int border : {BORDER_REPLICATE, BORDER_REFLECT_101})
+            {
+                Mat eroded, dilated, opened, closed;
+                cvtest::erode(src, eroded, kernel, anchor, border);
+                cvtest::dilate(src, dilated, kernel, anchor, border);
+                cvtest::dilate(eroded, opened, kernel, anchor, border);
+                cvtest::erode(dilated, closed, kernel, anchor, border);
+
+                auto check = [&](int op, const Mat& expected)
+                {
+                    SCOPED_TRACE(testing::Message() << "type=" << typeToString(type)
+                                 << " shape=" << shape << " border=" << border << " op=" << op);
+                    Mat actual;
+                    cv::morphologyEx(src, actual, op, kernel, anchor, 1, border);
+                    EXPECT_MAT_NEAR(expected, actual, 0);
+
+                    Mat inplace = src.clone();
+                    cv::morphologyEx(inplace, inplace, op, kernel, anchor, 1, border);
+                    EXPECT_MAT_NEAR(expected, inplace, 0);
+                };
+                check(MORPH_OPEN, opened);
+                check(MORPH_CLOSE, closed);
+                check(MORPH_GRADIENT, dilated - eroded);
+                check(MORPH_TOPHAT, src - opened);
+                check(MORPH_BLACKHAT, closed - src);
+            }
+        }
+    }
+}
+
 TEST(Imgproc_MorphEx, hitmiss_regression_8957)
 {
     Mat_<uchar> src({3, 3}, {0, 255, 0,
