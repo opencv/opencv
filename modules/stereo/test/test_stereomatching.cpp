@@ -811,6 +811,33 @@ protected:
 
 TEST(Calib3d_StereoBM, regression) { CV_StereoBMTest test; test.safe_run(); }
 
+typedef testing::TestWithParam<int> Calib3d_StereoBM_NormalizedResponse;
+
+TEST_P(Calib3d_StereoBM_NormalizedResponse, largePreFilterSize)
+{
+    const int shift = 8;
+    Mat texture(256, 256 + shift, CV_8UC1);
+    RNG rng(42);
+    rng.fill(texture, RNG::UNIFORM, 0, 256);
+    Mat left = texture.colRange(0, 256), right = texture.colRange(shift, texture.cols);
+
+    Ptr<StereoBM> bm = StereoBM::create(32, 15);
+    bm->setPreFilterType(StereoBM::PREFILTER_NORMALIZED_RESPONSE);
+    bm->setPreFilterSize(GetParam());
+    Mat disparity;
+    bm->compute(left, right, disparity);
+
+    const Rect image(Point(), left.size());
+    const Rect roi = getValidDisparityROI(image, image, 0, 32, 15);
+    const int expected = shift * StereoMatcher::DISP_SCALE;
+    Mat matches;
+    inRange(disparity(roi), Scalar::all(expected - 2), Scalar::all(expected + 2), matches);
+    EXPECT_GT(countNonZero(matches), 9 * roi.area() / 10);
+}
+
+INSTANTIATE_TEST_CASE_P(/*nothing*/, Calib3d_StereoBM_NormalizedResponse,
+                        testing::Values(89, 91, 255));
+
 /* < preFilter, < preFilterCap, SADWindowSize > >*/
 typedef tuple < int, tuple < int, int > > BufferBM_Params_t;
 

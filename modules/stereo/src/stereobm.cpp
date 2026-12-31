@@ -101,6 +101,26 @@ struct StereoBMParams
     }
 };
 
+static void getPrefilterNormScales(int winsize, int& scale_g, int& scale_s)
+{
+    const int area = winsize * winsize;
+    scale_g = area / 8;
+    scale_s = (1024 + scale_g) / (2 * scale_g);
+    if (scale_s != 0)
+    {
+        // Preserve the original Q10 response exactly when converting to Q20.
+        scale_s <<= 10;
+        scale_g *= scale_s;
+    }
+    else
+    {
+        // For windows of 91 and larger, Q10 rounds the window weight to zero.
+        scale_s = ((4 << 20) + area / 2) / area;
+        // Round up the local weight so a constant image gives zero after the shift.
+        scale_g = (area * scale_s + 7) / 8;
+    }
+}
+
 #ifdef HAVE_OPENCL
 static bool ocl_prefilter_norm(InputArray _input, OutputArray _output, int winsize, int prefilterCap)
 {
@@ -108,8 +128,8 @@ static bool ocl_prefilter_norm(InputArray _input, OutputArray _output, int winsi
     if(k.empty())
         return false;
 
-    int scale_g = winsize*winsize/8, scale_s = (1024 + scale_g)/(scale_g*2);
-    scale_g *= scale_s;
+    int scale_g, scale_s;
+    getPrefilterNormScales(winsize, scale_g, scale_s);
 
     UMat input = _input.getUMat(), output;
     _output.create(input.size(), input.type());
@@ -128,14 +148,13 @@ static void prefilterNorm( const Mat& src, Mat& dst, int winsize, int ftzero, in
 {
     int x, y, wsz2 = winsize/2;
     int* vsum = buf + (wsz2 + 1);
-    int scale_g = winsize*winsize/8, scale_s = (1024 + scale_g)/(scale_g*2);
+    int scale_g, scale_s;
+    getPrefilterNormScales(winsize, scale_g, scale_s);
     const int OFS = 256*5, TABSZ = OFS*2 + 256;
     uchar tab[TABSZ];
     const uchar* sptr = src.ptr();
     int srcstep = (int)src.step;
     Size size = src.size();
-
-    scale_g *= scale_s;
 
     for( x = 0; x < TABSZ; x++ )
         tab[x] = (uchar)(x - OFS < -ftzero ? 0 : x - OFS > ftzero ? ftzero*2 : x - OFS + ftzero);
@@ -171,18 +190,18 @@ static void prefilterNorm( const Mat& src, Mat& dst, int winsize, int ftzero, in
         for( x = 1; x <= wsz2; x++ )
             sum += vsum[x];
 
-        int val = ((curr[0]*5 + curr[1] + prev[0] + next[0])*scale_g - sum*scale_s) >> 10;
+        int val = ((curr[0]*5 + curr[1] + prev[0] + next[0])*scale_g - sum*scale_s) >> 20;
         dptr[0] = tab[val + OFS];
 
         for( x = 1; x < size.width-1; x++ )
         {
             sum += vsum[x+wsz2] - vsum[x-wsz2-1];
-            val = ((curr[x]*4 + curr[x-1] + curr[x+1] + prev[x] + next[x])*scale_g - sum*scale_s) >> 10;
+            val = ((curr[x]*4 + curr[x-1] + curr[x+1] + prev[x] + next[x])*scale_g - sum*scale_s) >> 20;
             dptr[x] = tab[val + OFS];
         }
 
         sum += vsum[x+wsz2] - vsum[x-wsz2-1];
-        val = ((curr[x]*5 + curr[x-1] + prev[x] + next[x])*scale_g - sum*scale_s) >> 10;
+        val = ((curr[x]*5 + curr[x-1] + prev[x] + next[x])*scale_g - sum*scale_s) >> 20;
         dptr[x] = tab[val + OFS];
     }
 }

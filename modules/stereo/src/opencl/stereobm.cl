@@ -300,7 +300,7 @@ __kernel void prefilter_norm(__global unsigned char *input, __global unsigned ch
             for(int j = -WSZ2; j < WSZ2+1; j++)
                 cov2 += input[clamp(y+i, 0, rows-1) * cols + clamp(x+j, 0, cols-1)];
 
-        int res = (cov1*scale_g - cov2*scale_s)>>10;
+        int res = (cov1*scale_g - cov2*scale_s) >> 20;
         res = clamp(res, -prefilterCap, prefilterCap) + prefilterCap;
         output[y * cols + x] = res;
     }
