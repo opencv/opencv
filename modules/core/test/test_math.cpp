@@ -3492,6 +3492,42 @@ TEST_P(Core_Invert_Large, nonsymmetric)
 
 INSTANTIATE_TEST_CASE_P(/*nothing*/, Core_Invert_Large, testing::Values(CV_32F, CV_64F));
 
+typedef testing::TestWithParam<cvtest::MatDepth> Core_Invert_SVD;
+
+TEST_P(Core_Invert_SVD, inverse_condition_number)
+{
+    const int depth = GetParam();
+    const double eps = depth == CV_32F ? 1e-6 : 1e-12;
+
+    const Mat inputs[] = {
+        Mat_<double>({2, 5}, {0., 4., 0., 0., 0., 0., 0., 0., 2., 0.}), // singular values 4, 2
+        Mat_<double>({2, 5}, {3., 0., 0., 0., 0., 4., 0., 0., 0., 0.}), // singular values 5, 0
+        Mat_<double>({1, 3}, {1., 2., 2.})                              // singular value 3
+    };
+    const double expected[] = { 0.5, 0., 1. };
+    for (int i = 0; i < 3; i++)
+    {
+        SCOPED_TRACE(i);
+        Mat wide, tall, inv;
+        inputs[i].convertTo(wide, depth);
+        cv::transpose(wide, tall);
+        EXPECT_NEAR(expected[i], invert(wide, inv, DECOMP_SVD), eps);
+        EXPECT_NEAR(expected[i], invert(tall, inv, DECOMP_SVD), eps);
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(/*nothing*/, Core_Invert_SVD, testing::Values(CV_32F, CV_64F));
+
+TEST(Core_Invert, wide_matx_svd)
+{
+    const Matx23d A(1, 0, 0,
+                    0, 2, 0);
+    bool ok = false;
+    const Matx32d iA = A.inv(DECOMP_SVD, &ok);
+    EXPECT_TRUE(ok);
+    EXPECT_LE(cvtest::norm(A*iA, Matx22d::eye(), NORM_INF), 1e-12);
+}
+
 TEST(Core_Solve, regression_11888)
 {
     cv::Matx<float, 3, 2> A(

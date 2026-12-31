@@ -566,9 +566,9 @@ double invert( InputArray _src, OutputArray _dst, int method )
         SVD::backSubst(w, u, vt, Mat(), _dst);
         return type == CV_32F ?
             (w.ptr<float>()[0] >= FLT_EPSILON ?
-             w.ptr<float>()[n-1]/w.ptr<float>()[0] : 0) :
+             w.ptr<float>()[nm-1]/w.ptr<float>()[0] : 0) :
             (w.ptr<double>()[0] >= DBL_EPSILON ?
-             w.ptr<double>()[n-1]/w.ptr<double>()[0] : 0);
+             w.ptr<double>()[nm-1]/w.ptr<double>()[0] : 0);
     }
 
     CV_Assert( m == n );
