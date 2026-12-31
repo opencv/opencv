@@ -1581,6 +1581,23 @@ OCL_TEST_P(InRange, Scalar)
     }
 }
 
+OCL_TEST(InRange, NaNInSourceOrBounds)
+{
+    const float qnan = std::numeric_limits<float>::quiet_NaN();
+    Mat src = Mat_<float>({1, 6}, {0, qnan, 1, 1, 2, 3});
+    Mat low = Mat_<float>({1, 6}, {0, 0, qnan, 0, 0, 0});
+    Mat high = Mat_<float>({1, 6}, {2, 2, 2, qnan, 2, 2});
+    UMat usrc = src.getUMat(ACCESS_READ), dst;
+
+    OCL_ON(cv::inRange(usrc, low.getUMat(ACCESS_READ), high.getUMat(ACCESS_READ), dst));
+    Mat expected = Mat_<uchar>({1, 6}, {255, 0, 0, 0, 255, 0});
+    EXPECT_MAT_NEAR(expected, dst, 0);
+
+    OCL_ON(cv::inRange(usrc, Scalar(0), Scalar(2), dst));
+    expected = Mat_<uchar>({1, 6}, {255, 0, 255, 255, 255, 0});
+    EXPECT_MAT_NEAR(expected, dst, 0);
+}
+
 //////////////////////////////// ConvertScaleAbs ////////////////////////////////////////////////
 
 PARAM_TEST_CASE(ConvertScaleAbs, MatDepth, Channels, bool)

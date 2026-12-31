@@ -107,7 +107,7 @@ __kernel void inrange(__global const uchar * src1ptr, int src1_step, int src1_of
                 dst[px] = 255;
 
                 for (int c = 0; c < CN; ++c)
-                    if (src2[c] > src1[c] || src3[c] < src1[c])
+                    if (!(src2[c] <= src1[c] && src1[c] <= src3[c]))
                     {
                         dst[px] = 0;
                         break;
