@@ -1316,6 +1316,33 @@ TEST(Core_Reduce, wide_sum_of_8bit_input)
     }
 }
 
+typedef testing::TestWithParam<testing::tuple<int, int, int, int> > Core_ReduceWideSum16;
+
+TEST_P(Core_ReduceWideSum16, float_output)
+{
+    const int depth = get<0>(GetParam());
+    const int dim = get<1>(GetParam());
+    const int n = get<2>(GetParam());
+    const int value = get<3>(GetParam());
+    // Leave a scalar tail after the vectorized columns when reducing rows.
+    const Mat src(dim == 0 ? n : 1, dim == 0 ? 33 : n, depth, Scalar(value));
+    Mat dst;
+    cv::reduce(src, dst, dim, REDUCE_SUM, CV_32F);
+    ASSERT_EQ(CV_32F, dst.type());
+    const float sum = static_cast<float>(static_cast<double>(n) * value);
+    EXPECT_EQ(0, countNonZero(dst != sum));
+    cv::reduce(src, dst, dim, REDUCE_AVG, CV_32F);
+    ASSERT_EQ(CV_32F, dst.type());
+    EXPECT_EQ(0, countNonZero(dst != value));
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_ReduceWideSum16, testing::Values(
+    testing::make_tuple(CV_16U, 0, 32769, 65535),
+    testing::make_tuple(CV_16U, 1, 65544, 65535),
+    testing::make_tuple(CV_16S, 0, 65539, 32767),
+    testing::make_tuple(CV_16S, 0, 65537, -32768),
+    testing::make_tuple(CV_16S, 1, 65544, -32768)));
+
 TEST(Core_Reduce, int8_signed_extremes)
 {
     for (int dim = 0; dim <= 1; dim++)
