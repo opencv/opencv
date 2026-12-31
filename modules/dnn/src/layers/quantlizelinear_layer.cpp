@@ -123,7 +123,24 @@ static void quantizeLinear(const _InpTp* inp_, const _ScaleTp* scale_,
             _OutTp* out = out_ + block_ofs;
 
             // [TODO] vectorize using intrinsics
-            if (slice_size > 1) {
+
+            if (slice_size > 1 && block_size > 0) {
+                for (int k = 0; k < delta; k++) {
+                    int rows = std::min(block_size, sz_a - (block_idx + k)*block_size);
+                    for (int b = 0; b < rows; b++) {
+                        for (int64_t j = 0; j < slice_size; j++) {
+                            float scval = (float)sc[j];
+                            _OutTp zpval = zp ? zp[j] : (_OutTp)0;
+                            out[j] = saturate_cast<_OutTp>(cvRound((float)inp[j] / scval) + (int)zpval);
+                        }
+                        inp += slice_size;
+                        out += slice_size;
+                    }
+                    sc += scale_step;
+                    if (zp) zp += zp_step;
+                }
+
+            }else if (slice_size > 1 ) {
                 for (int k = 0; k < delta; k++, inp += slice_size, out += slice_size,
                                                 sc += scale_step, zp += zp_step) {
                     float scval = (float)(*sc);
