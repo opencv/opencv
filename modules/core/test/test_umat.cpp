@@ -588,6 +588,117 @@ TEST_P(UMatTestSizeOperations, copySize)
 
 INSTANTIATE_TEST_CASE_P(UMat, UMatTestSizeOperations, Combine(OCL_ALL_DEPTHS, OCL_ALL_CHANNELS, UMAT_TEST_SIZES, Bool() ));
 
+TEST(UMat, create_and_fit_size_bounds)
+{
+    const int negSizes[][2] = { {-1, 4}, {4, -1}, {-1, 0} };
+    for (size_t i = 0; i < sizeof(negSizes) / sizeof(negSizes[0]); ++i)
+    {
+        UMat u;
+        EXPECT_THROW(u.create(2, negSizes[i], CV_8UC1), cv::Exception);
+        EXPECT_THROW(UMat tmp(2, negSizes[i], CV_8UC1), cv::Exception);
+    }
+
+    const int wrap1[] = { 1119412321, 998724481, 33, 1 };
+    const int leadingZeroOverflow[] = { 0, 1119412321, 998724481, 33 };
+    const int exactSizeMax[] = { 65535, 65537, 641, 6700417 };
+    UMat u;
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(u.create(4, wrap1, CV_8UC1), "The total matrix size does not fit");
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(u.create(1 << 30, 1 << 30, CV_64FC2), "The total matrix size does not fit");
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(u.create(4, leadingZeroOverflow, CV_8UC1), "The total matrix size does not fit");
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(u.create(4, exactSizeMax, CV_8UC1), "The total matrix size does not fit");
+
+    // UMat::fit rejects overflow, negative sizes, rank above MAX_DIMS, and null sizes without mutating state.
+    UMat fitU(4, 4, CV_32FC1, Scalar(3.f));
+    int tooManyDims[MatShape::MAX_DIMS + 1];
+    for (int i = 0; i <= MatShape::MAX_DIMS; ++i)
+        tooManyDims[i] = 1;
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(fitU.fit(4, wrap1, CV_8UC1), "The total matrix size does not fit");
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(fitU.fit(4, leadingZeroOverflow, CV_8UC1), "The total matrix size does not fit");
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(fitU.fit(4, exactSizeMax, CV_8UC1), "The total matrix size does not fit");
+    EXPECT_THROW(fitU.fit(2, negSizes[0], CV_8UC1), cv::Exception);
+    EXPECT_THROW(fitU.fit(2, negSizes[2], CV_8UC1), cv::Exception);
+    EXPECT_THROW(fitU.fit(MatShape::MAX_DIMS + 1, tooManyDims, CV_8UC1), cv::Exception);
+    EXPECT_THROW(fitU.fit(2, (const int*)nullptr, CV_8UC1), cv::Exception);
+    EXPECT_EQ(2, fitU.dims);
+    EXPECT_EQ(4, fitU.rows);
+    EXPECT_EQ(4, fitU.cols);
+    EXPECT_EQ(CV_32FC1, fitU.type());
+
+    // UMat::fit preserves negative-rank empty sentinel (including INT_MIN) and 0-D scalar rank.
+    EXPECT_NO_THROW(fitU.fit(std::numeric_limits<int>::min(), nullptr, CV_8UC1));
+    EXPECT_EQ(1, fitU.dims);
+    EXPECT_EQ(CV_8UC1, fitU.type());
+    EXPECT_TRUE(fitU.empty());
+    EXPECT_EQ((size_t)0, fitU.total());
+    EXPECT_NO_THROW(fitU.fit(-1, nullptr, CV_16UC1));
+    EXPECT_EQ(1, fitU.dims);
+    EXPECT_EQ(CV_16UC1, fitU.type());
+    EXPECT_TRUE(fitU.empty());
+    EXPECT_NO_THROW(fitU.fit(0, nullptr, CV_32FC1));
+    EXPECT_EQ(0, fitU.dims);
+    EXPECT_EQ(CV_32FC1, fitU.type());
+    EXPECT_EQ((size_t)1, fitU.total());
+
+    // Mat::getUMat rejects overflowing custom allocator steps and cumulative span inside setSize(UMat&).
+    struct OverflowStepAllocator CV_FINAL : public MatAllocator
+    {
+        bool spanMode;
+        explicit OverflowStepAllocator(bool span) : spanMode(span) {}
+        UMatData* allocate(int dims, const int* sizes, int type, void* data0, size_t* step,
+                           AccessFlag flags, UMatUsageFlags usageFlags) const CV_OVERRIDE
+        {
+            UMatData* d = Mat::getStdAllocator()->allocate(dims, sizes, type, data0, step, flags, usageFlags);
+            const size_t maxSz = static_cast<size_t>(std::numeric_limits<ptrdiff_t>::max());
+            if (data0 && step)
+            {
+                if (!spanMode && dims == 2)
+                    step[0] = maxSz / 2 + 1;
+                else if (spanMode && dims == 3)
+                {
+                    step[0] = maxSz / 2;
+                    step[1] = maxSz / 2;
+                }
+            }
+            return d;
+        }
+        bool allocate(UMatData* d, AccessFlag flags, UMatUsageFlags usageFlags) const CV_OVERRIDE
+        {
+            return Mat::getStdAllocator()->allocate(d, flags, usageFlags);
+        }
+        void deallocate(UMatData* d) const CV_OVERRIDE
+        {
+            Mat::getStdAllocator()->deallocate(d);
+        }
+    };
+    OverflowStepAllocator badMulAlloc(false);
+    Mat host(2, 2, CV_8UC1, Scalar(1));
+    host.allocator = &badMulAlloc;
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(host.getUMat(ACCESS_READ), "The total matrix size does not fit");
+    ASSERT_NE((UMatData*)nullptr, host.u);
+    EXPECT_EQ(1, host.u->refcount);
+    EXPECT_EQ(0, host.u->urefcount);
+
+    OverflowStepAllocator badSpanAlloc(true);
+    const int sz3d[] = { 2, 2, 2 };
+    Mat host3d(3, sz3d, CV_8UC1, Scalar(1));
+    host3d.allocator = &badSpanAlloc;
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(host3d.getUMat(ACCESS_READ), "The total matrix size does not fit");
+    ASSERT_NE((UMatData*)nullptr, host3d.u);
+    EXPECT_EQ(1, host3d.u->refcount);
+    EXPECT_EQ(0, host3d.u->urefcount);
+
+    // Valid controls still succeed.
+    EXPECT_NO_THROW(fitU.fit(std::vector<int>{ 2, 3 }, CV_32FC1));
+    EXPECT_EQ(2, fitU.rows);
+    EXPECT_EQ(3, fitU.cols);
+    const int validZero[] = { 0, 4 };
+    EXPECT_NO_THROW(u.create(2, validZero, CV_8UC1));
+    EXPECT_TRUE(u.empty());
+    EXPECT_NO_THROW(u.create(0, nullptr, CV_32FC1));
+    EXPECT_EQ(0, u.dims);
+    EXPECT_EQ((size_t)1, u.total());
+}
+
 ///////////////////////////////////////////////////////////////// UMat operations ////////////////////////////////////////////////////////////////////////////
 
 PARAM_TEST_CASE(UMatTestUMatOperations, int, int, Size, bool)

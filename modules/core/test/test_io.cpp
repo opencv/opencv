@@ -1110,6 +1110,74 @@ TEST(Core_InputOutput, filestorage_matrix_dt_too_long)
     EXPECT_ANY_THROW(fs["m"] >> m);
 }
 
+TEST(Core_InputOutput, filestorage_matrix_size_overflow)
+{
+    // Declared dimensions whose byte-size product wraps size_t used to bypass
+    // allocation limits, allowing either a 0-byte allocation (UBSan pointer
+    // overflow in finalizeHdr) or a 1-byte allocation that escaped cv::read()
+    // and read past the buffer in cv::write().
+    const char* wrap1Docs[] = {
+        "{\"m\":{\"type_id\":\"opencv-nd-matrix\",\"sizes\":[1119412321,998724481,33,1],\"dt\":\"u\",\"data\":[0]}}",
+        "{\"m\":{\"type_id\":\"opencv-nd-matrix\",\"sizes\":\"$base64$aSAgICAgICAgICAgICAgICAgICAgICAgYeC4QoFThzshAAAAAQAAAA==\",\"dt\":\"u\",\"data\":[0]}}",
+        "{\"m\":{\"type_id\":\"opencv-nd-matrix\",\"sizes\":[33,1119412321,998724481,1],\"dt\":\"u\",\"data\":[0]}}",
+        "%YAML:1.0\n---\nm: !!opencv-nd-matrix\n   sizes: [ 1119412321, 998724481, 33, 1 ]\n   dt: u\n   data: [ 0 ]\n",
+        "<?xml version=\"1.0\"?>\n<opencv_storage>\n<m type_id=\"opencv-nd-matrix\">\n  <sizes>1119412321 998724481 33 1</sizes>\n  <dt>u</dt>\n  <data>0</data>\n</m>\n</opencv_storage>\n"
+    };
+    for (size_t i = 0; i < sizeof(wrap1Docs) / sizeof(wrap1Docs[0]); ++i)
+    {
+        SCOPED_TRACE(i);
+        auto loadAndWrite = [&]() {
+            FileStorage fs(wrap1Docs[i], FileStorage::READ | FileStorage::MEMORY);
+            Mat m;
+            fs["m"] >> m;
+            FileStorage out(".yml", FileStorage::WRITE | FileStorage::MEMORY);
+            out << "m" << m;
+        };
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(loadAndWrite(), "The total matrix size does not fit");
+    }
+
+    const char* wrapOtherDocs[] = {
+        "{\"m\":{\"type_id\":\"opencv-nd-matrix\",\"sizes\":[538976288,139296,131072,65536,131072],\"dt\":\"4d\",\"data\":[0]}}",
+        "{\"m\":{\"type_id\":\"opencv-nd-matrix\",\"sizes\":[65536,65536,65536,65536],\"dt\":\"u\",\"data\":[]}}",
+        "{\"m\":{\"type_id\":\"opencv-nd-matrix\",\"sizes\":[0,1119412321,998724481,33],\"dt\":\"u\",\"data\":[]}}",
+        "{\"m\":{\"type_id\":\"opencv-nd-matrix\",\"sizes\":[65535,65537,641,6700417],\"dt\":\"u\",\"data\":[0]}}",
+        "{\"m\":{\"type_id\":\"opencv-matrix\",\"rows\":1073741824,\"cols\":1073741824,\"dt\":\"2d\",\"data\":[0]}}"
+    };
+    for (size_t i = 0; i < sizeof(wrapOtherDocs) / sizeof(wrapOtherDocs[0]); ++i)
+    {
+        SCOPED_TRACE(i);
+        FileStorage fs(wrapOtherDocs[i], FileStorage::READ | FileStorage::MEMORY);
+        Mat m;
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(fs["m"] >> m, "The total matrix size does not fit");
+    }
+
+    // Valid 2D and N-D matrices still round-trip across JSON, YAML, and XML.
+    const int ndSizes[] = { 2, 3, 4 };
+    Mat srcNd(3, ndSizes, CV_8UC1);
+    Mat src2d(3, 4, CV_64FC2);
+    for (size_t i = 0; i < srcNd.total(); ++i)
+        srcNd.data[i] = (uchar)(i * 7 + 3);
+    for (size_t i = 0; i < src2d.total() * 2; ++i)
+        src2d.ptr<double>()[i] = (double)i * 0.5;
+
+    for (const char* ext : { ".json", ".yml", ".xml" })
+    {
+        SCOPED_TRACE(ext);
+        FileStorage wr(ext, FileStorage::WRITE | FileStorage::MEMORY);
+        wr << "nd" << srcNd << "m2" << src2d;
+        FileStorage rd(wr.releaseAndGetString(), FileStorage::READ | FileStorage::MEMORY);
+        Mat dstNd, dst2d;
+        ASSERT_NO_THROW(rd["nd"] >> dstNd);
+        ASSERT_NO_THROW(rd["m2"] >> dst2d);
+        EXPECT_EQ(srcNd.shape(), dstNd.shape());
+        EXPECT_EQ(srcNd.type(), dstNd.type());
+        EXPECT_EQ(0., cvtest::norm(srcNd, dstNd, NORM_INF));
+        EXPECT_EQ(src2d.shape(), dst2d.shape());
+        EXPECT_EQ(src2d.type(), dst2d.type());
+        EXPECT_EQ(0., cvtest::norm(src2d, dst2d, NORM_INF));
+    }
+}
+
 TEST(Core_InputOutput, filestorage_base64_valid_call)
 {
     const ::testing::TestInfo* const test_info = ::testing::UnitTest::GetInstance()->current_test_info();
