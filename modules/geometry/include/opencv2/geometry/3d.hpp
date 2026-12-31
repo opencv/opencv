@@ -1301,8 +1301,9 @@ CV_EXPORTS_W void convertPointsToHomogeneous( InputArray src, OutputArray dst, i
     If it's -1, then it's set automatically to CV_32F or CV_64F, depending on the input depth.
 
 The function converts points homogeneous to Euclidean space using perspective projection. That is,
-each point (x1, x2, ... x(n-1), xn) is converted to (x1/xn, x2/xn, ..., x(n-1)/xn). When xn=0, the
-output point coordinates will be (0,0,0,...).
+each point (x1, x2, ... x(n-1), xn) is converted to (x1/xn, x2/xn, ..., x(n-1)/xn). When xn=0 (a point
+at infinity), the division is skipped and the output point coordinates will be (x1, x2, ..., x(n-1)).
+For floating-point input, xn is treated as zero when its absolute value does not exceed FLT_EPSILON.
  */
 CV_EXPORTS_W void convertPointsFromHomogeneous( InputArray src, OutputArray dst, int dtype=-1 );
 
