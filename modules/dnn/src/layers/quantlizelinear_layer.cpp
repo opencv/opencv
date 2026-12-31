@@ -123,16 +123,19 @@ static void quantizeLinear(const _InpTp* inp_, const _ScaleTp* scale_,
             _OutTp* out = out_ + block_ofs;
 
             // [TODO] vectorize using intrinsics
-            if (slice_size > 1) {
-                for (int k = 0; k < delta; k++, inp += slice_size, out += slice_size,
-                                                sc += scale_step, zp += zp_step) {
-                    float scval = (float)(*sc);
-                    _OutTp zpval = zp ? *zp : (_InpTp)0;
-
-                    for (int64_t j = 0; j < slice_size; j++)
-                        out[j] = saturate_cast<_OutTp>(cvRound((float)inp[j] / scval) + (int)zpval);
+            if (slice_size > 1 && block_size > 0) {
+                // Each block covers up to block_size rows along the axis. Scales and
+                // zero points vary along the trailing dims and are shared by those rows.
+                for (int k = 0; k < delta; k++, sc += scale_step, zp += zp_step) {
+                    int rows = std::min(block_size, sz_a - (block_idx + k)*block_size);
+                    for (int b = 0; b < rows; b++, inp += slice_size, out += slice_size) {
+                        for (int64_t j = 0; j < slice_size; j++) {
+                            int zpval = zp ? (int)zp[j] : 0;
+                            out[j] = saturate_cast<_OutTp>(cvRound((float)inp[j] / (float)sc[j]) + zpval);
+                        }
+                    }
                 }
-            } else if (block_size > 0 ) {
+            } else if (slice_size > 1) { else if (block_size > 0 ) {
                 int bsz = block_size;
                 for (int k = 0; k < delta; k++, inp += bsz, out += bsz) {
                     bsz = std::min(bsz, sz_a - (block_idx + k)*block_size);

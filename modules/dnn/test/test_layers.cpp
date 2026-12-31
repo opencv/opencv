@@ -258,6 +258,75 @@ static Mat runQuantizeLinear(LayerParams& lp, std::vector<Mat>& inputs)
     return outputs[0];
 }
 
+// Blocked mode with the quantized axis not innermost: scales vary along the trailing dim.
+TEST(Layer_Test_QuantizeLinear, blocked_non_innermost_axis)
+{
+    float xData[] = {10, 20, 30, 40, 50, 60, 70, 80};
+    float scaleData[] = {1, 2, 5, 10};
+    uchar expectedData[] = {10, 10, 30, 20, 10, 6, 14, 8};
+    Mat x(4, 2, CV_32F, xData), scale(2, 2, CV_32F, scaleData);
+    Mat expected(4, 2, CV_8U, expectedData);
+
+    for (bool withZeroPoint : {false, true})
+    {
+        LayerParams lp;
+        lp.set("axis", 0);
+        lp.set("block_size", 2);
+        std::vector<Mat> inputs{x, scale};
+        if (withZeroPoint)
+            inputs.push_back(Mat::zeros(2, 2, CV_8U));
+        Mat out = runQuantizeLinear(lp, inputs);
+        EXPECT_EQ(0, cvtest::norm(expected, out, NORM_INF)) << "zero_point=" << withZeroPoint;
+    }
+}
+
+// Partial tail block, higher-rank input, non-zero zero points, saturation and threading.
+TEST(Layer_Test_QuantizeLinear, blocked_partial_block_nd)
+{
+    const int blockSize = 2;
+    const int threads = getNumThreads();
+    for (int axis : {0, 1, 2})
+    for (int type : {CV_8U, CV_8S})
+    for (int nthreads : {1, 4})
+    {
+        SCOPED_TRACE(cv::format("axis=%d type=%d threads=%d", axis, type, nthreads));
+        std::vector<int> shape{3, 5, 3};
+        std::vector<int> paramShape = shape;
+        paramShape[axis] = (shape[axis] + blockSize - 1) / blockSize;
+
+        Mat x(shape, CV_32F), scale(paramShape, CV_32F), zp(paramShape, type);
+        for (int i = 0; i < (int)x.total(); i++)
+            x.ptr<float>()[i] = 17.f * i - 300.f;
+        for (int i = 0; i < (int)scale.total(); i++)
+        {
+            scale.ptr<float>()[i] = 1.f + i % 4;
+            zp.ptr()[i] = (uchar)(i % 7);
+        }
+
+        LayerParams lp;
+        lp.set("axis", axis);
+        lp.set("block_size", blockSize);
+        std::vector<Mat> inputs{x, scale, zp};
+        setNumThreads(nthreads);
+        Mat out = runQuantizeLinear(lp, inputs);
+        setNumThreads(threads);
+
+        ASSERT_EQ(type, out.type());
+        for (int i0 = 0; i0 < shape[0]; i0++)
+        for (int i1 = 0; i1 < shape[1]; i1++)
+        for (int i2 = 0; i2 < shape[2]; i2++)
+        {
+            int idx[] = {i0, i1, i2};
+            int pidx[] = {i0, i1, i2};
+            pidx[axis] /= blockSize;
+            int q = cvRound(x.at<float>(idx) / scale.at<float>(pidx));
+            int expected = type == CV_8U ? (int)saturate_cast<uchar>(q + zp.at<uchar>(pidx))
+                                         : (int)saturate_cast<schar>(q + zp.at<schar>(pidx));
+            int actual = type == CV_8U ? (int)out.at<uchar>(idx) : (int)out.at<schar>(idx);
+            ASSERT_EQ(expected, actual) << i0 << "," << i1 << "," << i2;
+        }
+    }
+}
 // Per-tensor INT4/UINT4 output has to saturate to the 4-bit range on every path,
 // including the x86 AVX2 per-tensor one, so the input is long enough for its
 // 8-lane loop and its scalar tail.
