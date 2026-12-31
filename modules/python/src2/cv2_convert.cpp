@@ -68,6 +68,65 @@ static inline std::string getArrayTypeName(PyArrayObject* arr)
 
 //======================================================================================================================
 
+// --- arithmetic operand
+
+// A scalar operand of cv::add() and friends is a Python number, or a tuple or 1-D array of up to
+// four elements - a Scalar holds four. Anything longer or of a higher rank is an array operand.
+// see https://github.com/opencv/opencv/issues/24057
+bool isArithmScalarObject(PyObject* o)
+{
+    if (!o || o == Py_None)
+        return false;
+    if (PyInt_Check(o) || PyFloat_Check(o))
+        return true;
+    if (PyTuple_Check(o))
+        return PyTuple_Size(o) <= 4;
+    if (PyArray_Check(o))
+    {
+        PyArrayObject* arr = (PyArrayObject*)o;
+        return PyArray_NDIM(arr) == 1 && PyArray_DIM(arr, 0) <= 4;
+    }
+    return false;
+}
+
+// Read such an object as the four values of a Scalar (see PyArithmOperand).
+bool pyopencv_to_arithm_scalar(PyObject* o, Scalar& scalar, const ArgInfo& info)
+{
+    scalar = Scalar();
+    if (PyInt_Check(o) || PyFloat_Check(o))
+    {
+        // Normally cv.XXX(x) means cv.XXX( (x, 0., 0., 0.) );
+        // However  cv.add(mat,x) means cv::add(mat, (x,x,x,x) ).
+        const double v = PyInt_Check(o) ? (double)PyInt_AsLong(o) : PyFloat_AsDouble(o);
+        scalar = Scalar::all(v);
+        return true;
+    }
+    if (PyArray_Check(o))
+    {
+        // A 1-D array of up to four elements, of any element type and stride.
+        PyArrayObject* arr = (PyArrayObject*)o;
+        const char* data = PyArray_BYTES(arr);
+        const npy_intp stride = PyArray_STRIDE(arr, 0);
+        for (npy_intp i = 0; i < PyArray_DIM(arr, 0); i++)
+        {
+            PyObject* oi = PyArray_GETITEM(arr, data + stride * i);   // new object
+            const double v = oi ? PyFloat_AsDouble(oi) : -1.0;
+            Py_XDECREF(oi);
+            if (v == -1.0 && PyErr_Occurred())
+            {
+                PyErr_Clear();
+                failmsg("%s has some non-numerical elements", info.name);
+                return false;
+            }
+            scalar[(int)i] = v;
+        }
+        return true;
+    }
+    return pyopencv_to(o, scalar, info);   // a tuple
+}
+
+//======================================================================================================================
+
 // --- Mat
 
 // special case, when the converter needs full ArgInfo structure
@@ -81,41 +140,24 @@ bool pyopencv_to(PyObject* o, Mat& m, const ArgInfo& info)
         return true;
     }
 
+    // A scalar given for an arithmetic operand never gets here: pyopencv_to_arithm_scalar() above
+    // reads it as a Scalar.
     if( PyInt_Check(o) )
     {
         double v[] = {static_cast<double>(PyInt_AsLong((PyObject*)o)), 0., 0., 0.};
-        if ( info.arithm_op_src )
-        {
-            // Normally cv.XXX(x) means cv.XXX( (x, 0., 0., 0.) );
-            // However  cv.add(mat,x) means cv::add(mat, (x,x,x,x) ).
-            v[1] = v[0];
-            v[2] = v[0];
-            v[3] = v[0];
-        }
         m = Mat(4, 1, CV_64F, v).clone();
         return true;
     }
     if( PyFloat_Check(o) )
     {
         double v[] = {PyFloat_AsDouble((PyObject*)o), 0., 0., 0.};
-
-       if ( info.arithm_op_src )
-        {
-            // Normally cv.XXX(x) means cv.XXX( (x, 0., 0., 0.) );
-            // However  cv.add(mat,x) means cv::add(mat, (x,x,x,x) ).
-            v[1] = v[0];
-            v[2] = v[0];
-            v[3] = v[0];
-        }
         m = Mat(4, 1, CV_64F, v).clone();
         return true;
     }
     if( PyTuple_Check(o) )
     {
-        // see https://github.com/opencv/opencv/issues/24057
-        const int sz  = (int)PyTuple_Size((PyObject*)o);
-        const int sz2 = info.arithm_op_src ? std::max(4, sz) : sz; // Scalar has 4 elements.
-        m = Mat::zeros(sz2, 1, CV_64F);
+        const int sz = (int)PyTuple_Size((PyObject*)o);
+        m = Mat::zeros(sz, 1, CV_64F);
         for( int i = 0; i < sz; i++ )
         {
             PyObject* oi = PyTuple_GetItem(o, i);
@@ -272,39 +314,6 @@ bool pyopencv_to(PyObject* o, Mat& m, const ArgInfo& info)
             step[i] = default_step;
             default_step *= size[i];
         }
-    }
-
-    // see https://github.com/opencv/opencv/issues/24057
-    if ( ( info.arithm_op_src ) && ( ndims == 1 ) && ( size[0] <= 4 ) )
-    {
-        const int sz  = size[0]; // Real Data Length(1, 2, 3 or 4)
-        const int sz2 = 4;       // Scalar has 4 elements.
-        m = Mat::zeros(sz2, 1, CV_64F);
-
-        // Fill the Mat with array elements
-        bool filled = true;
-        const char *base_ptr = PyArray_BYTES(oarr);
-        for(int i = 0; i < sz && filled; i++ )
-        {
-            PyObject* oi = PyArray_GETITEM(oarr, base_ptr + step[0] * i); // new object
-            double v = oi ? PyFloat_AsDouble(oi) : -1.0;
-            if( v == -1.0 && PyErr_Occurred() )
-            {
-                PyErr_Clear();
-                failmsg("%s has some non-numerical elements", info.name);
-                m.release();
-                filled = false;
-            }
-            else
-                m.at<double>(i) = v;
-
-            Py_XDECREF(oi);
-        }
-
-        if(needcopy)
-            Py_DECREF(o);
-
-        return filled;
     }
 
     // 0D (scalar) tensor: allocate a proper scalar Mat and copy the value.

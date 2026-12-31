@@ -91,6 +91,49 @@ template<> PyObject* pyopencv_from(const bool& value);
 template<> bool pyopencv_to(PyObject* o, cv::Mat& m, const ArgInfo& info);
 template<> PyObject* pyopencv_from(const cv::Mat& m);
 
+// --- arithmetic operand (an InputArray of cv::add/subtract/multiply/divide/absdiff, /AOS)
+
+// Is this object a scalar operand rather than an array one, i.e. a Python number, a tuple of up
+// to four elements, or a 1-D array of up to four elements (see issue #24057)?
+bool isArithmScalarObject(PyObject* o);
+
+// Read such an object as the four values of a Scalar.
+bool pyopencv_to_arithm_scalar(PyObject* o, cv::Scalar& scalar, const ArgInfo& info);
+
+/** A source operand of cv::add(), subtract(), multiply(), divide() or absdiff().
+ *
+ * A Python scalar given for one of those arguments is passed on as a cv::Scalar, that is an
+ * _InputArray of MATX kind, the way a C++ caller passes it. A scalar here is a number, or a tuple
+ * or 1-D array of up to four elements (#24057); anything longer is an array operand.
+ * See https://github.com/opencv/opencv/issues/31045
+ */
+template<typename TMat>
+struct PyArithmOperand
+{
+    // The operand to hand to the C++ function: a MATX scalar, or the array as converted.
+    cv::_InputArray arg() const
+    {
+        return isScalar ? cv::_InputArray(scalar) : cv::_InputArray(mat);
+    }
+
+    TMat mat;
+    cv::Scalar scalar;
+    bool isScalar = false;
+};
+
+template<typename TMat>
+bool pyopencv_to(PyObject* o, PyArithmOperand<TMat>& operand, const ArgInfo& info)
+{
+    if (info.arithm_op_src && isArithmScalarObject(o))
+    {
+        if (!pyopencv_to_arithm_scalar(o, operand.scalar, info))
+            return false;
+        operand.isScalar = true;
+        return true;
+    }
+    return pyopencv_to(o, operand.mat, info);
+}
+
 // --- Ptr
 template<typename T>
 struct PyOpenCV_Converter< cv::Ptr<T> >
