@@ -519,6 +519,30 @@ TEST(Objdetect_QRCode_Encode_Decode, regression_issue22029)
     }
 }
 
+// The alignment patterns of version 21 were drawn at the wrong position, so its codes were not readable.
+TEST(Objdetect_QRCode_Encode_Decode, version_21_alignment_patterns)
+{
+    const std::string input = "OpenCV";
+    QRCodeEncoder::Params params;
+    params.version = 21;
+    Mat qrcode;
+    QRCodeEncoder::create(params)->encode(input, qrcode);
+    ASSERT_FALSE(qrcode.empty());
+
+    const float scale = 4.0f;
+    std::vector<Point2f> corners(4);
+    corners[0] = Point2f(border_width * scale, border_width * scale);
+    corners[1] = Point2f((qrcode.cols - border_width) * scale, border_width * scale);
+    corners[2] = Point2f((qrcode.cols - border_width) * scale, (qrcode.rows - border_width) * scale);
+    corners[3] = Point2f(border_width * scale, (qrcode.rows - border_width) * scale);
+
+    Mat resized_src;
+    resize(qrcode, resized_src, Size(), scale, scale, INTER_NEAREST);
+
+    Mat straight_barcode;
+    EXPECT_EQ(input, QRCodeDetector().decode(resized_src, corners, straight_barcode));
+}
+
 // This test reproduces issue https://github.com/opencv/opencv/issues/24366 only in a loop
 TEST(Objdetect_QRCode_Encode_Decode, auto_version_pick)
 {
