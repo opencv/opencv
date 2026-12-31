@@ -1376,4 +1376,49 @@ TEST_P(Videoio_MJPEG_Gray, roundtrip)
 
 INSTANTIATE_TEST_CASE_P(/**/, Videoio_MJPEG_Gray, testing::Values(75, 90, 100));
 
+// Regression test for frame-accurate seeking of the FFmpeg backend (GitHub issue #9053).
+// The frame number -> PTS index must return the requested frame regardless of the container.
+TEST(Videoio_FFMPEG, frame_accurate_seek)
+{
+    if (!videoio_registry::hasBackend(CAP_FFMPEG))
+        throw SkipTestException("FFmpeg backend is not available");
+
+    const std::string filename = cv::tempfile(".avi");
+    const int nframes = 40;
+    {
+        VideoWriter writer;
+        if (!writer.open(filename, CAP_FFMPEG, VideoWriter::fourcc('F', 'F', 'V', '1'), 10.0,
+                         Size(64, 48), true))
+            throw SkipTestException("FFV1 writer is not available");
+        for (int i = 0; i < nframes; i++)
+        {
+            Mat frame(48, 64, CV_8UC3, Scalar(i * 5, i * 5, i * 5));
+            writer.write(frame);
+        }
+    }
+    {
+        VideoCapture cap(filename, CAP_FFMPEG);
+        ASSERT_TRUE(cap.isOpened());
+        EXPECT_EQ(nframes, (int)cap.get(CAP_PROP_FRAME_COUNT));
+
+        const int targets[] = {0, 1, 5, 17, 33, nframes - 1};
+        for (size_t k = 0; k < sizeof(targets) / sizeof(targets[0]); k++)
+        {
+            const int N = targets[k];
+            ASSERT_TRUE(cap.set(CAP_PROP_POS_FRAMES, N)) << "seek to frame " << N << " failed";
+            EXPECT_EQ(N, (int)cap.get(CAP_PROP_POS_FRAMES));
+
+            Mat frame;
+            ASSERT_TRUE(cap.read(frame)) << "read after seek to frame " << N << " failed";
+            ASSERT_FALSE(frame.empty());
+            const int value = (int)frame.at<Vec3b>(frame.rows / 2, frame.cols / 2)[0];
+            EXPECT_NEAR(value, N * 5, 2) << "wrong frame content after seek to frame " << N;
+        }
+
+        EXPECT_FALSE(cap.set(CAP_PROP_POS_FRAMES, -1));
+        EXPECT_FALSE(cap.set(CAP_PROP_POS_FRAMES, nframes + 5));
+    }
+    remove(filename.c_str());
+}
+
 } // namespace
