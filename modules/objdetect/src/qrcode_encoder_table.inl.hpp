@@ -589,7 +589,7 @@ const VersionInfo version_info_database[MAX_VERSION + 1] =
         },
         { /* Version 21 */
             1156,
-            {6, 28, 50, 72, 92, 0, 0},
+            {6, 28, 50, 72, 94, 0, 0},
             {
                 {28, 4, 116, 4, 117},
                 {26, 17, 42, 0, 0},
