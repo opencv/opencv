@@ -1216,7 +1216,7 @@ yuv411p_to_rgb24(int width, int height,
     unsigned char *pV = pU + numpix / 4;
     unsigned char *pOut = pOut0;
 
-    for (j = 0; j <= height; j++) {
+    for (j = 0; j < height; j++) {
         for (i = 0; i <= width - 4; i += 4) {
             y00 = *pY;
             y01 = *(pY + 1);
