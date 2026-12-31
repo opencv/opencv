@@ -34,9 +34,8 @@ void ObjDecoder::readData(std::vector<Point3f>& points, std::vector<Point3f>& no
 
     int parsedTexCoords = 0;
     const bool meshMode = !(flags & READ_AS_IS_FLAG);
-    bool duplicateVertices = false;
-    bool hasFaceTexCoords = false;
-    bool hasFaceNormals = false;
+    bool separateTexIndices = false;
+    bool separateNormalIndices = false;
     bool hasMissingFaceTexCoords = false;
     bool hasMissingFaceNormals = false;
 
@@ -145,22 +144,10 @@ void ObjDecoder::readData(std::vector<Point3f>& points, std::vector<Point3f>& no
                     return;
                 }
 
-                if (meshMode && (texCoordIndex == 0 || normalIndex == 0))
-                {
-                    CV_LOG_ERROR(NULL, "Face attribute index is incorrect");
-                    return;
-                }
-
-                hasFaceTexCoords        |= (texCoordIndex > 0);
-                hasFaceNormals          |= (normalIndex > 0);
                 hasMissingFaceTexCoords |= (texCoordIndex < 0);
                 hasMissingFaceNormals   |= (normalIndex < 0);
-
-                if ((vertexIndex != texCoordIndex && texCoordIndex >= 0) ||
-                    (vertexIndex != normalIndex   && normalIndex   >= 0))
-                {
-                    duplicateVertices = meshMode;
-                }
+                separateTexIndices      |= (vertexIndex != texCoordIndex);
+                separateNormalIndices   |= (vertexIndex != normalIndex);
 
                 vertexInd.push_back(vertexIndex - 1);
                 normInd.push_back(normalIndex - 1);
@@ -227,18 +214,14 @@ void ObjDecoder::readData(std::vector<Point3f>& points, std::vector<Point3f>& no
         }
     }
 
-    // In mesh mode, require explicit face attribute references; bare faces (including legacy
-    // OpenCV writer output) are ambiguous with unused vn/vt tables and stay raw under READ_AS_IS_FLAG.
-    bool emitTexCoords = !texCoordList.empty() && (!meshMode || (hasFaceTexCoords && !hasMissingFaceTexCoords));
-    bool emitNormals   = !nrmList.empty()      && (!meshMode || (hasFaceNormals   && !hasMissingFaceNormals));
-    bool emitRgb       = !rgbList.empty()      && (!meshMode || rgbList.size() == ptsList.size());
+    // Only complete face attributes can be mapped to mesh vertices.
+    const bool emitTexCoords = !texCoordList.empty() && (!meshMode || (!idxList.empty() && !hasMissingFaceTexCoords));
+    const bool emitNormals   = !nrmList.empty()      && (!meshMode || (!idxList.empty() && !hasMissingFaceNormals));
+    const bool emitRgb       = !rgbList.empty()      && (!meshMode || rgbList.size() == ptsList.size());
 
-    if (meshMode && !duplicateVertices &&
-        ((emitTexCoords && texCoordList.size() != ptsList.size()) ||
-         (emitNormals   && nrmList.size()      != ptsList.size())))
-    {
-        duplicateVertices = true;
-    }
+    const bool duplicateVertices = meshMode &&
+        ((emitTexCoords && (separateTexIndices || texCoordList.size() != ptsList.size())) ||
+         (emitNormals && (separateNormalIndices || nrmList.size() != ptsList.size())));
 
     if (duplicateVertices)
     {

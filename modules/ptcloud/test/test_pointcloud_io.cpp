@@ -609,14 +609,15 @@ TEST(PointCloud, LoadObjMeshOptionalAndMixedAttributes)
         EXPECT_TRUE(out.t.empty());
     }
 
-    // Mixed attributes with duplicateVertices == false (v == vn on all faces, vt omitted on one face)
+    // Discarding incomplete texture coordinates should preserve shared vertices even when
+    // the texture indices on the first face differ from the vertex indices.
     {
         ObjMeshOutputs out;
         loadTempMesh("mesh_mixed_no_dup.obj",
             "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 1 0\n"
             "vt 0 0\nvt 1 0\nvt 0 1\n"
             "vn 0 0 1\nvn 0 1 0\nvn 1 0 0\nvn 0 0 -1\n"
-            "f 1/1/1 2/2/2 3/3/3\n"
+            "f 1/2/1 2/1/2 3/3/3\n"
             "f 2//2 4//4 3//3\n", out);
         EXPECT_EQ(out.v, (std::vector<cv::Point3f>{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {1, 1, 0}}));
         EXPECT_EQ(out.i, (std::vector<std::vector<int32_t>>{{0, 1, 2}, {1, 3, 2}}));

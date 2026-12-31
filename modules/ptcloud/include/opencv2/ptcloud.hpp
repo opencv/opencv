@@ -247,6 +247,9 @@ CV_EXPORTS_W void loadGaussianSplats(const String &filename, OutputArray splats,
  * arrays with corresponding elements having the same indices.
  * This means that if a face uses a vertex with a normal or a texture coordinate with different indices
  * (which is typical for OBJ files for example), this vertex will be duplicated for each face it uses.
+ * For OBJ meshes, normals and texture coordinates are returned independently. Each attribute
+ * requires a reference at every face corner. Bare vertex indices, including those written by
+ * older OpenCV versions, leave both arrays empty. Colors require a value for every vertex.
  *
  * Currently, the following file formats are supported:
  * -  [Wavefront obj file *.obj](https://en.wikipedia.org/wiki/Wavefront_.obj_file) (ONLY TRIANGULATED FACES)
