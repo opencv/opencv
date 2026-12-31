@@ -624,4 +624,15 @@ TEST(Imgproc_ApproxPoly, zero_epsilon_keeps_the_corners)
     EXPECT_EQ(2u, result.size());
 }
 
-}} // namespace
+TEST(Imgproc_ApproxPolyDP, single_point)
+{
+    std::vector<Point2f> input = { Point2f(10.f, 20.f) };
+    std::vector<Point2f> output;
+    approxPolyDP(input, output, 1.0, true);
+    EXPECT_EQ(output.size(), 1u);
+    EXPECT_EQ(output[0], Point2f(10.f,20.f));
+}
+         
+}} //namespace    
+
+
