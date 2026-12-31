@@ -993,10 +993,10 @@ public:
         CV_Assert((sizes.empty() ^ scales.empty()) &&
                   (sizes.empty() ? (scales.size() == 4 || scales.size() == 2)
                                  : (hasAxes ? sizes.size() == axesAttr.size()
-                                            : (sizes.size() == 4 || sizes.size() == 2))));
+                                            : (sizes.size() == (size_t)inpShape.dims ||
+                                               (inpShape.dims == 4 && sizes.size() == 2)))));
 
         MatShape outShape = inpShape;
-        const int inH = inpShape[2], inW = inpShape[3];
         if (!sizes.empty()) {
             std::vector<int> resizedAxes;
             std::vector<int> targetSizes;
@@ -1007,8 +1007,8 @@ public:
                     resizedAxes.push_back(ax);
                     targetSizes.push_back(sizes[k]);
                 }
-            } else if (sizes.size() == 4) {
-                for (int k = 0; k < 4; k++) {
+            } else if (sizes.size() == (size_t)inpShape.dims) {
+                for (int k = 0; k < inpShape.dims; k++) {
                     resizedAxes.push_back(k);
                     targetSizes.push_back(sizes[k]);
                 }
@@ -1027,17 +1027,18 @@ public:
                                                           : std::max(sc, ratio);
                 }
                 for (int ax : resizedAxes) {
-                    if (ax == 2 || ax == 3)
+                    if (ax >= 2 && ax < inpShape.dims)
                         outShape[ax] = int(std::floor(sc * inpShape[ax] + 0.5));
                 }
             } else {
                 for (size_t k = 0; k < resizedAxes.size(); k++) {
                     const int ax = resizedAxes[k];
-                    if (ax == 2 || ax == 3)
+                    if (ax >= 2 && ax < inpShape.dims)
                         outShape[ax] = targetSizes[k];
                 }
             }
         } else {
+            const int inH = inpShape[2], inW = inpShape[3];
             int hIdx, wIdx;
             spatialIndices(scales.size(), hIdx, wIdx);
             outShape[2] = cvFloor(inH * scales[hIdx]);
@@ -1055,10 +1056,23 @@ public:
         CV_Assert(ninputs == 1 || ninputs == 2 || ninputs >= 4);
         outputs.resize(1, inputs[0]);
 
-        // Rank-3 (N,C,W): 1-D resize of the W axis; width baked into params, stays rank-3.
+        // Rank-3 (N,C,W): 1-D resize of the W axis, stays rank-3.
         if (inputs[0].dims == 3) {
-            CV_CheckEQ(ninputs, (size_t)1, "1-D Resize2 expects sizes baked as width param");
-            outputs[0][2] = zoomFactorWidth > 0 ? cvFloor(inputs[0][2] * zoomFactorWidth) : outWidth0;
+            if (ninputs == 1) {
+                outputs[0][2] = zoomFactorWidth > 0
+                    ? cvFloor(inputs[0][2] * zoomFactorWidth) : outWidth0;
+            } else {
+                CV_CheckGE(ninputs, (size_t)4,
+                           "1-D Resize2 expects sizes input or baked width param");
+                Net::Impl* netimpl_ = getNetImpl(this);
+                std::vector<int> sizes;
+                std::vector<float> scales;
+                Mat sizesTensor = netimpl_->argTensor(this->inputs[3]);
+                tensorToIntVec(sizesTensor, sizes);
+                Mat scalesTensor = netimpl_->argTensor(this->inputs[2]);
+                tensorToFloatVec(scalesTensor, scales);
+                outputs[0] = getOutShape(inputs[0], sizes, scales);
+            }
             return outputs[0][2] == inputs[0][2];
         }
 
@@ -1174,14 +1188,26 @@ public:
         const bool fold1d = (inp_.dims == 3);
         MatShape outShape1d;
         if (fold1d) {
-            int outW = zoomFactorWidth > 0 ? cvFloor(inpShape[2] * zoomFactorWidth) : outWidth0;
-            outShape1d = inpShape;
-            outShape1d[2] = outW;
+            if (ninputs == 1) {
+                int outW = zoomFactorWidth > 0 ? cvFloor(inpShape[2] * zoomFactorWidth) : outWidth0;
+                outShape1d = inpShape;
+                outShape1d[2] = outW;
+            } else {
+                if (ninputs >= 4) {
+                    Mat sizesTensor = inputs[3];
+                    tensorToIntVec(sizesTensor, sizes);
+                }
+                Mat scalesTensor = inputs[(ninputs == 2) ? 1 : 2];
+                tensorToFloatVec(scalesTensor, scales);
+                outShape1d = getOutShape(inpShape, sizes, scales);
+            }
             inp_ = inp_.reshape(1, MatShape({inpShape[0], inpShape[1], 1, inpShape[2]}));
             inpShape = inp_.shape();
         }
 
-        if (ninputs == 1) {
+        if (fold1d) {
+            outShape = MatShape({outShape1d[0], outShape1d[1], 1, outShape1d[2]});
+        } else if (ninputs == 1) {
             outShape = inpShape;
             outShape[2] = zoomFactorHeight > 0 ? cvFloor(inpShape[2] * zoomFactorHeight) : outHeight0;
             outShape[3] = zoomFactorWidth > 0 ? cvFloor(inpShape[3] * zoomFactorWidth) : outWidth0;
