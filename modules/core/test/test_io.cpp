@@ -2108,6 +2108,23 @@ TEST(Core_InputOutput, FileStorage_YAML_empty_key)
     ASSERT_EQ(0, std::remove(fileName.c_str()));
 }
 
+TEST(Core_InputOutput, FileStorage_YAML_string_trailing_spaces)
+{
+    const std::vector<std::string> values = { "a ", "a  ", " a ", "  ", "a b " };
+    FileStorage fs("dummy.yml", FileStorage::WRITE | FileStorage::MEMORY);
+    fs << "seq" << values;
+    for (size_t i = 0; i < values.size(); i++)
+        fs << cv::format("v%d", (int)i) << values[i];
+    const std::string content = fs.releaseAndGetString();
+
+    FileStorage fsIn(content, FileStorage::READ | FileStorage::MEMORY);
+    std::vector<std::string> seq;
+    fsIn["seq"] >> seq;
+    EXPECT_EQ(values, seq);
+    for (size_t i = 0; i < values.size(); i++)
+        EXPECT_EQ(values[i], (std::string)fsIn[cv::format("v%d", (int)i)]) << content;
+}
+
 TEST(Core_InputOutput, FileStorage_write_to_sequence)
 {
     const std::vector<std::string> formatExts = { ".yml", ".json", ".xml" };
@@ -2919,6 +2936,25 @@ TEST(Core_InputOutput, filestorage_64s_real_values)
         for (int i = 0; i < 4; i++)
             EXPECT_EQ(expected[i], dst.at<int64_t>(0, i)) << text;
     }
+}
+
+TEST(Core_InputOutput, filestorage_getDefaultObjectName_long_name)
+{
+    // A file name with no path separator and no extension is its own base name,
+    // and a leading '_' is prepended because it does not start with a letter, so
+    // the result is one character longer than the input. 1031 is the last length
+    // that fits in the AutoBuffer local storage and 1547 the last that fits in
+    // its first heap block, so those two and anything past them used to write the
+    // terminator one byte past the buffer.
+    const size_t lengths[] = { 1031, 1547, 4096 };
+    for( size_t i = 0; i < sizeof(lengths)/sizeof(lengths[0]); i++ )
+    {
+        const std::string filename(lengths[i], '1');
+        EXPECT_EQ("_" + filename, FileStorage::getDefaultObjectName(filename));
+    }
+
+    EXPECT_EQ("unnamed", FileStorage::getDefaultObjectName("_"));
+    EXPECT_EQ("_2data", FileStorage::getDefaultObjectName("/tmp/dir/2data.yml.gz"));
 }
 
 }} // namespace

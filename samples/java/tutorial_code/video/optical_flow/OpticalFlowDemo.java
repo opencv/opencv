@@ -1,6 +1,7 @@
 import java.util.ArrayList;
 import java.util.Random;
 import org.opencv.core.*;
+import org.opencv.features.Features;
 import org.opencv.highgui.HighGui;
 import org.opencv.imgproc.Imgproc;
 import org.opencv.video.Video;
@@ -28,12 +29,12 @@ class OptFlow {
 
         Mat old_frame = new Mat() , old_gray = new Mat();
 
-        // Since the function Imgproc.goodFeaturesToTrack requires MatofPoint
+        // Since the function Features.goodFeaturesToTrack requires MatofPoint
         // therefore first p0MatofPoint is passed to the function and then converted to MatOfPoint2f
         MatOfPoint p0MatofPoint = new MatOfPoint();
         capture.read(old_frame);
         Imgproc.cvtColor(old_frame, old_gray, Imgproc.COLOR_BGR2GRAY);
-        Imgproc.goodFeaturesToTrack(old_gray, p0MatofPoint,100,0.3,7, new Mat(),7,false,0.04);
+        Features.goodFeaturesToTrack(old_gray, p0MatofPoint,100,0.3,7, new Mat(),7,false,0.04);
 
         MatOfPoint2f p0 = new MatOfPoint2f(p0MatofPoint.toArray()) , p1 = new MatOfPoint2f();
 

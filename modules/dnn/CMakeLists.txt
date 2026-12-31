@@ -558,18 +558,35 @@ ocv_list_filterout_ex(dnn_plugin_srcs
     "/src/(cuda|cuda4dnn|ocl4dnn|vkcom|webnn)/"
 )
 
+set(dnn_openvino_plugin OFF)
+if("openvino" IN_LIST DNN_PLUGIN_LIST OR DNN_PLUGIN_LIST STREQUAL "all")
+  set(dnn_openvino_plugin ON)
+endif()
+
+# DNN_BACKEND_INFERENCE_ENGINE: built into opencv_dnn, or as the OpenVINO plugin
 ocv_option(OPENCV_DNN_OPENVINO "Build with OpenVINO support (2021.4+)" (TARGET ocv.3rdparty.openvino))
 if(TARGET ocv.3rdparty.openvino AND OPENCV_DNN_OPENVINO)
   if(NOT HAVE_OPENVINO AND NOT HAVE_NGRAPH)
     message(FATAL_ERROR "DNN: Inference Engine is not supported without enabled 'nGraph'. Check build configuration.")
   endif()
-  if("openvino" IN_LIST DNN_PLUGIN_LIST OR DNN_PLUGIN_LIST STREQUAL "all")
+  if(dnn_openvino_plugin)
     # plugin doesn't support PCH, separate directory scope is necessary
     # opencv_world requires absolute path
     add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/misc/plugin/openvino" "${CMAKE_CURRENT_BINARY_DIR}/dnn_plugin_openvino")
   elseif(NOT OPENCV_DNN_BUILTIN_BACKEND)
     list(APPEND dnn_runtime_libs ocv.3rdparty.openvino)
   endif()
+endif()
+
+# ENGINE_OPENVINO, independent of the backend above: it links OpenVINO into opencv_dnn without the
+# backend's definitions, so it builds with the backend built in, as a plugin or turned off. It is
+# off by default next to the plugin, which is there so that opencv_dnn does not need OpenVINO.
+ocv_option(OPENCV_DNN_OPENVINO_ENGINE "Build ENGINE_OPENVINO (links OpenVINO into opencv_dnn)"
+           (TARGET ocv.3rdparty.openvino_runtime AND NOT dnn_openvino_plugin)
+           VISIBLE_IF TARGET ocv.3rdparty.openvino_runtime)
+if(TARGET ocv.3rdparty.openvino_runtime AND OPENCV_DNN_OPENVINO_ENGINE)
+  list(APPEND dnn_runtime_libs ocv.3rdparty.openvino_runtime)
+  set(dnn_openvino_engine ON)
 endif()
 
 set(OPENCV_DNN_BACKEND_DEFAULT "" CACHE STRING "Default backend used by the DNN module (DNN_BACKEND_OPENCV if empty)")
@@ -607,6 +624,18 @@ ocv_add_perf_tests(${dnn_runtime_libs}
     FILES Src ${perf_srcs}
     FILES Include ${perf_hdrs}
 )
+
+# not on ocv.3rdparty.openvino: the OpenVINO plugin and opencv_test_dnn link it as well.
+# No TARGET check for the module: in opencv_world builds opencv_dnn is not a target, and
+# ocv_target_compile_definitions() passes the definition on to opencv_world.
+if(dnn_openvino_engine)
+  ocv_target_compile_definitions(${the_module} PRIVATE OPENCV_DNN_OPENVINO_ENGINE)
+  foreach(tgt opencv_test_dnn opencv_perf_dnn)
+    if(TARGET ${tgt})
+      ocv_target_compile_definitions(${tgt} PRIVATE OPENCV_DNN_OPENVINO_ENGINE)
+    endif()
+  endforeach()
+endif()
 
 if(DNN_ENABLE_PLUGINS)
   ocv_target_compile_definitions(${the_module} PRIVATE ENABLE_PLUGINS)

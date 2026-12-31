@@ -110,6 +110,7 @@ else()
 endif()
 if(NOT "${__content}" STREQUAL "${__config_str}")
   file(WRITE "${JSON_CONFIG_FILE_PATH}" "${__config_str}")
+  file(REMOVE ${cv2_generated_files})
 endif()
 unset(__config_str)
 
@@ -123,7 +124,7 @@ add_custom_command(
             "${PYTHON_SOURCE_DIR}/src2/hdr_parser.py"
             "${typing_stubs_generation_files}"
             "${PYTHON_SOURCE_DIR}/src2/typing_stubs_generator.py"
-            # not a real build dependency (file(WRITE) result): ${CMAKE_CURRENT_BINARY_DIR}/headers.txt
+            # not a real build dependency (file(WRITE) result): ${JSON_CONFIG_FILE_PATH}
             ${opencv_hdrs}
     COMMENT "Generate files for Python bindings and documentation"
 )

@@ -517,5 +517,53 @@ TEST(Imgproc_StackBlur, full_range_thread_invariance)
 
     EXPECT_EQ(cvtest::norm(single, multi, NORM_INF), 0.);
 }
+
+typedef testing::TestWithParam<tuple<int, int, Size> > StackBlur_NonContinuousROI;
+
+TEST_P(StackBlur_NonContinuousROI, accuracy)
+{
+    const int depth = get<0>(GetParam());
+    const int cn = get<1>(GetParam());
+    const Size ksize = get<2>(GetParam());
+
+    const Size fullSize(80, 60);
+    const Rect roi(13, 11, 41, 29);
+    const int type = CV_MAKETYPE(depth, cn);
+
+    Mat fullSrc(fullSize, type);
+    if (depth == CV_32F)
+        randu(fullSrc, Scalar::all(0.), Scalar::all(1.));
+    else if (depth == CV_16S)
+        randu(fullSrc, Scalar::all(-1000), Scalar::all(1000));
+    else
+        randu(fullSrc, Scalar::all(0), Scalar::all(255));
+
+    Mat srcRoi = fullSrc(roi);
+    Mat srcCont = srcRoi.clone();
+
+    Mat fullDst(fullSize, type, Scalar::all(42));
+    Mat dstRoi = fullDst(roi);
+    Mat dstCont;
+
+    stackBlur(srcRoi, dstRoi, ksize);
+    stackBlur(srcCont, dstCont, ksize);
+
+    EXPECT_EQ(cvtest::norm(dstRoi, dstCont, NORM_INF), 0.);
+
+    // Surrounding memory outside dstRoi must remain untouched.
+    Mat mask = Mat::ones(fullSize, CV_8UC1);
+    mask(roi).setTo(0);
+    Mat expectedFull(fullSize, type, Scalar::all(42));
+    dstCont.copyTo(expectedFull(roi));
+    EXPECT_EQ(cvtest::norm(fullDst, expectedFull, NORM_INF, mask), 0.);
+}
+
+INSTANTIATE_TEST_CASE_P(Imgproc, StackBlur_NonContinuousROI,
+                        testing::Combine(
+                                testing::Values(CV_8U, CV_16S, CV_16U, CV_32F),
+                                testing::Values(1, 3),
+                                testing::Values(Size(5, 5), Size(1, 5))
+                        )
+);
 }
 }

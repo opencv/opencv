@@ -23,6 +23,7 @@ import org.opencv.core.Point;
 import org.opencv.core.RotatedRect;
 import org.opencv.core.Scalar;
 import org.opencv.core.Size;
+import org.opencv.geometry.Geometry;
 import org.opencv.highgui.HighGui;
 import org.opencv.imgcodecs.Imgcodecs;
 import org.opencv.imgproc.Imgproc;
@@ -124,10 +125,10 @@ class GeneralContours2 {
         RotatedRect[] minRect = new RotatedRect[contours.size()];
         RotatedRect[] minEllipse = new RotatedRect[contours.size()];
         for (int i = 0; i < contours.size(); i++) {
-            minRect[i] = Imgproc.minAreaRect(new MatOfPoint2f(contours.get(i).toArray()));
+            minRect[i] = Geometry.minAreaRect(new MatOfPoint2f(contours.get(i).toArray()));
             minEllipse[i] = new RotatedRect();
-            if (contours.get(i).rows() > 5) {
-                minEllipse[i] = Imgproc.fitEllipse(new MatOfPoint2f(contours.get(i).toArray()));
+            if (contours.get(i).total() > 5) {
+                minEllipse[i] = Geometry.fitEllipse(new MatOfPoint2f(contours.get(i).toArray()));
             }
         }
 

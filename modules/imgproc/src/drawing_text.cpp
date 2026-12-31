@@ -43,9 +43,10 @@
 #include <list>
 #include <tuple>
 #include <unordered_map>
-#include "zlib.h"
 
 #ifdef HAVE_HARFBUZZ
+
+#include "zlib.h"
 
 #include <hb.h>
 #include <hb-ot.h>

@@ -4,10 +4,10 @@ import java.util.Random;
 
 import org.opencv.core.*;
 import org.opencv.geometry.Geometry;
-import org.opencv.calib.Calib;
 import org.opencv.highgui.HighGui;
 import org.opencv.imgcodecs.Imgcodecs;
 import org.opencv.imgproc.Imgproc;
+import org.opencv.objdetect.Objdetect;
 
 
 class PerspectiveCorrectionRun {
@@ -18,8 +18,8 @@ class PerspectiveCorrectionRun {
 
         //! [find-corners]
         MatOfPoint2f corners1 = new MatOfPoint2f(), corners2 = new MatOfPoint2f();
-        boolean found1 = Calib.findChessboardCorners(img1, new Size(9, 6), corners1 );
-        boolean found2 = Calib.findChessboardCorners(img2, new Size(9, 6), corners2 );
+        boolean found1 = Objdetect.findChessboardCorners(img1, new Size(9, 6), corners1 );
+        boolean found2 = Objdetect.findChessboardCorners(img2, new Size(9, 6), corners2 );
         //! [find-corners]
 
         if (!found1 || !found2) {

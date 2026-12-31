@@ -1441,4 +1441,36 @@ INSTANTIATE_TEST_CASE_P(/**/, Layer_MatMulNBits, Combine(
     Values(1, 16, 128),
     Values("4bit", "4bit_zp", "8bit")));
 
+using Layer_Permute = TestBaseWithParam<tuple<std::vector<int>, std::vector<int>>>;
+PERF_TEST_P_(Layer_Permute, permute) {
+    const std::vector<int> shape = get<0>(GetParam());
+    const std::vector<int> order = get<1>(GetParam());
+
+    Mat input(shape, CV_32F);
+    randu(input, -1.f, 1.f);
+
+    LayerParams lp;
+    lp.set("order", DictValue::arrayInt(order.data(), (int)order.size()));
+
+    Net net;
+    net.addLayerToPrev("testLayer", "Permute", lp);
+    net.setPreferableBackend(DNN_BACKEND_OPENCV);
+    net.setPreferableTarget(DNN_TARGET_CPU);
+
+    net.setInput(input);
+    net.forward(); // warmup
+
+    TEST_CYCLE() net.forward();
+
+    SANITY_CHECK_NOTHING();
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Permute, Values(
+    std::make_tuple(std::vector<int>{1, 84, 8400}, std::vector<int>{0, 2, 1}),
+    std::make_tuple(std::vector<int>{1, 3, 224, 224}, std::vector<int>{0, 2, 3, 1}),
+    std::make_tuple(std::vector<int>{1, 12, 197, 64}, std::vector<int>{0, 2, 1, 3}),
+    std::make_tuple(std::vector<int>{1, 3, 85, 80, 80}, std::vector<int>{0, 1, 3, 4, 2}),
+    std::make_tuple(std::vector<int>{1, 8, 7, 8, 7, 96}, std::vector<int>{0, 1, 3, 2, 4, 5})
+));
+
 } // namespace

@@ -45,7 +45,7 @@
 /*
  Gabor filters and such. To be greatly extended to have full texture analysis.
  For the formulas and the explanation of the parameters see:
- http://en.wikipedia.org/wiki/Gabor_filter
+ https://en.wikipedia.org/wiki/Gabor_filter
 */
 
 cv::Mat cv::getGaborKernel( Size ksize, double sigma, double theta,

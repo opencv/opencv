@@ -31,7 +31,7 @@ public class MorphologyDemo2 {
     private Mat matImgSrc;
     private Mat matImgDst = new Mat();
     private int morphOpType = Imgproc.MORPH_OPEN;
-    private int elementType = Imgproc.CV_SHAPE_RECT;
+    private int elementType = Imgproc.MORPH_RECT;
     private int kernelSize = 0;
     private JFrame frame;
     private JLabel imgLabel;
@@ -85,11 +85,11 @@ public class MorphologyDemo2 {
                 @SuppressWarnings("unchecked")
                 JComboBox<String> cb = (JComboBox<String>)e.getSource();
                 if (cb.getSelectedIndex() == 0) {
-                    elementType = Imgproc.CV_SHAPE_RECT;
+                    elementType = Imgproc.MORPH_RECT;
                 } else if (cb.getSelectedIndex() == 1) {
-                    elementType = Imgproc.CV_SHAPE_CROSS;
+                    elementType = Imgproc.MORPH_CROSS;
                 } else if (cb.getSelectedIndex() == 2) {
-                    elementType = Imgproc.CV_SHAPE_ELLIPSE;
+                    elementType = Imgproc.MORPH_ELLIPSE;
                 }
                 update();
             }

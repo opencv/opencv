@@ -51,7 +51,7 @@ static float rngIn(float from, float to) { return from + (to-from) * (float)theR
 TEST_P(EstimateAffine2D, test3Points)
 {
     const int method = GetParam();
-    for (size_t i = 0; i < 2; ++i)
+    for (size_t i = 0; i < 3; ++i)
     {
         std::vector<cv::Vec2f> fpts(i), tpts(i);
         vector<uchar> inliers;

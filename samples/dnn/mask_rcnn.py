@@ -7,8 +7,9 @@ facebookresearch/maskrcnn-benchmark. Download it with:
 
     python download_models.py mask_rcnn
 
-It takes a BGR image of shape (3, height, width) with no batch dimension, resized so
-the short side is 800 and zero-padded to a multiple of 32, and returns four tensors:
+It takes a BGR image of shape (3, height, width) with no batch dimension, resized to
+target a short side of 800 with the long side at most 1333, then zero-padded to a
+multiple of 32, and returns four tensors:
 boxes (nbox, 4), labels (nbox), scores (nbox) and masks (nbox, 1, 28, 28).
 '''
 import cv2 as cv
@@ -100,7 +101,8 @@ def drawBox(frame, classId, conf, left, top, right, bottom):
 
 
 def preprocess(frame, mean):
-    ratio = 800.0 / min(frame.shape[0], frame.shape[1])
+    h, w = frame.shape[:2]
+    ratio = min(800.0 / min(h, w), 1333.0 / max(h, w))
     resized = cv.resize(frame, None, fx=ratio, fy=ratio, interpolation=cv.INTER_LINEAR)
 
     blob = resized.astype(np.float32) - np.array(mean, np.float32)

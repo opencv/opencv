@@ -1082,7 +1082,7 @@ public:
     ParallelStackBlurColumn (const Mat & _src, Mat &_dst, int _radius):src(_src), dst(_dst) ,radius(_radius)
     {
         CN = src.channels();
-        widthElem = CN * src.cols;
+        stepElem = dst.step1();
         height = src.rows;
         hm = src.rows - 1;
         mulVal = 1.0f / ((float)(radius + 1) * (radius + 1));
@@ -1135,7 +1135,7 @@ public:
 
         for (int i = 1; i <= radius; i++)
         {
-            if (i <= hm) srcPtr += widthElem;
+            if (i <= hm) srcPtr += stepElem;
             for (int k = 0; k < widthLen; k++)
             {
                 T tmp = *(srcPtr + k);
@@ -1166,7 +1166,7 @@ public:
             if (yp < hm)
             {
                 yp++;
-                srcPtr += widthElem;
+                srcPtr += stepElem;
             }
 
             int k = 0;
@@ -1189,7 +1189,7 @@ public:
                 sumIn[k] -= stack[sp1 * widthLen + k];
             }
 
-            dstPtr += widthElem;
+            dstPtr += stepElem;
             ++sp;
             if (sp >= kernelSize)
                 sp = 0;
@@ -1202,7 +1202,7 @@ private:
     int radius;
     int CN;
     int height;
-    int widthElem;
+    size_t stepElem;
     int hm;
     float mulVal;
     int mulValTab;

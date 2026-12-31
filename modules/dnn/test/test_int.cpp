@@ -760,24 +760,24 @@ INSTANTIATE_TEST_CASE_P(/**/, Test_Expand_Int, Combine(
     dnnBackendsAndTargets()
 ));
 
-typedef testing::TestWithParam<tuple<int, tuple<Backend, Target> > > Test_Permute_Int;
+typedef testing::TestWithParam<tuple<tuple<std::vector<int>, std::vector<int> >, int, tuple<Backend, Target> > > Test_Permute_Int;
 TEST_P(Test_Permute_Int, random)
 {
-    int matType = get<0>(GetParam());
-    tuple<Backend, Target> backend_target= get<1>(GetParam());
+    const std::vector<int> inShape = get<0>(get<0>(GetParam()));
+    const std::vector<int> order = get<1>(get<0>(GetParam()));
+    int matType = get<1>(GetParam());
+    tuple<Backend, Target> backend_target= get<2>(GetParam());
     Backend backend = get<0>(backend_target);
     Target target = get<1>(backend_target);
 
-    std::vector<int> inShape{2, 3, 4, 5};
     Mat input(inShape, matType);
     fillRandom(input, matType, backend);
-    std::vector<int> order{0, 2, 3, 1};
 
     Net net;
     LayerParams lp;
     lp.type = "Permute";
     lp.name = "testLayer";
-    lp.set("order", DictValue::arrayInt<int*>(&order[0], order.size()));
+    lp.set("order", DictValue::arrayInt<const int*>(&order[0], order.size()));
     net.addLayerToPrev(lp.name, lp.type, lp);
 
     net.setInput(input);
@@ -786,39 +786,33 @@ TEST_P(Test_Permute_Int, random)
 
     Mat re;
     re = net.forward();
+    const int dims = (int)order.size();
     EXPECT_EQ(re.depth(), matType);
-    EXPECT_EQ(re.size.dims, 4);
-    EXPECT_EQ(re.size[0], 2);
-    EXPECT_EQ(re.size[1], 4);
-    EXPECT_EQ(re.size[2], 5);
-    EXPECT_EQ(re.size[3], 3);
+    ASSERT_EQ(re.dims, dims);
+    for (int i = 0; i < dims; ++i)
+        ASSERT_EQ(re.size[i], inShape[order[i]]);
 
-    std::vector<int> inIndices(4);
-    std::vector<int> reIndices(4);
-    for (int i0 = 0; i0 < input.size[0]; ++i0)
+    std::vector<int> inIndices(dims);
+    for (int pos = 0; pos < (int)re.total(); ++pos)
     {
-        inIndices[0] = i0;
-        reIndices[0] = i0;
-        for (int i1 = 0; i1 < input.size[1]; ++i1)
+        // Turn the flat output position into input indices.
+        int rest = pos;
+        for (int i = dims - 1; i >= 0; --i)
         {
-            inIndices[1] = i1;
-            reIndices[3] = i1;
-            for (int i2 = 0; i2 < input.size[2]; ++i2)
-            {
-                inIndices[2] = i2;
-                reIndices[1] = i2;
-                for (int i3 = 0; i3 < input.size[3]; ++i3)
-                {
-                    inIndices[3] = i3;
-                    reIndices[2] = i3;
-                    EXPECT_EQ(getValueAt(re, reIndices.data()), getValueAt(input, inIndices.data()));
-                }
-            }
+            inIndices[order[i]] = rest % re.size[i];
+            rest /= re.size[i];
         }
+        EXPECT_EQ(getValueAt(re, pos), getValueAt(input, inIndices.data()));
     }
 }
 
 INSTANTIATE_TEST_CASE_P(/**/, Test_Permute_Int, Combine(
+    testing::Values(
+        std::make_tuple(std::vector<int>{3, 4, 5}, std::vector<int>{0, 2, 1}),
+        std::make_tuple(std::vector<int>{2, 3, 4, 5}, std::vector<int>{0, 2, 3, 1}),
+        std::make_tuple(std::vector<int>{2, 3, 4, 5, 6}, std::vector<int>{0, 1, 3, 4, 2}),
+        std::make_tuple(std::vector<int>{1, 2, 3, 4, 5, 6}, std::vector<int>{0, 1, 3, 2, 4, 5})
+    ),
     testing::Values(CV_Bool, CV_8U, CV_8S, CV_32S, CV_64S),
     dnnBackendsAndTargets()
 ));

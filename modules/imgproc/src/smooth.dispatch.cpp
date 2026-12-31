@@ -321,6 +321,7 @@ static bool ocl_GaussianBlur_8UC1(InputArray _src, OutputArray _dst, Size ksize,
     int type = _src.type(), sdepth = CV_MAT_DEPTH(type), cn = CV_MAT_CN(type);
 
     if ( !(dev.isIntel() && (type == CV_8UC1) &&
+         ((borderType & BORDER_ISOLATED) || !_src.isSubmatrix()) &&
          (_src.offset() == 0) && (_src.step() % 4 == 0) &&
          ((ksize.width == 5 && (_src.cols() % 4 == 0)) ||
          (ksize.width == 3 && (_src.cols() % 16 == 0) && (_src.rows() % 2 == 0)))) )
@@ -352,8 +353,11 @@ static bool ocl_GaussianBlur_8UC1(InputArray _src, OutputArray _dst, Size ksize,
     }
 
     const char * const borderMap[] = { "BORDER_CONSTANT", "BORDER_REPLICATE", "BORDER_REFLECT", 0, "BORDER_REFLECT_101" };
+    int btype = borderType & ~BORDER_ISOLATED;
+    if (btype < 0 || btype >= (int)(sizeof(borderMap) / sizeof(borderMap[0])) || !borderMap[btype])
+        return false;
     char build_opts[1024];
-    snprintf(build_opts, sizeof(build_opts), "-D %s %s%s", borderMap[borderType & ~BORDER_ISOLATED],
+    snprintf(build_opts, sizeof(build_opts), "-D %s %s%s", borderMap[btype],
             ocl::kernelToStr(kernelX, CV_32F, "KERNEL_MATRIX_X").c_str(),
             ocl::kernelToStr(kernelY, CV_32F, "KERNEL_MATRIX_Y").c_str());
 
@@ -372,6 +376,8 @@ static bool ocl_GaussianBlur_8UC1(InputArray _src, OutputArray _dst, Size ksize,
     if (!(_dst.offset() == 0 && _dst.step() % 4 == 0))
         return false;
     UMat dst = _dst.getUMat();
+    if (src.u == dst.u)
+        return false;
 
     int idxArg = kernel.set(0, ocl::KernelArg::PtrReadOnly(src));
     idxArg = kernel.set(idxArg, (int)src.step);
@@ -536,10 +542,15 @@ void GaussianBlur(InputArray _src, OutputArray _dst, Size ksize,
 
     int type = _src.type();
     Size size = _src.size();
-    _dst.create( size, type );
+    const accel::Device device = _src.isUMat() && _dst.isUMat() && _src.dims() <= 2
+                                 ? accel::getDevice(_src.getUMat()) : accel::Device();
+    if (!device.empty() && accel::outputUsable(_dst, device, size, type))
+        _dst.getUMatRef().createOn(device, size, type);
+    else
+        _dst.create(size, type);
 
     if( (borderType & ~BORDER_ISOLATED) != BORDER_CONSTANT &&
-        ((borderType & BORDER_ISOLATED) != 0 || !_src.getMat().isSubmatrix()) )
+        ((borderType & BORDER_ISOLATED) != 0 || !_src.isSubmatrix()) )
     {
         if( size.height == 1 )
             ksize.height = 1;
@@ -556,7 +567,7 @@ void GaussianBlur(InputArray _src, OutputArray _dst, Size ksize,
     if (sigma2 <= 0)
         sigma2 = sigma1;
 
-    bool useOpenCL = ocl::isOpenCLActivated() && _dst.isUMat() && _src.dims() <= 2 &&
+    bool useOpenCL = device.empty() && ocl::isOpenCLActivated() && _dst.isUMat() && _src.dims() <= 2 &&
                _src.rows() >= ksize.height && _src.cols() >= ksize.width &&
                ksize.width > 1 && ksize.height > 1;
     CV_UNUSED(useOpenCL);
@@ -588,6 +599,11 @@ void GaussianBlur(InputArray _src, OutputArray _dst, Size ksize,
         }
         else
         {
+            CV_ACCEL_RUN(!device.empty(),
+                         accel::run(&accel::ImgprocOps::gaussianBlur, "imgproc", _src, _dst, size, type,
+                                    Mat(1, (int)fkx.size(), CV_16U, fkx.data()),
+                                    Mat(1, (int)fky.size(), CV_16U, fky.data()), borderType))
+
             CV_OCL_RUN(useOpenCL,
                     ocl_sepFilter2D_BitExact(_src, _dst, sdepth,
                             ksize,
@@ -656,6 +672,11 @@ void GaussianBlur(InputArray _src, OutputArray _dst, Size ksize,
         }
         else
         {
+            CV_ACCEL_RUN(!device.empty(),
+                         accel::run(&accel::ImgprocOps::gaussianBlur, "imgproc", _src, _dst, size, type,
+                                    Mat(1, (int)fkx.size(), CV_32U, fkx.data()),
+                                    Mat(1, (int)fky.size(), CV_32U, fky.data()), borderType))
+
             // TODO: implement ocl_sepFilter2D_BitExact -- how to deal with bdepth?
             // CV_OCL_RUN(useOpenCL,
             //         ocl_sepFilter2D_BitExact(_src, _dst, sdepth,
@@ -706,6 +727,9 @@ void GaussianBlur(InputArray _src, OutputArray _dst, Size ksize,
             return;
         }
     }
+
+    CV_ACCEL_RUN(!device.empty() && (sdepth == CV_16S || sdepth == CV_32F),
+                 accel::run(&accel::ImgprocOps::gaussianBlur, "imgproc", _src, _dst, size, type, kx, ky, borderType))
 
 #ifdef HAVE_OPENCL
     if (useOpenCL)

@@ -8,6 +8,7 @@ import org.opencv.core.Mat;
 import org.opencv.core.MatOfPoint;
 import org.opencv.core.Point;
 import org.opencv.core.Scalar;
+import org.opencv.geometry.Geometry;
 import org.opencv.highgui.HighGui;
 import org.opencv.imgcodecs.Imgcodecs;
 import org.opencv.imgproc.Imgproc;
@@ -99,7 +100,7 @@ class ImageSegmentation {
         //! [dist]
         // Perform the distance transform algorithm
         Mat dist = new Mat();
-        Imgproc.distanceTransform(bw, dist, Imgproc.DIST_L2, 3);
+        Imgproc.distanceTransform(bw, dist, Geometry.DIST_L2, 3);
 
         // Normalize the distance image for range = {0.0, 1.0}
         // so we can visualize and threshold it

@@ -26,8 +26,11 @@ check_size() {
 if [[ "$(git rev-parse --is-shallow-repository)" == true ]]; then
   git fetch --no-tags --unshallow origin "$(git rev-parse HEAD)"
 fi
-git diff --check "$BASE_SHA" HEAD --
-check_size opencv "$BASE_SHA"
+# pull_request.base.sha can lag behind the base branch and would count its newer commits
+# as part of the patch. The first parent of the merge revision is the base it was built on.
+base_sha=$(git rev-parse HEAD^1)
+git diff --check "$base_sha" HEAD --
+check_size opencv "$base_sha"
 
 for repo in opencv_contrib opencv_extra; do
   fork="https://github.com/$PR_OWNER/$repo"

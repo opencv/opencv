@@ -843,6 +843,9 @@ TEST(Net, forwardAndRetrieve)
 static void testForwardOutputsArePrivate(EngineType engine)
 {
     Net net = readNetFromONNX(findDataFile("dnn/onnx/models/top_k.onnx"), engine);
+    // results of different calls are compared, so the device must not change between them, as
+    // it can with the AUTO device ENGINE_OPENVINO uses without a target
+    net.setPreferableTarget(DNN_TARGET_CPU);
     Mat inp = readTensorFromONNX(findDataFile("dnn/onnx/data/input_top_k.pb"));
     const std::vector<String> names = {"values", "indices"};
 
@@ -886,6 +889,9 @@ static std::vector<EngineType> forwardOutputsEngines()
     std::vector<EngineType> engines = {ENGINE_OPENCV};
 #ifdef HAVE_ONNXRUNTIME
     engines.push_back(ENGINE_ORT);
+#endif
+#ifdef OPENCV_DNN_OPENVINO_ENGINE
+    engines.push_back(ENGINE_OPENVINO);
 #endif
     return engines;
 }
@@ -1397,6 +1403,29 @@ TEST(Net, ShapeUtils_total_no_int32_overflow)
 
     size_t t = cv::dnn::total(shape);
     EXPECT_EQ(t, 2839019520llu);
+}
+
+// Results must not change after the re-plan (160 MB -> 80 MB), also with alternating batch sizes.
+TEST(Net, BufferReplanKeepsResults)
+{
+    applyTestTag(CV_TEST_TAG_MEMORY_512MB);
+    Net net = readNetFromONNX(findDataFile("dnn/onnx/models/buffer_replan.onnx"));
+    ASSERT_FALSE(net.empty());
+    Mat inp = blobFromNPY(findDataFile("dnn/onnx/data/input_buffer_replan.npy"));
+    Mat ref = blobFromNPY(findDataFile("dnn/onnx/data/output_buffer_replan.npy"));
+    // Two copies of the input: the model reduces over all axes, so the output is the same.
+    MatShape shape2 = inp.shape();
+    shape2[0] = 2;
+    Mat inp2(shape2, CV_32F);
+    for (int b = 0; b < 2; b++)
+        std::memcpy(inp2.ptr<float>(b), inp.ptr<float>(), inp.total() * sizeof(float));
+    const int batches[] = { 1, 1, 2, 1, 2, 1 };
+    for (int i = 0; i < 6; i++)
+    {
+        net.setInput(batches[i] == 1 ? inp : inp2);
+        Mat out = net.forward();
+        normAssert(ref, out, cv::format("inference %d, batch %d", i, batches[i]).c_str(), 1e-5, 1e-4);
+    }
 }
 
 }} // namespace

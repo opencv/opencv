@@ -565,8 +565,9 @@ void Core_CrossProductTest::prepare_to_validation( int )
 {
     cv::Vec<double, 3>  a, b, c;
 
-    test_mat[INPUT][0].reshape(1, 1).copyTo(a);
-    test_mat[INPUT][1].reshape(1, 1).copyTo(b);
+    // A column vector in an ROI can have a non-contiguous row stride.
+    test_mat[INPUT][0].clone().reshape(1, 1).copyTo(a);
+    test_mat[INPUT][1].clone().reshape(1, 1).copyTo(b);
 
     c.val[2] = a.val[0]*b.val[1] - a.val[1]*b.val[0];
     c.val[1] = -a.val[0]*b.val[2] + a.val[2]*b.val[0];
@@ -2224,6 +2225,17 @@ TEST(Core_CheckRange_Empty, accuracy)
     ASSERT_TRUE( cv::checkRange(m) );
 }
 
+TEST(Core_CheckRange_Empty, bounds_without_integers)
+{
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    cv::Mat m;
+
+    ASSERT_TRUE( cv::checkRange(m, true, NULL, 1.2, 1.8) );
+    ASSERT_TRUE( cv::checkRange(m, true, NULL, nan, 16.0) );
+    ASSERT_TRUE( cv::checkRange(m, true, NULL, 0.0, nan) );
+    ASSERT_NO_THROW( cv::checkRange(m, false, NULL, 1.2, 1.8) );
+}
+
 TEST(Core_CheckRange_INT_MAX, accuracy)
 {
     cv::Mat m(3, 3, CV_32SC1, cv::Scalar(INT_MAX));
@@ -2503,7 +2515,48 @@ TEST_P(Core_CheckRange_ExtendedInteger, accuracy)
 INSTANTIATE_TEST_CASE_P(/*nothing*/, Core_CheckRange_ExtendedInteger,
     testing::Values(CV_Bool, CV_32U, CV_64U, CV_64S));
 
-REGISTER_TYPED_TEST_CASE_P(Core_CheckRange, Negative, Negative3CN, Positive, Bounds, Zero, One);
+TYPED_TEST_P(Core_CheckRange, FractionalMinBound)
+{
+    TypeParam data[] = {5, 10, 15, 10, 10, 4, 8, 12, 14};
+    cv::Mat src = cv::Mat(3,3, cv::DataDepth<TypeParam>::value, data);
+
+    cv::Point bad_pt(0, 0);
+
+    // 4 < 4.5, so it is out of range
+    ASSERT_FALSE(checkRange(src, true, &bad_pt, 4.5, 16.0));
+    ASSERT_EQ(bad_pt.x, 2);
+    ASSERT_EQ(bad_pt.y, 1);
+
+    ASSERT_TRUE(checkRange(src, true, NULL, 4.0, 16.0));
+    ASSERT_TRUE(checkRange(src, true, NULL, 3.5, 15.5));
+    ASSERT_FALSE(checkRange(src, true, NULL, 3.5, 15.0));
+}
+
+TYPED_TEST_P(Core_CheckRange, BoundsOutsideIntRange)
+{
+    cv::Mat src = cv::Mat::zeros(3, 3, cv::DataDepth<TypeParam>::value);
+
+    ASSERT_FALSE(checkRange(src, true, NULL, -2e10, -1e10));
+    ASSERT_FALSE(checkRange(src, true, NULL, 1e10, 2e10));
+    ASSERT_FALSE(checkRange(src, true, NULL, -1e12, -3e9));
+    ASSERT_TRUE(checkRange(src, true, NULL, -1e10, 1e10));
+}
+
+TYPED_TEST_P(Core_CheckRange, NaNBound)
+{
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    cv::Mat src = cv::Mat::ones(3, 3, cv::DataDepth<TypeParam>::value);
+
+    // no value compares as minVal <= v < maxVal against a NaN bound
+    cv::Point bad_pt(-1, -1);
+    ASSERT_FALSE(checkRange(src, true, &bad_pt, nan, 16.0));
+    ASSERT_EQ(bad_pt, cv::Point(0, 0));
+    ASSERT_FALSE(checkRange(src, true, NULL, 0.0, nan));
+    ASSERT_FALSE(checkRange(src, true, NULL, nan, nan));
+}
+
+REGISTER_TYPED_TEST_CASE_P(Core_CheckRange, Negative, Negative3CN, Positive, Bounds, Zero, One,
+                           FractionalMinBound, BoundsOutsideIntRange, NaNBound);
 
 typedef ::testing::Types<signed char,unsigned char, signed short, unsigned short, signed int> mat_data_types;
 INSTANTIATE_TYPED_TEST_CASE_P(Negative_Test, Core_CheckRange, mat_data_types);
@@ -2756,6 +2809,122 @@ TEST(Core_SVD, flt)
     EXPECT_LE(cvtest::norm(B1, B, NORM_L2 + NORM_RELATIVE), FLT_EPSILON*10);
 }
 
+enum class SVBkSbFactors
+{
+    TallCompact,
+    TallCompactDiagonal,
+    TallFull,
+    WideCompact,
+    WideFull,
+    Symmetric
+};
+
+typedef testing::TestWithParam<std::tuple<cvtest::MatDepth, bool, int, SVBkSbFactors> > Core_SVBkSb;
+
+TEST_P(Core_SVBkSb, accuracy)
+{
+    const int depth = std::get<0>(GetParam());
+    const bool rankDeficient = std::get<1>(GetParam());
+    const int rhsColumns = std::get<2>(GetParam());
+    const SVBkSbFactors factors = std::get<3>(GetParam());
+
+    // The wide system is the transpose of the tall system, as is its pseudoinverse.
+    const bool wide = factors == SVBkSbFactors::WideCompact || factors == SVBkSbFactors::WideFull;
+    const bool full = factors == SVBkSbFactors::TallFull || factors == SVBkSbFactors::WideFull;
+    const Mat tallU = Mat_<double>({3, 3}, {0.6, 0., -0.8, 0.8, 0., 0.6, 0., 1., 0.});
+    Mat u64 = full ? tallU : tallU.colRange(0, 2);
+    Mat vt64 = Mat_<double>({2, 2}, {0., 1., -1., 0.});
+    // Hand-calculated V * diag(w)^+ * U^T.
+    Mat pinv = Mat_<double>({2, 3}, {0., 0., rankDeficient ? 0. : -0.5, 0.15, 0.2, 0.});
+    if (wide)
+    {
+        Mat wideVt = u64.t();
+        u64 = vt64.t();
+        vt64 = wideVt;
+        pinv = pinv.t();
+    }
+    else if (factors == SVBkSbFactors::Symmetric)
+    {
+        u64 = Mat_<double>({2, 2}, {0.6, -0.8, 0.8, 0.6});
+        vt64 = u64.t();
+        pinv = rankDeficient ? Mat_<double>({2, 2}, {0.09, 0.12, 0.12, 0.16})
+                             : Mat_<double>({2, 2}, {0.41, -0.12, -0.12, 0.34});
+    }
+
+    const double secondSingularValue = rankDeficient ? 0. : 2.;
+    Mat w64;
+    if (full || factors == SVBkSbFactors::TallCompactDiagonal)
+    {
+        w64 = Mat::zeros(u64.cols, vt64.rows, CV_64F);
+        w64.at<double>(0, 0) = 4.;
+        w64.at<double>(1, 1) = secondSingularValue;
+    }
+    else if (factors == SVBkSbFactors::WideCompact)
+        w64 = Mat_<double>({1, 2}, {4., secondSingularValue});
+    else
+        w64 = Mat_<double>({2, 1}, {4., secondSingularValue});
+
+    Mat w, u, vt;
+    w64.convertTo(w, depth);
+    u64.convertTo(u, depth);
+    vt64.convertTo(vt, depth);
+
+    Mat rhs, expected64;
+    if (rhsColumns != 0)
+    {
+        Mat_<double> rhs64(u.rows, rhsColumns);
+        for (int row = 0; row < rhs64.rows; ++row)
+            for (int col = 0; col < rhs64.cols; ++col)
+                rhs64(row, col) = (row + 1) * (col + 2) % 11 - 4;
+
+        // Exercise a non-contiguous right-hand side in the wider case.
+        if (rhsColumns == 17)
+        {
+            Mat parent(u.rows, rhsColumns + 2, depth, Scalar::all(100));
+            rhs = parent.colRange(1, 1 + rhsColumns);
+        }
+        rhs64.convertTo(rhs, depth);
+        ASSERT_EQ(rhsColumns != 17, rhs.isContinuous());
+
+        cvtest::gemm(pinv, rhs64, 1., Mat(), 0., expected64, 0);
+    }
+    else
+        expected64 = pinv;
+
+    Mat expected, actual;
+    expected64.convertTo(expected, depth);
+    SVD::backSubst(w, u, vt, rhs, actual);
+
+    ASSERT_EQ(expected.size(), actual.size());
+    ASSERT_EQ(expected.type(), actual.type());
+    ASSERT_TRUE(checkRange(actual));
+    EXPECT_LE(cvtest::norm(actual, expected, NORM_INF), depth == CV_32F ? 1e-6 : 1e-12);
+}
+
+INSTANTIATE_TEST_CASE_P(TallCompact, Core_SVBkSb, testing::Combine(
+    testing::Values(CV_32F, CV_64F), testing::Bool(), testing::Values(0, 1, 2),
+    testing::Values(SVBkSbFactors::TallCompact)));
+
+INSTANTIATE_TEST_CASE_P(TallCompactDiagonal, Core_SVBkSb, testing::Combine(
+    testing::Values(CV_32F, CV_64F), testing::Values(false), testing::Values(1),
+    testing::Values(SVBkSbFactors::TallCompactDiagonal)));
+
+INSTANTIATE_TEST_CASE_P(TallFull, Core_SVBkSb, testing::Combine(
+    testing::Values(CV_32F, CV_64F), testing::Values(false), testing::Values(0, 2),
+    testing::Values(SVBkSbFactors::TallFull)));
+
+INSTANTIATE_TEST_CASE_P(WideCompact, Core_SVBkSb, testing::Combine(
+    testing::Values(CV_32F, CV_64F), testing::Values(false), testing::Values(0, 2),
+    testing::Values(SVBkSbFactors::WideCompact)));
+
+INSTANTIATE_TEST_CASE_P(WideFull, Core_SVBkSb, testing::Combine(
+    testing::Values(CV_32F, CV_64F), testing::Values(false), testing::Values(0, 17),
+    testing::Values(SVBkSbFactors::WideFull)));
+
+INSTANTIATE_TEST_CASE_P(Symmetric, Core_SVBkSb, testing::Combine(
+    testing::Values(CV_32F, CV_64F), testing::Bool(), testing::Values(2),
+    testing::Values(SVBkSbFactors::Symmetric)));
+
 
 // TODO: eigenvv, invsqrt, cbrt, fastarctan, (round, floor, ceil(?)),
 
@@ -2969,6 +3138,98 @@ TEST_P(Core_KMeans_BadInput, bad_input)
 }
 
 INSTANTIATE_TEST_CASE_P(AllFlags, Core_KMeans_BadInput, KMeansFlags::all());
+
+enum class CovarInput
+{
+    Matrix,
+    StridedMatrix,
+    SampleArray
+};
+
+typedef std::pair<cvtest::MatDepth, cvtest::MatDepth> CovarDepths;
+typedef testing::TestWithParam<std::tuple<int, int, bool, CovarDepths, CovarInput>> Core_CovarMatrix;
+
+TEST_P(Core_CovarMatrix, accuracy)
+{
+    const int layout = std::get<0>(GetParam());
+    const int mode = std::get<1>(GetParam());
+    const bool useMean = std::get<2>(GetParam());
+    const int sampleDepth = std::get<3>(GetParam()).first;
+    const int covarDepth = std::get<3>(GetParam()).second;
+    const CovarInput input = std::get<4>(GetParam());
+
+    const Mat rowSamples = Mat_<double>({3, 2}, {1, 4, 3, 0, 8, 5});
+    const Mat rowMean = useMean ? Mat_<double>({1, 2}, {2, -1})
+                               : Mat_<double>({1, 2}, {4, 3});
+    const bool samplesInRows = layout == COVAR_ROWS;
+    Mat samples, expectedMean;
+    (samplesInRows ? rowSamples : Mat(rowSamples.t())).convertTo(samples, sampleDepth);
+    (samplesInRows ? rowMean : Mat(rowMean.t())).convertTo(expectedMean, covarDepth);
+    if (input == CovarInput::StridedMatrix)
+    {
+        Mat parent(samples.rows + 2, samples.cols + 2, samples.type(), Scalar::all(100));
+        Mat roi = parent(Rect(1, 1, samples.cols, samples.rows));
+        samples.copyTo(roi);
+        ASSERT_FALSE(roi.isContinuous());
+        samples = roi;
+    }
+
+    // With centered samples as rows of X, normal covariance is X^T * X and scrambled is X * X^T.
+    Mat expected;
+    if ((mode & COVAR_NORMAL) == 0)
+    {
+        expected = useMean ? Mat_<double>({3, 3}, {26, 4, 24, 4, 2, 12, 24, 12, 72})
+                           : Mat_<double>({3, 3}, {10, 0, -10, 0, 10, -10, -10, -10, 20});
+    }
+    else
+    {
+        expected = useMean ? Mat_<double>({2, 2}, {38, 32, 32, 62})
+                           : Mat_<double>({2, 2}, {26, 8, 8, 14});
+    }
+    if (mode & COVAR_SCALE)
+        expected /= rowSamples.rows;
+    expected.convertTo(expected, covarDepth);
+
+    Mat mean = useMean ? expectedMean.clone() : Mat();
+    Mat actual;
+    const int flags = layout | mode | (useMean ? COVAR_USE_AVG : 0);
+    if (input == CovarInput::SampleArray)
+    {
+        const std::vector<Mat> sampleArray = {samples.row(0), samples.row(1), samples.row(2)};
+        calcCovarMatrix(sampleArray, actual, mean, flags, covarDepth);
+    }
+    else
+    {
+        calcCovarMatrix(samples, actual, mean, flags, covarDepth);
+    }
+
+    ASSERT_EQ(expectedMean.size(), mean.size());
+    ASSERT_EQ(covarDepth, mean.type());
+    EXPECT_EQ(0.0, cvtest::norm(expectedMean, mean, NORM_INF));
+    ASSERT_EQ(expected.size(), actual.size());
+    ASSERT_EQ(covarDepth, actual.type());
+    EXPECT_LE(cvtest::norm(expected, actual, NORM_INF), covarDepth == CV_32F ? 1e-5 : 1e-12);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_CovarMatrix, testing::Combine(
+    testing::Values(COVAR_ROWS, COVAR_COLS),
+    testing::Values(COVAR_SCRAMBLED, COVAR_SCRAMBLED | COVAR_SCALE,
+                    COVAR_NORMAL, COVAR_NORMAL | COVAR_SCALE),
+    testing::Bool(),
+    testing::Values(CovarDepths(CV_8U, CV_32F), CovarDepths(CV_8U, CV_64F),
+                    CovarDepths(CV_16U, CV_32F), CovarDepths(CV_16U, CV_64F),
+                    CovarDepths(CV_16S, CV_32F), CovarDepths(CV_16S, CV_64F),
+                    CovarDepths(CV_32F, CV_32F), CovarDepths(CV_32F, CV_64F),
+                    CovarDepths(CV_64F, CV_64F)),
+    testing::Values(CovarInput::Matrix)));
+
+INSTANTIATE_TEST_CASE_P(StridedSamples, Core_CovarMatrix,
+    testing::Values(std::make_tuple(COVAR_COLS, COVAR_NORMAL | COVAR_SCALE, false,
+                                   CovarDepths(CV_32F, CV_64F), CovarInput::StridedMatrix)));
+
+INSTANTIATE_TEST_CASE_P(SampleArray, Core_CovarMatrix,
+    testing::Values(std::make_tuple(COVAR_ROWS, COVAR_NORMAL, false,
+                                   CovarDepths(CV_32F, CV_64F), CovarInput::SampleArray)));
 
 TEST(CovariationMatrixVectorOfMat, accuracy)
 {

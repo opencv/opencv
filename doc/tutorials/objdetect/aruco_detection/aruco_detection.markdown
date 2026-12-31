@@ -136,9 +136,8 @@ that are too small or too big, removing contours too close to each other, etc).
 analyzing their inner codification. This step starts by extracting the marker bits of each marker.
 To do so, a perspective transformation is first applied to obtain the marker in its canonical form.
 Then, the canonical image is thresholded using Otsu to separate white and black bits. The image
-is divided into different cells according to the marker size and the border size. Then the number
-of black or white pixels in each cell is counted to determine if it is a white or a black bit.
-Finally, the bits are analyzed to determine if the marker belongs to the specific dictionary.
+is divided into cells according to the marker size and the border size. The detector compares
+the fraction of white pixels in each code cell with the values in the dictionary.
 Error correction techniques are employed when necessary.
 
 
@@ -556,8 +555,7 @@ This is an example of the image obtained after removing the perspective distorti
 ![Perspective removing](images/removeperspective.jpg)
 
 Then, the image is divided into a grid with the same number of cells as the number of bits in the marker.
-In each cell, the number of black and white pixels are counted to determine the bit value assigned
-to the cell (from the majority value):
+For each cell, the detector computes the fraction of pixels that are white.
 
 ![Marker cells](images/bitsextraction1.png)
 
@@ -627,8 +625,24 @@ number of pixels that would be analyzed in each cell would actually be 32x32, in
 
 ### Marker identification
 
-After the bits have been extracted, the next step is checking whether the extracted code belongs to the marker
-dictionary and, if necessary, error correction can be performed.
+The detector looks for a dictionary entry that matches the observed cell ratios within the allowed number of errors.
+
+#### validBitIdThreshold
+
+This is the maximum allowed difference between the fraction of white pixels in a cell and the
+value expected by the dictionary. For a binary dictionary, black is 0 and white is 1.
+
+With the default sampling settings, each cell contains 4x4 pixels. If 8 of the 16 pixels are white,
+the difference is 0.5 for either bit. At the default threshold of 0.49, this counts as one error.
+For `DICT_4X4_50`, the default `errorCorrectionRate` allows no errors, so a single tie rejects the candidate.
+
+If the detector misses small markers because of ties, try one of these settings:
+
+- Set `validBitIdThreshold` to 0.5 to let a tied cell match either bit. This can increase false positives.
+- Keep the threshold at 0.49 and set `perspectiveRemovePixelPerCell` to 5. With the default ignored
+  margin, the detector samples 25 pixels per cell, so an exact tie is impossible.
+
+@see cv::aruco::DetectorParameters::validBitIdThreshold
 
 #### maxErroneousBitsInBorderRate
 

@@ -212,6 +212,23 @@ void correctMatches( InputArray _F, InputArray _points1, InputArray _points2,
                     0, 0, 1);
         Matx33d TFT = T2i.t()*F*T1i;
 
+        // A zero last column or row means the corresponding point is an epipole.
+        // The pair already satisfies the constraint, and the epipole cannot be normalized.
+        if (TFT.col(2) == Matx31d::zeros() || TFT.row(2) == Matx13d::zeros())
+        {
+            if (depth1 == CV_32F)
+            {
+                newPoints1.at<Point2f>(p) = points1.at<Point2f>(p);
+                newPoints2.at<Point2f>(p) = points2.at<Point2f>(p);
+            }
+            else
+            {
+                newPoints1.at<Point2d>(p) = points1.at<Point2d>(p);
+                newPoints2.at<Point2d>(p) = points2.at<Point2d>(p);
+            }
+            continue;
+        }
+
         // Compute the right epipole e1 from F * e1 = 0
         SVDecomp(TFT, S, U, Vt);
         double scale = std::sqrt(Vt(2, 0)*Vt(2, 0) + Vt(2, 1)*Vt(2, 1));

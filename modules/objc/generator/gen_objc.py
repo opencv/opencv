@@ -1136,7 +1136,7 @@ class ObjectiveCWrapperGenerator(object):
             logging.info("Objective-C: " + objc_signature)
 
             if objc_signature in objc_signatures:
-                if args:
+                if args and args[-1].defval:
                     args.pop()
                     continue
                 else:

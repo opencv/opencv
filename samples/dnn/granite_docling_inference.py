@@ -178,7 +178,7 @@ def merge_image_features(input_ids, text_embeds, image_features, image_token_id)
 
 def granite_docling_inference(vision_net, embed_net, text_net, pixel_values,
                               pixel_attention_mask, prompt, max_new_tokens, tokenizer,
-                              eos_id):
+                              image_token_id, eos_id):
 
     print("Inferencing Granite-Docling-258M model...")
 
@@ -264,6 +264,6 @@ if __name__ == '__main__':
 
     generated = granite_docling_inference(vision_net, embed_net, text_net, pixel_values,
                                           pixel_attention_mask, prompt, args.max_new_tokens,
-                                          tokenizer, eos_id)
+                                          tokenizer, image_token_id, eos_id)
     response = tokenizer.decode(generated)
     print(f"DocTags:\n{response}")

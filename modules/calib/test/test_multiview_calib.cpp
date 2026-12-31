@@ -894,4 +894,113 @@ TEST_F(RegisterCamerasTest, hetero2)
     validateCameraPose(R, T, R_gt, T_gt);
 }
 
+TEST(Multiview_VisibilityMask, disconnectedCamerasReportIsolatedAndConnected)
+{
+    const std::vector<cv::Vec3f> pattern = {
+        {0.f, 0.f, 0.f}, {1.f, 0.f, 0.f}, {1.f, 1.f, 0.f}, {0.f, 1.f, 0.f}
+    };
+    const std::vector<std::vector<cv::Vec3f>> objPoints(2, pattern);
+
+    auto runCase = [&](const cv::Mat& mask, const std::string& expectedMsg) {
+        const int cameras = mask.rows;
+        const int frames = mask.cols;
+        std::vector<std::vector<cv::Mat>> imagePoints(cameras, std::vector<cv::Mat>(frames));
+        for (int c = 0; c < cameras; ++c)
+            for (int f = 0; f < frames; ++f)
+                if (mask.at<uchar>(c, f))
+                    imagePoints[c][f] = cv::Mat::zeros(4, 2, CV_32F);
+
+        std::vector<cv::Mat> Ks, distortions, Rs, Ts;
+        try
+        {
+            cv::calibrateMultiview(objPoints, imagePoints,
+                                   std::vector<cv::Size>(cameras, cv::Size(640, 480)), mask,
+                                   std::vector<uchar>(cameras, cv::CALIB_MODEL_PINHOLE),
+                                   Ks, distortions, Rs, Ts);
+            FAIL() << "Expected cv::Exception for disconnected camera graph";
+        }
+        catch (const cv::Exception& e)
+        {
+            EXPECT_EQ(e.code, cv::Error::StsBadArg);
+            EXPECT_NE(e.err.find(expectedMsg), std::string::npos) << e.err;
+        }
+    };
+
+    // 2 cameras: {0} connected, {1} isolated
+    const cv::Mat mask2(cv::Matx<uchar, 2, 2>(1, 0,
+                                              0, 1));
+    runCase(mask2, "Isolated cameras (or components) 1 from the connected component 0!");
+
+    // 3 cameras: {0, 1} connected via frame 0, {2} isolated
+    const cv::Mat mask3(cv::Matx<uchar, 3, 2>(1, 0,
+                                              1, 0,
+                                              0, 1));
+    runCase(mask3, "Isolated cameras (or components) 2 from the connected component 0, 1!");
+}
+
+TEST(Multiview_IntrinsicGuess, fisheyeDistortion)
+{
+    const int cameras = 2, frames = 5;
+    const cv::Size imgSize(1280, 960);
+    const cv::Matx33d Kgt(350, 0, 640, 0, 350, 480, 0, 0, 1);
+    const cv::Mat Dgt(cv::Vec4d(-0.25, 0.08, -0.01, 0.002));
+
+    std::vector<cv::Point3f> board;
+    for (int y = 0; y < 5; ++y)
+        for (int x = 0; x < 7; ++x)
+            board.emplace_back((x - 3) * 0.1f, (y - 2) * 0.1f, 0.0f);
+
+    cv::Mat R1_gt;
+    cv::Rodrigues(cv::Vec3d(0.05, 0.25, -0.03), R1_gt);
+    const cv::Vec3d T1_gt(-0.3, 0.05, 0.02);
+
+    const cv::Vec3d r_board[] = {
+        cv::Vec3d(0.2, -0.3, 0.1),
+        cv::Vec3d(-0.25, 0.2, -0.1),
+        cv::Vec3d(0.15, 0.35, 0.05),
+        cv::Vec3d(-0.1, -0.2, 0.2),
+        cv::Vec3d(0.3, 0.1, -0.15)
+    };
+    const cv::Vec3d t_board[] = {
+        cv::Vec3d(0.35, 0.25, 0.55),
+        cv::Vec3d(-0.20, -0.25, 0.50),
+        cv::Vec3d(0.30, -0.20, 0.60),
+        cv::Vec3d(-0.15, 0.30, 0.55),
+        cv::Vec3d(0.10, 0.05, 0.45)
+    };
+
+    std::vector<cv::Mat> objPoints(frames, cv::Mat(board));
+    std::vector<std::vector<cv::Mat>> imagePoints(cameras, std::vector<cv::Mat>(frames));
+    for (int f = 0; f < frames; ++f)
+    {
+        cv::fisheye::projectPoints(objPoints[f], imagePoints[0][f], r_board[f], t_board[f], Kgt, Dgt);
+
+        cv::Mat Rb;
+        cv::Rodrigues(r_board[f], Rb);
+        cv::Mat R1b = R1_gt * Rb;
+        cv::Mat r1;
+        cv::Rodrigues(R1b, r1);
+        cv::Mat t1 = R1_gt * cv::Mat(t_board[f]) + cv::Mat(T1_gt);
+        cv::fisheye::projectPoints(objPoints[f], imagePoints[1][f], r1, t1, Kgt, Dgt);
+    }
+
+    std::vector<cv::Mat> intrinsics = { cv::Mat(Kgt).clone(), cv::Mat(Kgt).clone() };
+    std::vector<cv::Mat> distortions = { Dgt.clone(), Dgt.clone() };
+    std::vector<cv::Mat> rvecs, tvecs, boardR, boardT;
+    cv::Mat pairs, errors;
+    double rms = cv::calibrateMultiview(
+        objPoints, imagePoints,
+        std::vector<cv::Size>(cameras, imgSize),
+        cv::Mat::ones(cameras, frames, CV_8U),
+        std::vector<uchar>(cameras, cv::CALIB_MODEL_FISHEYE),
+        intrinsics, distortions, rvecs, tvecs,
+        pairs, boardR, boardT, errors, cv::noArray(), cv::CALIB_USE_INTRINSIC_GUESS);
+
+    EXPECT_LT(rms, 1e-2);
+    cv::Mat R1_est;
+    cv::Rodrigues(rvecs[1], R1_est);
+    EXPECT_MAT_NEAR(R1_est, R1_gt, 1e-4);
+    EXPECT_MAT_NEAR(tvecs[1], cv::Mat(T1_gt), 1e-4);
+}
+
 }}

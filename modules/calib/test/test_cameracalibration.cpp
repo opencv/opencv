@@ -2142,6 +2142,54 @@ TEST(Calib_CalibrateCameraRO, float64Points)
     EXPECT_MAT_NEAR(Mat(newObj32).reshape(1), Mat(obj32[0]).reshape(1), 1e-4);
 }
 
+TEST(Calib_CalibrateCameraRO, useIntrinsicGuess)
+{
+    const Matx33d Kgt(800, 0, 320, 0, 800, 240, 0, 0, 1);
+    const Matx33d Kinit(780, 0, 315, 0, 780, 245, 0, 0, 1);
+
+    // Planar target with CALIB_USE_INTRINSIC_GUESS
+    {
+        std::vector<std::vector<Point3d> > obj;
+        std::vector<std::vector<Point2d> > img, img2;
+        makeFloat64Views(Kgt, Vec3d::all(0), Vec3d(-0.1, 0, 0), obj, img, img2);
+
+        Mat K = Mat(Kinit).clone();
+        Mat dist = Mat::zeros(1, 5, CV_64F);
+        std::vector<Mat> rvecs, tvecs;
+        std::vector<Point3d> newObj;
+        double rms = calibrateCameraRO(obj, img, Size(640, 480), 8, K, dist, rvecs, tvecs, newObj,
+                                       CALIB_USE_INTRINSIC_GUESS);
+        EXPECT_LT(rms, 1e-6);
+        EXPECT_MAT_NEAR(K, Mat(Kgt), 1e-4);
+        EXPECT_MAT_NEAR(Mat(newObj).reshape(1), Mat(obj[0]).reshape(1), 1e-6);
+    }
+
+    // Non-planar 3D target (CALIB_USE_INTRINSIC_GUESS is required)
+    {
+        std::vector<Point3d> rig;
+        for (int y = 0; y < 6; y++)
+            for (int x = 0; x < 9; x++)
+                rig.push_back(Point3d(x * 0.025, y * 0.025, ((x + y) % 2) * 0.01));
+
+        const Vec3d r_gt[] = { Vec3d(0.1, 0.2, 0), Vec3d(-0.2, 0.1, 0.1), Vec3d(0.3, -0.1, 0.05), Vec3d(0, -0.3, -0.1) };
+        const Vec3d t_gt[] = { Vec3d(-0.1, -0.07, 0.5), Vec3d(-0.08, -0.06, 0.6), Vec3d(-0.12, -0.05, 0.55), Vec3d(-0.1, -0.08, 0.45) };
+        std::vector<std::vector<Point3d> > obj(4, rig);
+        std::vector<std::vector<Point2d> > img(4);
+        for (int i = 0; i < 4; i++)
+            projectPoints(rig, r_gt[i], t_gt[i], Kgt, noArray(), img[i]);
+
+        Mat K = Mat(Kinit).clone();
+        Mat dist = Mat::zeros(1, 5, CV_64F);
+        std::vector<Mat> rvecs, tvecs;
+        std::vector<Point3d> newObj;
+        double rms = calibrateCameraRO(obj, img, Size(640, 480), 8, K, dist, rvecs, tvecs, newObj,
+                                       CALIB_USE_INTRINSIC_GUESS);
+        EXPECT_LT(rms, 1e-6);
+        EXPECT_MAT_NEAR(K, Mat(Kgt), 1e-4);
+        EXPECT_MAT_NEAR(Mat(newObj).reshape(1), Mat(rig).reshape(1), 1e-6);
+    }
+}
+
 TEST(Calib_StereoCalibrate, float64Points)
 {
     const Matx33d K(800, 0, 320, 0, 800, 240, 0, 0, 1);

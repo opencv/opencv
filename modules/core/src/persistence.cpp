@@ -2114,7 +2114,10 @@ std::string FileStorage::getDefaultObjectName(const std::string& _filename)
     const char* filename = _filename.c_str();
     const char* ptr2 = filename + _filename.size();
     const char* ptr = ptr2 - 1;
-    cv::AutoBuffer<char> name_buf(_filename.size()+1);
+    // the name may be one character longer than the file name (a leading
+    // '_' is added when it does not start with a letter) and has to hold
+    // stubname when the whole name collapses to a single '_'
+    cv::AutoBuffer<char> name_buf(std::max(_filename.size()+2, strlen(stubname)+1));
 
     while( ptr >= filename && *ptr != '\\' && *ptr != '/' && *ptr != ':' )
     {

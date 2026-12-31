@@ -101,36 +101,32 @@ bool IsTransposeRequiredForDiagonal(int dim1, int dim2, int rank) {
 }
 
 template <typename T>
-Mat DiagonalDataAssignment(Mat input) {
+Mat DiagonalDataAssignment(const Mat& input, bool preserve_innermost_dim_val) {
 
     int rank = input.dims;
     CV_Assert(rank >= 2);
     CV_Assert(input.size[rank - 1] == input.size[rank - 2]);
-    MatShape original_dims = shape(input);
+    Mat src = input.isContinuous() ? input : input.clone();
+    MatShape output_dims = shape(src);
 
-    if (rank > 3){
-        //reshape to 3D mat
-        int collapsed_size = 1;
-        for (int i = 0; i < rank - 2; ++i) {
-            collapsed_size *= input.size[i];
-        }
-        std::vector<int> reshaped_dims = {collapsed_size, input.size[rank - 2], input.size[rank - 1]};
-        input = input.reshape(1, reshaped_dims);
+    // Compute total number of higher-dimensional slices (1 for 2D inputs)
+    size_t total_slices = 1;
+    for (int i = 0; i < rank - 2; ++i) {
+        total_slices *= (size_t)src.size[i];
     }
 
-    // Compute total number of higher-dimensional slices
-    int total_slices = input.size[0];
+    output_dims[preserve_innermost_dim_val ? rank - 2 : rank - 1] = 1;
+    Mat output(output_dims, src.type());
 
-    original_dims[rank - 1] = 1;  // Set the last dimension to 1, as we have extracted the diagonal
-    Mat output = Mat(original_dims, input.type());
-
-    int inner_stride = input.size[input.dims - 1];
-    auto inputPtr = input.ptr<T>();
-    auto outputPtr = output.ptr<T>();
-    for (int slice = 0; slice < total_slices; ++slice) {
-        for (int j = 0; j < inner_stride; ++j) {
-            // Direct memory access using raw pointers
-            outputPtr[slice * inner_stride + j] = inputPtr[slice * inner_stride * inner_stride + j * inner_stride + j];
+    const size_t inner_stride = (size_t)src.size[rank - 1];
+    const size_t slice_stride = inner_stride * inner_stride;
+    const T* inputPtr = src.ptr<T>();
+    T* outputPtr = output.ptr<T>();
+    for (size_t slice = 0; slice < total_slices; ++slice) {
+        const T* slicePtr = inputPtr + slice * slice_stride;
+        T* outSlicePtr = outputPtr + slice * inner_stride;
+        for (size_t j = 0; j < inner_stride; ++j) {
+            outSlicePtr[j] = slicePtr[j * inner_stride + j];
         }
     }
     return output;
@@ -172,16 +168,16 @@ Mat DiagonalInnermostDims(const Mat& input, bool preserve_innermost_dim_val) {
     switch (input.depth())
     {
         case CV_32F:
-            output = DiagonalDataAssignment<float>(input);
+            output = DiagonalDataAssignment<float>(input, preserve_innermost_dim_val);
             break;
         case CV_64F:
-            output = DiagonalDataAssignment<double>(input);
+            output = DiagonalDataAssignment<double>(input, preserve_innermost_dim_val);
             break;
         case CV_16F:
         {
             Mat tmp32;
             input.convertTo(tmp32, CV_32F);
-            Mat out32 = DiagonalDataAssignment<float>(tmp32);
+            Mat out32 = DiagonalDataAssignment<float>(tmp32, preserve_innermost_dim_val);
             out32.convertTo(output, input.type());
             break;
         }
@@ -189,7 +185,7 @@ Mat DiagonalInnermostDims(const Mat& input, bool preserve_innermost_dim_val) {
         {
             Mat tmp32;
             input.convertTo(tmp32, CV_32F);
-            Mat out32 = DiagonalDataAssignment<float>(tmp32);
+            Mat out32 = DiagonalDataAssignment<float>(tmp32, preserve_innermost_dim_val);
             out32.convertTo(output, input.type());
             break;
         }

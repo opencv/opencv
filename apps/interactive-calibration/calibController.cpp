@@ -33,8 +33,8 @@ double calib::calibController::estimateCoverageQuality()
 
     for(std::vector<cv::Mat>::iterator it = mCalibData->allCharucoCorners.begin(); it != mCalibData->allCharucoCorners.end(); ++it)
         for(int l = 0; l < (*it).size[0]; l++) {
-            int i = (int)((*it).at<float>(l, 0) / xGridStep);
-            int j = (int)((*it).at<float>(l, 1) / yGridStep);
+            int i = (int)((*it).at<cv::Point2f>(l).x / xGridStep);
+            int j = (int)((*it).at<cv::Point2f>(l).y / yGridStep);
             pointsInCell[i*gridSize + j]++;
         }
 
@@ -174,8 +174,8 @@ double calib::calibDataController::estimateGridSubsetQuality(size_t excludedInde
         for(size_t k = 0; k < mCalibData->allCharucoCorners.size(); k++)
             if(k != excludedIndex)
                 for(int l = 0; l <  mCalibData->allCharucoCorners[k].size[0]; l++) {
-                    int i = (int)(mCalibData->allCharucoCorners[k].at<float>(l, 0) / xGridStep);
-                    int j = (int)(mCalibData->allCharucoCorners[k].at<float>(l, 1) / yGridStep);
+                    int i = (int)(mCalibData->allCharucoCorners[k].at<cv::Point2f>(l).x / xGridStep);
+                    int j = (int)(mCalibData->allCharucoCorners[k].at<cv::Point2f>(l).y / yGridStep);
                     pointsInCell[i*gridSize + j]++;
                 }
 

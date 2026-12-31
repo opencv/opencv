@@ -382,7 +382,7 @@ void SphericalWarper::detectResultRoi(Size src_size, Point &dst_tl, Point &dst_b
     float x = projector_.rinv[1];
     float y = projector_.rinv[4];
     float z = projector_.rinv[7];
-    if (y > 0.f)
+    if (z > 0.f)
     {
         float x_ = (projector_.k[0] * x + projector_.k[1] * y) / z + projector_.k[2];
         float y_ = projector_.k[4] * y / z + projector_.k[5];
@@ -393,10 +393,10 @@ void SphericalWarper::detectResultRoi(Size src_size, Point &dst_tl, Point &dst_b
         }
     }
 
-    x = projector_.rinv[1];
+    x = -projector_.rinv[1];
     y = -projector_.rinv[4];
-    z = projector_.rinv[7];
-    if (y > 0.f)
+    z = -projector_.rinv[7];
+    if (z > 0.f)
     {
         float x_ = (projector_.k[0] * x + projector_.k[1] * y) / z + projector_.k[2];
         float y_ = projector_.k[4] * y / z + projector_.k[5];
@@ -425,7 +425,7 @@ void SphericalPortraitWarper::detectResultRoi(Size src_size, Point &dst_tl, Poin
     float x = projector_.rinv[0];
     float y = projector_.rinv[3];
     float z = projector_.rinv[6];
-    if (y > 0.f)
+    if (z > 0.f)
     {
         float x_ = (projector_.k[0] * x + projector_.k[1] * y) / z + projector_.k[2];
         float y_ = projector_.k[4] * y / z + projector_.k[5];
@@ -436,10 +436,10 @@ void SphericalPortraitWarper::detectResultRoi(Size src_size, Point &dst_tl, Poin
         }
     }
 
-    x = projector_.rinv[0];
+    x = -projector_.rinv[0];
     y = -projector_.rinv[3];
-    z = projector_.rinv[6];
-    if (y > 0.f)
+    z = -projector_.rinv[6];
+    if (z > 0.f)
     {
         float x_ = (projector_.k[0] * x + projector_.k[1] * y) / z + projector_.k[2];
         float y_ = projector_.k[4] * y / z + projector_.k[5];

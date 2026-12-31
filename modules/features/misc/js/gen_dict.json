@@ -2,7 +2,7 @@
     "whitelist":
     {
         "": [
-            "goodFeaturesToTrack"
+            "goodFeaturesToTrack", "drawKeypoints", "drawMatches", "drawMatchesKnn"
         ],
         "Feature2D": ["detect", "compute", "detectAndCompute", "descriptorSize", "descriptorType", "defaultNorm", "empty", "getDefaultName"],
         "ORB": ["create", "setMaxFeatures", "setScaleFactor", "setNLevels", "setEdgeThreshold", "setFastThreshold", "setFirstLevel", "setWTA_K", "setScoreType", "setPatchSize", "getFastThreshold", "getDefaultName"],
@@ -12,7 +12,6 @@
         "SimpleBlobDetector": ["create", "setParams", "getParams", "getDefaultName"],
         "SimpleBlobDetector_Params": [],
         "DescriptorMatcher": ["add", "clear", "empty", "isMaskSupported", "train", "match", "knnMatch", "radiusMatch", "clone", "create"],
-        "BFMatcher": ["isMaskSupported", "create"],
-        "": ["drawKeypoints", "drawMatches", "drawMatchesKnn"]
+        "BFMatcher": ["isMaskSupported", "create"]
     }
 }

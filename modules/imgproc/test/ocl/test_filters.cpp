@@ -429,6 +429,141 @@ OCL_TEST_P(GaussianBlur_multicols, Mat)
     }
 }
 
+PARAM_TEST_CASE(GaussianBlur1DSubmatrix, BorderType, bool)
+{
+    int borderType;
+    bool isolated;
+
+    virtual void SetUp() CV_OVERRIDE
+    {
+        borderType = GET_PARAM(0);
+        isolated = GET_PARAM(1);
+    }
+};
+
+OCL_TEST_P(GaussianBlur1DSubmatrix, Mat)
+{
+    const int btype = isolated ? (borderType | BORDER_ISOLATED) : borderType;
+    Mat parent(16, 16, CV_8UC1);
+    randu(parent, 0, 256);
+    UMat uparent = parent.getUMat(ACCESS_READ);
+
+    const Rect rois[] = { Rect(2, 5, 12, 1), Rect(5, 2, 1, 12) };
+    for (const Rect& roi : rois)
+    {
+        Mat src = parent(roi);
+        UMat usrc(uparent, roi);
+        Mat cpuDst, oclDst;
+        UMat udst;
+
+        OCL_OFF(cv::GaussianBlur(src, cpuDst, Size(5, 5), 1.5, 1.5, btype));
+        OCL_ON(cv::GaussianBlur(usrc, udst, Size(5, 5), 1.5, 1.5, btype));
+
+        udst.copyTo(oclDst);
+        EXPECT_MAT_NEAR(cpuDst, oclDst, 1.0);
+    }
+}
+
+PARAM_TEST_CASE(GaussianBlur5x5_8UC1_BorderRows, BorderType)
+{
+    int borderType;
+
+    virtual void SetUp() CV_OVERRIDE
+    {
+        borderType = GET_PARAM(0);
+    }
+};
+
+OCL_TEST_P(GaussianBlur5x5_8UC1_BorderRows, Mat)
+{
+    Mat src(8, 12, CV_8UC1);
+    randu(src, 0, 256);
+
+    Mat cpuDst, oclDst;
+    UMat usrc = src.getUMat(ACCESS_READ), udst;
+
+    OCL_OFF(cv::GaussianBlur(src, cpuDst, Size(5, 5), 1.5, 1.5, borderType));
+    OCL_ON(cv::GaussianBlur(usrc, udst, Size(5, 5), 1.5, 1.5, borderType));
+
+    udst.copyTo(oclDst);
+    EXPECT_MAT_NEAR(cpuDst, oclDst, 1.0);
+}
+
+OCL_TEST(GaussianBlur, BorderWrap_8UC1)
+{
+    Mat src(32, 32, CV_8UC1);
+    theRNG().fill(src, RNG::UNIFORM, 0, 256);
+
+    UMat usrc;
+    src.copyTo(usrc);
+
+    const int ksizes[] = { 3, 5 };
+    const int borders[] = { BORDER_WRAP, BORDER_WRAP | BORDER_ISOLATED };
+    for (int k : ksizes)
+    {
+        for (int border : borders)
+        {
+            Mat dst;
+            UMat udst;
+            OCL_OFF(cv::GaussianBlur(src, dst, Size(k, k), 1.0, 1.0, border));
+            OCL_ON(cv::GaussianBlur(usrc, udst, Size(k, k), 1.0, 1.0, border));
+            EXPECT_LE(cv::norm(udst, dst, NORM_INF), 2.0);
+        }
+    }
+}
+
+OCL_TEST(GaussianBlur, TopLeftSubmatrixAndInplace_8UC1)
+{
+    Mat parent(32, 32, CV_8UC1, Scalar::all(255));
+    const Rect topLeft(0, 0, 16, 16);
+    parent(topLeft).setTo(Scalar::all(0));
+
+    UMat uparent;
+    parent.copyTo(uparent);
+
+    Mat srcRoi = parent(topLeft);
+    UMat usrcRoi = uparent(topLeft);
+    EXPECT_EQ((size_t)0, usrcRoi.offset);
+    EXPECT_TRUE(usrcRoi.isSubmatrix());
+
+    const int ksizes[] = { 3, 5 };
+    const int borders[] = { BORDER_DEFAULT, BORDER_DEFAULT | BORDER_ISOLATED, BORDER_WRAP | BORDER_ISOLATED };
+    for (int k : ksizes)
+    {
+        for (int border : borders)
+        {
+            Mat dst;
+            UMat udst;
+            OCL_OFF(cv::GaussianBlur(srcRoi, dst, Size(k, k), 1.0, 1.0, border));
+            OCL_ON(cv::GaussianBlur(usrcRoi, udst, Size(k, k), 1.0, 1.0, border));
+            EXPECT_LE(cv::norm(udst, dst, NORM_INF), 2.0);
+        }
+
+        // In-place UMat GaussianBlur (both full matrix and submatrix) must match CPU reference
+        Mat srcFull(32, 32, CV_8UC1);
+        theRNG().fill(srcFull, RNG::UNIFORM, 0, 256);
+        Mat dstRef;
+        OCL_OFF(cv::GaussianBlur(srcFull, dstRef, Size(k, k), 1.0, 1.0, BORDER_DEFAULT));
+
+        UMat uInplace;
+        srcFull.copyTo(uInplace);
+        OCL_ON(cv::GaussianBlur(uInplace, uInplace, Size(k, k), 1.0, 1.0, BORDER_DEFAULT));
+        EXPECT_LE(cv::norm(uInplace, dstRef, NORM_INF), 2.0);
+
+        const int inplaceBorders[] = { BORDER_DEFAULT, BORDER_DEFAULT | BORDER_ISOLATED };
+        for (int border : inplaceBorders)
+        {
+            Mat dstRoiRef;
+            OCL_OFF(cv::GaussianBlur(srcRoi, dstRoiRef, Size(k, k), 1.0, 1.0, border));
+            UMat uparentInplace;
+            parent.copyTo(uparentInplace);
+            UMat uInplaceRoi = uparentInplace(topLeft);
+            OCL_ON(cv::GaussianBlur(uInplaceRoi, uInplaceRoi, Size(k, k), 1.0, 1.0, border));
+            EXPECT_LE(cv::norm(uInplaceRoi, dstRoiRef, NORM_INF), 2.0);
+        }
+    }
+}
+
 /////////////////////////////////////////////////////////////////////////////////////////////////
 // Erode
 
@@ -725,6 +860,13 @@ OCL_INSTANTIATE_TEST_CASE_P(Filter, GaussianBlur_multicols, Combine(
                             Values(0.0), // not used
                             Bool(),
                             Values(1))); // not used
+
+OCL_INSTANTIATE_TEST_CASE_P(Filter, GaussianBlur1DSubmatrix, Combine(
+                            FILTER_BORDER_SET_NO_WRAP_NO_ISOLATED,
+                            Bool()));
+
+OCL_INSTANTIATE_TEST_CASE_P(Filter, GaussianBlur5x5_8UC1_BorderRows,
+                            FILTER_BORDER_SET_NO_WRAP_NO_ISOLATED);
 
 OCL_INSTANTIATE_TEST_CASE_P(Filter, Erode, Combine(
                             Values(CV_8UC1, CV_8UC3, CV_8UC4, CV_32FC1, CV_32FC3, CV_32FC4, CV_64FC1, CV_64FC4),

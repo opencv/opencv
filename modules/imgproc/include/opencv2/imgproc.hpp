@@ -2372,6 +2372,11 @@ and are typically modest; measure before converting. In the converted case,
 \f$map_1\f$ contains pairs (cvFloor(x),
 cvFloor(y)) and \f$map_2\f$ contains indices in a table of interpolation coefficients.
 
+For absolute maps (without WARP_RELATIVE_MAP), the map values are coordinates in the source image,
+where integer values are pixel centers: the center of the top-left pixel is (0,0), the center of the
+next pixel to its right is (1,0), and so on. For example, with #INTER_LINEAR the source point
+(0.5,0) lies halfway between the two leftmost top-row pixels and averages them.
+
 This function cannot operate in-place.
 
 @param src Source image.

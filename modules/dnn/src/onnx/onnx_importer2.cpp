@@ -201,6 +201,7 @@ protected:
     const DispatchMap& getDispatchMap(const opencv_onnx::NodeProto& node_proto);
     void buildDispatchMap_ONNX_AI();
     void buildDispatchMap_ONNX_AI_PREVIEW();
+    void buildDispatchMap_ONNX_ML();
     void buildDispatchMap_COM_MICROSOFT();
 
     // Domain: 'ai.onnx' (default)
@@ -309,6 +310,11 @@ protected:
     void parseRandomNormalLike     (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
     void parseRoiAlign             (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
 
+    // Domain: ai.onnx.ml
+    // URL: https://github.com/onnx/onnx/blob/main/docs/Operators-ml.md
+    void parseArrayFeatureExtractor(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
+    void parseBinarizer            (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
+
     // Domain: com.microsoft
     // URL: https://github.com/microsoft/onnxruntime/blob/master/docs/ContribOperators.md
     void parseAttention            (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
@@ -356,6 +362,7 @@ protected:
 
     const std::string str_domain_ai_onnx = "ai.onnx";
     const std::string str_domain_ai_onnx_preview = "ai.onnx.preview";
+    const std::string str_domain_ai_onnx_ml = "ai.onnx.ml";
     const std::string str_domain_com_microsoft = "com.microsoft";
 
     bool useLegacyNames;
@@ -590,7 +597,9 @@ LayerParams ONNXImporter2::getLayerParams(const opencv_onnx::NodeProto& node_pro
             else if (attribute_proto.has_i())
             {
                 ::google::protobuf::int64 src = attribute_proto.i();
-                if (src < std::numeric_limits<int32_t>::min() || src > std::numeric_limits<int32_t>::max())
+                if (node_proto.op_type() == "Constant")
+                    lp.set(attribute_name, (int64)src);  // value_int is an int64 tensor value, keep it as it is
+                else if (src < std::numeric_limits<int32_t>::min() || src > std::numeric_limits<int32_t>::max())
                     CV_Error(Error::StsOutOfRange, "Input is out of OpenCV 32S range");
                 else
                     lp.set(attribute_name, saturate_cast<int32_t>(src));
@@ -618,8 +627,8 @@ LayerParams ONNXImporter2::getLayerParams(const opencv_onnx::NodeProto& node_pro
             else if (attribute_proto.ints_size() > 0)
             {
                 lp.set(attribute_name, parse(attribute_proto.ints()));
-                if (node_proto.op_type() == "Constant")
-                    lp.set("value_ints", parse(attribute_proto.ints()));
+                if (node_proto.op_type() == "Constant")  // value_ints are int64 tensor values, keep them as they are
+                    lp.set("value_ints", DictValue::arrayInt(attribute_proto.ints().data(), attribute_proto.ints_size()));
             }
             else if (attribute_proto.has_t())
             {
@@ -714,6 +723,7 @@ void ONNXImporter2::parseOperatorSet()
     }
     buildDispatchMap_ONNX_AI();
     buildDispatchMap_ONNX_AI_PREVIEW();
+    buildDispatchMap_ONNX_ML();
     buildDispatchMap_COM_MICROSOFT();
 
 }
@@ -2442,6 +2452,19 @@ void ONNXImporter2::parseIsInf(LayerParams& layerParams, const opencv_onnx::Node
     addLayer(layerParams, node_proto);
 }
 
+void ONNXImporter2::parseArrayFeatureExtractor(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
+{
+    CV_CheckEQ(node_proto.input_size(), 2, "ArrayFeatureExtractor: two inputs are required");
+    layerParams.type = "ArrayFeatureExtractor";
+    addLayer(layerParams, node_proto);
+}
+
+void ONNXImporter2::parseBinarizer(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
+{
+    layerParams.type = "Binarizer";
+    addLayer(layerParams, node_proto);
+}
+
 void ONNXImporter2::parseOneHot(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
 {
     layerParams.type = "OneHot";
@@ -3951,6 +3974,16 @@ void ONNXImporter2::buildDispatchMap_ONNX_AI_PREVIEW()
     DispatchMap dispatch;
     dispatch["FlexAttention"] = &ONNXImporter2::parseFlexAttention;
     domain_dispatch_map[str_domain_ai_onnx_preview] = dispatch;
+}
+
+// Domain: ai.onnx.ml
+// URL: https://github.com/onnx/onnx/blob/main/docs/Operators-ml.md
+void ONNXImporter2::buildDispatchMap_ONNX_ML()
+{
+    DispatchMap dispatch;
+    dispatch["ArrayFeatureExtractor"] = &ONNXImporter2::parseArrayFeatureExtractor;
+    dispatch["Binarizer"] = &ONNXImporter2::parseBinarizer;
+    domain_dispatch_map[str_domain_ai_onnx_ml] = dispatch;
 }
 
 // Domain: com.microsoft

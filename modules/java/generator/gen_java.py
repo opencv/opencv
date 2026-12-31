@@ -861,7 +861,7 @@ class JavaWrapperGenerator(object):
             logging.info("java: " + j_signature)
 
             if j_signature in j_signatures:
-                if args:
+                if args and args[-1].defval:
                     args.pop()
                     continue
                 else:

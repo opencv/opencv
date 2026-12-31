@@ -572,4 +572,25 @@ private:
 
 TEST(Calib3d_FilterDecomposeHomography, regression) { CV_FilterHomographyDecompTest test; test.safe_run(); }
 
+TEST(Calib3d_FilterDecomposeHomography, mismatchedInputCounts)
+{
+    const vector<Mat> rotations = {Mat::eye(3, 3, CV_64F)};
+    vector<Mat> normals = {Mat(Vec3d(0, 0, 1))};
+    const vector<Point2f> before = {{1, 2}, {2, 3}};
+    vector<Point2f> after = before;
+    vector<int> solutions;
+
+    filterHomographyDecompByVisibleRefpoints(rotations, normals, before, after, solutions);
+    ASSERT_EQ(vector<int>{0}, solutions);
+
+    after.emplace_back(3.f, 4.f);
+    EXPECT_THROW(filterHomographyDecompByVisibleRefpoints(rotations, normals, before, after, solutions),
+                 cv::Exception);
+
+    after.pop_back();
+    normals.push_back(Mat(Vec3d(0, 0, -1)));
+    EXPECT_THROW(filterHomographyDecompByVisibleRefpoints(rotations, normals, before, after, solutions),
+                 cv::Exception);
+}
+
 }}

@@ -56,7 +56,7 @@ inline int meanStdDev_8UC1(const uchar* src_data, size_t src_step, int width, in
                 auto vec_pixel_u8 = __riscv_vle8_v_u8m1(src_row + j, vl);
                 auto vmask_u8 = __riscv_vle8_v_u8m1(mask_row+j, vl);
                 auto vec_pixel = __riscv_vzext_vf4(vec_pixel_u8, vl);
-                auto vmask = __riscv_vmseq_vx_u8m1_b8(vmask_u8, 1, vl);
+                auto vmask = __riscv_vmsne_vx_u8m1_b8(vmask_u8, 0, vl);
                 vec_sum = __riscv_vwaddu_wv_u64m8_tumu(vmask, vec_sum, vec_sum, vec_pixel, vl);
                 vec_sqsum = __riscv_vwmaccu_vv_u64m8_tumu(vmask, vec_sqsum, vec_pixel, vec_pixel, vl);
                 nz += __riscv_vcpop_m_b8(vmask, vl);
@@ -117,11 +117,11 @@ inline int meanStdDev_8UC4(const uchar* src_data, size_t src_step, int width, in
                 auto vec_pixel_u8 = __riscv_vle8_v_u8m1(src_row + j, vl);
                 auto vmask_u8mf4 = __riscv_vle8_v_u8mf4(mask_row + jm, vlm);
                 auto vmask_u32 = __riscv_vzext_vf4(vmask_u8mf4, vlm);
-                // 0 -> 0000; 1 -> 1111
+                // copy each mask byte into all 4 channel bytes: m -> mmmm
                 vmask_u32 = __riscv_vmul(vmask_u32, 0b00000001000000010000000100000001, vlm);
                 auto vmask_u8 = __riscv_vreinterpret_u8m1(vmask_u32);
                 auto vec_pixel = __riscv_vzext_vf4(vec_pixel_u8, vl);
-                auto vmask = __riscv_vmseq_vx_u8m1_b8(vmask_u8, 1, vl);
+                auto vmask = __riscv_vmsne_vx_u8m1_b8(vmask_u8, 0, vl);
                 vec_sum = __riscv_vwaddu_wv_u64m8_tumu(vmask, vec_sum, vec_sum, vec_pixel, vl);
                 vec_sqsum = __riscv_vwmaccu_vv_u64m8_tumu(vmask, vec_sqsum, vec_pixel, vec_pixel, vl);
                 nz += __riscv_vcpop_m_b8(vmask, vl);
@@ -143,8 +143,8 @@ inline int meanStdDev_8UC4(const uchar* src_data, size_t src_step, int width, in
         nz = height * width;
     }
     if (nz == 0) {
-        if (mean_val) *mean_val = 0.0;
-        if (stddev_val) *stddev_val = 0.0;
+        if (mean_val) std::fill_n(mean_val, 4, 0.0);
+        if (stddev_val) std::fill_n(stddev_val, 4, 0.0);
         return CV_HAL_ERROR_OK;
     }
     uint64_t s[256], sq[256], sum[4] = {0}, sqsum[4] = {0};
@@ -155,17 +155,12 @@ inline int meanStdDev_8UC4(const uchar* src_data, size_t src_step, int width, in
         sum[i % 4] += s[i];
         sqsum[i % 4] += sq[i];
     }
-    if (mean_val) {
-        mean_val[0] = (double)sum[0] / nz;
-        mean_val[1] = (double)sum[1] / nz;
-        mean_val[2] = (double)sum[2] / nz;
-        mean_val[3] = (double)sum[3] / nz;
-    }
-    if (stddev_val) {
-        stddev_val[0] = std::sqrt(std::max(((double)sqsum[0] / nz) - (mean_val[0] * mean_val[0]), 0.0));
-        stddev_val[1] = std::sqrt(std::max(((double)sqsum[1] / nz) - (mean_val[1] * mean_val[1]), 0.0));
-        stddev_val[2] = std::sqrt(std::max(((double)sqsum[2] / nz) - (mean_val[2] * mean_val[2]), 0.0));
-        stddev_val[3] = std::sqrt(std::max(((double)sqsum[3] / nz) - (mean_val[3] * mean_val[3]), 0.0));
+    for (int c = 0; c < 4; ++c) {
+        const double mean = (double)sum[c] / nz;
+        if (mean_val)
+            mean_val[c] = mean;
+        if (stddev_val)
+            stddev_val[c] = std::sqrt(std::max((double)sqsum[c] / nz - mean * mean, 0.0));
     }
     return CV_HAL_ERROR_OK;
 }
@@ -187,7 +182,7 @@ inline int meanStdDev_32FC1(const uchar* src_data, size_t src_step, int width, i
                 auto vec_pixel = __riscv_vle32_v_f32m2(src_row0 + j, vl);
                 auto vmask_u8 = __riscv_vle8_v_u8mf2(mask_row + j, vl);
                 auto vmask_u32 = __riscv_vzext_vf4(vmask_u8, vl);
-                auto vmask = __riscv_vmseq_vx_u32m2_b16(vmask_u32, 1, vl);
+                auto vmask = __riscv_vmsne_vx_u32m2_b16(vmask_u32, 0, vl);
                 vec_sum = __riscv_vfwadd_wv_f64m4_tumu(vmask, vec_sum, vec_sum, vec_pixel, vl);
                 vec_sqsum = __riscv_vfwmacc_vv_f64m4_tumu(vmask, vec_sqsum, vec_pixel, vec_pixel, vl);
                 nz += __riscv_vcpop_m_b16(vmask, vl);

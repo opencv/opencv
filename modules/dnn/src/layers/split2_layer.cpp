@@ -35,7 +35,7 @@ public:
     Split2LayerImpl(const LayerParams& params)
     {
         setParamsFrom(params);
-        axis = params.get<int>("axis", 1);
+        axis = params.get<int>("axis", 0);  // ONNX default
         split = params.getVector<int>("split");
     }
 

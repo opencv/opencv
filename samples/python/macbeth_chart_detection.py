@@ -109,6 +109,7 @@ def main(func_args=None):
         cap = cv.VideoCapture(0)
 
     if is_video:
+        src, tgt = None, None
         print("To print the actual colors and reference colors for current frame press SPACEBAR. To resume press SPACEBAR again")
 
         while True:

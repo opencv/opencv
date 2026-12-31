@@ -37,6 +37,7 @@
  *********************************************************************/
 
 #include "precomp.hpp"
+#include "phasecorr_internal.hpp"
 #include <vector>
 #include "opencv2/core/hal/intrin.hpp"
 
@@ -159,7 +160,7 @@ static void magSpectrums( InputArray _src, OutputArray _dst)
     }
 }
 
-static void fftShift(InputOutputArray _out)
+void fftShift(InputOutputArray _out)
 {
     Mat out = _out.getMat();
 
@@ -179,18 +180,21 @@ static void fftShift(InputOutputArray _out)
 
     if(is_1d)
     {
-        int is_odd = (xMid > 0 && out.cols % 2 == 1) || (yMid > 0 && out.rows % 2 == 1);
-        xMid = xMid + yMid;
+        const bool isRow = out.rows == 1;
+        const int is_odd = isRow ? (out.cols % 2 == 1) : (out.rows % 2 == 1);
+        const int halfLen = isRow ? xMid : yMid;
 
         for(size_t i = 0; i < planes.size(); i++)
         {
             Mat tmp;
-            Mat half0(planes[i], Rect(0, 0, xMid + is_odd, 1));
-            Mat half1(planes[i], Rect(xMid + is_odd, 0, xMid, 1));
+            const Rect r0 = isRow ? Rect(0, 0, halfLen + is_odd, 1) : Rect(0, 0, 1, halfLen + is_odd);
+            const Rect r1 = isRow ? Rect(halfLen + is_odd, 0, halfLen, 1) : Rect(0, halfLen + is_odd, 1, halfLen);
+            const Rect d0 = isRow ? Rect(0, 0, halfLen, 1) : Rect(0, 0, 1, halfLen);
+            const Rect d1 = isRow ? Rect(halfLen, 0, halfLen + is_odd, 1) : Rect(0, halfLen, 1, halfLen + is_odd);
 
-            half0.copyTo(tmp);
-            half1.copyTo(planes[i](Rect(0, 0, xMid, 1)));
-            tmp.copyTo(planes[i](Rect(xMid, 0, xMid + is_odd, 1)));
+            planes[i](r0).copyTo(tmp);
+            planes[i](r1).copyTo(planes[i](d0));
+            tmp.copyTo(planes[i](d1));
         }
     }
     else
@@ -373,7 +377,7 @@ cv::Point2d cv::phaseCorrelate(InputArray _src1, InputArray _src2, InputArray _w
     }
 
     // execute phase correlation equation
-    // Reference: http://en.wikipedia.org/wiki/Phase_correlation
+    // Reference: https://en.wikipedia.org/wiki/Phase_correlation
     dft(padded1, FFT1, DFT_REAL_OUTPUT);
     dft(padded2, FFT2, DFT_REAL_OUTPUT);
 

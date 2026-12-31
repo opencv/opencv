@@ -392,6 +392,88 @@ TEST_P(Layer_Test_LogSoftmax, DoesNotUnderflow)
 INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_LogSoftmax,
     dnnBackendsAndTargets(false, false, true, false, false, false, false, false));
 
+class ScopedThreadsGuard
+{
+public:
+    ScopedThreadsGuard() : old_threads(getNumThreads()) {}
+    ~ScopedThreadsGuard() { setNumThreads(old_threads); }
+private:
+    int old_threads;
+};
+
+// With one thread, each sample's whole output row goes to a single fastGEMM1T call,
+// so the number of outputs decides which of the kernel's row blocks and tails run.
+TEST(Layer_Test_InnerProduct, row_counts_single_thread)
+{
+    ScopedThreadsGuard threadsGuard;
+    setNumThreads(1);
+    for (int inputs : {60, 61})
+    for (int outputs : {13, 14, 15, 16, 20, 29, 30})
+    {
+        SCOPED_TRACE(cv::format("inputs=%d outputs=%d", inputs, outputs));
+        Mat input(2, inputs, CV_32F), weights(outputs, inputs, CV_32F), bias(1, outputs, CV_32F);
+        randu(input, -1.0f, 1.0f);
+        randu(weights, -1.0f, 1.0f);
+        randu(bias, -1.0f, 1.0f);
+
+        LayerParams lp;
+        lp.type = "InnerProduct";
+        lp.name = "fc";
+        lp.set("num_output", outputs);
+        lp.set("bias_term", true);
+        lp.blobs.push_back(weights);
+        lp.blobs.push_back(bias);
+        Net net;
+        net.addLayerToPrev(lp.name, lp.type, lp);
+        net.setInput(input);
+        Mat out = net.forward();
+
+        Mat ref;
+        gemm(input, weights, 1.0, repeat(bias, input.rows, 1), 1.0, ref, GEMM_2_T);
+        normAssert(ref, out, "", 1e-5, 1e-4);
+    }
+}
+
+TEST(Layer_Test_InnerProduct, int8_row_counts_single_thread)
+{
+    ScopedThreadsGuard threadsGuard;
+    setNumThreads(1);
+    for (int outputs : {14, 15, 20, 29})
+    {
+        SCOPED_TRACE(cv::format("outputs=%d", outputs));
+        const int inputs = 60;
+        Mat input(2, inputs, CV_8S), weights(outputs, inputs, CV_8S), bias(1, outputs, CV_32S);
+        Mat multiplier(1, outputs, CV_32F);
+        randu(input, -10, 10);
+        randu(weights, -10, 10);
+        randu(bias, -100, 100);
+        randu(multiplier, 0.02f, 0.05f);
+
+        LayerParams lp;
+        lp.type = "InnerProductInt8";
+        lp.name = "fc";
+        lp.set("num_output", outputs);
+        lp.blobs.push_back(weights);
+        lp.blobs.push_back(bias);
+        lp.blobs.push_back(multiplier);
+        Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+        std::vector<Mat> inps(1, input), outs;
+        runLayer(layer, inps, outs);
+
+        Mat ref(input.rows, outputs, CV_8S);
+        for (int i = 0; i < input.rows; i++)
+            for (int j = 0; j < outputs; j++)
+            {
+                int s = bias.at<int>(j);
+                for (int k = 0; k < inputs; k++)
+                    s += input.at<int8_t>(i, k) * weights.at<int8_t>(j, k);
+                ref.at<int8_t>(i, j) = saturate_cast<int8_t>(cvRound(s * multiplier.at<float>(j)));
+            }
+        // The kernels may round ties differently from cvRound, so allow an error of 1.
+        EXPECT_LE(cvtest::norm(ref, outs[0], NORM_INF), 1) << ref << std::endl << outs[0];
+    }
+}
+
 TEST(Layer_Test_Reshape, Accuracy)
 {
     {
@@ -5992,6 +6074,134 @@ TEST(Layer_Test_EyeLike, Unsigned32)
 TEST(Layer_Test_EyeLike, Unsigned64)
 {
     testEyeLikeUnsigned(CV_64U);
+}
+
+// ONNX-ML Binarizer: all supported types; a value equal to the threshold gives 0
+typedef testing::TestWithParam<MatDepth> Layer_Test_Binarizer;
+TEST_P(Layer_Test_Binarizer, Accuracy)
+{
+    const int depth = GetParam();
+    LayerParams lp;
+    lp.type = "Binarizer";
+    lp.name = "testBinarizer";
+    lp.set("threshold", 2.f);
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+
+    Mat input, ref;
+    Mat(Mat_<double>({2, 3}, {-3, 0, 1, 2, 3, 100})).convertTo(input, depth);
+    Mat(Mat_<double>({2, 3}, {0, 0, 0, 0, 1, 1})).convertTo(ref, depth);
+    std::vector<Mat> inputs{input}, outputs;
+    runLayer(layer, inputs, outputs);
+
+    ASSERT_EQ(outputs.size(), (size_t)1);
+    EXPECT_EQ(depth, outputs[0].depth());
+    EXPECT_EQ(0, cvtest::norm(outputs[0], ref, NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_Binarizer, Values(CV_32F, CV_64F, CV_32S, CV_64S));
+
+// NaN is not greater than the threshold, so it gives 0, as in the ONNX reference implementation
+TEST(Layer_Test_Binarizer_NaN, DefaultThreshold)
+{
+    LayerParams lp;
+    lp.type = "Binarizer";
+    lp.name = "testBinarizer";
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+
+    std::vector<Mat> inputs{Mat_<float>({1, 3}, {std::numeric_limits<float>::quiet_NaN(), -1.f, 0.5f})};
+    std::vector<Mat> outputs;
+    runLayer(layer, inputs, outputs);
+
+    ASSERT_EQ(outputs.size(), (size_t)1);
+    EXPECT_EQ(0, cvtest::norm(outputs[0], Mat_<float>({1, 3}, {0.f, 0.f, 1.f}), NORM_INF));
+}
+
+// ONNX-ML ArrayFeatureExtractor: 2D indices are flattened, negative indices count from the end,
+// and a 1D input gives a [1, number of indices] output
+TEST(Layer_Test_ArrayFeatureExtractor, Accuracy)
+{
+    LayerParams lp;
+    lp.type = "ArrayFeatureExtractor";
+    lp.name = "testArrayFeatureExtractor";
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+
+    // 3D input: element (i, j, k) is 12*i + 4*j + k
+    Mat x({2, 3, 4}, CV_32F);
+    for (int i = 0; i < 24; i++)
+        x.ptr<float>()[i] = (float)i;
+    Mat ind(1, 3, CV_64S);
+    ind.at<int64_t>(0) = 3;
+    ind.at<int64_t>(1) = 0;
+    ind.at<int64_t>(2) = -1;
+    std::vector<Mat> inputs{x, ind}, outputs;
+    runLayer(layer, inputs, outputs);
+
+    Mat ref({2, 3, 3}, CV_32F);
+    for (int r = 0; r < 6; r++)
+    {
+        float* p = ref.ptr<float>() + 3 * r;
+        p[0] = 4.f * r + 3; p[1] = 4.f * r; p[2] = 4.f * r + 3;
+    }
+    ASSERT_EQ(outputs.size(), (size_t)1);
+    EXPECT_EQ(ref.shape(), outputs[0].shape());
+    EXPECT_EQ(0, cvtest::norm(outputs[0], ref, NORM_INF));
+
+    // 1D input, int32 indices
+    Mat x1({5}, CV_64S);
+    for (int i = 0; i < 5; i++)
+        x1.at<int64_t>(i) = 10 + i;
+    Mat ind1({2}, CV_32S);
+    ind1.at<int>(0) = 4;
+    ind1.at<int>(1) = 1;
+    std::vector<Mat> inputs1{x1, ind1}, outputs1;
+    runLayer(layer, inputs1, outputs1);
+
+    Mat ref1(1, 2, CV_64S);
+    ref1.at<int64_t>(0) = 14;
+    ref1.at<int64_t>(1) = 11;
+    ASSERT_EQ(outputs1.size(), (size_t)1);
+    EXPECT_EQ(ref1.shape(), outputs1[0].shape());
+    EXPECT_EQ(0, cvtest::norm(outputs1[0], ref1, NORM_INF));
+}
+
+TEST(Layer_Test_ArrayFeatureExtractor, OutOfRange)
+{
+    LayerParams lp;
+    lp.type = "ArrayFeatureExtractor";
+    lp.name = "testArrayFeatureExtractor";
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+
+    Mat x(2, 4, CV_32F, Scalar(1));
+    for (int bad : {4, -5})
+    {
+        Mat ind(1, 1, CV_64S);
+        ind.at<int64_t>(0) = bad;
+        std::vector<Mat> inputs{x, ind}, outputs;
+        EXPECT_THROW(runLayer(layer, inputs, outputs), cv::Exception) << "index " << bad;
+    }
+}
+
+// An empty index tensor is valid: a [2, 2] input gives a [2, 0] output, as in the ONNX reference implementation
+TEST(Layer_Test_ArrayFeatureExtractor, EmptyIndices)
+{
+    LayerParams lp;
+    lp.type = "ArrayFeatureExtractor";
+    lp.name = "testArrayFeatureExtractor";
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+
+    for (int indType : {CV_32S, CV_64S})
+    {
+        std::vector<Mat> inputs{Mat(2, 2, CV_32F, Scalar(1)), Mat(MatShape{0}, indType)}, outputs;
+        ASSERT_NO_THROW(runLayer(layer, inputs, outputs)) << "index type " << typeToString(indType);
+        ASSERT_EQ(outputs.size(), (size_t)1);
+        EXPECT_EQ(MatShape({2, 0}), outputs[0].shape());
+        EXPECT_EQ(CV_32F, outputs[0].type());
+    }
 }
 
 typedef testing::TestWithParam<int> Test_Col2Im_ShapeType;

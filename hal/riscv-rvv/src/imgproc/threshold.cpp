@@ -435,6 +435,8 @@ int threshold_otsu(const uchar* src_data, size_t src_step, uchar* dst_data, size
 
 int adaptiveThreshold(const uchar* src_data, size_t src_step, uchar* dst_data, size_t dst_step, int width, int height, double maxValue, int adaptiveMethod, int thresholdType, int blockSize, double C)
 {
+    if (src_data == dst_data)
+        return CV_HAL_ERROR_NOT_IMPLEMENTED;
     if (thresholdType != CV_HAL_THRESH_BINARY && thresholdType != CV_HAL_THRESH_BINARY_INV)
         return CV_HAL_ERROR_NOT_IMPLEMENTED;
     if (adaptiveMethod != CV_HAL_ADAPTIVE_THRESH_MEAN_C && adaptiveMethod != CV_HAL_ADAPTIVE_THRESH_GAUSSIAN_C)

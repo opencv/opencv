@@ -40,7 +40,7 @@ import os
         for i,init in enumerate(model.graph.initializer):
             model.graph.initializer.remove(init)
             init.data_type = 1
-            init.raw_data = np.frombuffer(init.raw_data, count=np.product(init.dims), dtype=np.float16).astype(np.float32).tobytes()
+            init.raw_data = np.frombuffer(init.raw_data, count=np.prod(init.dims), dtype=np.float16).astype(np.float32).tobytes()
             model.graph.initializer.insert(i,init)
         ```
 

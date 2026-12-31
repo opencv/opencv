@@ -427,4 +427,79 @@ TEST(Core_Rand, parallel_for_stable_results)
     ASSERT_EQ(0, countNonZero(dst1 != dst2));
 }
 
+typedef tuple<int, Size, double> RandShuffleParam;
+typedef testing::TestWithParam<RandShuffleParam> Core_RandShuffleFactor;
+
+static Mat makeSequence(int depth, Size sz)
+{
+    Mat m(sz, depth);
+    Mat seq(1, (int)m.total(), CV_32S);
+    for (int i = 0; i < seq.cols; i++) seq.at<int>(i) = i;
+    seq.convertTo(m.reshape(1, 1), depth);
+    return m;
+}
+
+// Reference written from the documented behavior: round(total*f) swaps, in swap k element
+// k % n is exchanged with element rng % n. Returns the row-major element order as an index
+// permutation of 0..n-1.
+static std::vector<int> refShuffleOrder(size_t n, double f, RNG& rng)
+{
+    std::vector<int> order(n);
+    for (size_t i = 0; i < n; i++) order[i] = (int)i;
+    const double swaps = f > 0 ? std::floor(f * (double)n + 0.5) : 0;
+    for (double k = 0; k < swaps; k++)
+        std::swap(order[(size_t)k % n], order[(unsigned)rng % (unsigned)n]);
+    return order;
+}
+
+static void expectOrder(const Mat& m, const std::vector<int>& order)
+{
+    ASSERT_EQ(order.size(), m.total());
+    Mat flat = m.clone().reshape(1, 1);
+    Mat vals;
+    flat.convertTo(vals, CV_32S);
+    for (size_t k = 0; k < order.size(); k++)
+        ASSERT_EQ(order[k], vals.at<int>((int)k)) << "element " << k;
+}
+
+TEST_P(Core_RandShuffleFactor, matches_reference)
+{
+    const int depth = get<0>(GetParam());
+    const Size sz = get<1>(GetParam());
+    const double f = get<2>(GetParam());
+
+    const uint64 seed = theRNG().next() + 1;
+    RNG ref_rng(seed), rng(seed);
+    Mat m = makeSequence(depth, sz);
+    randShuffle(m, f, &rng);
+    expectOrder(m, refShuffleOrder(m.total(), f, ref_rng));
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_RandShuffleFactor, testing::Combine(
+    testing::Values(CV_8U, CV_16S, CV_32F, CV_64F),
+    testing::Values(Size(1, 1), Size(1, 7), Size(17, 5)),
+    testing::Values(-3., 0., 0.5, 1., 2.5, 4.)));
+
+TEST(Core_RandShuffle, non_continuous_roi_matches_reference)
+{
+    Mat big = makeSequence(CV_32S, Size(20, 9));
+    Mat roi = big(Rect(3, 2, 11, 5));
+    ASSERT_FALSE(roi.isContinuous());
+    for (int y = 0; y < roi.rows; y++)
+        for (int x = 0; x < roi.cols; x++)
+            roi.at<int>(y, x) = y * roi.cols + x;
+
+    const uint64 seed = theRNG().next() + 1;
+    RNG ref_rng(seed), rng(seed);
+    randShuffle(roi, 2.5, &rng);
+    expectOrder(roi, refShuffleOrder(roi.total(), 2.5, ref_rng));
+}
+
+TEST(Core_RandShuffle, rejects_non_finite_factor)
+{
+    Mat m = makeSequence(CV_8U, Size(4, 1));
+    EXPECT_THROW(randShuffle(m, std::numeric_limits<double>::quiet_NaN()), cv::Exception);
+    EXPECT_THROW(randShuffle(m, std::numeric_limits<double>::infinity()), cv::Exception);
+}
+
 }} // namespace

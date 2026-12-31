@@ -453,7 +453,9 @@ int CvCaptureCAM::startCaptureDevice(int cameraNum) {
 
     // create session
     mCaptureSession = [[AVCaptureSession alloc] init];
-    mCaptureSession.sessionPreset = AVCaptureSessionPresetMedium;
+    if ([mCaptureDevice supportsAVCaptureSessionPreset: AVCaptureSessionPresetMedium]) {
+        mCaptureSession.sessionPreset = AVCaptureSessionPresetMedium;
+    }
     [mCaptureSession addInput: mCaptureDeviceInput];
     [mCaptureSession addOutput: mCaptureVideoDataOutput];
 

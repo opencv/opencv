@@ -53,7 +53,7 @@ Example of segmenting plane from a 3D point cloud using the RANSAC algorithm:
 1. Supported algorithms: enum SacMethod in ptcloud.hpp.
 2. Supported models: enum SacModelType in ptcloud.hpp.
  */
-class CV_EXPORTS SACSegmentation
+class CV_EXPORTS_W SACSegmentation
 {
 public:
     /** @brief Custom function that take the model coefficients and return whether the model is acceptable or not.
@@ -69,7 +69,7 @@ public:
 
     //-------------------------- CREATE -----------------------
 
-    static Ptr<SACSegmentation> create(SacModelType sac_model_type = SAC_MODEL_PLANE,
+    CV_WRAP static Ptr<SACSegmentation> create(SacModelType sac_model_type = SAC_MODEL_PLANE,
             SacMethod sac_method = SAC_METHOD_RANSAC,
             double threshold = 0.5, int max_iterations = 1000);
 
@@ -94,67 +94,67 @@ public:
      * The coefficients for each model refer to the comments inside enumeration type SacModelType.
      * @return Number of final resultant models obtained by segmentation.
      */
-    virtual int
+    CV_WRAP virtual int
     segment(InputArray input_pts, OutputArray labels, OutputArray models_coefficients) = 0;
 
     //-------------------------- Getter and Setter -----------------------
 
     //! Set the type of sample consensus model to use.
-    virtual void setSacModelType(SacModelType sac_model_type) = 0;
+    CV_WRAP virtual void setSacModelType(SacModelType sac_model_type) = 0;
 
     //! Get the type of sample consensus model used.
-    virtual SacModelType getSacModelType() const = 0;
+    CV_WRAP virtual SacModelType getSacModelType() const = 0;
 
     //! Set the type of sample consensus method to use.
-    virtual void setSacMethodType(SacMethod sac_method) = 0;
+    CV_WRAP virtual void setSacMethodType(SacMethod sac_method) = 0;
 
     //! Get the type of sample consensus method used.
-    virtual SacMethod getSacMethodType() const = 0;
+    CV_WRAP virtual SacMethod getSacMethodType() const = 0;
 
     //! Set the distance to the model threshold.
     //! Considered as inlier point if distance to the model less than threshold.
-    virtual void setDistanceThreshold(double threshold) = 0;
+    CV_WRAP virtual void setDistanceThreshold(double threshold) = 0;
 
     //! Get the distance to the model threshold.
-    virtual double getDistanceThreshold() const = 0;
+    CV_WRAP virtual double getDistanceThreshold() const = 0;
 
     //! Set the minimum and maximum radius limits for the model.
     //! Only used for models whose model parameters include a radius.
-    virtual void setRadiusLimits(double radius_min, double radius_max) = 0;
+    CV_WRAP virtual void setRadiusLimits(double radius_min, double radius_max) = 0;
 
     //! Get the minimum and maximum radius limits for the model.
-    virtual void getRadiusLimits(double &radius_min, double &radius_max) const = 0;
+    CV_WRAP virtual void getRadiusLimits(CV_OUT double &radius_min, CV_OUT double &radius_max) const = 0;
 
     //! Set the maximum number of iterations to attempt.
-    virtual void setMaxIterations(int max_iterations) = 0;
+    CV_WRAP virtual void setMaxIterations(int max_iterations) = 0;
 
     //! Get the maximum number of iterations to attempt.
-    virtual int getMaxIterations() const = 0;
+    CV_WRAP virtual int getMaxIterations() const = 0;
 
     //! Set the confidence that ensure at least one of selections is an error-free set of data points.
-    virtual void setConfidence(double confidence) = 0;
+    CV_WRAP virtual void setConfidence(double confidence) = 0;
 
     //! Get the confidence that ensure at least one of selections is an error-free set of data points.
-    virtual double getConfidence() const = 0;
+    CV_WRAP virtual double getConfidence() const = 0;
 
     //! Set the number of models expected.
-    virtual void setNumberOfModelsExpected(int number_of_models_expected) = 0;
+    CV_WRAP virtual void setNumberOfModelsExpected(int number_of_models_expected) = 0;
 
     //! Get the expected number of models.
-    virtual int getNumberOfModelsExpected() const = 0;
+    CV_WRAP virtual int getNumberOfModelsExpected() const = 0;
 
     //! Set whether to use parallelism or not.
     //! The number of threads is set by cv::setNumThreads(int nthreads).
-    virtual void setParallel(bool is_parallel) = 0;
+    CV_WRAP virtual void setParallel(bool is_parallel) = 0;
 
     //! Get whether to use parallelism or not.
-    virtual bool isParallel() const = 0;
+    CV_WRAP virtual bool isParallel() const = 0;
 
     //! Set state used to initialize the RNG(Random Number Generator).
-    virtual void setRandomGeneratorState(uint64 rng_state) = 0;
+    CV_WRAP virtual void setRandomGeneratorState(uint64 rng_state) = 0;
 
     //! Get state used to initialize the RNG(Random Number Generator).
-    virtual uint64 getRandomGeneratorState() const = 0;
+    CV_WRAP virtual uint64 getRandomGeneratorState() const = 0;
 
     //! Set custom model coefficient constraint function.
     //! A custom function that takes model coefficients and returns whether the model is acceptable or not.

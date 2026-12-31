@@ -19,6 +19,23 @@ static bool isConcreteShape(const MatShape& shape)
     return !shape.empty() && !shape.hasSymbols();
 }
 
+// Asks the layer which layouts it uses for inputs whose layout is not set yet,
+// as graph_block_layout.cpp does before inserting layout conversions.
+static bool needsBlockLayout(const Ptr<LayerInfo>& layer, size_t ninputs, size_t noutputs)
+{
+    std::vector<DataLayout> actualInputs(ninputs, DATA_LAYOUT_UNKNOWN), desiredInputs, outputs;
+    layer->getLayouts(actualInputs, desiredInputs, (int)noutputs, outputs);
+    for (DataLayout layout : desiredInputs) {
+        if (layout == DATA_LAYOUT_BLOCK)
+            return true;
+    }
+    for (DataLayout layout : outputs) {
+        if (layout == DATA_LAYOUT_BLOCK)
+            return true;
+    }
+    return false;
+}
+
 struct ConstFolding
 {
     Net::Impl* netimpl;
@@ -150,10 +167,9 @@ struct ConstFolding
             if (fold_shape)
                 inpMats[0] = Mat(inpShapes[0], inpTypes[0], (void*)nullptr);
 
-            if ((all_const || fold_shape) /*&&
-                op->supportBlockLayout(0, (int)ninputs) <= 0 // we don't currently support constant folding
-                                               // for block-layout operations (Convolution, MaxPool, AveragePool)
-                */) {
+            // A layer that works in block layout, such as Conv or MaxPool, would get plain constant tensors here,
+            // so it is left to run in the graph instead of being folded.
+            if ((all_const || fold_shape) && !needsBlockLayout(layer, ninputs, noutputs)) {
                 // Use a fresh vector of Mat's for outputs since we want to make these outputs the new constant tensors.
                 // So, they must be unique and don't interfere with other tensors.
                 std::vector<Mat> outMats(noutputs);

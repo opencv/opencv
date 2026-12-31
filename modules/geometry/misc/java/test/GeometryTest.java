@@ -3,6 +3,7 @@ package org.opencv.test.geometry;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Random;
 
 import org.opencv.geometry.Geometry;
 import org.opencv.core.Core;
@@ -186,9 +187,10 @@ public class GeometryTest extends OpenCVTestCase {
         MatOfPoint2f transformedPoints = new MatOfPoint2f();
         transformedPoints.alloc(NUM);
 
+        Random rng = new Random(0);
         for (int i = 0; i < NUM; i++) {
-            double x = Math.random() * 100 - 50;
-            double y = Math.random() * 100 - 50;
+            double x = rng.nextDouble() * 100 - 50;
+            double y = rng.nextDouble() * 100 - 50;
             originalPoints.put(i, 0, x, y);
             transformedPoints.put(i, 0, y, x);
         }
@@ -305,9 +307,15 @@ public class GeometryTest extends OpenCVTestCase {
         MatOfPoint2f points2d = new MatOfPoint2f();
         points2d.alloc(minPnpPointsNum);
 
+        final double[][] pts = {
+            {-40, -30},
+            { 45, -25},
+            { 35,  40},
+            {-35,  35}
+        };
         for (int i = 0; i < minPnpPointsNum; i++) {
-            double x = Math.random() * 100 - 50;
-            double y = Math.random() * 100 - 50;
+            double x = pts[i][0];
+            double y = pts[i][1];
             points2d.put(i, 0, x, y); //add(new Point(x, y));
             points3d.put(i, 0, 0, y, x); // add(new Point3(0, y, x));
         }
@@ -410,9 +418,15 @@ public class GeometryTest extends OpenCVTestCase {
         MatOfPoint2f points2d = new MatOfPoint2f();
         points2d.alloc(minPnpPointsNum);
 
+        final double[][] pts = {
+            {-40, -30},
+            { 45, -25},
+            { 35,  40},
+            {-35,  35}
+        };
         for (int i = 0; i < minPnpPointsNum; i++) {
-            double x = Math.random() * 100 - 50;
-            double y = Math.random() * 100 - 50;
+            double x = pts[i][0];
+            double y = pts[i][1];
             points2d.put(i, 0, x, y); //add(new Point(x, y));
             points3d.put(i, 0, 0, y, x); // add(new Point3(0, y, x));
         }

@@ -130,8 +130,9 @@ public:
 class GpuStream CV_FINAL : public Stream
 {
 public:
-    GpuStream(int device, unsigned int eventFlags, const std::shared_ptr<kernels::JitCache>& jit)
-        : device_(device), s_(0), eventFlags_(eventFlags), jit_(jit)
+    GpuStream(int device, unsigned int eventFlags, size_t sharedMemPerBlock,
+              const std::shared_ptr<kernels::JitCache>& jit)
+        : device_(device), s_(0), eventFlags_(eventFlags), sharedMemPerBlock_(sharedMemPerBlock), jit_(jit)
     {
         DeviceGuard g(device);
         check(CV_GPU(StreamCreateWithFlags)(&s_, CV_GPU(StreamNonBlocking)), "StreamCreateWithFlags");
@@ -160,6 +161,7 @@ public:
     const int device_;
     CV_GPU(Stream_t) s_;
     const unsigned int eventFlags_;
+    const size_t sharedMemPerBlock_;
     const std::shared_ptr<kernels::JitCache> jit_;
 };
 
@@ -181,6 +183,15 @@ GpuStream& gpuStreamOf(Stream& s)
     return *gs;
 }
 
+CV_GPU(Error_t) copyRowsAsync(void* dst, size_t dstStep, const void* src, size_t srcStep,
+                              size_t widthBytes, size_t rows, CV_GPU(Stream_t) stream)
+{
+    // A contiguous region goes as one span. Memcpy2D refuses pitches above the device limit.
+    if (rows == 1 || (dstStep == widthBytes && srcStep == widthBytes))
+        return CV_GPU(MemcpyAsync)(dst, src, widthBytes * rows, CV_GPU(MemcpyDefault), stream);
+    return CV_GPU(Memcpy2DAsync)(dst, dstStep, src, srcStep, widthBytes, rows, CV_GPU(MemcpyDefault), stream);
+}
+
 void createModuleOps(std::map<std::string, Ptr<Ops> >& ops);
 
 //! one device; a backend's constructor says whether the CPU addresses its memory (shared)
@@ -198,7 +209,8 @@ struct GpuDevice
 };
 
 /* Devices, streams, copies, memory, and the operations every module registers. Device memory comes
-   from a stream-ordered pool where the device has pools; shared devices get mapped host memory. */
+   from a stream-ordered pool where the device has pools; shared devices get mapped host memory, and
+   memory of their own for data only kernels use. */
 class GpuBackend : public Backend
 {
 public:
@@ -230,59 +242,24 @@ public:
 
     void* allocate(int device, size_t size) CV_OVERRIDE
     {
-        GpuDevice& d = *devs_[device];
-        DeviceGuard g(device);
-        void* p = 0;
-        CV_GPU(Error_t) r;
-        if (d.shared)
-            r = CV_GPU_HOST_ALLOC(&p, size, CV_GPU_HOST_ALLOC_MAPPED | CV_GPU_HOST_ALLOC_PORTABLE);  // one address for CPU and GPU
-#ifdef CV_ACCEL_GPU_HAVE_POOLS
-        else if (usesPool(device))
-            r = allocateFromPool(d, size, &p);
-#endif
-        else
-            r = CV_GPU(Malloc)(&p, size);
-        if (r == CV_GPU_ERROR_OUT_OF_MEMORY)
-        {
-            (void)CV_GPU(GetLastError)();
-            return 0;
-        }
-        check(r, "allocate");
-        return p;
+        return allocateMemory(device, size, false);
+    }
+
+    // a shared device's own memory: no host pages to pin and map, which on a gfx1151 costs 0.7-22 ms
+    // per call for 4-130 MB against 0.04-0.16 ms for this
+    void* allocateDeviceOnly(int device, size_t size) CV_OVERRIDE
+    {
+        return allocateMemory(device, size, true);
     }
 
     void deallocate(int device, void* handle) CV_OVERRIDE
     {
-        // called while UMats are released: report failures, never throw
-        try
-        {
-            GpuDevice& d = *devs_[device];
-            DeviceGuard g(device);
-            CV_GPU(Error_t) r;
-            if (d.shared)
-                r = CV_GPU_HOST_FREE(handle);
-#ifdef CV_ACCEL_GPU_HAVE_POOLS
-            else if (usesPool(device))
-            {
-                // allocStream only allocates and frees, so this returns at once and gives what the
-                // pool keeps above its release threshold back to the driver
-                r = CV_GPU(FreeAsync)(handle, d.allocStream);
-                if (r == CV_GPU(Success))
-                    r = CV_GPU(StreamSynchronize)(d.allocStream);
-            }
-#endif
-            else
-                r = CV_GPU(Free)(handle);
-            if (r != CV_GPU(Success))
-            {
-                (void)CV_GPU(GetLastError)();
-                CV_LOG_WARNING(NULL, "accel(" CV_GPU_RUNTIME "): freeing device memory failed: " << CV_GPU(GetErrorString)(r));
-            }
-        }
-        catch (const cv::Exception& e)
-        {
-            CV_LOG_WARNING(NULL, "accel(" CV_GPU_RUNTIME "): freeing device memory failed: " << e.what());
-        }
+        freeMemory(device, handle, false);
+    }
+
+    void deallocateDeviceOnly(int device, void* handle) CV_OVERRIDE
+    {
+        freeMemory(device, handle, true);
     }
 
     void* hostAddress(int device, void* handle) CV_OVERRIDE
@@ -297,21 +274,15 @@ public:
         const void* sp = (const uchar*)src.handle + src.offset;
         GpuStream& s = gpuStreamOf(stream);
         DeviceGuard g(device);
-        // a contiguous region goes as one span: Memcpy2D refuses a pitch above cudaDevAttrMaxPitch
-        // (2 GiB), and map() passes a whole buffer as one row of its full size
-        if (rows == 1 || (dstStep == widthBytes && srcStep == widthBytes))
-            check(CV_GPU(MemcpyAsync)(d, sp, widthBytes * rows, CV_GPU(MemcpyDefault), s.s_),
-                  "MemcpyAsync");
-        else
-            check(CV_GPU(Memcpy2DAsync)(d, dstStep, sp, srcStep, widthBytes, rows,
-                                        CV_GPU(MemcpyDefault), s.s_), "Memcpy2DAsync");
+        check(copyRowsAsync(d, dstStep, sp, srcStep, widthBytes, rows, s.s_), "copyRowsAsync");
         if (kind != COPY_DEVICE_TO_DEVICE)
             s.synchronize();
     }
 
     Ptr<Stream> createStream(int device) CV_OVERRIDE
     {
-        return makePtr<GpuStream>(device, eventFlags(device), devs_[device]->jit);
+        return makePtr<GpuStream>(device, eventFlags(device), devs_[device]->prop.sharedMemPerBlock,
+                                  devs_[device]->jit);
     }
 
     Ops* ops(const char* module) CV_OVERRIDE
@@ -339,6 +310,64 @@ protected:
     std::vector<std::unique_ptr<GpuDevice> > devs_;
 
 private:
+    //! memory of @p device: a shared device's is mapped host memory unless @p deviceOnly
+    void* allocateMemory(int device, size_t size, bool deviceOnly)
+    {
+        GpuDevice& d = *devs_[device];
+        DeviceGuard g(device);
+        void* p = 0;
+        CV_GPU(Error_t) r;
+        if (d.shared && !deviceOnly)
+            r = CV_GPU_HOST_ALLOC(&p, size, CV_GPU_HOST_ALLOC_MAPPED | CV_GPU_HOST_ALLOC_PORTABLE);  // one address for CPU and GPU
+#ifdef CV_ACCEL_GPU_HAVE_POOLS
+        else if (usesPool(device))
+            r = allocateFromPool(d, size, &p);
+#endif
+        else
+            r = CV_GPU(Malloc)(&p, size);
+        if (r == CV_GPU_ERROR_OUT_OF_MEMORY)
+        {
+            (void)CV_GPU(GetLastError)();
+            return 0;
+        }
+        check(r, "allocate");
+        return p;
+    }
+
+    void freeMemory(int device, void* handle, bool deviceOnly)
+    {
+        // called while UMats are released: report failures, never throw
+        try
+        {
+            GpuDevice& d = *devs_[device];
+            DeviceGuard g(device);
+            CV_GPU(Error_t) r;
+            if (d.shared && !deviceOnly)
+                r = CV_GPU_HOST_FREE(handle);
+#ifdef CV_ACCEL_GPU_HAVE_POOLS
+            else if (usesPool(device))
+            {
+                // allocStream only allocates and frees, so this returns at once and gives what the
+                // pool keeps above its release threshold back to the driver
+                r = CV_GPU(FreeAsync)(handle, d.allocStream);
+                if (r == CV_GPU(Success))
+                    r = CV_GPU(StreamSynchronize)(d.allocStream);
+            }
+#endif
+            else
+                r = CV_GPU(Free)(handle);
+            if (r != CV_GPU(Success))
+            {
+                (void)CV_GPU(GetLastError)();
+                CV_LOG_WARNING(NULL, "accel(" CV_GPU_RUNTIME "): freeing device memory failed: " << CV_GPU(GetErrorString)(r));
+            }
+        }
+        catch (const cv::Exception& e)
+        {
+            CV_LOG_WARNING(NULL, "accel(" CV_GPU_RUNTIME "): freeing device memory failed: " << e.what());
+        }
+    }
+
 #ifdef CV_ACCEL_GPU_HAVE_POOLS
     //! device memory of @p device comes from the backend's pool; creates the pool on first use
     bool usesPool(int device)

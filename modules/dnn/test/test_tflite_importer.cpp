@@ -263,6 +263,37 @@ TEST_P(Test_TFLite, permute) {
     testLayer("permutation_4d_0213");
 }
 
+TEST(Test_TFLite_Importer, reject_invalid_reduce_input)
+{
+    std::vector<char> orig;
+    readFileContent(findDataFile("dnn/tflite/global_max_pooling_2d.tflite"), orig);
+
+    // replaces the first or the last occurrence of 32-bit integers in the model
+    auto load = [&orig](const std::vector<int>& from, const std::vector<int>& to, bool last = false) {
+        std::vector<char> model = orig;
+        const char* pattern = (const char*)from.data();
+        const char* patternEnd = pattern + from.size() * sizeof(int);
+        auto it = last ? std::find_end(model.begin(), model.end(), pattern, patternEnd) :
+                         std::search(model.begin(), model.end(), pattern, patternEnd);
+        CV_Assert(it != model.end());
+        std::copy_n((const char*)to.data(), to.size() * sizeof(int), it);
+        return readNetFromTFLite(model.data(), model.size());
+    };
+
+    // the last {1, 2} is the 1D shape of the axes tensor, so {1, 0} leaves no axes; the first {1, 2} are the axes
+    for (Net net : {load({1, 2}, {1, 0}, true), load({1, 2}, {0, 2})})
+    {
+        net.setPreferableBackend(DNN_BACKEND_OPENCV);
+        net.setInput(Mat(std::vector<int>{1, 5, 7, 7}, CV_32F, Scalar(1)));
+        EXPECT_FALSE(net.forward().empty());
+        net.setInput(Mat(std::vector<int>{0, 5, 7, 7}, CV_32F));
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(net.forward(), "input without elements is not supported");
+    }
+
+    // {1, 4} are the outputs of the operator before Reduce; without tensor 4, Reduce has no input
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(load({1, 4, 2, 3}, {1, 0, 2, 3}), "exactly one input is expected");
+}
+
 TEST_P(Test_TFLite, global_average_pooling_2d) {
     testLayer("global_average_pooling_2d");
 }
