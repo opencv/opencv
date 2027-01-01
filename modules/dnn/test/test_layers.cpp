@@ -4793,6 +4793,28 @@ TEST(Layer_Test_Softplus, FiniteTails)
     }
 }
 
+TEST(Layer_Test_Softplus, FiniteTailsOpenCL)
+{
+    const auto targets = getAvailableTargets(DNN_BACKEND_OPENCV);
+    if (std::find(targets.begin(), targets.end(), DNN_TARGET_OPENCL) == targets.end())
+        throw SkipTestException("OpenCL target is unavailable");
+
+    LayerParams lp;
+    Ptr<Layer> layer = LayerFactory::createLayerInstance("Softplus", lp);
+    layer->preferableTarget = DNN_TARGET_OPENCL;
+    float values[] = {-20.f, 0.f, 1.f, 89.f, 120.f};
+    Mat x(1, 5, CV_32F, values);
+    std::vector<UMat> inputs{x.getUMat(ACCESS_READ)}, outputs{UMat(x.size(), x.type())};
+    layer->forward(inputs, outputs, std::vector<UMat>());
+
+    Mat result = outputs[0].getMat(ACCESS_READ);
+    for (int i = 0; i < x.cols; ++i)
+    {
+        const double expected = std::log1p(std::exp(static_cast<double>(x.at<float>(i))));
+        EXPECT_NEAR(expected, result.at<float>(i), expected * 1e-5) << i;
+    }
+}
+
 TEST(Layer_Test_Softmax, Coerced2dReducesFlattenedTail)
 {
     LayerParams lp;

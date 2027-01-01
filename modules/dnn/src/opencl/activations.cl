@@ -271,8 +271,10 @@ __kernel void SinhForward(const int n, __global T* in, __global T* out) {
 
 __kernel void SoftplusForward(const int n, __global T* in, __global T* out) {
     int index = get_global_id(0);
-    if(index < n)
-        out[index] = log1p(exp(in[index]));
+    if (index < n) {
+        const float x = in[index];
+        out[index] = fmax(x, 0.f) + log1p(exp(-fabs(x)));
+    }
 }
 
 __kernel void SoftsignForward(const int n, __global T* in, __global T* out) {
