@@ -42,6 +42,7 @@ public:
         has_scale = params.has("scale");
         stage     = params.get<std::string>("stage", "full");
         CV_Check(stage, stage == "full" || stage == "qk" || stage == "av", "FlexAttention: bad stage");
+        ninputs   = stage == "full" ? 3 : 2;
         opt.init();
     }
 
@@ -50,9 +51,11 @@ public:
     void getTypes(const std::vector<MatType>& inputs, const int requiredOutputs, const int requiredInternals,
                   std::vector<MatType>& outputs, std::vector<MatType>& internals) const CV_OVERRIDE
     {
-        CV_CheckGE(inputs.size(), (size_t)2, "FlexAttention needs at least 2 inputs");
+        CV_CheckGE(inputs.size(), ninputs, "FlexAttention: not enough inputs");
         CV_CheckType(inputs[0], inputs[0] == CV_32F || inputs[0] == CV_64F || inputs[0] == CV_16F,
                      "FlexAttention: only FP32/FP64/FP16 are supported");
+        for (size_t i = 1; i < ninputs; i++)
+            CV_CheckTypeEQ(inputs[i], inputs[0], "FlexAttention: inputs must have the same type");
         outputs.assign(requiredOutputs, inputs[0]);
         internals.assign(requiredInternals, CV_32F);   // scores buffer is always fp32
     }
@@ -60,8 +63,26 @@ public:
     bool getMemoryShapes(const std::vector<MatShape>& inputs, const int /*ro*/,
                          std::vector<MatShape>& outputs, std::vector<MatShape>& internals) const CV_OVERRIDE
     {
-        CV_CheckEQ(inputs[0].dims, 4, "FlexAttention: inputs must be 4D [batch, heads, seq, head_size]");
+        CV_CheckGE(inputs.size(), ninputs, "FlexAttention: not enough inputs");
+        // Mat does not detect sizes that overflow, and the kernels compute int offsets.
+        // The limit in bytes is the lower one only if size_t has 32 bits.
+        const double maxTotal = std::min((double)INT_MAX, (double)(PTRDIFF_MAX / sizeof(double)));
+        for (size_t i = 0; i < ninputs; i++)
+        {
+            const MatShape& inp = inputs[i];
+            CV_CheckEQ(inp.dims, 4, "FlexAttention: inputs must be 4D [batch, heads, seq, head_size]");
+            CV_CheckFalse(inp.hasSymbols(), "FlexAttention: input dimensions must not be negative");
+            CV_CheckEQ(inp[0], inputs[0][0], "FlexAttention: inputs must have the same batch size");
+            CV_CheckLE((double)inp[0] * inp[1] * inp[2] * inp[3], maxTotal, "FlexAttention: input is too large");
+        }
         const int B = inputs[0][0], Hq = inputs[0][1], L = inputs[0][2];
+        CV_CheckGT(inputs[1][1], 0, "FlexAttention: K and V must have at least one head");
+        CV_CheckEQ(Hq % inputs[1][1], 0, "FlexAttention: number of Q heads must be a multiple of the number of K/V heads");
+        if (stage == "av")
+            CV_CheckEQ(inputs[1][2], inputs[0][3], "FlexAttention: V does not match the sequence length of the probabilities");
+        else
+            CV_CheckEQ(inputs[1][3], inputs[0][3], "FlexAttention: Q and K must have the same head size");
+
         internals.clear();
         if (stage == "qk")            // Q[B,Hq,L,D], K[B,Hkv,S,D] -> scores[B,Hq,L,S]
             outputs.assign(1, MatShape{B, Hq, L, inputs[1][2]});
@@ -69,9 +90,18 @@ public:
             outputs.assign(1, MatShape{B, Hq, L, inputs[1][3]});
         else                          // Q,K,V -> Y[B,Hq,L,Dv]
         {
+            CV_CheckEQ(inputs[2][1], inputs[1][1], "FlexAttention: K and V must have the same number of heads");
+            CV_CheckEQ(inputs[2][2], inputs[1][2], "FlexAttention: K and V must have the same sequence length");
             outputs.assign(1, MatShape{B, Hq, L, inputs[2][3]});
             // scores buffer, pooled across forward(); the fp64 path uses its own scratch.
             internals.assign(1, MatShape{B, Hq, L, inputs[1][2]});
+        }
+        const int last = std::max(outputs[0][3], internals.empty() ? 0 : internals[0][3]);
+        CV_CheckLE((double)B * Hq * L * last, maxTotal, "FlexAttention: output is too large");
+        if (stage != "av" && !outputs[0].empty())   // needed by the GEMM kernels and the default scale
+        {
+            CV_CheckGT(inputs[1][2], 0, "FlexAttention: K and V must not have an empty sequence");
+            CV_CheckGT(inputs[1][3], 0, "FlexAttention: Q and K must have a positive head size");
         }
         return false;
     }
@@ -82,6 +112,14 @@ public:
         inputs_arr.getMatVector(inputs);
         outputs_arr.getMatVector(outputs);
         internals_arr.getMatVector(internals);
+
+        if (outputs[0].empty())
+            return;   // the GEMM kernels do not support empty outputs
+        if (inputs[0].empty())   // only possible for "av": the sum over an empty sequence is 0
+        {
+            outputs[0].setTo(0);
+            return;
+        }
 
         if (inputs[0].depth() == CV_64F)
             run<double>(inputs, outputs);               // scalar path (fastGemmBatch is float-only)
@@ -280,6 +318,7 @@ private:
     float scale = 0.f;
     bool has_scale = false;
     std::string stage;
+    size_t ninputs = 0;
     FastGemmOpt opt;
 };
 

@@ -4053,6 +4053,40 @@ TEST_P(Test_ONNX_layers, RotaryEmbeddingMS_StartPositionRotaryDim) {
     testONNXModels("rotary_embedding_ms_start_position_rotary_dim", npy, 0, 0, false, true, 4);
 }
 
+// setInput() does not compare the shape with the one in the model, so the layer has to check it.
+TEST(Test_ONNX_importer, FlexAttention_invalid_inputs)
+{
+    for (const std::string name : {"test_flexattention", "test_flexattention_double"})
+    {
+        SCOPED_TRACE(name);
+        std::vector<char> model;
+        readFileContent(_tf("conformance/node/" + name + "/model.onnx"), model);
+        auto run = [&](const std::vector<int>& q, const std::vector<int>& k, const std::vector<int>& v)
+        {
+            Net net = readNetFromONNX(model.data(), model.size(), ENGINE_OPENCV);
+            net.setInput(Mat(q, CV_32F, Scalar(1)), "Q");
+            net.setInput(Mat(k, CV_32F, Scalar(1)), "K");
+            net.setInput(Mat(v, CV_32F, Scalar(1)), "V");
+            return net.forward();
+        };
+        EXPECT_NO_THROW(run({2, 4, 8, 16}, {2, 2, 600, 16}, {2, 2, 600, 10}));
+        EXPECT_THROW(run({2, 4, 8, 16}, {2, 2, 600, 1}, {2, 2, 600, 10}), cv::Exception);
+        EXPECT_THROW(run({2, 4, 8, 16}, {2, 2, 600, 16}, {2, 2, 1, 10}), cv::Exception);
+        EXPECT_THROW(run({2, 4, 8, 0}, {2, 2, 600, 0}, {2, 2, 600, 10}), cv::Exception);
+
+        // If the IR version is below 3, the importer does not call parseFlexAttention(),
+        // so only the layer can check the number of inputs.
+        ASSERT_EQ(8, model[0]);  // the ir_version field
+        model[1] = 2;
+        // turn the third input of the node into a doc_string field
+        const std::string inputs = "\n\1Q\n\1K\n\1V";
+        auto it = std::search(model.begin(), model.end(), inputs.begin(), inputs.end());
+        ASSERT_TRUE(it != model.end());
+        it[6] = '\x32';
+        EXPECT_THROW(run({2, 4, 8, 16}, {2, 2, 600, 16}, {2, 2, 600, 10}), cv::Exception);
+    }
+}
+
 // Batch + multi-head, square attention (B=2, H=4, S_q=S_kv=16, D=D_v=32).
 TEST_P(Test_ONNX_layers, SDPA_MultiHead) {
     testSDPAModel("sdpa_multi_head", 1e-4, 5e-4);
