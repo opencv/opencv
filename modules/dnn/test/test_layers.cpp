@@ -1687,6 +1687,120 @@ TEST(Layer_Attention, flash_with_mask)
     }
 }
 
+static Ptr<FlexAttentionLayer> createFlexAttention(const std::string& stage)
+{
+    LayerParams lp;
+    lp.set("stage", stage);
+    return FlexAttentionLayer::create(lp);
+}
+
+TEST(Layer_FlexAttention, input_shapes)
+{
+    // INT_MAX elements, but not more than 2 GB of CV_64F if size_t has 32 bits
+    const int maxTotal = sizeof(size_t) > 4 ? INT_MAX : INT_MAX / 8;
+    const struct { std::string stage; std::vector<std::vector<int> > inputs; const char* error; } cases[] = {
+        {"full", {{2, 4, 3, 8}, {2, 2, 5, 8}, {2, 2, 5, 6}}, nullptr},
+        {"qk", {{2, 4, 3, 8}, {2, 2, 5, 8}}, nullptr},
+        {"av", {{2, 4, 3, 5}, {2, 2, 5, 6}}, nullptr},
+        {"av", {{2, 4, 3, 0}, {2, 2, 0, 6}}, nullptr},
+        {"qk", {{2, 4, 0, 0}, {2, 2, 5, 0}}, nullptr},
+        {"full", {{2, 4, 0, 0}, {2, 2, 0, 0}, {2, 2, 0, 6}}, nullptr},
+        {"full", {}, "not enough inputs"},
+        {"full", {{2, 4, 3, 8}, {2, 2, 5, 8}}, "not enough inputs"},
+        {"qk", {{2, 4, 3, 8}}, "not enough inputs"},
+        {"av", {{2, 4, 3, 5}}, "not enough inputs"},
+        {"full", {{2, 4, 3}, {2, 2, 5, 8}, {2, 2, 5, 6}}, "must be 4D"},
+        {"full", {{2, 4, 3, 8}, {2, 2, 5, 8, 0}, {2, 2, 5, 6}}, "must be 4D"},
+        {"full", {{2, 4, 3, 8}, {2, 2, 5, 8}, {2, 2, 5, 6, 0}}, "must be 4D"},
+        {"full", {{2, 4, 3, 8}, {2, 2, 5, 8}, {2, 2, 5, -6}}, "must not be negative"},
+        {"qk", {{2, 4, -3, 8}, {2, 2, 5, 8}}, "must not be negative"},
+        {"full", {{2, 4, 3, 8}, {1, 2, 5, 8}, {2, 2, 5, 6}}, "same batch size"},
+        {"full", {{2, 4, 3, 8}, {2, 2, 5, 8}, {1, 2, 5, 6}}, "same batch size"},
+        {"full", {{2, 4, 3, 8}, {2, 0, 5, 8}, {2, 0, 5, 6}}, "at least one head"},
+        {"full", {{2, 4, 3, 8}, {2, 3, 5, 8}, {2, 3, 5, 6}}, "must be a multiple"},
+        {"full", {{2, 4, 3, 8}, {2, 8, 5, 8}, {2, 8, 5, 6}}, "must be a multiple"},
+        {"full", {{2, 4, 3, 8}, {2, 2, 5, 7}, {2, 2, 5, 6}}, "same head size"},
+        {"qk", {{2, 4, 3, 8}, {2, 2, 5, 7}}, "same head size"},
+        {"full", {{2, 4, 3, 8}, {2, 2, 5, 8}, {2, 1, 5, 6}}, "same number of heads"},
+        {"full", {{2, 4, 3, 8}, {2, 2, 5, 8}, {2, 2, 4, 6}}, "same sequence length"},
+        {"full", {{2, 4, 3, 8}, {2, 2, 0, 8}, {2, 2, 0, 6}}, "empty sequence"},
+        {"full", {{2, 4, 3, 0}, {2, 2, 5, 0}, {2, 2, 5, 6}}, "positive head size"},
+        {"qk", {{2, 4, 3, 0}, {2, 2, 5, 0}}, "positive head size"},
+        {"av", {{2, 4, 3, 5}, {2, 2, 4, 6}}, "sequence length of the probabilities"},
+        // one element more than the limit, or exactly the limit
+        {"qk", {{1, 1, maxTotal, 1}, {1, 1, 1, 1}}, nullptr},
+        {"qk", {{1, 2, maxTotal / 2 + 1, 1}, {1, 1, 0, 1}}, "input is too large"},
+        {"qk", {{1, 1, 0, 2}, {1, 1, maxTotal / 2 + 1, 2}}, "input is too large"},
+        {"full", {{1, 1, maxTotal / 2 + 1, 1}, {1, 1, 2, 1}, {1, 1, 2, 1}}, "output is too large"},
+        {"full", {{1, 1, maxTotal / 2 + 1, 1}, {1, 1, 1, 1}, {1, 1, 1, 2}}, "output is too large"},
+        // 2^62 elements: the size in bytes wraps to 0
+        {"qk", {{1, 4, 1 << 30, 0}, {1, 4, 1 << 30, 0}}, "output is too large"},
+    };
+    for (const auto& c : cases)
+    {
+        SCOPED_TRACE(c.stage + (c.error ? cv::format(", expected error: '%s'", c.error) : std::string(", valid")));
+        Ptr<Layer> layer = createFlexAttention(c.stage);
+        const std::vector<MatShape> inputs(c.inputs.begin(), c.inputs.end());
+        std::vector<MatShape> outputs, internals;
+        if (c.error)
+        {
+            CV_TEST_EXPECT_EXCEPTION_MESSAGE(layer->getMemoryShapes(inputs, 1, outputs, internals), c.error);
+            continue;
+        }
+        ASSERT_NO_THROW(layer->getMemoryShapes(inputs, 1, outputs, internals));
+        ASSERT_EQ(1u, outputs.size());
+        const MatShape& q = inputs[0];
+        EXPECT_EQ(MatShape({q[0], q[1], q[2], c.stage == "qk" ? inputs[1][2] : inputs.back()[3]}), outputs[0]);
+    }
+}
+
+TEST(Layer_FlexAttention, input_types)
+{
+    std::vector<cv::dnn::MatType> outputs, internals;
+    Ptr<Layer> layer = createFlexAttention("full");
+    EXPECT_NO_THROW(layer->getTypes({CV_64F, CV_64F, CV_64F}, 1, 1, outputs, internals));
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(layer->getTypes({CV_32F, CV_32F}, 1, 1, outputs, internals), "not enough inputs");
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(layer->getTypes({CV_64F, CV_32F, CV_64F}, 1, 1, outputs, internals), "same type");
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(layer->getTypes({CV_32F, CV_32F, CV_8U}, 1, 1, outputs, internals), "same type");
+}
+
+TEST(Layer_FlexAttention, empty_output)
+{
+    // large enough for the blocked GEMM kernel
+    const MatShape scoreShapes[] = {MatShape({0, 4, 40, 70}), MatShape({1, 0, 40, 70}),
+                                    MatShape({1, 4, 0, 70}), MatShape({1, 4, 40, 0})};
+    for (const MatShape& scores : scoreShapes)
+    {
+        SCOPED_TRACE(scores.str());
+        std::vector<Mat> inputs{Mat(MatShape({scores[0], scores[1], scores[2], 64}), CV_32F, Scalar(1)),
+                                Mat(MatShape({scores[0], 2, scores[3], 64}), CV_32F, Scalar(1))}, outputs;
+        ASSERT_NO_THROW(runLayer(createFlexAttention("qk"), inputs, outputs));
+        ASSERT_EQ(1u, outputs.size());
+        EXPECT_EQ(scores, shape(outputs[0]));
+    }
+}
+
+TEST(Layer_FlexAttention, empty_sequence)
+{
+    // the result has to be 0, because it is the sum over an empty sequence
+    const std::vector<MatShape> shapes{MatShape({1, 4, 40, 0}), MatShape({1, 2, 0, 70})};
+    for (int type : {CV_32F, CV_64F, CV_16F})
+    {
+        SCOPED_TRACE(typeToString(type));
+        Ptr<Layer> layer = createFlexAttention("av");
+        std::vector<MatShape> outShapes, internalShapes;
+        std::vector<cv::dnn::MatType> outTypes, internalTypes;
+        ASSERT_NO_THROW(layer->getMemoryShapes(shapes, 1, outShapes, internalShapes));
+        ASSERT_NO_THROW(layer->getTypes({type, type}, 1, 0, outTypes, internalTypes));
+        ASSERT_EQ(MatShape({1, 4, 40, 70}), outShapes[0]);
+        ASSERT_EQ(type, outTypes[0]);
+        std::vector<Mat> inputs{Mat(shapes[0], type), Mat(shapes[1], type)}, internals;
+        std::vector<Mat> outputs{Mat(outShapes[0], outTypes[0], Scalar(1))};
+        ASSERT_NO_THROW(layer->forward(inputs, outputs, internals));
+        EXPECT_EQ(0, cvtest::norm(outputs[0], NORM_INF));
+    }
+}
+
 // Plain attention in double: Y[b, i, h*Dv + :] = softmax(Q K^T / scale) V, with K given transposed.
 static Mat referenceSDPA(const Mat& Q, const Mat& KT, const Mat& V, double scale)
 {
