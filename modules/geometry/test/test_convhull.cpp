@@ -190,6 +190,57 @@ TEST(Imgproc_minEnclosingCircle, regression_27891) {
     }
 }
 
+TEST(Geometry_minEnclosingCircle, regression_32122)
+{
+    const float scales[] = { 1e-6f, 1e-4f, 1e-2f, 1.0f, 1e2f, 1e4f };
+    const float sqrt3_2 = 0.8660254037844386f;
+    for (float s : scales)
+    {
+        SCOPED_TRACE(cv::format("scale=%g", s));
+        const vector<Point2f> tri = {
+            { 0.f, 0.f },
+            { s, 0.f },
+            { 0.5f * s, sqrt3_2 * s }
+        };
+        Point2f center;
+        float radius = 0.f;
+        minEnclosingCircle(tri, center, radius);
+
+        const float expected_r = s / std::sqrt(3.0f);
+        EXPECT_NEAR(center.x, 0.5f * s, 1e-4f * s);
+        EXPECT_NEAR(center.y, expected_r * 0.5f, 1e-4f * s);
+        EXPECT_NEAR(radius, expected_r, 1e-4f * s);
+        for (const Point2f& pt : tri)
+        {
+            EXPECT_LE(cv::norm(pt - center), (double)radius);
+        }
+    }
+
+    // Small-scale collinear points should fall back to the farthest pair diameter
+    {
+        const vector<Point2f> pts = { {0.f, 0.f}, {1e-5f, 0.f}, {3e-6f, 0.f} };
+        Point2f center;
+        float radius = 0.f;
+        minEnclosingCircle(pts, center, radius);
+        EXPECT_NEAR(center.x, 5e-6f, 1e-10f);
+        EXPECT_NEAR(center.y, 0.f, 1e-10f);
+        EXPECT_NEAR(radius, 5e-6f, 1e-9f);
+        for (const Point2f& pt : pts)
+            EXPECT_LE(cv::norm(pt - center), (double)radius);
+    }
+
+    // Single and coincident small-scale points
+    {
+        const vector<Point2f> pts = { {1e-5f, 2e-5f}, {1e-5f, 2e-5f} };
+        Point2f center;
+        float radius = 0.f;
+        minEnclosingCircle(pts, center, radius);
+        EXPECT_FLOAT_EQ(center.x, 1e-5f);
+        EXPECT_FLOAT_EQ(center.y, 2e-5f);
+        EXPECT_FLOAT_EQ(radius, 0.f);
+    }
+}
+
 PARAM_TEST_CASE(ConvexityDefects_regression_5908, bool, int)
 {
 public:
