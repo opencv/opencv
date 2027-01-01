@@ -209,6 +209,28 @@ TEST(DNN_NaryEltwiseCore, comparisons)
             }
 }
 
+TEST(DNN_NaryEltwiseCore, int_sum_broadcast)
+{
+    RNG& rng = theRNG();
+    for (int type : {CV_8U, CV_16S, CV_32S, CV_64S})
+        for (const Shapes& sh : {Shapes{{4}, {1}, {1}, {4}, {1}}, Shapes{{2, 3, 4}, {3, 1}, {2, 3, 4}, {}, {1, 1, 4}}})
+        {
+            std::vector<Mat> inputs;
+            for (const std::vector<int>& s : sh)
+                inputs.push_back(randomMat(rng, s, type, 0, 50));
+            checkNary("sum", inputs, type, "sum " + typeToString(type) + " " + MatShape(sh[0]).str());
+        }
+}
+
+// large enough to be split between threads
+TEST(DNN_NaryEltwiseCore, int_sum_broadcast_large)
+{
+    Mat a({12000000}, CV_8U), b({1}, CV_8U, Scalar(1)), expected;
+    theRNG().fill(a, RNG::UNIFORM, 0, 200);
+    cv::add(a, Scalar(2), expected);
+    EXPECT_EQ(0, cvtest::norm(expected, runNary("sum", {a, b, b}, CV_8U), NORM_INF));
+}
+
 TEST(DNN_NaryEltwiseCore, where_logic_bitwise)
 {
     RNG& rng = theRNG();

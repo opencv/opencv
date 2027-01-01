@@ -804,16 +804,14 @@ public:
                         }
                     }
                 } else {
-                    auto *tmp = ptr;
-                    for (int i = r.start; i < r.end; i++, ptr += dp, ptr1 += dp1, ptr2 += dp2) {
-                        *ptr = op(*ptr1, *ptr2);
+                    for (int i = r.start; i < r.end; i++) {
+                        ptr[i * dp] = op(ptr1[i * dp1], ptr2[i * dp2]);
                     }
-                    ptr = tmp;
                     for (int j = 2; j < ninputs; j++) {
                         size_t dpj = steps[j + 1].back() / sizeof(T);
                         const T* ptr_j = (const T*)(ptrs[j + 1]);
-                        for (int i = r.start; i < r.end; i++, ptr += dp, ptr_j += dpj) {
-                            *ptr = saturate_cast<T>(op(*ptr, *ptr_j) * scale);
+                        for (int i = r.start; i < r.end; i++) {
+                            ptr[i * dp] = saturate_cast<T>(op(ptr[i * dp], ptr_j[i * dpj]) * scale);
                         }
                     }
                 }
@@ -858,16 +856,14 @@ public:
                             }
                         }
                     } else {
-                        auto *tmp = ptr;
-                        for (int i = 0; i < plane_size; i++, ptr += dp, ptr1 += dp1, ptr2 += dp2) {
-                            *ptr = saturate_cast<T>(op(*ptr1, *ptr2) * scale);
+                        for (int i = 0; i < plane_size; i++) {
+                            ptr[i * dp] = saturate_cast<T>(op(ptr1[i * dp1], ptr2[i * dp2]) * scale);
                         }
-                        ptr = tmp;
                         for (int j = 2; j < ninputs; j++) {
                             size_t dpj = steps[j + 1].back() / sizeof(T);
                             const T* ptrj = (const T*)(ptrs[j + 1]);
-                            for (int i = 0; i < plane_size; i++, ptr += dp, ptrj += dpj) {
-                                *ptr = op(*ptr, saturate_cast<T>(*ptrj * scale));
+                            for (int i = 0; i < plane_size; i++) {
+                                ptr[i * dp] = op(ptr[i * dp], saturate_cast<T>(ptrj[i * dpj] * scale));
                             }
                         }
                     }
