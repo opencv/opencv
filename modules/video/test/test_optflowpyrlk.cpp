@@ -249,4 +249,67 @@ TEST(Video_OpticalFlowPyrLK, submat)
     ASSERT_NO_THROW(cv::calcOpticalFlowPyrLK(img1, img2, prev, next, status, error));
 }
 
+TEST(Video_OpticalFlowPyrLK, repeatedCalcPreservesParameters)
+{
+    Mat img = Mat::zeros(32, 32, CV_8U);
+    img(Rect(16, 16, 16, 16)).setTo(255);
+    const std::vector<Point2f> points(1, Point2f(16, 16));
+    const int maxLevel = 3;
+
+    auto check = [&](InputArray frame, TermCriteria criteria, int flags)
+    {
+        Ptr<SparsePyrLKOpticalFlow> lk = SparsePyrLKOpticalFlow::create(Size(15, 15), maxLevel, criteria, flags);
+        std::vector<Point2f> next;
+        std::vector<uchar> status;
+        for (int i = 0; i < 3; ++i)
+        {
+            lk->calc(frame, frame, points, next, status);
+            ASSERT_EQ(1, status.at(0));
+            EXPECT_EQ(maxLevel, lk->getMaxLevel());
+            const TermCriteria actual = lk->getTermCriteria();
+            EXPECT_EQ(criteria.type, actual.type);
+            EXPECT_EQ(criteria.maxCount, actual.maxCount);
+            EXPECT_EQ(criteria.epsilon, actual.epsilon);
+        }
+    };
+
+    check(img, TermCriteria(TermCriteria::COUNT | TermCriteria::EPS, 120, 0.1), 0);
+    check(img.getUMat(ACCESS_READ), TermCriteria(TermCriteria::EPS, 7, 0.1), OPTFLOW_LK_GET_MIN_EIGENVALS);
+}
+
+TEST(Video_OpticalFlowPyrLK, reuseAfterShallowPyramid)
+{
+    const Size winSize(21, 21);
+    const int maxLevel = 3;
+    Mat prev = Mat::zeros(192, 192, CV_8U), next = Mat::zeros(prev.size(), prev.type());
+    prev(Rect(64, 64, 64, 64)).setTo(255);
+    next(Rect(88, 64, 64, 64)).setTo(255);
+    const std::vector<Point2f> points(1, Point2f(64, 64));
+    std::vector<Point2f> expected;
+    std::vector<uchar> expectedStatus;
+    SparsePyrLKOpticalFlow::create(winSize, maxLevel)->calc(prev, next, points, expected, expectedStatus);
+    ASSERT_EQ(1, expectedStatus.at(0));
+    ASSERT_NEAR(88.f, expected.at(0).x, 0.1f);
+
+    auto check = [&](InputArray first, InputArray second, Point2f point)
+    {
+        Ptr<SparsePyrLKOpticalFlow> lk = SparsePyrLKOpticalFlow::create(winSize, maxLevel);
+        std::vector<Point2f> tracked;
+        std::vector<uchar> status;
+        lk->calc(first, second, std::vector<Point2f>(1, point), tracked, status);
+        EXPECT_EQ(maxLevel, lk->getMaxLevel());
+        lk->calc(prev, next, points, tracked, status);
+        EXPECT_EQ(expectedStatus, status);
+        EXPECT_EQ(expected, tracked);
+    };
+
+    Mat small = prev(Rect(48, 48, 32, 32)).clone();
+    check(small, small, Point2f(16, 16));
+    std::vector<Mat> shallow, deep;
+    ASSERT_EQ(0, buildOpticalFlowPyramid(prev, shallow, winSize, 0));
+    ASSERT_EQ(maxLevel, buildOpticalFlowPyramid(prev, deep, winSize, maxLevel, false));
+    check(shallow, deep, points[0]);
+    check(deep, shallow, points[0]);
+}
+
 }} // namespace
