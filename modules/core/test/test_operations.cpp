@@ -1479,6 +1479,127 @@ protected:
 
 TEST(Core_SparseMat, iterations) { CV_SparseMatTest test; test.safe_run(); }
 
+TEST(Core_SparseMat, newNode_alignment)
+{
+    // SparseMat::Hdr aligns valueOffset to CV_ELEM_SIZE1(type), so multi-channel
+    // 8-byte elements (4h, 2f, 8u) with odd dims have valueOffset % 8 == 4.
+    const std::string content =
+        "{"
+        "\"s4h\":{\"sizes\":[4],\"dt\":\"4h\",\"data\":[1,1,2,3,4]},"
+        "\"s2f\":{\"sizes\":[4],\"dt\":\"2f\",\"data\":[1,1.5,-2.25]},"
+        "\"s8u\":{\"sizes\":[2,2,2],\"dt\":\"8u\",\"data\":[1,0,1,1,2,3,4,5,6,7,8]},"
+        "\"ctrl_even\":{\"sizes\":[2,2],\"dt\":\"4h\",\"data\":[1,1,1,2,3,4]},"
+        "\"ctrl_64f\":{\"sizes\":[4],\"dt\":\"d\",\"data\":[1,3.5]}"
+        "}";
+    FileStorage fs(content, FileStorage::READ | FileStorage::MEMORY);
+    ASSERT_TRUE(fs.isOpened());
+
+    SparseMat s4h, s2f, s8u, ctrl_even, ctrl_64f;
+    fs["s4h"] >> s4h;
+    fs["s2f"] >> s2f;
+    fs["s8u"] >> s8u;
+    fs["ctrl_even"] >> ctrl_even;
+    fs["ctrl_64f"] >> ctrl_64f;
+
+    ASSERT_EQ(1, s4h.dims());
+    ASSERT_EQ(CV_16FC4, s4h.type());
+    ASSERT_EQ((size_t)1, s4h.nzcount());
+
+    ASSERT_EQ(1, s2f.dims());
+    ASSERT_EQ(CV_32FC2, s2f.type());
+    ASSERT_EQ((size_t)1, s2f.nzcount());
+    const Vec2f v2f = s2f.value<Vec2f>(1);
+    EXPECT_FLOAT_EQ(1.5f, v2f[0]);
+    EXPECT_FLOAT_EQ(-2.25f, v2f[1]);
+
+    ASSERT_EQ(3, s8u.dims());
+    ASSERT_EQ(CV_8UC(8), s8u.type());
+    ASSERT_EQ((size_t)1, s8u.nzcount());
+    const int idx3[] = { 1, 0, 1 };
+    const uchar* p8 = s8u.ptr(idx3, false);
+    ASSERT_NE((const uchar*)NULL, p8);
+    for (int c = 0; c < 8; ++c)
+        EXPECT_EQ((uchar)(c + 1), p8[c]);
+
+    ASSERT_EQ(2, ctrl_even.dims());
+    ASSERT_EQ((size_t)1, ctrl_even.nzcount());
+    ASSERT_EQ(1, ctrl_64f.dims());
+    EXPECT_DOUBLE_EQ(3.5, ctrl_64f.value<double>(1));
+
+    const int odd_types[] = { CV_32FC2, CV_16FC4, CV_8UC(8) };
+    const int odd_sizes[] = { 4, 3, 2 };
+    for (size_t ti = 0; ti < sizeof(odd_types) / sizeof(odd_types[0]); ++ti)
+    {
+        for (int dims = 1; dims <= 3; dims += 2)
+        {
+            SparseMat sm(dims, odd_sizes, odd_types[ti]);
+            const int idx[3] = { 1, 1, 1 };
+            uchar* p = sm.ptr(idx, true);
+            ASSERT_NE((uchar*)NULL, p);
+            for (size_t b = 0; b < sm.elemSize(); ++b)
+                EXPECT_EQ((uchar)0, p[b]);
+        }
+    }
+}
+
+TEST(Core_SparseMat, dense_conversion_alignment)
+{
+    // Element sizes >= 4 that are not multiples of 4 place odd dense Mat elements
+    // at non-4-byte-aligned addresses, exercising isZeroElem() and copyElem().
+    const int unaligned_types[] = { CV_8UC(5), CV_16UC3 };
+    for (size_t ti = 0; ti < sizeof(unaligned_types) / sizeof(unaligned_types[0]); ++ti)
+    {
+        const int type = unaligned_types[ti];
+        const int esz = (int)CV_ELEM_SIZE(type);
+        Mat dense(2, 5, type, Scalar::all(0));
+        ASSERT_TRUE(dense.isContinuous());
+        for (int r = 0; r < dense.rows; ++r)
+        {
+            uchar* row = dense.ptr<uchar>(r);
+            for (int c = 0; c < dense.cols; ++c)
+            {
+                if ((r + c) % 2 == 1)
+                {
+                    for (int b = 0; b < esz; ++b)
+                        row[c * esz + b] = (uchar)(17 * r + 5 * c + b + 1);
+                }
+            }
+        }
+
+        SparseMat sm(dense);
+        EXPECT_EQ((size_t)5, sm.nzcount());
+
+        Mat back;
+        sm.copyTo(back);
+        ASSERT_EQ(dense.type(), back.type());
+        ASSERT_EQ(dense.size(), back.size());
+        ASSERT_TRUE(back.isContinuous());
+        EXPECT_EQ(0, memcmp(dense.data, back.data, dense.total() * dense.elemSize()));
+
+        SparseMat cloned = sm.clone();
+        Mat back2;
+        cloned.copyTo(back2);
+        ASSERT_TRUE(back2.isContinuous());
+        EXPECT_EQ(0, memcmp(dense.data, back2.data, dense.total() * dense.elemSize()));
+    }
+
+    // FileStorage sparse matrix with 5-byte elements converted to a dense Mat.
+    const std::string content =
+        "{\"sm\":{\"sizes\":[4],\"dt\":\"5u\",\"data\":[1,10,20,30,40,50]}}";
+    FileStorage fs(content, FileStorage::READ | FileStorage::MEMORY);
+    ASSERT_TRUE(fs.isOpened());
+    SparseMat sm;
+    fs["sm"] >> sm;
+    Mat dense;
+    sm.copyTo(dense);
+    ASSERT_EQ(CV_8UC(5), dense.type());
+    ASSERT_EQ(1, dense.dims);
+    ASSERT_EQ(4, dense.size[0]);
+    const uchar* row1 = dense.ptr<uchar>(1);
+    for (int c = 0; c < 5; ++c)
+        EXPECT_EQ((uchar)((c + 1) * 10), row1[c]);
+}
+
 TEST(MatTestRoi, adjustRoiOverflow)
 {
     Mat m(15, 10, CV_32S);
