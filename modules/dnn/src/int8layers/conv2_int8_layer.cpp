@@ -402,6 +402,11 @@ public:
         outshapes.assign(1, convInferShape(inpshape, wshape, emptyKernelShape,
                                            ngroups, strides, dilations,
                                            pads, auto_pad, ceil_mode));
+        // the kernels index the packed weights by input channels
+        const int C = inpshape.layout == DATA_LAYOUT_BLOCK ? inpshape.C : inpshape[1];
+        CV_CheckGT(ngroups, 0, "DNN/Conv2Int8: group must be positive");
+        CV_Check(C, (int64_t)wshape[1] * ngroups == C,
+                 "DNN/Conv2Int8: input channels must be W.shape[1] * group");
         tempshapes.clear();
         return true;
     }
