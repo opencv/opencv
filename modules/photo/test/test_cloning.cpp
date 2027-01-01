@@ -201,6 +201,37 @@ TEST(Photo_SeamlessClone_mixed, regression)
     EXPECT_LE(errorL1, reference.total() * numerical_precision) << "size=" << reference.size();
 }
 
+typedef testing::TestWithParam<int> Photo_SeamlessClone_mixed_gradient;
+
+// https://github.com/opencv/opencv/issues/32123
+TEST_P(Photo_SeamlessClone_mixed_gradient, keeps_strong_diagonal_edge)
+{
+    const int size = 128;
+    Mat source(size, size, CV_8UC3, Scalar::all(25));
+    Mat destination(size, size, CV_8UC3, Scalar::all(100));
+    for (int y = 0; y < size; y++)
+    {
+        // Equal X and Y gradients along the edge
+        source.row(y).colRange(size - 1 - y, size).setTo(Scalar::all(225));
+        // Weak texture, which must not win over the edge
+        destination.row(y).setTo(Scalar::all(100 + (y & 1)));
+    }
+    Mat mask = Mat::zeros(size, size, CV_8UC1);
+    mask(Rect(18, 18, size - 36, size - 36)).setTo(255);
+
+    Mat result;
+    seamlessClone(source, destination, mask, Point(size / 2, size / 2), result, GetParam());
+
+    // The source step is 200 levels high
+    const Vec3b dark = result.at<Vec3b>(size / 2 - 10, size / 2 - 10);
+    const Vec3b bright = result.at<Vec3b>(size / 2 + 10, size / 2 + 10);
+    for (int c = 0; c < 3; c++)
+        EXPECT_GT(bright[c] - dark[c], 100) << "channel=" << c;
+}
+
+INSTANTIATE_TEST_CASE_P(/*nothing*/, Photo_SeamlessClone_mixed_gradient,
+    testing::Values((int)MIXED_CLONE, (int)MIXED_CLONE_WIDE));
+
 TEST(Photo_SeamlessClone_featureExchange, regression)
 {
     string folder = string(cvtest::TS::ptr()->get_data_path()) + "cloning/Monochrome_Transfer/";

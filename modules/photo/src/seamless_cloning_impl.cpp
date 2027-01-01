@@ -413,8 +413,13 @@ void Cloning::normalClone(const Mat &destination, const Mat &patch, Mat &binaryM
                 {
                     int maskIndex = maskIndices[j];
 
-                    if(abs(patchXLinePtr[j] - patchYLinePtr[j]) >
-                       abs(destinationXLinePtr[j] - destinationYLinePtr[j]))
+                    // Keep the stronger gradient, compared by squared magnitude
+                    const float patchMag2 = patchXLinePtr[j] * patchXLinePtr[j] +
+                                            patchYLinePtr[j] * patchYLinePtr[j];
+                    const float destinationMag2 = destinationXLinePtr[j] * destinationXLinePtr[j] +
+                                                  destinationYLinePtr[j] * destinationYLinePtr[j];
+
+                    if(patchMag2 > destinationMag2)
                     {
                         patchXLinePtr[j] *= binaryMaskLinePtr[maskIndex];
                         patchYLinePtr[j] *= binaryMaskLinePtr[maskIndex];
