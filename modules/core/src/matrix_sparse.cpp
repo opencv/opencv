@@ -128,20 +128,12 @@ enum { HASH_SIZE0 = 8 };
 
 static inline void copyElem(const uchar* from, uchar* to, size_t elemSize)
 {
-    size_t i;
-    for( i = 0; i + sizeof(int) <= elemSize; i += sizeof(int) )
-        *(int*)(to + i) = *(const int*)(from + i);
-    for( ; i < elemSize; i++ )
-        to[i] = from[i];
+    memcpy(to, from, elemSize);
 }
 
 static inline bool isZeroElem(const uchar* data, size_t elemSize)
 {
-    size_t i;
-    for( i = 0; i + sizeof(int) <= elemSize; i += sizeof(int) )
-        if( *(int*)(data + i) != 0 )
-            return false;
-    for( ; i < elemSize; i++ )
+    for( size_t i = 0; i < elemSize; i++ )
         if( data[i] != 0 )
             return false;
     return true;
@@ -679,12 +671,7 @@ uchar* SparseMat::newNode(const int* idx, size_t hashval)
         elem->idx[i] = idx[i];
     size_t esz = elemSize();
     uchar* p = &value<uchar>(elem);
-    if( esz == sizeof(float) )
-        *((float*)p) = 0.f;
-    else if( esz == sizeof(double) )
-        *((double*)p) = 0.;
-    else
-        memset(p, 0, esz);
+    memset(p, 0, esz);
 
     return p;
 }
