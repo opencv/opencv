@@ -3300,6 +3300,42 @@ INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_Eltwise_bcast, Combine(
         dnnBackendsAndTargets()
 ));
 
+typedef testing::TestWithParam<tuple<Backend, Target> > Layer_Test_Mod;
+
+TEST_P(Layer_Test_Mod, FractionalRemainders)
+{
+    const Backend backend = get<0>(GetParam());
+    const Target target = get<1>(GetParam());
+
+    if (backend != DNN_BACKEND_OPENCV && backend != DNN_BACKEND_CUDA)
+        throw SkipTestException("Testing native and CUDA Mod implementations");
+
+    float xData[] = {5.5f, -5.5f, 5.5f, -5.5f, 1.25f, 2.5f};
+    float yData[] = {2.f, 2.f, -2.f, -2.f, 0.5f, -1.f};
+    float expectedData[] = {1.5f, 0.5f, -0.5f, -1.5f, 0.25f, -0.5f};
+
+    Mat x(1, 6, CV_32F, xData);
+    Mat y(1, 6, CV_32F, yData);
+    Mat expected(1, 6, CV_32F, expectedData);
+
+    Net net;
+    LayerParams lp;
+    lp.set("operation", "mod");
+    int id = net.addLayerToPrev("mod", "NaryEltwise", lp);
+    net.connect(0, 1, id, 1);
+    net.setInputsNames({"x", "y"});
+    net.setInput(x, "x");
+    net.setInput(y, "y");
+    net.setPreferableBackend(backend);
+    net.setPreferableTarget(target);
+
+    Mat actual = net.forward();
+    normAssert(expected, actual, "", 0, 0);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_Mod, dnnBackendsAndTargets());
+
+
 typedef testing::TestWithParam<tuple<Backend, Target> > Layer_Test_Resize;
 TEST_P(Layer_Test_Resize, change_input)
 {

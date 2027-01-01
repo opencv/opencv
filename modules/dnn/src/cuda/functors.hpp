@@ -6,6 +6,7 @@
 #define OPENCV_DNN_SRC_CUDA_FUNCTORS_HPP
 
 #include <cuda_runtime.h>
+#include <type_traits>
 
 #include "math.hpp"
 
@@ -827,11 +828,15 @@ struct ModFunctor {
     CUDA4DNN_DEVICE ModFunctor(const Params& params) { }
 
     CUDA4DNN_DEVICE T operator()(T x, T y) {
-        int res = (int)x % (int)y;
-        T zero = T(0);
-        if ((res > (int)zero && y < zero) || (res < (int)zero && y > zero)) {
-            res += (int)y;
-        }
+        // Avoid signed min % -1 overflow.
+        if (std::is_integral<T>::value && std::is_signed<T>::value && y == T(-1))
+            return T(0);
+
+        T res = csl::device::fmod(x, y);
+        const T zero = T(0);
+        if ((res > zero && y < zero) || (res < zero && y > zero))
+            res = static_cast<T>(res + y);
+
         return res;
     }
 };
