@@ -255,10 +255,10 @@ static void convIntegerScalar(const Mat& inp, const Mat& wshift, int x_zp,
                         const T* srow = sc + ((size_t)iz * Hi + iy) * Wi * C0;
                         for (int kx = 0; kx < kW; kx++) {
                             int wv = wk[((c * kD + kz) * kH + ky) * kW + kx];
-                            int x0 = kx * dW - padX;
-                            int ox0 = x0 < 0 ? (sW - 1 - x0) / sW : 0;
-                            int ox1 = Wi - 1 - x0 < 0 ? 0 : std::min(W, (Wi - 1 - x0) / sW + 1);
-                            for (int ox = ox0; ox < ox1; ox++)
+                            int64_t x0 = (int64_t)kx * dW - padX;
+                            int64_t ox0 = x0 < 0 ? ((int64_t)sW - 1 - x0) / sW : 0;
+                            int64_t ox1 = (int64_t)Wi - 1 - x0 < 0 ? 0 : std::min<int64_t>(W, ((int64_t)Wi - 1 - x0) / sW + 1);
+                            for (int64_t ox = ox0; ox < ox1; ox++)
                                 acc[ox] += ((int)srow[(ox * sW + x0) * C0] - x_zp) * wv;
                         }
                     }
