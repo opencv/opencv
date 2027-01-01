@@ -2687,6 +2687,71 @@ TEST_P(Test_ONNX_layers, ConvInteger)
     }
 }
 
+// QLinearConv and ConvInteger both run as Conv2Int8, whose kernels index the packed weights by input channels.
+TEST(Test_ONNX_importer, Conv2Int8_channel_mismatch)
+{
+    const struct { const char* model; std::vector<int> badChannels; } cases[] = {
+        {"quantized_conv_int8_weights", {1, 2, 4, 16}},
+        {"quantized_depthwise_conv_int8_weights", {8, 32}},
+        {"convinteger_u8", {12, 32}},
+        {"convinteger_1x1", {12, 32}},
+        {"convinteger_groups", {10, 21, 40}},
+        {"convinteger_depthwise", {12, 40}},
+        {"convinteger_full_range_weights", {12, 32}},
+    };
+    for (const auto& c : cases)
+    {
+        const std::string name = c.model;
+        SCOPED_TRACE(name);
+        Net net = readNetFromONNX(_tf("models/" + name + ".onnx"), ENGINE_OPENCV);
+        const Mat inp = blobFromNPY(_tf("data/input_" + name + ".npy"));
+        net.setInput(inp);
+        const Mat ref = net.forward().clone();
+        for (int C : c.badChannels)
+        {
+            MatShape shape = inp.shape();
+            shape[1] = C;
+            net.setInput(Mat(shape, inp.type(), Scalar(1)));
+            EXPECT_THROW(net.forward(), cv::Exception) << "C=" << C;
+        }
+        net.setInput(inp);
+        normAssert(ref, net.forward(), "after the rejected inputs", 0, 0);
+    }
+
+    // the weights are a graph input
+    Net net = readNetFromONNX(_tf("models/convinteger_runtime_weights.onnx"), ENGINE_OPENCV);
+    net.setInput(Mat({1, 20, 11, 9}, CV_8U, Scalar(1)), "x");
+    net.setInput(Mat({12, 20, 3, 3}, CV_8S, Scalar(1)), "w");
+    EXPECT_NO_THROW(net.forward());
+    net.setInput(Mat({12, 10, 3, 3}, CV_8S, Scalar(1)), "w");
+    EXPECT_THROW(net.forward(), cv::Exception);
+
+    // group = 0, also with the zero channels that it would match
+    std::vector<char> model;
+    readFileContent(_tf("models/convinteger_u8.onnx"), model);
+    const std::string group("group\x18\x01");
+    auto it = std::search(model.begin(), model.end(), group.begin(), group.end());
+    ASSERT_TRUE(it != model.end());
+    it[group.size() - 1] = 0;
+    net = readNetFromONNX(model.data(), model.size(), ENGINE_OPENCV);
+    for (int C : {20, 0})
+    {
+        net.setInput(Mat({1, C, 11, 9}, CV_8U, Scalar(1)));
+        EXPECT_THROW(net.forward(), cv::Exception) << "C=" << C;
+    }
+
+    // W.shape[1] * group is 2^32
+    LayerParams lp;
+    lp.set("int32_output", true);
+    lp.set("group", 65536);
+    Ptr<Layer> layer = LayerFactory::createLayerInstance("Conv2Int8", lp);
+    std::vector<MatShape> outShapes, tempShapes;
+    EXPECT_NO_THROW(layer->getMemoryShapes({MatShape({1, 65536, 11, 9}), MatShape({65536, 1, 3, 3})},
+                                           1, outShapes, tempShapes));
+    EXPECT_THROW(layer->getMemoryShapes({MatShape({1, 0, 11, 9}), MatShape({65536, 65536, 3, 3})},
+                                        1, outShapes, tempShapes), cv::Exception);
+}
+
 TEST_P(Test_ONNX_layers, MatMulInteger)
 {
     if (backend == DNN_BACKEND_INFERENCE_ENGINE_NGRAPH)
