@@ -134,9 +134,9 @@ def make_batch_blob(image, mask):
     return batch
 
 def noise_like(shape, repeat=False):
-    repeat_noise = lambda: np.random.randn((1, *shape[1:])).repeat(shape[0], *((1,) * (len(shape) - 1)))
-    noise = lambda: np.random.randn(*shape)
-    return repeat_noise() if repeat else noise()
+    if repeat:
+        return np.repeat(np.random.randn(1, *shape[1:]), shape[0], axis=0)
+    return np.random.randn(*shape)
 
 def make_ddim_timesteps(ddim_discr_method, num_ddim_timesteps, num_ddpm_timesteps, verbose=True):
     if ddim_discr_method == 'uniform':
