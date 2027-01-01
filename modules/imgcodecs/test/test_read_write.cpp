@@ -4,6 +4,10 @@
 #include "test_precomp.hpp"
 #include "test_common.hpp"
 
+#ifdef HAVE_OPENJPEG
+#include <openjpeg.h> // For OPJ_VERSION_MAJOR and OPJ_VERSION_MINOR
+#endif
+
 namespace opencv_test { namespace {
 
 /* < <file_name, image_size>, <imread mode, scale> > */
@@ -290,6 +294,36 @@ TEST_P(Imgcodecs_Image, read_write_GRAYSCALE)
 }
 
 INSTANTIATE_TEST_CASE_P(imgcodecs, Imgcodecs_Image, testing::ValuesIn(exts));
+
+#ifdef HAVE_OPENJPEG
+typedef testing::TestWithParam<MatType> Imgcodecs_Jpeg2000_Color;
+
+TEST_P(Imgcodecs_Jpeg2000_Color, lossless_round_trip)
+{
+    const int type = GetParam();
+    const double top = CV_MAT_DEPTH(type) == CV_8U ? 255 : 65535;
+
+    // left: saturated colors that overflow with only 2 guard bits (size and place of the square matter)
+    // right: noise
+    Mat src(64, 128, type, Scalar(0, top, 0, top));
+    src(Rect(0, 0, 24, 24)).setTo(Scalar(top, 0, top, top));
+    randu(src.colRange(64, 128), 0, top + 1);
+
+    std::vector<uchar> buf;
+    ASSERT_TRUE(imencode(".jp2", src, buf, { IMWRITE_JPEG2000_COMPRESSION_X1000, 1000 }));
+    EXPECT_EQ(0, cvtest::norm(src, imdecode(buf, IMREAD_UNCHANGED), NORM_INF));
+
+#if OPJ_VERSION_MAJOR > 2 || OPJ_VERSION_MINOR >= 5
+    // the color transform flag is byte 8 of the COD segment (marker 0xFF52)
+    const uchar cod[] = { 0xFF, 0x52 };
+    const auto pos = std::search(buf.begin(), buf.end(), cod, cod + 2);
+    ASSERT_GT(buf.end() - pos, 8);
+    EXPECT_EQ(1, pos[8]);
+#endif
+}
+
+INSTANTIATE_TEST_CASE_P(imgcodecs, Imgcodecs_Jpeg2000_Color, testing::Values(CV_8UC3, CV_8UC4, CV_16UC3));
+#endif
 
 TEST(Imgcodecs_Image, regression_9376)
 {
