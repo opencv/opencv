@@ -1871,6 +1871,34 @@ INSTANTIATE_TEST_CASE_P(/*nothing*/, Layer_Tile_Test,
         std::vector<int>({2, 2})
         ));
 
+TEST(Layer_TopK2, DynamicKInvalidInput)
+{
+    LayerParams lp;
+    lp.type = "TopK2";
+    lp.name = "topk_dynamic";
+    lp.set("axis", 0);
+    Ptr<Layer> layer = TopK2Layer::create(lp);
+
+    std::vector<Mat> inputs, outputs(2), internals;
+
+    // as in ZeroK, call forward() directly
+    for (int K : {0, 1})
+    {
+        SCOPED_TRACE(cv::format("K=%d", K));
+        inputs = {Mat(MatShape::scalar(), CV_32F, Scalar(1)), Mat(MatShape{1}, CV_64S, Scalar(K))};
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(layer->forward(inputs, outputs, internals), "at least one dimension");
+    }
+
+    inputs.clear();
+    EXPECT_THROW(layer->forward(inputs, outputs, internals), cv::Exception);
+
+    // a Loop without iterations outputs an empty Mat, K = 0 is valid for it
+    inputs = {Mat(), Mat(MatShape{1}, CV_64S, Scalar(0))};
+    layer->forward(inputs, outputs, internals);
+    EXPECT_EQ(shape(outputs[0]), MatShape{0});
+    EXPECT_EQ(shape(outputs[1]), MatShape{0});
+}
+
 typedef testing::TestWithParam<tuple<std::vector<int>, std::vector<int>, std::string>> Layer_Einsum_Test;
 TEST_P(Layer_Einsum_Test, Accuracy_01D)
 {

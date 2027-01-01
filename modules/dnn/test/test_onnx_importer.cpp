@@ -4326,6 +4326,27 @@ TEST_P(Test_ONNX_layers, TopK) {
     test("top_k_smallest");
 }
 
+// K is an input of this model, so the shape of "x" is first checked in forward()
+TEST(Test_ONNX_importer, TopK_ScalarInput)
+{
+    std::vector<char> model;
+    readFileContent(_tf("conformance/node/test_top_k/model.onnx"), model);
+    // set the "axis" attribute to 0, other values are rejected for a scalar anyway
+    const std::string axis = "axis\x18\x01";
+    auto it = std::search(model.begin(), model.end(), axis.begin(), axis.end());
+    ASSERT_TRUE(it != model.end());
+    it[axis.size() - 1] = 0;
+
+    Net net = readNetFromONNX(model.data(), model.size(), ENGINE_OPENCV);
+    for (int K : {0, 1})
+    {
+        SCOPED_TRACE(cv::format("K=%d", K));
+        net.setInput(Mat(MatShape::scalar(), CV_32F, Scalar(1)), "x");
+        net.setInput(Mat(MatShape{1}, CV_64S, Scalar(K)), "k");
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(net.forward(), "at least one dimension");
+    }
+}
+
 TEST_P(Test_ONNX_layers, RandomNormalLike_basic)
 {
     Net net = readNetFromONNX(findDataFile("dnn/onnx/models/random_normal_like.onnx", true));

@@ -152,7 +152,11 @@ public:
         inputs_arr.getMatVector(inputs);
         outputs_arr.getMatVector(outputs);
 
+        // getMemoryShapes() is not called for a dynamic K, so check the input here.
+        // An empty Mat, e.g. from a Loop without iterations, is not a scalar and is valid for K = 0.
+        CV_Assert(!inputs.empty());
         const auto &input = inputs.front();
+        CV_CheckFalse(input.shape().isScalar(), "TopK2: input must have at least one dimension");
         Mat output_value, output_index;
 
         // Normalize axis to handle negative values
