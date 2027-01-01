@@ -728,6 +728,9 @@ bool Jpeg2KOpjEncoder::write(const Mat& img, const std::vector<int>& params)
     }();
 
     opj_cparameters parameters = setupEncoderParameters(params);
+#if OPJ_VERSION_MAJOR > 2 || OPJ_VERSION_MINOR >= 5 // GUARD_BITS (see below) is supported since 2.5.0
+    parameters.tcp_mct = (channels >= 3) ? 1 : 0; // RGB -> YCC transform for color images
+#endif
 
     std::vector<opj_image_cmptparm_t> compparams(channels);
     for (int i = 0; i < channels; i++) {
@@ -793,6 +796,16 @@ bool Jpeg2KOpjEncoder::write(const Mat& img, const std::vector<int>& params)
     {
         CV_Error(Error::StsNotImplemented, "OpenJPEG2000: Can not setup encoder");
     }
+
+#if OPJ_VERSION_MAJOR > 2 || OPJ_VERSION_MINOR >= 5
+    // The transform adds one bit to the chroma channels, but OpenJPEG does not reserve it.
+    // With the default of 2 guard bits saturated colors can overflow and be stored wrong.
+    const char* const options[] = { "GUARD_BITS=3", nullptr };
+    if (parameters.tcp_mct && !opj_encoder_set_extra_options(codec.get(), options))
+    {
+        CV_Error(Error::StsNotImplemented, "OpenJPEG2000: Can not set guard bits");
+    }
+#endif
 
     detail::StreamPtr stream(opj_stream_create_default_file_stream(m_filename.c_str(), OPJ_STREAM_WRITE));
     if (!stream)
