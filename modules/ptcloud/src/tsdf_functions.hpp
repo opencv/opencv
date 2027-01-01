@@ -64,16 +64,16 @@ inline float tsdfToFloat(TsdfType num)
 
 inline void colorFix(ColorType& r, ColorType& g, ColorType&b)
 {
-    if (r > 255) r = 255;
-    if (g > 255) g = 255;
-    if (b > 255) b = 255;
+    r = std::max<ColorType>(0, std::min<ColorType>(255, r));
+    g = std::max<ColorType>(0, std::min<ColorType>(255, g));
+    b = std::max<ColorType>(0, std::min<ColorType>(255, b));
 }
 
 inline void colorFix(Point3f& c)
 {
-    if (c.x > 255) c.x = 255;
-    if (c.y > 255) c.y = 255;
-    if (c.z > 255) c.z = 255;
+    c.x = std::max(0.f, std::min(255.f, c.x));
+    c.y = std::max(0.f, std::min(255.f, c.y));
+    c.z = std::max(0.f, std::min(255.f, c.z));
 }
 
 void preCalculationPixNorm(Size size, const Intr& intrinsics, Mat& pixNorm);

@@ -1465,5 +1465,86 @@ TEST(Volume, issue_29763)
     ASSERT_EQ(points.total(), 0u) << "NaN projections must not touch any voxel";
 }
 
+TEST(Volume, color_pose_rotation_invariant)
+{
+    for (float deg : {0.f, 90.f, 180.f})
+    {
+        SCOPED_TRACE(cv::format("deg=%g", deg));
+        float rad = deg * (float)CV_PI / 180.f;
+        Matx33f R(std::cos(rad), -std::sin(rad), 0.f,
+                  std::sin(rad),  std::cos(rad), 0.f,
+                  0.f,            0.f,           1.f);
+        Affine3f pose(R, Vec3f(-0.32f, -0.32f, 0.7f));
+        VolumeSettings settings(VolumeType::ColorTSDF);
+        settings.setVolumePose(pose.matrix);
+        settings.setVoxelSize(0.02f);
+        settings.setVolumeResolution(Vec3i(32, 32, 32));
+        settings.setTsdfTruncateDistance(0.08f);
+        settings.setDepthFactor(1.0f);
+        Volume vol(VolumeType::ColorTSDF, settings);
+
+        Mat depth(480, 640, CV_32FC1, Scalar(1.0f));
+        Mat color(480, 640, CV_32FC3, Scalar(255.f, 0.f, 0.f));
+        vol.integrate(depth, color, Matx44f::eye());
+
+        Mat pts, nrm, col;
+        vol.fetchPointsNormalsColors(pts, nrm, col);
+        ASSERT_GT(col.rows, 0);
+
+        int finiteCount = 0;
+        int exactRedCount = 0;
+        for (int i = 0; i < col.rows; ++i)
+        {
+            Vec4f c = col.at<Vec4f>(i);
+            if (cvIsNaN(c[0]) || cvIsNaN(c[1]) || cvIsNaN(c[2]))
+                continue;
+            ++finiteCount;
+            EXPECT_GT(c[0], 100.f);
+            EXPECT_LE(c[0], 255.01f);
+            EXPECT_NEAR(c[1], 0.f, 1e-2f);
+            EXPECT_NEAR(c[2], 0.f, 1e-2f);
+            if (std::abs(c[0] - 255.f) < 1e-2f)
+                ++exactRedCount;
+        }
+        EXPECT_GT(finiteCount, 0);
+        EXPECT_GT(exactRedCount, 0);
+    }
+}
+
+TEST(Volume, color_weight_accumulation)
+{
+    VolumeSettings settings(VolumeType::ColorTSDF);
+    settings.setVolumePose(Affine3f(Matx33f::eye(), Vec3f(-0.32f, -0.32f, 0.7f)).matrix);
+    settings.setVoxelSize(0.02f);
+    settings.setVolumeResolution(Vec3i(32, 32, 32));
+    settings.setTsdfTruncateDistance(0.08f);
+    settings.setDepthFactor(1.0f);
+    settings.setMaxWeight(200);
+    Volume vol(VolumeType::ColorTSDF, settings);
+
+    Mat depth(480, 640, CV_32FC1, Scalar(1.0f));
+    Mat red(480, 640, CV_32FC3, Scalar(255.f, 0.f, 0.f));
+    for (int i = 0; i < 130; ++i)
+        vol.integrate(depth, red, Matx44f::eye());
+
+    Mat pts, nrm, col;
+    vol.fetchPointsNormalsColors(pts, nrm, col);
+    ASSERT_GT(col.rows, 0);
+
+    int finiteCount = 0;
+    for (int i = 0; i < col.rows; ++i)
+    {
+        Vec4f c = col.at<Vec4f>(i);
+        if (cvIsNaN(c[0]) || cvIsNaN(c[1]) || cvIsNaN(c[2]))
+            continue;
+        ++finiteCount;
+        EXPECT_GE(c[0], 0.f);
+        EXPECT_NEAR(c[0], 255.f, 1.f);
+        EXPECT_NEAR(c[1], 0.f, 1e-2f);
+        EXPECT_NEAR(c[2], 0.f, 1e-2f);
+    }
+    EXPECT_GT(finiteCount, 0);
+}
+
 }
 }  // namespace
