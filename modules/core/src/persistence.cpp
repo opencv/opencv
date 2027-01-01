@@ -242,18 +242,20 @@ int decodeFormat( const char* dt, int* fmt_pairs, int max_len )
 
         if( cv_isdigit(c) )
         {
-            int count = c - '0';
+            long count = c - '0';
+            errno = 0;
             if( cv_isdigit(dt[k+1]) )
             {
                 char* endptr = 0;
-                count = (int)strtol( dt+k, &endptr, 10 );
+                count = strtol( dt+k, &endptr, 10 );
                 k = (int)(endptr - dt) - 1;
             }
 
-            if( count <= 0 )
+            // strtol() limits larger numbers to LONG_MAX, which can be equal to INT_MAX, so check errno too
+            if( errno == ERANGE || count <= 0 || count > INT_MAX )
                 CV_Error( cv::Error::StsBadArg, "Invalid data type specification" );
 
-            fmt_pairs[i] = count;
+            fmt_pairs[i] = (int)count;
         }
         else
         {
@@ -262,7 +264,11 @@ int decodeFormat( const char* dt, int* fmt_pairs, int max_len )
                 fmt_pairs[i] = 1;
             fmt_pairs[i+1] = depth;
             if( i > 0 && fmt_pairs[i+1] == fmt_pairs[i-1] )
+            {
+                if( fmt_pairs[i] > INT_MAX - fmt_pairs[i-2] )
+                    CV_Error( cv::Error::StsBadArg, "Invalid data type specification" );
                 fmt_pairs[i-2] += fmt_pairs[i];
+            }
             else
             {
                 i += 2;
@@ -1932,6 +1938,9 @@ char *FileStorage::Impl::parseBase64(char *ptr, int indent, FileNode &collection
 
     int fmt_pairs[CV_FS_MAX_FMT_PAIRS * 2];
     int fmt_pair_count = fs::decodeFormat(dt, fmt_pairs, CV_FS_MAX_FMT_PAIRS);
+    // without an element type the loop below never reads anything and never ends
+    if (fmt_pair_count == 0)
+        CV_Error(Error::StsParseError, "Missing data type in the Base64 header");
     int64_t ival = 0;
     double fval = 0;
 

@@ -1232,6 +1232,70 @@ TEST(Core_InputOutput, filestorage_base64_invalid_call)
     }
 }
 
+TEST(Core_InputOutput, filestorage_base64_invalid_header)
+{
+    // 24-byte header with the data type, followed by the bytes 1, 2, 3
+    const std::string valid[] = {
+        "MjE0NzQ4MzY0N3UgICAgICAgICAgICAgAQID", // "2147483647u"
+        "MjE0NzQ4MzY0NnUxdSAgICAgICAgICAgAQID", // "2147483646u1u"
+    };
+    const std::pair<std::string, std::string> invalid[] = {
+        { "MHUgICAgICAgICAgICAgICAgICAgICAgAQID", "Invalid data type specification" }, // "0u"
+        { "MjE0NzQ4MzY0OHUgICAgICAgICAgICAgAQID", "Invalid data type specification" }, // "2147483648u"
+        { "NDI5NDk2NzI5N3UgICAgICAgICAgICAgAQID", "Invalid data type specification" }, // "4294967297u"
+        { "OTk5OTk5OTk5OTk5OTk5OTk5OTl1ICAgAQID", "Invalid data type specification" }, // "99999999999999999999u"
+        { "MjE0NzQ4MzY0N3UxdSAgICAgICAgICAgAQID", "Invalid data type specification" }, // "2147483647u1u"
+        { "ICAgICAgICAgICAgICAgICAgICAgICAgAQID", "Missing data type in the Base64 header" }, // ""
+        { "MTIgICAgICAgICAgICAgICAgICAgICAgAQID", "Missing data type in the Base64 header" }, // "12"
+    };
+    const std::pair<std::string, std::string> formats[] = {
+        { "%YAML:1.0\n---\ndata: !!binary |\n  ", "\n" },
+        { "{ \"data\": \"$base64$", "\" }" },
+        { "<?xml version=\"1.0\"?>\n<opencv_storage>\n<data type_id=\"binary\">\n  ", "\n</data>\n</opencv_storage>\n" },
+    };
+
+    for (const auto& format : formats)
+    {
+        SCOPED_TRACE(format.first);
+        const int mode = FileStorage::READ | FileStorage::MEMORY;
+
+        for (const auto& header : valid)
+        {
+            std::vector<int> data;
+            FileStorage fs(format.first + header + format.second, mode);
+            fs["data"] >> data;
+            EXPECT_EQ(std::vector<int>({1, 2, 3}), data);
+        }
+
+        for (const auto& header : invalid)
+        {
+            SCOPED_TRACE(header.first);
+            CV_TEST_EXPECT_EXCEPTION_MESSAGE(FileStorage(format.first + header.first + format.second, mode), header.second.c_str());
+        }
+    }
+}
+
+TEST(Core_InputOutput, filestorage_matrix_dt_count_overflow)
+{
+    // neither a count nor the sum of adjacent counts of the same type may wrap around
+    for (const char* dt : { "4294967297d", "2147483647d2d" })
+    {
+        SCOPED_TRACE(dt);
+        const std::string content = std::string(
+            "%YAML:1.0\n---\n"
+            "m: !!opencv-matrix\n"
+            "   rows: 1\n"
+            "   cols: 1\n"
+            "   dt: \"") + dt + "\"\n"
+            "   data: [ 1. ]\n";
+
+        FileStorage fs(content, FileStorage::READ | FileStorage::MEMORY);
+
+        Mat m;
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(fs["m"] >> m, "Invalid data type specification");
+    }
+}
+
 TEST(Core_InputOutput, filestorage_yml_vec2i)
 {
     const std::string file_name = cv::tempfile("vec2i.yml");
