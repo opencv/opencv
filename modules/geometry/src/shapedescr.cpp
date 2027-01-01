@@ -44,61 +44,84 @@
 namespace cv
 {
 
-const float EPS = 1.0e-4f;
+static inline float padEnclosingRadius(double r)
+{
+    return (float)(r * (1.0 + 4.0 * FLT_EPSILON));
+}
 
-static void findCircle3pts(Point2f *pts, Point2f &center, float &radius)
+static inline void findCircle2pts(const Point2d &p0, const Point2d &p1, Point2f &center, float &radius)
+{
+    center.x = (float)((p0.x + p1.x) * 0.5);
+    center.y = (float)((p0.y + p1.y) * 0.5);
+    double r = std::max(
+        std::hypot(p0.x - center.x, p0.y - center.y),
+        std::hypot(p1.x - center.x, p1.y - center.y));
+    radius = padEnclosingRadius(r);
+}
+
+static void findCircle3pts(const Point2d *pts, Point2f &center, float &radius)
 {
     // two edges of the triangle v1, v2
-    Point2f v1 = pts[1] - pts[0];
-    Point2f v2 = pts[2] - pts[0];
+    double v1x = pts[1].x - pts[0].x;
+    double v1y = pts[1].y - pts[0].y;
+    double v2x = pts[2].x - pts[0].x;
+    double v2y = pts[2].y - pts[0].y;
 
-    // center is intersection of midperpendicular lines of the two edges v1, v2
-    // a1*x + b1*y = c1 where a1 = v1.x, b1 = v1.y
-    // a2*x + b2*y = c2 where a2 = v2.x, b2 = v2.y
-    Point2f midPoint1 = (pts[0] + pts[1]) / 2.0f;
-    float c1 = midPoint1.x * v1.x + midPoint1.y * v1.y;
-    Point2f midPoint2 = (pts[0] + pts[2]) / 2.0f;
-    float c2 = midPoint2.x * v2.x + midPoint2.y * v2.y;
-    float det = v1.x * v2.y - v1.y * v2.x;
-    if (fabs(det) <= EPS)
+    double len1_sq = v1x * v1x + v1y * v1y;
+    double len2_sq = v2x * v2x + v2y * v2y;
+    double det = v1x * v2y - v1y * v2x;
+    double scale_sq = std::sqrt(len1_sq * len2_sq);
+    if (scale_sq == 0.0 || std::abs(det) <= 1.0e-12 * scale_sq)
     {
-        // triangle is degenerate, so this is 2-points case
-        // 2-points case should be taken into account in previous step
+        // triangle is degenerate, so fall back to the farthest pair's 2-point circle
+        double v12x = pts[2].x - pts[1].x;
+        double v12y = pts[2].y - pts[1].y;
+        double len12_sq = v12x * v12x + v12y * v12y;
+        if (len1_sq >= len2_sq && len1_sq >= len12_sq)
+            findCircle2pts(pts[0], pts[1], center, radius);
+        else if (len2_sq >= len12_sq)
+            findCircle2pts(pts[0], pts[2], center, radius);
+        else
+            findCircle2pts(pts[1], pts[2], center, radius);
         return;
     }
-    float cx = (c1 * v2.y - c2 * v1.y) / det;
-    float cy = (v1.x * c2 - v2.x * c1) / det;
+
+    // center offset from pts[0] is intersection of midperpendicular lines of v1, v2
+    double c1 = 0.5 * len1_sq;
+    double c2 = 0.5 * len2_sq;
+    double cx = pts[0].x + (c1 * v2y - c2 * v1y) / det;
+    double cy = pts[0].y + (v1x * c2 - v2x * c1) / det;
     center.x = (float)cx;
     center.y = (float)cy;
-    cx -= pts[0].x;
-    cy -= pts[0].y;
-    radius = (float)(std::sqrt(cx *cx + cy * cy)) + EPS;
+    double r = 0.0;
+    for (int m = 0; m < 3; ++m)
+    {
+        r = std::max(r, std::hypot(pts[m].x - center.x, pts[m].y - center.y));
+    }
+    radius = padEnclosingRadius(r);
 }
 
 template<typename PT>
 static void findThirdPoint(const PT *pts, int i, int j, Point2f &center, float &radius)
 {
-    center.x = (float)(pts[j].x + pts[i].x) / 2.0f;
-    center.y = (float)(pts[j].y + pts[i].y) / 2.0f;
-    float dx = (float)(pts[j].x - pts[i].x);
-    float dy = (float)(pts[j].y - pts[i].y);
-    radius = (float)norm(Point2f(dx, dy)) / 2.0f + EPS;
+    findCircle2pts(Point2d((double)pts[i].x, (double)pts[i].y),
+                   Point2d((double)pts[j].x, (double)pts[j].y), center, radius);
 
     for (int k = 0; k < j; ++k)
     {
-        dx = center.x - (float)pts[k].x;
-        dy = center.y - (float)pts[k].y;
-        if (norm(Point2f(dx, dy)) < radius)
+        double d = std::hypot((double)center.x - (double)pts[k].x, (double)center.y - (double)pts[k].y);
+        if (d <= (double)radius)
         {
             continue;
         }
         else
         {
-            Point2f ptsf[3];
-            ptsf[0] = (Point2f)pts[i];
-            ptsf[1] = (Point2f)pts[j];
-            ptsf[2] = (Point2f)pts[k];
-            findCircle3pts(ptsf, center, radius);
+            Point2d ptsd[3] = {
+                Point2d((double)pts[i].x, (double)pts[i].y),
+                Point2d((double)pts[j].x, (double)pts[j].y),
+                Point2d((double)pts[k].x, (double)pts[k].y)
+            };
+            findCircle3pts(ptsd, center, radius);
         }
     }
 }
@@ -107,17 +130,13 @@ static void findThirdPoint(const PT *pts, int i, int j, Point2f &center, float &
 template<typename PT>
 void findSecondPoint(const PT *pts, int i, Point2f &center, float &radius)
 {
-    center.x = (float)(pts[0].x + pts[i].x) / 2.0f;
-    center.y = (float)(pts[0].y + pts[i].y) / 2.0f;
-    float dx = (float)(pts[0].x - pts[i].x);
-    float dy = (float)(pts[0].y - pts[i].y);
-    radius = (float)norm(Point2f(dx, dy)) / 2.0f + EPS;
+    findCircle2pts(Point2d((double)pts[0].x, (double)pts[0].y),
+                   Point2d((double)pts[i].x, (double)pts[i].y), center, radius);
 
     for (int j = 1; j < i; ++j)
     {
-        dx = center.x - (float)pts[j].x;
-        dy = center.y - (float)pts[j].y;
-        if (norm(Point2f(dx, dy)) < radius)
+        double d = std::hypot((double)center.x - (double)pts[j].x, (double)center.y - (double)pts[j].y);
+        if (d <= (double)radius)
         {
             continue;
         }
@@ -155,18 +174,13 @@ static void findMinEnclosingCircle(const PT *pts_in, int count, Point2f &center,
         }
     }
 
-    center.x = (float)(pts[0].x + pts[1].x) / 2.0f;
-    center.y = (float)(pts[0].y + pts[1].y) / 2.0f;
-    float dx = (float)(pts[0].x - pts[1].x);
-    float dy = (float)(pts[0].y - pts[1].y);
-    radius = (float)norm(Point2f(dx, dy)) / 2.0f + EPS;
+    findCircle2pts(Point2d((double)pts[0].x, (double)pts[0].y),
+                   Point2d((double)pts[1].x, (double)pts[1].y), center, radius);
 
     for (int i = 2; i < count; ++i)
     {
-        dx = (float)pts[i].x - center.x;
-        dy = (float)pts[i].y - center.y;
-        float d = (float)norm(Point2f(dx, dy));
-        if (d < radius)
+        double d = std::hypot((double)pts[i].x - (double)center.x, (double)pts[i].y - (double)center.y);
+        if (d <= (double)radius)
         {
             continue;
         }
@@ -201,7 +215,7 @@ void cv::minEnclosingCircle( InputArray _points, Point2f& _center, float& _radiu
     if( count == 1 )
     {
         _center = (is_float) ? ptsf[0] : Point2f((float)ptsi[0].x, (float)ptsi[0].y);
-        _radius = EPS;
+        _radius = 0.f;
         return;
     }
 
