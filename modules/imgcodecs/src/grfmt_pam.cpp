@@ -581,8 +581,16 @@ bool PAMDecoder::readData(Mat& img)
                     }
                 }
             }
-            else {
+            else if (img.isContinuous() && img.step == (size_t)src_stride)
+            {
                 m_strm.getBytes( data, src_stride * m_height );
+            }
+            else
+            {
+                // The destination is a crop (a view with a row gap).
+                // Read one row at a time into the correct place.
+                for (int y = 0; y < m_height; y++, data += imp_stride)
+                    m_strm.getBytes( data, src_stride );
             }
 
         }
@@ -621,7 +629,8 @@ bool PAMDecoder::readData(Mat& img)
 
                 /* if we are only scaling up/down then we can then copy the data */
                 if (target_channels == m_channels) {
-                    memcpy (data, src, imp_stride);
+                    // Copy one row of the destination, not its full stride.
+                    memcpy (data, src, (size_t)m_width * img.elemSize());
                 }
                 /* perform correct conversion based on format */
                 else if (fmt) {

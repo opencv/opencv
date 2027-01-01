@@ -652,6 +652,47 @@ TEST(Imgcodecs_Pam, decode_maxval_1_graya)
     ASSERT_EQ(CV_8UC2, decoded.type());
     EXPECT_EQ(0, cvtest::norm(ref, decoded, NORM_INF));
 }
+// A crop of a bigger Mat has a row gap. Decoding into it must fill only the crop
+// and must not change pixels outside it (issue #32208).
+TEST(Imgcodecs_Pam, decode_into_roi)
+{
+    const int rows = 10, cols = 20;
+    const int bigRows = 30, bigCols = 40;
+    const Rect roi(5, 5, cols, rows);
+
+    // 8-bit: same depth and channels as the file.
+    {
+        Mat src(rows, cols, CV_8UC1, Scalar(200));
+        std::vector<uchar> buf;
+        ASSERT_TRUE(imencode(".pam", src, buf));
+
+        Mat big = Mat::zeros(bigRows, bigCols, CV_8UC1);
+        Mat crop = big(roi);
+        ASSERT_NO_THROW(imdecode(buf, IMREAD_UNCHANGED, &crop));
+
+        EXPECT_EQ(0, cvtest::norm(big(roi), src, NORM_INF));
+        Mat outside = Mat::ones(bigRows, bigCols, CV_8UC1);
+        outside(roi).setTo(0);
+        EXPECT_EQ(0, countNonZero(big & outside));
+    }
+
+    // 16-bit file read as 8-bit: depth changes, then one row is copied.
+    {
+        Mat src(rows, cols, CV_16UC1, Scalar(50000));
+        std::vector<uchar> buf;
+        ASSERT_TRUE(imencode(".pam", src, buf));
+
+        Mat big = Mat::zeros(bigRows, bigCols, CV_8UC1);
+        Mat crop = big(roi);
+        ASSERT_NO_THROW(imdecode(buf, IMREAD_GRAYSCALE, &crop));
+
+        Mat expected(rows, cols, CV_8UC1, Scalar(50000 >> 8));
+        EXPECT_EQ(0, cvtest::norm(big(roi), expected, NORM_INF));
+        Mat outside = Mat::ones(bigRows, bigCols, CV_8UC1);
+        outside(roi).setTo(0);
+        EXPECT_EQ(0, countNonZero(big & outside));
+    }
+}
 #endif
 
 #ifdef HAVE_IMGCODEC_PFM
