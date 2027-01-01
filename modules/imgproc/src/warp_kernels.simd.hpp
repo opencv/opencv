@@ -7057,17 +7057,6 @@ CV_ALWAYS_INLINE void warpStoreOne(uint8_t *p, const v_float32 &a)
 CV_ALWAYS_INLINE void warpStoreOne(uint16_t *p, const v_float32 &a) { v_pack_u_store(p, v_round(a)); }
 CV_ALWAYS_INLINE void warpStoreOne(float *p, const v_float32 &a) { v_store(p, a); }
 
-// A non-temporal store of one register. With few loads between them, the ordinary stores of the
-// AArch64 cores read each destination line first and so limit the threads by memory bandwidth.
-template<typename T>
-CV_ALWAYS_INLINE void warpStreamOne(T *p, const v_float32 &a) { warpStoreOne(p, a); }
-#if defined(__aarch64__) && defined(__GNUC__) && CV_SIMD128
-CV_ALWAYS_INLINE void warpStreamOne(float *p, const v_float32 &a)
-{
-    __asm__ __volatile__("stnp %d0, %d1, [%2]" : : "w"(vget_low_f32(a.val)), "w"(vget_high_f32(a.val)), "r"(p) : "memory");
-}
-#endif
-
 // Bilinear interpolation of the taps p00, p00 + d0, p10, p10 + d1: along x with alpha, then
 // along y with beta, rounded in the same order as the 1, 3 and 4 channel kernels.
 CV_ALWAYS_INLINE v_float32 warpLerp(const v_float32 &p00, const v_float32 &d0, const v_float32 &p10, const v_float32 &d1,
@@ -7500,50 +7489,11 @@ CV_ALWAYS_INLINE void warpPrefetchDst(const void *dst, size_t bytes)
     CV_UNUSED(bytes);
 #endif
 }
-// Which taps of a pixel are the same memory: the two rows (a source of one row under a clamp), the
-// two columns, or only the right one of the two rows (both outside).
-enum { WARP_TAPS_ROWS, WARP_TAPS_COLUMNS, WARP_TAPS_RIGHT };
-// float32 channels [0, len) of a pixel, one register at a time: its loads and store stay together,
-// which is faster. A shared tap is loaded once, with the same operations on it.
-template<int shared, bool stream, typename T>
-CV_ALWAYS_INLINE void warpInterpRun(const T *const *taps, T *dst, int len, const v_float32 &alpha, const v_float32 &beta)
-{
-    const T *const t0 = taps[0], *const t1 = taps[1], *const t2 = taps[2], *const t3 = taps[3];
-    for (int c = 0; c < len; c += VTraits<v_float32>::vlanes()) {
-        const v_float32 p00 = warpLoadF32(t0 + c);
-        const v_float32 p01 = shared == WARP_TAPS_COLUMNS ? p00 : warpLoadF32(t1 + c);
-        const v_float32 p10 = shared == WARP_TAPS_ROWS ? p00 : warpLoadF32(t2 + c);
-        const v_float32 p11 = shared == WARP_TAPS_ROWS || shared == WARP_TAPS_RIGHT ? p01
-                            : shared == WARP_TAPS_COLUMNS ? p10 : warpLoadF32(t3 + c);
-        const v_float32 out = warpLerp(p00, v_sub(p01, p00), p10, v_sub(p11, p10), alpha, beta);
-        if (stream) {
-            warpStreamOne(dst + c, out);
-        } else {
-            warpStoreOne(dst + c, out);
-        }
-    }
-}
-template<bool stream, typename T>
-CV_ALWAYS_INLINE bool warpInterpShared(const T *const *taps, T *dst, int len, const v_float32 &alpha, const v_float32 &beta)
-{
-    if (taps[2] == taps[0] && taps[3] == taps[1]) {
-        warpInterpRun<WARP_TAPS_ROWS, stream>(taps, dst, len, alpha, beta);
-    } else if (taps[1] == taps[0] && taps[3] == taps[2]) {
-        warpInterpRun<WARP_TAPS_COLUMNS, stream>(taps, dst, len, alpha, beta);
-    } else if (taps[3] == taps[1]) {
-        warpInterpRun<WARP_TAPS_RIGHT, stream>(taps, dst, len, alpha, beta);
-    } else {
-        return false;
-    }
-    return true;
-}
 // Pixels of at least one register of channels, two registers at a time (float32: one). The rest takes one
 // block that overlaps its neighbour, a single channel its own store. All blocks that overlap
 // are computed before any store because a tap may be the pixel itself (BORDER_TRANSPARENT).
-// shared_taps is for a source of one row or column. With stream, a float32 pixel with shared
-// taps is written around the cache.
-template<bool shared_taps, typename T>
-CV_ALWAYS_INLINE void warpLinearPairs(const T *const *taps, T *dst, int cn, float alpha_, float beta_, bool stream)
+template<typename T>
+CV_ALWAYS_INLINE void warpLinearPairs(const T *const *taps, T *dst, int cn, float alpha_, float beta_)
 {
     const int vlanes = VTraits<v_float32>::vlanes(), step = 2 * vlanes;
     const v_float32 alpha = vx_setall_f32(alpha_), beta = vx_setall_f32(beta_);
@@ -7563,13 +7513,8 @@ CV_ALWAYS_INLINE void warpLinearPairs(const T *const *taps, T *dst, int cn, floa
         warpInterpPair(taps, cn - step, alpha, beta, last0, last1);
     }
     if (std::is_same<T, float>::value) {
-        bool shared = false;
-        if constexpr (shared_taps) {
-            shared = stream ? warpInterpShared<true>(taps, dst, cn - rest, alpha, beta)
-                            : warpInterpShared<false>(taps, dst, cn - rest, alpha, beta);
-        }
         // float32 is faster with one register in flight: its loads and store stay together
-        for (int c = 0; !shared && c < cn - rest; c += vlanes) {
+        for (int c = 0; c < cn - rest; c += vlanes) {
             warpStoreOne(dst + c, warpInterpOne(taps, c, alpha, beta));
         }
     } else {
@@ -7695,8 +7640,8 @@ CV_ALWAYS_INLINE void warpStore4(float *p, const v_float32x4 &a) { v_store(p, a)
 #if (CV_SIMD || CV_SIMD_SCALABLE)
 // One destination pixel with more than 4 channels, a register at a time (4 channels at a time
 // below one register).
-template<bool shared_taps = false, typename T>
-CV_ALWAYS_INLINE void warpLinearPixel(const T *const *taps, T *dst, int cn, float alpha, float beta, bool stream = false)
+template<typename T>
+CV_ALWAYS_INLINE void warpLinearPixel(const T *const *taps, T *dst, int cn, float alpha, float beta)
 {
     const int vlanes = VTraits<v_float32>::vlanes();
     const v_float32 valpha = vx_setall_f32(alpha), vbeta = vx_setall_f32(beta);
@@ -7708,7 +7653,7 @@ CV_ALWAYS_INLINE void warpLinearPixel(const T *const *taps, T *dst, int cn, floa
         return;
     }
     if (cn >= 2 * vlanes) {
-        warpLinearPairs<shared_taps>(taps, dst, cn, alpha, beta, stream);
+        warpLinearPairs(taps, dst, cn, alpha, beta);
         return;
     }
     if (cn >= vlanes) {
@@ -7795,8 +7740,7 @@ static inline bool warpRowsAreFlat(int dstrows, int dstcols, const float M[9], i
 // shared one makes the compiler slow down the pixel loop of every other border. 2 channels
 // have their own instantiations too: in a shared one their code makes the compiler slow down
 // the other counts.
-// The same for shared_taps, float32 pixels of 32 and more channels from one source row or column.
-template<bool replicate, typename T, bool two_channels, bool shared_taps = false>
+template<bool replicate, typename T, bool two_channels>
 void warpLinearGeneric(const T *src, size_t srcstep, int srcrows, int srccols,
                        T *dst, size_t dststep, int dstrows, int dstcols, int cn,
                        int border_type, const double border_value[4], const double *dM, int M_rows,
@@ -7840,9 +7784,6 @@ void warpLinearGeneric(const T *src, size_t srcstep, int srcrows, int srccols,
     const bool interleave = two_channels || wide_pixel;
     const Size tile_size = flat ? Size(256, 1) : !interleave ? Size(128, 16) : wide_pixel ? Size(128, 64) : Size(64, 32);
 #endif
-    // Many threads writing rows that shared taps make cheap, in an image too large to stay in any
-    // cache.
-    const bool stream = shared_taps && flat && getNumThreads() >= 4 && dstrows*(size_t)dstcols*cn*sizeof(T) >= (1u << 25);
     auto worker = [&](const Range &r) {
         CV_INSTRUMENT_REGION();
         // Local copies: a store of an 8-bit pixel may alias anything, so the compiler would
@@ -8010,7 +7951,7 @@ void warpLinearGeneric(const T *src, size_t srcstep, int srcrows, int srccols,
                             fetch(src_ix[i], src_iy[i], dstpix, taps);
                         }
                         warpPrefetchDst(dstpix, channels*sizeof(T));
-                        warpLinearPixel<shared_taps>(taps, dstpix, channels, alpha[i], beta[i], stream);
+                        warpLinearPixel(taps, dstpix, channels, alpha[i], beta[i]);
                     }
                 };
                 if (inner) {
@@ -8186,12 +8127,6 @@ void warpLinearInvoker_generic(int src_type, const uint8_t *src_data, size_t src
         auto *kernel = border_type == BORDER_REPLICATE
             ? (cn == 2 ? warpLinearGeneric<true, T, true> : warpLinearGeneric<true, T, false>)
             : (cn == 2 ? warpLinearGeneric<false, T, true> : warpLinearGeneric<false, T, false>);
-        if constexpr (std::is_same<T, float>::value) {
-            if (cn >= 32 && (src_rows == 1 || src_cols == 1)) {
-                kernel = border_type == BORDER_REPLICATE ? warpLinearGeneric<true, T, false, true>
-                                                         : warpLinearGeneric<false, T, false, true>;
-            }
-        }
         kernel(src, src_step/sizeof(T), src_rows, src_cols, dst, dst_step/sizeof(T), dst_rows, dst_cols, cn,
                border_type, border_value, M, M_rows, map1_data, map1step, map2_data, map2step, is_relative);
     };

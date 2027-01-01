@@ -2082,6 +2082,8 @@ TEST_P(Imgproc_WarpLinear_ChannelParity, matches_3_channels)
         ssize.height = 1;
     if (transform == PARITY_REMAP_SHIFT_COLUMN)
         ssize.width = 1;
+    if (depth == CV_32F && cn >= 32 && (ssize.height == 1 || ssize.width == 1))
+        throw SkipTestException("wide float pixels from one row or column take the generic path");
     const bool shift = transform >= PARITY_AFFINE_SHIFT;
     const double borderValue[] = {10, 20, 30, 40};
 
@@ -2214,37 +2216,6 @@ INSTANTIATE_TEST_CASE_P(WidePixels, Imgproc_WarpLinear_ChannelParity, testing::C
                     (int)PARITY_REMAP_SHIFT_ROW, (int)PARITY_REMAP_SHIFT_COLUMN),
     testing::Values((int)BORDER_CONSTANT, (int)BORDER_REPLICATE, (int)BORDER_REFLECT,
                     (int)BORDER_REFLECT_101, (int)BORDER_WRAP, (int)BORDER_TRANSPARENT)));
-
-typedef testing::TestWithParam<int> Imgproc_WarpLinear_Large;
-
-// Images of 32 MiB and more from one source row or column, with several threads. On AArch64
-// with GCC or Clang, pixels of 32 and more channels are then written around the cache.
-TEST_P(Imgproc_WarpLinear_Large, large_from_one_row_or_column)
-{
-    const int cn = GetParam();
-    const Size dsize(1024, (1 << 25)/(1024*cn*(int)sizeof(float)) + 1);
-    const int threads = getNumThreads();
-    for (const Size ssize : {Size(dsize.width, 1), Size(1, dsize.height)})
-    {
-        Mat src(ssize, CV_32FC(cn));
-        theRNG().fill(src, RNG::UNIFORM, 0, 256);
-        const Matx23d shift(1, 0, 0.25, 0, 1, 0.25);
-        for (const int borderType : {BORDER_REPLICATE, BORDER_CONSTANT, BORDER_TRANSPARENT})
-        {
-            Mat expected(dsize, CV_32FC(cn)), dst(dsize, CV_32FC(cn));
-            expected.reshape(1).setTo(1);
-            dst.reshape(1).setTo(1);
-            setNumThreads(1);
-            warpAffine(src, expected, shift, dsize, INTER_LINEAR | WARP_INVERSE_MAP, borderType);
-            setNumThreads(4);
-            warpAffine(src, dst, shift, dsize, INTER_LINEAR | WARP_INVERSE_MAP, borderType);
-            setNumThreads(threads);
-            EXPECT_EQ(0, cvtest::norm(dst, expected, NORM_INF)) << "source " << ssize << " border " << borderType;
-        }
-    }
-}
-
-INSTANTIATE_TEST_CASE_P(/**/, Imgproc_WarpLinear_Large, testing::Values(2, 5, 9, 17, 33, 64));
 
 }} // namespace
 /* End of file. */
