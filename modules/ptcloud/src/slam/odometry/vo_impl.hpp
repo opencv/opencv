@@ -23,7 +23,7 @@ Stage logic is split across:
   - vo_map_growth.cpp : triangulation of new map points at promotion time
   - visual_odometry.cpp : factory, processFrame(), finalizeMap()
 */
-class VisualOdometryImpl CV_FINAL : public VisualOdometry
+class CV_EXPORTS VisualOdometryImpl CV_FINAL : public VisualOdometry
 {
 public:
     VisualOdometryImpl(const Ptr<Feature2D>& _detector,

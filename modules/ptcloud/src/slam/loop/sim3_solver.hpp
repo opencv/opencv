@@ -21,11 +21,11 @@ struct Sim3Result
     int  nPairs    = 0;
 };
 
-Sim3Result estimateSim3(const KeyFrame* Kc, const KeyFrame* Km,
-                        const std::vector<DMatch>& matches,
-                        const Mat& K, bool fixScale,
-                        int ransacIters, int minInliers,
-                        double maxReprojErr2);
+CV_EXPORTS Sim3Result estimateSim3(const KeyFrame* Kc, const KeyFrame* Km,
+                                   const std::vector<DMatch>& matches,
+                                   const Mat& K, bool fixScale,
+                                   int ransacIters, int minInliers,
+                                   double maxReprojErr2);
 
 }} // namespace cv::slam
 
