@@ -59,6 +59,7 @@ public:
         size_t r = inputs[0].size(), q = inputs[1].size(), p = inputs[2].size(), k = inputs[1].back();
         CV_CheckEQ(r + q - inputs[1].back() - 1, p, "ScatterND: updates should have rank of data.dims + indices.dims - indices.size[-1] - 1");
         CV_CheckLE(k, r, "ScatterND: indices.shape[-1] must be less than (or equal to) the rank of input data.");
+        CV_CheckGE(inputs[2].dims, 0, "ScatterND: updates input is missing."); // rank-0 updates are valid
 
         for (int i = 0; i < q - 1; i++) // np.ndindex(indices.shape[-1])
         {

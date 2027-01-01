@@ -7372,6 +7372,23 @@ TEST(Layer_Test_LayerNorm2, OptionalMeanAndInvStdDevOutputs)
     }
 }
 
+TEST(Layer_Test_ScatterND, MissingUpdates)
+{
+    float vals[] = {1.f, 2.f, 3.f, 4.f}, expected[] = {1.f, 2.f, 1.f, 4.f};
+    int64_t index = 2;
+
+    Net net = readNetFromONNX(findDataFile("dnn/onnx/conformance/node/test_scatternd/model.onnx"));
+    net.setInput(Mat(MatShape{4}, CV_32F, vals), "data");
+    net.setInput(Mat(MatShape{1}, CV_64S, &index), "indices");
+
+    // Rank-0 updates are valid when indices address a single element.
+    net.setInput(Mat(MatShape::scalar(), CV_32F, vals), "updates");
+    normAssert(Mat(MatShape{4}, CV_32F, expected), net.forward());
+
+    net.setInput(Mat(), "updates");
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(net.forward(), "updates input is missing");
+}
+
 TEST(Layer_Test_ScatterND, IndexBoundsCheck)
 {
     LayerParams lp;
