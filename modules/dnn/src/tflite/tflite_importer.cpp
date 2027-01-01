@@ -1522,6 +1522,7 @@ void TFLiteImporter::parseStridedSlice(const Operator& op, const std::string& op
     layerParams.type = "Slice";
     auto options = op.builtin_options_as_StridedSliceOptions();
     CV_Assert(options);
+    int beginMask = options->begin_mask();
     int endMask = options->end_mask();
     if (options->new_axis_mask())
         CV_Error(Error::StsNotImplemented, "New axis during StridedSlice");
@@ -1531,6 +1532,8 @@ void TFLiteImporter::parseStridedSlice(const Operator& op, const std::string& op
     Mat begins = allTensors[op.inputs()->Get(1)].clone();
     Mat ends = allTensors[op.inputs()->Get(2)].clone();
     Mat strides = allTensors[op.inputs()->Get(3)].clone();
+    // one value per axis; this also keeps the shifts of the masks below in range
+    CV_CheckLE(begins.total(), (size_t)MatShape::MAX_DIMS, "DNN/TFLite: StridedSlice has too many begin values");
 
     if (begins.type() == CV_64SC1) begins.convertTo(begins, CV_32S);
     if (ends.type() == CV_64SC1) ends.convertTo(ends, CV_32S);
@@ -1542,8 +1545,11 @@ void TFLiteImporter::parseStridedSlice(const Operator& op, const std::string& op
     CV_Assert_N(num == ends.total(), num == strides.total());
     for (int i = 0; i < num; ++i)
     {
+        // a masked bound covers the whole axis in the direction of the stride
+        if (beginMask & (1 << i))
+            begins.at<int>(i) = strides.at<int>(i) < 0 ? INT_MAX : 0;
         if (endMask & (1 << i))
-            ends.at<int>(i) = INT_MAX;
+            ends.at<int>(i) = strides.at<int>(i) < 0 ? INT_MIN : INT_MAX;
     }
     if (begins.total() == 4 && layouts[op.inputs()->Get(0)] == DNN_LAYOUT_NHWC)
     {
