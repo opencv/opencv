@@ -3739,6 +3739,91 @@ TEST_P(Layer_Test_Slice, slice_complex_3)
     test_slice<4>(inputShape, begin, end);
 }
 
+TEST_P(Layer_Test_Slice, large_steps)
+{
+    Mat input(std::vector<int>{2, 8, 8}, CV_32F);
+    randu(input, 1, 2);
+    auto slice = [&](int axis, int begin, int end, int step)
+    {
+        std::vector<int> begins{0, 0, 0}, ends{2, 8, 8}, steps{1, 1, 1};
+        begins[axis] = begin;
+        ends[axis] = end;
+        steps[axis] = step;
+
+        Net net;
+        LayerParams lp;
+        lp.type = "Slice";
+        lp.name = "testLayer";
+        lp.set("begin", DictValue::arrayInt(begins.data(), 3));
+        lp.set("end", DictValue::arrayInt(ends.data(), 3));
+        lp.set("steps", DictValue::arrayInt(steps.data(), 3));
+        net.addLayerToPrev(lp.name, lp.type, lp);
+        net.setPreferableBackend(get<0>(GetParam()));
+        net.setPreferableTarget(get<1>(GetParam()));
+        net.setInput(input);
+        return net.forward();
+    };
+
+    for (int axis : {1, 2})
+    {
+        // {begin, end, step, selected}: every step is longer than the axis, so one element is selected
+        for (const Vec4i& s : {Vec4i(4, 8, INT_MAX - 3, 4), Vec4i(0, 8, INT_MAX, 0), Vec4i(1, 8, INT_MAX, 1),
+                               Vec4i(7, 0, INT_MIN, 7), Vec4i(7, INT_MIN, INT_MIN, 7), Vec4i(INT_MIN, INT_MIN, INT_MIN, 0)})
+        {
+            SCOPED_TRACE(cv::format("axis=%d begin=%d end=%d step=%d", axis, s[0], s[1], s[2]));
+            std::vector<Range> selected(3, Range::all());
+            selected[axis] = Range(s[3], s[3] + 1);
+            normAssert(input(selected), slice(axis, s[0], s[1], s[2]));
+        }
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(slice(axis, 2, INT_MAX, -1), "selects no elements");
+    }
+}
+
+// ONNX Slice that reverses an axis with step -1, using a negative start and a negative end:
+// x[-1:-5:-1] selects the last four rows. The second input shape checks that the ranges are
+// recomputed for every input shape.
+TEST_P(Layer_Test_Slice, negative_step_minus_one_negative_bounds)
+{
+    int backendId = get<0>(GetParam());
+    int targetId = get<1>(GetParam());
+    int begins[] = {0, -1, 0};
+    int ends[] = {INT_MAX, -5, INT_MAX};
+    int steps[] = {1, -1, 1};
+
+    Net net;
+    LayerParams lp;
+    lp.type = "Slice";
+    lp.name = "testLayer";
+    lp.set("begin", DictValue::arrayInt<int*>(begins, 3));
+    lp.set("end", DictValue::arrayInt<int*>(ends, 3));
+    lp.set("steps", DictValue::arrayInt<int*>(steps, 3));
+    net.addLayerToPrev(lp.name, lp.type, lp);
+    net.setPreferableBackend(backendId);
+    net.setPreferableTarget(targetId);
+
+    for (int rowsNum = 6; rowsNum <= 8; rowsNum += 2)
+    {
+        SCOPED_TRACE(cv::format("rows=%d", rowsNum));
+        const int inpShape[] = {2, rowsNum, 3};
+        Mat input(3, inpShape, CV_32F);
+        for (int i = 0; i < (int)input.total(); ++i)
+            input.ptr<float>()[i] = (float)i;
+
+        const int outShape[] = {inpShape[0], 4, inpShape[2]};
+        Mat ref(3, outShape, CV_32F);
+        for (int a = 0; a < inpShape[0]; ++a)
+            for (int j = 0; j < 4; ++j)
+                for (int c = 0; c < inpShape[2]; ++c)
+                    ref.ptr<float>(a, j)[c] = input.ptr<float>(a, rowsNum - 1 - j)[c];
+
+        net.setInput(input);
+        Mat out;
+        ASSERT_NO_THROW(out = net.forward());
+        ASSERT_EQ(shape(out), MatShape(outShape, outShape + 3));
+        normAssert(out, ref);
+    }
+}
+
 TEST_P(Layer_Test_Slice, variable_input_shape)
 {
     int backendId = get<0>(GetParam());

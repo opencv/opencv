@@ -67,6 +67,9 @@ namespace dnn
 
 Range normalizeRange(const Range& input_range, int n)
 {
+    if (n == 0)
+        return Range(0, 0);
+
     Range range = input_range;
 
     if (range.start != n){
@@ -98,12 +101,20 @@ void transformForNegSteps(const MatShape& inpShape, std::vector<std::vector<Rang
     for (int i = 0; i < sliceSteps[0].size(); ++i)
     {
         step = sliceSteps[0][i];
-        if (step > 0)
+        if (step > 0 || inpShape[i] <= 0)  // an axis of length 0 stays empty
             continue;
 
         step = -step;
         start = sliceRanges[0][i].start;
         end = sliceRanges[0][i].end;
+        // negative values count from the end; clamp start to [0, n - 1] and end to [-1, n - 1]
+        if (start < 0)
+            start += inpShape[i];
+        if (end < 0)
+            end += inpShape[i];
+        start = std::min(std::max(start, 0), inpShape[i] - 1);
+        end = std::min(std::max(end, -1), inpShape[i] - 1);
+        CV_CheckLT(end, start, "Slice with a negative step selects no elements");
         new_end = start >= inpShape[i] ? inpShape[i] : start + 1;
         new_start = end + 1;
         new_start = new_end - 1 - ((new_end - 1 - new_start) / step) * step;
@@ -187,7 +198,8 @@ public:
 
                 for (int i = 0; i < steps.size(); ++i)
                 {
-                    int step = steps.get<int>(i);
+                    // -INT_MAX selects the same elements as INT_MIN, but can be negated
+                    int step = std::max(steps.get<int>(i), -INT_MAX);
                     CV_Assert(step != 0);
                     if (step < 0)
                         neg_step_dims.push_back(i);
@@ -267,7 +279,7 @@ public:
                         outputs[i][j] = normalizeRange(sliceRanges_rw[i][j], inpShape[j]).size();
 
                     if (!sliceSteps_.empty() && (i < sliceSteps_.size()) && (j < sliceSteps_[i].size()) && (sliceSteps_[i][j] > 1))
-                        outputs[i][j] = (outputs[i][j] + sliceSteps_[i][j] - 1) / sliceSteps_[i][j];
+                        outputs[i][j] = (int)(((int64_t)outputs[i][j] + sliceSteps_[i][j] - 1) / sliceSteps_[i][j]);
                 }
             }
         }
@@ -320,10 +332,14 @@ public:
         CV_Assert(inputs.size() == 1);
         MatShape inpShape = shape(inputs[0]);
 
+        // Keep the parsed sliceRanges and sliceSteps untouched: the shape-specific
+        // transformation for negative steps must be redone for every input shape.
+        std::vector<std::vector<Range> > transformedRanges = sliceRanges;
+        finalSliceSteps = sliceSteps;
         if (hasSteps && !neg_step_dims.empty())
-            transformForNegSteps(inpShape, sliceRanges, sliceSteps);
+            transformForNegSteps(inpShape, transformedRanges, finalSliceSteps);
 
-        finalSliceRanges = finalizeSliceRange(shape(inputs[0]), axis, sliceRanges);
+        finalSliceRanges = finalizeSliceRange(shape(inputs[0]), axis, transformedRanges);
 
         if (sliceRanges.empty())
         {
@@ -357,8 +373,8 @@ public:
             }
         }
 
-        if (!sliceSteps.empty() && sliceSteps[0].size() != inputs[0].dims)
-            sliceSteps[0].resize(inputs[0].dims, 1);
+        if (!finalSliceSteps.empty() && finalSliceSteps[0].size() != inputs[0].dims)
+            finalSliceSteps[0].resize(inputs[0].dims, 1);
 
 #if 0
         std::cout << "DEBUG: DNN/Slice: " << outputs.size() << " inpShape=" << inpShape << std::endl;
@@ -788,7 +804,7 @@ public:
             dims.push_back(finalSliceRanges[0][i].end);
         }
         if (hasSteps)
-            steps = std::vector<int64_t>(sliceSteps[0].begin(), sliceSteps[0].end());
+            steps = std::vector<int64_t>(finalSliceSteps[0].begin(), finalSliceSteps[0].end());
         else
             steps = std::vector<int64_t>((int64_t)dims.size(), 1);
 
@@ -879,6 +895,7 @@ private:
             int begin = ranges_[dim].start;
             int end = ranges_[dim].end;
             int step = steps_[dim];
+            int out_size = out_.size[dim];
 
             if (dim == dims_ - 1)
             {
@@ -894,7 +911,7 @@ private:
                     size_t s_stride = step * inp_strides_[dim];
                     size_t d_stride = out_strides_[dim];
 
-                    for (int k = begin; k < end; k += step)
+                    for (int k = 0; k < out_size; k++)
                     {
                         *(T*)d_ptr = *(const T*)s_ptr;
                         s_ptr += s_stride;
@@ -918,7 +935,7 @@ private:
             const uchar* s_ptr = src_ptr + begin * inp_strides_[dim];
             uchar* d_ptr = dst_ptr;
 
-            for (int k = begin; k < end; k += step)
+            for (int k = 0; k < out_size; k++)
             {
                 recursive_copy(dim + 1, s_ptr, d_ptr);
                 s_ptr += src_stride;
@@ -957,9 +974,12 @@ private:
     {
         int dimsNum = inp.dims;
         for(size_t i=0; i<outputs.size(); ++i) {
+             if (outputs[i].empty())
+                 continue;
+
              std::vector<int> steps;
-             if (!sliceSteps.empty() && i < sliceSteps.size() && !sliceSteps[i].empty())
-                 steps = sliceSteps[i];
+             if (!finalSliceSteps.empty() && i < finalSliceSteps.size() && !finalSliceSteps[i].empty())
+                 steps = finalSliceSteps[i];
              else
                  steps.assign(dimsNum, 1);
 
@@ -976,6 +996,8 @@ private:
 protected:
     // The actual non-negative values determined from @p sliceRanges depends on input size.
     std::vector<std::vector<Range> > finalSliceRanges;
+    // Steps for the current input shape (negative steps turned positive, padded to the input rank).
+    std::vector<std::vector<int> > finalSliceSteps;
     std::vector<int> neg_step_dims;
     bool hasDynamicShapes;
     bool shapesInitialized;

@@ -310,6 +310,106 @@ TEST_P(Test_TFLite, StridedSlice) {
     testLayer("strided_slice");
 }
 
+TEST(Test_TFLite_Importer, strided_slice_empty_input)
+{
+    // The model computes x[-1:, ..., ::2]
+    Net net = readNet(findDataFile("dnn/tflite/strided_slice.tflite"));
+    net.setPreferableBackend(DNN_BACKEND_OPENCV);
+    for (const MatShape& shape : {MatShape{2, 4, 1, 0}, MatShape{2, 4, 1, 1}, MatShape{0, 4, 1, 1}})
+    {
+        net.setInput(Mat(shape, CV_32F, Scalar(1)));
+        EXPECT_EQ(net.forward().shape(), (MatShape{std::min(shape[0], 1), 2, 1, shape[3]}));
+    }
+}
+
+TEST(Test_TFLite_Importer, strided_slice_masks)
+{
+    // The model computes x[-1:, ..., ::2] with begin_mask 14 and end_mask 15
+    std::vector<char> orig;
+    readFileContent(findDataFile("dnn/tflite/strided_slice.tflite"), orig);
+
+    // replaces the first occurrence of 32-bit integers in the model
+    auto load = [&orig](const std::vector<int>& from, const std::vector<int>& to) {
+        std::vector<char> model = orig;
+        const char* pattern = (const char*)from.data();
+        auto it = std::search(model.begin(), model.end(), pattern, pattern + from.size() * sizeof(int));
+        CV_Assert(it != model.end());
+        std::copy_n((const char*)to.data(), to.size() * sizeof(int), it);
+        Net net = readNetFromTFLite(model.data(), model.size());
+        net.setPreferableBackend(DNN_BACKEND_OPENCV);
+        return net;
+    };
+
+    // {-1, 0, 0, 0} is begin: the masked begin 3 of the last axis is ignored
+    Net net = load({-1, 0, 0, 0}, {-1, 0, 0, 3});
+    // the first {1, 1, 1, 2} are the strides: x[-1::-2, ..., ::-2]
+    Net reversed = load({1, 1, 1, 2}, {-2, 1, 1, -2});
+    for (int batch : {5, 0, 4})
+    {
+        Mat input(MatShape{batch, 4, 1, 1}, CV_32F);
+        for (size_t i = 0; i < input.total(); ++i)
+            input.ptr<float>()[i] = (float)i;
+        net.setInput(input);
+        reversed.setInput(input);
+        Mat out = net.forward(), outReversed = reversed.forward();
+        ASSERT_EQ(out.shape(), (MatShape{std::min(batch, 1), 2, 1, 1}));
+        ASSERT_EQ(outReversed.shape(), (MatShape{(batch + 1) / 2, 2, 1, 1}));
+        for (int j = 0; j < 2; ++j)
+        {
+            for (int i = 0; i < out.size[0]; ++i)
+                EXPECT_EQ(out.ptr<float>(i, j)[0], input.ptr<float>(batch - 1, 2 * j)[0]);
+            for (int i = 0; i < outReversed.size[0]; ++i)
+                EXPECT_EQ(outReversed.ptr<float>(i, j)[0], input.ptr<float>(batch - 1 - 2 * i, 3 - 2 * j)[0]);
+        }
+    }
+}
+
+TEST(Test_TFLite_Importer, strided_slice_parameter_count)
+{
+    std::vector<char> orig;
+    readFileContent(findDataFile("dnn/tflite/strided_slice.tflite"), orig);
+
+    // Sets the operator inputs and all mask bits, and gives tensor 1 (begin) `count` values of -1.
+    // With {0, 1, 1, 1} begin, end and strides are the same tensor, so the model reverses every axis.
+    auto load = [&orig](const std::vector<int>& inputs, int count) {
+        std::vector<char> model = orig;
+        auto find = [&model](const std::vector<int>& values) {
+            const char* pattern = (const char*)values.data();
+            auto it = std::search(model.begin(), model.end(), pattern, pattern + values.size() * sizeof(int));
+            CV_Assert(it != model.end());
+            return (int*)&*it;
+        };
+        std::copy(inputs.begin(), inputs.end(), find({0, 1, 2, 3}));
+        std::fill_n(find({15, 14}), 2, -1);  // end_mask and begin_mask
+        find({'e', 1, 4})[2] = count;  // the 1D shape of tensor 1 follows its name "strided_slice"
+        // {4, 16, -1, 0, 0, 0} is the offset, the size in bytes and the values of begin: move them to the end
+        int* offset = find({4, 16, -1, 0, 0, 0});
+        *offset = (int)(model.data() + model.size() - (char*)offset);
+        std::vector<int> data(count + 1, -1);
+        data[0] = count * (int)sizeof(int);
+        model.insert(model.end(), (const char*)data.data(), (const char*)(data.data() + data.size()));
+        return readNetFromTFLite(model.data(), model.size());
+    };
+
+    const int maxDims = MatShape::MAX_DIMS;
+    Net net = load({0, 1, 1, 1}, maxDims);
+    net.setPreferableBackend(DNN_BACKEND_OPENCV);
+    std::vector<int> shape(maxDims, 1);
+    shape[0] = 2;
+    shape[4] = 3;
+    shape[maxDims - 1] = 4;
+    Mat input(shape, CV_32F), ref(shape, CV_32F);
+    for (int i = 0; i < 24; ++i)
+        input.ptr<float>()[i] = ref.ptr<float>()[23 - i] = (float)i;
+    net.setInput(input);
+    normAssert(ref, net.forward());
+
+    for (int count : {maxDims + 1, 32, 33})
+        CV_TEST_EXPECT_EXCEPTION_MESSAGE(load({0, 1, 1, 1}, count), "too many begin values");
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(load({0, 1, 2, 1}, 3), "num == ends.total()");
+    CV_TEST_EXPECT_EXCEPTION_MESSAGE(load({0, 1, 1, 3}, 3), "num == strides.total()");
+}
+
 // shrink_axis_mask: single and multiple shrunk axes.
 TEST_P(Test_TFLite, StridedSliceShrink) {
     testLayer("strided_slice_shrink_1");
