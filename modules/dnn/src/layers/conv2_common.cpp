@@ -136,11 +136,35 @@ void getPadding(const std::vector<int>& pads,
     } else {
         CV_Assert(autoPad == AUTO_PAD_SAME_LOWER || autoPad == AUTO_PAD_SAME_UPPER);
         // ONNX SAME_*: pad so output == ceil(input/stride); odd pixel last for SAME_UPPER.
-        int outsz = (d.inpsz - 1)/d.stride + 1;
-        int total = std::max((outsz - 1)*d.stride + (d.ksize - 1)*d.dilation + 1 - d.inpsz, 0);
-        pad0 = autoPad == AUTO_PAD_SAME_UPPER ? total/2 : total - total/2;
-        pad1 = total - pad0;
+        int64_t outsz = ((int64_t)d.inpsz - 1) / d.stride + 1;
+        int64_t total = std::max<int64_t>(
+            (outsz - 1) * d.stride + (int64_t)(d.ksize - 1) * d.dilation + 1 - d.inpsz, 0);
+        if (total > INT_MAX)
+            CV_Error(Error::StsOutOfRange, "DNN/Conv: SAME padding size overflow");
+        pad0 = (int)(autoPad == AUTO_PAD_SAME_UPPER ? total / 2 : total - total / 2);
+        pad1 = (int)(total - pad0);
     }
+}
+
+static void computeInnerBounds(int inpsize, int outsize, int ksize, int stride, int dilation,
+                               int pad0, int pad1, int& inner0Out, int& inner1Out)
+{
+    int64_t kspan = (int64_t)(ksize - 1) * dilation;
+    if (kspan > INT_MAX)
+        CV_Error(Error::StsOutOfRange, "DNN/Conv: dilated kernel span overflow");
+    if ((int64_t)inpsize + pad0 + pad1 > INT_MAX)
+        CV_Error(Error::StsOutOfRange, "DNN/Conv: padded input spatial size overflow");
+    if (((int64_t)outsize - 1) * stride - pad0 + kspan > INT_MAX)
+        CV_Error(Error::StsOutOfRange, "DNN/Conv: kernel coordinate overflow");
+    int64_t inner0 = ((int64_t)pad0 + stride - 1) / stride;
+    int64_t rhs = (int64_t)inpsize + pad0 - kspan;
+    int64_t inner1 = rhs > 0 ? (rhs + stride - 1) / stride : 0;
+    inner1 = std::min<int64_t>(inner1, outsize);
+    if (inner0 >= inner1) {
+        inner0 = inner1 = outsize;
+    }
+    inner0Out = (int)inner0;
+    inner1Out = (int)inner1;
 }
 
 bool ConvState::sameShape(const ConvState& cs) const
@@ -240,15 +264,8 @@ void ConvState::initConv(const MatShape& inpshape_,
         pads[j] = pad0;
         pads[j + MAX_CONV_DIMS] = pad1;
 
-        int inner0 = (pad0 + strides[j] - 1)/strides[j];
-        int inner1 = (inpshape[i+2] - (kshape[j] - 1)*dilations[j] + pad0)/strides[j];
-        inner1 += inner1*strides[j] - pad0 + (kshape[j] - 1)*dilations[j] < inpshape[i+2];
-        inner1 = std::min(inner1, outshape[i+2]);
-        if (inner0 >= inner1) {
-            inner0 = inner1 = outshape[i+2];
-        }
-        inner[j] = inner0;
-        inner[j + MAX_CONV_DIMS] = inner1;
+        computeInnerBounds(inpshape[i+2], outshape[i+2], kshape[j], strides[j], dilations[j],
+                           pad0, pad1, inner[j], inner[j + MAX_CONV_DIMS]);
     }
 
     initOfs();
@@ -347,15 +364,8 @@ void ConvState::initPooling(const MatShape& inpshape_,
         pads[j] = pad0;
         pads[j + MAX_CONV_DIMS] = pad1;
 
-        int inner0 = (pad0 + strides[j] - 1)/strides[j];
-        int inner1 = (inpshape[i+2] - (kshape[j] - 1)*dilations[j] + pad0)/strides[j];
-        inner1 += inner1*strides[j] - pad0 + (kshape[j] - 1)*dilations[j] < inpshape[i+2];
-        inner1 = std::min(inner1, outshape[i+2]);
-        if (inner0 >= inner1) {
-            inner0 = inner1 = outshape[i+2];
-        }
-        inner[j] = inner0;
-        inner[j + MAX_CONV_DIMS] = inner1;
+        computeInnerBounds(inpshape[i+2], outshape[i+2], kshape[j], strides[j], dilations[j],
+                           pad0, pad1, inner[j], inner[j + MAX_CONV_DIMS]);
     }
     initOfs();
 }
@@ -546,8 +556,13 @@ void ConvState::initOfs()
     int DZ = dilations[0], DY = dilations[1], DX = dilations[2];
     int Hi = sdims > 1 ? inpshape[sdims] : 1;
     int Wi = inpshape[sdims + 1];
+    if ((int64_t)KD * KH > INT_MAX / MAX_CONV_DIMS / KW)
+        CV_Error(Error::StsOutOfRange, "DNN/Conv: kernel size overflow");
     int ksize = KD*KH*KW;
     int C0 = inpshape.layout == DATA_LAYOUT_BLOCK ? inpshape.back() : 1;
+    bool hasInner = inner[0] < inner[MAX_CONV_DIMS] &&
+                    inner[1] < inner[MAX_CONV_DIMS + 1] &&
+                    inner[2] < inner[MAX_CONV_DIMS + 2];
     coordtab.resize(ksize*MAX_CONV_DIMS);
     ofstab.resize(ksize);
     for (int z = 0, k = 0; z < KD; z++) {
@@ -559,7 +574,11 @@ void ConvState::initOfs()
                 coordtab[k*MAX_CONV_DIMS] = dz;
                 coordtab[k*MAX_CONV_DIMS + 1] = dy;
                 coordtab[k*MAX_CONV_DIMS + 2] = dx;
-                ofstab[k] = ((dz*Hi + dy)*Wi + dx)*C0;
+                // only the interior region uses ofstab; there the offsets stay inside the input plane
+                int64_t ofs = hasInner ? (((int64_t)dz*Hi + dy)*Wi + dx)*C0 : 0;
+                if (ofs > INT_MAX)
+                    CV_Error(Error::StsOutOfRange, "DNN/Conv: offset table overflow");
+                ofstab[k] = (int)ofs;
             }
         }
     }

@@ -1709,6 +1709,230 @@ INSTANTIATE_TEST_CASE_P(/*nothing*/,  Layer_Padding_Test,
             std::vector<int>{4, 1}
 ));
 
+static Mat runConvStateLayer(const std::string& type,
+                             const std::vector<int>& xDims,
+                             const std::vector<int>& wOrKDims,
+                             const std::vector<int>& strides = {},
+                             const std::vector<int>& dilations = {},
+                             const std::vector<int>& pads = {},
+                             const std::string& autoPad = "",
+                             bool ceilMode = false,
+                             bool addWZeroPoint = false,
+                             double fillVal = 1.0)
+{
+    LayerParams lp;
+    lp.type = type;
+    lp.name = "op";
+    const bool isConvInt = (type == "Conv2Int8");
+    const bool isConvFloat = (type == "Conv2");
+    if (isConvInt)
+        lp.set("int32_output", true);
+    if (!isConvInt && !isConvFloat)
+        lp.set("kernel_size", DictValue::arrayInt(wOrKDims.data(), (int)wOrKDims.size()));
+    if (!strides.empty())
+        lp.set("stride", DictValue::arrayInt(strides.data(), (int)strides.size()));
+    if (!dilations.empty())
+        lp.set("dilation", DictValue::arrayInt(dilations.data(), (int)dilations.size()));
+    if (!pads.empty())
+        lp.set("pad", DictValue::arrayInt(pads.data(), (int)pads.size()));
+    if (!autoPad.empty())
+        lp.set("auto_pad", autoPad);
+    if (ceilMode)
+        lp.set("ceil_mode", true);
+
+    Net net;
+    std::vector<Mat> inps, outs, ints;
+    if (isConvInt || isConvFloat)
+    {
+        const int C0 = 8, C = xDims[1], C1 = (C + C0 - 1) / C0;
+        std::vector<int> bDims = {xDims[0], C1};
+        bDims.insert(bDims.end(), xDims.begin() + 2, xDims.end());
+        bDims.push_back(C0);
+        Mat inp(MatShape(bDims, DATA_LAYOUT_BLOCK, C), isConvInt ? CV_8U : CV_32F, Scalar::all(fillVal));
+        const int spatial = (int)(inp.total() / ((size_t)xDims[0] * C1 * C0));
+        for (int n = 0; n < xDims[0]; ++n)
+            for (int c = C; c < C1 * C0; ++c)
+                for (int s = 0; s < spatial; ++s)
+                {
+                    const size_t idx = ((size_t)(n * C1 + c / C0) * spatial + s) * C0 + c % C0;
+                    if (isConvInt)
+                        inp.ptr<uchar>()[idx] = 0;
+                    else
+                        inp.ptr<float>()[idx] = 0.f;
+                }
+        inps.push_back(inp);
+        if (isConvInt)
+        {
+            inps.push_back(Mat(wOrKDims, CV_8S, Scalar::all(1)));
+            inps.push_back(Mat(std::vector<int>{}, CV_8U, Scalar::all(10)));
+            if (addWZeroPoint)
+                inps.push_back(Mat(std::vector<int>{}, CV_8S, Scalar::all(-128)));
+            Ptr<Conv2Int8Layer> layer = Conv2Int8Layer::create(lp);
+            layer->netimpl = net.getImpl();
+            layer->inputs.resize(inps.size());
+            layer->forward(inps, outs, ints);
+        }
+        else
+        {
+            Ptr<Conv2Layer> layer = Conv2Layer::create(lp);
+            layer->netimpl = net.getImpl();
+            layer->setWeights(Mat(wOrKDims, CV_32F, Scalar::all(1.f)), Mat(), C0, CV_32F);
+            layer->forward(inps, outs, ints);
+        }
+    }
+    else
+    {
+        inps.push_back(Mat(xDims, CV_32F, Scalar::all(fillVal)));
+        Ptr<Layer> layer = LayerFactory::createLayerInstance(type, lp);
+        layer->outputs.resize(1);
+        layer->forward(inps, outs, ints);
+    }
+    CV_Assert(outs.size() == 1u);
+    return outs[0];
+}
+
+TEST(Test_ConvState_Bounds, spatial_padding_and_offset_overflow)
+{
+    struct OverflowCase {
+        const char* label;
+        const char* type;
+        std::vector<int> xDims;
+        std::vector<int> wOrKDims;
+        std::vector<int> strides;
+        std::vector<int> dilations;
+        std::vector<int> pads;
+        const char* autoPad;
+        bool ceilMode;
+        const char* expectedMsg;
+    };
+    const std::vector<OverflowCase> cases = {
+        {"convint_unpadded_dil",   "Conv2Int8",   {1, 6, 17},   {8, 6, 3},      {2},            {INT_MAX},        {},                           "",           false, nullptr},
+        {"convint_k4_dil",         "Conv2Int8",   {1, 6, 17},   {8, 6, 4},      {2},            {1431655766},     {},                           "",           false, nullptr},
+        {"convint_2d_dil",         "Conv2Int8",   {1, 6, 4, 5}, {8, 6, 3, 3},   {1, 1},         {INT_MAX, INT_MAX}, {},                         "",           false, nullptr},
+        {"conv_unpadded_dil",      "Conv2",       {1, 6, 17},   {8, 6, 3},      {2},            {INT_MAX},        {},                           "",           false, nullptr},
+        {"avgpool_unpadded_dil",   "AveragePool", {1, 1, 17},   {3},            {2},            {INT_MAX},        {},                           "",           false, nullptr},
+        {"convint_kspan_padded",   "Conv2Int8",   {1, 6, 17},   {8, 6, 3},      {2},            {INT_MAX},        {INT_MAX, INT_MAX},           "",           false, "dilated kernel span overflow"},
+        {"conv_kspan_padded",      "Conv2",       {1, 6, 17},   {8, 6, 3},      {2},            {INT_MAX},        {INT_MAX, INT_MAX},           "",           false, "dilated kernel span overflow"},
+        {"avgpool_kspan_ceil",     "AveragePool", {1, 1, 17},   {3},            {INT_MAX},      {1073741824},     {0, 0},                       "",           true,  "dilated kernel span overflow"},
+        {"convint_pad_ovf",        "Conv2Int8",   {1, 6, 17},   {8, 6, 2},      {2},            {INT_MAX - 2},    {INT_MAX, 0},                 "",           false, "padded input spatial size overflow"},
+        {"conv_pad_ovf",           "Conv2",       {1, 6, 17},   {8, 6, 2},      {2},            {INT_MAX - 2},    {INT_MAX, 0},                 "",           false, "padded input spatial size overflow"},
+        {"maxpool_pad_ovf",        "MaxPool",     {1, 1, 17},   {2},            {2},            {INT_MAX - 2},    {INT_MAX, 0},                 "",           false, "padded input spatial size overflow"},
+        {"convint_same_upper",     "Conv2Int8",   {1, 6, 17},   {8, 6, 3},      {2},            {INT_MAX - 8},    {},                           "SAME_UPPER", false, "SAME padding size overflow"},
+        {"convint_same_lower",     "Conv2Int8",   {1, 6, 17},   {8, 6, 3},      {2},            {INT_MAX - 8},    {},                           "SAME_LOWER", false, "SAME padding size overflow"},
+        {"conv_same_upper",        "Conv2",       {1, 6, 17},   {8, 6, 3},      {2},            {INT_MAX - 8},    {},                           "SAME_UPPER", false, "SAME padding size overflow"},
+        {"avgpool_same_upper",     "AveragePool", {1, 1, 17},   {3},            {2},            {INT_MAX - 8},    {},                           "SAME_UPPER", false, "SAME padding size overflow"},
+        {"avgpool_ceil_kcoord",    "AveragePool", {1, 1, 17},   {2},            {10},           {2147483640},     {0, 2147483630},              "",           true,  "kernel coordinate overflow"},
+        {"avgpool_ksize_ovf",      "AveragePool", {1, 1, 1, 1}, {65536, 65536}, {65536, 65536}, {},               {65536, 65536, 65536, 65536}, "",           false, "kernel size overflow"},
+        {"avgpool_3d_ksize_ovf",   "AveragePool", {1, 1, 1, 1, 1}, {65536, 65536, 1}, {65536, 65536, 1}, {}, {65536, 65536, 0, 65536, 65536, 0}, "", false, "kernel size overflow"},
+        {"avgpool_coordtab_ovf",   "AveragePool", {1, 1, 1, 1}, {32768, 32768}, {32768, 32768}, {},               {32768, 32768, 32768, 32768}, "",           false, "kernel size overflow"},
+    };
+    for (const auto& c : cases)
+    {
+        SCOPED_TRACE(c.label);
+        const double fill = (std::string(c.type) == "Conv2Int8") ? 12.0 : 1.0;
+        if (c.expectedMsg)
+            CV_TEST_EXPECT_EXCEPTION_MESSAGE(
+                (void)runConvStateLayer(c.type, c.xDims, c.wOrKDims, c.strides, c.dilations, c.pads, c.autoPad, c.ceilMode, false, fill),
+                c.expectedMsg);
+        else
+            EXPECT_THROW(
+                (void)runConvStateLayer(c.type, c.xDims, c.wOrKDims, c.strides, c.dilations, c.pads, c.autoPad, c.ceilMode, false, fill),
+                cv::Exception);
+    }
+
+    if (sizeof(size_t) > 4)
+    {
+        float dummy = 0.f;
+        // 3D AveragePool: dz * Hi * Wi exceeds INT_MAX inside initOfs().
+        {
+            LayerParams lp;
+            const int k3[] = {2, 1, 1}, s3[] = {1, 65536, 65536};
+            lp.set("kernel_size", DictValue::arrayInt(k3, 3));
+            lp.set("stride", DictValue::arrayInt(s3, 3));
+            Ptr<Layer> layer = LayerFactory::createLayerInstance("AveragePool", lp);
+            std::vector<Mat> inps{Mat(MatShape({1, 1, 2, 65536, 65536}), CV_32F, &dummy)}, outs, ints;
+            CV_TEST_EXPECT_EXCEPTION_MESSAGE(layer->forward(inps, outs, ints), "offset table overflow");
+        }
+        // 2D block-layout AveragePool: only the factor C0 makes dy * Wi * C0 exceed INT_MAX.
+        {
+            LayerParams lp;
+            const int k2[] = {2, 1}, s2[] = {1, 300000000};
+            lp.set("kernel_size", DictValue::arrayInt(k2, 2));
+            lp.set("stride", DictValue::arrayInt(s2, 2));
+            Ptr<Layer> layer = LayerFactory::createLayerInstance("AveragePool", lp);
+            Mat inp(MatShape({1, 1, 2, 300000000, 8}, DATA_LAYOUT_BLOCK, 8), CV_32F, &dummy);
+            inp.size.layout = DATA_LAYOUT_BLOCK;
+            inp.size.C = 8;
+            std::vector<Mat> inps{inp}, outs, ints;
+            CV_TEST_EXPECT_EXCEPTION_MESSAGE(layer->forward(inps, outs, ints), "offset table overflow");
+        }
+    }
+}
+
+TEST(Test_ConvState_Bounds, inner0_wrap_and_valid_controls)
+{
+    // Bounded padded extent (inpsize + pad0 == INT_MAX) where 32-bit (pad0 + stride - 1)
+    // previously wrapped negative in ConvState::initConv (VNNI) and convIntegerScalar (w_zp=-128).
+    for (bool useScalar : {false, true})
+    {
+        SCOPED_TRACE(useScalar ? "scalar_inner0_wrap" : "vnni_inner0_wrap");
+        Mat out = runConvStateLayer("Conv2Int8", {1, 6, 17}, {8, 6, 2}, {20}, {2147483450},
+                                    {2147483630, 0}, "", false, useScalar, 12.0);
+        ASSERT_EQ(out.shape(), MatShape({1, 1, 10, 8}, DATA_LAYOUT_BLOCK, 8));
+        const int expectedLast = useScalar ? (6 * 2 * 129) : (6 * 2 * 1);
+        const int32_t* p = out.ptr<int32_t>();
+        for (int k = 0; k < 8; ++k)
+        {
+            for (int x = 0; x < 9; ++x)
+                EXPECT_EQ(p[x * 8 + k], 0);
+            EXPECT_EQ(p[9 * 8 + k], expectedLast);
+        }
+    }
+    {
+        Mat out = runConvStateLayer("Conv2", {1, 6, 17}, {8, 6, 2}, {20}, {2147483450}, {2147483630, 0});
+        ASSERT_EQ(out.shape(), MatShape({1, 1, 10, 8}, DATA_LAYOUT_BLOCK, 8));
+        EXPECT_FLOAT_EQ(out.ptr<float>()[0], 0.f);
+        EXPECT_FLOAT_EQ(out.ptr<float>()[9 * 8], 6.f);
+    }
+    {
+        Mat out = runConvStateLayer("AveragePool", {1, 1, 17}, {2}, {20}, {2147483450},
+                                    {2147483630, 0}, "", false, false, 2.0);
+        ASSERT_EQ(out.shape(), MatShape({1, 1, 10}));
+        EXPECT_FLOAT_EQ(out.ptr<float>()[9], 2.f);
+    }
+
+    // Valid controls and legal boundaries.
+    {
+        Mat out = runConvStateLayer("Conv2Int8", {1, 6, 17}, {8, 6, 3}, {2}, {1}, {1, 1}, "", false, false, 12.0);
+        ASSERT_EQ(out.shape(), MatShape({1, 1, 9, 8}, DATA_LAYOUT_BLOCK, 8));
+        EXPECT_EQ(out.ptr<int32_t>()[0], 24);
+        EXPECT_EQ(out.ptr<int32_t>()[4 * 8], 36);
+        EXPECT_EQ(out.ptr<int32_t>()[8 * 8], 24);
+    }
+    {
+        Mat out = runConvStateLayer("Conv2Int8", {1, 6, 17}, {8, 6, 1}, {1}, {INT_MAX}, {}, "", false, false, 12.0);
+        ASSERT_EQ(out.shape(), MatShape({1, 1, 17, 8}, DATA_LAYOUT_BLOCK, 8));
+        EXPECT_EQ(out.ptr<int32_t>()[0], 12);
+        EXPECT_EQ(out.ptr<int32_t>()[16 * 8], 12);
+    }
+    {
+        Mat out = runConvStateLayer("Conv2Int8", {1, 6, 17}, {8, 6, 3}, {2}, {1}, {}, "SAME_UPPER", false, false, 12.0);
+        ASSERT_EQ(out.shape(), MatShape({1, 1, 9, 8}, DATA_LAYOUT_BLOCK, 8));
+        EXPECT_EQ(out.ptr<int32_t>()[0], 24);
+        EXPECT_EQ(out.ptr<int32_t>()[4 * 8], 36);
+    }
+    {
+        Mat out = runConvStateLayer("Conv2Int8", {1, 6, 17}, {8, 6, 2}, {2}, {1}, {0, 0}, "", false, true, 12.0);
+        ASSERT_EQ(out.shape(), MatShape({1, 1, 8, 8}, DATA_LAYOUT_BLOCK, 8));
+        EXPECT_EQ(out.ptr<int32_t>()[0], 3096);
+    }
+    {
+        Mat out = runConvStateLayer("AveragePool", {1, 2, 17}, {3}, {2}, {2}, {}, "SAME_LOWER", false, false, 2.0);
+        ASSERT_EQ(out.shape(), MatShape({1, 2, 9}));
+        normAssert(out, Mat(std::vector<int>{1, 2, 9}, CV_32F, Scalar::all(2.f)));
+    }
+}
+
 typedef testing::TestWithParam<tuple<std::vector<int>>> Layer_FullyConnected_Test;
 TEST_P(Layer_FullyConnected_Test, Accuracy_01D)
 {
