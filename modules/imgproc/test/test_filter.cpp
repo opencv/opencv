@@ -617,6 +617,40 @@ INSTANTIATE_TEST_CASE_P(/**/, Imgproc_SpatialGradient_SingleColumn,
                                          testing::Values(1, 2, 5, 33)));
 TEST(Imgproc_Laplace, accuracy) { CV_LaplaceTest test; test.safe_run(); }
 
+TEST(Imgproc_EigenValsVecs, accuracy)
+{
+    Mat_<uchar> image(11, 17);
+    for (int y = 0; y < image.rows; ++y)
+        for (int x = 0; x < image.cols; ++x)
+            image(y, x) = static_cast<uchar>(x * y);
+
+    for (const int depth : {CV_8U, CV_32F})
+    {
+        SCOPED_TRACE(depth);
+        Mat src, dst;
+        image.convertTo(src, depth, depth == CV_8U ? 1.0 : 1.0 / 255);
+        cornerEigenValsAndVecs(src, dst, 3, 3);
+        ASSERT_EQ(src.size(), dst.size());
+        ASSERT_EQ(CV_32FC(6), dst.type());
+
+        // Keep both the Sobel stencil and the 3x3 window inside the image.
+        for (int y = 2; y < src.rows - 2; ++y)
+            for (int x = 2; x < src.cols - 2; ++x)
+            {
+                // For I = x*y the scaled derivatives are 2*(y, x)/(3*255).
+                // Averaging the squared offsets -1, 0, 1 adds 2/3 to each diagonal.
+                const Matx22d expected = Matx22d(y * y + 2. / 3, x * y, x * y, x * x + 2. / 3)
+                                       * (4. / (255 * 255));
+                const Vec6f v = dst.at<Vec6f>(y, x);
+                const Matx22d axes(v[2], v[4], v[3], v[5]);
+                // Reconstruct the matrix to allow either eigenpair order and either vector sign.
+                const Matx22d actual = axes * Matx22d::diag(Vec2d(v[0], v[1])) * axes.t();
+                EXPECT_LE(cv::norm(axes.t() * axes - Matx22d::eye(), NORM_INF), 1e-5) << Point(x, y);
+                EXPECT_LE(cv::norm(actual - expected, NORM_INF), 1e-7) << Point(x, y);
+            }
+    }
+}
+
 TEST(Imgproc_PreCornerDetect, accuracy) { CV_PreCornerDetectTest test; test.safe_run(); }
 
 //////////////////////////////////////////////////////////////////////////////////
