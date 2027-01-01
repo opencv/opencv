@@ -159,12 +159,16 @@ class Loader(object):
         try:
             with tarfile.open(archive_path) as f:
                 if self.archive_member is None:
-                    pathDict = dict((os.path.split(elem)[1], os.path.split(elem)[0]) for elem in f.getnames())
+                    pathDict = {
+                        os.path.basename(m.name): m.name
+                        for m in f.getmembers()
+                        if m.isfile()
+                    }
                     self.archive_member = pathDict[requested_file]
-                    if self.archive_member == "":
-                        self.archive_member = requested_file
                 assert self.archive_member in f.getnames()
-                self.save(filepath, f.extractfile(self.archive_member))
+                member = f.extractfile(self.archive_member)
+                assert member is not None, f"{self.archive_member} is not a regular file"
+                self.save(filepath, member)
         except Exception as e:
             print('  catch {}'.format(e))
 
@@ -296,10 +300,9 @@ def getSaveDir():
                 temp_dir = xdg_cache_env
             else:
                 home_env = os.environ.get("HOME", None)
-                if (home_env and home_env[0] and os.path.isdir(home_env)):
-                    home_path = os.path.join(home_env, ".cache/")
-                    if os.path.isdir(home_path):
-                        temp_dir = home_path
+                home_path = os.path.join(home_env, ".cache/") if (home_env and home_env[0] and os.path.isdir(home_env)) else ""
+                if home_path and os.path.isdir(home_path):
+                    temp_dir = home_path
                 else:
                     temp_dir = tempfile.gettempdir()
                     print("Using world accessible cache directory. This may be not secure: ", temp_dir)
