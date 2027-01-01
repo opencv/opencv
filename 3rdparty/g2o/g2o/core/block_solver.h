@@ -32,7 +32,6 @@
 #include "linear_solver.h"
 #include "sparse_block_matrix.h"
 #include "sparse_block_matrix_diagonal.h"
-#include "openmp_mutex.h"
 #include "g2o/config.h"
 #include "dynamic_aligned_buffer.hpp"
 
@@ -164,10 +163,6 @@ namespace g2o {
 
       std::vector<PoseVectorType, Eigen::aligned_allocator<PoseVectorType> > _diagonalBackupPose;
       std::vector<LandmarkVectorType, Eigen::aligned_allocator<LandmarkVectorType> > _diagonalBackupLandmark;
-
-#    ifdef G2O_OPENMP
-      std::vector<OpenMPMutex> _coefficientsMutex;
-#    endif
 
       bool _doSchur;
 

@@ -31,7 +31,6 @@
 #include <iostream>
 #include <typeinfo>
 
-#include "openmp_mutex.h"
 #include "hyper_graph.h"
 #include "parameter.h"
 #include "parameter_container.h"
@@ -289,16 +288,6 @@ namespace g2o {
         const OptimizableGraph* graph() const {return _graph;}
         OptimizableGraph* graph() {return _graph;}
 
-        /**
-         * lock for the block of the hessian and the b vector associated with this vertex, to avoid
-         * race-conditions if multi-threaded.
-         */
-        void lockQuadraticForm() { _quadraticFormMutex.lock();}
-        /**
-         * unlock the block of the hessian and the b vector associated with this vertex
-         */
-        void unlockQuadraticForm() { _quadraticFormMutex.unlock();}
-
         //! read the vertex from a stream, i.e., the internal state of the vertex
         virtual bool read(std::istream& is) = 0;
         //! write the vertex to a stream
@@ -315,7 +304,6 @@ namespace g2o {
         bool _marginalized;
         int _dimension;
         int _colInHessian;
-        OpenMPMutex _quadraticFormMutex;
 
         CacheContainer* _cacheContainer;
 

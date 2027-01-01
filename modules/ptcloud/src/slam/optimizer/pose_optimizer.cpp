@@ -56,7 +56,7 @@ static int poseOptimizationReproj(Frame& frame, const Mat& K, double reprojThres
 #include <g2o/core/sparse_optimizer.h>
 #include <g2o/types/sba/types_six_dof_expmap.h>
 
-#include <g2o/solvers/dense/linear_solver_dense.h>
+#include <g2o/solvers/eigen/linear_solver_eigen.h>
 
 #include <Eigen/Core>
 #include <Eigen/Geometry>
@@ -72,7 +72,7 @@ static int poseOptimizationG2O(Frame& frame, const Mat& K, double reprojThresh)
     const double cy = K.at<double>(1, 2);
 
     using Block   = g2o::BlockSolver<g2o::BlockSolverTraits<6, 3>>;
-    using LSolver = g2o::LinearSolverDense<Block::PoseMatrixType>;
+    using LSolver = g2o::LinearSolverEigen<Block::PoseMatrixType>;
 
     g2o::SparseOptimizer optimizer;
     optimizer.setVerbose(false);

@@ -29,7 +29,6 @@
 #include "g2o/config.h"
 #include "g2o/core/base_vertex.h"
 #include "g2o/core/base_binary_edge.h"
-#include "g2o/types/sba/types_six_dof_expmap.h"
 #include "sim3.h"
 
 #ifdef _MSC_VER
@@ -139,48 +138,6 @@ class G2O_TYPES_SIM3_API VertexSim3Expmap : public BaseVertex<7, Sim3>
     #endif
   };
 
-
-/**/
-class G2O_TYPES_SIM3_API EdgeSim3ProjectXYZ : public  BaseBinaryEdge<2, Vector2,  VertexSBAPointXYZ, VertexSim3Expmap>
-{
-  public:
-    EIGEN_MAKE_ALIGNED_OPERATOR_NEW
-    EdgeSim3ProjectXYZ();
-    virtual bool read(std::istream& is);
-    virtual bool write(std::ostream& os) const;
-
-    void computeError()
-    {
-      const VertexSim3Expmap* v1 = static_cast<const VertexSim3Expmap*>(_vertices[1]);
-      const VertexSBAPointXYZ* v2 = static_cast<const VertexSBAPointXYZ*>(_vertices[0]);
-
-      Vector2 obs(_measurement);
-      _error = obs-v1->cam_map1(project(v1->estimate().map(v2->estimate())));
-    }
-
-   // virtual void linearizeOplus();
-
-};
-
-/**/
-class G2O_TYPES_SIM3_API EdgeInverseSim3ProjectXYZ : public BaseBinaryEdge<2, Vector2, VertexSBAPointXYZ, VertexSim3Expmap> {
- public:
-  EIGEN_MAKE_ALIGNED_OPERATOR_NEW
-  EdgeInverseSim3ProjectXYZ();
-  virtual bool read(std::istream &is);
-  virtual bool write(std::ostream &os) const;
-
-  void computeError() {
-    const VertexSim3Expmap *v1 = static_cast<const VertexSim3Expmap *>(_vertices[1]);
-    const VertexSBAPointXYZ *v2 = static_cast<const VertexSBAPointXYZ *>(_vertices[0]);
-
-    Vector2 obs(_measurement);
-    _error = obs - v1->cam_map2(project(v1->estimate().inverse().map(v2->estimate())));
-  }
-
-  // virtual void linearizeOplus();
-
-};
 
 } // end namespace
 

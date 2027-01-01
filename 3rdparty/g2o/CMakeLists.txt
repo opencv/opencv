@@ -4,7 +4,7 @@
 # examples/slam2d_g2o, stuff/opengl_primitives) have been removed; only the
 # BSD components the SLAM module uses are kept:
 #   core, stuff, types/{sba,sim3}, types/slam3d (headers only: se3quat / se3_ops),
-#   solvers/{dense,eigen}.
+#   solvers/eigen.
 # Built as a static library and linked into any OpenCV module that needs it.
 # Requires Eigen3 (found by the parent OpenCV build via EIGEN_INCLUDE_PATH).
 
@@ -17,7 +17,7 @@ set(G2O_ROOT "${CMAKE_CURRENT_SOURCE_DIR}")
 set(G2O_SRC  "${G2O_ROOT}/g2o")
 
 # ---------------------------------------------------------------------------
-# Generate config.h. All optional features stay OFF (no OpenGL, no OpenMP, no
+# Generate config.h. All optional features stay OFF (no OpenGL, no
 # CHOLMOD/CSparse, static build, double precision) — the corresponding
 # #cmakedefine lines become "#undef". Emitted into the build tree (not the
 # source tree) at <build>/g2o/config.h; g2o sources include it as
