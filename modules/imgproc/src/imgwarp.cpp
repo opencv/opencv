@@ -159,7 +159,20 @@ static bool genericWarp(const Mat& src, const Mat& M_, const Mat& mapx, const Ma
         scalarToRawData(borderValue, borderValBuf_.data(),
                         CV_MAKETYPE(src.depth(), std::min(channels, 4)), channels);
 
-    parallel_for_(Range(0, dst.rows), [&](const Range& range) {
+    // NEON converts half taps again for every output pixel, which loses to float32 sources from five
+    // channels on. Converting the source rectangle of a destination tile does it about once per sample.
+    ImgWarpFunc floatFunc = nullptr;
+#if CV_NEON
+    if (interpolation == INTER_CUBIC && src.depth() == CV_16F && channels > 4 && channels <= 64 &&
+        src.cols >= 4 && src.rows >= 4)
+        floatFunc = getImgWarpFunc(CV_32FC(channels), interpolation);
+#endif
+    constexpr int TILE_WIDTH = 64;
+    constexpr int TILE_HEIGHT = 64;
+    const int tilesX = (dst.cols + TILE_WIDTH - 1)/TILE_WIDTH;
+    const int tasks = floatFunc ? tilesX*((dst.rows + TILE_HEIGHT - 1)/TILE_HEIGHT) : dst.rows;
+
+    parallel_for_(Range(0, tasks), [&](const Range& range) {
         constexpr float FIXPT_SCALE = 1.f/32;
         constexpr int BLOCK_SIZE = 128;
         const uint8_t* srcdata = src.data;
@@ -186,12 +199,8 @@ static bool genericWarp(const Mat& src, const Mat& M_, const Mat& mapx, const Ma
         const uint8_t* borderValBuf = channelBorder ? static_cast<const uint8_t*>(channelBorder)
                                                   : reinterpret_cast<const uint8_t*>(borderValBuf_.data());
         float M_xx = M(0, 0), M_yx = M(1, 0), M_zx = M(2, 0);
-        float xbuf[BLOCK_SIZE], ybuf[BLOCK_SIZE];
-        const float* xbufptr = xbuf;
-        const float* ybufptr = ybuf;
-
-        for (int y = range.start; y < range.end; y++) {
-            uint8_t* dstptr = dst.ptr(y);
+        // Coordinates of one row segment; absolute planar maps are returned without copying.
+        const auto coordinates = [&](int y, int x, int blocksize, float* xbuf, float* ybuf) {
             float M_x = float(y)*M(0, 1) + M(0, 2);
             float M_y = float(y)*M(1, 1) + M(1, 2);
             float M_z = float(y)*M(2, 1) + M(2, 2);
@@ -201,54 +210,177 @@ static bool genericWarp(const Mat& src, const Mat& M_, const Mat& mapx, const Ma
             const float* xfptr = planarmap ? mapx.ptr<float>(y) : nullptr;
             const float* yfptr = planarmap ? mapy.ptr<float>(y) : nullptr;
             float y0 = relativeMap ? float(y) : 0.f;
+            const float* xs = xbuf;
+            const float* ys = ybuf;
 
-            for (int x = 0; x < dstcols; x += BLOCK_SIZE) {
-                int blocksize = std::min(BLOCK_SIZE, dstcols - x);
-                if (warpAffine) {
-                    for (int dx = 0; dx < blocksize; dx++) {
-                        float xf = float(x + dx);
-                        xbuf[dx] = M_x + M_xx*xf;
-                        ybuf[dx] = M_y + M_yx*xf;
-                    }
-                } else if (warpPerspective) {
-                    for (int dx = 0; dx < blocksize; dx++) {
-                        double xf = double(x + dx);
-                        double invz = 1./(M_z + M_zx*xf);
-                        xbuf[dx] = float((M_x + M_xx*xf)*invz);
-                        ybuf[dx] = float((M_y + M_yx*xf)*invz);
-                    }
-                } else if (fixedmap) {
-                    for (int dx = 0; dx < blocksize; dx++) {
-                        Vec2s xy = xysptr[x + dx];
-                        ushort idx = idxptr[x + dx];
-                        float xf = float(xy[0]) + (idx & 31)*FIXPT_SCALE + (x + dx)*relscale;
-                        float yf = float(xy[1]) + ((idx >> 5) & 31)*FIXPT_SCALE + y0;
-                        xbuf[dx] = xf;
-                        ybuf[dx] = yf;
-                    }
-                } else if (interleavedmap) {
-                    for (int dx = 0; dx < blocksize; dx++) {
-                        Vec2f xy = xyfptr[x + dx];
-                        float xf = xy[0] + (x + dx)*relscale;
-                        float yf = xy[1] + y0;
-                        xbuf[dx] = xf;
-                        ybuf[dx] = yf;
-                    }
-                } else if (relativeMap) {
-                    for (int dx = 0; dx < blocksize; dx++) {
-                        float xf = xfptr[x + dx] + (x + dx)*relscale;
-                        float yf = yfptr[x + dx] + y0;
-                        xbuf[dx] = xf;
-                        ybuf[dx] = yf;
-                    }
-                } else {
-                    // planar absolute map — just use it as-is without copying
-                    xbufptr = xfptr + x;
-                    ybufptr = yfptr + x;
+            if (warpAffine) {
+                for (int dx = 0; dx < blocksize; dx++) {
+                    float xf = float(x + dx);
+                    xbuf[dx] = M_x + M_xx*xf;
+                    ybuf[dx] = M_y + M_yx*xf;
                 }
+            } else if (warpPerspective) {
+                for (int dx = 0; dx < blocksize; dx++) {
+                    double xf = double(x + dx);
+                    double invz = 1./(M_z + M_zx*xf);
+                    xbuf[dx] = float((M_x + M_xx*xf)*invz);
+                    ybuf[dx] = float((M_y + M_yx*xf)*invz);
+                }
+            } else if (fixedmap) {
+                for (int dx = 0; dx < blocksize; dx++) {
+                    Vec2s xy = xysptr[x + dx];
+                    ushort idx = idxptr[x + dx];
+                    float xf = float(xy[0]) + (idx & 31)*FIXPT_SCALE + (x + dx)*relscale;
+                    float yf = float(xy[1]) + ((idx >> 5) & 31)*FIXPT_SCALE + y0;
+                    xbuf[dx] = xf;
+                    ybuf[dx] = yf;
+                }
+            } else if (interleavedmap) {
+                for (int dx = 0; dx < blocksize; dx++) {
+                    Vec2f xy = xyfptr[x + dx];
+                    float xf = xy[0] + (x + dx)*relscale;
+                    float yf = xy[1] + y0;
+                    xbuf[dx] = xf;
+                    ybuf[dx] = yf;
+                }
+            } else if (relativeMap) {
+                for (int dx = 0; dx < blocksize; dx++) {
+                    float xf = xfptr[x + dx] + (x + dx)*relscale;
+                    float yf = yfptr[x + dx] + y0;
+                    xbuf[dx] = xf;
+                    ybuf[dx] = yf;
+                }
+            } else {
+                // planar absolute map — just use it as-is without copying
+                xs = xfptr + x;
+                ys = yfptr + x;
+            }
+            return std::make_pair(xs, ys);
+        };
 
-                func(xbufptr, ybufptr, blocksize, srcdata, srcstep, srcsize,
-                     dstptr + x*bpp, fparams, borderType, borderValBuf, channels);
+        if (!floatFunc) {
+            float xbuf[BLOCK_SIZE], ybuf[BLOCK_SIZE];
+            for (int y = range.start; y < range.end; y++) {
+                uint8_t* dstptr = dst.ptr(y);
+                for (int x = 0; x < dstcols; x += BLOCK_SIZE) {
+                    int blocksize = std::min(BLOCK_SIZE, dstcols - x);
+                    const auto xy = coordinates(y, x, blocksize, xbuf, ybuf);
+                    func(xy.first, xy.second, blocksize, srcdata, srcstep, srcsize,
+                         dstptr + x*bpp, fparams, borderType, borderValBuf, channels);
+                }
+            }
+            return;
+        }
+
+        // With a constant or replicated border a rectangle clipped at the image edges gives the same taps
+        // outside it as the whole image; the other borders need footprints inside the image.
+        const bool clipped = borderType == BORDER_CONSTANT || borderType == BORDER_REPLICATE;
+        const float reach = float(1 << 20);
+        const float xbegin = clipped ? -reach : 1.f, xend = clipped ? reach : float(srcsize.width - 2);
+        const float ybegin = clipped ? -reach : 1.f, yend = clipped ? reach : float(srcsize.height - 2);
+        AutoBuffer<float, 64> fill(channels);
+        for (int c = 0; c < channels; c++)
+            fill[c] = float(reinterpret_cast<const hfloat*>(borderValBuf)[c]);
+
+        const int maxSamples = 2*TILE_WIDTH*TILE_HEIGHT;
+        AutoBuffer<float> scratch(size_t(maxSamples + TILE_WIDTH)*channels);
+        float* line = scratch.data() + size_t(maxSamples)*channels;
+        AutoBuffer<float> coords(size_t(2)*TILE_WIDTH*TILE_HEIGHT);
+        const float* xrows[TILE_HEIGHT];
+        const float* yrows[TILE_HEIGHT];
+        for (int tile = range.start; tile < range.end; tile++) {
+            const int x = tile % tilesX*TILE_WIDTH, y0 = tile/tilesX*TILE_HEIGHT;
+            const int rows = std::min(TILE_HEIGHT, dst.rows - y0);
+            const int width = std::min(TILE_WIDTH, dstcols - x);
+            float left = FLT_MAX, right = -FLT_MAX, top = FLT_MAX, bottom = -FLT_MAX;
+            bool usable[TILE_HEIGHT];
+            bool any = false;
+            for (int r = 0; r < rows; r++) {
+                float* xbuf = coords.data() + size_t(2*r)*TILE_WIDTH;
+                const auto xy = coordinates(y0 + r, x, width, xbuf, xbuf + TILE_WIDTH);
+                xrows[r] = xy.first;
+                yrows[r] = xy.second;
+                float rowLeft = FLT_MAX, rowRight = -FLT_MAX, rowTop = FLT_MAX, rowBottom = -FLT_MAX;
+                bool rowUsable = true;
+                int i = 0;
+#if CV_SIMD128
+                v_float32x4 vleft = v_setall_f32(FLT_MAX), vright = v_setall_f32(-FLT_MAX);
+                v_float32x4 vtop = v_setall_f32(FLT_MAX), vbottom = v_setall_f32(-FLT_MAX);
+                const v_float32x4 x0 = v_setall_f32(xbegin), x1 = v_setall_f32(xend);
+                const v_float32x4 y0v = v_setall_f32(ybegin), y1 = v_setall_f32(yend);
+                v_float32x4 mask = v_ge(x0, x0);
+                for (; i <= width - 4; i += 4) {
+                    const v_float32x4 sx = v_load(xy.first + i), sy = v_load(xy.second + i);
+                    mask = v_and(mask, v_and(v_and(v_ge(sx, x0), v_lt(sx, x1)),
+                                             v_and(v_ge(sy, y0v), v_lt(sy, y1))));
+                    vleft = v_min(vleft, sx);
+                    vright = v_max(vright, sx);
+                    vtop = v_min(vtop, sy);
+                    vbottom = v_max(vbottom, sy);
+                }
+                rowUsable = v_check_all(mask);
+                rowLeft = v_reduce_min(vleft);
+                rowRight = v_reduce_max(vright);
+                rowTop = v_reduce_min(vtop);
+                rowBottom = v_reduce_max(vbottom);
+#endif
+                for (; i < width; i++) {
+                    const float sx = xy.first[i], sy = xy.second[i];
+                    // False for NaN, so such tiles take the border-aware kernel.
+                    rowUsable &= (sx >= xbegin) & (sx < xend) & (sy >= ybegin) & (sy < yend);
+                    rowLeft = std::min(rowLeft, sx);
+                    rowRight = std::max(rowRight, sx);
+                    rowTop = std::min(rowTop, sy);
+                    rowBottom = std::max(rowBottom, sy);
+                }
+                usable[r] = rowUsable;
+                if (rowUsable) {
+                    any = true;
+                    left = std::min(left, rowLeft);
+                    right = std::max(right, rowRight);
+                    top = std::min(top, rowTop);
+                    bottom = std::max(bottom, rowBottom);
+                }
+            }
+            Rect footprint;
+            if (any) {
+                const int fx = std::max(0, std::min(cvFloor(left) - 1, srcsize.width - 4));
+                const int fy = std::max(0, std::min(cvFloor(top) - 1, srcsize.height - 4));
+                const int fx1 = std::min(srcsize.width, std::max(cvFloor(right) + 3, fx + 4));
+                const int fy1 = std::min(srcsize.height, std::max(cvFloor(bottom) + 3, fy + 4));
+                footprint = Rect(fx, fy, fx1 - fx, fy1 - fy);
+            }
+            // A sparse footprint would convert more samples than the taps read.
+            const bool converted = any && footprint.area() <= maxSamples;
+            Mat wide;
+            if (converted) {
+                wide = Mat(footprint.size(), CV_32FC(channels), scratch.data());
+                src(footprint).convertTo(wide, CV_32F);
+            }
+            for (int r = 0; r < rows; r++) {
+                float* xbuf = coords.data() + size_t(2*r)*TILE_WIDTH;
+                float* ybuf = xbuf + TILE_WIDTH;
+                if (!converted || !usable[r]) {
+                    func(xrows[r], yrows[r], width, srcdata, srcstep, srcsize,
+                         dst.ptr(y0 + r) + x*bpp, fparams, borderType, borderValBuf, channels);
+                    continue;
+                }
+                for (int i = 0; i < width; i++) {
+                    // Subtracting a smaller integer from a float is exact, so the fractions do not change.
+                    xbuf[i] = xrows[r][i] - float(footprint.x);
+                    ybuf[i] = yrows[r][i] - float(footprint.y);
+                }
+                floatFunc(xbuf, ybuf, width, wide.data, wide.step, wide.size(), line, fparams,
+                          borderType, fill.data(), channels);
+                hfloat* out = reinterpret_cast<hfloat*>(dst.ptr(y0 + r) + x*bpp);
+                const int samples = width*channels;
+                int i = 0;
+#if CV_SIMD128
+                for (; i <= samples - 4; i += 4)
+                    v_pack_store(out + i, v_load(line + i));
+#endif
+                for (; i < samples; i++)
+                    out[i] = hfloat(line[i]);
             }
         }
     });

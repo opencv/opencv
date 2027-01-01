@@ -2892,10 +2892,10 @@ TEST_P(Imgproc_WarpThreadCount, same_result_for_any_number_of_threads)
 }
 
 INSTANTIATE_TEST_CASE_P(/**/, Imgproc_WarpThreadCount, testing::Combine(
-    testing::Values(CV_8UC(5), CV_16UC(7), CV_32FC(5), CV_8UC2),
+    testing::Values(CV_8UC(5), CV_16UC(7), CV_32FC(5), CV_8UC2, CV_16FC(5)),
     testing::Values(13, 64, 256, 600),
     testing::Values((int)WARP_OP_REMAP, (int)WARP_OP_AFFINE, (int)WARP_OP_PERSPECTIVE),
-    testing::Values((int)INTER_NEAREST, (int)INTER_LINEAR)));
+    testing::Values((int)INTER_NEAREST, (int)INTER_LINEAR, (int)INTER_CUBIC)));
 
 
 typedef testing::TestWithParam<tuple<int, int, int>> Imgproc_WarpHalfCubic;
@@ -2938,6 +2938,71 @@ INSTANTIATE_TEST_CASE_P(ImgProc, Imgproc_WarpHalfCubic, testing::Combine(
     testing::Values(BORDER_CONSTANT, BORDER_REPLICATE, BORDER_REFLECT, BORDER_REFLECT_101,
                     BORDER_WRAP, BORDER_TRANSPARENT),
     testing::Values(1, 3, 19)));
+
+typedef testing::TestWithParam<tuple<int, int, int>> Imgproc_WarpHalfCubicTiles;
+
+// Many-channel destinations spanning several traversal tiles and crossing every source edge.
+TEST_P(Imgproc_WarpHalfCubicTiles, matches_float32)
+{
+    const int channels = get<0>(GetParam());
+    const int border = get<1>(GetParam());
+    const int operation = get<2>(GetParam());
+    RNG& rng = theRNG();
+    Mat wide(150, 200, CV_32FC(channels)), src, reference;
+    rng.fill(wide, RNG::UNIFORM, 0., 1.);
+    wide.convertTo(src, CV_16F);
+    src.convertTo(reference, CV_32F);
+    const Size size(260, 205);
+    const Matx23d affine(0.95, -0.3, 20, 0.3, 0.95, -30);
+    const Matx33d perspective(0.95, -0.3, 20, 0.3, 0.95, -30, 1e-4, -2e-4, 1);
+    Mat mapx(size, CV_32F), mapy(size, CV_32F);
+    for (int y = 0; y < size.height; y++)
+    {
+        for (int x = 0; x < size.width; x++)
+        {
+            mapx.at<float>(y, x) = static_cast<float>(affine(0, 0)*x + affine(0, 1)*y + affine(0, 2));
+            mapy.at<float>(y, x) = static_cast<float>(affine(1, 0)*x + affine(1, 1)*y + affine(1, 2));
+        }
+    }
+    const float special[] = {std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(),
+                             -std::numeric_limits<float>::infinity(), 3e6f, -3e6f, 1e30f, 1000.f, -1000.f};
+    for (int i = 0; i < static_cast<int>(sizeof(special)/sizeof(special[0])); i++)
+    {
+        mapx.at<float>(20 + i, 30 + 20*i) = special[i];
+        mapy.at<float>(90 + i, 25 + 20*i) = special[i];
+    }
+
+    Mat background(size, reference.type());
+    rng.fill(background, RNG::UNIFORM, 0., 1.);
+    const Scalar fill(0.25, 0.5, 0.75, 1.);
+    Mat fixedMap, fractions;
+    convertMaps(mapx, mapy, fixedMap, fractions, CV_16SC2);
+    const auto warp = [&](const Mat& from, Mat& to) {
+        if (operation == 0)
+            remap(from, to, mapx, mapy, INTER_CUBIC, border, fill);
+        else if (operation == 3)
+            remap(from, to, fixedMap, fractions, INTER_CUBIC, border, fill);
+        else if (operation == 1)
+            warpAffine(from, to, affine, size, INTER_CUBIC | WARP_INVERSE_MAP, border, fill);
+        else
+            warpPerspective(from, to, perspective, size, INTER_CUBIC | WARP_INVERSE_MAP, border, fill);
+    };
+    Mat expected, actual;
+    Mat padded(size.height + 2, size.width + 3, src.type(), Scalar::all(0));
+    Mat half = padded(Rect(1, 1, size.width, size.height));
+    background.convertTo(half, CV_16F);
+    half.convertTo(expected, CV_32F);
+    warp(reference, expected);
+    warp(src, half);
+    half.convertTo(actual, CV_32F);
+    EXPECT_LE(cvtest::norm(actual, expected, NORM_INF), 1e-3);
+}
+
+INSTANTIATE_TEST_CASE_P(ImgProc, Imgproc_WarpHalfCubicTiles, testing::Combine(
+    testing::Values(5, 20),
+    testing::Values(BORDER_CONSTANT, BORDER_REPLICATE, BORDER_REFLECT, BORDER_REFLECT_101,
+                    BORDER_WRAP, BORDER_TRANSPARENT),
+    testing::Values(0, 1, 2, 3)));
 
 
 typedef testing::TestWithParam<tuple<int, int, int>> Imgproc_WarpHalfLinear;
