@@ -183,6 +183,14 @@ static bool genericWarp(const Mat& src, const Mat& M_, const Mat& mapx, const Ma
                     xbuf[dx] = M_x + M_xx*xf;
                     ybuf[dx] = M_y + M_yx*xf;
                 }
+            } else if (warpPerspective && interpolation == INTER_LINEAR) {
+                // float32 coordinates, like the other linear kernels; the division vectorizes twice as wide.
+                for (int dx = 0; dx < blocksize; dx++) {
+                    float xf = float(x + dx);
+                    float invz = 1.f/(M_z + M_zx*xf);
+                    xbuf[dx] = (M_x + M_xx*xf)*invz;
+                    ybuf[dx] = (M_y + M_yx*xf)*invz;
+                }
             } else if (warpPerspective) {
                 for (int dx = 0; dx < blocksize; dx++) {
                     double xf = double(x + dx);
