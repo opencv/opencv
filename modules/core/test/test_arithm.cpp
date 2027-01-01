@@ -5725,6 +5725,21 @@ INSTANTIATE_TEST_CASE_P(OtherOps, Core_BinaryRow,
                                      std::make_tuple((int)BINARY_ROW_AND, 1.0)),
                      testing::Bool()));
 
+// Rows between two and four native vectors, for every lane size.
+INSTANTIATE_TEST_CASE_P(Widths, Core_BinaryRow,
+    testing::Combine(testing::Values(CV_8U, CV_16S, CV_16F, CV_32S, CV_32F), testing::Values(1, 3),
+                     testing::Values(Size(13, 64), Size(21, 64), Size(45, 64), Size(97, 64)),
+                     testing::Values(false), testing::Bool(), testing::Bool(),
+                     testing::Values(std::make_tuple((int)BINARY_ROW_MUL, 1.0),
+                                     std::make_tuple((int)BINARY_ROW_DIV, -0.75),
+                                     std::make_tuple((int)BINARY_ROW_SUB, 1.0),
+                                     std::make_tuple((int)BINARY_ROW_ADD, 1.0),
+                                     std::make_tuple((int)BINARY_ROW_MIN, 1.0),
+                                     std::make_tuple((int)BINARY_ROW_MAX, 1.0),
+                                     std::make_tuple((int)BINARY_ROW_ABSDIFF, 1.0),
+                                     std::make_tuple((int)BINARY_ROW_AND, 1.0)),
+                     testing::Values(true)));
+
 using Core_MultiplyHalfRow = testing::TestWithParam<std::tuple<int, bool, bool, double>>;
 
 TEST_P(Core_MultiplyHalfRow, bitExact)

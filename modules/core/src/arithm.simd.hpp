@@ -1012,9 +1012,11 @@ static int vecBinaryKernel(const void* src0_, size_t s0y, size_t s0x,
     [[maybe_unused]] Wvec vscalar;
     vx_setall_as(&scalar, vscalar);
     constexpr int SCBUF_SIZE = 4096 / sizeof(Wlane);
-    // Rows this wide already run whole native vectors per row. Widened storage (8/16-bit, FP16) needs
-    // two further expansion steps per vector, so it keeps the compact path up to twice as wide.
-    const int COMPACT_ROW_LANES = (sizeof(T) < sizeof(Wlane) ? 4 : 2) * VTraits<Wvec1>::vlanes();
+    // The per-row loop below advances by four vectors and leaves narrower rows to its scalar tail.
+    // Beyond 128 bits the compiler vectorizes the tail of the plain lane ops well enough from two vectors on.
+    constexpr bool plainLaneOp = std::is_same_v<Op, EwAnd> || std::is_same_v<Op, EwOr> || std::is_same_v<Op, EwXor> ||
+        (std::is_same_v<T, float> && (std::is_same_v<Op, EwAdd> || std::is_same_v<Op, EwSub>));
+    const int COMPACT_ROW_LANES = (plainLaneOp && VTraits<v_uint8>::vlanes() > 16 ? 2 : 4) * VTraits<Wvec1>::vlanes();
     if (height > 1 && width <= 4 &&
         ((s0y == 0 && s1y == width*s1x) ||
          (s1y == 0 && s0y == width*s0x)) &&
