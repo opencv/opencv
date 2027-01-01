@@ -338,13 +338,23 @@ bool MatShape::hasSymbols() const
 int MatShape::channels() const
 {
     CV_Assert(layout == DATA_LAYOUT_BLOCK || layout == DATA_LAYOUT_NCHW || layout == DATA_LAYOUT_NHWC);
-    return layout == DATA_LAYOUT_BLOCK ? C : p[layout == DATA_LAYOUT_NCHW ? 1 : dims-1];
+    if (layout == DATA_LAYOUT_BLOCK)
+        return C;
+    CV_CheckGE(dims, 2, "MatShape::channels: shape must have at least 2 dimensions");
+    CV_CheckLE(dims, (int)MAX_DIMS, "MatShape::channels: shape rank exceeds MAX_DIMS");
+    return p[layout == DATA_LAYOUT_NCHW ? 1 : dims-1];
 }
 
 MatShape MatShape::toLayout(DataLayout newLayout, int C0) const
 {
     CV_Assert(layout == DATA_LAYOUT_BLOCK || layout == DATA_LAYOUT_NCHW || layout == DATA_LAYOUT_NHWC);
     CV_Assert(newLayout == DATA_LAYOUT_BLOCK || newLayout == DATA_LAYOUT_NCHW || newLayout == DATA_LAYOUT_NHWC);
+
+    const int minDims = layout == DATA_LAYOUT_BLOCK ? 3 : 2;
+    CV_CheckGE(dims, minDims, "MatShape::toLayout: shape has too few dimensions for its layout");
+    const int maxDims = (newLayout == DATA_LAYOUT_BLOCK && layout != DATA_LAYOUT_BLOCK)
+                        ? (int)MAX_DIMS - 1 : (int)MAX_DIMS;
+    CV_CheckLE(dims, maxDims, "MatShape::toLayout: shape exceeds maximum supported rank");
 
     MatShape newsize = *this;
     newsize.layout = newLayout;
@@ -353,6 +363,7 @@ MatShape MatShape::toLayout(DataLayout newLayout, int C0) const
         // any => BLOCK
         CV_Assert_N(C0 > 1, (C0 & (C0-1)) == 0);
         int Corig = channels();
+        CV_CheckGE(Corig, 0, "MatShape::toLayout: channel count must be non-negative");
         newsize.C = Corig;
 
         if (layout == DATA_LAYOUT_NHWC) {
@@ -362,7 +373,7 @@ MatShape MatShape::toLayout(DataLayout newLayout, int C0) const
         }
 
         newsize.dims += layout != DATA_LAYOUT_BLOCK;
-        newsize.p[1] = (Corig + C0 - 1)/C0;
+        newsize.p[1] = (int)(((int64)Corig + C0 - 1) / C0);
         newsize.p[newsize.dims-1] = C0;
     } else if (layout == DATA_LAYOUT_BLOCK) {
         // BLOCK => any (except for BLOCK, which is handled above)
@@ -374,6 +385,7 @@ MatShape MatShape::toLayout(DataLayout newLayout, int C0) const
         }
         newsize.p[newLayout == DATA_LAYOUT_NCHW ? 1 : dims-2] = C;
         newsize.dims--;
+        newsize.p[newsize.dims] = 0;
     } else {
         CV_Assert_N(C0 <= 1);
 
