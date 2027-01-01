@@ -197,9 +197,9 @@ void integrateColorTsdfVolumeUnit(const VolumeSettings& settings, const Matx44f&
                         ColorType& b = voxel.b;
 
                         // update RGB
-                        r = (ColorType)((float)(r * weight) + (colorRGB[0])) / (weight + 1);
-                        g = (ColorType)((float)(g * weight) + (colorRGB[1])) / (weight + 1);
-                        b = (ColorType)((float)(b * weight) + (colorRGB[2])) / (weight + 1);
+                        r = saturate_cast<ColorType>(((float)r * weight + colorRGB[0]) / (weight + 1));
+                        g = saturate_cast<ColorType>(((float)g * weight + colorRGB[1]) / (weight + 1));
+                        b = saturate_cast<ColorType>(((float)b * weight + colorRGB[2]) / (weight + 1));
                         colorFix(r, g, b);
                         // update TSDF
                         value = floatToTsdf((tsdfToFloat(value) * weight + tsdfToFloat(tsdf)) / (weight + 1));
@@ -300,12 +300,10 @@ void integrateColorTsdfVolumeUnit(const VolumeSettings& settings, const Matx44f&
                         ColorType& g = voxel.g;
                         ColorType& b = voxel.b;
                         // update RGB
-                        if (weight < 1)
-                        {
-                            r = (ColorType)((float)(r * weight) + (colorRGB[0])) / (weight + 1);
-                            g = (ColorType)((float)(g * weight) + (colorRGB[1])) / (weight + 1);
-                            b = (ColorType)((float)(b * weight) + (colorRGB[2])) / (weight + 1);
-                        }
+                        r = saturate_cast<ColorType>(((float)r * weight + colorRGB[0]) / (weight + 1));
+                        g = saturate_cast<ColorType>(((float)g * weight + colorRGB[1]) / (weight + 1));
+                        b = saturate_cast<ColorType>(((float)b * weight + colorRGB[2]) / (weight + 1));
+                        colorFix(r, g, b);
 
                         // update TSDF
                         value = floatToTsdf((tsdfToFloat(value) * weight + tsdfToFloat(tsdf)) / (weight + 1));
@@ -1114,7 +1112,7 @@ inline void coord(
                         normals.push_back(toPtype(pose.rotation() *
                             getNormalColorVoxel(volume, volDims, neighbourCoords, volResolution, p * voxelSizeInv)));
                     if (needColors)
-                        colors.push_back(toPtype(pose.rotation() *
+                        colors.push_back(toPtype(
                             getColorVoxel(volume, volDims, neighbourCoords, volResolution, p * voxelSizeInv)));
                 }
             }
