@@ -2063,5 +2063,159 @@ INSTANTIATE_TEST_CASE_P(/**/, Imgproc_WarpThreadCount, testing::Combine(
     testing::Values((int)WARP_OP_REMAP, (int)WARP_OP_AFFINE, (int)WARP_OP_PERSPECTIVE),
     testing::Values((int)INTER_NEAREST, (int)INTER_LINEAR)));
 
+// the SHIFT ones keep a destination row on one source row, with a source of one row or column too
+enum { PARITY_AFFINE, PARITY_PERSPECTIVE, PARITY_REMAP, PARITY_REMAP_INTERLEAVED, PARITY_REMAP_RELATIVE, PARITY_REMAP_NONFINITE,
+       PARITY_AFFINE_SHIFT, PARITY_REMAP_SHIFT, PARITY_REMAP_SHIFT_ROW, PARITY_REMAP_SHIFT_COLUMN };
+
+typedef testing::TestWithParam<tuple<perf::MatDepth, int, int, int>> Imgproc_WarpLinear_ChannelParity;
+
+// A channel must get the same value whatever the channel count of the image.
+TEST_P(Imgproc_WarpLinear_ChannelParity, matches_3_channels)
+{
+    const int depth = get<0>(GetParam()), cn = get<1>(GetParam());
+    const int transform = get<2>(GetParam()), borderType = get<3>(GetParam());
+    // wide images are larger than the tiles of the generic kernel
+    const bool wide = cn >= 64;
+    Size ssize = wide ? Size(171, 139) : Size(83, 67);
+    const Size dsize = wide ? Size(165, 133) : Size(79, 41);
+    if (transform == PARITY_REMAP_SHIFT_ROW)
+        ssize.height = 1;
+    if (transform == PARITY_REMAP_SHIFT_COLUMN)
+        ssize.width = 1;
+    if (depth == CV_32F && cn >= 32 && (ssize.height == 1 || ssize.width == 1))
+        throw SkipTestException("wide float pixels from one row or column take the generic path");
+    const bool shift = transform >= PARITY_AFFINE_SHIFT;
+    const double borderValue[] = {10, 20, 30, 40};
+
+    Mat map1(dsize, CV_32FC1), map2(dsize, CV_32FC1);
+    for (int y = 0; y < dsize.height; y++)
+    {
+        for (int x = 0; x < dsize.width; x++)
+        {
+            const bool relative = transform == PARITY_REMAP_RELATIVE;
+            map1.at<float>(y, x) = shift ? x - 2.3f : 0.93f*x + 0.12f*y - 20.3f - (relative ? x : 0);
+            // one source row or column: the points stay on it, so that some taps are inside
+            map2.at<float>(y, x) = transform == PARITY_REMAP_SHIFT_ROW ? 0.3f
+                                 : shift ? y - 1.7f : -0.08f*x + 1.07f*y - 12.1f - (relative ? y : 0);
+            if (transform == PARITY_REMAP_SHIFT_COLUMN)
+                map1.at<float>(y, x) = 0.3f;
+        }
+    }
+    if (transform == PARITY_REMAP_NONFINITE)
+    {
+        const float bad[] = {std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(),
+                             -std::numeric_limits<float>::infinity(), 1e10f, -1e10f};
+        for (int i = 0; i < (int)map1.total(); i += 7)
+        {
+            float value = bad[i % 5];
+#if !(defined(__x86_64__) || defined(_M_X64))
+            // the conversion to int saturates, and the 1, 3 and 4 channel kernels overflow on
+            // INT_MAX + 1 with these borders: a wrong value or a crash in the reference
+            if (borderType == BORDER_REFLECT || borderType == BORDER_REFLECT_101 || borderType == BORDER_WRAP)
+                value = value > 0 ? -value : value;
+#endif
+            (i % 2 ? map1 : map2).at<float>(i) = value;
+        }
+    }
+    Mat interleaved;
+    merge(std::vector<Mat>{map1, map2}, interleaved);
+
+    auto warp = [&](const Mat& src, Mat& dst, const Scalar& border) {
+        const Matx23d affine(0.93, 0.12, -20.3, -0.08, 1.07, -12.1);
+        const Matx33d perspective(0.93, 0.12, -20.3, -0.08, 1.07, -12.1, 1e-3, -5e-4, 1);
+        if (transform == PARITY_AFFINE || transform == PARITY_AFFINE_SHIFT)
+            warpAffine(src, dst, shift ? Matx23d(1, 0, -2.3, 0, 1, -1.7) : affine, dsize,
+                       INTER_LINEAR | WARP_INVERSE_MAP, borderType, border);
+        else if (transform == PARITY_PERSPECTIVE)
+            warpPerspective(src, dst, perspective, dsize, INTER_LINEAR | WARP_INVERSE_MAP, borderType, border);
+        else if (transform == PARITY_REMAP_INTERLEAVED)
+            remap(src, dst, interleaved, noArray(), INTER_LINEAR, borderType, border);
+        else
+            remap(src, dst, map1, map2,
+                  INTER_LINEAR | (transform == PARITY_REMAP_RELATIVE ? (int)WARP_RELATIVE_MAP : 0), borderType, border);
+    };
+
+    RNG& rng = theRNG();
+    std::vector<Mat> planes(cn), backgrounds(cn);
+    for (int c = 0; c < cn; c++)
+    {
+        planes[c].create(ssize, depth);
+        backgrounds[c].create(dsize, depth);
+        rng.fill(planes[c], RNG::UNIFORM, 0, 256);
+        rng.fill(backgrounds[c], RNG::UNIFORM, 0, 256);
+    }
+
+    // Submatrices check that the row step is respected.
+    Mat bigSrc(ssize.height + 2, ssize.width + 3, CV_MAKETYPE(depth, cn));
+    Mat bigDst(dsize.height + 2, dsize.width + 3, CV_MAKETYPE(depth, cn));
+    Mat src = bigSrc(Rect(Point(1, 1), ssize)), dst = bigDst(Rect(Point(1, 1), dsize));
+    merge(planes, src);
+    merge(backgrounds, dst);
+
+    // these HALs take over some warps and round integer types differently by one
+    const std::string info = getBuildInformation();
+    const size_t hal = info.find("Custom HAL:");
+    const std::string hals = hal == std::string::npos ? "" : info.substr(hal, info.find('\n', hal) - hal);
+    const bool warpHAL = hals.find("KleidiCV") != std::string::npos || hals.find("fastcv") != std::string::npos ||
+                         hals.find("ndsrvp") != std::string::npos;
+    // NaN and huge coordinates: the HALs that take over the 3 channel reference treat them
+    // their own way. Its BORDER_REPLICATE returns the edge pixel for them on x86, where the
+    // conversion to int does not saturate
+    if (transform == PARITY_REMAP_NONFINITE)
+    {
+        if (warpHAL)
+            throw SkipTestException("the reference comes from a HAL");
+#if !(defined(__x86_64__) || defined(_M_X64))
+        if (borderType == BORDER_REPLICATE)
+            throw SkipTestException("no reference for non-finite coordinates");
+#endif
+    }
+    const double tolerance = warpHAL && depth != CV_32F ? 1 : 0;
+
+    const bool useIPP = cv::ipp::useIPP();
+    cv::ipp::setUseIPP(false);
+
+    // borderValue repeats every four channels
+    warp(src, dst, Scalar(borderValue[0], borderValue[1], borderValue[2], borderValue[3]));
+
+    for (int c = 0; c < cn; c++)
+    {
+        Mat src3, expected3, expected, actual;
+        merge(std::vector<Mat>(3, planes[c]), src3);
+        merge(std::vector<Mat>(3, backgrounds[c]), expected3);
+        warp(src3, expected3, Scalar::all(borderValue[c & 3]));
+        extractChannel(expected3, expected, 0);
+        extractChannel(dst, actual, c);
+        if (depth == CV_32F)
+        {
+            patchNaNs(expected, -1);
+            patchNaNs(actual, -1);
+        }
+        EXPECT_LE(cvtest::norm(actual, expected, NORM_INF), tolerance) << "channel " << c;
+    }
+    cv::ipp::setUseIPP(useIPP);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Imgproc_WarpLinear_ChannelParity, testing::Combine(
+    testing::Values(CV_8U, CV_16U, CV_32F),
+    testing::Values(2, 4, 5, 9, 12, 17, 27, 33, 40),
+    testing::Values((int)PARITY_AFFINE, (int)PARITY_PERSPECTIVE, (int)PARITY_REMAP,
+                    (int)PARITY_REMAP_INTERLEAVED, (int)PARITY_REMAP_RELATIVE,
+                    (int)PARITY_REMAP_NONFINITE, (int)PARITY_AFFINE_SHIFT, (int)PARITY_REMAP_SHIFT,
+                    (int)PARITY_REMAP_SHIFT_ROW, (int)PARITY_REMAP_SHIFT_COLUMN),
+    testing::Values((int)BORDER_CONSTANT, (int)BORDER_REPLICATE, (int)BORDER_REFLECT,
+                    (int)BORDER_REFLECT_101, (int)BORDER_WRAP, (int)BORDER_TRANSPARENT)));
+
+// 64 channels and more take the path of wide pixels also with 8 bits per channel
+INSTANTIATE_TEST_CASE_P(WidePixels, Imgproc_WarpLinear_ChannelParity, testing::Combine(
+    testing::Values(CV_8U, CV_16U, CV_32F),
+    testing::Values(64, CV_CN_MAX),
+    testing::Values((int)PARITY_AFFINE, (int)PARITY_PERSPECTIVE, (int)PARITY_REMAP,
+                    (int)PARITY_REMAP_INTERLEAVED, (int)PARITY_REMAP_RELATIVE,
+                    (int)PARITY_REMAP_NONFINITE, (int)PARITY_AFFINE_SHIFT, (int)PARITY_REMAP_SHIFT,
+                    (int)PARITY_REMAP_SHIFT_ROW, (int)PARITY_REMAP_SHIFT_COLUMN),
+    testing::Values((int)BORDER_CONSTANT, (int)BORDER_REPLICATE, (int)BORDER_REFLECT,
+                    (int)BORDER_REFLECT_101, (int)BORDER_WRAP, (int)BORDER_TRANSPARENT)));
+
 }} // namespace
 /* End of file. */

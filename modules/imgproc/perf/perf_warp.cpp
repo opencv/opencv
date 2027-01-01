@@ -223,6 +223,85 @@ PERF_TEST_P( TestRemap, map1_32fc2,
     SANITY_CHECK_NOTHING();
 }
 
+typedef TestBaseWithParam< tuple<Size, int, MatType> > TestWarpLinearOtherChannels;
+
+PERF_TEST_P(TestWarpLinearOtherChannels, linear,
+            Combine(Values(szVGA, sz1080p),
+                    Values(0, 1, 2), // warpAffine, warpPerspective, remap
+                    Values(CV_8UC2, CV_8UC(5), CV_8UC(9), CV_8UC(16), CV_8UC(33), CV_8UC(64),
+                           CV_16UC2, CV_16UC(5), CV_16UC(9), CV_16UC(16), CV_16UC(33), CV_16UC(64),
+                           CV_32FC2, CV_32FC(5), CV_32FC(9), CV_32FC(16), CV_32FC(33), CV_32FC(64))))
+{
+    const Size size = get<0>(GetParam());
+    const int transform = get<1>(GetParam());
+    const int type = get<2>(GetParam());
+    // source and destination: the widest types of the larger size pass 1 GB
+    const size_t bytes = 2 * (size_t)size.area() * CV_ELEM_SIZE(type);
+    if (bytes > 1000000000)
+        applyTestTag(CV_TEST_TAG_MEMORY_2GB);
+    else if (bytes > (512 << 20))
+        applyTestTag(CV_TEST_TAG_MEMORY_1GB);
+
+    Mat src(size, type), dst(size, type);
+    theRNG().fill(src, RNG::UNIFORM, 0, 256);
+
+    const Matx33d matrix(0.877, 0.2025, -1.5, -0.2025, 0.877, 6.2, 1e-4, -5e-5, 1);
+    const Matx23d affine = matrix.get_minor<2, 3>(0, 0);
+    Mat mapx(size, CV_32FC1), mapy(size, CV_32FC1);
+    for (int y = 0; y < size.height; y++)
+    {
+        for (int x = 0; x < size.width; x++)
+        {
+            mapx.at<float>(y, x) = 0.877f*x + 0.2025f*y - 1.5f;
+            mapy.at<float>(y, x) = -0.2025f*x + 0.877f*y + 6.2f;
+        }
+    }
+    declare.in(src).out(dst);
+
+    TEST_CYCLE()
+    {
+        if (transform == 0)
+            warpAffine(src, dst, affine, size, INTER_LINEAR | WARP_INVERSE_MAP);
+        else if (transform == 1)
+            warpPerspective(src, dst, matrix, size, INTER_LINEAR | WARP_INVERSE_MAP);
+        else
+            remap(src, dst, mapx, mapy, INTER_LINEAR);
+    }
+    SANITY_CHECK_NOTHING();
+}
+
+// A source point next to its destination pixel reads the source in order, and a one row source
+// puts every pixel on the edge.
+CV_ENUM(WarpShiftBorder, BORDER_REPLICATE, BORDER_CONSTANT, BORDER_TRANSPARENT)
+typedef TestBaseWithParam< tuple<Size, bool, WarpShiftBorder, MatType> > TestWarpLinearShift;
+
+PERF_TEST_P(TestWarpLinearShift, remap,
+            Combine(Values(szVGA, sz1080p), testing::Bool(), WarpShiftBorder::all(),
+                    Values(CV_8UC2, CV_16UC2, CV_32FC2, CV_32FC(5), CV_32FC(16))))
+{
+    const Size size = get<0>(GetParam());
+    const bool oneRow = get<1>(GetParam());
+    const int border = get<2>(GetParam());
+    const int type = get<3>(GetParam());
+
+    Mat src(oneRow ? 1 : size.height, size.width, type), dst(size, type);
+    theRNG().fill(src, RNG::UNIFORM, 0, 256);
+    theRNG().fill(dst, RNG::UNIFORM, 0, 256);
+    Mat mapx(size, CV_32FC1), mapy(size, CV_32FC1);
+    for (int y = 0; y < size.height; y++)
+    {
+        for (int x = 0; x < size.width; x++)
+        {
+            mapx.at<float>(y, x) = x + 0.3f;
+            mapy.at<float>(y, x) = (oneRow ? 0 : y) + 0.3f;
+        }
+    }
+    declare.in(src).out(dst);
+
+    TEST_CYCLE() remap(src, dst, mapx, mapy, INTER_LINEAR, border);
+    SANITY_CHECK_NOTHING();
+}
+
 CV_ENUM(BorderModeCubic, BORDER_CONSTANT, BORDER_REPLICATE, BORDER_TRANSPARENT)
 typedef TestBaseWithParam< tuple<Size, BorderModeCubic, MatType> > TestWarpCubic;
 

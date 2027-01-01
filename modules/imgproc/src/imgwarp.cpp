@@ -1222,19 +1222,6 @@ typedef void (*RemapFunc)(const Mat& _src, Mat& _dst, const Mat& _xy,
                           const Mat& _fxy, const void* _wtab,
                           int borderType, const Scalar& _borderValue, const Point& _offset);
 
-// Number of tasks for the row-parallel loop of the warp kernels. Counting pixels only (one task per
-// 65536) leaves a 256x256 image with 5 or more channels on one thread, although a pixel of such an
-// image costs several times as much. An image that already has a task per thread keeps that count;
-// a smaller one with more than 4 channels is split by samples (pixels times channels) into up to two
-// tasks per thread, never below 32768 samples a task. Images with 1 to 4 channels keep the pixel count.
-static double warpStripes(const Mat& dst)
-{
-    const double tasks = dst.total()/(double)(1<<16), threads = getNumThreads();
-    if (tasks >= threads || dst.channels() <= 4)
-        return tasks;
-    return std::max(tasks, std::min(2.*threads, (double)dst.total() * dst.channels() / (double)(1<<15)));
-}
-
 class RemapInvoker :
     public ParallelLoopBody
 {
@@ -1718,7 +1705,12 @@ void cv::remap( InputArray _src, OutputArray _dst,
                     CV_CPU_DISPATCH(remapLinearInvoker_32FC4, ((const float*)src_data, src_step, src_rows, src_cols, (float*)dst_data, dst_step, dst_rows, dst_cols, borderType, borderValue.val, map1_data, map1_step, map2_data, map2_step, hasRelativeFlag), CV_CPU_DISPATCH_MODES_ALL);
                     break;
                 }
-                // no default
+                default: {
+                    if (hasWarpLinearGeneric(src.type(), src_rows, src_cols)) {
+                        CV_CPU_DISPATCH(warpLinearInvoker_generic, (src.type(), src_data, src_step, src_rows, src_cols, dst_data, dst_step, dst_rows, dst_cols, borderType, borderValue.val, nullptr, 0, map1_data, map1_step, map2_data, map2_step, hasRelativeFlag), CV_CPU_DISPATCH_MODES_ALL);
+                    }
+                    break;
+                }
             }
         }
     }
@@ -1823,7 +1815,7 @@ void cv::remap( InputArray _src, OutputArray _dst,
     RemapInvoker invoker(src, dst, m1, m2,
                          borderType, borderValue, planar_input, nnfunc, ifunc,
                          ctab);
-    parallel_for_(Range(0, dst.rows), invoker, warpStripes(dst));
+    parallel_for_(Range(0, dst.rows), invoker, warpStripes(dst.total(), dst.channels()));
 }
 
 
@@ -2504,7 +2496,12 @@ static void warpAffine(int src_type,
                 CV_CPU_DISPATCH(warpAffineLinearInvoker_32FC4, ((const float*)src_data, src_step, src_height, src_width, (float*)dst_data, dst_step, dst_height, dst_width, M, borderType, borderValue), CV_CPU_DISPATCH_MODES_ALL);
                 break;
             }
-            // no default
+            default: {
+                if (hasWarpLinearGeneric(src_type, src_height, src_width)) {
+                    CV_CPU_DISPATCH(warpLinearInvoker_generic, (src_type, src_data, src_step, src_height, src_width, dst_data, dst_step, dst_height, dst_width, borderType, borderValue, M, 2, nullptr, 0, nullptr, 0, false), CV_CPU_DISPATCH_MODES_ALL);
+                }
+                break;
+            }
         }
     }
 
@@ -2524,7 +2521,7 @@ static void warpAffine(int src_type,
     WarpAffineInvoker invoker(src, dst, interpolation, borderType,
                               Scalar(borderValue[0], borderValue[1], borderValue[2], borderValue[3]),
                               adelta, bdelta, M);
-    parallel_for_(range, invoker, warpStripes(dst));
+    parallel_for_(range, invoker, warpStripes(dst.total(), dst.channels()));
 }
 
 CV_DISABLE_UBSAN
@@ -3108,7 +3105,12 @@ static void warpPerspective(int src_type,
                 CV_CPU_DISPATCH(warpPerspectiveLinearInvoker_32FC4, ((const float*)src_data, src_step, src_height, src_width, (float*)dst_data, dst_step, dst_height, dst_width, M, borderType, borderValue), CV_CPU_DISPATCH_MODES_ALL);
                 break;
             }
-            // no default
+            default: {
+                if (hasWarpLinearGeneric(src_type, src_height, src_width)) {
+                    CV_CPU_DISPATCH(warpLinearInvoker_generic, (src_type, src_data, src_step, src_height, src_width, dst_data, dst_step, dst_height, dst_width, borderType, borderValue, M, 3, nullptr, 0, nullptr, 0, false), CV_CPU_DISPATCH_MODES_ALL);
+                }
+                break;
+            }
         }
     }
 
@@ -3117,7 +3119,7 @@ static void warpPerspective(int src_type,
 
     Range range(0, dst.rows);
     WarpPerspectiveInvoker invoker(src, dst, M, interpolation, borderType, Scalar(borderValue[0], borderValue[1], borderValue[2], borderValue[3]));
-    parallel_for_(range, invoker, warpStripes(dst));
+    parallel_for_(range, invoker, warpStripes(dst.total(), dst.channels()));
 }
 
 void warpPerspectiveBlocklineNN(const double *M, short* xy, double X0, double Y0, double W0, int bw)
