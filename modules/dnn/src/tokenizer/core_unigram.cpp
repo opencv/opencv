@@ -284,8 +284,10 @@ std::string CoreUnigram::applyNormalizer(const std::string& text) const {
                 if (strip) {
                     uint32_t parts[3];
                     const size_t count = unicode_strip_accents(cpt, parts);
+                    // StripAccents removes every mark (\p{M}), BertNormalizer only the nonspacing ones
                     for (size_t k = 0; k < count; ++k)
-                        out += unicode_cpt_to_utf8(parts[k]);
+                        if (!unicode_cpt_flags_from_cpt(parts[k]).is_accent_mark)
+                            out += unicode_cpt_to_utf8(parts[k]);
                 } else {
                     out += unicode_cpt_to_utf8(unicode_tolower(cpt));
                 }
