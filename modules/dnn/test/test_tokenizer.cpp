@@ -608,12 +608,20 @@ TEST(Tokenizer_WordPiece, Tokenizer_Bert_StripAccentsKeepsNonMarkDecompositions)
     EXPECT_EQ(tok.encode(devanagari),
               (std::vector<int>{101, 1339, 29877, 29863, 29861, 29878, 102}));
 
-    // Uncovered scripts (Bengali, Tamil, Oriya, Hangul) fall back to one [UNK] (100).
+    // Hangul syllables and two-part vowels decompose into pieces that are in the vocabulary
+    const std::string korean =
+        "\xec\x95\x88\xeb\x85\x95\xed\x95\x98\xec\x84\xb8\xec\x9a\x94";
+    EXPECT_EQ(tok.encode(korean),
+              (std::vector<int>{101, 1463, 30006, 30021, 29992, 30010, 30025, 30005, 30006, 29997,
+                                30009, 29999, 30013, 102}));
+    const std::string bengali = "\xe0\xa6\x95\xe0\xa7\x8b\xe0\xa6\xa8\xe0\xa7\x8b";
+    EXPECT_EQ(tok.encode(bengali), (std::vector<int>{101, 1353, 29917, 29914, 29902, 29917, 29914, 102}));
+
+    // Uncovered words (Bengali, Tamil, Oriya) fall back to one [UNK] (100).
     const std::vector<std::string> unsupported = {
         "\xe0\xa6\xae\xe0\xa7\x8c\xe0\xa6\xb6\xe0\xa6\xb2",
         "\xe0\xae\xa4\xe0\xae\xae\xe0\xae\xbf\xe0\xae\xb4\xe0\xaf\x8d",
         "\xe0\xac\x93\xe0\xac\xa1\xe0\xac\xbc\xe0\xac\xbf\xe0\xac\x86",
-        "\xec\x95\x88\xeb\x85\x95\xed\x95\x98\xec\x84\xb8\xec\x9a\x94",
     };
     for (const std::string& text : unsupported)
         EXPECT_EQ(tok.encode(text), (std::vector<int>{101, 100, 102})) << "text: " << text;
