@@ -669,4 +669,31 @@ TEST(Core_TExpr, select_branch_broadcast_per_row)
         }
 }
 
+typedef testing::TestWithParam<tuple<const char*, MatDepth, int> > Core_TExpr_BroadcastRows;
+
+// The first two operands have a single row each, which is repeated for all rows of the third one.
+// With one column both are single elements.
+TEST_P(Core_TExpr_BroadcastRows, two_single_row_operands)
+{
+    const String expr = get<0>(GetParam());
+    const int depth = get<1>(GetParam()), cols = get<2>(GetParam()), rows = 300;
+    // Other values follow the single row in memory, so a read past its end changes the result.
+    // The third operand is not continuous: otherwise a single column is processed as one row.
+    Mat rowBuf(rows, cols, depth), valBuf(rows, 1, depth), fullBuf(rows, cols + 1, depth);
+    theRNG().fill(rowBuf, RNG::UNIFORM, 0, 50);
+    theRNG().fill(valBuf, RNG::UNIFORM, 0, 50);
+    theRNG().fill(fullBuf, RNG::UNIFORM, 0, 50);
+    Mat row = rowBuf.row(0), val = valBuf.row(0), full = fullBuf.colRange(0, cols), rowFull, valFull;
+    cv::repeat(row, rows, 1, rowFull);
+    cv::repeat(val, rows, cols, valFull);
+
+    EXPECT_EQ(0, cvtest::norm(expr1(expr, { row, val, full }), expr1(expr, { rowFull, valFull, full }), NORM_INF));
+    EXPECT_EQ(0, cvtest::norm(expr1(expr, { val, row, full }), expr1(expr, { valFull, rowFull, full }), NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_TExpr_BroadcastRows, testing::Combine(
+    testing::Values("max(max({0}, {1}), {2})", "{0} + {1} + {2}", "{0} > {1} ? {2} : {0}", "{0} * 2 + {1} * 4 + {2}"),
+    testing::Values(CV_8U, CV_8S, CV_16U, CV_16S, CV_32S, CV_64S, CV_32F),
+    testing::Range(1, 5)));
+
 }} // namespace
