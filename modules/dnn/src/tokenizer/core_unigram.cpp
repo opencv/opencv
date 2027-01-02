@@ -282,10 +282,10 @@ std::string CoreUnigram::applyNormalizer(const std::string& text) const {
             out.reserve(cur.size());
             for (uint32_t cpt : unicode_cpts_from_utf8(cur)) {
                 if (strip) {
-                    // Spacing/enclosing marks are required vowels, not accents.
-                    if (unicode_cpt_flags_from_cpt(cpt).is_accent_mark &&
-                        !unicode_cpt_is_spacing_mark(cpt)) continue;
-                    out += unicode_cpt_to_utf8(unicode_strip_accent_base(cpt));
+                    uint32_t parts[3];
+                    const size_t count = unicode_strip_accents(cpt, parts);
+                    for (size_t k = 0; k < count; ++k)
+                        out += unicode_cpt_to_utf8(parts[k]);
                 } else {
                     out += unicode_cpt_to_utf8(unicode_tolower(cpt));
                 }
