@@ -585,6 +585,24 @@ TEST(Imgcodecs_Pam, read_write_without_tupltype)
     }
 }
 
+// A submatrix has gaps between its rows; they must not be written to the file
+TEST(Imgcodecs_Pam, write_submatrix)
+{
+    for (int type : {CV_8UC1, CV_8UC3, CV_8UC4, CV_16UC1})
+    {
+        Mat img(8, 10, type);
+        randu(img, 0, CV_MAT_DEPTH(type) == CV_8U ? 256 : 65536);
+        Mat roi = img(Rect(2, 3, 5, 4));
+
+        std::vector<uchar> buf;
+        ASSERT_TRUE(imencode(".pam", roi, buf)) << typeToString(type);
+        Mat decoded = imdecode(buf, IMREAD_UNCHANGED);
+
+        ASSERT_EQ(type, decoded.type());
+        EXPECT_EQ(0, cvtest::norm(roi, decoded, NORM_INF)) << typeToString(type);
+    }
+}
+
 // Regression test: a 2-channel (GRAYSCALE_ALPHA) PAM decoded as single channel
 // used to overflow the output row in basic_conversion() (3 bytes written per
 // source pixel into a 1-channel row). Verify it decodes safely and correctly.
