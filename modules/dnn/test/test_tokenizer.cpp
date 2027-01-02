@@ -657,6 +657,8 @@ TEST(Tokenizer_Unigram, Tokenizer_Albert_GroundTruth) {
     EXPECT_EQ(tok.encode("Hello world"), (std::vector<int>{2, 10975, 126, 3}));
     EXPECT_EQ(tok.encode("The Quick BROWN Fox"), (std::vector<int>{2, 14, 2231, 886, 2385, 3}));
     EXPECT_EQ(tok.encode("caf\xc3\xa9"), (std::vector<int>{2, 6241, 3}));
+    // StripAccents also removes spacing marks such as the lone Bengali vowel sign U+09BE
+    EXPECT_EQ(tok.encode("\xe0\xa6\x95 \xe0\xa6\xbe"), (std::vector<int>{2, 13, 1, 3}));
     EXPECT_EQ(tok.decode(tok.encode("Hello world")), "hello world");
 }
 
