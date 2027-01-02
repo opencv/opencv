@@ -100,9 +100,9 @@ uint8_t     unicode_utf8_to_byte(const std::string & utf8);
 
 uint32_t unicode_tolower(uint32_t cpt);
 
-// Base (accent-stripped) codepoint for `cpt` (e.g. 'a' for U+00E0 'à'), via
-// unicode_ranges_nfd's precomposed->base entries; returns `cpt` if not found.
-uint32_t unicode_strip_accent_base(uint32_t cpt);
+// Decomposes `cpt` canonically (NFD), drops the nonspacing marks (Mn) and writes what is left
+// to `out`: 'a' for U+00E0, or two vowel parts for Bengali U+09CB. Returns how many were written.
+size_t unicode_strip_accents(uint32_t cpt, uint32_t out[3]);
 
 // True for a spacing (Mc) or enclosing (Me) mark; accent stripping drops only Mn.
 bool unicode_cpt_is_spacing_mark(uint32_t cpt);

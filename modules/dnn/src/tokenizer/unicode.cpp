@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <locale>
+#include <iterator>
 #include <map>
 #include <regex>
 #include <string>
@@ -629,34 +630,59 @@ uint32_t unicode_tolower(uint32_t cpt) {
     return cpt;  // Return the original code point if no lowercase mapping is found
 }
 
-// unicode_ranges_nfd holds only the first decomposition codepoint; the
-// discarded remainder must be combining marks.
-static bool nfd_tail_is_all_marks(uint32_t cpt) {
-    static const std::pair<uint32_t, uint32_t> unsafe[] = {
-        {0x0009CB, 0x0009CC},  // Bengali vowel signs O, AU
-        {0x000B4B, 0x000B4C},  // Oriya vowel signs O, AU
-        {0x000B94, 0x000B94},  // Tamil letter AU
-        {0x000BCA, 0x000BCC},  // Tamil vowel signs O, OO, AU
-        {0x000CC0, 0x000CC0}, {0x000CC7, 0x000CC8}, {0x000CCA, 0x000CCB},  // Kannada
-        {0x000D4A, 0x000D4C},  // Malayalam vowel signs O, OO, AU
-        {0x000DDC, 0x000DDE},  // Sinhala vowel signs
-        {0x001B06, 0x001B06}, {0x001B08, 0x001B08}, {0x001B0A, 0x001B0A},  // Balinese
-        {0x001B0C, 0x001B0C}, {0x001B0E, 0x001B0E}, {0x001B12, 0x001B12},
-        {0x001B3B, 0x001B3B}, {0x001B3D, 0x001B3D}, {0x001B40, 0x001B41},
-        {0x001B43, 0x001B43},
-        {0x00AC00, 0x00D7A3},  // Hangul syllables
-        {0x01134B, 0x01134C},  // Grantha
-        {0x0114BC, 0x0114BC}, {0x0114BE, 0x0114BE},  // Tirhuta
-        {0x0115BA, 0x0115BB},  // Siddham
-        {0x011938, 0x011938},  // Dives Akuru
-        {0x01D15E, 0x01D164}, {0x01D1BB, 0x01D1C0},  // Musical symbols
+struct stripped_decomposition {
+    uint32_t cpt;
+    uint32_t parts[3];  // zero-padded
+};
+
+// unicode_ranges_nfd holds only the first decomposition codepoint. These are the canonical
+// decompositions that keep another codepoint after their nonspacing marks (Mn) are dropped.
+static const stripped_decomposition * find_stripped_decomposition(uint32_t cpt) {
+    static const stripped_decomposition table[] = {  // sorted by cpt
+        // Bengali
+        {0x0009CB, {0x0009C7, 0x0009BE, 0x000000}}, {0x0009CC, {0x0009C7, 0x0009D7, 0x000000}},
+        // Oriya
+        {0x000B4B, {0x000B47, 0x000B3E, 0x000000}}, {0x000B4C, {0x000B47, 0x000B57, 0x000000}},
+        // Tamil
+        {0x000B94, {0x000B92, 0x000BD7, 0x000000}}, {0x000BCA, {0x000BC6, 0x000BBE, 0x000000}},
+        {0x000BCB, {0x000BC7, 0x000BBE, 0x000000}}, {0x000BCC, {0x000BC6, 0x000BD7, 0x000000}},
+        // Kannada
+        {0x000CC0, {0x000CD5, 0x000000, 0x000000}}, {0x000CC7, {0x000CD5, 0x000000, 0x000000}},
+        {0x000CC8, {0x000CD6, 0x000000, 0x000000}}, {0x000CCA, {0x000CC2, 0x000000, 0x000000}},
+        {0x000CCB, {0x000CC2, 0x000CD5, 0x000000}},
+        // Malayalam
+        {0x000D4A, {0x000D46, 0x000D3E, 0x000000}}, {0x000D4B, {0x000D47, 0x000D3E, 0x000000}},
+        {0x000D4C, {0x000D46, 0x000D57, 0x000000}},
+        // Sinhala
+        {0x000DDC, {0x000DD9, 0x000DCF, 0x000000}}, {0x000DDD, {0x000DD9, 0x000DCF, 0x000000}},
+        {0x000DDE, {0x000DD9, 0x000DDF, 0x000000}},
+        // Balinese
+        {0x001B06, {0x001B05, 0x001B35, 0x000000}}, {0x001B08, {0x001B07, 0x001B35, 0x000000}},
+        {0x001B0A, {0x001B09, 0x001B35, 0x000000}}, {0x001B0C, {0x001B0B, 0x001B35, 0x000000}},
+        {0x001B0E, {0x001B0D, 0x001B35, 0x000000}}, {0x001B12, {0x001B11, 0x001B35, 0x000000}},
+        {0x001B3B, {0x001B35, 0x000000, 0x000000}}, {0x001B3D, {0x001B35, 0x000000, 0x000000}},
+        {0x001B40, {0x001B3E, 0x001B35, 0x000000}}, {0x001B41, {0x001B3F, 0x001B35, 0x000000}},
+        {0x001B43, {0x001B35, 0x000000, 0x000000}},
+        // Grantha
+        {0x01134B, {0x011347, 0x01133E, 0x000000}}, {0x01134C, {0x011347, 0x011357, 0x000000}},
+        // Tirhuta
+        {0x0114BC, {0x0114B9, 0x0114B0, 0x000000}}, {0x0114BE, {0x0114B9, 0x0114BD, 0x000000}},
+        // Siddham
+        {0x0115BA, {0x0115B8, 0x0115AF, 0x000000}}, {0x0115BB, {0x0115B9, 0x0115AF, 0x000000}},
+        // Dives Akuru
+        {0x011938, {0x011935, 0x011930, 0x000000}},
+        // Musical symbols
+        {0x01D15E, {0x01D157, 0x01D165, 0x000000}}, {0x01D15F, {0x01D158, 0x01D165, 0x000000}},
+        {0x01D160, {0x01D158, 0x01D165, 0x01D16E}}, {0x01D161, {0x01D158, 0x01D165, 0x01D16F}},
+        {0x01D162, {0x01D158, 0x01D165, 0x01D170}}, {0x01D163, {0x01D158, 0x01D165, 0x01D171}},
+        {0x01D164, {0x01D158, 0x01D165, 0x01D172}}, {0x01D1BB, {0x01D1B9, 0x01D165, 0x000000}},
+        {0x01D1BC, {0x01D1BA, 0x01D165, 0x000000}}, {0x01D1BD, {0x01D1B9, 0x01D165, 0x01D16E}},
+        {0x01D1BE, {0x01D1BA, 0x01D165, 0x01D16E}}, {0x01D1BF, {0x01D1B9, 0x01D165, 0x01D16F}},
+        {0x01D1C0, {0x01D1BA, 0x01D165, 0x01D16F}},
     };
-    for (const auto & range : unsafe) {
-        if (cpt >= range.first && cpt <= range.second) {
-            return false;
-        }
-    }
-    return true;
+    auto it = std::lower_bound(std::begin(table), std::end(table), cpt,
+        [](const stripped_decomposition & entry, uint32_t value) { return entry.cpt < value; });
+    return it != std::end(table) && it->cpt == cpt ? it : nullptr;
 }
 
 bool unicode_cpt_is_spacing_mark(uint32_t cpt) {
@@ -672,10 +698,27 @@ bool unicode_cpt_is_spacing_mark(uint32_t cpt) {
     return cpt >= it->first && cpt <= it->second;
 }
 
-uint32_t unicode_strip_accent_base(uint32_t cpt) {
-    if (!nfd_tail_is_all_marks(cpt)) {
-        return cpt;
+size_t unicode_strip_accents(uint32_t cpt, uint32_t out[3]) {
+    if (unicode_cpt_flags_from_cpt(cpt).is_accent_mark && !unicode_cpt_is_spacing_mark(cpt)) {
+        return 0;
     }
+    if (cpt >= 0xAC00 && cpt <= 0xD7A3) {  // Hangul syllables decompose arithmetically
+        const uint32_t index = cpt - 0xAC00;
+        const uint32_t tail = index % 28;
+        out[0] = 0x1100 + index / (21 * 28);
+        out[1] = 0x1161 + index / 28 % 21;
+        out[2] = 0x11A7 + tail;
+        return tail ? 3 : 2;
+    }
+    if (const stripped_decomposition * entry = find_stripped_decomposition(cpt)) {
+        size_t count = 0;
+        while (count < 3 && entry->parts[count]) {
+            out[count] = entry->parts[count];
+            ++count;
+        }
+        return count;
+    }
+    out[0] = cpt;
     // unicode_ranges_nfd is sorted and non-overlapping by 'first'; binary search
     // for the range whose [first, last] interval contains cpt.
     auto it = std::upper_bound(unicode_ranges_nfd.begin(), unicode_ranges_nfd.end(), cpt,
@@ -683,10 +726,10 @@ uint32_t unicode_strip_accent_base(uint32_t cpt) {
     if (it != unicode_ranges_nfd.begin()) {
         --it;
         if (cpt >= it->first && cpt <= it->last) {
-            return it->nfd;
+            out[0] = it->nfd;
         }
     }
-    return cpt;  // No accent-base mapping found, return the original code point
+    return 1;
 }
 
 // unicode categories used by unicode_regex_split() to build a "collapsed" single-byte

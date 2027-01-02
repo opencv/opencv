@@ -332,13 +332,10 @@ std::string WordPieceTokenizerImpl::normalize(const std::string& text) const {
             out += ' ';
             continue;
         }
-        // Drop a standalone nonspacing mark; a spacing mark is a vowel, not an accent.
-        if (stripAccents_ && flags.is_accent_mark && !unicode_cpt_is_spacing_mark(cpt)) {
-            continue;
-        }
-        uint32_t effective = stripAccents_ ? unicode_strip_accent_base(cpt) : cpt;
-        if (lowercase_) effective = unicode_tolower(effective);
-        out += unicode_cpt_to_utf8(effective);
+        uint32_t parts[3] = {cpt};
+        const size_t count = stripAccents_ ? unicode_strip_accents(cpt, parts) : 1;
+        for (size_t i = 0; i < count; ++i)
+            out += unicode_cpt_to_utf8(lowercase_ ? unicode_tolower(parts[i]) : parts[i]);
     }
     return out;
 }
