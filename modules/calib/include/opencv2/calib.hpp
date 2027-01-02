@@ -1050,9 +1050,9 @@ This function supports partial observation of the calibration pattern.
 To enable this, set the unobserved image points to be invalid points (eg. (-1., -1.)).
 @param[in] imageSize Images resolution array for each camera.
 @param[in] detectionMask Pattern detection mask. Each value defines if i-camera observes the calibration pattern in j-th frame.
-Expected size: NUM_CAMERAS x NUM_FRAMES. Expected type: CV_8U.
-@param[in] models indicates camera models for each camera: cv::CALIB_MODEL_PINHOLE or cv::CALIB_MODEL_PINHOLE.
-Current implementation does not support mix of different camera models. Expected type: CV_8U.
+Expected size: NUM_CAMERAS x NUM_FRAMES. Expected type: CV_8U or CV_BoolC1.
+@param[in] models indicates camera models for each camera: cv::CALIB_MODEL_PINHOLE or cv::CALIB_MODEL_FISHEYE.
+Mixed camera models are not supported when the CALIB_STEREO_REGISTRATION flag is enabled. Expected type: CV_8U.
 @param[in] flagsForIntrinsics Flags used for each camera intrinsics calibration.
 Use per-camera call and the `useIntrinsicsGuess` flag to get custom intrinsics calibration for each camera.
 @param[in] flags Common multiview calibration flags. cv::CALIB_USE_INTRINSIC_GUESS and cv::CALIB_USE_EXTRINSIC_GUESS are supported.
