@@ -766,6 +766,43 @@ TEST_F(fisheyeTest, StereoCalibrateRejectsMismatchedViewCounts)
     CV_TEST_EXPECT_EXCEPTION_MESSAGE(calibrate(), "objectPoints.total()");
 }
 
+TEST_F(fisheyeTest, StereoCalibrateKeepsFixedFocalLengthAndPrincipalPoint)
+{
+    std::vector<std::vector<cv::Point3d>> objects;
+    std::vector<std::vector<cv::Point2d>> left, right;
+    createStereoViews(objects, left, right);
+
+    // Start both cameras away from the values used to project the points.
+    const cv::Matx33d initial[] = {
+        cv::Matx33d(561, 0, 622, 0, 563, 384, 0, 0, 1),
+        cv::Matx33d(556, 0, 618, 0, 558, 380, 0, 0, 1)};
+    const int flags[] = {cv::CALIB_FIX_FOCAL_LENGTH, cv::CALIB_FIX_PRINCIPAL_POINT,
+                         cv::CALIB_FIX_FOCAL_LENGTH | cv::CALIB_FIX_PRINCIPAL_POINT};
+    for (int fixed : flags)
+    {
+        SCOPED_TRACE(fixed);
+        cv::Matx33d cameras[] = {initial[0], initial[1]};
+        cv::Vec4d D1 = D, D2 = D;
+        cv::fisheye::stereoCalibrate(objects, left, right, cameras[0], D1, cameras[1], D2,
+                                     imageSize, cv::noArray(), cv::noArray(),
+                                     cv::CALIB_USE_INTRINSIC_GUESS | cv::CALIB_RECOMPUTE_EXTRINSIC |
+                                     cv::CALIB_FIX_SKEW | fixed, cv::TermCriteria(cv::TermCriteria::COUNT, 3, 0));
+        for (int i = 0; i < 2; ++i)
+        {
+            if (fixed & cv::CALIB_FIX_FOCAL_LENGTH)
+            {
+                EXPECT_EQ(initial[i](0, 0), cameras[i](0, 0));
+                EXPECT_EQ(initial[i](1, 1), cameras[i](1, 1));
+            }
+            if (fixed & cv::CALIB_FIX_PRINCIPAL_POINT)
+            {
+                EXPECT_EQ(initial[i](0, 2), cameras[i](0, 2));
+                EXPECT_EQ(initial[i](1, 2), cameras[i](1, 2));
+            }
+        }
+    }
+}
+
 TEST_F(fisheyeTest, stereoCalibrate)
 {
     const int n_images = 34;
