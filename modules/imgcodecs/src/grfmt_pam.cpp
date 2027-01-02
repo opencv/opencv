@@ -682,7 +682,6 @@ bool PAMEncoder::write( const Mat& img, const std::vector<int>& params )
 
     int width = img.cols, height = img.rows;
     int stride = width*(int)img.elemSize();
-    const uchar* data = img.ptr();
     const struct pam_format *fmt = NULL;
     int x, y, tmp, bufsize = 256;
 
@@ -737,9 +736,10 @@ bool PAMEncoder::write( const Mat& img, const std::vector<int>& params )
 
     strm.putBytes( buffer, (int)strlen(buffer) );
     /* write data */
-    if (img.depth() == CV_8U)
-        strm.putBytes( data, stride*height );
-    else if (img.depth() == CV_16U) {
+    if (img.depth() == CV_8U) {
+        for( y = 0; y < height; y++ )
+            strm.putBytes( img.ptr(y), stride );
+    } else if (img.depth() == CV_16U) {
         /* fix endianness */
         if (!isBigEndian()) {
             for( y = 0; y < height; y++ ) {
@@ -752,8 +752,10 @@ bool PAMEncoder::write( const Mat& img, const std::vector<int>& params )
                 }
                 strm.putBytes( buffer, stride );
             }
-        } else
-            strm.putBytes( data, stride*height );
+        } else {
+            for( y = 0; y < height; y++ )
+                strm.putBytes( img.ptr(y), stride );
+        }
     } else
         CV_Error(Error::StsInternal, "");
 
