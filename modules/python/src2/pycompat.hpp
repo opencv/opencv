@@ -113,9 +113,11 @@ std::string getPyObjectAttr(PyObject* obj, const char* attrName)
 {
     std::string obj_name;
     PyObject* cls_name_obj = PyObject_GetAttrString(obj, attrName);
-    if (cls_name_obj && !getUnicodeString(cls_name_obj, obj_name)) {
+    if (!cls_name_obj || !getUnicodeString(cls_name_obj, obj_name)) {
+        PyErr_Clear();
         obj_name.clear();
     }
+    Py_XDECREF(cls_name_obj);
     #ifndef Py_LIMITED_API
     if (PyType_CheckExact(obj) && obj_name.empty())
     {
