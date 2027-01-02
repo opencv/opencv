@@ -1507,6 +1507,8 @@ of previous output parameter ( rvecs ).
 @param flags Different flags that may be zero or a combination of the following values:
 -   @ref cv::CALIB_FIX_INTRINSIC  Fix K1, K2? and D1, D2? so that only R, T matrices
 are estimated.
+-   @ref cv::CALIB_FIX_FOCAL_LENGTH Keep the initial focal lengths of both cameras fixed.
+-   @ref cv::CALIB_FIX_PRINCIPAL_POINT Keep the initial principal points of both cameras fixed.
 -   @ref cv::CALIB_USE_INTRINSIC_GUESS  K1, K2, D1, D2 contain valid initial values of
 fx, fy, cx, cy, skew and k1..k4 that are optimized further. Otherwise, (cx, cy) is initially set to the image
 center (imageSize is used), and \f$f_x = f_y = max(width,height)/2\f$.
