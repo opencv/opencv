@@ -74,4 +74,18 @@ PERF_TEST_P(Image_MaxCorners_QualityLevel_MinDistance_BlockSize_gradientSize_Use
     SANITY_CHECK(cornersQuality, 1e-6);
 }
 
+typedef perf::TestBaseWithParam<int> GFTT_MaxCorners;
+
+PERF_TEST_P(GFTT_MaxCorners, goodFeaturesToTrackMinDistanceZero, testing::Values(40, 0))
+{
+    Mat image(480, 640, CV_8UC1);
+    RNG rng(12345);
+    rng.fill(image, RNG::UNIFORM, 0, 256);
+    std::vector<Point2f> corners;
+
+    TEST_CYCLE() goodFeaturesToTrack(image, corners, GetParam(), 0.01, 0.0);
+
+    SANITY_CHECK(corners);
+}
+
 } // namespace

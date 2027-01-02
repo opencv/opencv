@@ -550,6 +550,48 @@ TEST(Imgproc_GoodFeatureToT, huge_min_distance)
     }
 }
 
+TEST(Imgproc_GoodFeatureToT, max_corners_prefix)
+{
+    Mat imageStorage(266, 306, CV_8UC1, Scalar(0));
+    Mat roi = imageStorage(Rect(11, 13, 272, 240));
+    for (int y = 0; y < roi.rows; y++)
+        for (int x = 0; x < roi.cols; x++)
+            roi.at<uchar>(y, x) = (((x / 16) + (y / 16)) & 1) ? 255 : 0;
+
+    Mat maskStorage(roi.rows + 18, roi.cols + 22, CV_8UC1, Scalar(0));
+    Mat mask = maskStorage(Rect(9, 7, roi.cols, roi.rows));
+    mask(Rect(16, 16, roi.cols - 32, roi.rows - 32)).setTo(255);
+
+    ASSERT_FALSE(roi.isContinuous());
+    ASSERT_FALSE(mask.isContinuous());
+
+    for (double minDistance : {0.0, 0.5, 1.0, 3.0})
+    {
+        SCOPED_TRACE(cv::format("minDistance = %g", minDistance));
+
+        Mat corners, quality;
+        goodFeaturesToTrack(roi, corners, 0, 0.01, minDistance, mask, quality, 3, 3, false, 0.04);
+        const int total = corners.rows;
+        ASSERT_GT(total, 40);
+        ASSERT_EQ(total, quality.rows);
+        EXPECT_EQ(quality.at<float>(0), quality.at<float>(1));
+
+        for (int maxCorners : {1, 40, total / 2, total / 2 + 1, total, total + 7})
+        {
+            SCOPED_TRACE(cv::format("maxCorners = %d", maxCorners));
+
+            Mat limitedCorners, limitedQuality;
+            goodFeaturesToTrack(roi, limitedCorners, maxCorners, 0.01, minDistance, mask,
+                                limitedQuality, 3, 3, false, 0.04);
+            const int expected = std::min(maxCorners, total);
+            ASSERT_EQ(expected, limitedCorners.rows);
+            ASSERT_EQ(expected, limitedQuality.rows);
+            EXPECT_EQ(0.0, cv::norm(limitedCorners, corners.rowRange(0, expected), NORM_INF));
+            EXPECT_EQ(0.0, cv::norm(limitedQuality, quality.rowRange(0, expected), NORM_INF));
+        }
+    }
+}
+
 TEST(Imgproc_GoodFeatureToT, mask)
 {
     Mat gray = imread(cvtest::findDataFile("shared/baboon.png"), IMREAD_GRAYSCALE);

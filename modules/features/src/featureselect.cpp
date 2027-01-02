@@ -358,7 +358,14 @@ void cv::goodFeaturesToTrack( InputArray _image, OutputArray _corners,
         return;
     }
 
-    std::sort( tmpCorners.begin(), tmpCorners.end(), greaterThanPtr() );
+    // Without distance filtering, only the first maxCorners entries are needed.
+    auto sortEnd = tmpCorners.end();
+    if (minDistance < 1 && maxCorners > 0 && (size_t)maxCorners <= total / 2)
+    {
+        sortEnd = tmpCorners.begin() + maxCorners;
+        std::nth_element( tmpCorners.begin(), sortEnd, tmpCorners.end(), greaterThanPtr() );
+    }
+    std::sort( tmpCorners.begin(), sortEnd, greaterThanPtr() );
 
     if (minDistance >= 1)
     {
