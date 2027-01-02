@@ -572,9 +572,10 @@ struct EwXor {
     template<typename W, typename ST> static W scl(W a, W b, ST) { return W(a ^ b); }
 };
 
-// Collapse a gap-free 2D tile to 1D (call with the per-operand x/y-steps).
+// Collapse a gap-free 2D tile to 1D (call with the per-operand x/y-steps). If every source has x-step 0,
+// keep the rows: with s0x == s1x the kernels read width elements, so these steps are valid for width 1 only.
 #define EW_TRY_COLLAPSE(NSRC) \
-    if (height > 1 && dsty == (size_t)width && \
+    if (height > 1 && dsty == (size_t)width && (s0x != 0 || (NSRC > 1 && s1x != 0)) && \
         s0y == s0x*(size_t)width && (NSRC < 2 || s1y == s1x*(size_t)width)) \
     { width *= height; height = 1; }
 
@@ -748,7 +749,7 @@ static int vecCompareKernel(const void* src0_, size_t s0y, size_t s0x,
     if constexpr (sizeof(T) == sizeof(typename VTraits<Vvec>::lane_type) && sizeof(T) <= 4)
     if (height > 1 && width <= 4 &&
         ((s0y == 0 && s1y == (size_t)width*s1x) || (s1y == 0 && s0y == (size_t)width*s0x)) &&
-        dsty == (size_t)width)
+        dsty == (size_t)width && s0y != s1y)             // equal steps: both 0, no operand has a second row
     {
         const int VECSZ  = VTraits<Vvec>::vlanes();          // sizeof(T)-type lanes
         const int VECSZ8 = VTraits<v_uint8>::vlanes();       // u8 output lanes
@@ -971,7 +972,7 @@ static int vecBinaryKernel(const void* src0_, size_t s0y, size_t s0x,
     if (height > 1 && width <= 4 &&
         ((s0y == 0 && s1y == width*s1x) ||
          (s1y == 0 && s0y == width*s0x)) &&
-        dsty == (size_t)width) {
+        dsty == (size_t)width && s0y != s1y) {   // equal steps: both 0, no operand has a second row
         constexpr int MAXVECSZ = VTraits<Wvec>::max_nlanes;
         Wlane scbuf[MAXVECSZ*6] = {};   // {} for -Wmaybe-uninitialized only (filled up to VECSZ*6)
         const int ewidth = VECSZ*6;
