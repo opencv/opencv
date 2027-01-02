@@ -957,15 +957,15 @@ static void initBluestein(const DftPlan& p, Complex<T>* w, uchar* workspace)
 }
 
 // See dxt.hpp for the contract (in particular where vl and vl128 must come from).
-void DftPlanOwner::build(int kind, int n, int depth, int vl, int vl128, bool with_workspace)
+void DftPlanOwner::build(int _kind, int _n, int _depth, int _vl, int _vl128, bool with_workspace)
 {
     Layout outer_layout, inner_layout;
-    int m = prepare(kind, n, depth, vl, vl128, true, outer_layout);
+    int m = prepare(_kind, _n, _depth, _vl, _vl128, true, outer_layout);
     size_t inner_ofs = outer_layout.ws_ofs, chirp_ofs = 0, ws_ofs = inner_ofs;
-    size_t esz = depth == CV_32F ? sizeof(float) : sizeof(double);
+    size_t esz = _depth == CV_32F ? sizeof(float) : sizeof(double);
     if (m)
     {
-        inner.prepare(DFT_KIND_C2C, m, depth, vl, vl128, false, inner_layout);
+        inner.prepare(DFT_KIND_C2C, m, _depth, _vl, _vl128, false, inner_layout);
         convolution = &inner;
         chirp_ofs = dftAddBytes(inner_ofs, inner_layout.ws_ofs);
         size_t chirp_bytes = dftMulBytes(dftAddBytes(nc, m), 2*esz);
@@ -985,7 +985,7 @@ void DftPlanOwner::build(int kind, int n, int depth, int vl, int vl128, bool wit
         chirp = base + chirp_ofs;
         // During construction the reserved workspace is idle. Reuse it to
         // transform the fixed kernel without allocating another buffer.
-        if (depth == CV_32F)
+        if (_depth == CV_32F)
             initBluestein(*this, (Complex<float>*)(base + chirp_ofs), base + ws_ofs);
         else
             initBluestein(*this, (Complex<double>*)(base + chirp_ofs), base + ws_ofs);
